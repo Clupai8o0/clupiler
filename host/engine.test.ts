@@ -242,6 +242,22 @@ describe("phone background jobs", () => {
     expect(unwatch).toHaveBeenCalledOnce();
   });
 
+  it("keeps a message queued when the login may no longer work in this folder", async () => {
+    const { engine, store, provider, id, send, watcher } = await parked();
+    provider.steer = vi.fn(async () => {});
+    watcher.turnStarted("follow-up");
+    send("held");
+    vi.spyOn(engine.control, "checkClientSeat").mockImplementation(() => {
+      throw new Error("not in this folder");
+    });
+    expect(() => engine.command({ type: "sendQueued", sessionId: id, commandId: "now", messageId: "held" }))
+      .toThrow("not in this folder");
+    await setImmediate();
+    expect(provider.steer).not.toHaveBeenCalled();
+    expect(store.session(id).session.queuedMessages?.map(m => m.id)).toEqual(["held"]);
+    expect(store.session(id).unconfirmedSteers ?? []).toEqual([]);
+  });
+
   it("steers a provider follow-up and sends the queued remainder once after its last event", async () => {
     const { engine, store, provider, id, send, turns, watcher } = await parked();
     provider.steer = vi.fn(async () => {});

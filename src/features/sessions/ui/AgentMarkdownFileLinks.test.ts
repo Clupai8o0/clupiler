@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { remarkWorkspaceFileLinks } from "../../files/model/markdownFileLinks";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 describe("markdown file navigation", () => {
@@ -23,12 +24,12 @@ describe("markdown file navigation", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(text: string) {
+  async function render(text: string, cwd = "/repo") {
     await act(async () =>
       root.render(
         createElement(AgentMarkdown, {
           text,
-          cwd: "/repo",
+          cwd,
           onOpenFile,
         }),
       ),
@@ -233,8 +234,44 @@ describe("markdown file navigation", () => {
     expect(container.querySelector("a")).toBeNull();
   });
 
-  it("keeps a link whose label is a path pointing where it says", async () => {
-    await render("[/tmp/a.html](/tmp/b.html)");
+  it("links two paths in brackets side by side", async () => {
+    await render("(/tmp/a.html),(/tmp/b.html)");
+    const links = [...container.querySelectorAll("a")];
+    expect(links.map((link) => link.textContent)).toEqual([
+      "/tmp/a.html",
+      "/tmp/b.html",
+    ]);
+  });
+
+  it.each(["/home/me/repo/main.ts:4", "[Source](/home/me/repo/main.ts:4)"])(
+    "opens a path on the project's own machine: %s",
+    async (text) => {
+      await render(text, "remote://box/home/me/repo");
+      await act(async () =>
+        container.querySelector<HTMLAnchorElement>("a")!.click(),
+      );
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "remote://box/home/me/repo/main.ts",
+        { line: 4 },
+      );
+    },
+  );
+
+  it("stays quick on a long run of dots", () => {
+    const text = `/tmp/${".".repeat(200_000)}x`;
+    const started = performance.now();
+    remarkWorkspaceFileLinks({ cwd: "/repo", barePaths: true })({
+      type: "root",
+      children: [{ type: "text", value: text }],
+    });
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it.each([
+    "[/tmp/a.html](/tmp/b.html)",
+    "[**/tmp/a.html**](/tmp/b.html)",
+  ])("keeps a link pointing where it says: %s", async (text) => {
+    await render(text);
     const links = container.querySelectorAll<HTMLAnchorElement>("a");
     expect(links).toHaveLength(1);
     await act(async () => links[0].click());

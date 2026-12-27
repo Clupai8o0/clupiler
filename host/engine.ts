@@ -1102,6 +1102,8 @@ export class HostEngine {
             // Choosing a message releases a held queue once this turn ends well.
             value = { ...value, session: active ? { ...session, queueStatus: "active" } : session };
           } else {
+            // This message joins the running turn, so it skips beforeTurn's check.
+            this.control.checkClientSeat(value.session.harness, value.session.providerAccountId ?? value.accountId, value.projectId);
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
             effect = saved => this.steer(active, saved, provider, message);
           }
