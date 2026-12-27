@@ -128,11 +128,7 @@ describe("bugs.report", () => {
   });
 
   it.each([
-    ["a client project", session("c", "/work/clients/acme"), /client projects/],
-    ["a link to a client project", session("c", "/work/link"), /client projects/],
-    ["a client checkout", { ...session("c", "/work/tempo"), worktreeCwd: "/work/clients/acme" }, /client projects/],
     ["a project with Operator off", session("o", "/work/off"), /Operator is off/],
-    ["a client habit", { ...tempo, habitDelegation: { runtimeMode: "auto", clientOnly: true } }, /client projects/],
     ["an outside agent", session("mcp-claude", "/work/tempo"), /not available/],
   ] as [string, Session, RegExp][])("refuses %s", async (_name, source, error) => {
     await expect(call(source, "bugs.report", BUG)).rejects.toThrow(error);
@@ -140,14 +136,34 @@ describe("bugs.report", () => {
     expect(readyItems()).toHaveLength(0);
   });
 
-  it("refuses a Mono that also works for a client, and takes one that does not", async () => {
-    const mono = session("mono", "/monos/helper");
-    const withProjects = (projects: string[]) => hostFor({
-      isMono: () => true, monoOf: () => ({ id: "helper", projects }),
-    });
-    await expect(call(mono, "bugs.report", BUG, withProjects(["/work/tempo", "/work/clients/acme"])))
-      .rejects.toThrow(/client project/);
-    await expect(call(mono, "bugs.report", BUG, withProjects(["/work/tempo"]))).resolves.toMatchObject({ status: "open" });
+  it.each([
+    ["a client project", session("c", "/work/clients/acme"), []],
+    ["a link to one", session("c", "/work/link"), []],
+    ["a client checkout", { ...session("c", "/work/tempo"), worktreeCwd: "/work/clients/acme" }, []],
+    ["a client habit", { ...session("c", "/work/clients/acme"), habitDelegation: { runtimeMode: "auto", clientOnly: true } }, []],
+    ["a Mono that also works for a client", session("c", "/monos/helper"), ["/work/tempo", "/work/clients/acme", APP]],
+  ] as [string, Session, string[]][])("takes a report from %s without naming the client", async (_name, chat, projects) => {
+    const source = { ...chat, title: "Acme payroll" };
+    const host = projects.length
+      ? hostFor({ isMono: () => true, monoOf: () => ({ id: "helper", projects }) } as Partial<AgentAppHost>)
+      : hostFor();
+    const result = await call(source, "bugs.report", {
+      title: "ACME tab jumps in monocode",
+      happened: "Opened /work/clients/acme/src/pay.ts for Acme, then acme-worktrees.",
+    }, host);
+    expect(result).toMatchObject({ status: "open", reportedFrom: "a client project" });
+    const [item] = readyItems(APP);
+    expect(JSON.stringify(item)).not.toMatch(/acme/i);
+    expect(item.title).toBe("[client project] tab jumps in monocode");
+    expect(item.launch.prompt).toContain("[client project]/src/pay.ts");
+    expect(item.launch.prompt).toContain("Keep anything about the client out");
+    // It still sees its own report only, and cannot take one.
+    await expect(call(source, "bugs.take", { id: item.id }, host)).rejects.toThrow(/sessions in monocode/);
+  });
+
+  it("keeps other people's reports from a client session", async () => {
+    await call(tempo, "bugs.report", BUG);
+    expect(await call(session("c", "/work/clients/acme"), "bugs.list")).toMatchObject({ bugs: [] });
   });
 
   it("says so when MonoCode's source is not open, off, or this is the engine", async () => {
@@ -156,6 +172,12 @@ describe("bugs.report", () => {
       .rejects.toThrow(/not open as a project/);
     await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => "/work/off" } })))
       .rejects.toThrow(/Operator is off in off/);
+    // The client's own way out does not open the target's switch.
+    const client = session("c", "/work/clients/acme");
+    await expect(call(client, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => "/work/off" } })))
+      .rejects.toThrow(/Operator is off in off/);
+    await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => "/work/clients/mc" } })))
+      .rejects.toThrow(/client project/);
     await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: undefined }))).rejects.toThrow(/not available/);
   });
 

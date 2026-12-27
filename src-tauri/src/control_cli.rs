@@ -313,7 +313,9 @@ Actions:
                   steps are optional. Put exact error text in happened, and
                   leave out secrets and private content. An open report with
                   the same title is returned instead of adding a second one.
-                  Off in client projects: tell the user instead.
+                  From a client project, describe only what the app did: no
+                  client names, code, data or file contents. The project's
+                  name and folder are taken out for you.
   bugs.list      {}  Reported bugs, open and taken. {"id":"..."} returns one
                   with its full report. Outside the MonoCode project you see
                   only the ones you reported.
