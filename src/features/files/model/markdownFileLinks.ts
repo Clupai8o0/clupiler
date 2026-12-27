@@ -1,4 +1,7 @@
-import { resolveWorkspaceFileReference } from "../../../shared/lib/paths";
+import {
+  resolvePlainFileReference,
+  resolveWorkspaceFileReference,
+} from "../../../shared/lib/paths";
 
 type MarkdownNode = {
   type: string;
@@ -49,7 +52,7 @@ function fileHref(file: FileReference): string {
 
 function bareFile(path: string, cwd?: string): FileReference | undefined {
   if (!FILE_ENDING.test(path)) return undefined;
-  const file = resolveWorkspaceFileReference(path, cwd);
+  const file = resolvePlainFileReference(path, cwd);
   if (!file) return undefined;
   const known =
     path.startsWith("~/") ||

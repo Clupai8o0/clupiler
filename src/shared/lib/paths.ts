@@ -199,6 +199,11 @@ export function resolveWorkspaceFileReference(
   return parseWorkspaceFileReference(href, cwd, true);
 }
 
+/** The same for a path written as plain text, where `#` and `%` are just part of the name. */
+export function resolvePlainFileReference(href: string, cwd?: string) {
+  return parseWorkspaceFileReference(href, cwd, false);
+}
+
 function parseWorkspaceFileReference(
   href: string,
   cwd: string | undefined,

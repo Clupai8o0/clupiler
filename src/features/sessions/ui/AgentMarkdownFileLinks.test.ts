@@ -203,6 +203,8 @@ describe("markdown file navigation", () => {
     ["- **1. Walk:** /Users/me/site/docs/1-walk.html", "/Users/me/site/docs/1-walk.html", undefined],
     ["See (/repo/src/main.ts:12:3).", "/repo/src/main.ts", { line: 12, column: 3 }],
     ["Saved to /tmp/report.html, done", "/tmp/report.html", undefined],
+    ["Log: /tmp/build#1.log", "/tmp/build#1.log", undefined],
+    ["Log: /tmp/50%25.log:3", "/tmp/50%25.log", { line: 3 }],
     ["Open **/Users/me/a-b_c/page.html**", "/Users/me/a-b_c/page.html", undefined],
   ] as const)(
     "opens a full path written as plain text: %s",
@@ -210,7 +212,9 @@ describe("markdown file navigation", () => {
       await render(text);
       const links = container.querySelectorAll<HTMLAnchorElement>("a");
       expect(links).toHaveLength(1);
-      expect(links[0].textContent).toBe(text.match(/\/[^\s*),]+[a-z0-9]/)![0]);
+      expect(links[0].textContent).toBe(
+        text.match(/\/[^\s*),]+[a-z0-9]/)![0],
+      );
       await act(async () => links[0].click());
       expect(onOpenFile).toHaveBeenCalledWith(path, navigation);
     },
