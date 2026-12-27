@@ -36,7 +36,11 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     timeout: 20000
 - tapOn:
     id: "message-picture"
+# Android shows the picture in its own window, where test tags are not visible to Maestro.
 - extendedWaitUntil:
-    visible:
-      id: "full-picture"
+    visible: "Close"
     timeout: 5000
+- tapOn: "Close"
+- assertNotVisible: "Close"
+- assertVisible:
+    id: "message-picture"
