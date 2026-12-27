@@ -724,15 +724,16 @@ export async function reachDenial(
   host: AgentAppHost,
   sourcePath: string,
   targetPath: string,
+  fromClient = false,
 ): Promise<OperatorDenial | null> {
   const policy = await operatorPolicy(host);
-  const given = operatorReach(policy, sourcePath, targetPath);
+  const given = operatorReach(policy, sourcePath, targetPath, fromClient);
   if (given || !host.canonical) return given;
   const [source, target] = await Promise.all([
     host.canonical(sourcePath),
     host.canonical(targetPath),
   ]);
-  return operatorReach(policy, source, target);
+  return operatorReach(policy, source, target, fromClient);
 }
 
 /**
