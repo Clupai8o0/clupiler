@@ -343,6 +343,25 @@ describe("phone background jobs", () => {
     expect(JSON.stringify(store.session(id).session.blocks)).not.toContain("stale");
   });
 
+  it("releases a held queue when a message chosen during a wake just misses it", async () => {
+    const { engine, id, store, turns, send, watcher, provider } = await parked();
+    provider.steer = vi.fn(async () => { throw new TurnNotReadyError("ended"); });
+    watcher.turnStarted("job");
+    send("later");
+    send("chosen");
+    watcher.turnEnded({ status: "failed", error: "Bad job" });
+    await setImmediate();
+    expect(store.session(id).session.queueStatus).toBe("paused");
+    watcher.turnStarted("job");
+    engine.command({ type: "sendQueued", sessionId: id, commandId: "now", messageId: "chosen" });
+    await setImmediate();
+    watcher.turnEnded({ status: "completed" });
+    await setImmediate();
+    await setImmediate();
+    expect(provider.steer).toHaveBeenCalledOnce();
+    expect(turns.map(t => t.input.text)).toEqual(["first", "chosen"]);
+  });
+
   it("releases a held queue when a waiting command is chosen during a wake", async () => {
     const { engine, id, store, turns, send, watcher } = await parked();
     watcher.turnStarted("job");

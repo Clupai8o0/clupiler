@@ -186,14 +186,28 @@ class AttachmentDraftTest {
         val files = draft(engine)
         files.pick(10)
         engine.loseResponse = true
-        val text = "a".repeat(MAX_TEXT + 5)
+        val text = "a".repeat(MAX_TEXT - 2) + "\n\n" + "b".repeat(5_000)
         files.send(scope, engine.client, text) {}
         until { !files.state.value.busy }
         engine.loseResponse = false
         val retry = draft(engine)
-        retry.send(scope, engine.client, text.take(MAX_TEXT)) {}
+        retry.send(scope, engine.client, cutDraft(text).trim()) {}
         until { !retry.state.value.busy }
         assertEquals(engine.sends.first(), engine.sends[1])
+    }
+
+    @Test fun shorteningAVeryLongMessageAfterAFailureSendsWhatWasTyped() = modelTest { scope ->
+        val engine = Engine()
+        val files = draft(engine)
+        files.pick(10)
+        engine.loseResponse = true
+        val text = "a".repeat(MAX_TEXT + 5_000)
+        files.send(scope, engine.client, text) {}
+        until { !files.state.value.busy }
+        engine.loseResponse = false
+        files.send(scope, engine.client, text.dropLast(1_000)) {}
+        until { !files.state.value.busy }
+        assertEquals(text.dropLast(1_000), engine.sends[1].text("text"))
     }
 
     @Test fun oldEngineKeepsFilesAndNamesTheMachine() = modelTest { scope ->

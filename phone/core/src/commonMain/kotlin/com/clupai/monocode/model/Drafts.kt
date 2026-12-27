@@ -20,6 +20,15 @@ private const val MAX_ENTRIES = 50
 internal const val MAX_TEXT = 20_000
 private const val MAX_BYTES = 6_500_000L // Includes worst-case JSON escapes.
 
+/** What a saved draft keeps of a very long text. */
+internal fun cutDraft(text: String): String
+{
+    if (text.length <= MAX_TEXT) {
+        return text
+    }
+    return text.substring(0, if (text[MAX_TEXT - 1].isHighSurrogate()) MAX_TEXT - 1 else MAX_TEXT)
+}
+
 @Serializable
 private data class Message(val id: String, val text: String, val refused: Boolean, val outgoing: Boolean = false)
 
@@ -173,12 +182,7 @@ internal class Drafts(
         SystemFileSystem.createDirectories(dir)
         check(excludeDraftsFromBackup(dir))
         val limited = snapshot.map {
-            if (it.text.length <= MAX_TEXT) {
-                it
-            } else {
-                val end = if (it.text[MAX_TEXT - 1].isHighSurrogate()) MAX_TEXT - 1 else MAX_TEXT
-                it.copy(text = it.text.substring(0, end))
-            }
+            if (it.text.length <= MAX_TEXT) it else it.copy(text = cutDraft(it.text))
         }
         // A retyped draft stays live, but recovering the identical send already restores it.
         val pending = limited.filter { it.outgoing }.mapTo(mutableSetOf()) { it.copy(outgoing = false) }

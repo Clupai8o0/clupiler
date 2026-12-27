@@ -35,6 +35,8 @@ private const val TOO_MANY = "Choose up to 20 files per message."
 private const val TOO_BIG = "Choose a file of 20 MB or less."
 private const val UNREADABLE = "Couldn't save this file. Try choosing it again."
 
+private val UNKNOWN_DELIVERY = listOf("may still run", "hasn't confirmed delivery")
+
 @Serializable
 private data class Manifest(
     val files: List<RemoteAttachment> = emptyList(),
@@ -206,7 +208,7 @@ class AttachmentDraft internal constructor(
         // A restart cuts a very long draft short. Unedited, it is still the message
         // that was already sent, so repeat it whole under its own id.
         val whole = manifest.text.orEmpty()
-        val restored = typed.length >= MAX_TEXT - 1 && whole.length > MAX_TEXT && whole.startsWith(typed)
+        val restored = whole.length > MAX_TEXT && typed.trim() == cutDraft(whole).trim()
         val text = if (restored) whole else typed
         val command = manifest.commandId?.takeIf { manifest.text == text } ?: HostClient.newCommandId()
         if (!save(manifest.copy(commandId = command, text = text))) {
@@ -236,8 +238,9 @@ class AttachmentDraft internal constructor(
             } catch (error: Exception) {
                 // A transport failure may have lost a success. A definite refusal
                 // from the Mac is cached too, and needs a new id on the next tap.
-                if (current.value.dispatching && error is HostError.Remote && !error.unsure &&
-                    error.message?.contains("may still run") != true) {
+                // The hub and the Mac window each have words for "it may have arrived".
+                val unknown = UNKNOWN_DELIVERY.any { error.message.orEmpty().contains(it) }
+                if (current.value.dispatching && error is HostError.Remote && !error.unsure && !unknown) {
                     save(Manifest(files))
                 }
                 problem(if (error is HostError.Remote) error.message.orEmpty()

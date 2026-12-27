@@ -1447,7 +1447,8 @@ export class HostEngine {
         const after = queue.findLastIndex(row => (active.missedSteers.get(row.id) ?? Infinity) < revision);
         active.missedSteers.set(message.id, revision);
         queue.splice(after + 1, 0, { ...message, error: undefined });
-        next = { ...next, queuedMessages: queue };
+        // Choosing it releases a held queue, like a Send next with no live turn.
+        next = { ...next, queuedMessages: queue, queueStatus: "active" };
       } else {
         const reason = rejection.reason;
         const error = (reason instanceof Error ? reason.message : String(reason)) || "Could not send this message";

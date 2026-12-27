@@ -11765,7 +11765,10 @@ function Workspace({
         const { id, text, attachments, intent } = command.message;
         if (session.blocks.some(block => block.appRequestId === id) || session.queuedMessages?.some(row => row.id === id))
           return { accepted: true };
-        return await submitSessionRef.current(session.id, text, attachments, { appRequestId: id, followsUp: true, intent })
+        // Without a runtime a steer reports success before the agent has it. Queue
+        // it instead: the phone clears its draft on this answer.
+        const followUpBehavior = queueRuntime(session.id) ? undefined : "queue" as const;
+        return await submitSessionRef.current(session.id, text, attachments, { appRequestId: id, followsUp: true, intent, followUpBehavior })
           ? { accepted: true }
           : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
       }
@@ -11780,7 +11783,7 @@ function Workspace({
       }
       return { accepted: true };
     },
-    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage],
+    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, queueRuntime],
   );
   const archivePhoneProject = useCallback(
     (path: string) => {
