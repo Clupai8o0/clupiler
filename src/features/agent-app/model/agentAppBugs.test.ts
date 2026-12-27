@@ -197,9 +197,12 @@ describe("bugs.report", () => {
     await call(session("d", "/Users/sam/clients/Globex/src/web"), "bugs.report", {
       title: "Globex preview blank", happened: "Opened ~/clients/Globex/src/web/index.html",
     });
+    await call(session("n", "/work/clients/Initech/dashboard"), "bugs.report", {
+      title: "Initech preview jumps", happened: "Sent Bearer\nabc987happened", expected: "Bearer\r\nabc987expected", steps: "Bearer\n\nabc987steps",
+    });
     await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
     const saved = JSON.stringify(readyItems(APP));
-    for (const part of [/ibm/i, /Big +Co/, /globex/i, /xyz789/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
+    for (const part of [/ibm/i, /Big +Co/, /globex/i, /initech/i, /abc987/, /xyz789/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
     expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 
