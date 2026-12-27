@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectFile } from "../../../platform/tauri/fs";
-import { listProjectFiles } from "../../../platform/tauri/fs";
+import { listProjectFiles, statFiles } from "../../../platform/tauri/fs";
 import {
   invalidateProjectFiles,
   loadProjectFiles,
@@ -43,10 +43,21 @@ vi.mock("../../../platform/tauri/fs", async (importOriginal) => {
   return {
     ...actual,
     listProjectFiles: vi.fn(async () => files),
+    statFiles: vi.fn(async () => []),
   };
 });
 
 const list = vi.mocked(listProjectFiles);
+const stat = vi.mocked(statFiles);
+
+function onDisk(...existing: string[]) {
+  stat.mockImplementation(async (paths) =>
+    paths.map((path) => ({
+      path,
+      mtimeMs: existing.includes(path) ? 1 : null,
+    })),
+  );
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -61,6 +72,8 @@ describe("resolveOpenablePath", () => {
     invalidateProjectFiles();
     list.mockReset();
     list.mockResolvedValue(files);
+    stat.mockReset();
+    onDisk();
   });
 
   it("maps a basename-only link to the shortest matching project path", async () => {
@@ -80,6 +93,47 @@ describe("resolveOpenablePath", () => {
       "apps/desktop/src/main.tsx",
     );
     expect(resolved).toBe(files[2].path);
+  });
+
+  describe("with an index.html at the top of the project", () => {
+    const top: ProjectFile = {
+      name: "index.html",
+      path: `${cwd}/index.html`,
+      relative: "index.html",
+    };
+    beforeEach(() => list.mockResolvedValue([...files, top]));
+
+    it.each([
+      ["an ignored file", `${cwd}/.claude/landing/index.html`],
+      ["a file outside the project", "/Users/me/other/index.html"],
+      ["a file on a connected machine", "remote://pi/home/me/site/index.html"],
+    ])("opens %s, not its namesake", async (_, path) => {
+      onDisk(path);
+      await expect(resolveFileOpenRequest(cwd, path)).resolves.toBe(path);
+    });
+
+    it("opens an ignored file from a relative link", async () => {
+      onDisk(`${cwd}/.claude/landing/index.html`);
+      await expect(
+        resolveOpenablePath(cwd, ".claude/landing/index.html"),
+      ).resolves.toBe(`${cwd}/.claude/landing/index.html`);
+    });
+
+    it("still finds the project file when the linked path is gone", async () => {
+      await expect(
+        resolveOpenablePath(cwd, "/Users/me/old-name/index.html"),
+      ).resolves.toBe(top.path);
+      stat.mockRejectedValue(new Error("Unavailable"));
+      await expect(
+        resolveOpenablePath(cwd, "/Users/me/old-name/index.html"),
+      ).resolves.toBe(top.path);
+    });
+
+    it("does not take part of a file name for a match", async () => {
+      await expect(
+        resolveOpenablePath(cwd, "docs/my-index.html"),
+      ).resolves.toBe(`${cwd}/docs/my-index.html`);
+    });
   });
 
   it("still opens a direct file when the optional project index is unavailable", async () => {
