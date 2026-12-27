@@ -54,7 +54,7 @@ import {
 import type { HostProvider } from "./providers";
 import { HostStore, summary } from "./store";
 import { SecretResolver } from "./secrets";
-import { MAX_REMOTE_ATTACHMENT_BYTES, parseRemoteAttachments, resolveAttachments } from "./attachments";
+import { MAX_REMOTE_ATTACHMENT_BYTES, parseRemoteAttachments, resolveAttachments, sweepUploads } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror, readLooks, withoutClients } from "./node-mirror";
 import { accountEnv } from "./accounts";
@@ -419,6 +419,7 @@ export class HostEngine {
   readonly sources = new ProjectSources((cwd) => this.openProject(cwd, "cli"));
   /** The command line removes a phone in the database only. */
   private readonly rightsTimer = setInterval(() => this.endUnallowed(), 15_000).unref();
+  private readonly uploadTimer?: NodeJS.Timeout;
 
   constructor(
     readonly store: HostStore,
@@ -429,7 +430,18 @@ export class HostEngine {
     this.mirror = new NodeMirror(store.db.location() ? store.directory : undefined, () => {
       this.listRevision++;
       this.watches.notify();
-    }, parseCommand);
+    }, parseCommand, store);
+    if (store.db.location()) {
+      const sweep = () => {
+        try {
+          sweepUploads(store, expired => this.mirror.protectUploads(expired));
+        } catch (error) {
+          console.warn("Could not clear unused uploads", error);
+        }
+      };
+      sweep();
+      this.uploadTimer = setInterval(sweep, 60 * 60_000).unref();
+    }
     // Provider dispatch is not transactional with SQLite. Never replay a send
     // automatically after a crash; its external effects may already exist.
     const sessions = store.sessions();
@@ -1676,6 +1688,7 @@ export class HostEngine {
     this.watches.close();
     this.mirror.close();
     clearInterval(this.rightsTimer);
+    clearInterval(this.uploadTimer);
     this.terminals.closeAll();
     const copies = this.sources.stopAll();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);

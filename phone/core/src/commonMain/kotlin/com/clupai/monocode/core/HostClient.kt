@@ -274,13 +274,17 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
 
     /** `{type:"send", commandId, sessionId, text}` */
     @Throws(Exception::class)
-    suspend fun send(sessionId: String, text: String, commandId: String = newCommandId()): CommandReceipt
+    suspend fun send(sessionId: String, text: String, commandId: String = newCommandId(),
+                     attachments: List<RemoteAttachment> = emptyList()): CommandReceipt
     {
         return dispatch(buildJsonObject {
             put("type", "send")
             put("commandId", commandId)
             put("sessionId", sessionId)
             put("text", text)
+            if (attachments.isNotEmpty()) {
+                put("attachments", HostJson.encodeToJsonElement(attachments))
+            }
         })
     }
 
@@ -411,6 +415,9 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
         environmentId = descriptor.environmentId
         return descriptor
     }
+
+    internal suspend fun attachmentPart(method: String, params: JsonObject): AttachmentPart =
+        decoding { HostJson.decodeFromJsonElement(rpc(method, params)) }
 
     private suspend fun rpc(method: String, params: JsonObject): JsonElement
     {

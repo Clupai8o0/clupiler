@@ -1,0 +1,42 @@
+# Use the paired fake host and an empty test photo library. Add only the app's test picture.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- addMedia:
+    - "../ios/MonoCode/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+- runFlow: new-chat-asks.yaml
+- tapOn:
+    id: "attach"
+- tapOn: "Photos"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: ".*:id/(icon_thumbnail|thumbnail|photo_grid_item)"
+          index: 0
+      - tapOn: "Add.*"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: ".*(Photo|Image), .*"
+          index: 0
+      - tapOn: "Add.*"
+- extendedWaitUntil:
+    visible:
+      id: "remove-file"
+    timeout: 10000
+- assertVisible: "Project: proj"
+- tapOn:
+    id: "new-chat-start"
+- extendedWaitUntil:
+    visible:
+      id: "message-picture"
+    timeout: 20000
+- tapOn:
+    id: "message-picture"
+- extendedWaitUntil:
+    visible:
+      id: "full-picture"
+    timeout: 5000

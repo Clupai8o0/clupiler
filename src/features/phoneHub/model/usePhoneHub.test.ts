@@ -42,7 +42,7 @@ let machines: RemoteMachine[];
 let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; name?: string }[]; seen?: string[] }[];
 let failNextPublish: boolean;
 let aliases: Set<string>;
-let deliver: (result: { commands: HostCommand[] }) => void;
+let deliver: (result: { commands: HostCommand[]; images?: { sessionId: string; id: string }[] }) => void;
 const dispatchQueue = vi.fn(() => ({ accepted: true }));
 function Workspace() {
   usePhoneHub(store, history, recents, loaded, true, dispatchQueue);
@@ -80,6 +80,9 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async (cmd, input) => {
     if (cmd === "remote_machines") return machines;
     if (cmd === "home_dir") return "/Users/me";
+    if (cmd === "write_attachment") return "/pasted";
+    if (cmd === "inspect_paths") return [{ size: 3, isDir: false }];
+    if (cmd === "read_file_base64") return "YWJj";
     if (cmd === "sync_project_origins") return ["Laptop", {}, {}];
     if (cmd === "operator_path_canonical") {
       const { path } = input as { path: string };
@@ -101,6 +104,8 @@ beforeEach(() => {
     }
     if (method === "node.commands") return new Promise(resolve => { deliver = resolve; });
     if (method === "node.ack") return { ok: true };
+    if (method === "node.attachment") return { size: 3, offset: 3, data: "YWJj" };
+    if (method === "attachments.upload") return { offset: 3 };
     throw new Error(method);
   });
   vi.mocked(listSessionsByProject).mockResolvedValue([saved]);
@@ -159,7 +164,32 @@ it("delivers a hidden window's approval without waiting for any polling timer", 
   Reflect.deleteProperty(document, "hidden");
 });
 
-it("routes only queue actions to a Grok window once and rechecks its folder before delivery", async () => {
+it("passes a remote photo to the agent once and serves only requested pictures of a shared chat", async () => {
+  const file = { id: "photo", name: "test.png", kind: "image" as const, size: 3, mimeType: "image/png" };
+  const startTurn = vi.fn<AppTurnHooks["startTurn"]>(() => new Promise(() => {}));
+  ensureRuntime(chat, () => ({
+    startTurn, cancelTurn: async () => undefined, killTurn: async () => undefined,
+    steerTurn: async () => undefined, respondApproval: () => undefined,
+    respondQuestion: () => undefined, changed: () => undefined,
+  }));
+  await render();
+  await click();
+  const command: HostCommand = { type: "send", sessionId: chat.id, text: "", commandId: "photo-send", attachments: [file] };
+  await act(async () => deliver({ commands: [command, command] }));
+  expect(startTurn).toHaveBeenCalledExactlyOnceWith(chat.id, expect.objectContaining({
+    text: "", attachments: [{ ...file, path: "/pasted", data: "YWJj" }],
+  }), expect.anything());
+  store.update([{ ...chat, blocks: [{ id: "a", role: "user", text: "", attachments: [{ ...file, data: "YWJj" }] }] }]);
+  const images = [{ sessionId: chat.id, id: "photo" }, { sessionId: chat.id, id: "missing" }];
+  await act(async () => deliver({ commands: [], images }));
+  aliases.add(chat.cwd);
+  await act(async () => deliver({ commands: [], images }));
+  const uploads = vi.mocked(invoke).mock.calls.filter(([, args]) => (args as { method?: string })?.method === "attachments.upload");
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0][1]).toMatchObject({ params: { id: "photo", data: "YWJj" } });
+});
+
+it("routes sends and queue actions to a Grok window once and rechecks its folder before delivery", async () => {
   const grok: Session = {
     ...chat, harness: "grok", busy: true, queueStatus: "active",
     queuedMessages: [{ id: "q", text: "Later", attachments: [] }],
@@ -172,14 +202,15 @@ it("routes only queue actions to a Grok window once and rechecks its folder befo
   await act(async () => {
     deliver({ commands: [move, now, now, { type: "send", commandId: "new", sessionId: chat.id, text: "Hello" }] });
   });
-  expect(dispatchQueue).toHaveBeenCalledTimes(2);
+  expect(dispatchQueue).toHaveBeenCalledTimes(3);
+  expect(dispatchQueue).toHaveBeenNthCalledWith(3, grok, expect.objectContaining({ type: "send" }));
   expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: 0 });
   expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q" });
   aliases.add(chat.cwd);
   await act(async () => {
     deliver({ commands: [{ ...now, commandId: "private" }] });
   });
-  expect(dispatchQueue).toHaveBeenCalledTimes(2);
+  expect(dispatchQueue).toHaveBeenCalledTimes(3);
 });
 
 it("does no hub work until this Mac is switched on", async () => {

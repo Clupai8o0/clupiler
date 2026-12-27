@@ -225,6 +225,15 @@ class RealPhoneModel(
     override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
     /** One per machine used since the app opened: a message still on its way to one outlives a switch to another. */
     private val draftsOf = mutableMapOf<String, Drafts>()
+    private val fileDrafts = mutableMapOf<Pair<String, String>, AttachmentDraft>()
+
+    override fun attachments(sessionId: String): AttachmentDraft
+    {
+        val machine = if (sessionId == NEW_CHAT) NEW_CHAT else cacheId
+        return fileDrafts.getOrPut(machine to sessionId) {
+            AttachmentDraft(Path(cacheRoot, machine), sessionId) { clients[machine] }
+        }
+    }
     private val drafts: Drafts get() = draftsFor(cacheId)
     override val newSession = MutableStateFlow<NewSessionState?>(null)
     override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
@@ -322,6 +331,9 @@ class RealPhoneModel(
         projectIcons.keep(kept - NO_CACHE)
         client?.let { now -> clients.put(cacheId, now)?.takeIf { it !== now }?.rest() }
         (clients.keys - kept).forEach { clients.remove(it)?.rest() }
+        for (key in fileDrafts.keys.filter { it.first !in kept && it.first != NEW_CHAT }) {
+            fileDrafts.remove(key)?.forget()
+        }
         board?.show((others + listOfNotNull(shown)).map { BoardMachine(it.id, it.label, clientFor(it)) })
         machines.value = (others + listOfNotNull(shown))
             .map { PhoneMachine(it.id, it.label, it.pairing.baseUrl.substringAfter("://"), it === shown) }
@@ -801,6 +813,7 @@ class RealPhoneModel(
         left?.reset(null)
         draftsOf.clear()
         newChatDraft.value.reset(Path(cacheRoot, NEW_CHAT))
+        attachments(NEW_CHAT).forget()
         useCache(NO_CACHE)
         unsent.value = emptyMap()
         client = null
@@ -972,6 +985,26 @@ class RealPhoneModel(
     override fun send(text: String)
     {
         val id = openSessionId() ?: return
+        val files = attachments(id)
+        if (files.state.value.busy) {
+            return
+        }
+        if (files.state.value.files.isNotEmpty()) {
+            val host = client ?: return
+            val own = drafts
+            own.save(id, text)
+            own.flush()
+            files.send(scope, host, text) {
+                if (own.draft(id) == text) {
+                    own.save(id, "")
+                    own.flush()
+                }
+                if (host === client && id == openSessionId()) {
+                    liveChat?.refresh()
+                }
+            }
+            return
+        }
         if (text.isBlank()) {
             return
         }
@@ -1340,7 +1373,8 @@ class RealPhoneModel(
         val project = target.project
         val state = newSession.value ?: return
         val pick = state.pick ?: return
-        if (state.starting) {
+        val firstFiles = attachments(state.draftKey)
+        if (state.starting || firstFiles.state.value.busy) {
             return
         }
         newSession.value = state.copy(starting = true, error = null)
@@ -1391,12 +1425,20 @@ class RealPhoneModel(
             if (!switchTo(target.machineId, under)) {
                 return@launch
             }
+            val hasFiles = firstFiles.state.value.files.isNotEmpty()
+            if (hasFiles && !firstFiles.transferTo(attachments(receipt.sessionId))) {
+                notice.value = "Couldn't move the files. They're still in the new chat draft."
+                return@launch
+            }
             saveDraft(state.draftKey, "")
+            if (hasFiles) {
+                saveDraft(receipt.sessionId, firstMessage)
+            }
             stopLoops()
             session.value = null
             screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
             startLoops()
-            if (firstMessage.isNotBlank()) {
+            if (firstMessage.isNotBlank() || hasFiles) {
                 send(firstMessage)
             }
             // Its own job, so leaving the new chat at once can't cancel the save.

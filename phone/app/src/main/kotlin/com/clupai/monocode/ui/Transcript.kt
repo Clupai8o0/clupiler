@@ -97,7 +97,7 @@ internal fun TranscriptRow(block: Block, draft: ChatDraft, canReply: (Int) -> Bo
 {
     val approval = block.approval
     when (block.role) {
-        "user" -> UserRow(block)
+        "user" -> UserRow(block, draft)
         "assistant" -> {
             val parsed = remember(block.text) { parseMarkdown(block.text) }
             MarkdownText(parsed, streaming = block.streaming, blockId = block.id, picks = draft.picks, onPick = draft::pick)
@@ -132,15 +132,18 @@ internal fun TranscriptRow(block: Block, draft: ChatDraft, canReply: (Int) -> Bo
 }
 
 @Composable
-private fun UserRow(block: Block)
+private fun UserRow(block: Block, draft: ChatDraft)
 {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    block.text,
-                    Modifier.background(Mono.SurfaceRaised, bubble).padding(horizontal = 16.dp, vertical = 11.dp),
-                )
+                if (block.attachments.isNotEmpty()) MessageFiles(block.attachments, draft.files)
+                if (block.text.isNotEmpty()) {
+                    Text(
+                        block.text,
+                        Modifier.background(Mono.SurfaceRaised, bubble).padding(horizontal = 16.dp, vertical = 11.dp),
+                    )
+                }
                 if (block.draft) {
                     Text("Draft", Modifier.padding(end = 6.dp), color = Mono.TextFaint, style = Type.Caption2)
                 }

@@ -15,7 +15,7 @@ struct ChatScreen: View {
             ChatLinkLine()
             GeometryReader { space in
                 VStack(spacing: 0) {
-                    Transcript(feed: state.feed, pick: state.composer.pick) { approval, decision in
+                    Transcript(feed: state.feed, files: state.composer.files, pick: state.composer.pick) { approval, decision in
                         guard let run = approval.runID, state.isCurrent else { return }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         state.model.approve(runId: run, requestId: approval.requestID, decision: decision)

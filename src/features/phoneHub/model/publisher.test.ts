@@ -51,6 +51,24 @@ function setup(publisher = startPublisher) {
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
 }
 
+it("rejects an attachment failure as one message and remembers the refusal for redelivery", async () => {
+  const { start, commands, dispatch, ack, request } = setup();
+  const command: HostCommand = {
+    type: "send", sessionId: "chat", commandId: "files", text: "Do not send alone",
+    attachments: [{ id: "id", name: "test", size: 1, kind: "file", mimeType: "text/plain" }],
+  };
+  commands.mockResolvedValueOnce({ commands: [command, command] });
+  const hub = start();
+  await tick();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(call => call[1] === "node.attachment")).toHaveLength(1);
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(ack).toHaveBeenCalledWith(expect.objectContaining({
+    commandId: "files", receipt: { accepted: false, error: "The Mac couldn't save all the files. Try sending again." },
+  }));
+  hub.stop();
+});
+
 it("publishes queue-only changes without inline bytes, preserving the local attachments", async () => {
   const { start, read, publish } = setup();
   const file = { id: "image", name: "image.png", kind: "image" as const, mimeType: "image/png", size: 3, data: "cG5n" };

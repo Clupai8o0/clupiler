@@ -11733,9 +11733,17 @@ function Workspace({
   );
 
   const dispatchWindowQueue = useCallback(
-    (session: Session, command: QueueCommand) => {
+    async (session: Session, command: QueueCommand) => {
       if (isMonoSession(session.id) || sessionState.session(session.id) !== session)
         return { accepted: false, error: "Open it on the Mac to answer this chat" };
+      if (command.type === "send") {
+        const { id, text, attachments, intent } = command.message;
+        if (session.blocks.some(block => block.appRequestId === id) || session.queuedMessages?.some(row => row.id === id))
+          return { accepted: true };
+        return await submitSessionRef.current(session.id, text, attachments, { appRequestId: id, followsUp: true, intent })
+          ? { accepted: true }
+          : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
+      }
       if (!session.queuedMessages?.some(row => row.id === command.id))
         return { accepted: false, error: "This message was already sent or removed" };
       if (session.sendingQueuedMessageId === command.id)
