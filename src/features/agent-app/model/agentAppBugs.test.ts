@@ -168,10 +168,14 @@ describe("bugs.report", () => {
       isMono: () => true, monoOf: () => ({ id: "helper", projects: [APP, "/work/clients/acme"] }),
     } as Partial<AgentAppHost>);
     const checkout = { ...session("c", APP), worktreeCwd: "/work/clients/acme" };
+    const habit = { ...session("h", APP), habitDelegation: { runtimeMode: "auto", clientOnly: true } } as Session;
+    const relayed = { ...session("r", APP), habitTurn: { runtimeMode: "auto", clientOnly: true } } as unknown as Session;
     for (const [source, host] of [
       [session("c", "/work/clients/acme"), hostFor()],
       [session("mono", "/monos/helper"), monoHost],
       [checkout, hostFor()],
+      [habit, hostFor()],
+      [relayed, hostFor()],
     ] as [Session, AgentAppHost][])
       expect(await call(source, "bugs.list", {}, host)).toMatchObject({ bugs: [] });
     await expect(call(checkout, "bugs.take", { id })).rejects.toThrow(/sessions in monocode/);
@@ -184,9 +188,10 @@ describe("bugs.report", () => {
     await call(session("t", "/work/clients/token"), "bugs.report", {
       title: "Leak", happened: "token=abc123secret",
     });
+    await call(session("a", "/work/clients/Big  Co"), "bugs.report", { ...BUG, title: "Big  Co tab jumps" });
     await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
     const saved = JSON.stringify(readyItems(APP));
-    for (const part of [/ibm/i, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
+    for (const part of [/ibm/i, /Big +Co/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
     expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 

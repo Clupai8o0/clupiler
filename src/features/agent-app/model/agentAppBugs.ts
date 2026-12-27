@@ -3,7 +3,7 @@ import { pathKey, projectName } from "../../../shared/lib/paths";
 import { redactSecrets } from "../../../shared/lib/redactSecrets";
 import type { ReadyItem } from "../../projectHome/model/types";
 import { projectChatsUseWorktrees } from "../../sessions/model/projectProviders";
-import { newDefaultSession, type Session } from "../../sessions/model/session";
+import { habitDelegation, newDefaultSession, type Session } from "../../sessions/model/session";
 import {
   clientProject,
   normalSession,
@@ -57,7 +57,7 @@ async function bugTarget(
   const policy = await operatorPolicy(host);
   const clients: string[] = [];
   if (
-    source.habitDelegation?.clientOnly ||
+    habitDelegation(source)?.clientOnly ||
     (await clientProject(host, policy, source.cwd, source.worktreeCwd))
   )
     clients.push(source.cwd, ...(source.worktreeCwd ? [source.worktreeCwd] : []));
@@ -73,10 +73,11 @@ async function bugTarget(
   const real = await Promise.all(
     clients.map((path) => host.canonical?.(path) ?? path),
   );
+  // MonoCode's own name stays readable, even in a report from client work.
   const others = [...new Set([...clients, ...real])].filter(
     (path) => pathKey(path) !== pathKey(project),
   );
-  return { project, client: others.length > 0, clients: others };
+  return { project, client: clients.length > 0, clients: others };
 }
 
 const CLIENT = "a client project";
@@ -194,9 +195,9 @@ export async function handleAgentBugs(
         );
       const report = {
         title: cleanText(
-          text(input.title, "title", 120).replace(/\s+/g, " "),
+          text(input.title, "title", 120),
           target.clients,
-        ),
+        ).replace(/\s+/g, " "),
         happened: text(input.happened, "happened", 8000),
         expected:
           input.expected === undefined
