@@ -185,7 +185,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "elsewhere",
     label: "Elsewhere",
-    description: "Agent sessions on this project that MonoCode didn't start, read-only.",
+    description: "Agent sessions on this project that Ringdown didn't start, read-only.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,

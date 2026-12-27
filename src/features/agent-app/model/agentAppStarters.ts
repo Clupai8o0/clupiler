@@ -195,7 +195,7 @@ async function handleProjectCreate(
     return {
       project,
       name: projectName(project),
-      note: "Created empty and added to MonoCode and to your projects. Write files with absolute paths; pass this path as project to other actions.",
+      note: "Created empty and added to Ringdown and to your projects. Write files with absolute paths; pass this path as project to other actions.",
     };
   });
 }
@@ -531,7 +531,7 @@ async function monosMake(
       : text(input.instructions, "instructions", 12_000);
   if (instructions !== undefined && source.runtimeMode !== "full-access") {
     throw new Error(
-      "Standing instructions need Full access; change this chat's permissions in MonoCode",
+      "Standing instructions need Full access; change this chat's permissions in Ringdown",
     );
   }
   const expectedSoulHash =

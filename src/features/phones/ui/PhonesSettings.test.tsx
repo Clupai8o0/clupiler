@@ -268,7 +268,7 @@ it("says to update when no computer can connect a phone", async () => {
   list = [mac, vivo, old];
   down.add(vivo.id);
   await render();
-  expect(container.textContent).toContain("Update MonoCode on your computers to connect a phone.");
+  expect(container.textContent).toContain("Update Ringdown on your computers to connect a phone.");
   expect(container.textContent).toContain("Vivobook isn't answering.");
   expect(container.textContent).not.toContain("This Mac isn't answering.");
   expect(button("Connect a phone")).toBeUndefined();
@@ -573,7 +573,7 @@ it("asks for a server, saves it, then shows a code", async () => {
   expect(details?.open).toBe(true);
   expect(document.activeElement).toBe(container.querySelector('[aria-label="Server address"]'));
   expect(container.textContent).toContain("Add your server's address first.");
-  expect(container.textContent).toContain("The address of your MonoCode server.");
+  expect(container.textContent).toContain("The address of your Ringdown server.");
   await typeInto(container.querySelector('[aria-label="Server address"]')!, "https://mine.example");
   await typeInto(container.querySelector('input[type="password"]')!, "join-key");
   await act(async () => button("Save")!.click());
@@ -594,7 +594,7 @@ it("asks for a server, saves it, then shows a code", async () => {
   expect(sent("phones.code")[0]?.params).toEqual({ allow: ["chat", "files", "edit"] });
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Connect a phone to This Mac");
   expect(document.body.textContent).toContain(
-    "Point your iPhone's camera at the code and open it in MonoCode.",
+    "Point your iPhone's camera at the code and open it in Ringdown.",
   );
 });
 
@@ -905,7 +905,7 @@ it("asks a silent computer again, and keeps one that stops answering", async () 
   able.add(mac.id);
   await render();
   expect(container.textContent).toContain("This Mac isn't answering.");
-  expect(container.textContent).not.toContain("Update MonoCode");
+  expect(container.textContent).not.toContain("Update Ringdown");
   down.clear();
   await advance(15_000);
   expect(button("Connect a phone")).toBeTruthy();
@@ -1070,7 +1070,7 @@ it("says which other computers a phone is on, and that removing it counts for th
   await render();
   await settle();
   expect(container.textContent?.match(/Also on Vivobook/g)).toHaveLength(1);
-  expect(container.textContent).toContain("Update MonoCode on Old first.");
+  expect(container.textContent).toContain("Update Ringdown on Old first.");
 
   await act(async () => button("Remove iPhone")!.click());
   expect(container.textContent).not.toContain("removed from your other computers");
@@ -1087,6 +1087,6 @@ it("says which other computers a phone is on, and that removing it counts for th
   await act(async () => checkbox("Connect phones to my other computers too")!.click());
   expect(localStorage.getItem("monocode.phoneMachines.off")).toBe("1");
   expect(dialog()).not.toContain("Your other computers");
-  expect(container.textContent).not.toContain("Update MonoCode on Old");
+  expect(container.textContent).not.toContain("Update Ringdown on Old");
   window.removeEventListener("monocode:phone-machines", changed);
 });

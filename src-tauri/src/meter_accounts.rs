@@ -1,5 +1,5 @@
 //! Slot 11b: account folders that exist only to read usage from. A
-//! "meter-only" folder (prefix `meter-`) points at a login MonoCode should show
+//! "meter-only" folder (prefix `meter-`) points at a login Ringdown should show
 //! usage for, without offering it as a usable account. This reads only the
 //! folder names and symlink targets under
 //! `<app_data_dir>/provider-accounts/<provider>/`, never a credential or a file

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sample MonoCode's direct git children on macOS. Short-lived processes can be missed."""
+"""Sample Ringdown's direct git children on macOS. Short-lived processes can be missed."""
 import argparse
 import ctypes
 import ctypes.util
@@ -11,7 +11,7 @@ import time
 from collections import Counter
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("pid", type=int, help="MonoCode app PID")
+parser.add_argument("pid", type=int, help="Ringdown app PID")
 parser.add_argument("seconds", type=float)
 args = parser.parse_args()
 if sys.platform != "darwin" or args.pid <= 0 or not 0 < args.seconds < math.inf:

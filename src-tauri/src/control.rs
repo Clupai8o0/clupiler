@@ -16,7 +16,7 @@ use crate::mcp_access::endpoint as mcp_endpoint;
 
 mod mcp;
 
-const APP_TURN_INACTIVE: &str = "MonoCode app access is inactive. The CLI works only during an active agent turn, in a project whose Operator switch is on; a sandboxed Codex thread needs /operator once. Retrying this request now will not enable access.";
+const APP_TURN_INACTIVE: &str = "Ringdown app access is inactive. The CLI works only during an active agent turn, in a project whose Operator switch is on; a sandboxed Codex thread needs /operator once. Retrying this request now will not enable access.";
 
 #[derive(Clone)]
 struct Grant {
@@ -117,7 +117,7 @@ impl Inner {
             }
             let _ = pending
                 .reply
-                .send(json!({"ok":false,"error":"MonoCode window closed"}));
+                .send(json!({"ok":false,"error":"Ringdown window closed"}));
             false
         });
         ids
@@ -326,7 +326,7 @@ fn serve(
         };
         let delivered = app.emit_to(grant.window.as_str(), "monocode-control-request", event);
         let result = if delivered.is_err() {
-            Err("MonoCode executor is unavailable".into())
+            Err("Ringdown executor is unavailable".into())
         } else {
             rx.recv_timeout(Duration::from_secs(35))
                 .map_err(|_| "Control request timed out. Retry with the same request ID.".into())

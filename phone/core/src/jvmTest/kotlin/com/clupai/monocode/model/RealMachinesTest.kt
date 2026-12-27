@@ -18,7 +18,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * One scan against a real relay and real engines, with a MonoCode window passing on the codes of the others. Runs only with
+ * One scan against a real relay and real engines, with a Ringdown window passing on the codes of the others. Runs only with
  * the first engine's link in MONOCODE_CONNECT_ALL and the number of engines in MONOCODE_CONNECT_COUNT. With a path in
  * MONOCODE_CONNECT_AGAIN the phone is removed in between: the file appears then, with a new link of the first engine.
  */

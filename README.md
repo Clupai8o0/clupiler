@@ -11,7 +11,7 @@
 Ringdown runs Claude Code, Codex and your other coding agents side by side on your Mac. When one stops to ask you something, you answer it there or from your phone. It uses the plans you already pay for and sells no tokens.
 
 > [!NOTE]
-> Ringdown is a personal fork of [MonoCode](https://github.com/hardbeat920/monocode) by Nick. MonoCode's own work has moved on to a new version 2; this fork carries on from version 1. "Ringdown" is the name of the fork. Inside, the app still calls itself MonoCode.
+> Ringdown is a personal fork of [MonoCode](https://github.com/hardbeat920/monocode) by Nick. MonoCode's own work has moved on to a new version 2; this fork carries on from version 1.
 
 ## What this fork adds
 

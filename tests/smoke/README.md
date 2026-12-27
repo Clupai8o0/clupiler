@@ -1,6 +1,6 @@
 # Smoke scripts
 
-Run a JSON script against a debug **MonoCode Smoke** build (`com.monocode.smoke` data dir).
+Run a JSON script against a debug **Ringdown Smoke** build (`com.monocode.smoke` data dir).
 
 ## Run
 

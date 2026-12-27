@@ -97,7 +97,7 @@ beforeEach(() => {
         createdAt: 1000,
       },
     ],
-    command: "/Applications/MonoCode.app/Contents/MacOS/monocode",
+    command: "/Applications/Ringdown.app/Contents/MacOS/monocode",
     endpointFile: "/Users/me/Library/Application Support/monocode/mcp.endpoint",
   };
   logEntries = [

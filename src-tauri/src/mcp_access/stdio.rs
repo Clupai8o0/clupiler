@@ -339,7 +339,7 @@ pub fn handle_line(line: &str, forward: &mut Forward<'_>) -> Option<Value> {
                             .collect();
                         rpc_result(id, json!({"tools": tools}))
                     }
-                    Err(_) => rpc_error(id, -32603, "Invalid MCP client level from MonoCode"),
+                    Err(_) => rpc_error(id, -32603, "Invalid MCP client level from Ringdown"),
                 },
                 Err(error) => rpc_error(id, -32603, &error),
             },
@@ -367,10 +367,10 @@ pub(super) fn forward_to_app(
     request_id: &str,
 ) -> Result<Value, String> {
     let endpoint = std::fs::read_to_string(endpoint_file)
-        .map_err(|_| "MonoCode isn't running, or its MCP endpoint is unavailable")?;
+        .map_err(|_| "Ringdown isn't running, or its MCP endpoint is unavailable")?;
     let (address, key) = endpoint::parse(&endpoint)?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
-        .map_err(|_| "MonoCode isn't running. Open it and try again.")?;
+        .map_err(|_| "Ringdown isn't running. Open it and try again.")?;
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
@@ -392,7 +392,7 @@ pub(super) fn forward_to_app(
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => REQUEST_TIMEOUT.to_owned(),
             _ => e.to_string(),
         })?;
-    let reply: Value = serde_json::from_str(&line).map_err(|_| "Bad reply from MonoCode")?;
+    let reply: Value = serde_json::from_str(&line).map_err(|_| "Bad reply from Ringdown")?;
     if reply.get("ok").and_then(Value::as_bool) == Some(false) {
         return Err(reply["error"]
             .as_str()
@@ -407,7 +407,7 @@ pub fn run_stdio() -> i32 {
         std::env::var("MONOCODE_MCP_TOKEN"),
         std::env::var("MONOCODE_MCP_ENDPOINT_FILE"),
     ) else {
-        eprintln!("monocode mcp needs MONOCODE_MCP_TOKEN and MONOCODE_MCP_ENDPOINT_FILE. Copy its config from Settings > MCP in MonoCode.");
+        eprintln!("monocode mcp needs MONOCODE_MCP_TOKEN and MONOCODE_MCP_ENDPOINT_FILE. Copy its config from Settings > MCP in Ringdown.");
         return 2;
     };
     let mut forward = |action: &str, input: Value, id: &str| {

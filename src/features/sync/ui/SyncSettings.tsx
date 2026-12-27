@@ -32,7 +32,7 @@ export function SyncSettings({ Row, Toggle, Select }: Controls) {
         )}
       </Row>
       <Row label={enabled ? "Sync is on" : "Sync is off"}
-        description={enabled ? "Checks when you open or return to MonoCode. Saves changes automatically." : undefined}>
+        description={enabled ? "Checks when you open or return to Ringdown. Saves changes automatically." : undefined}>
         <Toggle label="Sync" on={enabled} disabled={!paired && !enabled}
           onChange={on => configureSync(machineId, on)} />
       </Row>

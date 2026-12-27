@@ -529,7 +529,7 @@ it("creates a missing row, then keeps it across failures", async () => {
   expect(cached.rows[0]).toMatchObject({ key, title: "Pairs", status: "Done" });
   for (const [status, error] of [
     [401, "Notion token is not valid. Connect again in Settings."],
-    [404, "Share the Learn progress database with the MonoCode connection in Notion."],
+    [404, "Share the Learn progress database with the Ringdown connection in Notion."],
     [503, "Notion is offline. Showing the last copy."],
   ] as const) {
     app.request.mockResolvedValueOnce({ status, body: {} });

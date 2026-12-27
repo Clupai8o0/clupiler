@@ -147,7 +147,7 @@ private fun NoChats(feed: Feed)
 
 internal fun machineNotes(machines: List<FeedMachine>): List<String> = buildList {
     for (machine in machines.filter { it.outdated }) {
-        add("MonoCode on ${machine.name} needs an update before its chats show here.")
+        add("Ringdown on ${machine.name} needs an update before its chats show here.")
     }
     for (machine in machines.filter { it.link == Link.Unauthorized }) {
         add("${machine.name} no longer lets this phone in. Connect it again with a new code.")

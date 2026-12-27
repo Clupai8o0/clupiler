@@ -5,7 +5,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "Background work stopped when MonoCode quit",
+      "text": "Background work stopped when Ringdown quit",
       "timeout": 15000
     },
     {

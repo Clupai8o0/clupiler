@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { operatorNote } from "./operatorNote";
 
 describe("operatorNote", () => {
-  const cli = "'/Applications/MonoCode.app/Contents/MacOS/monocode' app";
+  const cli = "'/Applications/Ringdown.app/Contents/MacOS/monocode' app";
 
   it("advertises project Mono setup only in ordinary sessions", () => {
     for (const reason of ["default", "command"] as const) {

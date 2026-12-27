@@ -49,7 +49,7 @@ class ChatFeed(
     /** Null until the first list ever arrives. */
     val state: StateFlow<MachineChats?> = current.asStateFlow()
     val link: StateFlow<Link> = connection.asStateFlow()
-    /** The machine's MonoCode is too old to have this list. */
+    /** The machine's Ringdown is too old to have this list. */
     val outdated: StateFlow<Boolean> = old.asStateFlow()
 
     internal fun restore(saved: MachineChats)

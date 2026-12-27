@@ -73,7 +73,7 @@ function schemaVersion(db: DatabaseSync, latest: number): number {
   const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
   if (version > latest) {
     throw new Error(
-      `This database was written by a newer MonoCode engine (schema ${version}, this engine knows up to ${latest}). Update this engine instead of downgrading.`,
+      `This database was written by a newer Ringdown engine (schema ${version}, this engine knows up to ${latest}). Update this engine instead of downgrading.`,
     );
   }
   return version;

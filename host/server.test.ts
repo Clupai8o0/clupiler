@@ -286,7 +286,7 @@ describe("remote host API", () => {
     }
   });
   it("offers background orchestration only when started with the app's CLI path", async () => {
-    const s = await setup(["codex"], "/test/MonoCode");
+    const s = await setup(["codex"], "/test/Ringdown");
     const descriptor = (await s.call("environment.describe")).value.result;
     expect(descriptor.capabilities).toContain("sessions.orchestrate");
   });

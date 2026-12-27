@@ -104,7 +104,7 @@ export async function undoRewind(
 /** The note the next send carries after a rewind. */
 export function rewindNote(messageNumber: number): string {
   return (
-    `[Note from MonoCode: the user rewound the project files to how they were ` +
+    `[Note from Ringdown: the user rewound the project files to how they were ` +
     `just before their message ${messageNumber}. Changes made after that point ` +
     `are gone from disk. Re-read any file before editing it.]`
   );

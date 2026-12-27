@@ -393,7 +393,7 @@ export async function spawnChild(
   exitHandlers.get(sessionId)?.(exited.code);
 }
 
-/** The MonoCode session whose CLI runs as `pid` in this window, if any. */
+/** The Ringdown session whose CLI runs as `pid` in this window, if any. */
 export function sessionIdForPid(pid: number): string | undefined
 {
   for (const [sessionId, known] of livePid) {
@@ -638,7 +638,7 @@ export function inspectHarnessBinary(
   });
 }
 
-/** Runs the CLI's own self-update against the binary MonoCode uses. */
+/** Runs the CLI's own self-update against the binary Ringdown uses. */
 export async function updateHarnessCli(
   provider: ConfigurableBinaryProvider,
 ): Promise<void> {

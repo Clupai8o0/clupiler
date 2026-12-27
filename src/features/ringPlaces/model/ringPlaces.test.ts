@@ -200,8 +200,8 @@ it.each<[RingStatus["reason"], RingStatus["permission"], string]>([
   ["away", "granted", "Silent: not at a saved place. Banners still show."],
   ["noPlaces", "unknown", "Ringing: no saved places yet."],
   ["denied", "off", "Ringing: Location Services are off on this Mac."],
-  ["denied", "denied", "Ringing: location is off for MonoCode."],
-  ["noFix", "prompt", "Ringing until you allow location for MonoCode."],
+  ["denied", "denied", "Ringing: location is off for Ringdown."],
+  ["noFix", "prompt", "Ringing until you allow location for Ringdown."],
   ["noFix", "granted", "Ringing: finding where you are…"],
 ])("explains %s with permission %s", (reason, permission, sentence) => {
   expect(ringSentence({ ...home, reason, permission })).toBe(sentence);

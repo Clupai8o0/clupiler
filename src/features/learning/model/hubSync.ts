@@ -311,7 +311,7 @@ function syncError(error: unknown): string
 {
   const message = String(error);
   if (/unsupported host method/i.test(message)) {
-    return "Update MonoCode on the hub to sync Learn.";
+    return "Update Ringdown on the hub to sync Learn.";
   }
   if (/2 MB/i.test(message)) {
     return "Learn has more data than the hub can store. Your answers are saved here.";

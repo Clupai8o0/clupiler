@@ -163,7 +163,7 @@ function CreatedClientCard({
         </p>
         <p className="mt-0.5 text-[12px] text-content/55">
           The token is shown only this once. Keep it out of anything you share.
-          MonoCode has to be running for calls to work.
+          Ringdown has to be running for calls to work.
         </p>
       </div>
       {(
@@ -193,7 +193,7 @@ function CreatedClientCard({
   );
 }
 
-/** Settings > MCP: manage outside agents reaching MonoCode over MCP. */
+/** Settings > MCP: manage outside agents reaching Ringdown over MCP. */
 export function McpAccessSection({
   recents = [],
 }: {
@@ -357,7 +357,7 @@ export function McpAccessSection({
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-content">Outside agents</h2>
           <p className="mt-1 max-w-[62ch] text-xs leading-relaxed text-content/55">
-            Let outside agents like Codex CLI or Claude Code reach your MonoCode
+            Let outside agents like Codex CLI or Claude Code reach your Ringdown
             sessions and learning plans over MCP.
           </p>
         </div>

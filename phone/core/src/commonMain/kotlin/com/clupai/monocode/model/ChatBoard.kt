@@ -33,7 +33,7 @@ data class FeedMachine(
     val id: String,
     val name: String,
     val link: Link,
-    /** Its MonoCode has to be updated before its chats show here. */
+    /** Its Ringdown has to be updated before its chats show here. */
     val outdated: Boolean,
     /** False until its chats were read once, now or on an earlier day. */
     val loaded: Boolean,

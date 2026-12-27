@@ -68,7 +68,7 @@ export function useSyncStatus() {
 
 function message(error: unknown) {
   const text = String(error);
-  if (/unsupported host method/i.test(text)) return "Update MonoCode on the hub to use sync.";
+  if (/unsupported host method/i.test(text)) return "Update Ringdown on the hub to use sync.";
   if (/2 MB|too large/i.test(text)) return "The profile exceeds 2 MB. Shorten the Mono instructions and try again.";
   if (/Invalid sync|SyntaxError/.test(text)) return "The hub returned an unreadable profile. Check its version.";
   if (/Unsafe sync/.test(text)) return "Check your groups and Mono instructions for client names, private paths or unsupported values.";

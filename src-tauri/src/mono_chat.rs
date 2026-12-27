@@ -243,11 +243,11 @@ pub fn mono_menu_bar_set_visible(app: AppHandle, visible: bool) -> Result<(), St
 }
 
 fn menu_bar_icon() -> Result<tauri::image::Image<'static>, png::DecodingError> {
-    // Use the original monochrome mark, not the padded/shaded Dock tile.
+    // Use the plain white bell, not the coloured Dock tile.
     // tray-icon sizes images to 18pt on macOS. Remove the Dock padding, then
     // leave a 1pt margin so the mark itself is a slightly quieter 16pt.
     let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!(
-        "../macos/AppIcon.icon/Assets/icon.png"
+        "../macos/menu-bar.png"
     )))
     .read_info()?;
     let mut mask = vec![0; reader.output_buffer_size().unwrap()];
@@ -294,7 +294,7 @@ fn menu(
     let mut builder = MenuBuilder::new(app).item(&header).separator();
     if monos.is_empty() {
         let empty =
-            MenuItemBuilder::with_id("mono-chat-empty", "Create a Mono in MonoCode to chat here")
+            MenuItemBuilder::with_id("mono-chat-empty", "Create a Mono in Ringdown to chat here")
                 .enabled(false)
                 .build(app)?;
         builder = builder.item(&empty);
@@ -951,7 +951,7 @@ mod tests {
             *occupied_rows.first().unwrap(),
             height - occupied_rows.last().unwrap() - 1
         );
-        // The terminal cutout and space around the orbit remain transparent.
+        // The space around the bell stays transparent.
         assert!(icon
             .rgba()
             .as_chunks::<4>()

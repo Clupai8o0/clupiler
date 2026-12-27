@@ -516,7 +516,7 @@ describe("Settings skill preview", () => {
     expect(
       container
         .querySelector(
-          '[aria-label="Include Personal guide in MonoCode catalog"]',
+          '[aria-label="Include Personal guide in Ringdown catalog"]',
         )
         ?.getAttribute("aria-checked"),
     ).toBe("false");

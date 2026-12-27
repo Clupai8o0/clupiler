@@ -35,7 +35,7 @@ extension PhoneModel {
     {
         let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: link), url.scheme == "monocode", url.host == "connect" || url.host == "pair" else {
-            showNotice(message: "That isn't a MonoCode code.")
+            showNotice(message: "That isn't a Ringdown code.")
             return
         }
         (self as? RealPhoneModel)?.receive(url)

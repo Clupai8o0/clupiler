@@ -86,7 +86,7 @@ struct ProjectsScreen: View {
             VStack(spacing: 6) {
                 Text("No projects yet")
                     .font(.title3.weight(.semibold))
-                Text(mayAdd ? "Add one with the plus button." : "Add one in MonoCode on your computer.")
+                Text(mayAdd ? "Add one with the plus button." : "Add one in Ringdown on your computer.")
                     .font(.subheadline)
                     .foregroundStyle(Mono.textMuted)
             }

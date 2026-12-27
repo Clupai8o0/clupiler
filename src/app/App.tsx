@@ -1421,7 +1421,7 @@ const NO_TITLE_TABS: [] = [];
 
 /** Native sheet. `window.confirm` is swallowed when a macOS menu accelerator fires. */
 function confirmDiscardUnsaved(message: string): Promise<boolean> {
-  return ask(message, { title: "MonoCode", kind: "warning" });
+  return ask(message, { title: "Ringdown", kind: "warning" });
 }
 
 function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
@@ -3712,7 +3712,7 @@ function Workspace({
     if (!document) {
       void message(
         "Release notes for this version are not available in this build.",
-        { title: "MonoCode" },
+        { title: "Ringdown" },
       );
       return;
     }
@@ -6206,7 +6206,7 @@ function Workspace({
         void loadRemoteWorker(environmentId, id).then((worker) => {
           onSelectRemoteSession(worker.project.key, id, worker);
           if (review) showRightPanel("changes");
-        }).catch(() => message("Could not open the remote worker.", { title: "MonoCode" }));
+        }).catch(() => message("Could not open the remote worker.", { title: "Ringdown" }));
         return;
       }
       if (!focusOpenSession(id)) void onSelectHistorySession(id);
@@ -6935,7 +6935,7 @@ function Workspace({
           } catch (error) {
             void message(
               `The session was deleted. Its worktree was kept.\n\n${String(error)}\n\nYou can manage it in Settings → Worktrees.`,
-              { title: "MonoCode", kind: "warning" },
+              { title: "Ringdown", kind: "warning" },
             );
           }
         }
@@ -6946,7 +6946,7 @@ function Workspace({
         noteArchiveRefusal(sessionId, detail);
         if (quiet) return false;
         void message(`Could not ${mode} this conversation.\n\n${detail}`, {
-          title: "MonoCode",
+          title: "Ringdown",
           kind: "error",
         });
         return false;
@@ -6991,7 +6991,7 @@ function Workspace({
         void message(
           `Could not unarchive this conversation.\n\n${String(error)}`,
           {
-            title: "MonoCode",
+            title: "Ringdown",
             kind: "error",
           },
         );
@@ -7123,7 +7123,7 @@ function Workspace({
           void refreshHistory(sidebarCwd);
           void message(
             `Could not update this conversation's GitHub link.\n\n${String(error)}`,
-            { title: "MonoCode", kind: "error" },
+            { title: "Ringdown", kind: "error" },
           );
         },
       );
@@ -7166,7 +7166,7 @@ function Workspace({
     deleteConfirmationPending.current = true;
     try {
       return await ask(`Delete ${target}? This can’t be undone.`, {
-        title: "MonoCode",
+        title: "Ringdown",
         kind: "warning",
       });
     } finally {
@@ -7199,7 +7199,7 @@ function Workspace({
       const { name } = monoLook(mono);
       const confirmed = await ask(
         `Delete ${name}? Its conversation will be deleted and its habits stop. This can’t be undone.`,
-        { title: "MonoCode", kind: "warning" },
+        { title: "Ringdown", kind: "warning" },
       );
       if (!confirmed) return;
       if (mono.sessionId) {
@@ -8694,7 +8694,7 @@ function Workspace({
       const monoFirstTurn = mono && sessionFirstTurn;
       const promptText = operatorCommand.matched
         ? operatorCommand.text.trim() ||
-          "Explain what you can do in MonoCode with the app CLI."
+          "Explain what you can do in Ringdown with the app CLI."
         : submittedText;
       const rawCommand =
         !operatorCommand.matched &&
@@ -9896,7 +9896,7 @@ function Workspace({
           }
           if (broughtBack && !rawCommand) {
             appContext.push(
-              `<restored_folder>\nThis chat's working folder had been deleted outside the app. MonoCode recreated it from the branch ${broughtBack}. Edits that were never committed, and ignored files such as node_modules, are not in it. Check the files before relying on earlier work.\n</restored_folder>`,
+              `<restored_folder>\nThis chat's working folder had been deleted outside the app. Ringdown recreated it from the branch ${broughtBack}. Edits that were never committed, and ignored files such as node_modules, are not in it. Check the files before relying on earlier work.\n</restored_folder>`,
             );
           }
           // Slot 6b: handbacks from sessions this one started, since the
@@ -14661,7 +14661,7 @@ function Workspace({
           source.orchestrationLeadId ||
           orchestrator.run(source.id)
         )
-          throw new Error("This session cannot use the MonoCode app CLI");
+          throw new Error("This session cannot use the Ringdown app CLI");
         const key = `${source.id}:${payload.requestId}`;
         const signature = JSON.stringify([payload.action, payload.input]);
         // Recheck access even if a habit retries after a policy change.

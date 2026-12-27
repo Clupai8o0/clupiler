@@ -244,7 +244,7 @@ fn starter_commit(scratch: &Path) -> io::Result<()> {
             )
             .args([
                 "-c",
-                "user.name=MonoCode",
+                "user.name=Ringdown",
                 "-c",
                 "user.email=learn@localhost",
             ])

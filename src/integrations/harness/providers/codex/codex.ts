@@ -624,7 +624,7 @@ async function ensureLive(
     await rpc.request("initialize", {
       clientInfo: {
         name: "monocode",
-        title: "MonoCode",
+        title: "Ringdown",
         version: "0.1.0",
       },
       capabilities: {

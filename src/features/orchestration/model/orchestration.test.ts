@@ -23,7 +23,7 @@ function setup() {
     }),
     load: vi.fn(async (id: string) => saved.get(id) ?? null),
     enable: vi.fn(
-      async () => "/Applications/MonoCode.app/Contents/MacOS/monocode",
+      async () => "/Applications/Ringdown.app/Contents/MacOS/monocode",
     ),
     disable: vi.fn(async () => {}),
     scopes: vi.fn(async (cwd: string, files: string[]) =>
@@ -1479,9 +1479,9 @@ describe("local orchestration", () => {
   });
   it("quotes the control path only when the shell needs it", () => {
     expect(
-      shellPath("/Applications/MonoCode.app/Contents/MacOS/monocode"),
-    ).toBe("/Applications/MonoCode.app/Contents/MacOS/monocode");
-    expect(shellPath("/Users/a b/MonoCode")).toBe("'/Users/a b/MonoCode'");
+      shellPath("/Applications/Ringdown.app/Contents/MacOS/monocode"),
+    ).toBe("/Applications/Ringdown.app/Contents/MacOS/monocode");
+    expect(shellPath("/Users/a b/Ringdown")).toBe("'/Users/a b/Ringdown'");
     expect(shellPath("C:/Program Files/MonoCode/monocode.exe")).toBe(
       '"C:/Program Files/MonoCode/monocode.exe"',
     );
@@ -1489,9 +1489,9 @@ describe("local orchestration", () => {
       "C:\\Tools\\monocode.exe",
     );
     // A backslash escapes in a POSIX shell, so bare would rewrite the path.
-    expect(shellPath("/Users/a\\b/MonoCode")).toBe("'/Users/a\\b/MonoCode'");
-    expect(shellPath("/Users/it's/MonoCode")).toBe(
-      "'/Users/it'\\''s/MonoCode'",
+    expect(shellPath("/Users/a\\b/Ringdown")).toBe("'/Users/a\\b/Ringdown'");
+    expect(shellPath("/Users/it's/Ringdown")).toBe(
+      "'/Users/it'\\''s/Ringdown'",
     );
   });
   it("treats an action named after an Object member as unknown", async () => {

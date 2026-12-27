@@ -37,7 +37,7 @@ const CSTACK = `# Roadmap
 
 | # | Change | Why | Size |
 |---|---|---|---|
-| 1 | Interfaces doc | MonoCode parses these | M |
+| 1 | Interfaces doc | Ringdown parses these | M |
 | 2 | Find claims.py | Fixed path today | S |
 `;
 
@@ -328,7 +328,7 @@ const x = 1;
     ]);
   });
 
-  it("parses MonoCode slot 13 row with status note and semicolon checks", () => {
+  it("parses Ringdown slot 13 row with status note and semicolon checks", () => {
     const md = `| Phase | What | Done when | Status |
 |---|---|---|---|
 | 13 Project home and panes | Project home ... | The plan's phases show on project home; checklist steps set by an agent show beside its chat | Not started (build order 6, set 9 Dec) |

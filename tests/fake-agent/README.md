@@ -4,11 +4,11 @@ Deterministic, offline fakes for Claude stream-JSON, Codex app-server and
 the ACP protocols used by Antigravity, Grok Build and Cursor. They use Node 20+
 with no package dependencies.
 
-## Use in MonoCode
+## Use in Ringdown
 
 In Settings → Providers, set the provider's **CLI path** to the absolute path of
 `tests/fake-agent/fake-claude.mjs` or `tests/fake-agent/fake-codex.mjs`, save, and
-restart MonoCode (binary paths are read at startup). Start a fresh conversation
+restart Ringdown (binary paths are read at startup). Start a fresh conversation
 with that provider. The scripts are executable and accept the app's CLI arguments.
 Node must be on the app process's `PATH` for the `/usr/bin/env node` shebang.
 

@@ -102,7 +102,7 @@ fun ProjectsScreen(ui: PhoneUi, bottom: Dp)
 }
 
 internal fun noProjectsText(mayAdd: Boolean): String =
-    if (mayAdd) "Add one with the plus button." else "Add one in MonoCode on your computer."
+    if (mayAdd) "Add one with the plus button." else "Add one in Ringdown on your computer."
 
 /** As wide as the list itself, past the [by] its content is set in from each side. */
 private fun Modifier.pastEdges(by: Dp): Modifier = layout { content, constraints ->

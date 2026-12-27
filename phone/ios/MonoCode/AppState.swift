@@ -112,7 +112,7 @@ final class AppState: ObservableObject {
         board = FeedState(model.feed.value)
         screen = model.screen.value
         projects = model.projects.value
-        hostName = model.host.value?.name.nonBlank ?? "MonoCode"
+        hostName = model.host.value?.name.nonBlank ?? "Ringdown"
         machines = model.machines.value
         places = model.feed.value.projects.map(WorkPlace.init)
         link = model.link.value
@@ -136,7 +136,7 @@ final class AppState: ObservableObject {
             if state.places != places { state.places = places }
         }
         observe(model.projects) { $0.projects = $1 }
-        observe(model.host) { $0.hostName = $1?.name.nonBlank ?? "MonoCode" }
+        observe(model.host) { $0.hostName = $1?.name.nonBlank ?? "Ringdown" }
         observe(model.machines) { $0.machines = $1 }
         observe(model.link) { $0.link = $1 }
         observe(model.sessions) { state, rows in

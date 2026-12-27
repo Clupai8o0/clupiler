@@ -171,7 +171,7 @@ function continuedPastEffortLine(text: string): boolean {
 
 /**
  * On a raise the effort gate tells the model to end its reply on the line, so
- * MonoCode can raise the effort and send the turn on at once. True only when
+ * Ringdown can raise the effort and send the turn on at once. True only when
  * it did: no work before the line's block, nothing after it but reasoning (an
  * interrupt note counts as something), and no text after the line itself: a
  * short finished answer ("No findings.") must not be run again.

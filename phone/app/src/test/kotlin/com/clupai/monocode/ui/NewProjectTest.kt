@@ -89,7 +89,7 @@ class NewProjectTest
         assertFalse(ui.addingProject)
         assertEquals(made.project.id, (model.screen.value as Screen.Sessions).project.id)
         assertEquals("Add one with the plus button.", noProjectsText(mayAdd = true))
-        assertEquals("Add one in MonoCode on your computer.", noProjectsText(mayAdd = false))
+        assertEquals("Add one in Ringdown on your computer.", noProjectsText(mayAdd = false))
     }
 
     @Test

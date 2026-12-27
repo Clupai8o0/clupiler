@@ -281,7 +281,7 @@ export function ConnectPhoneDialog({
           Connect a phone to {computerName}
         </h3>
         <p className="mt-1.5 text-center text-[12px] leading-relaxed text-content/50">
-          Point your iPhone's camera at the code and open it in MonoCode.
+          Point your iPhone's camera at the code and open it in Ringdown.
           {others ? " Your other computers connect too, once they are on." : null}
         </p>
 

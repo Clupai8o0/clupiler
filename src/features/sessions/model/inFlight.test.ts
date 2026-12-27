@@ -322,7 +322,7 @@ describe("background work at quit", () => {
       }),
     );
     const note =
-      "Background work stopped when MonoCode quit: Builder A; Builder B; Builder C; Builder D; and 2 more.";
+      "Background work stopped when Ringdown quit: Builder A; Builder B; Builder C; Builder D; and 2 more.";
     expect(marked.blocks[marked.blocks.length - 1]).toMatchObject({
       role: "system",
       notice: "interrupt",
@@ -344,7 +344,7 @@ describe("background work at quit", () => {
         {
           id: "s1",
           role: "system",
-          text: "Background work stopped when MonoCode quit: x.",
+          text: "Background work stopped when Ringdown quit: x.",
         },
       ],
     });
@@ -352,7 +352,7 @@ describe("background work at quit", () => {
     expect(continuePrompt(status)).toBe(CONTINUE_PROMPT);
     expect(
       isContinuePrompt(
-        "Background work stopped when MonoCode quit: x. Why do I see this?",
+        "Background work stopped when Ringdown quit: x. Why do I see this?",
       ),
     ).toBe(false);
   });
@@ -371,7 +371,7 @@ describe("background work at quit", () => {
       );
     const finished = after(5);
     expect(finished.blocks[finished.blocks.length - 1]?.text).toBe(
-      "Background work stopped when MonoCode quit.",
+      "Background work stopped when Ringdown quit.",
     );
     expect(canAutoContinue(finished)).toBe(true);
     expect(continuePrompt(finished)).toBe(BACKGROUND_CONTINUE_PROMPT);
@@ -385,7 +385,7 @@ describe("background work at quit", () => {
       }),
     );
     expect(marked.blocks[marked.blocks.length - 1]?.text).toBe(
-      "Background work stopped when MonoCode quit: GPT-6.1 Sol.",
+      "Background work stopped when Ringdown quit: GPT-6.1 Sol.",
     );
   });
 

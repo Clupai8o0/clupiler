@@ -171,44 +171,27 @@ for (const id of ["omp", "antigravity"]) {
     cpSync(join(here, `../ios/MonoCode/Assets.xcassets/harness-${id}.imageset/${id}@3x.png`), join(pictures, `harness_${id}.png`));
 }
 
-// MARK: The app's own icon, measured on icon-1024.png
+// MARK: The app's own icon, the same bell as scripts/brand-icons.py
 
-const squares = [
-    [313, 144, "FFCCCCCC"], [544, 144, "FFB3B3B3"], [713, 313, "FF999999"], [713, 544, "FF808080"],
-    [544, 713, "FF666666"], [313, 713, "FF4D4D4D"], [144, 544, "FF333333"], [144, 313, "FFFFFFFF"], [428, 428, "FFFFFFFF"],
-];
-const prompt = `            <path
-                android:pathData="M476,480C476,480 505,500 505,507.500C505,515 476,535 476,535M513,544H549"
-                android:strokeColor="#FF000000"
-                android:strokeWidth="13"
-                android:strokeLineCap="round"
-                android:strokeLineJoin="round" />`;
+const bell = [[3, 0, 2, 1], [2, 1, 4, 1], [1, 2, 6, 3], [0, 5, 8, 1], [3, 7, 2, 1]];
 
-function mark(fill, more = "")
+function mark(color)
 {
-    // A launcher may cut the icon to a circle 66 wide, so the squares stay inside that.
-    const scale = 0.0785;
-    const shapes = squares.map(([x, y, color]) => `            <path
-                android:pathData="M${x},${y}h169v169h-169z"
-                android:fillColor="#${fill(color)}" />`);
-    return `    <group
-        android:scaleX="${scale}"
-        android:scaleY="${scale}"
-        android:translateX="${54 - 512.5 * scale}"
-        android:translateY="${54 - 512.5 * scale}">
-${shapes.join("\n")}
-${more}
-    </group>`.replace(/^ {12}(?=<path)/gm, "        ").replace(/^ {16}(?=android)/gm, "            ").replace(/\n\n/g, "\n");
+    // A launcher may cut the icon to a circle 66 wide, so the bell stays inside that.
+    const cell = 5.25;
+    const start = 54 - 4 * cell;
+    return bell.map(([x, y, w, h]) => `    <path
+        android:pathData="M${start + x * cell},${start + y * cell}h${w * cell}v${h * cell}h-${w * cell}z"
+        android:fillColor="#${color}" />`).join("\n");
 }
 
-writeFileSync(join(drawable, "ic_launcher_foreground.xml"), vector(108, [108, 108], mark(color => color, prompt)));
+writeFileSync(join(drawable, "ic_launcher_foreground.xml"), vector(108, [108, 108], mark("FF1D1A14")));
 // Themed icons only use how solid each spot is.
-writeFileSync(join(drawable, "ic_launcher_monochrome.xml"),
-    vector(108, [108, 108], mark(color => `${color.slice(2, 4) === "33" ? "4D" : color.slice(2, 4)}FFFFFF`)));
+writeFileSync(join(drawable, "ic_launcher_monochrome.xml"), vector(108, [108, 108], mark("FFFFFFFF")));
 mkdirSync(join(res, "mipmap-anydpi"), { recursive: true });
 writeFileSync(join(res, "mipmap-anydpi/ic_launcher.xml"), `${NOTE}
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/black" />
+    <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
     <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

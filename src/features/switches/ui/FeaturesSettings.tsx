@@ -127,7 +127,7 @@ function InputRow({
 export function FeaturesSettings() {
   const descriptions: Record<string, string> = {
     Providers:
-      "Optional agent CLIs. Turning one off unregisters it until you restart MonoCode.",
+      "Optional agent CLIs. Turning one off unregisters it until you restart Ringdown.",
     Integrations: "Inbox providers you connect in Settings → Inbox.",
     Workspace: "Workspace panels and background work.",
   };

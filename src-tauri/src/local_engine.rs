@@ -30,7 +30,7 @@ pub const LOCAL_ENGINE_MACHINE_NAME: &str = "This Mac · background";
 /// before the engine registered itself is read again.
 pub const LOCAL_ENGINE_STATUS_EVENT: &str = "monocode:local-engine-status";
 pub const LOCAL_ENGINE_DIED_EVENT: &str = "monocode:local-engine-died";
-const PAIR_DEVICE_NAME: &str = "MonoCode app";
+const PAIR_DEVICE_NAME: &str = "Ringdown app";
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const WATCH_BACKOFF_INITIAL_SECS: u64 = 2;
 const WATCH_BACKOFF_MAX_SECS: u64 = 30;

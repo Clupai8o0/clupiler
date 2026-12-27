@@ -17,7 +17,7 @@ let root: Root;
 let sessions: Session[];
 const deleted = vi.fn();
 const removeWorktree = vi.fn(() => ({ projectCwd: "/tmp/project", sessionIds: [] }));
-const warning = { title: "MonoCode", kind: "warning" };
+const warning = { title: "Ringdown", kind: "warning" };
 const tree = { path: "/tmp/feature", branch: "mc/feature", sessionIds: [] };
 
 beforeEach(async () => {

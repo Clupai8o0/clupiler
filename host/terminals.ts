@@ -54,7 +54,7 @@ function shellEnv(shell: string): NodeJS.ProcessEnv {
   return {
     LANG: "en_US.UTF-8",
     ...Object.fromEntries(kept.flatMap((name) => process.env[name] ? [[name, process.env[name]]] : [])),
-    SHELL: shell, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "MonoCode",
+    SHELL: shell, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Ringdown",
   };
 }
 

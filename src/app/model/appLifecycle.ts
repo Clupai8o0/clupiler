@@ -222,7 +222,7 @@ export async function askQuitConfirmation(
     quitDialogOpen = true;
     try {
       confirmed = await ask(quitWhileBusyMessage(inFlight), {
-        title: "MonoCode",
+        title: "Ringdown",
         kind: "warning",
         okLabel: "Quit",
       });
@@ -262,7 +262,7 @@ export async function closeBusyWindow(): Promise<void> {
     ) {
       const ok = await ask(
         "Close this window and stop its running chats? Other windows will stay open.",
-        { title: "MonoCode", kind: "warning", okLabel: "Close window" },
+        { title: "Ringdown", kind: "warning", okLabel: "Close window" },
       );
       if (!ok) return;
     }
@@ -462,8 +462,8 @@ export async function confirmReload(
   hasUnsavedFiles: boolean,
 ): Promise<boolean> {
   if (!hasUnsavedFiles) return true;
-  return ask("Reload MonoCode and discard unsaved changes?", {
-    title: "MonoCode",
+  return ask("Reload Ringdown and discard unsaved changes?", {
+    title: "Ringdown",
     kind: "warning",
     okLabel: "Reload",
   });

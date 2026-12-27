@@ -107,7 +107,7 @@ describe("account health", () => {
     expect(rows.map((row) => row.id)).toEqual(["setup:policy", "signedOut:claude:work", "setup:missing:grok", "setup:snapshot"]);
     expect(rows[0]).toMatchObject({
       severity: 2, title: "The agent rules file can't be read", fix: { type: "settings", section: "agents" },
-      detail: "MonoCode is using the built-in rules. Fix or delete rules.json. " + "x".repeat(120),
+      detail: "Ringdown is using the built-in rules. Fix or delete rules.json. " + "x".repeat(120),
     });
     expect(rows[2]).toMatchObject({
       severity: 1, title: "Grok is in your model roles but isn't installed", fix: { type: "settings", section: "models" },

@@ -139,7 +139,7 @@ internal fun NewProjectSheet(ui: PhoneUi)
             Row(Modifier.fillMaxWidth()) { CloseButton(ui::closeNewProject) }
         }
         if (machine == null) {
-            PageNote("This phone may not add projects. Turn on full control for it in MonoCode on your computer.")
+            PageNote("This phone may not add projects. Turn on full control for it in Ringdown on your computer.")
         } else {
             key(machine.id) { NewProjectPage(ui, machine, machines, wanted, { wanted = it }) { picked = it } }
         }

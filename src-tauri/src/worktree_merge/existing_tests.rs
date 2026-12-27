@@ -205,11 +205,11 @@ fn dirty_worktree_gets_committed_first_with_fallback_author_without_touching_con
     );
     assert_eq!(
         git_out(&repo.root, &["log", "-1", "--pretty=%an <%ae>", "HEAD^2"]).trim(),
-        "MonoCode <merge@monocode.local>"
+        "Ringdown <merge@monocode.local>"
     );
     assert_eq!(
         git_out(&repo.root, &["log", "-1", "--pretty=%cn <%ce>", "HEAD"]).trim(),
-        "MonoCode <merge@monocode.local>"
+        "Ringdown <merge@monocode.local>"
     );
 
     // Repo and global git config must remain untouched.

@@ -96,7 +96,7 @@ mod worktree_seed;
 mod worktree_tidy;
 mod worktrees;
 
-// Phase 1 seam: spawn / kill harness children per MonoCode thread.
+// Phase 1 seam: spawn / kill harness children per Ringdown thread.
 // Adapters own the protocol; this host only supervises processes.
 
 /// Project directory for new sessions — prefer cwd, else home.
@@ -805,7 +805,7 @@ pub fn run() {
             project_logo::forget_logo_file,
         ])
         .build(context)
-        .expect("error while building MonoCode");
+        .expect("error while building Ringdown");
 
     #[cfg(all(target_os = "macos", debug_assertions))]
     if smoke::stays_in_background(app.handle()) {

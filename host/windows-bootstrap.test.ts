@@ -180,7 +180,7 @@ it.skipIf(!shell)(
   async () => {
     const fixture = await install(false);
     await expect(fixture.run(false, true)).rejects.toThrow(
-      "not a MonoCode Next host",
+      "not a Ringdown host",
     );
     expect(existsSync(join(fixture.base, "runtime-path"))).toBe(false);
     expect(existsSync(fixture.events)).toBe(false);

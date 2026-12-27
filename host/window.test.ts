@@ -1,4 +1,4 @@
-// What the MonoCode window on this computer shares with the engine here, and
+// What the Ringdown window on this computer shares with the engine here, and
 // how it manages the phones that then see it.
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
@@ -353,7 +353,7 @@ it("ends the window's turns with the window, also when the engine restarts", asy
   expect(await phone("sessions.sync", { sessionId: after.id, revision: before.revision }))
     .toMatchObject({ kind: "snapshot", value: { status: "interrupted", runId: null } });
   await expect(phone("commands.dispatch", { type: "send", commandId: "late", sessionId: after.id, text: "hi" }))
-    .rejects.toThrow("needs the MonoCode window");
+    .rejects.toThrow("needs the Ringdown window");
 
   // It was only asleep: the same chat, without its text again, is running as before.
   const update = shared(cwd);

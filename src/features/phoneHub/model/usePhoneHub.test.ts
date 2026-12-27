@@ -164,7 +164,7 @@ it("does no hub work until this Mac is switched on", async () => {
   expect(toggle().getAttribute("aria-checked")).toBe("false");
   expect(container.textContent).toContain("This Mac");
   expect(container.textContent).toContain(
-    "Your phone sees recent chats from this window while MonoCode is open.",
+    "Your phone sees recent chats from this window while Ringdown is open.",
   );
   expect(invoke).not.toHaveBeenCalled();
 });

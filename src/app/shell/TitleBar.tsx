@@ -966,10 +966,10 @@ function TitleBarComponent({
     const project = cwd ? basename(cwd) : "";
     const plain =
       activeName && project && activeName !== project
-        ? `${activeName} — ${project} — MonoCode`
+        ? `${activeName} — ${project} — Ringdown`
         : project
-          ? `${project} — MonoCode`
-          : "MonoCode";
+          ? `${project} — Ringdown`
+          : "Ringdown";
     return titleWithNeeds(plain, needsCount);
   }, [activeTab, cwd, needsCount]);
 

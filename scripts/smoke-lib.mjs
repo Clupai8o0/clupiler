@@ -75,7 +75,7 @@ export function defaultOutDir(scriptName, cwd = process.cwd()) {
 export function smokeTauriConfigOverride() {
   return JSON.stringify({
     identifier: SMOKE_BUNDLE_ID,
-    productName: "MonoCode Smoke",
+    productName: "Ringdown Smoke",
     // Updater artifacts need the release signing key; smoke builds never ship.
     bundle: { createUpdaterArtifacts: false },
   });
@@ -85,7 +85,7 @@ export function smokeAppPaths(root = process.cwd()) {
   const bundleRoot = join(
     root,
     // The Cargo workspace puts build output in the repo-root target/.
-    "target/debug/bundle/macos/MonoCode Smoke.app",
+    "target/debug/bundle/macos/Ringdown Smoke.app",
   );
   return {
     appBundle: bundleRoot,
@@ -113,7 +113,7 @@ export function expandRepo(raw, root) {
 /** Opt-in real-agent runs use the dev app's id, so they share the dev engine
  * and data folder with the `monocode` CLI and never touch smoke data. */
 export const REAL_BUNDLE_ID = "com.monocode.next.dev";
-export const REAL_PRODUCT = "MonoCode Realtest";
+export const REAL_PRODUCT = "Ringdown Realtest";
 
 export function realTauriConfigOverride() {
   return JSON.stringify({

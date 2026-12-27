@@ -112,7 +112,7 @@ export function inkColor(card: Card) {
 
 const MARK: Rows = ["#.....#", "##...##", "#.#.#.#", "#..#..#", "#.....#"];
 
-/** The back: the dotted grid, cleared around a small MonoCode mark. */
+/** The back: the dotted grid, cleared around a small Ringdown mark. */
 export const CARD_BACK_DOTS: Rows = Array.from({ length: CARD_H }, (_, y) =>
   Array.from({ length: CARD_W }, (_, x) => {
     const inMark = x >= 3 && x <= 11 && y >= 7 && y <= 13;

@@ -704,7 +704,7 @@ export function ResourcePressureNotice({
               !error &&
               !showIdleSection ? (
               <p className="py-6 text-center text-[12px] leading-relaxed text-content/50">
-                No running work found in MonoCode.
+                No running work found in Ringdown.
                 {pressure.active
                   ? " Other apps may be using these resources."
                   : ""}
@@ -799,7 +799,7 @@ export function ResourcePressureNotice({
                 data-stop-suggestions-none
                 className="mt-3 text-[12px] leading-relaxed text-content/55"
               >
-                No single MonoCode session stands out (all together{" "}
+                No single Ringdown session stands out (all together{" "}
                 {formatCpu(ownCpu)} CPU). Other apps may be the main load.
               </p>
             ) : null}

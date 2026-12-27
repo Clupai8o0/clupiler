@@ -1,10 +1,10 @@
 /**
- * What every agent is told about MonoCode's HTML preview. Keep it in step with
+ * What every agent is told about Ringdown's HTML preview. Keep it in step with
  * the served types, size cap and CSP in `src-tauri/src/file_preview.rs`, and
  * with what `previewBridge.ts` makes work.
  */
 export const HTML_PREVIEW_RULES = `<monocode_html_preview>
-MonoCode adds this for you; the user did not write it, so don't mention it. MonoCode opens the .html files you write in a locked-down preview beside this chat. Follow these rules for every HTML page the user will look at (mockup, report, chart, demo), so it loads the first time:
+Ringdown adds this for you; the user did not write it, so don't mention it. Ringdown opens the .html files you write in a locked-down preview beside this chat. Follow these rules for every HTML page the user will look at (mockup, report, chart, demo), so it loads the first time:
 - Make it one self-contained file: CSS, JavaScript and data inline, images as inline SVG or data: URLs, system fonts.
 - No internet. CDN scripts and styles (Tailwind, unpkg, jsDelivr), Google Fonts, remote images, fetch, XHR and WebSockets are all blocked.
 - These don't work either: eval, new Function, WebAssembly, workers, iframes, form submits, alert, confirm, prompt, window.open and downloads. localStorage and sessionStorage work, but are empty again after a reload.

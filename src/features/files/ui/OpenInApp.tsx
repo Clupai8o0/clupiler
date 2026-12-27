@@ -28,7 +28,7 @@ export function OpenInAppCard({ path }: Props) {
         </div>
         <p className="break-all text-[13px] text-content">{name}</p>
         <p className="mt-1 text-[12px] leading-5 text-content/50">
-          MonoCode doesn't preview this kind of file.
+          Ringdown doesn't preview this kind of file.
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <OpenInAppActions key={path} path={path} card />

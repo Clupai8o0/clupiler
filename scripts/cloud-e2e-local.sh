@@ -1,11 +1,11 @@
 #!/bin/sh
 # Local end-to-end check of the cloud machine setup, no Hetzner account
 # needed. Boots a throwaway Ubuntu 24.04 VM in OrbStack with the same
-# cloud-init MonoCode sends to Hetzner, then runs the real SSH steps against it
+# cloud-init Ringdown sends to Hetzner, then runs the real SSH steps against it
 # (pinned host key, ready wait, Claude token, optional host bootstrap).
 #
 #   scripts/cloud-e2e-local.sh            # cloud-init, SSH, token
-#   BOOTSTRAP=1 scripts/cloud-e2e-local.sh  # also install MonoCode Host (run npm run host:build first)
+#   BOOTSTRAP=1 scripts/cloud-e2e-local.sh  # also install Ringdown Host (run npm run host:build first)
 #   KEEP=1 ...                             # keep the VM afterwards
 set -eu
 # A name per run, so two runs never share (or delete) one VM.

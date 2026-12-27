@@ -235,7 +235,7 @@ describe("mcpConfig", () => {
   it("builds JSON and TOML that carry the command and env", () => {
     const config = mcpConfig({
       token: "mcm_abc",
-      command: "/Applications/MonoCode.app/Contents/MacOS/monocode",
+      command: "/Applications/Ringdown.app/Contents/MacOS/monocode",
       endpointFile: "/data/mcp-endpoint",
     });
     expect(JSON.parse(config.json).mcpServers.monocode.args).toEqual(["mcp"]);

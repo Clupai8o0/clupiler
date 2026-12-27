@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -146,7 +147,7 @@ internal fun pairingDone(wasBusy: Boolean, busy: Boolean, notice: String?, befor
 @Composable
 private fun AppMark()
 {
-    Box(Modifier.size(56.dp).panel(RoundedCornerShape(13.dp), Color.Black), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(56.dp).panel(RoundedCornerShape(13.dp), colorResource(R.color.ic_launcher_background)), contentAlignment = Alignment.Center) {
         // An app icon is drawn with a third of it cut away around the edges.
         Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(84.dp))
     }
@@ -169,7 +170,7 @@ private fun CodeForm(model: PhoneModel, busy: Boolean)
         }
     }
 
-    Help("On your Mac, open MonoCode's settings, choose Connections, then Connect a phone. On a server, run ",
+    Help("On your Mac, open Ringdown's settings, choose Connections, then Connect a phone. On a server, run ",
         "monocode-host connect", ".")
     PrimaryButton("Scan the code", !busy, {
         focus.clearFocus()

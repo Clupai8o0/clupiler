@@ -948,7 +948,7 @@ async function startLaunch(
     throw new Error("Unknown harness; run models.list for available providers");
   const chosenHarness = harness as HarnessId;
   if (!isHarnessAvailable(chosenHarness))
-    throw new Error(`${chosenHarness} is not available in MonoCode`);
+    throw new Error(`${chosenHarness} is not available in Ringdown`);
   // A client project's work stays with Claude and Codex.
   if (
     !CLIENT_HARNESSES.includes(chosenHarness) &&

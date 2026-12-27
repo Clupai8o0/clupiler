@@ -46,11 +46,11 @@ it("forwards the app executable and Operator policy to detached serve", async ()
     return { pid: 123, unref: vi.fn() };
   });
   try {
-    process.argv = [process.execPath, "monocode-host", "start", "--data-dir", directory, "--port", "1234", "--cli-path", "/Applications/MonoCode App", "--operator-policy", join(directory, "operator.json")];
+    process.argv = [process.execPath, "monocode-host", "start", "--data-dir", directory, "--port", "1234", "--cli-path", "/Applications/Ringdown App", "--operator-policy", join(directory, "operator.json")];
     await import("./cli");
     await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("Host started")));
     expect(mock.spawn.mock.calls[0][1]).toEqual(expect.arrayContaining([
-      "serve", "--cli-path", "/Applications/MonoCode App", "--operator-policy", join(directory, "operator.json"),
+      "serve", "--cli-path", "/Applications/Ringdown App", "--operator-policy", join(directory, "operator.json"),
     ]));
   } finally {
     process.argv = argv;

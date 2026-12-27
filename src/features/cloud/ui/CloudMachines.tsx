@@ -392,7 +392,7 @@ export function CloudMachines() {
       <div>
         <h3 className="text-[14px] font-medium">Rent a Hetzner server</h3>
         <p className="mt-1 text-[12px] leading-relaxed text-content/45">
-          MonoCode creates the server, connects over SSH, and installs Claude
+          Ringdown creates the server, connects over SSH, and installs Claude
           Code. Billing is on your Hetzner account.
         </p>
       </div>

@@ -205,7 +205,7 @@ function checkEntry(entry: Entry, projects: Set<string>, clients: boolean): void
 }
 
 function offlineMessage(node: NodeState): string {
-  if (node.here) return "This chat needs the MonoCode window, which is closed on this computer";
+  if (node.here) return "This chat needs the Ringdown window, which is closed on this computer";
   const date = new Date(node.lastSeenAt);
   const time = [date.getHours(), date.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
   return `${node.name} is offline since ${time}`;

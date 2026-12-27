@@ -55,7 +55,7 @@ function loginKey(harness: HarnessId, accountId?: string): string {
 
 /**
  * Launch the provider's own login flow. The child owns browser opening and
- * credential storage; MonoCode only supervises its exit status. Duplicate
+ * credential storage; Ringdown only supervises its exit status. Duplicate
  * clicks share one run so two OAuth flows cannot race each other.
  */
 export function loginHarness(

@@ -415,7 +415,7 @@ describe("coordinated quit", () => {
         .find((session) => session.id === saved.id);
       expect(written?.blocks.map((block) => block.text)).toEqual([
         "build it",
-        "Background work stopped when MonoCode quit: GPT-6.1 Sol.",
+        "Background work stopped when Ringdown quit: GPT-6.1 Sol.",
       ]);
     } finally {
       release();
@@ -592,9 +592,9 @@ describe("confirming reload", () => {
   it("allows reload after unsaved changes are confirmed", async () => {
     await expect(confirmReload(true)).resolves.toBe(true);
     expect(ask).toHaveBeenCalledWith(
-      "Reload MonoCode and discard unsaved changes?",
+      "Reload Ringdown and discard unsaved changes?",
       {
-        title: "MonoCode",
+        title: "Ringdown",
         kind: "warning",
         okLabel: "Reload",
       },
