@@ -1,5 +1,5 @@
 import { version as appVersion } from "../../../../package.json";
-import { pathKey, projectName } from "../../../shared/lib/paths";
+import { isEqualOrInside, pathKey, projectName } from "../../../shared/lib/paths";
 import { redactSecrets } from "../../../shared/lib/redactSecrets";
 import type { ReadyItem } from "../../projectHome/model/types";
 import { projectChatsUseWorktrees } from "../../sessions/model/projectProviders";
@@ -86,16 +86,12 @@ async function bugTarget(
     (path) => pathKey(path) !== pathKey(project),
   );
   const client = clients.length > 0;
-  const roots = await Promise.all(
-    policy.clientFolders.map((path) => host.canonical?.(path) ?? path),
-  );
   return {
     project,
     client,
     clients: others,
-    names: others.flatMap((path) =>
-      clientNames(path, [...policy.clientFolders, ...roots]),
-    ),
+    // The host's policy already lists these at their real location too.
+    names: others.flatMap((path) => clientNames(path, policy.clientFolders)),
     seesAll:
       !client &&
       (roster ?? [source.cwd]).some((cwd) => pathKey(cwd) === pathKey(project)),
@@ -119,7 +115,8 @@ function clientNames(path: string, roots: readonly string[]): string[] {
   const telling = (names: string[]) =>
     names.filter((name) => !GENERIC_NAMES.has(name.toLowerCase()));
   const below = roots
-    .filter((root) => pathKey(path).startsWith(`${pathKey(root)}/`))
+    // Any case, as the policy itself compares them.
+    .filter((root) => isEqualOrInside(path.toLowerCase(), root.toLowerCase()))
     .map((root) => telling(parts(path).slice(parts(root).length)));
   const inside = below.flat();
   return inside.length ? [...new Set(inside)] : telling(parts(path)).slice(-1);
@@ -141,15 +138,21 @@ function cleanText(
       path,
       path.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~"),
     ])
+    // Links write a space as %20.
+    .flatMap((path) => [path, encodeURI(path)])
     // Longest first, so a folder inside another goes whole.
     .sort((a, b) => b.length - a.length);
   // A header pasted over two lines is still a credential.
   let masked = redactSecrets(value.replace(/\b(bearer)\s+(?=\S)/gi, "$1 "));
   for (const path of paths)
     masked = masked.replace(new RegExp(pattern(path), "gi"), "[client project]");
-  for (const name of [...names].sort((a, b) => b.length - a.length))
+  const written = names
+    .flatMap((name) => [name, encodeURIComponent(name)])
+    .sort((a, b) => b.length - a.length);
+  for (const name of written)
     masked = masked.replace(
-      new RegExp(`(?<![\\p{L}\\p{N}])${pattern(name)}(?![\\p{L}\\p{N}])`, "giu"),
+      // An encoded slash ("%2FAcme") ends in a letter but starts a name.
+      new RegExp(`(?:(?<![\\p{L}\\p{N}])|(?<=%[0-9A-F]{2}))${pattern(name)}(?![\\p{L}\\p{N}])`, "giu"),
       "[client project]",
     );
   return masked;
