@@ -26,6 +26,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "snapshot",
   "wait",
   "scroll",
+  "select",
   "mark",
   "rss",
   "measure",
@@ -429,6 +430,11 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         to,
       };
     }
+    case "select":
+      return {
+        do: "select",
+        selector: requireString(record.selector, "selector", index),
+      };
     case "mark":
       return {
         do: "mark",

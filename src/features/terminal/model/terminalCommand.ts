@@ -63,6 +63,16 @@ export function terminalCommand(
   return command.trim() ? command : null;
 }
 
+/**
+ * What "Add to terminal" types for text selected in a reply: the words as they
+ * are, without prompt marks. Null when a prompt's command can't be told from
+ * what it printed.
+ */
+export function selectedCommand(text: string): string | null {
+  // A page's no-break spaces look like spaces, but a shell reads a letter.
+  return terminalCommand(text.replace(/\u00a0/g, " "), "sh");
+}
+
 /** The "> " lines that finish a command look the same as printed ones. */
 function unfinished(command: string): boolean {
   return (
