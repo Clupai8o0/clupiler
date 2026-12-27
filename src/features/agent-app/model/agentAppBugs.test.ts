@@ -203,9 +203,13 @@ describe("bugs.report", () => {
     await call(session("u", "/WORK/clients/Hooli Café/dashboard"), "bugs.report", {
       title: "Link opens nothing", happened: "file:///work/clients/Hooli%20Caf%C3%A9/a and ?p=%2Fwork%2Fclients%2FHooli%20Caf%C3%A9%2Fb",
     });
+    policyFolders.push("/work/Umbrella Cafe\u0301");
+    await call(session("r", "/work/Umbrella Cafe\u0301/dashboard"), "bugs.report", {
+      title: "Umbrella Café tab jumps", happened: "In Umbrella Cafe\u0301, ?p=%2Fwork%2FUmbrella+Caf%C3%A9%2Fsrc",
+    });
     await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
     const saved = JSON.stringify(readyItems(APP));
-    for (const part of [/ibm/i, /Big +Co/, /globex/i, /initech/i, /hooli/i, /abc987/, /xyz789/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
+    for (const part of [/ibm/i, /Big +Co/, /globex/i, /initech/i, /hooli/i, /umbrella/i, /abc987/, /xyz789/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
     expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 

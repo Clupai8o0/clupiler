@@ -107,8 +107,9 @@ const GENERIC_NAMES = new Set([
 ]);
 
 /**
- * What a client folder is called. Inside a folder that holds clients that is
- * every name below it ("Acme/dashboard"); elsewhere, the nearest telling one.
+ * What a client folder is called. Inside a folder marked as client work that is
+ * its own name and every one below ("Acme/dashboard"); elsewhere, the nearest
+ * telling one.
  */
 function clientNames(path: string, roots: readonly string[]): string[] {
   const parts = (value: string) => value.split(/[\\/]/).filter(Boolean);
@@ -117,7 +118,7 @@ function clientNames(path: string, roots: readonly string[]): string[] {
   const below = roots
     // Any case, as the policy itself compares them.
     .filter((root) => isEqualOrInside(path.toLowerCase(), root.toLowerCase()))
-    .map((root) => telling(parts(path).slice(parts(root).length)));
+    .map((root) => telling(parts(path).slice(parts(root).length - 1)));
   const inside = below.flat();
   return inside.length ? [...new Set(inside)] : telling(parts(path)).slice(-1);
 }
@@ -132,22 +133,25 @@ function cleanText(
 ): string {
   // Any run of spaces matches: a title's spacing is tidied before this.
   const pattern = (part: string) =>
-    part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    part
+      .normalize("NFC")
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      // Links write a space as %20 or +.
+      .replace(/\s+|%20/g, "(?:\\s|%20|\\+)+");
   const paths = clients
     .flatMap((path) => [
       path,
       path.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~"),
     ])
-    // Links write a space as %20.
-    .flatMap((path) => [path, encodeURI(path)])
+    .flatMap((path) => [path, encodeURI(path.normalize("NFC"))])
     // Longest first, so a folder inside another goes whole.
     .sort((a, b) => b.length - a.length);
   // A header pasted over two lines is still a credential.
-  let masked = redactSecrets(value.replace(/\b(bearer)\s+(?=\S)/gi, "$1 "));
+  let masked = redactSecrets(value.normalize("NFC").replace(/\b(bearer)\s+(?=\S)/gi, "$1 "));
   for (const path of paths)
     masked = masked.replace(new RegExp(pattern(path), "gi"), "[client project]");
   const written = names
-    .flatMap((name) => [name, encodeURIComponent(name)])
+    .flatMap((name) => [name, encodeURIComponent(name.normalize("NFC"))])
     .sort((a, b) => b.length - a.length);
   for (const name of written)
     masked = masked.replace(
