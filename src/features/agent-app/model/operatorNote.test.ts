@@ -31,6 +31,12 @@ describe("operatorNote", () => {
     expect(note).not.toContain('pass `"project"`');
   });
 
+  it("tells sessions outside client projects how to report a MonoCode bug", () => {
+    expect(operatorNote({ cli, reason: "default" })).toContain("`bugs.report`");
+    expect(operatorNote({ cli, reason: "mono" })).toContain("`bugs.report`");
+    expect(operatorNote({ cli, reason: "default", client: true })).not.toContain("bugs.report");
+  });
+
   it("tells every agent to give each decision its own clickable choices", () => {
     for (const reason of ["default", "command", "mono"] as const) {
       const note = operatorNote({ cli, reason });

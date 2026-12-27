@@ -148,8 +148,9 @@ import {
   type OrchestrationWorkerDetail,
 } from "../features/orchestration/ui/OrchestrationActions";
 import { flushSync } from "react-dom";
-import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
-import { checkedReadyLaunch, readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
+import { addReadyItem, markReadyStarted, readyItems } from "../features/projectHome/model/readyList";
+import { findAppSource } from "../features/agent-app/data/appSource";
+import { checkedReadyLaunch, readySessionId, setReadyStarter, takeReadyItem } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
 import {
   notifyProjectHomeSessionsChanged,
@@ -14789,7 +14790,8 @@ function Workspace({
         const freshRead = isChatAction(payload.action) ||
           (payload.action === "projects.look" && isHabitRun(source.id)) ||
           payload.action === "learn.status" ||
-          payload.action === "learn.pack.read";
+          payload.action === "learn.pack.read" ||
+          payload.action === "bugs.list";
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)
@@ -14950,6 +14952,12 @@ function Workspace({
             suggest: (item) => addReadyItem(
               sourceMono ? { ...item, fromMonoId: sourceMono.id } : item,
             ),
+            bugs: {
+              source: () => findAppSource(knownProjects()),
+              items: readyItems,
+              add: addReadyItem,
+              take: takeReadyItem,
+            },
             reportRun: (id, op) => reportRun(id, op, source),
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush

@@ -24,7 +24,7 @@ export type Plan = {
 };
 
 /** Why an item is on the Ready list. */
-export type ReadyReason = "suggested" | "over-limit";
+export type ReadyReason = "suggested" | "over-limit" | "bug";
 
 export type ReadyItem = {
   /** Stable id: `ready-<source session id>-<request id>`. */
@@ -36,6 +36,8 @@ export type ReadyItem = {
   launch: QuickLaunch;
   /** Session that suggested it. */
   from?: string;
+  /** Name of the project a bug was reported from. */
+  fromProject?: string;
   /** Stable owner for checking project access after New chat or a habit run. */
   fromMonoId?: string;
   /** Mono to tell when this finishes, when its start was parked from a Mono. */

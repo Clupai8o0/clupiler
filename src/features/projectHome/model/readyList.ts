@@ -26,7 +26,7 @@ function notify(keepCache = false) {
 }
 
 function isReason(value: unknown): value is ReadyReason {
-  return value === "suggested" || value === "over-limit";
+  return value === "suggested" || value === "over-limit" || value === "bug";
 }
 
 function parseItem(raw: unknown): ReadyItem | null {
@@ -76,6 +76,9 @@ function parseItem(raw: unknown): ReadyItem | null {
   };
   if (typeof o.from === "string" && o.from) {
     item.from = o.from;
+  }
+  if (typeof o.fromProject === "string" && o.fromProject) {
+    item.fromProject = o.fromProject;
   }
   if (typeof o.fromMonoId === "string" && o.fromMonoId) {
     item.fromMonoId = o.fromMonoId;

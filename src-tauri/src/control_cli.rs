@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 47] = [
+const APP_ACTIONS: [&str; 50] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -104,6 +104,9 @@ const APP_ACTIONS: [&str; 47] = [
     "sessions.suggest",
     "checklist",
     "runs.report",
+    "bugs.report",
+    "bugs.list",
+    "bugs.take",
     "sessions.stop",
     "sessions.archive",
     "sessions.delete",
@@ -302,6 +305,20 @@ Actions:
                   {"action":"end","id":"r1"}. Returns this session's live runs.
                   id is 1-128 characters, route 1-120. Optional task is review,
                   build or ask (default). ttlSec is 30-14400 (default 1800).
+  bugs.report    {"title":"Sidebar jumps when a chat ends","happened":"...",
+                  "expected":"...","steps":"..."}
+                  Report a bug in MonoCode itself, from any project. It goes on
+                  the MonoCode project's Ready to start list; the user starts
+                  the fix there. title is up to 120 characters; expected and
+                  steps are optional. Put exact error text in happened, and
+                  leave out secrets and private content. An open report with
+                  the same title is returned instead of adding a second one.
+                  Off in client projects: tell the user instead.
+  bugs.list      {}  Reported bugs, open and taken. {"id":"..."} returns one
+                  with its full report. Outside the MonoCode project you see
+                  only the ones you reported.
+  bugs.take      {"id":"..."}  Only in the MonoCode project. Mark a report as
+                  being fixed by this session, so no one else starts it.
   sessions.stop {"sessionId":"..."}
                   Stop a session's current turn and pause its queued messages.
                   The conversation and checkout are kept. Idle sessions are
@@ -792,6 +809,9 @@ mod tests {
         for action in [
             "checklist",
             "runs.report",
+            "bugs.report",
+            "bugs.list",
+            "bugs.take",
             "worktrees.list",
             "worktrees.create",
             "projects.look",
