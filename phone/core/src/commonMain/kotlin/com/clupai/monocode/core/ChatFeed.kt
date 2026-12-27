@@ -153,18 +153,19 @@ class ChatFeed(
         }
         try {
             client.archiveProject(projectId)
+            archiveVersion++
+            current.update { before ->
+                before?.copy(
+                    projects = before.projects.filterNot { it.id == projectId },
+                    chats = before.chats.filterNot { it.projectId == projectId },
+                    finished = before.finished - before.chats.filter { it.projectId == projectId }.map { it.id }.toSet(),
+                )
+            }
         } finally {
             archiving.remove(projectId)
+            // A list may have omitted the row while we were waiting for the receipt.
+            refresh()
         }
-        archiveVersion++
-        current.update { before ->
-            before?.copy(
-                projects = before.projects.filterNot { it.id == projectId },
-                chats = before.chats.filterNot { it.projectId == projectId },
-                finished = before.finished - before.chats.filter { it.projectId == projectId }.map { it.id }.toSet(),
-            )
-        }
-        refresh()
     }
 
     /** The chat on screen, or null when none of this machine's is. */

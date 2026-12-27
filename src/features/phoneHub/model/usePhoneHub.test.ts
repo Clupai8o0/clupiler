@@ -189,7 +189,8 @@ it("archives a published project through the rail once, keeps history off the wi
   rememberProject(row.cwd);
   await render();
   await click();
-  const command = { type: "archiveProject", commandId: "archive", projectId: encodeURIComponent(row.cwd) } as const;
+  const command = { type: "archiveProject", commandId: "archive", projectId: encodeURIComponent(row.cwd),
+    expiresAfterPollMs: 15_000 } as const;
   await act(async () => {
     deliver({ commands: [command, command] });
     await vi.advanceTimersByTimeAsync(1100);
@@ -213,6 +214,31 @@ it("archives a published project through the rail once, keeps history off the wi
   expect(publications.at(-1)?.sessions.some(item => item.summary.cwd === row.cwd)).toBe(true);
 });
 
+it.each(["suspend", "clock rollback"])("refuses an archive that expires during path checks (%s)", async cause => {
+  await render();
+  await click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    if (cause === "suspend") {
+      vi.setSystemTime(Date.now() + 1);
+    } else {
+      vi.setSystemTime(Date.now() - 60_000);
+      vi.advanceTimersByTime(1);
+    }
+    return row.cwd;
+  });
+  await act(async () => {
+    deliver({ commands: [{ type: "archiveProject", commandId: "late", projectId: encodeURIComponent(row.cwd),
+      expiresAfterPollMs: 15_000 }] });
+  });
+  expect(remove).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: "hub", method: "node.ack", params: {
+      nodeId: publications[0].nodeId, commandId: "late", receipt: { accepted: false, error: "Archive request expired" },
+    },
+  });
+});
+
 it("archives a rail-only pin but refuses unpublished paths, changed aliases and a chat that started since publish", async () => {
   savePinnedProjects(["/pin"]);
   await render();
@@ -221,7 +247,7 @@ it("archives a rail-only pin but refuses unpublished paths, changed aliases and 
   store.update([{ ...chat, busy: true }]);
   await act(async () => {
     deliver({ commands: ["/not-published", saved.cwd, row.cwd, "/pin"].map((cwd, i) =>
-      ({ type: "archiveProject", commandId: String(i), projectId: encodeURIComponent(cwd) })) });
+      ({ type: "archiveProject", commandId: String(i), projectId: encodeURIComponent(cwd), expiresAfterPollMs: 15_000 })) });
   });
   expect(remove).toHaveBeenCalledExactlyOnceWith("/pin", { purgeData: false });
   expect(invoke).toHaveBeenCalledWith("remote_request", {

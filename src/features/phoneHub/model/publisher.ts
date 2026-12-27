@@ -28,7 +28,7 @@ type Options = {
     name: string; chats: HubChat[]; rail?: string[]; seen?: (omitted: string[]) => string[];
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
-  archive?: (cwd: string, clients: boolean, signal: AbortSignal) => Promise<Receipt | undefined>;
+  archive?: (cwd: string, clients: boolean, signal: AbortSignal, expired: () => boolean) => Promise<Receipt | undefined>;
   load: (id: string, clients: boolean) => Promise<Session | null>;
   runtime: (id: string, published: HostSessionSummary, clients: boolean) => Target | undefined | Promise<Target | undefined>;
   saving: () => boolean;
@@ -130,10 +130,17 @@ export function startPublisher(options: Options) {
     if (command.type === "archiveProject") {
       // Resolve only an id we published. Never decode a caller's string as a path.
       const cwd = projectTargets?.get(command.projectId);
-      const result = cwd && await options.archive?.(cwd, clients, signal);
+      // The monotonic clock ignores clock corrections. The wall clock counts time asleep.
+      const expired = () => !Number.isFinite(command.expiresAfterPollMs) ||
+        Math.max(performance.now() - pollStartedAt, Date.now() - pollWallTime) >= command.expiresAfterPollMs;
+      const result = cwd && await options.archive?.(cwd, clients, signal, expired);
       if (!result) return { accepted: false, error: "Open it on the Mac" };
       if (result.accepted) {
-        recordReceipt(key, result);
+        try {
+          recordReceipt(key, result);
+        } catch (error) {
+          console.warn("[phoneHub] Could not store the receipt for an applied archive", error);
+        }
         // No pre-archive snapshot may land after node.ack and look like a restore.
         archiveVersion++;
         changed();
@@ -197,6 +204,8 @@ export function startPublisher(options: Options) {
 
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
+  let pollStartedAt = 0;
+  let pollWallTime = 0;
   // A completed long poll starts the next one, even in a hidden webview.
   // Keep unacknowledged receipts across transport failures, never redo a send.
   async function poll() {
@@ -208,6 +217,8 @@ export function startPublisher(options: Options) {
       let method = "node.commands";
       try {
         if (!pending.length) {
+          pollStartedAt = performance.now();
+          pollWallTime = Date.now();
           const result = await request(machineId, method, {
             nodeId, timeoutMs: 25_000,
           }) as { commands: WindowCommand[] };

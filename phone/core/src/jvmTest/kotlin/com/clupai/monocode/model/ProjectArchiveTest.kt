@@ -153,6 +153,24 @@ class ProjectArchiveTest
     }
 
     @Test
+    fun `a failed receipt refreshes a row kept while the project disappeared from the list`()
+    {
+        val host = Machine()
+        checkBoard(host) { board, failures, _ ->
+            val row = board.state.value.projects.single()
+            board.archive(row)
+            host.requests.receive()
+            host.archived = true
+            board.refresh()
+            board.state.first { it.earlier.isEmpty() }
+            assertEquals(row.project, board.state.value.projects.single().project)
+            host.answer.complete(HubAnswer(403, """{"error":"Too late"}"""))
+            assertEquals("Too late", failures.receive())
+            board.state.first { it.projects.isEmpty() }
+        }
+    }
+
+    @Test
     fun `keeps the row on errors and names the Mac when either kind of old engine refuses the method`()
     {
         val update = "Update MonoCode on Laptop to archive from the phone"
