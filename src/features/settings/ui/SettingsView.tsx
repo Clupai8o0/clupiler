@@ -1128,7 +1128,7 @@ function GeneralPage({
       <Group
         id="move-in"
         title="Move in"
-        description="Bring over projects, sessions, Monos and settings from the Ringdown you used before."
+        description="Bring over projects, sessions, Monos and settings from the MonoCode you used before."
       >
         <MoveInPanel onReload={onReload} />
       </Group>
