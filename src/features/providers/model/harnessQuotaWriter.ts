@@ -85,7 +85,7 @@ function wholeTable(now: number, cwd?: string) {
     } else if (accountReadings(harness, now, cwd).some((c) => !c.blocked && (c.headroom ?? 0) > 0)) {
       continue;
     }
-    const times = cwd && previous.clientSeatUntil
+    const times = cwd
       ? previous.clientSeatUntilAt ?? previous.untilAt
       : previous.untilAt;
     until[harness] = saved;
@@ -210,6 +210,41 @@ function refreshProtectedUsage() {
   }
 }
 
+async function readClientSeatConfig(path: string) {
+  try {
+    return await invoke<string>("read_text_file", { path });
+  } catch {
+    return null;
+  }
+}
+
+/** Restored chats can continue on the first render. Watch even a missing file for later creation. */
+export async function primeClientSeatConfig() {
+  let path: string | undefined;
+  try {
+    path = joinPath(await appDataDir(), "client-seat.json");
+  } catch {
+    // No desktop data directory. Leave the seat disabled.
+  }
+  setClientSeatConfig(path ? await readClientSeatConfig(path) : null);
+  return path;
+}
+
+export function watchClientSeatConfig(path?: string) {
+  if (!path) return;
+  let revision = 0;
+  // watchFile reconciles the first observation with the boot read.
+  const stop = watchFile(path, async () => {
+    const current = ++revision;
+    const text = await readClientSeatConfig(path);
+    if (current === revision) setClientSeatConfig(text);
+  });
+  return () => {
+    revision++;
+    stop();
+  };
+}
+
 /** Start syncing; returns a stop function. Changes are batched for a second. */
 export function startQuotaSnapshotSync(
   save: (text: string) => Promise<unknown> = (text) => invoke("harness_quota_save", { text }),
@@ -223,22 +258,6 @@ export function startQuotaSnapshotSync(
   loaded = false;
   startedAt = Date.now();
   const stops = [subscribeRoutingMeters(schedule), subscribeRoutingSettings(schedule), subscribeHealth(schedule)];
-  setClientSeatConfig(null);
-  void appDataDir().then((dir) => {
-    if (stopped) return;
-    const path = joinPath(dir, "client-seat.json");
-    let revision = 0;
-    const reload = async () => {
-      const current = ++revision;
-      setClientSeatConfig(null);
-      const text = await invoke<string>("read_text_file", { path }).catch(() => null);
-      if (stopped || current !== revision) return;
-      setClientSeatConfig(text);
-      schedule();
-    };
-    void reload();
-    stops.push(watchFile(path, reload));
-  }).catch(() => undefined);
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
@@ -269,7 +288,6 @@ export function startQuotaSnapshotSync(
   }, HEARTBEAT_MS);
   return () => {
     stopped = true;
-    setClientSeatConfig(null);
     clearInterval(heartbeat);
     for (const stop of stops) stop();
     if (timer != null) clearTimeout(timer);

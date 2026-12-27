@@ -30,7 +30,7 @@ import { exhaustedWindowResetAt, providerSignedOut } from "./rateLimits";
 import { lastCursorUsage } from "./cursorUsage";
 import { loadMeterAccounts } from "./meterAccounts";
 import { harnessUsageQuotaUntil } from "./harnessUsage";
-import { clientSeatError, inClientSeatFolder, meterOnlyAccount, parseClientSeatFolder } from "./harnessQuotaSnapshot";
+import { CLIENT_SEAT_ERROR, inClientSeatFolder, meterOnlyAccount, parseClientSeatFolder } from "./harnessQuotaSnapshot";
 
 const AUTO_KEY = "monocode.accounts.auto.v1";
 /** Smoke runs seed fake plans and usage: {"claude:default": {"plan": "Ultra", "headroom": 50}}. */
@@ -135,7 +135,10 @@ export { meterOnlyAccount };
 let clientSeatFolder: string | undefined;
 
 export function setClientSeatConfig(text: string | null) {
-  clientSeatFolder = parseClientSeatFolder(text);
+  const folder = parseClientSeatFolder(text);
+  if (folder === clientSeatFolder) return;
+  clientSeatFolder = folder;
+  for (const listener of listeners) listener();
 }
 
 /** A representative project for the writer's second quota table. */
@@ -154,7 +157,7 @@ export function accountStartError(
     return "This conversation uses a removed provider account. Switch accounts from the usage control to start a new conversation.";
   }
   if (meterOnlyAccount(provider, account) && !inClientSeatFolder(cwd, clientSeatFolder)) {
-    return clientSeatError(account.label, provider);
+    return CLIENT_SEAT_ERROR;
   }
 }
 

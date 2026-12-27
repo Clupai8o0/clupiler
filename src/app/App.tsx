@@ -549,7 +549,7 @@ import {
 } from "../features/providers/model/autoAccount";
 import { pickAccount, planShortName } from "../features/providers/model/accountPick";
 import { getCursorUsage } from "../features/providers/model/cursorUsage";
-import { startQuotaSnapshotSync } from "../features/providers/model/harnessQuotaWriter";
+import { startQuotaSnapshotSync, watchClientSeatConfig } from "../features/providers/model/harnessQuotaWriter";
 import { recordHarnessLimit } from "../features/providers/model/harnessUsage";
 import {
   continueElsewhereAuto,
@@ -1469,6 +1469,7 @@ setDangerGuard(
 );
 
 type AppProps = {
+  clientSeatPath?: string;
   windowTransfer?: WindowTransferPayload | null;
   resumed?: ResumedWorkspace | null;
   installedUpdate?: InstalledUpdate | null;
@@ -1495,6 +1496,7 @@ export default function App(props: AppProps) {
 }
 
 function Workspace({
+  clientSeatPath,
   windowTransfer = null,
   resumed = null,
   installedUpdate = null,
@@ -2035,6 +2037,7 @@ function Workspace({
   activeTabIdRef.current = activeTabId;
   useLayoutEffect(() => commitTabSwitch(activeTabId), [activeTabId]);
   // Slot 11c: the engine's role picks read who is out from this snapshot.
+  useEffect(() => watchClientSeatConfig(clientSeatPath), [clientSeatPath]);
   useEffect(() => startQuotaSnapshotSync(), []);
   // Slot 11c: remember when each harness last hit a usage limit, for meters
   // that have no usage source ("last limit 5m ago").

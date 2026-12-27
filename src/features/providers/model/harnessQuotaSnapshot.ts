@@ -87,6 +87,7 @@ export type HarnessQuotaSnapshot = {
 export function meterOnlyAccount(provider: string, account: { id: string; label?: string }): boolean {
   if (provider !== "codex") return false;
   const norm = (text: string) => text.toLowerCase().replace(/[\s_]+/g, "-");
+  // The name "codex-3" reserves even an ordinary Codex login for the configured client folder.
   return account.id.startsWith("meter-") ||
     /^codex-?3$/.test(norm(account.id)) || /^codex-?3$/.test(norm(account.label ?? ""));
 }
@@ -112,9 +113,8 @@ export function inClientSeatFolder(cwd: string | undefined, folder: string | und
   return new RegExp(`^${escaped}(?:$|[-_./])`, "iu").test(cwd.slice(root[0].length));
 }
 
-export function clientSeatError(label: string, provider: string): string {
-  return `${label} is only for its client's projects; pick another ${provider} account`;
-}
+export const CLIENT_SEAT_ERROR =
+  'A Codex login named "codex-3" is treated as a client seat, so rename the login or set the allowed folder in client-seat.json.';
 
 /** A snapshot older than this says nothing (the window is gone or asleep). */
 export const QUOTA_SNAPSHOT_MAX_AGE_MS = METER_MAX_AGE_MS;
@@ -354,6 +354,10 @@ export function snapshotRouting(
   }
   const meters = { ...snapshot.meters };
   const clientTable = clientSeat === true && snapshot.clientSeatUntil;
+  if (clientSeat && !clientTable && meters.codex) {
+    // Legacy rows were blocked globally and say nothing about availability inside the folder.
+    meters.codex = meters.codex.filter((m) => !meterOnlyAccount("codex", m));
+  }
   const until = clientTable || snapshot.until;
   for (const h of ["claude", "codex"] as const) {
     const rows = meters[h];
@@ -419,10 +423,10 @@ export function snapshotQuotaUntil(
     if (until === null && !valid.some((p) => freshReading(p.updatedAt ?? snapshot.savedAt, now))) return undefined;
     return until;
   }
-  const clientTable = clientSeat === true && snapshot.clientSeatUntil;
-  const table = clientTable || snapshot.until;
-  if (!(harness in table)) return undefined;
-  const at = (clientTable ? (snapshot.clientSeatUntilAt ?? snapshot.untilAt) : snapshot.untilAt)?.[harness];
+  // A global limit says nothing about a seat excluded from that table.
+  const table = clientSeat ? snapshot.clientSeatUntil : snapshot.until;
+  if (!table || !(harness in table)) return undefined;
+  const at = (clientSeat ? (snapshot.clientSeatUntilAt ?? snapshot.untilAt) : snapshot.untilAt)?.[harness];
   const until = table[harness];
   if (at != null && (!timestamp(at) || at > now + MAX_CLOCK_SKEW_MS || (until == null && !freshReading(at, now)))) return undefined;
   if (until != null && (!timestamp(until) || until <= now)) return undefined;

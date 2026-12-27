@@ -20,12 +20,29 @@ import {
   resolveRequestedAccount,
   setAutoAccount,
   setClientSeatConfig,
+  subscribeAccountPlans,
 } from "./autoAccount";
 
 beforeEach(() => {
   localStorage.clear();
   clearCachedRateLimits();
   setClientSeatConfig('{"folder":"acme"}');
+});
+
+it("notifies account listeners only when the parsed seat folder changes", () => {
+  const changed = vi.fn();
+  const unsubscribe = subscribeAccountPlans(changed);
+  try {
+    setClientSeatConfig('{ "folder": "acme" }');
+    expect(changed).not.toHaveBeenCalled();
+    setClientSeatConfig('{"folder":"other"}');
+    expect(changed).toHaveBeenCalledTimes(1);
+    setClientSeatConfig("{");
+    setClientSeatConfig(null);
+    expect(changed).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+  }
 });
 
 function seedClaudeTwoAccounts(label = "cx") {
@@ -160,7 +177,9 @@ describe("resolveRequestedAccount", () => {
     setCachedRateLimits("codex", "default", unavailableRateLimits("codex", "Codex not signed in"));
     const id = autoAccountPick("codex", "lead", [], cwd)?.id ?? selectedProviderAccountId("codex", cwd);
     expect(id).toBe("client");
-    expect(accountStartError("codex", id, cwd)).toContain("only for its client's projects");
+    expect(accountStartError("codex", id, cwd)).toBe(
+      'A Codex login named "codex-3" is treated as a client seat, so rename the login or set the allowed folder in client-seat.json.',
+    );
     expect(accountStartError("codex", id, "/Users/test/Documents/projects/upwork/acme")).toBeUndefined();
   });
 

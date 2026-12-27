@@ -224,6 +224,12 @@ describe("slot 11c review fixes", () => {
     expect(until(CLIENT_CWD + "/../other")).toBe(NOW + 5_000);
     expect(until("/x/other")).toBe(NOW + 5_000);
   });
+
+  it("does not carry a global limit into a missing client table", () => {
+    const snapshot = { v: 1 as const, savedAt: NOW, until: { codex: null }, pools: {} };
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, true)).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW)).toBeNull();
+  });
 });
 
 describe("slot 11c: snapshot hardening", () => {

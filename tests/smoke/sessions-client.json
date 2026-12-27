@@ -71,7 +71,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "codex-3 is only for its client's projects; pick another codex account",
+      "text": "is treated as a client seat, so rename the login or set the allowed folder in client-seat.json",
       "timeout": 30000
     },
     {

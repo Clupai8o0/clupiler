@@ -5,12 +5,68 @@ import { describe, expect, it, vi } from "vitest";
 import { engineQuotaUntil, engineModelUsage } from "./orchestration";
 import { parseRoutingSettings } from "../src/features/orchestration/model/routingPolicy";
 import { windowRouting } from "../src/features/providers/model/routingMeters";
-import { accountStartError, autoAccountPick, setClientSeatConfig } from "../src/features/providers/model/autoAccount";
+import { accountStartError, autoAccountPick, clientSeatCwd, setClientSeatConfig } from "../src/features/providers/model/autoAccount";
 import { buildQuotaSnapshot, resetQuotaSnapshotSync } from "../src/features/providers/model/harnessQuotaWriter";
 import { clearCursorUsageCache, loadCursorUsage } from "../src/features/providers/model/cursorUsage";
 
 describe("slot 11c: engine quota skips", () => {
-  it("agrees with the window on the client seat and closes it without local config or a new table", () => {
+  it("keeps an allowed inherited seat without a current reading but never promotes a legacy row", () => {
+    const dir = mkdtempSync(join(tmpdir(), "monocode-seat-"));
+    const policy = join(dir, "operator-policy.json");
+    const config = '{"folder":"sample"}';
+    const now = Date.now();
+    try {
+      setClientSeatConfig(config);
+      const cwd = clientSeatCwd()!;
+      writeFileSync(join(dir, "client-seat.json"), config);
+      writeFileSync(join(dir, "accounts.json"), JSON.stringify([
+        { provider: "codex", id: "seat", label: "codex-3", home: dir },
+      ]));
+      const inherited = { codex: "seat" };
+      const usage = () => engineModelUsage(policy, cwd, undefined, dir, { inherited });
+      expect(usage().accountFor("codex", "seat")).toBe("seat");
+      const reading = { updatedAt: now, usedPercent: 40, headroom: 60, windowMinutes: 10_080, resetsAt: null };
+      const main = { ...reading, id: "default" };
+      const seat = { ...reading, id: "seat", label: "codex-3", blocked: true };
+      for (const fields of [
+        { savedAt: now - 2 * 3_600_000, clientSeatUntil: {} },
+        { meters: { codex: [main, seat] } },
+        { clientSeatUntil: {}, meters: { codex: [main] } },
+      ]) {
+        writeFileSync(join(dir, "harness-quota.json"), JSON.stringify({
+          v: 1, savedAt: now, auto: { codex: true }, ...fields,
+        }));
+        const engine = usage();
+        expect(engine.accountFor("codex", "seat")).toBe("seat");
+        expect(engine.accountFor("codex", "default")).toBe("default");
+      }
+    } finally {
+      setClientSeatConfig(null);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses a renamed host login even when an expired snapshot still calls it a seat", () => {
+    const dir = mkdtempSync(join(tmpdir(), "monocode-seat-"));
+    const savedAt = Date.now() - 2 * 3_600_000;
+    try {
+      writeFileSync(join(dir, "accounts.json"), JSON.stringify([
+        { provider: "codex", id: "profile", label: "Work", home: dir },
+      ]));
+      writeFileSync(join(dir, "harness-quota.json"), JSON.stringify({
+        v: 1, savedAt, meters: { codex: [{
+          id: "profile", label: "codex-3", updatedAt: savedAt, blocked: true,
+          usedPercent: null, headroom: null, windowMinutes: null, resetsAt: null,
+        }] },
+      }));
+      const engine = engineModelUsage(join(dir, "operator-policy.json"), "/other", undefined, dir);
+      expect(engine.accountFor("codex", "profile")).toBe("profile");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("agrees with the window on the client seat and requires a new table for Auto promotion", () => {
     const dir = mkdtempSync(join(tmpdir(), "monocode-seat-"));
     const policy = join(dir, "operator-policy.json");
     const file = join(dir, "harness-quota.json");
@@ -76,7 +132,7 @@ describe("slot 11c: engine quota skips", () => {
       snapshot.auto = { codex: false };
       writeFileSync(file, JSON.stringify(snapshot));
       expect(() => engineModelUsage(policy, "/other", undefined, dir).accountFor("codex", "client"))
-        .toThrow("only for its client's projects");
+        .toThrow("treated as a client seat");
     } finally {
       vi.unstubAllGlobals();
       resetQuotaSnapshotSync();

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { addAccount } from "./accounts";
 import { orchestrationFixture, git } from "./orchestration.testkit";
 import { APP_TURN_INACTIVE, CONTROL_ENV } from "./control-grants";
+import { clientSeatCwd, setClientSeatConfig } from "../src/features/providers/model/autoAccount";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -22,9 +23,39 @@ describe("background Operator", () => {
     const start = () => f.call(source, "sessions.start", {
       harness: "codex", account: "client", prompt: "later", draft: true,
     }, "app");
-    await expect(start()).rejects.toThrow("codex-3 is only for its client's projects");
+    await expect(start()).rejects.toThrow('A Codex login named "codex-3" is treated as a client seat');
     writeFileSync(join(f.directory, "client-seat.json"), '{"folder":"acme"}');
-    await expect(start()).rejects.toThrow("codex-3 is only for its client's projects");
+    await expect(start()).rejects.toThrow("rename the login or set the allowed folder in client-seat.json");
+  });
+
+  async function seatFixture() {
+    const f = await orchestrationFixture(false, true);
+    cleanups.push(() => f.close());
+    addAccount(f.directory, { provider: "codex", id: "seat", label: "codex-3", home: f.directory });
+    const config = '{"folder":"sample"}';
+    setClientSeatConfig(config);
+    const cwd = clientSeatCwd()!;
+    setClientSeatConfig(null);
+    const project = f.store.addProject(cwd, "sample");
+    const create = () => f.engine.command({
+      type: "create", commandId: "source", projectId: project.id, harness: "codex",
+      model: "codex:gpt-fake", runtimeMode: "full-access", accountId: "seat",
+    }).sessionId;
+    return { f, create, cwd, config };
+  }
+
+  it("checks the engine directory for explicit and inherited seats only without a policy path", async () => {
+    const { f, create, cwd, config } = await seatFixture();
+    const control = f.engine.control;
+    const inherited = () => control.modelUsage(cwd, control.policy.read()).accountFor("codex", "seat");
+    control.options.operatorPolicyPath = undefined;
+    expect(create).toThrow("client-seat.json");
+    expect(inherited).toThrow("client-seat.json");
+    writeFileSync(join(f.directory, "client-seat.json"), config);
+    expect(inherited()).toBe("seat");
+    expect(create()).toBeTruthy();
+    control.options.operatorPolicyPath = join(f.directory, "elsewhere", "operator-policy.json");
+    expect(inherited).toThrow("client-seat.json");
   });
 
   async function setup() {
@@ -191,6 +222,25 @@ describe("background Operator", () => {
   });
 
   describe("role-only sessions.start accounts", () => {
+    it("inherits the allowed seat when the snapshot lacks its reading", async () => {
+      const { f, create, config } = await seatFixture();
+      writeFileSync(join(f.directory, "client-seat.json"), config);
+      writeFileSync(f.policyPath, JSON.stringify({ version: 1, models: { frontend: [
+        { harness: "codex", model: "codex:gpt-fake", weight: 90 },
+      ] } }));
+      const source = create();
+      const start = () => f.call(source, "sessions.start", { prompt: "piece", role: "frontend", draft: true }, "app");
+      await expect(start()).resolves.toMatchObject({ account: "seat" });
+      const now = Date.now();
+      writeFileSync(join(f.directory, "harness-quota.json"), JSON.stringify({
+        v: 1, savedAt: now, until: { codex: null }, auto: { codex: true },
+        meters: { codex: [{ id: "default", usedPercent: 100, headroom: 0, windowMinutes: 300, resetsAt: null, updatedAt: now }] },
+      }));
+      await expect(start()).resolves.toMatchObject({ account: "seat" });
+      writeFileSync(join(f.directory, "client-seat.json"), "{");
+      await expect(start()).rejects.toThrow("out of quota");
+    });
+
     it("uses the same snapshot for models.list and a role launch", async () => {
       const f = await orchestrationFixture(false, true);
       cleanups.push(() => f.close());

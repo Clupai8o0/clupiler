@@ -3041,12 +3041,12 @@ describe("slot 6b: sessions a session starts", () => {
         { prompt: "x", account: "codex-3" },
         host,
       ),
-    ).rejects.toThrow("only for its client's projects");
+    ).rejects.toThrow("treated as a client seat");
 
     source.cwd = "/Users/test/Documents/projects/acme-demo";
     await expect(
       handleAgentApp(source, "seat-personal", "sessions.start", { prompt: "x", account: "codex-3" }, host),
-    ).rejects.toThrow("only for its client's projects");
+    ).rejects.toThrow("treated as a client seat");
 
     const client = newSession("codex", "/Users/test/Documents/projects/upwork/Acme/app", "codex:test");
     client.id = "client";
@@ -3067,6 +3067,6 @@ describe("slot 6b: sessions a session starts", () => {
     selectProviderAccount("codex", source.cwd, "account-codex-3");
     await expect(
       handleAgentApp(source, "seat-fallback", "sessions.start", { prompt: "x" }, host),
-    ).rejects.toThrow("only for its client's projects");
+    ).rejects.toThrow("treated as a client seat");
   });
 });

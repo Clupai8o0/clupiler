@@ -157,10 +157,53 @@ describe("slot 11c: quota writer readings", () => {
     }
   });
 
+  it("primes the seat before quota sync and keeps it through a remount", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { clientSeatCwd } = await import("./autoAccount");
+    const { primeClientSeatConfig, startQuotaSnapshotSync, watchClientSeatConfig } = await import("./harnessQuotaWriter");
+    vi.mocked(invoke).mockClear().mockResolvedValueOnce('{"folder":"sample"}');
+    const path = await primeClientSeatConfig();
+    expect(path).toBe("/app-data/client-seat.json");
+    expect(clientSeatCwd()).toMatch(/\/sample$/);
+    for (let mount = 0; mount < 2; mount++) {
+      const unwatch = watchClientSeatConfig(path);
+      const stop = startQuotaSnapshotSync(async () => {}, async () => null, () => {});
+      expect(clientSeatCwd()).toMatch(/\/sample$/);
+      stop();
+      unwatch?.();
+    }
+    expect(clientSeatCwd()).toMatch(/\/sample$/);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("read_text_file", { path });
+  });
+
+  it("keeps the last folder while reloading and ignores a late read after an invalid one", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { clientSeatCwd } = await import("./autoAccount");
+    const { primeClientSeatConfig, watchClientSeatConfig } = await import("./harnessQuotaWriter");
+    const { watchFile } = await import("../../files/model/fileWatch");
+    vi.mocked(invoke).mockResolvedValueOnce('{"folder":"sample"}');
+    const unwatch = watchClientSeatConfig(await primeClientSeatConfig());
+    const reload = vi.mocked(watchFile).mock.calls.at(-1)![1];
+    let finish!: (text: string) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }));
+    try {
+      const first = reload();
+      expect(clientSeatCwd()).toMatch(/\/sample$/);
+      vi.mocked(invoke).mockResolvedValueOnce("{");
+      await reload();
+      expect(clientSeatCwd()).toBeUndefined();
+      finish('{"folder":"sample"}');
+      await first;
+      expect(clientSeatCwd()).toBeUndefined();
+    } finally {
+      unwatch?.();
+    }
+  });
+
   it("blocks a client-only login in the shared file and exposes it only inside its folder", async () => {
     vi.useFakeTimers();
     const { invoke } = await import("@tauri-apps/api/core");
-    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { primeClientSeatConfig, startQuotaSnapshotSync, watchClientSeatConfig } = await import("./harnessQuotaWriter");
     const { accountStartError, autoAccountPick } = await import("./autoAccount");
     const { parseQuotaSnapshot, snapshotRouting } = await import("./harnessQuotaSnapshot");
     const { saveProviderAccount } = await import("./providerAccounts");
@@ -170,8 +213,11 @@ describe("slot 11c: quota writer readings", () => {
       "codex:default": { headroom: 0 },
       "codex:meter-client": { usedPercent: 40, windowMinutes: 10_080, resetsAt: "+14h" },
     }));
-    let finish!: (value: string) => void;
-    vi.mocked(invoke).mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }));
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("missing"));
+    const path = await primeClientSeatConfig();
+    const unwatch = watchClientSeatConfig(path);
+    const { watchFile } = await import("../../files/model/fileWatch");
+    const reload = vi.mocked(watchFile).mock.calls.at(-1)![1];
     const saved: string[] = [];
     const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null, () => {});
     const pick = () => autoAccountPick("codex", "worker", [], project)?.id;
@@ -180,8 +226,9 @@ describe("slot 11c: quota writer readings", () => {
       expect(invoke).toHaveBeenCalledWith("read_text_file", { path: "/app-data/client-seat.json" });
       expect(JSON.parse(saved[0])).not.toHaveProperty("clientSeatUntil");
       expect(pick()).toBe("default");
-      expect(accountStartError("codex", "meter-client", project)).toContain("only for its client's projects");
-      finish('{"folder":"acme"}');
+      expect(accountStartError("codex", "meter-client", project)).toContain("client-seat.json");
+      vi.mocked(invoke).mockResolvedValueOnce('{"folder":"acme"}');
+      reload();
       await vi.advanceTimersByTimeAsync(1_500);
       expect(pick()).toBe("meter-client");
       expect(accountStartError("codex", "meter-client", project)).toBeUndefined();
@@ -190,14 +237,14 @@ describe("slot 11c: quota writer readings", () => {
       expect(snapshot?.meters?.codex?.find((m) => m.id === "meter-client")?.blocked).toBe(true);
       expect(snapshotRouting(snapshot, Date.now()).stateOf("codex").burn).toBe(false);
       expect(snapshotRouting(snapshot, Date.now(), true).stateOf("codex").burn).toBe(true);
-      const { watchFile } = await import("../../files/model/fileWatch");
-      const reload = vi.mocked(watchFile).mock.calls.at(-1)![1];
       vi.mocked(invoke).mockRejectedValueOnce(new Error("removed"));
       reload();
-      expect(pick()).toBe("default");
+      expect(pick()).toBe("meter-client");
       await vi.advanceTimersByTimeAsync(1_500);
+      expect(pick()).toBe("default");
       expect(JSON.parse(saved[2])).not.toHaveProperty("clientSeatUntil");
     } finally {
+      unwatch?.();
       stop();
       localStorage.clear();
     }
@@ -206,8 +253,9 @@ describe("slot 11c: quota writer readings", () => {
   it("still writes normal quota when the local file is unreadable", async () => {
     vi.useFakeTimers();
     const { invoke } = await import("@tauri-apps/api/core");
-    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { primeClientSeatConfig, startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
     vi.mocked(invoke).mockRejectedValueOnce(new Error("unreadable"));
+    await expect(primeClientSeatConfig()).resolves.toBe("/app-data/client-seat.json");
     const saved: string[] = [];
     const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null, () => {});
     await vi.advanceTimersByTimeAsync(1_500);
@@ -318,7 +366,8 @@ describe("slot 11c: quota writer readings", () => {
     vi.mocked(invoke).mockResolvedValueOnce('{"folder":"acme"}');
     const now = 8_000_000;
     vi.setSystemTime(now);
-    const { startQuotaSnapshotSync, buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    const { primeClientSeatConfig, startQuotaSnapshotSync, buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    await primeClientSeatConfig();
     const old = {
       v: 1, savedAt: now - 1_000, pools: {},
       until: { claude: null, codex: now + 60_000, cursor: null },
