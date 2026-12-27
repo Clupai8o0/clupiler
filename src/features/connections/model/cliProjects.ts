@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { remoteRequest, useRemoteMachines } from "./connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "./localEngine";
+import { loadArchivedProjects } from "../../projects/model/recents";
 import { holdMachineLink } from "./machineLink";
 import type { HostProject } from "./protocol";
 import { rememberRemoteProject, remoteProjectsOn, type RemoteProject } from "./remoteProjects";
@@ -29,10 +30,14 @@ function seenKeys(): string[] {
 export function seenCliProjects(environmentId: string, omitted: Set<string>): string[] {
   const prefix = environmentId + ":";
   const ids = seenKeys().filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
-  if (!omitted.size) return ids;
+  const archived = new Set(loadArchivedProjects().map(item => item.path));
+  if (!omitted.size && !archived.size) return ids;
+  const projects = remoteProjectsOn(environmentId);
+  // A synced archive also covers engine projects originally opened outside the CLI.
+  const removed = projects.filter(p => archived.has(p.cwd)).map(p => p.projectId);
   // A project left out by the look limit wasn't removed from the rail.
-  const kept = new Set(remoteProjectsOn(environmentId).filter(p => omitted.has(p.cwd)).map(p => p.projectId));
-  return ids.filter(id => !kept.has(id));
+  const kept = new Set(projects.filter(p => omitted.has(p.cwd)).map(p => p.projectId));
+  return [...new Set([...removed, ...ids])].filter(id => !kept.has(id));
 }
 
 export function takeNewCliProjects(environmentId: string, projects: readonly HostProject[]): RemoteProject[] {

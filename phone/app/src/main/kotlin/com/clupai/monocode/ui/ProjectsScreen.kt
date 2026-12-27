@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,9 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -91,7 +95,9 @@ fun ProjectsScreen(ui: PhoneUi, bottom: Dp)
                     }
                 }
             }
-            items(shown, key = { it.id }) { project -> ProjectCard(project) { ui.open(project) } }
+            items(shown, key = { it.id }) { project ->
+                ProjectCard(project, { ui.open(project) }, { ui.model.archiveProject(project) })
+            }
             if (all.isEmpty() && feed.machines.any { it.loaded }) {
                 item("nothing", span = whole) {
                     Nothing("No projects yet", noProjectsText(mayAdd), Modifier.padding(top = 84.dp))
@@ -151,13 +157,21 @@ internal fun activityText(needsYou: Int, working: Int): String = when {
 }
 
 @Composable
-private fun ProjectCard(project: FeedProject, open: () -> Unit)
+private fun ProjectCard(project: FeedProject, open: () -> Unit, archive: () -> Unit)
 {
+    var menu by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
     val activity = activityText(project.needsYou, project.working)
     val spoken = listOfNotNull(project.project.displayName, activity, project.machine, "off".takeIf { project.offline })
     Box(
-        Modifier.fillMaxWidth().testTag("project-${project.project.id}").tap(onClick = open)
-            .panel(Mono.CardShape).semantics { contentDescription = spoken.joinToString(", ") }
+        Modifier.fillMaxWidth().testTag("project-${project.project.id}").tap(onLongClick = { menu = true }, onClick = open)
+            .panel(Mono.CardShape).semantics {
+                contentDescription = spoken.joinToString(", ")
+                customActions = listOf(CustomAccessibilityAction("Archive") {
+                    asking = true
+                    true
+                })
+            }
             .heightIn(min = 176.dp).padding(16.dp),
         propagateMinConstraints = true,
     ) {
@@ -169,6 +183,21 @@ private fun ProjectCard(project: FeedProject, open: () -> Unit)
                     color = if (project.needsYou > 0) Mono.NeedsYou else Mono.TextMuted, style = Type.Footnote.medium)
             }
             MachineName(project.machine, !project.offline, Type.Footnote, Modifier.padding(top = 10.dp))
+        }
+        DropdownMenu(menu, onDismissRequest = { menu = false }, shape = Mono.FieldShape, containerColor = Mono.SurfaceRaised) {
+            DropdownMenuItem(text = { Text("Archive") }, onClick = {
+                menu = false
+                asking = true
+            })
+        }
+    }
+    if (asking) {
+        AskDialog("Archive ${project.project.displayName}?", "Its chats are kept. You can bring it back on the Mac.",
+            "Archive", "Cancel") { confirmed ->
+            asking = false
+            if (confirmed) {
+                archive()
+            }
         }
     }
 }

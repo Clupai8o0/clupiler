@@ -26,6 +26,12 @@ describe("engineProjectForFolder", () => {
 });
 
 describe("mergeLocalEngineProjects", () => {
+  it("keeps an engine-only phone archive off the rail on the first CLI import", async () => {
+    const archived = { ...project("p", "/real/demo", "cli"), offRail: true as const };
+    expect(await mergeLocalEngineProjects(ENV, [archived], canon)).toEqual([]);
+    expect(loadRecents()).toEqual([]);
+  });
+
   it("adds a new CLI project as its local folder, not a remote:// entry", async () => {
     const added = await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
     expect(added).toEqual(["/real/demo"]);

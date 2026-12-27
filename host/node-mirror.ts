@@ -13,11 +13,13 @@ import {
   type PublishedLook,
   type PublishReceipt,
   type SessionSync,
+  type WindowCommand,
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 import { chatLine, chatRequest } from "./chat-line";
 import { publishedWork } from "../src/features/phoneHub/model/running";
+import { WindowArchives, type ArchiveTarget } from "./project-archive";
 
 const ONLINE_MS = 45_000;
 const ACK_MS = 15_000;
@@ -64,6 +66,7 @@ type Receipt = {
 };
 type SavedMirror = {
   revision: number;
+  archived?: Record<string, number>;
   nodes: Array<Omit<NodeState, "sessions"> & { sessions: Row[] }>;
   receipts: Receipt[];
 };
@@ -76,7 +79,7 @@ type Pending = {
   answer: Promise<CommandReceipt>;
   finish: (error?: string) => void;
 };
-type Poll = { authenticated: () => boolean; deliver: (commands: HostCommand[]) => void; stop: () => void };
+type Poll = { authenticated: () => boolean; deliver: (commands: WindowCommand[]) => void; stop: () => void };
 
 function identifier(value: unknown, label: string, max = 128): string {
   if (typeof value !== "string" || !value.trim() || value.length > max || value.includes("\0")) {
@@ -231,6 +234,8 @@ export class NodeMirror {
   private receipts = new Map<string, Receipt>();
   private pending = new Map<string, Pending>();
   private polls = new Map<string, Poll>();
+  private archives = new WindowArchives();
+  private archived: Record<string, number> = {};
   private contentSizes = new WeakMap<HostSession, number>();
   private closed = false;
 
@@ -265,6 +270,7 @@ export class NodeMirror {
       this.receipts = new Map(saved.receipts.map((receipt) => [receipt.result.commandId, receipt]));
       this.pruneReceipts();
       this.revision = saved.revision;
+      this.archived = saved.archived ?? {};
       this.nodes = nodes;
       for (const node of nodes.values()) this.settle(node);
       this.trimContent();
@@ -333,6 +339,7 @@ export class NodeMirror {
     this.pruneReceipts();
     const saved: SavedMirror = {
       revision: this.revision,
+      archived: this.archived,
       nodes: [...this.nodes.values()].map((node) => ({ ...node, sessions: [...node.sessions.values()] })),
       receipts: [...this.receipts.values()],
     };
@@ -417,7 +424,7 @@ export class NodeMirror {
     const places: Record<string, string> = {};
     for (const { id, cwd } of local?.projects ?? []) {
       if (looks.some(look => look.cwd === cwd)) places[id] = cwd;
-      if (seen.includes(id) && !folders.has(cwd)) removedAt[id] = previous?.removedAt[id] ?? now;
+      if (seen.includes(id) && !folders.has(cwd)) removedAt[id] = previous?.removedAt[id] ?? this.archived[id] ?? now;
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
       !isDeepStrictEqual(previous.looks, looks) || !isDeepStrictEqual(previous.removedAt, removedAt) ||
@@ -437,6 +444,19 @@ export class NodeMirror {
       }
     }
     const oldRevision = this.revision;
+    // A restored rail entry supersedes a phone archive. An off-rail chat,
+    // or another machine with the same folder name, does not.
+    const beforeArchive = this.archived;
+    this.archived = { ...beforeArchive };
+    for (const { id, cwd } of local?.projects ?? []) {
+      if (folders.has(cwd)) delete this.archived[id];
+    }
+    const rail = new Set(looks.filter(look => !look.offRail).map(look => look.source ?? look.cwd));
+    for (const project of projects) {
+      if (rail.has(project.cwd)) {
+        delete this.archived[project.own ?? prefix(nodeId, project.id)];
+      }
+    }
     // A row names its project by `own`, so a change there is a change to the row.
     const ownOf = (state?: NodeState) => new Map(state?.projects.map((project) => [project.id, project.own]));
     const [ownBefore, ownNow] = [ownOf(previous), ownOf(node)];
@@ -457,6 +477,7 @@ export class NodeMirror {
       for (const { node, row } of evicted) node.sessions.set(row.summary.id, row);
       for (const pending of withdrawn) pending.receipt.error = NO_ANSWER;
       this.revision = oldRevision;
+      this.archived = beforeArchive;
       if (previous) this.nodes.set(nodeId, previous);
       else this.nodes.delete(nodeId);
       throw error;
@@ -465,7 +486,8 @@ export class NodeMirror {
     this.scheduleExpiry(node);
     const before = this.icons.size;
     const needIcons = this.receiveIcons(looks, params.icons);
-    if (changed || this.revision !== oldRevision || before !== this.icons.size) this.changed();
+    if (changed || this.revision !== oldRevision || before !== this.icons.size ||
+      !isDeepStrictEqual(beforeArchive, this.archived)) this.changed();
     const need = [...sessions.values()].filter(row => !row.content).map(row => row.summary.id);
     return needIcons.length ? { need, needIcons } : { need };
   }
@@ -501,7 +523,54 @@ export class NodeMirror {
   }
 
   get removedAt(): Readonly<Record<string, number>> {
-    return this.localWindow?.removedAt ?? {};
+    const removed = { ...this.localWindow?.removedAt };
+    for (const [id, at] of Object.entries(this.archived)) removed[id] = Math.max(removed[id] ?? 0, at);
+    return removed;
+  }
+
+  /** Hot path for transcript updates: no copy of the full list. */
+  removalTime(id: string): number | undefined {
+    const local = this.localWindow?.removedAt[id];
+    const phone = this.archived[id];
+    return local === undefined ? phone : Math.max(local, phone ?? 0);
+  }
+
+  markArchived(id: string) {
+    const before = this.archived;
+    this.archived = { ...before, [id]: Date.now() };
+    try {
+      this.save();
+    } catch (error) {
+      this.archived = before;
+      throw error;
+    }
+    this.changed();
+  }
+
+  archiveTarget({ id, cwd }: HostProject, windowOnly: boolean): ArchiveTarget | undefined {
+    const key = splitId(id);
+    let target: (ArchiveTarget & { lastSeenAt: number }) | undefined;
+    for (const node of this.nodes.values()) {
+      if (key ? key.nodeId !== node.nodeId : !node.here) continue;
+      const project = node.projects.find(p => key ? p.id === key.local && !p.own : p.own === id);
+      if (key && !project) continue;
+      const look = node.looks.find(item => item.cwd === (key ? project?.cwd : node.places[id] ?? cwd));
+      // Only a window project or a rail entry requires the window. An engine
+      // project can have an old off-rail chat in a window too.
+      const folder = look && !look.offRail ? look.source ?? look.cwd
+        : key || windowOnly || !look ? project?.cwd : undefined;
+      if (!folder || (target && node.lastSeenAt < target.lastSeenAt)) continue;
+      const projectId = project?.cwd === folder ? project.id : encodeURIComponent(folder);
+      target = { nodeId: node.nodeId, projectId, folder, online: this.online(node), lastSeenAt: node.lastSeenAt };
+    }
+    return target;
+  }
+
+  requestArchive(target: ArchiveTarget, open: string, check: () => string | undefined) {
+    const answer = this.archives.request(target, open, check, ACK_MS);
+    const poll = this.polls.get(target.nodeId);
+    if (poll?.authenticated()) poll.deliver(this.takeCommands(target.nodeId));
+    return answer;
   }
 
   lookFor(id: string, cwd?: string) {
@@ -527,7 +596,7 @@ export class NodeMirror {
   projects(here = false) {
     return [...this.nodes.values()].filter((node) => here || !node.here).flatMap((node) => {
       const machine = { id: node.nodeId, name: node.name, online: this.online(node), lastSeenAt: node.lastSeenAt };
-      return node.projects.filter((project) => !project.own)
+      return node.projects.filter((project) => !project.own && (!here || !this.archived[prefix(node.nodeId, project.id)]))
         .map(({ own: _own, ...project }) => ({ ...project, id: prefix(node.nodeId, project.id), machine }));
     });
   }
@@ -634,8 +703,8 @@ export class NodeMirror {
 
   // A poll can finish after its publisher stopped. Allow one more delivery
   // while the receipt is outstanding. The Mac deduplicates by command id.
-  private takeCommands(nodeId: string): HostCommand[] {
-    const commands: HostCommand[] = [];
+  private takeCommands(nodeId: string): WindowCommand[] {
+    const commands: WindowCommand[] = this.archives.take(nodeId);
     for (const pending of this.pending.values()) {
       if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2) continue;
       if (!pending.wanted()) {
@@ -653,7 +722,7 @@ export class NodeMirror {
     params: Params,
     signal: AbortSignal,
     authenticated: () => boolean,
-  ): Promise<{ commands: HostCommand[] }> {
+  ): Promise<{ commands: WindowCommand[] }> {
     if (this.closed) throw new Error("Host is stopping");
     signal.throwIfAborted();
     const nodeId = nodeIdOf(params.nodeId);
@@ -769,6 +838,9 @@ export class NodeMirror {
       (receipt.error !== undefined && typeof receipt.error !== "string")) {
       throw new Error("Invalid command receipt");
     }
+    if (this.archives.ack(nodeId, commandId, receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC))) {
+      return { ok: true };
+    }
     this.pruneReceipts();
     const record = this.receipts.get(commandId);
     if (!record || record.nodeId !== nodeId) throw new Error("Unknown node command");
@@ -792,6 +864,7 @@ export class NodeMirror {
 
   close(): void {
     this.closed = true;
+    this.archives.close();
     for (const timer of this.expiry.values()) {
       if (timer) clearTimeout(timer);
     }

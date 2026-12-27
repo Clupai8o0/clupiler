@@ -25,6 +25,7 @@ import { NotAllowed, PhoneAccess } from "./access";
 import type { RelayLink } from "./relay/link";
 import { answerPhones } from "./relay/phones";
 import { HostEngine } from "./engine";
+import { archivePhoneProject } from "./project-archive";
 import { PHONE_RIGHTS, type HostDevice } from "./store";
 import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
@@ -333,11 +334,15 @@ export function createHostRpc(
     };
     // This computer's own window doesn't need its chats back; a phone does.
     const phone = !!device.rights;
-    return [
-      ...(phone ? await engine.phoneProjects() : engine.store.projects()),
-      ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
-    ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
+    const projects = phone ? await engine.phoneProjects() : engine.store.projects();
+    return projects.map((project) => {
+      // A window may be seeing this CLI project for the first time since the phone put it away.
+      const removed = !phone && project.origin === "cli" ? engine.mirror.removalTime(project.id) : undefined;
+      if (removed !== undefined && removed >= (project.createdAt ?? 0)) return { ...project, machine, offRail: true as const };
+      return { ...project, machine };
+    }).concat(engine.mirror.projects(phone));
   };
+  const archiving = new Map<string, Promise<void>>();
   /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice.
    * `about` is part of it, so an id can't bring back the answer of another request. */
   const steps = new Map<string, { device: string; expires: number; answer: Promise<unknown> }>();
@@ -492,6 +497,7 @@ export function createHostRpc(
             "chats.list",
             "projects.browse",
             "projects.origin",
+            "projects.archive",
             "settings",
             "models.list",
             "approvals",
@@ -547,6 +553,18 @@ export function createHostRpc(
       case "projects.list":
         result = await projectRows(device);
         break;
+      case "projects.archive": {
+        if (!access) throw new NotAllowed("Only a paired phone can archive a project here");
+        const projectId = String(params.projectId);
+        const archived = await once(device, [method], params.commandId, async () => {
+          const project = (await projectRows(device)).find(row => row.id === projectId);
+          if (project) await archivePhoneProject(engine, project, () => caller.device()?.rights, archiving);
+          return projectId;
+        });
+        if (archived !== projectId) throw new Error("Command ID already used for another command");
+        result = { ok: true };
+        break;
+      }
       case "projects.icon": {
         const { projectId, icon } = params;
         if (typeof projectId !== "string" || typeof icon !== "string" || !/^[0-9a-f]{64}$/.test(icon))

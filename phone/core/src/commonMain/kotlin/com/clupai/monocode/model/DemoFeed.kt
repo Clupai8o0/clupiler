@@ -28,6 +28,7 @@ internal fun demoFeed(now: Long): Feed
     val tempo = HostProject("proj-tempo", "/Users/sam/projects/tempo", "tempo", look = tempoLook)
     val curio = HostProject("proj-curio", "/home/sam/projects/curio", "curio", look = curioLook)
     val recall = HostProject("proj-recall", "/home/pi/projects/recall", "recall")
+    val yap = HostProject("proj-yap", "/Users/sam/projects/yap", "yap")
 
     fun chat(
         machine: String,
@@ -79,7 +80,7 @@ internal fun demoFeed(now: Long): Feed
     val all = needsYou + working + earlier
     return Feed(
         needsYou, working, earlier,
-        projects = listOf("mac" to monocode, "mac" to tempo, "vivo" to curio, "pi" to recall).map { (machine, project) ->
+        projects = listOf("mac" to monocode, "mac" to tempo, "vivo" to curio, "pi" to recall, "mac" to yap).map { (machine, project) ->
             val own = all.filter { it.machineId == machine && it.project == project }
             FeedProject(machine, NAMES.getValue(machine), project, machine == "pi",
                 own.count { it.row.needsInput }, own.count { it.working && !it.row.needsInput },

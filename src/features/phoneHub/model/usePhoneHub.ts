@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
 import { IS_MAC } from "../../../platform/tauri/platform";
+import { projectKey } from "../../../shared/lib/paths";
 import { seenCliProjects } from "../../connections/model/cliProjects";
 import { remoteRequest, useRemoteMachines } from "../../connections/model/connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostSessionSummary } from "../../connections/model/protocol";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
-import { loadPinnedProjects, subscribeProjectPathsChanged, type RecentProject } from "../../projects/model/recents";
+import { loadArchivedProjects, loadPinnedProjects, subscribeProjectPathsChanged, type RecentProject } from "../../projects/model/recents";
 import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import type { SessionStateStore } from "../../sessions/model/sessionStateStore";
@@ -17,12 +18,14 @@ import { subscribeTabGroupLabels, TAB_GROUP_LOGOS_CHANGED } from "../../workspac
 import { pickSessions, shareable, shareablePath, type HubChat } from "./phoneHub";
 import { startPublisher, type PublishedChat, type QueueCommand, type QueueReceipt } from "./publisher";
 import { readPhoneHubConfig, updateHubStatus, usePhoneHubConfig } from "./settings";
+import type { ArchiveReceipt } from "./projectArchive";
 
 type Workspace = {
   history: SessionSummary[];
   recents: RecentProject[];
   loadedProjects: ReadonlySet<string>;
   dispatchQueue?: (session: Session, command: QueueCommand) => QueueReceipt;
+  archiveProject?: (path: string) => ArchiveReceipt;
 };
 
 function lastMessageAt(session: Session) {
@@ -93,8 +96,11 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
 
   async function read(clients: boolean) {
     const { history, recents, loadedProjects } = workspace();
-    const rail = [...recents.map(project => project.path), ...loadPinnedProjects()].filter(path => shareablePath(path, clients));
-    const paths = new Set([...rail, ...store.snapshot().map(s => s.cwd).filter(path => shareablePath(path, clients))]);
+    // A synced archive can leave an open tab or a loaded history behind.
+    const archived = new Set(loadArchivedProjects().map(item => projectKey(item.path)));
+    const visible = (path: string) => !archived.has(projectKey(path)) && shareablePath(path, clients);
+    const rail = [...recents.map(project => project.path), ...loadPinnedProjects()].filter(visible);
+    const paths = new Set([...rail, ...store.snapshot().map(s => s.cwd).filter(visible)]);
     // The sidebar owns visited projects. Only read the missing lists, once.
     for (const [id, previous] of live) {
       if (!store.session(id)) {
@@ -137,7 +143,8 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
         runtime: usesSessionRuntime(session, false) ? runtimeFor(id)?.snapshot() : undefined,
       });
     }
-    const eligible = pickSessions([...chats.values()], now, clients);
+    const eligible = pickSessions([...chats.values()].filter(({ session, row }) =>
+      visible(row.cwd) && (!session || visible(session.cwd))), now, clients);
     const folders = new Map<string, string>();
     allowed = pathCheck(clients, folders);
     const verified = await Promise.all(rail.map(cwd => allowed({ cwd })));
@@ -178,7 +185,10 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };
     }
   }
-  return { read, load, runtime, onPublished };
+  async function archive(cwd: string, clients: boolean, signal: AbortSignal) {
+    if (await pathCheck(clients)({ cwd }) && !signal.aborted) return workspace().archiveProject?.(cwd);
+  }
+  return { read, load, runtime, onPublished, archive };
 }
 
 export function usePhoneHub(
@@ -188,6 +198,7 @@ export function usePhoneHub(
   loadedProjects: ReadonlySet<string>,
   mainWindow: boolean,
   dispatchQueue?: Workspace["dispatchQueue"],
+  archiveProject?: Workspace["archiveProject"],
 ) {
   const config = usePhoneHubConfig();
   const enabled = mainWindow && IS_MAC && config.enabled;
@@ -195,12 +206,12 @@ export function usePhoneHub(
   const machine = machines.find(machine => machine.id === config.machineId);
   const paired = loaded && !!machine;
   const localEnvironment = machine?.id === LOCAL_ENGINE_MACHINE_ID ? machine.environmentId : undefined;
-  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue });
+  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue, archiveProject });
   const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
   useEffect(() => {
-    workspace.current = { history, recents, loadedProjects, dispatchQueue };
+    workspace.current = { history, recents, loadedProjects, dispatchQueue, archiveProject };
     publisher.current?.changed();
-  }, [history, recents, loadedProjects, dispatchQueue]);
+  }, [history, recents, loadedProjects, dispatchQueue, archiveProject]);
 
   useEffect(() => {
     if (!enabled || !paired) return;

@@ -6,6 +6,7 @@ struct ProjectsScreen: View {
     @EnvironmentObject private var board: FeedState
     @Environment(\.dynamicTypeSize) private var typeSize
     @LocalState private var wanted: String?
+    @LocalState private var archive: FeedProject?
 
     var body: some View {
         let all = board.feed.projects
@@ -34,6 +35,10 @@ struct ProjectsScreen: View {
                         Button { state.open(project) } label: { ProjectCard(project: project) }
                             .buttonStyle(ChatButtonStyle())
                             .accessibilityIdentifier("project-\(project.project.id)")
+                            .contextMenu {
+                                Button("Archive", systemImage: "archivebox") { archive = project }
+                            }
+                            .accessibilityAction(named: "Archive") { archive = project }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -47,6 +52,14 @@ struct ProjectsScreen: View {
         .scrollIndicators(.hidden)
         .refreshable { [state] in await state.refresh() }
         .accessibilityIdentifier("projects-list")
+        .alert("Archive \(archive?.project.displayName ?? "")?", isPresented: Binding(
+            get: { archive != nil }, set: { if !$0 { archive = nil } }
+        ), presenting: archive) { project in
+            Button("Archive") { state.model.archiveProject(project: project) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Its chats are kept. You can bring it back on the Mac.")
+        }
     }
 
     private var mayAdd: Bool { board.feed.machines.contains(where: \.full) }

@@ -64,6 +64,8 @@ interface PhoneModel
     /** Opens it on its own machine. */
     fun openChat(chat: FeedChat)
     fun openProject(project: FeedProject)
+    /** Confirmed on the Projects page. Never queued while offline. */
+    fun archiveProject(project: FeedProject)
     /** Answers what [chat] showed as waiting; the host refuses it when that is no longer what waits. */
     fun approve(chat: FeedChat, decision: Decision)
     fun answer(chat: FeedChat, answers: Map<String, List<String>>, custom: Map<String, String>)
