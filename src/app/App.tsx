@@ -12653,10 +12653,12 @@ function Workspace({
       }
 
       const accountError =
-        supportsProviderAccounts(harness) &&
-        input.source.providerAccountId &&
-        !remoteProjectFor(input.source.cwd)
-          ? accountStartError(harness, input.source.providerAccountId, input.source.cwd)
+        supportsProviderAccounts(harness) && !remoteProjectFor(input.source.cwd)
+          ? accountStartError(
+              harness,
+              input.source.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID,
+              input.source.cwd,
+            )
           : undefined;
       if (accountError) {
         updateBtwThread(
