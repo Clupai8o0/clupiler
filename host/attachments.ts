@@ -164,7 +164,7 @@ export function readUpload(store: HostStore, attachment: RemoteAttachment, offse
 }
 
 /** A window's published tail can disappear while its full history still uses the original path. */
-export function keepUploads(store: HostStore, files: RemoteAttachment[]) {
+export function keepUploads(store: HostStore, files: Pick<RemoteAttachment, "id" | "size">[]) {
   for (const { id } of files) {
     writeFileSync(attachmentPath(store, id) + ".sent", "", { mode: 0o600 });
   }

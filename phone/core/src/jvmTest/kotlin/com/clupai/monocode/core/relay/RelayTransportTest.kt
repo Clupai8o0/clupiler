@@ -2,6 +2,7 @@
 
 package com.clupai.monocode.core.relay
 
+import com.clupai.monocode.core.FILE_SEND_TIMEOUT_MS
 import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HubAnswer
 import kotlinx.coroutines.CompletableDeferred
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -52,6 +54,14 @@ class RelayTransportTest
             }
             HubAnswer(200, it)
         }
+    }
+
+    @Test fun aRelayedFileSendCanWaitFiveMinutesForTheMac() = runTest {
+        val machine = TestMachine(backgroundScope) {
+            delay(300_000)
+            HubAnswer(200, "accepted")
+        }
+        assertEquals("accepted", transport(machine).post("", "", "file", FILE_SEND_TIMEOUT_MS).text)
     }
 
     @Test fun postsShareTheOpening() = runTest {

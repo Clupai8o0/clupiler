@@ -64,6 +64,7 @@ type LocalWindow = {
 type Receipt = {
   nodeId: string;
   signature: string;
+  uploads?: { id: string; size: number }[];
   expires: number;
   result: CommandReceipt;
   error?: string;
@@ -78,6 +79,7 @@ type Pending = {
   receipt: Receipt;
   command: HostCommand;
   deliveries: number;
+  inFlight?: boolean;
   /** False once the phone that sent it was removed. */
   wanted: () => boolean;
   answer: Promise<CommandReceipt>;
@@ -238,6 +240,7 @@ export class NodeMirror {
   private expiry = new Map<string, ReturnType<typeof setTimeout> | null>();
   private receipts = new Map<string, Receipt>();
   private pending = new Map<string, Pending>();
+  private downloading = new Map<string, string>();
   private polls = new Map<string, Poll>();
   private archives = new WindowArchives();
   private archived: Record<string, number> = {};
@@ -708,8 +711,12 @@ export class NodeMirror {
         if (row.content) protectSession(row.content.session, expired);
       }
     }
-    for (const { command } of this.pending.values()) {
-      if (command.type === "send") {
+    this.pruneReceipts();
+    for (const { uploads } of this.receipts.values()) {
+      for (const file of uploads ?? []) expired.delete(file.id.toLowerCase());
+    }
+    for (const { command, deliveries } of this.pending.values()) {
+      if (!deliveries && command.type === "send") {
         for (const file of command.attachments ?? []) expired.delete(file.id.toLowerCase());
       }
     }
@@ -761,13 +768,30 @@ export class NodeMirror {
   private takeCommands(nodeId: string): WindowCommand[] {
     const commands: WindowCommand[] = this.archives.take(nodeId);
     for (const pending of this.pending.values()) {
-      if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2) continue;
+      if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2 || pending.inFlight) continue;
+      const { command, receipt } = pending;
+      // Keep later actions here, where their deadlines can still cancel them.
+      if (!pending.deliveries && this.downloading.has(receipt.result.sessionId)) continue;
       if (!pending.wanted()) {
         if (!pending.deliveries) pending.receipt.error = NOT_ALLOWED;
         pending.finish(pending.receipt.error);
         continue;
       }
-      commands.push(pending.command);
+      // Only a delivered file send can receive a late acceptance. Keep its
+      // reservation as long as an abandoned upload, including across restarts.
+      if (!pending.deliveries && command.type === "send" && command.attachments?.length) {
+        receipt.uploads = command.attachments.map(({ id, size }) => ({ id, size }));
+        receipt.expires = Date.now() + 86_400_000;
+        try {
+          this.save();
+        } catch {
+          this.receipts.delete(command.commandId);
+          pending.finish("Could not save the file send. Try again.");
+          continue;
+        }
+        this.downloading.set(receipt.result.sessionId, command.commandId);
+      }
+      commands.push(command);
       pending.deliveries++;
     }
     return commands;
@@ -799,6 +823,21 @@ export class NodeMirror {
       if (online !== this.online(node)) this.changed();
     }
     this.polls.get(nodeId)?.deliver([]);
+    // Keep the second delivery for a replacement window. This also applies
+    // if a different command wakes this poll while a file is downloading.
+    const inFlight = new Set(Array.isArray(params.inFlight) ? params.inFlight : []);
+    for (const [id, pending] of this.pending) {
+      if (pending.receipt.nodeId === nodeId && pending.deliveries) pending.inFlight = inFlight.has(id);
+    }
+    // The Mac can still be saving a file after a timeout or hub restart.
+    // A replacement publisher no longer reports that work.
+    for (const [session, id] of this.downloading) {
+      if (splitId(session)?.nodeId === nodeId && !this.pending.has(id)) this.downloading.delete(session);
+    }
+    for (const id of inFlight) {
+      const receipt = this.receipts.get(id);
+      if (receipt?.nodeId === nodeId && receipt.uploads?.length) this.downloading.set(receipt.result.sessionId, id);
+    }
     const commands = this.takeCommands(nodeId);
     if (commands.length || timeout <= 0 || this.images.has(nodeId)) return { commands };
     return new Promise((resolve, reject) => {
@@ -873,7 +912,8 @@ export class NodeMirror {
     };
     this.receipts.set(commandId, receipt);
     try {
-      this.save();
+      // File reservations are written on first delivery in takeCommands.
+      if (!files?.length) this.save();
     } catch (error) {
       this.receipts.delete(commandId);
       throw error;
@@ -884,6 +924,7 @@ export class NodeMirror {
       finish = (error) => {
         clearTimeout(timer);
         this.pending.delete(commandId);
+        this.releaseDownload(receipt);
         if (error) reject(new Error(error));
         else resolve(receipt.result);
       };
@@ -893,6 +934,13 @@ export class NodeMirror {
     const poll = this.polls.get(nodeId);
     if (poll) poll.deliver(poll.authenticated() ? this.takeCommands(nodeId) : []);
     return answer;
+  }
+
+  private releaseDownload({ result: { sessionId, commandId }, nodeId }: Receipt) {
+    if (this.downloading.get(sessionId) === commandId) {
+      this.downloading.delete(sessionId);
+      this.polls.get(nodeId)?.deliver([]);
+    }
   }
 
   ack(params: Params): { ok: true } {
@@ -911,23 +959,27 @@ export class NodeMirror {
     const record = this.receipts.get(commandId);
     if (!record || record.nodeId !== nodeId) throw new Error("Unknown node command");
     const pending = this.pending.get(commandId);
-    if (pending) {
-      if (!pending.deliveries) throw new Error("Command has not been delivered");
+    // The phone may have stopped waiting (or the hub restarted) while the Mac
+    // was saving the files. Its decision still settles the original send.
+    if (pending || (record.uploads?.length && record.error === NO_ANSWER)) {
+      if (pending && !pending.deliveries) throw new Error("Command has not been delivered");
       const previous = { ...record };
       record.error = receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC);
       record.expires = Date.now() + RECEIPT_MS;
       record.result = { ...record.result, revision: this.revisionOf(record.result.sessionId) ?? record.result.revision };
       try {
-        if (receipt.accepted && this.store && pending.command.type === "send" && pending.command.attachments?.length) {
-          keepUploads(this.store, pending.command.attachments);
+        if (receipt.accepted && this.store && record.uploads?.length) {
+          keepUploads(this.store, record.uploads);
           if (!this.store.receipt(commandId, record.signature)) this.store.recordReceipt(record.signature, record.result);
         }
+        delete record.uploads;
         this.save();
       } catch (error) {
         Object.assign(record, previous);
         throw error;
       }
-      pending.finish(record.error);
+      if (pending) pending.finish(record.error);
+      else this.releaseDownload(record);
     }
     return { ok: true };
   }

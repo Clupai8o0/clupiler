@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { prepareAttachments } from "../../sessions/model/attachments";
 import { phoneAttachments } from "./phoneAttachments";
 import { phoneCommand } from "./phoneHub";
 
@@ -22,7 +23,7 @@ it("requires the whole message, permits a photo alone and takes a path exclusive
   expect(phoneCommand({ ...send, attachments: [], text: "  " })).toBeUndefined();
   const files = await phoneAttachments(withPath, true, async () => ({ path: "/engine", size: file.size }));
   expect(phoneCommand(send, files)).toMatchObject({
-    type: "send", message: { text: "", id: "phone-c", attachments: [{ ...file, data: "YWJjZA==", path: "/engine" }] },
+    type: "send", message: { text: "", id: "phone-c", attachments: [{ ...file, path: "/engine" }] },
   });
   expect(invoke).not.toHaveBeenCalledWith("write_attachment", expect.anything());
 });
@@ -33,7 +34,9 @@ it("saves checked remote chunks to the Mac paste directory, ignoring foreign pat
   const files = await phoneAttachments(send, false, request);
   expect(request.mock.calls).toEqual([["photo", 0], ["photo", 3]]);
   expect(invoke).toHaveBeenCalledWith("write_attachment", { name: "shot.png", data: "YWJjZA==" });
-  expect(files).toEqual([{ ...file, path: "/pasted", data: "YWJjZA==" }]);
+  expect(files).toEqual([{ ...file, path: "/pasted" }]);
+  expect(invoke).not.toHaveBeenCalledWith("read_file_base64", expect.anything());
+  expect(await prepareAttachments(files)).toEqual([{ ...file, path: "/pasted", data: "YWJjZA==" }]);
 });
 
 it.each([

@@ -8,7 +8,7 @@ import { rememberRemoteProject } from "../../connections/model/remoteProjects";
 import { archiveProject, loadArchivedProjects, loadRecents, rememberProject, savePinnedProjects } from "../../projects/model/recents";
 import { archiveFromPhone } from "./projectArchive";
 import { notifyTabGroupLogosChanged, saveTabGroupLabel } from "../../workspace/model/tabGroups";
-import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
+import { ensureRuntime, loadRuntimeState, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
 import type { TurnSink } from "../../sessions/runtime/runtimeTypes";
 import { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import type { Session } from "../../sessions/model/session";
@@ -180,8 +180,11 @@ it("passes a remote photo to the agent once and serves only requested pictures o
   const command: HostCommand = { type: "send", sessionId: chat.id, text: "", commandId: "photo-send", attachments: [file] };
   await act(async () => deliver({ commands: [command, command] }));
   expect(startTurn).toHaveBeenCalledExactlyOnceWith(chat.id, expect.objectContaining({
-    text: "", attachments: [{ ...file, path: "/pasted", data: "YWJj" }],
+    text: "", attachments: [{ ...file, path: "/pasted" }],
   }), expect.anything());
+  expect(loadRuntimeState(chat.id)?.turn?.request.attachments).toEqual([{ ...file, path: "/pasted" }]);
+  await act(async () => deliver({ commands: [{ ...command, commandId: "queued" }] }));
+  expect(loadRuntimeState(chat.id)?.queue.at(-1)?.attachments).toEqual([{ ...file, path: "/pasted" }]);
   store.update([{ ...chat, blocks: [{ id: "a", role: "user", text: "", attachments: [{ ...file, data: "YWJj" }] }] }]);
   const images = [{ sessionId: chat.id, id: "photo" }, { sessionId: chat.id, id: "missing" }];
   await act(async () => deliver({ commands: [], images }));

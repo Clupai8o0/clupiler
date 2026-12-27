@@ -26,7 +26,7 @@ class RunningJobTest
             snapshot(),
         ).iterator()
         val client = HostClient(Pairing("https://hub.invalid", "token"), object : HubTransport {
-            override suspend fun post(url: String, token: String, body: String) = HubAnswer(200, result(replies.next()))
+            override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long) = HubAnswer(200, result(replies.next()))
         })
         val active = applySync(null, client.sync("s", null))
         assertEquals(listOf(job), active.meta.running)
@@ -58,7 +58,7 @@ class RunningJobTest
         val answers = Channel<HubAnswer>(Channel.UNLIMITED)
         val requests = Channel<String>(Channel.UNLIMITED)
         val client = HostClient(Pairing("https://hub.invalid", "token"), object : HubTransport {
-            override suspend fun post(url: String, token: String, body: String): HubAnswer
+            override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
             {
                 requests.send(body)
                 return answers.receive()

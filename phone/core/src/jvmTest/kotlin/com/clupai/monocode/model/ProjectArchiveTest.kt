@@ -47,7 +47,7 @@ class ProjectArchiveTest
         @Volatile var disconnected = false
         @Volatile var holdNext = false
 
-        override suspend fun post(url: String, token: String, body: String): HubAnswer
+        override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
         {
             val request = parseObject(body)
             return when (request.getValue("method").jsonPrimitive.content) {

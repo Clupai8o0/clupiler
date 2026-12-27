@@ -4,6 +4,7 @@ import type { HostCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import type { HubChat, HubEntry } from "./phoneHub";
 import * as looks from "./looks";
+import * as attachments from "./phoneAttachments";
 import { MAX_PUBLISH_BODY } from "./limits";
 import { startPublisher } from "./publisher";
 
@@ -50,6 +51,39 @@ function setup(publisher = startPublisher) {
   });
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
 }
+
+it("keeps polling other chats during a download and orders the sending chat across redeliveries", async () => {
+  const { start, read, commands, dispatch, ack, request, status } = setup();
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session }, {
+    row: { ...row, id: "other" }, session: { ...session, id: "other" },
+  }] });
+  const file = { id: "id", name: "test", size: 1, kind: "file" as const, mimeType: "text/plain" };
+  const command: HostCommand = { ...send, commandId: "files", attachments: [file] };
+  const download = Promise.withResolvers<Awaited<ReturnType<typeof attachments.phoneAttachments>>>();
+  const fetch = vi.spyOn(attachments, "phoneAttachments").mockReturnValue(download.promise);
+  commands.mockResolvedValueOnce({ commands: [command] }).mockResolvedValueOnce({ commands: [
+    command, send, { type: "cancel", sessionId: "other", commandId: "stop", runId: "turn-2" },
+  ] });
+  const next = Promise.withResolvers<{ commands: HostCommand[] }>();
+  commands.mockReturnValueOnce(next.promise);
+  const hub = start();
+  await tick();
+  expect(request).toHaveBeenCalledWith("hub", "node.commands", expect.objectContaining({ inFlight: ["files"] }));
+  expect(ack).toHaveBeenCalledExactlyOnceWith({ nodeId: "mac", commandId: "stop", receipt: { accepted: true } });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "stop" });
+  ack.mockRejectedValueOnce(new Error("lost reply"));
+  download.resolve([{ ...file, path: "/saved" }]);
+  await tick();
+  next.resolve({ commands: [] });
+  await tick();
+  expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.stringContaining("lost reply") }));
+  expect(dispatch.mock.calls.slice(1).map(([cmd]) => cmd.message.id)).toEqual(["phone-files", "phone-c1"]);
+  await tick(1000);
+  expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ error: undefined }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(ack.mock.calls[2]).toEqual(ack.mock.calls[1]);
+  hub.stop();
+});
 
 it("rejects an attachment failure as one message and remembers the refusal for redelivery", async () => {
   const { start, commands, dispatch, ack, request } = setup();

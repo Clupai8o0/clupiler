@@ -464,8 +464,8 @@ class RealPhoneModelTest
         answer(modern)
         answer("""{"offset":0}""")
         answer("""{"offset":3}""")
-        server.enqueue(MockResponse().setBody("""{"error":"The Mac couldn't save all the files."}"""))
-        phone.startNewSession("")
+        server.enqueue(MockResponse().setBody("""{"error":"The Mac didn't answer yet; it may still run it"}"""))
+        phone.startNewSession("  \n ")
         awaitIo { phone.attachments("s").state.value.error != null }
         assertTrue(phone.screen.value is Screen.Chat)
         assertTrue(sheet.state.value.files.isEmpty())
@@ -474,6 +474,14 @@ class RealPhoneModelTest
         val message = parseObject(server.takeRequest().body.readUtf8()).params()
         assertEquals(json("\"\""), message["text"])
         assertTrue(message["attachments"].toString().contains(image.name))
+        assertEquals("", phone.draft("s"))
+        answer(modern)
+        answer("""{"offset":3}""")
+        server.enqueue(MockResponse().setBody("""{"error":"The Mac couldn't save all the files."}"""))
+        phone.send("")
+        awaitIo { phone.attachments("s").state.value.error == "The Mac couldn't save all the files." }
+        repeat(2) { server.takeRequest() }
+        assertEquals(message, parseObject(server.takeRequest().body.readUtf8()).params())
         answer(modern)
         answer("""{"offset":3}""")
         server.enqueue(MockResponse().setBody("""{"error":"The Mac is offline."}"""))
@@ -489,7 +497,7 @@ class RealPhoneModelTest
         server.enqueue(receipt())
         phone.send("revised")
         awaitIo { phone.attachments("s").state.value.sent == 1 }
-        assertEquals(14, server.requestCount)
+        assertEquals(17, server.requestCount)
         assertTrue(phone.attachments("s").state.value.files.isEmpty())
         assertEquals("", phone.draft("s"))
     }

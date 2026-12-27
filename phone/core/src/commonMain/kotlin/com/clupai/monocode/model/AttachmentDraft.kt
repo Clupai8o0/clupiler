@@ -59,6 +59,7 @@ data class AttachmentState(
 class AttachmentDraft internal constructor(
     root: Path,
     private val chat: String,
+    private val demoImages: Path? = null,
     private val client: () -> HostClient?,
 ) {
     private val key = sha256(chat.encodeToByteArray()).toHexString()
@@ -248,7 +249,15 @@ class AttachmentDraft internal constructor(
         if (save(Manifest())) {
             current.value = AttachmentState(sent = current.value.sent + 1)
             for (file in files) {
-                runCatching { fs.delete(Path(directory, file.id), mustExist = false) }
+                val path = Path(directory, file.id)
+                runCatching {
+                    if (demoImages != null && file.kind == "image") {
+                        fs.createDirectories(demoImages)
+                        fs.atomicMove(path, Path(demoImages, file.id))
+                    } else {
+                        fs.delete(path, mustExist = false)
+                    }
+                }
             }
         }
     }
@@ -258,6 +267,9 @@ class AttachmentDraft internal constructor(
     @Throws(Exception::class)
     suspend fun image(file: RemoteAttachment): String?
     {
+        if (demoImages != null) {
+            return Path(demoImages, Uuid.parse(file.id).toString()).takeIf { fs.exists(it) }?.toString()
+        }
         val host = withContext(Dispatchers.Main.immediate) { client() } ?: return null
         return withContext(Dispatchers.IO) {
             reads.withLock {

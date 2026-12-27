@@ -23,6 +23,7 @@ import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
 import com.clupai.monocode.core.WorkFolder
+import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.Card
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.CourseOutline
@@ -38,6 +39,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemTemporaryDirectory
 
 class FakePhoneModel(
     initialScreen: Screen = Screen.Projects,
@@ -441,6 +444,7 @@ class FakePhoneModel(
     {
         picks.clear()
         drafts.clear()
+        deleteContents(demoImages)
         _pairing.value = null
         _screen.value = Screen.Pair
     }
@@ -541,6 +545,7 @@ class FakePhoneModel(
     override fun openSession(summary: SessionSummary)
     {
         if (_session.value?.meta?.id != summary.id || _session.value?.projectId != summary.projectId) {
+            deleteContents(demoImages)
             _session.value = if (summary.id == bigChat?.id) {
                 bigSession(summary)
             } else {
@@ -734,6 +739,7 @@ class FakePhoneModel(
         val currentList = _sessions.value.orEmpty()
         _sessions.value = listOf(summary) + currentList
         drafts.remove(state.draftKey)
+        deleteContents(demoImages)
         if (files.isNotEmpty()) {
             draft.complete()
         }
@@ -781,8 +787,10 @@ class FakePhoneModel(
     private val picks = mutableMapOf<String, DraftPicks>()
     private val drafts = mutableMapOf<String, String>()
     private val fileDrafts = mutableMapOf<String, AttachmentDraft>()
+    private val demoRoot = Path(SystemTemporaryDirectory, "demo-$now")
+    private val demoImages = Path(demoRoot, "sent")
     override fun attachments(sessionId: String) = fileDrafts.getOrPut(sessionId) {
-        AttachmentDraft(kotlinx.io.files.Path(kotlinx.io.files.SystemTemporaryDirectory, "demo-$now"), sessionId) { null }
+        AttachmentDraft(demoRoot, sessionId, demoImages) { null }
     }
 
     override fun picks(sessionId: String): DraftPicks = picks.getOrPut(sessionId, ::DraftPicks)

@@ -261,6 +261,20 @@ class HostClientTest
         assertTrue(HostClient.defaultHttp().readTimeoutMillis >= SESSION_WATCH_MAX_MS + 15_000)
     }
 
+    @Test fun onlyFileSendsWaitForTheFiveMinuteWindowAck() = runBlocking {
+        val timeouts = mutableListOf<Int>()
+        val http = HostClient.defaultHttp().newBuilder().addInterceptor {
+            timeouts += it.readTimeoutMillis()
+            it.proceed(it.request())
+        }.build()
+        val host = HostClient(client.pairing, http)
+        enqueue(DESCRIPTOR)
+        repeat(2) { enqueue("""{"commandId":"c","sessionId":"s","revision":2}""") }
+        host.send("s", "", attachments = listOf(RemoteAttachment("id", "x.png", "image/png", "image", 3)))
+        host.send("s", "hello")
+        assertEquals(listOf(40_000, 315_000, 40_000), timeouts)
+    }
+
     @Test fun modelsListDecodesTheLiveCatalogAndOmitsNullProject() = runBlocking {
         enqueue(DESCRIPTOR)
         enqueue(MODEL_CATALOG)

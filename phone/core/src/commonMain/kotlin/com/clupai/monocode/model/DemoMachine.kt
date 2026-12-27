@@ -40,7 +40,7 @@ private class DemoMachine : HubTransport
     private val shells = mutableListOf<DemoShell>()
     private var opened = 0
 
-    override suspend fun post(url: String, token: String, body: String): HubAnswer
+    override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
     {
         val request = HostJson.parseToJsonElement(body).jsonObject
         val params = request["params"]?.jsonObject ?: JsonObject(emptyMap())

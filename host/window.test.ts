@@ -438,6 +438,96 @@ const photo = {
 };
 const upload = { id: photo.id, size: 3, offset: 0, data: "YWJj" };
 
+it("reserves file redelivery for a replacement publisher and records its late refusal", async () => {
+  vi.useFakeTimers();
+  const { window, phone, folder, engine } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  const command = { type: "send", commandId: "file", sessionId: "node:here:chat", text: "", attachments: [photo] };
+  const unanswered = expect(phone("commands.dispatch", command)).rejects.toThrow("may still run");
+  const poll = { nodeId: "here", timeoutMs: 0 };
+  expect((await window("node.commands", poll)).commands).toHaveLength(1);
+  const waiting = window("node.commands", { nodeId: "here", inFlight: ["file"] });
+  const move = { type: "moveQueued", sessionId: command.sessionId, commandId: "move", messageId: "q" };
+  const timedOut = expect(phone("commands.dispatch", move)).rejects.toThrow("may still run");
+  expect((await waiting).commands).toEqual([]);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await timedOut;
+  expect((await window("node.commands", poll)).commands).toMatchObject([{ commandId: "file" }]);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  await unanswered;
+  await window("node.ack", { nodeId: "here", commandId: "file", receipt: { accepted: false, error: "Incomplete" } });
+  await expect(phone("commands.dispatch", command)).rejects.toThrow("Incomplete");
+  const expired = new Set([photo.id]);
+  engine.mirror.protectUploads(expired);
+  expect(expired.size).toBe(1);
+});
+
+it("releases an unexpired move in the same chat as soon as its file send settles", async () => {
+  const { window, phone, folder } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  const sessionId = "node:here:chat";
+  const file = phone("commands.dispatch", { type: "send", commandId: "file", sessionId, text: "", attachments: [photo] });
+  const move = phone("commands.dispatch", { type: "moveQueued", commandId: "move", sessionId, messageId: "q" });
+  const poll = { nodeId: "here" };
+  expect((await window("node.commands", poll)).commands).toMatchObject([{ commandId: "file" }]);
+  const waiting = window("node.commands", { ...poll, inFlight: ["file"] });
+  await window("node.ack", { ...poll, commandId: "file", receipt: { accepted: true } });
+  await file;
+  expect((await waiting).commands).toEqual([]);
+  expect((await window("node.commands", { ...poll, timeoutMs: 0 })).commands).toMatchObject([{ commandId: "move" }]);
+  await window("node.ack", { ...poll, commandId: "move", receipt: { accepted: true } });
+  await move;
+});
+
+it("does not turn an undelivered file into a success after the phone times out", async () => {
+  vi.useFakeTimers();
+  const { window, phone, folder } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  const command = { type: "send", commandId: "missed", sessionId: "node:here:chat", text: "", attachments: [photo] };
+  const unanswered = expect(phone("commands.dispatch", command)).rejects.toThrow("may still run");
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  await unanswered;
+  await window("node.ack", { nodeId: "here", commandId: "missed", receipt: { accepted: true } });
+  await expect(phone("commands.dispatch", command)).rejects.toThrow("may still run");
+});
+
+it.each(["timeout", "restart"])("pins a late file acceptance after %s and replays it beyond the mirror cache", async reason => {
+  vi.useFakeTimers();
+  const host = setup();
+  const publish = { ...shared(host.folder("shop")), phoneAttachments: true };
+  const command = { type: "send", commandId: "late", sessionId: "node:here:chat", text: "look", attachments: [photo] };
+  await host.window("node.publish", publish);
+  await host.phone("attachments.upload", upload);
+  const unanswered = expect(host.phone("commands.dispatch", command)).rejects.toThrow("may still run");
+  expect((await host.window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toHaveLength(1);
+  const current = reason === "restart" ? await host.restart() : host;
+  await vi.advanceTimersByTimeAsync(reason === "restart" ? 11 * 60_000 : 5 * 60_000 + 1);
+  await unanswered;
+  const expired = new Set([photo.id]);
+  current.engine.mirror.protectUploads(expired);
+  expect(expired.size).toBe(0);
+  await current.window("node.publish", publish);
+  const move = expect(current.phone("commands.dispatch", {
+    type: "moveQueued", commandId: "expired", sessionId: command.sessionId, messageId: "q",
+  })).rejects.toThrow("may still run");
+  const poll = { nodeId: "here", timeoutMs: 0 };
+  expect((await current.window("node.commands", { ...poll, inFlight: ["late"] })).commands).toEqual([]);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await move;
+  const ack = { nodeId: "here", commandId: "late", receipt: { accepted: true } };
+  await current.window("node.ack", ack);
+  await current.window("node.ack", ack);
+  expect((await current.window("node.commands", poll)).commands).toEqual([]);
+  expect(readFileSync(join(host.store.attachmentDir, photo.id + ".sent"), "utf8")).toBe("");
+  vi.setSystemTime(Date.now() + 86_400_000);
+  const next = await host.restart();
+  expect(await next.phone("commands.dispatch", command)).toMatchObject({ commandId: "late" });
+  await expect(next.phone("commands.dispatch", { ...command, text: "changed" })).rejects.toThrow(/different payload/);
+});
+
 it.each([true, false])("delivers complete files once and only to the addressed window (here=%s)", async here => {
   const { window, phone, folder, store, restart } = setup();
   const cwd = folder("shop");

@@ -26,7 +26,7 @@ internal actual fun defaultTransport(): HubTransport = OkHttpTransport(HostClien
 
 private class OkHttpTransport(private val http: OkHttpClient) : HubTransport
 {
-    override suspend fun post(url: String, token: String, body: String): HubAnswer
+    override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
     {
         val request = Request.Builder()
             .url(url)
@@ -34,7 +34,9 @@ private class OkHttpTransport(private val http: OkHttpClient) : HubTransport
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
         return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
+            val client = if (readTimeoutMs == READ_TIMEOUT_MS) http else
+                http.newBuilder().readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build()
+            val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException)

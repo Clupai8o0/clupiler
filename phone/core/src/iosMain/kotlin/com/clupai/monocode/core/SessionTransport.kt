@@ -30,10 +30,10 @@ private object SessionTransport : HubTransport
         },
     )
 
-    override suspend fun post(url: String, token: String, body: String): HubAnswer
+    override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
     {
         val endpoint = NSURL.URLWithString(url) ?: throw IOException("Invalid host URL")
-        val request = NSMutableURLRequest(endpoint, NSURLRequestReloadIgnoringLocalCacheData, READ_TIMEOUT_MS / 1000.0).apply {
+        val request = NSMutableURLRequest(endpoint, NSURLRequestReloadIgnoringLocalCacheData, readTimeoutMs / 1000.0).apply {
             setHTTPMethod("POST")
             setValue("Bearer $token", forHTTPHeaderField = "Authorization")
             setValue("application/json; charset=utf-8", forHTTPHeaderField = "Content-Type")

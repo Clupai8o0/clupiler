@@ -117,9 +117,10 @@ export function startPublisher(options: Options) {
   const here = machineId === LOCAL_ENGINE_MACHINE_ID || undefined;
   /** What the engine here last said. Another computer never gets client projects, whatever it says. */
   let clients = false;
-  const errors = new Map<"publish" | "commands", string>();
+  type Channel = "publish" | "commands" | `ack:${string}`;
+  const errors = new Map<Channel, string>();
 
-  function report(channel: "publish" | "commands", failure?: string) {
+  function report(channel: Channel, failure?: string) {
     errors.delete(channel);
     if (failure) {
       console.warn("[phoneHub]", failure);
@@ -226,8 +227,62 @@ export function startPublisher(options: Options) {
     }
   }
 
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  let polling = false;
+  const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  function wait(ms: number) {
+    return new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        retryTimers.delete(timer);
+        resolve();
+      }, ms);
+      retryTimers.add(timer);
+    });
+  }
+
+  // A transport outage can outlast the local receipt retention window.
+  async function acknowledge(commandId: string, receipt: Receipt | undefined) {
+    let delay = 0;
+    const channel = `ack:${commandId}` as const;
+    while (receipt && !signal.aborted) {
+      try {
+        const ack = await request(machineId, "node.ack", { nodeId, commandId, receipt }) as { ok: boolean };
+        if (!ack.ok) throw new Error("The hub refused the command receipt");
+        break;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (/Unknown node command|expired node command/i.test(String(error))) {
+          console.warn("[phoneHub] Dropping expired command receipt", commandId, error);
+          break;
+        }
+        report(channel, `node.ack failed: ${String(error)}`);
+        delay = backoff(delay);
+        await wait(delay);
+      }
+    }
+    if (delay && !signal.aborted) report(channel);
+  }
+
+  // Only the chat receiving files has to wait. A second poll can redeliver
+  // the same command before the download even reaches the runtime.
+  const downloading = new Map<string, Promise<Receipt | undefined>>();
+  const inFlight = new Map<string, Promise<Receipt | undefined>>();
+  function queueBehindFiles(command: WindowCommand) {
+    if (!("sessionId" in command)) return false;
+    const { sessionId, commandId } = command;
+    const previous = downloading.get(sessionId);
+    if (!previous && !(command.type === "send" && command.attachments?.length)) return false;
+    const ready = previous ?? Promise.resolve();
+    const result = inFlight.get(commandId) ?? ready.then(() =>
+      signal.aborted ? undefined : receiptFor(command));
+    inFlight.set(commandId, result);
+    // A lost ack response must not delay the next action the hub releases.
+    const done = ready.then(() => result).finally(() => {
+      if (downloading.get(sessionId) === done) downloading.delete(sessionId);
+    });
+    downloading.set(sessionId, done);
+    void done.then(receipt => acknowledge(commandId, receipt)).finally(() => inFlight.delete(commandId));
+    return true;
+  }
+
   async function sharePicture({ sessionId, id }: { sessionId: string; id: string }) {
     if (!commandTargets?.has(sessionId)) return;
     const { chats } = await options.read(clients);
@@ -240,19 +295,21 @@ export function startPublisher(options: Options) {
       .find(file => file.id === id && file.kind === "image");
     if (picture) await uploadRemoteAttachments(machineId, [picture]);
   }
+
+  let polling = false;
   // A completed long poll starts the next one, even in a hidden webview.
   // Keep unacknowledged receipts across transport failures, never redo a send.
   async function poll() {
     polling = true;
     let delay = 0;
     let pending: WindowCommand[] = [];
-    let pendingReceipt: Receipt | undefined;
     while (!signal.aborted) {
       let method = "node.commands";
       try {
         if (!pending.length) {
           const result = await request(machineId, method, {
             nodeId, timeoutMs: 25_000,
+            ...(inFlight.size ? { inFlight: [...inFlight.keys()] } : {}),
           }) as { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] };
           if (signal.aborted) return;
           if (!Array.isArray(result.commands)) throw new Error("Invalid command list");
@@ -264,20 +321,8 @@ export function startPublisher(options: Options) {
         method = "node.ack";
         while (pending.length && !signal.aborted) {
           const command = pending[0];
-          // A transport outage can outlast the local receipt retention window.
-          pendingReceipt ??= await receiptFor(command);
-          if (signal.aborted || !pendingReceipt) return;
-          try {
-            const ack = await request(machineId, method, {
-              nodeId, commandId: command.commandId, receipt: pendingReceipt,
-            }) as { ok: boolean };
-            if (!ack.ok) throw new Error("The hub refused the command receipt");
-          } catch (error) {
-            if (!/Unknown node command|expired node command/i.test(String(error))) throw error;
-            console.warn("[phoneHub] Dropping expired command receipt", command.commandId, error);
-          }
+          if (!queueBehindFiles(command)) await acknowledge(command.commandId, await receiptFor(command));
           pending.shift();
-          pendingReceipt = undefined;
           delay = 0;
         }
         if (signal.aborted) return;
@@ -289,7 +334,7 @@ export function startPublisher(options: Options) {
         if (signal.aborted) return;
         report("commands", `${method} failed: ${String(error)}`);
         delay = backoff(delay);
-        await new Promise<void>(resolve => { retryTimer = setTimeout(resolve, delay); });
+        await wait(delay);
       }
     }
   }
@@ -484,7 +529,7 @@ export function startPublisher(options: Options) {
   function stop() {
     lifetime.abort();
     clearTimeout(timer);
-    clearTimeout(retryTimer);
+    for (const retry of retryTimers) clearTimeout(retry);
   }
 
   /** Stops, and takes this window's chats off the hub. */

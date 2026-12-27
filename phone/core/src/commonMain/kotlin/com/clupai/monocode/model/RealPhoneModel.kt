@@ -1436,15 +1436,17 @@ class RealPhoneModel(
                 return@launch
             }
             saveDraft(state.draftKey, "")
+            // Both composers trim on retry. Keep the draft and command identity identical.
+            val message = firstMessage.trim()
             if (hasFiles) {
-                saveDraft(receipt.sessionId, firstMessage)
+                saveDraft(receipt.sessionId, message)
             }
             stopLoops()
             session.value = null
             screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
             startLoops()
-            if (firstMessage.isNotBlank() || hasFiles) {
-                send(firstMessage)
+            if (message.isNotEmpty() || hasFiles) {
+                send(message)
             }
             // Its own job, so leaving the new chat at once can't cancel the save.
             scope.launch { saveSheet(target) { it.putLastPick(pick) } }

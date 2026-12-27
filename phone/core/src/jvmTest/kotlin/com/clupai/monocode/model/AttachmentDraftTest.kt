@@ -52,7 +52,7 @@ class AttachmentDraftTest {
         var onPart: suspend () -> Unit = {}
         var wrongSize = false
 
-        override suspend fun post(url: String, token: String, body: String): HubAnswer
+        override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
         {
             val request = parseObject(body)
             val params = request.getValue("params").jsonObject
@@ -210,6 +210,26 @@ class AttachmentDraftTest {
         engine.wrongSize = false
         assertNotEquals(path, draft(engine, "other").image(file))
         assertEquals(3, engine.reads.size)
+    }
+
+    @Test fun demoShowsTheFirstAndNextPictureAfterClearingTheDraft() = modelTest {
+        val demo = FakePhoneModel()
+        demo.openNewChat(null)
+        val first = demo.attachments("new-chat").pick()
+        demo.startNewSession("")
+        val chat = demo.attachments(requireNotNull(demo.session.value).meta.id)
+        val next = chat.pick()
+        demo.send("")
+        assertTrue(chat.state.value.files.isEmpty())
+        val pictures = requireNotNull(demo.session.value).blocks.flatMap { it.attachments }
+        assertEquals(listOf(first.name, next.name), pictures.map { it.id })
+        assertFalse(first.exists() || next.exists())
+        for (picture in pictures) {
+            val copy = File(requireNotNull(chat.image(picture)))
+            assertArrayEquals(byteArrayOf(0, 1, 2), copy.readBytes())
+        }
+        demo.unpair()
+        assertNull(chat.image(pictures.first()))
     }
 
     @Test fun transcriptRetainsMetadataOnly()

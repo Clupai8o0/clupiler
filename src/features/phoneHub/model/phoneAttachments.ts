@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { HostCommand } from "../../connections/model/protocol";
-import { MAX_ATTACHMENTS, MAX_EMBED_BYTES, prepareAttachments } from "../../sessions/model/attachments";
+import { MAX_ATTACHMENTS, MAX_EMBED_BYTES } from "../../sessions/model/attachments";
 import type { Attachment } from "../../sessions/model/session";
 
 type Part = { size: number; path?: string; data?: string; offset?: number };
@@ -50,5 +50,6 @@ export async function phoneAttachments(
       throw new Error("The saved file is incomplete.");
     }
   }
-  return prepareAttachments(files);
+  // The runtime persists its queue. App prepares image bytes at provider delivery.
+  return files;
 }
