@@ -202,7 +202,7 @@ Actions:
                   index or custom hex), mascot (shown and saved) and logo,
                   plus choices.colors and choices.mascots. A Fixer habit
                   with no assigned projects gets the allowed rail paths in projects.
-  projects.look.set {"label":"Panoptic","color":3,"mascot":"crab"}
+  projects.look.set {"label":"Acme","color":3,"mascot":"crab"}
                   Change any of label (up to 40 characters), color (palette
                   index or a 6-digit hex color) and mascot (a name from
                   choices.mascots). null restores that field's default.

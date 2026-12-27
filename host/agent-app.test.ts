@@ -14,6 +14,19 @@ afterEach(async () => {
 });
 
 describe("background Operator", () => {
+  it("refuses an explicitly requested client seat outside its folder", async () => {
+    const f = await orchestrationFixture(false, true);
+    cleanups.push(() => f.close());
+    addAccount(f.directory, { provider: "codex", id: "client", label: "codex-3", home: f.directory });
+    const source = f.create();
+    const start = () => f.call(source, "sessions.start", {
+      harness: "codex", account: "client", prompt: "later", draft: true,
+    }, "app");
+    await expect(start()).rejects.toThrow("codex-3 is only for its client's projects");
+    writeFileSync(join(f.directory, "client-seat.json"), '{"folder":"acme"}');
+    await expect(start()).rejects.toThrow("codex-3 is only for its client's projects");
+  });
+
   async function setup() {
     const f = await orchestrationFixture();
     cleanups.push(() => f.close());

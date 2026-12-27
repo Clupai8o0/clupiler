@@ -18,7 +18,7 @@ import {
 
 /** Only the file needs to remember why a login was unavailable at write time. */
 type SnapshotMeter = MeterReading & {
-  panopticOnly?: boolean;
+  clientSeatOnly?: boolean;
   headroomUntil?: number;
 };
 export type HarnessMeters = Partial<Record<HarnessId, SnapshotMeter[]>>;
@@ -72,12 +72,12 @@ export type HarnessQuotaSnapshot = {
   until: Record<string, number | null>;
   /** Harnesses with pools (Antigravity, Grok, OpenCode): judged per model. */
   pools: Record<string, QuotaPool[]>;
-  /** The same as `until`, judged for a Panoptic folder (its meter-only Codex seat counts there). */
-  panopticUntil?: Record<string, number | null>;
+  /** Like `until`, including the client's meter-only Codex seat. */
+  clientSeatUntil?: Record<string, number | null>;
   /** When each `until` reading was last refreshed. */
   untilAt?: Record<string, number>;
-  /** The same for `panopticUntil`. */
-  panopticUntilAt?: Record<string, number>;
+  /** The same for `clientSeatUntil`. */
+  clientSeatUntilAt?: Record<string, number>;
   meters?: HarnessMeters;
   routing?: RoutingSettings;
   auto?: AutoSettings;
@@ -91,10 +91,29 @@ export function meterOnlyAccount(provider: string, account: { id: string; label?
     /^codex-?3$/.test(norm(account.id)) || /^codex-?3$/.test(norm(account.label ?? ""));
 }
 
-/** Only Panoptic projects directly under the user's Documents/projects/upwork. */
-export function inPanopticFolder(cwd: string | undefined): boolean {
-  return !!cwd && !cwd.split("/").includes("..") &&
-    /^\/(?:Users|home)\/[^/]+\/Documents\/projects\/upwork\/panoptic(?:$|[-_./])/i.test(cwd);
+/** Local to this machine. Never include the folder in a snapshot or settings. */
+export function parseClientSeatFolder(text: string | null): string | undefined {
+  if (!text) return undefined;
+  try {
+    const folder = JSON.parse(text)?.folder;
+    if (typeof folder !== "string" || !folder || folder !== folder.trim() || [...folder].length > 80 ||
+        folder === "." || folder === ".." || /[/\\\x00-\x1f\x7f]/.test(folder)) return undefined;
+    return folder;
+  } catch {
+    return undefined;
+  }
+}
+
+export function inClientSeatFolder(cwd: string | undefined, folder: string | undefined): boolean {
+  if (!cwd || !folder || cwd.split("/").includes("..")) return false;
+  const root = /^\/(?:Users|home)\/[^/]+\/Documents\/projects\/upwork\//i.exec(cwd);
+  if (!root) return false;
+  const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}(?:$|[-_./])`, "iu").test(cwd.slice(root[0].length));
+}
+
+export function clientSeatError(label: string, provider: string): string {
+  return `${label} is only for its client's projects; pick another ${provider} account`;
 }
 
 /** A snapshot older than this says nothing (the window is gone or asleep). */
@@ -204,7 +223,7 @@ function cleanMeters(raw: unknown): HarnessMeters {
         ...(typeof label === "string" ? { label } : {}),
         ...(plan === null || typeof plan === "string" ? { plan } : {}),
         ...(blocked !== undefined ? { blocked } : {}),
-        ...(item.panopticOnly === true ? { panopticOnly: true } : {}),
+        ...(item.clientSeatOnly === true ? { clientSeatOnly: true } : {}),
         ...(timestamp(item.headroomUntil) ? { headroomUntil: item.headroomUntil } : {}),
       });
     }
@@ -256,12 +275,12 @@ export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuot
       ...(value.meters !== undefined ? { meters: cleanMeters(value.meters) } : {}),
       ...(value.routing !== undefined ? { routing: parseRoutingSettings(value.routing) } : {}),
       ...(value.auto !== undefined ? { auto } : {}),
-      ...(value.panopticUntilAt && typeof value.panopticUntilAt === "object"
-        ? { panopticUntilAt: value.panopticUntilAt }
+      ...(value.clientSeatUntilAt && typeof value.clientSeatUntilAt === "object"
+        ? { clientSeatUntilAt: value.clientSeatUntilAt }
         : {}),
       ...(value.untilAt && typeof value.untilAt === "object" ? { untilAt: value.untilAt } : {}),
-      ...(value.panopticUntil && typeof value.panopticUntil === "object"
-        ? { panopticUntil: value.panopticUntil }
+      ...(value.clientSeatUntil && typeof value.clientSeatUntil === "object" && !Array.isArray(value.clientSeatUntil)
+        ? { clientSeatUntil: value.clientSeatUntil }
         : {}),
     };
   } catch {
@@ -319,7 +338,7 @@ export function headroomReset(m: SnapshotMeter) {
 }
 
 export function snapshotRouting(
-  snapshot: HarnessQuotaSnapshot | null, now: number, cwd?: string, policy = DEFAULT_ROUTING,
+  snapshot: HarnessQuotaSnapshot | null, now: number, clientSeat = false, policy = DEFAULT_ROUTING,
   accounts?: RoutingAccounts,
 ): MeterRouting {
   if (!snapshot || snapshot.savedAt > now + MAX_CLOCK_SKEW_MS) return routingFromMeters({}, policy, now);
@@ -329,21 +348,22 @@ export function snapshotRouting(
     const held: HarnessMeters = {};
     for (const h of HARNESSES) {
       const rows = snapshot.meters?.[h];
-      if (rows && policy.reserve[h]) held[h] = rows;
+      if (rows && policy.reserve[h]) held[h] = rows.filter((m) => !meterOnlyAccount(h, m));
     }
     return routingFromMeters(held, policy, now);
   }
   const meters = { ...snapshot.meters };
-  const panoptic = inPanopticFolder(cwd);
-  const until = panoptic ? snapshot.panopticUntil ?? snapshot.until : snapshot.until;
+  const clientTable = clientSeat === true && snapshot.clientSeatUntil;
+  const until = clientTable || snapshot.until;
   for (const h of ["claude", "codex"] as const) {
     const rows = meters[h];
     if (!rows) continue;
     meters[h] = rows.map((m) => {
       const reading = { ...m };
       if (meterOnlyAccount(h, m)) {
-        if (!panoptic) reading.blocked = true;
-        else if (m.panopticOnly) delete reading.blocked;
+        // Older snapshots have no client table. Only lift a block the writer marked as folder-only.
+        if (clientTable && m.clientSeatOnly) delete reading.blocked;
+        else reading.blocked = true;
       }
       // A short window can reopen between writes, independently for each login.
       const reset = headroomReset(m) ?? (rows.length === 1 ? until[h] : null);
@@ -388,7 +408,7 @@ export function snapshotQuotaUntil(
   harness: string,
   model: string | undefined,
   now: number,
-  cwd?: string,
+  clientSeat = false,
 ): number | null | undefined {
   if (!snapshot || !freshReading(snapshot.savedAt, now)) return undefined;
   // Each reading ages on its own, not with the snapshot's heartbeat.
@@ -399,11 +419,10 @@ export function snapshotQuotaUntil(
     if (until === null && !valid.some((p) => freshReading(p.updatedAt ?? snapshot.savedAt, now))) return undefined;
     return until;
   }
-  const panoptic = inPanopticFolder(cwd) && !!snapshot.panopticUntil;
-  const table = panoptic ? snapshot.panopticUntil! : snapshot.until;
+  const clientTable = clientSeat === true && snapshot.clientSeatUntil;
+  const table = clientTable || snapshot.until;
   if (!(harness in table)) return undefined;
-  // Snapshots written before panopticUntilAt existed only carry untilAt.
-  const at = (panoptic ? (snapshot.panopticUntilAt ?? snapshot.untilAt) : snapshot.untilAt)?.[harness];
+  const at = (clientTable ? (snapshot.clientSeatUntilAt ?? snapshot.untilAt) : snapshot.untilAt)?.[harness];
   const until = table[harness];
   if (at != null && (!timestamp(at) || at > now + MAX_CLOCK_SKEW_MS || (until == null && !freshReading(at, now)))) return undefined;
   if (until != null && (!timestamp(until) || until <= now)) return undefined;

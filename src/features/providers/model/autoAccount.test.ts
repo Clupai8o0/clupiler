@@ -19,11 +19,13 @@ import {
   primeAccountCandidates,
   resolveRequestedAccount,
   setAutoAccount,
+  setClientSeatConfig,
 } from "./autoAccount";
 
 beforeEach(() => {
   localStorage.clear();
   clearCachedRateLimits();
+  setClientSeatConfig('{"folder":"acme"}');
 });
 
 function seedClaudeTwoAccounts(label = "cx") {
@@ -37,12 +39,12 @@ function seedClaudeTwoAccounts(label = "cx") {
     JSON.stringify({
       "claude:default": {
         plan: "Ultra",
-        email: "clupaio4@gmail.com",
+        email: "a@example.com",
         headroom: 60,
       },
       "claude:account-cx-1": {
         plan: "Pro",
-        email: "limbusamaka@gmail.com",
+        email: "b@example.com",
         headroom: 80,
       },
     }),
@@ -148,18 +150,18 @@ describe("resolveRequestedAccount", () => {
     expect(harnessQuotaUntil("codex", Date.now(), cwd)).toBeUndefined();
     setCachedRateLimits("codex", "default", unavailableRateLimits("codex", "Codex not signed in"));
     expect(harnessQuotaUntil("codex", Date.now(), cwd)).toBeNull();
-    expect(harnessQuotaUntil("codex", Date.now(), "/Users/test/Documents/projects/upwork/panoptic")).toBeUndefined();
+    expect(harnessQuotaUntil("codex", Date.now(), "/Users/test/Documents/projects/upwork/acme")).toBeUndefined();
   });
 
   it("rejects a pinned or selected client login when Auto has no eligible account", () => {
-    const cwd = "/Users/test/Documents/projects/panoptic-demo";
+    const cwd = "/Users/test/Documents/projects/acme-demo";
     saveProviderAccount({ id: "client", provider: "codex", label: "codex-3" });
     selectProviderAccount("codex", cwd, "client");
     setCachedRateLimits("codex", "default", unavailableRateLimits("codex", "Codex not signed in"));
     const id = autoAccountPick("codex", "lead", [], cwd)?.id ?? selectedProviderAccountId("codex", cwd);
     expect(id).toBe("client");
-    expect(accountStartError("codex", id, cwd)).toContain("only for Panoptic projects");
-    expect(accountStartError("codex", id, "/Users/test/Documents/projects/upwork/panoptic")).toBeUndefined();
+    expect(accountStartError("codex", id, cwd)).toContain("only for its client's projects");
+    expect(accountStartError("codex", id, "/Users/test/Documents/projects/upwork/acme")).toBeUndefined();
   });
 
   it("skips a signed-out login even when the working account has only 10% left", () => {
@@ -181,7 +183,7 @@ describe("resolveRequestedAccount", () => {
     expect(pick()).toBe("default");
   });
 
-  it("includes the client seat for implicit Auto only in a Panoptic project", () => {
+  it("includes the client seat for implicit Auto only in the configured client folder", () => {
     saveProviderAccount({ id: "client", provider: "codex", label: "codex-3" });
     localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
       "codex:default": { headroom: 0 },
@@ -189,8 +191,9 @@ describe("resolveRequestedAccount", () => {
     }));
     const pick = (cwd: string) =>
       resolveRequestedAccount({ provider: "codex", role: "worker", cwd })?.id;
-    expect(pick("/Users/test/Documents/projects/upwork/panoptic-worktrees/fix")).toBe("client");
-    expect(pick("/Users/test/Documents/projects/panoptic-demo")).toBe("default");
+    expect(pick("/Users/test/Documents/projects/upwork/acme-worktrees/fix")).toBe("client");
+    expect(pick("/Users/test/Documents/projects/upwork/acmeother")).toBe("default");
+    expect(pick("/Users/test/Documents/projects/acme-demo")).toBe("default");
   });
 
   it("picks worker plan on Auto by default when multiple accounts exist", () => {
@@ -254,7 +257,7 @@ describe("resolveRequestedAccount", () => {
     expect(
       resolveRequestedAccount({
         provider: "claude",
-        requested: "LIMBUSAMAKA@gmail.com",
+        requested: "B@example.com",
         role: "worker",
       }),
     ).toEqual({ id: "account-cx-1", label: "Second Login" });

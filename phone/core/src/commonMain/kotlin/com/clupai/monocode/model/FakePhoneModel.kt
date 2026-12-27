@@ -54,14 +54,14 @@ class FakePhoneModel(
         ),
         HostProject(
             id = "node:mac:proj-curio",
-            cwd = "/Users/clupa/Documents/projects/curio",
+            cwd = "/Users/test/Documents/projects/curio",
             name = "curio",
             look = curioLook,
             machine = ProjectMachine("mac", "Mac", lastSeenAt = now),
         ),
         HostProject(
             id = "node:mac-old:proj-tempo",
-            cwd = "/Users/clupa/Documents/projects/tempo",
+            cwd = "/Users/test/Documents/projects/tempo",
             name = "tempo",
             look = tempoLook,
             machine = ProjectMachine("mac-old", "Mac", online = false, lastSeenAt = now - 15 * 60_000L),

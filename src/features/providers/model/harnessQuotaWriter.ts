@@ -6,14 +6,17 @@
  * its reserve needs a reading even when no usage chip is on screen.
  */
 import { invoke } from "@tauri-apps/api/core";
+import { appDataDir } from "@tauri-apps/api/path";
+import { joinPath } from "../../../shared/lib/paths";
 import { publicAccountLabel } from "../../accountHealth/model/accountHealth";
 import { recordSnapshotSave } from "../../accountHealth/model/healthInputs";
 import { currentHealth, currentSignIns, lastHealthCheck, subscribeHealth } from "../../accountHealth/model/healthStore";
 export { snapshotError } from "../../accountHealth/model/healthInputs";
 import { cachedRoutingSettings, subscribeRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
+import { watchFile } from "../../files/model/fileWatch";
 import { freshReading, MAX_CLOCK_SKEW_MS, meterState } from "../../orchestration/model/routingPolicy";
 import { cachedMeters, setCarriedMeters, subscribeRoutingMeters } from "./routingMeters";
-import { accountReadings, autoAccountSettings, harnessQuotaUntil } from "./autoAccount";
+import { accountReadings, autoAccountSettings, clientSeatCwd, harnessQuotaUntil, setClientSeatConfig } from "./autoAccount";
 import { lastHarnessUsage, type UsageHarness } from "./harnessUsage";
 import {
   quotaPools,
@@ -31,8 +34,6 @@ import { lastCursorUsage, loadCursorUsage } from "./cursorUsage";
 const WHOLE_HARNESSES = ["claude", "codex", "cursor"] as const;
 const POOL_HARNESSES: UsageHarness[] = ["antigravity", "grok", "opencode"];
 const HEARTBEAT_MS = 20 * 60_000;
-/** Any path inside a Panoptic folder: lets the meter-only Codex seat count. */
-const PANOPTIC_CWD = "/Users/example/Documents/projects/upwork/panoptic";
 
 /** Readings from the last saved snapshot, kept until a fresh one replaces them. */
 let previous: HarnessQuotaSnapshot | null = null;
@@ -77,15 +78,15 @@ function wholeTable(now: number, cwd?: string) {
     // No limit can mean either available capacity or an empty cache. Only
     // the former supersedes an unexpired reading from the previous window.
     if (!previous) continue;
-    const saved = snapshotQuotaUntil(previous, harness, undefined, now, cwd);
+    const saved = snapshotQuotaUntil(previous, harness, undefined, now, !!cwd);
     if (saved === undefined) continue;
     if (harness === "cursor") {
       if (lastCursorUsage()?.bars.some((bar) => bar.label === "Auto")) continue;
     } else if (accountReadings(harness, now, cwd).some((c) => !c.blocked && (c.headroom ?? 0) > 0)) {
       continue;
     }
-    const times = cwd && previous.panopticUntil
-      ? previous.panopticUntilAt ?? previous.untilAt
+    const times = cwd && previous.clientSeatUntil
+      ? previous.clientSeatUntilAt ?? previous.untilAt
       : previous.untilAt;
     until[harness] = saved;
     untilAt[harness] = times?.[harness] ?? previous.savedAt;
@@ -95,7 +96,8 @@ function wholeTable(now: number, cwd?: string) {
 
 export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const { until, untilAt } = wholeTable(now);
-  const { until: panopticUntil, untilAt: panopticUntilAt } = wholeTable(now, PANOPTIC_CWD);
+  const cwd = clientSeatCwd();
+  const client = cwd ? wholeTable(now, cwd) : undefined;
   const pools: Record<string, QuotaPool[]> = {};
   for (const harness of POOL_HARNESSES) {
     const usage = lastHarnessUsage(harness);
@@ -117,12 +119,12 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   }
   // Readers without project context must never promote a client-only seat.
   // Without the carried rows: the old-reading rule just below decides which of those are written again.
-  const meters = cachedMeters(now, PANOPTIC_CWD, false);
+  const meters = cachedMeters(now, cwd, false);
   for (const h of ["claude", "codex"] as const) {
     for (const m of meters[h] ?? []) {
       if (m.label) m.label = publicAccountLabel(m.label);
       if (!m.blocked && meterOnlyAccount(h, m)) {
-        m.panopticOnly = true;
+        m.clientSeatOnly = true;
         m.blocked = true;
       }
       if (m.headroom === 0) {
@@ -151,7 +153,8 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const health = checked ? snapshotHealth(currentHealth()) : previous?.health;
   const signIns = checked ? currentSignIns(now) : previous?.signIns;
   previous = {
-    v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt,
+    v: 1, savedAt: now, until, pools, untilAt,
+    ...(client ? { clientSeatUntil: client.until, clientSeatUntilAt: client.untilAt } : {}),
     meters, routing: cachedRoutingSettings(), auto: autoAccountSettings(),
     ...(health ? { health } : {}), ...(signIns ? { signIns } : {}),
   };
@@ -220,6 +223,22 @@ export function startQuotaSnapshotSync(
   loaded = false;
   startedAt = Date.now();
   const stops = [subscribeRoutingMeters(schedule), subscribeRoutingSettings(schedule), subscribeHealth(schedule)];
+  setClientSeatConfig(null);
+  void appDataDir().then((dir) => {
+    if (stopped) return;
+    const path = joinPath(dir, "client-seat.json");
+    let revision = 0;
+    const reload = async () => {
+      const current = ++revision;
+      setClientSeatConfig(null);
+      const text = await invoke<string>("read_text_file", { path }).catch(() => null);
+      if (stopped || current !== revision) return;
+      setClientSeatConfig(text);
+      schedule();
+    };
+    void reload();
+    stops.push(watchFile(path, reload));
+  }).catch(() => undefined);
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
@@ -250,6 +269,7 @@ export function startQuotaSnapshotSync(
   }, HEARTBEAT_MS);
   return () => {
     stopped = true;
+    setClientSeatConfig(null);
     clearInterval(heartbeat);
     for (const stop of stops) stop();
     if (timer != null) clearTimeout(timer);
@@ -266,6 +286,7 @@ export function resetQuotaSnapshotSync() {
   dirty = false;
   previous = null;
   startedAt = 0;
+  setClientSeatConfig(null);
   loaded = true;
   setCarriedMeters({});
 }

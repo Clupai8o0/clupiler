@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/api/path", () => ({ appDataDir: async () => "/app-data" }));
+vi.mock("../../files/model/fileWatch", () => ({ watchFile: vi.fn(() => () => {}) }));
 
 afterEach(() => {
   vi.useRealTimers();
@@ -156,23 +158,61 @@ describe("slot 11c: quota writer readings", () => {
   });
 
   it("blocks a client-only login in the shared file and exposes it only inside its folder", async () => {
-    const { buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    vi.useFakeTimers();
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { accountStartError, autoAccountPick } = await import("./autoAccount");
     const { parseQuotaSnapshot, snapshotRouting } = await import("./harnessQuotaSnapshot");
     const { saveProviderAccount } = await import("./providerAccounts");
     saveProviderAccount({ id: "meter-client", provider: "codex", label: "codex-3" });
-    const now = Date.now();
+    const project = "/Users/test/Documents/projects/upwork/acme";
     localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
+      "codex:default": { headroom: 0 },
       "codex:meter-client": { usedPercent: 40, windowMinutes: 10_080, resetsAt: "+14h" },
     }));
+    let finish!: (value: string) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }));
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null, () => {});
+    const pick = () => autoAccountPick("codex", "worker", [], project)?.id;
     try {
-      const snapshot = parseQuotaSnapshot(JSON.stringify(buildQuotaSnapshot(now)));
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(invoke).toHaveBeenCalledWith("read_text_file", { path: "/app-data/client-seat.json" });
+      expect(JSON.parse(saved[0])).not.toHaveProperty("clientSeatUntil");
+      expect(pick()).toBe("default");
+      expect(accountStartError("codex", "meter-client", project)).toContain("only for its client's projects");
+      finish('{"folder":"acme"}');
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(pick()).toBe("meter-client");
+      expect(accountStartError("codex", "meter-client", project)).toBeUndefined();
+      expect(saved.join("")).not.toContain("acme");
+      const snapshot = parseQuotaSnapshot(saved[1]);
       expect(snapshot?.meters?.codex?.find((m) => m.id === "meter-client")?.blocked).toBe(true);
-      expect(snapshotRouting(snapshot, now, "/other").stateOf("codex").burn).toBe(false);
-      const project = "/Users/test/Documents/projects/upwork/panoptic";
-      expect(snapshotRouting(snapshot, now, project).stateOf("codex").burn).toBe(true);
+      expect(snapshotRouting(snapshot, Date.now()).stateOf("codex").burn).toBe(false);
+      expect(snapshotRouting(snapshot, Date.now(), true).stateOf("codex").burn).toBe(true);
+      const { watchFile } = await import("../../files/model/fileWatch");
+      const reload = vi.mocked(watchFile).mock.calls.at(-1)![1];
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("removed"));
+      reload();
+      expect(pick()).toBe("default");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(JSON.parse(saved[2])).not.toHaveProperty("clientSeatUntil");
     } finally {
+      stop();
       localStorage.clear();
     }
+  });
+
+  it("still writes normal quota when the local file is unreadable", async () => {
+    vi.useFakeTimers();
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("unreadable"));
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null, () => {});
+    await vi.advanceTimersByTimeAsync(1_500);
+    stop();
+    expect(JSON.parse(saved[0])).not.toHaveProperty("clientSeatUntil");
   });
 
   it("reopens a login after a short limit even if another login was available all along", async () => {
@@ -274,6 +314,8 @@ describe("slot 11c: quota writer readings", () => {
 
   it("keeps fresh whole-harness limits and their original ages in a new window", async () => {
     vi.useFakeTimers();
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockResolvedValueOnce('{"folder":"acme"}');
     const now = 8_000_000;
     vi.setSystemTime(now);
     const { startQuotaSnapshotSync, buildQuotaSnapshot } = await import("./harnessQuotaWriter");
@@ -281,8 +323,8 @@ describe("slot 11c: quota writer readings", () => {
       v: 1, savedAt: now - 1_000, pools: {},
       until: { claude: null, codex: now + 60_000, cursor: null },
       untilAt: { claude: now - 59 * 60_000, codex: now - 30_000 },
-      panopticUntil: { claude: null, codex: null, cursor: now - 1 },
-      panopticUntilAt: { claude: now - 61 * 60_000, codex: now - 50_000 },
+      clientSeatUntil: { claude: null, codex: null, cursor: now - 1 },
+      clientSeatUntilAt: { claude: now - 61 * 60_000, codex: now - 50_000 },
     };
     const saved: string[] = [];
     const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => JSON.stringify(old));
@@ -290,9 +332,9 @@ describe("slot 11c: quota writer readings", () => {
     expect(JSON.parse(saved[0])).toMatchObject({
       until: old.until,
       untilAt: { ...old.untilAt, cursor: old.savedAt },
-      panopticUntilAt: { codex: now - 50_000 },
+      clientSeatUntilAt: { codex: now - 50_000 },
     });
-    expect(JSON.parse(saved[0]).panopticUntil).toEqual({ codex: null });
+    expect(JSON.parse(saved[0]).clientSeatUntil).toEqual({ codex: null });
     expect(buildQuotaSnapshot(now + 61_000).until).toEqual({ cursor: null });
     stop();
   });
@@ -502,8 +544,10 @@ describe("slot 11c: quota writer readings", () => {
       localStorage.clear();
     });
 
-    it("the Panoptic-only seat's refresh does not freshen the normal table", async () => {
+    it("the client seat's refresh does not freshen the normal table", async () => {
       vi.resetModules();
+      const { setClientSeatConfig } = await import("./autoAccount");
+      setClientSeatConfig('{"folder":"acme"}');
       vi.useFakeTimers();
       vi.setSystemTime(9_500_000);
       const { buildQuotaSnapshot } = await import("./harnessQuotaWriter");
@@ -514,7 +558,7 @@ describe("slot 11c: quota writer readings", () => {
       cache.setCachedRateLimits("codex", "meter-codex3", exhausted(9_500_000));
       const snapshot = buildQuotaSnapshot();
       expect(snapshot.untilAt?.codex).toBe(9_500_000 - 70 * 60_000);
-      expect(snapshot.panopticUntilAt?.codex).toBe(9_500_000 - 70 * 60_000);
+      expect(snapshot.clientSeatUntilAt?.codex).toBe(9_500_000 - 70 * 60_000);
       localStorage.clear();
     });
   });

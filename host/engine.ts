@@ -838,6 +838,7 @@ export class HostEngine {
           throw new Error("Background orchestration requires serve --cli-path <path>");
         }
         accountEnv(this.store.directory, command.harness, command.accountId);
+        this.control.checkClientSeat(command.harness, command.accountId, project.id);
         this.store.adoptProject(project.id);
         const now = Date.now();
         value = {
@@ -906,6 +907,7 @@ export class HostEngine {
             throw new Error("Start a new chat to use another Codex account; this one would lose its history");
           }
           accountEnv(this.store.directory, value.session.harness, selectedAccount);
+          this.control.checkClientSeat(value.session.harness, selectedAccount, value.projectId);
           value = {
             ...value,
             accountId: selectedAccount,

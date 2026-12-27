@@ -30,7 +30,7 @@ import { exhaustedWindowResetAt, providerSignedOut } from "./rateLimits";
 import { lastCursorUsage } from "./cursorUsage";
 import { loadMeterAccounts } from "./meterAccounts";
 import { harnessUsageQuotaUntil } from "./harnessUsage";
-import { inPanopticFolder as panopticFolder, meterOnlyAccount } from "./harnessQuotaSnapshot";
+import { clientSeatError, inClientSeatFolder, meterOnlyAccount, parseClientSeatFolder } from "./harnessQuotaSnapshot";
 
 const AUTO_KEY = "monocode.accounts.auto.v1";
 /** Smoke runs seed fake plans and usage: {"claude:default": {"plan": "Ultra", "headroom": 50}}. */
@@ -130,7 +130,18 @@ export function cachedAccountEmail(
   return identities.get(key)?.email ?? null;
 }
 
-export { meterOnlyAccount, panopticFolder };
+export { meterOnlyAccount };
+
+let clientSeatFolder: string | undefined;
+
+export function setClientSeatConfig(text: string | null) {
+  clientSeatFolder = parseClientSeatFolder(text);
+}
+
+/** A representative project for the writer's second quota table. */
+export function clientSeatCwd() {
+  return clientSeatFolder && `/Users/test/Documents/projects/upwork/${clientSeatFolder}`;
+}
 
 /** Check the effective login, including a pinned account or a project default. */
 export function accountStartError(
@@ -142,8 +153,8 @@ export function accountStartError(
   if (!account) {
     return "This conversation uses a removed provider account. Switch accounts from the usage control to start a new conversation.";
   }
-  if (meterOnlyAccount(provider, account) && !panopticFolder(cwd)) {
-    return `${account.label} is only for Panoptic projects; pick another ${provider} account`;
+  if (meterOnlyAccount(provider, account) && !inClientSeatFolder(cwd, clientSeatFolder)) {
+    return clientSeatError(account.label, provider);
   }
 }
 
@@ -168,7 +179,7 @@ export function accountReadings(
     const blocked =
       seed?.signedOut ||
       (limits && providerSignedOut(limits)) ||
-      (meterOnlyAccount(provider, account) && !panopticFolder(cwd));
+      (meterOnlyAccount(provider, account) && !inClientSeatFolder(cwd, clientSeatFolder));
     return {
       id: account.id,
       label: account.label,
@@ -242,7 +253,7 @@ export function resolveRequestedAccount(input: {
   requested?: string;
   role: AccountRole;
   sourceAccountId?: string;
-  /** The new session's project; a meter-only account works only in Panoptic. */
+  /** A meter-only account works only in its client's project. */
   cwd?: string;
 }): ResolvedAccount | null {
   const { provider, requested, role, sourceAccountId, cwd } = input;
