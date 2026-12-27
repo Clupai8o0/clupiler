@@ -12652,6 +12652,30 @@ function Workspace({
         return;
       }
 
+      const accountError =
+        supportsProviderAccounts(harness) &&
+        input.source.providerAccountId &&
+        !remoteProjectFor(input.source.cwd)
+          ? accountStartError(harness, input.source.providerAccountId, input.source.cwd)
+          : undefined;
+      if (accountError) {
+        updateBtwThread(
+          input.sessionId,
+          input.userBlockId,
+          input.thread.id,
+          (thread) =>
+            thread
+              ? {
+                  ...thread,
+                  status: "error",
+                  updatedAt: Date.now(),
+                  error: accountError,
+                }
+              : undefined,
+        );
+        return;
+      }
+
       let prompt: string;
       try {
         prompt = buildBtwPrompt({
@@ -13243,6 +13267,20 @@ function Workspace({
         return true;
       }
 
+      const providerAccountId = supportsProviderAccounts(current.harness)
+        ? (current.providerAccountId ??
+          selectedProviderAccountId(current.harness, current.cwd))
+        : undefined;
+      const accountError =
+        supportsProviderAccounts(current.harness) && providerAccountId
+          ? accountStartError(current.harness, providerAccountId, current.cwd)
+          : undefined;
+      if (accountError) {
+        enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
+        flushHarnessEvents();
+        return true;
+      }
+
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
       const workCwd = sessionWorkCwd(current);
@@ -13265,10 +13303,7 @@ function Workspace({
             cwd: workCwd,
             model: current.model,
             modelSettings: current.modelSettings,
-            providerAccountId: supportsProviderAccounts(current.harness)
-              ? (current.providerAccountId ??
-                selectedProviderAccountId(current.harness, current.cwd))
-              : undefined,
+            providerAccountId,
             runtimeMode: current.runtimeMode,
             ephemeral: current.ephemeral === true,
             codexStore:

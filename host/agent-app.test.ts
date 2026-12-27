@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addAccount } from "./accounts";
@@ -56,6 +56,22 @@ describe("background Operator", () => {
     expect(create()).toBeTruthy();
     control.options.operatorPolicyPath = join(f.directory, "elsewhere", "operator-policy.json");
     expect(inherited).toThrow("client-seat.json");
+  });
+
+  it("stops an existing seat chat from sending, compacting or being configured once the folder is gone", async () => {
+    const { f, create, config } = await seatFixture();
+    const file = join(f.directory, "client-seat.json");
+    f.engine.control.options.operatorPolicyPath = undefined;
+    writeFileSync(file, config);
+    const id = create();
+    await expect(f.engine.control.beforeTurn(id, "hello", true)).resolves.toBeDefined();
+    rmSync(file);
+    await expect(f.engine.control.beforeTurn(id, "hello", true)).rejects.toThrow("client-seat.json");
+    await expect(f.engine.control.beforeTurn(id, null)).rejects.toThrow("client-seat.json");
+    expect(() => f.engine.command({
+      type: "configure", commandId: "configure-seat", sessionId: id,
+      model: "codex:gpt-fake", modelSettings: {}, runtimeMode: "full-access",
+    })).toThrow("client-seat.json");
   });
 
   async function setup() {
