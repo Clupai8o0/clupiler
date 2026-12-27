@@ -55,6 +55,8 @@ import {
 } from "../../inbox/model/inboxMedia";
 import { isNoteImagePath } from "../../notes";
 import { IS_MAC, IS_WIN } from "../../../platform/tauri/platform";
+import { terminalCommand } from "../../terminal/model/terminalCommand";
+import { AddToTerminalButton } from "../../terminal/ui/AddToTerminalButton";
 import { InboxMedia } from "../../inbox/ui/InboxMedia";
 import { DocumentImage, ImageAltText } from "./DocumentImage";
 import { isLocalMediaPath, LocalMedia } from "./LocalMedia";
@@ -428,6 +430,11 @@ function MarkdownCode({
     (fence.language ? fileNameForLanguage(fence.language) : "");
   const lineNumbers = !/\bnoLineNumbers\b/.test(meta);
   const code = textContent(children);
+  // A half-streamed command is not offered, nor is a quoted script file.
+  const command =
+    incomplete || fence.filePath
+      ? null
+      : terminalCommand(code, fence.language, IS_WIN);
   // Keep the original label when plaintext aliases normalize to "text",
   // including the empty label of an untagged fence.
   const isPlaintextFallback = PLAINTEXT_FENCE_LANGUAGES.has(
@@ -446,6 +453,7 @@ function MarkdownCode({
       ) : isPlaintextFallback ? (
         <span className="markdown-code-fallback-label">{fence.language}</span>
       ) : null}
+      {command ? <AddToTerminalButton command={command} /> : null}
       <CodeCopyButton code={code} />
       <HighlightedCodeBlock
         code={code}

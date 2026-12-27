@@ -151,6 +151,18 @@ export function selectDockTerminal(
   return { ...dock, pane: { ...dock.pane, activeFileId: fileId } };
 }
 
+/** The dock's terminals, the one on show first. */
+export function dockTerminalIds(
+  dock: ProjectTerminalDock | undefined,
+): string[] {
+  if (!dock) return [];
+  const { files, activeFileId } = dock.pane;
+  return files
+    .filter((file) => file.terminal)
+    .map((file) => file.id)
+    .sort((a, b) => Number(b === activeFileId) - Number(a === activeFileId));
+}
+
 export function reorderDockTerminals(
   dock: ProjectTerminalDock,
   files: FilePaneTab[],

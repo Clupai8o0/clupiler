@@ -417,6 +417,7 @@ import {
   applyDockGridStyle,
   closeTerminalInDock,
   createProjectTerminal,
+  dockTerminalIds,
   findProjectTerminal,
   focusedDockTerminalId,
   isVerticalDock,
@@ -1007,6 +1008,11 @@ import {
 import { PaneTree } from "../features/workspace/ui/PaneTree";
 import { SessionPane } from "../features/sessions/ui/SessionPane";
 import { SessionSurface } from "../features/sessions/ui/SessionSurface";
+import {
+  insertIntoTerminal,
+  terminalAtPrompt,
+} from "../features/terminal/model/terminalInsert";
+import { getPtyStatus, ptyShellInDir } from "../platform/tauri/pty";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
 import { lazySurface } from "../shared/ui/lazySurface";
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
@@ -4077,7 +4083,7 @@ function Workspace({
   }, []);
 
   const openProjectTerminal = useCallback(
-    (cwd: string) => {
+    (cwd: string, id?: string) => {
       const workdir = cwd || projectCwdRef.current;
       const projectPath = projectCwdRef.current;
       if (!isLocalProject(projectPath)) return false;
@@ -4088,6 +4094,7 @@ function Workspace({
           existing ? nextDockTerminalTitle(existing, workdir) : undefined,
           projectPath,
         );
+        if (id) file.id = id;
         if (!existing) {
           return [
             ...prev,
@@ -4196,6 +4203,49 @@ function Workspace({
     openProjectTerminal,
     projectCwd,
   ]);
+
+  // Types the command at an idle prompt in the chat's folder, opening a
+  // terminal when there is none. The user presses Return.
+  const onAddToTerminal = useCallback(
+    async (sessionId: string, command: string) => {
+      const session = sessionsRef.current.find(
+        (entry) => entry.id === sessionId,
+      );
+      const projectPath = projectCwdRef.current;
+      if (!session || session.worktreeRemoved) return false;
+      const cwd = sessionWorkCwd(session);
+      if (!isLocalProject(projectPath) || !isLocalProject(cwd)) return false;
+      const dockNow = () =>
+        findProjectTerminal(projectTerminalsRef.current, projectPath);
+      let id: string | undefined;
+      for (const candidate of dockTerminalIds(dockNow())) {
+        if (!terminalAtPrompt(candidate)) continue;
+        const [status, place] = await Promise.all([
+          getPtyStatus(candidate),
+          ptyShellInDir(candidate, cwd),
+        ]).catch(() => [null, null] as const);
+        if (place !== "ready" || !status || status.foreground?.trim()) continue;
+        id = candidate;
+        break;
+      }
+      // The project or the terminal may have gone while it was asked.
+      if (!sameProjectPath(projectCwdRef.current, projectPath)) return false;
+      if (id && dockTerminalIds(dockNow()).includes(id)) {
+        const target = id;
+        setProjectTerminals((prev) =>
+          mapProjectTerminal(prev, projectPath, (dock) =>
+            withDockOpen(selectDockTerminal(dock, target), true),
+          ),
+        );
+        focusProjectTerminal();
+      } else {
+        id = crypto.randomUUID();
+        if (!openProjectTerminal(cwd, id)) return false;
+      }
+      return insertIntoTerminal(id, command, cwd);
+    },
+    [focusProjectTerminal, openProjectTerminal],
+  );
 
   const onHideProjectTerminal = useCallback(() => {
     setProjectTerminals((prev) =>
@@ -17276,6 +17326,7 @@ function Workspace({
     onBtwStop,
     onBtwModelChange,
     onNewTerminal: onNewTerminalInSession,
+    onAddToTerminal,
   };
 
   // Renames, mascot picks and new projects show up on the rail.
@@ -17418,6 +17469,8 @@ function Workspace({
             // second opinion belongs in its own tab.
             onSecondOpinion={undefined}
             onHandoff={undefined}
+            // It may run in another project than the terminal on show.
+            onAddToTerminal={undefined}
             visible={monoCovers}
             focused={monoShownSessionActive && !projectTerminalFocused}
             inSplit={false}
