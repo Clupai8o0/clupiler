@@ -40,6 +40,7 @@ export function sameJobs(
     left.every(
       (job, index) =>
         job.id === right[index].id &&
+        job.callId === right[index].callId &&
         job.description === right[index].description &&
         job.kind === right[index].kind &&
         job.startedAt === right[index].startedAt,

@@ -9,10 +9,13 @@ import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
 import { pendingApproval, RECENT_BLOCKS } from "./limits";
+import { runningWork } from "./running";
 
 export type HubChat = {
   row: SessionSummary;
   session?: Session;
+  /** A saved transcript can preserve pending input, but can't establish live work. */
+  saved?: boolean;
   runtime?: { revision: number; phase: RuntimePhase; turn?: { seq: number } };
 };
 
@@ -45,14 +48,25 @@ export function pickSessions(chats: HubChat[], now: number, clients = false): Hu
 
 // Queue edits replace the array and can precede a history or runtime update.
 // Keep prompts and attachment bytes out of the key, including on heartbeats.
-const queueVersions = new WeakMap<NonNullable<Session["queuedMessages"]>, number>();
-let nextQueueVersion = 0;
-function contentKey({ row, runtime, session }: HubChat): string {
-  const key = `${row.updatedAt}:${runtime?.revision ?? 0}`;
+const versions = new WeakMap<object, number>();
+let nextVersion = 0;
+function version(value: object) {
+  if (!versions.has(value)) versions.set(value, ++nextVersion);
+  return versions.get(value);
+}
+
+function workFor({ session, runtime, saved }: HubChat) {
+  if (!session || saved) return;
+  return runningWork(session, runtime ? BUSY_PHASES.has(runtime.phase) : !!session.busy);
+}
+
+function contentKey(chat: HubChat): string {
+  const { row, runtime, session } = chat;
+  let key = `${row.updatedAt}:${runtime?.revision ?? 0}`;
   const queue = session?.queuedMessages;
-  if (!queue?.length) return key;
-  if (!queueVersions.has(queue)) queueVersions.set(queue, ++nextQueueVersion);
-  return `${key}:${session?.queueStatus ?? ""}:${queueVersions.get(queue)}`;
+  if (queue?.length) key += `:${session?.queueStatus ?? ""}:${version(queue)}`;
+  if (session && workFor(chat)) key += `:work:${version(session)}`;
+  return key;
 }
 
 export function needsContent(chat: HubChat, previous: PublishedEntry | undefined, need: ReadonlySet<string>) {
@@ -61,7 +75,8 @@ export function needsContent(chat: HubChat, previous: PublishedEntry | undefined
   // History can lag a live chat and has no runtime revision. Only a newer
   // row or a project change should replace the hub's copy on unload.
   if (!session && !runtime) {
-    return row.updatedAt > previous.summary.updatedAt || row.cwd !== previous.summary.cwd;
+    return previous.contentKey.includes(":work:") ||
+      row.updatedAt > previous.summary.updatedAt || row.cwd !== previous.summary.cwd;
   }
   return previous.contentKey !== contentKey(chat);
 }
@@ -111,7 +126,9 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
     const queuedMessages = session.queuedMessages?.map(message => ({
       ...message, attachments: message.attachments.map(persistableAttachment),
     }));
-    entry.content = { ...meta, session: { ...session, blocks, queuedMessages } };
+    const { jobs: _jobs, ...rest } = session;
+    const work = workFor(chat);
+    entry.content = { ...meta, session: { ...rest, blocks, queuedMessages, ...(work && { running: work }) } };
   }
   return entry;
 }

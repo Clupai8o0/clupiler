@@ -454,11 +454,17 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     {
         val value = element.jsonObject
         val session = value.required("session").jsonObject
-        return HostJson.decodeFromJsonElement(buildJsonObject {
+        val chat = HostJson.decodeFromJsonElement<HostSession>(buildJsonObject {
             value.filterKeys { it != "session" }.forEach { (key, item) -> put(key, item) }
             put("meta", JsonObject(session.filterKeys { it != "blocks" }))
             put("blocks", if (snapshot) session.required("blocks") else JsonArray(emptyList()))
         })
+        val jobs = chat.meta.running
+        if (jobs.isEmpty()) {
+            return chat
+        }
+        val unique = jobs.distinctBy { it.id }.take(50)
+        return if (jobs.size == unique.size) chat else chat.copy(meta = chat.meta.copy(running = unique))
     }
 
     private fun JsonObject.required(key: String): JsonElement

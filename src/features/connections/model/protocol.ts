@@ -201,8 +201,15 @@ export type HostWorktree = {
   isMain: boolean;
   missing: boolean;
 };
+export type RunningJob = {
+  id: string;
+  name: string;
+  kind: "shell" | "agent" | "other";
+  startedAt: number;
+};
+
 export type HostSession = {
-  session: Session;
+  session: Session & { running?: RunningJob[] };
   projectId: string;
   revision: number;
   /** Local host snapshots can omit this. Mac mirrors send null without a turn. */
@@ -314,7 +321,7 @@ export type SessionSync =
       kind: "delta";
       base: number;
       value: Omit<HostSession, "session" | "blockRevisions"> & {
-        session: Omit<Session, "blocks">;
+        session: Omit<HostSession["session"], "blocks">;
       };
       blockIds: string[];
       blocks: Block[];

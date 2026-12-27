@@ -150,6 +150,9 @@ private struct ChatComposer: View {
         QueueSlot(state: state.queue, online: closed == nil && app.link is LinkOnline,
                   available: available, act: state.actOnQueue)
             .task { await state.watchQueue() }
+        if closed == nil && app.link is LinkOnline {
+            RunningLine(state: state.background)
+        }
         Composer(state: state, closed: closed)
             .onChange(of: closed, initial: true) { _, text in
                 if replies.away != (text != nil) { replies.away = text != nil }

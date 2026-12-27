@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import type { AgentJob, Block, Session } from "../../sessions/model/session";
+import { ClaudeJobs } from "../../../integrations/harness/providers/claude/claudeJobs";
+import { buildEntry, needsContent, pickSessions } from "./phoneHub";
+import { runningWork } from "./running";
+
+const row = {
+  id: "s", cwd: "/work", title: "Build", harness: "codex" as const, model: "test",
+  runtimeMode: "supervised" as const, createdAt: 100, updatedAt: 100,
+};
+const job: AgentJob = { id: "a", kind: "agent", description: "Review", startedAt: 120 };
+const agent = (callId: string): Block => ({
+  role: "tool", text: "Task: Review. Full brief", id: "block-" + callId, startedAt: 110,
+  tool: { kind: "agent", status: "in_progress", callId, detail: "private output" },
+});
+const session: Session = { ...row, modelSettings: {}, blocks: [{ id: "q", role: "user", text: "build" }] };
+
+describe("running work on a phone", () => {
+  it("merges only matching ids, ignores settled turns and keeps pending calls across steers", () => {
+    const busy: Session = {
+      ...session, jobs: [job, job], busy: true,
+      blocks: [
+        agent("old"), ...session.blocks, agent("a"), agent("b"),
+        { role: "user", id: "join", sentAt: 130, text: "also this" },
+        { ...agent("wait"), approval: { requestId: 1 } },
+        { ...agent("done"), tool: { kind: "agent", status: "completed" } },
+        { ...agent("failed"), tool: { kind: "agent", status: "error" } },
+        { ...agent("shell"), text: "Shell", tool: { kind: "execute", status: "running" } },
+        ...Array.from({ length: 70 }, (_, i): Block => ({ role: "assistant", text: "…", id: String(i) })),
+      ],
+    };
+    const live = buildEntry({ row, session: busy }, true);
+    expect(live.content!.session.running).toEqual([
+      { id: "a", name: "Review", kind: "agent", startedAt: 120 },
+      { id: "b", name: "Review.", kind: "agent", startedAt: 110 },
+    ]);
+    expect(live.content!.session.blocks.map(b => b.id)).not.toContain("block-b");
+    expect(live.content!.session.blocks[0].id).toBe("block-wait");
+    expect(live.content!.session.jobs).toBeUndefined();
+    const idle = { row, session: { ...busy, busy: false } };
+    expect(needsContent(idle, live, new Set())).toBe(true);
+    const retained = buildEntry(idle, true);
+    expect(retained.content!.session.running?.map(r => r.id)).toEqual(["a"]);
+    expect(needsContent({ row, session }, retained, new Set())).toBe(true);
+    expect(needsContent({ row }, retained, new Set())).toBe(true);
+    expect(buildEntry({ row, session }, true).content!.session.running).toBeUndefined();
+    expect(pickSessions([{ row, session: { ...busy, worktreeCwd: "/Users/me/Documents/projects/upwork/p" } }], 100)).toEqual([]);
+  });
+
+  it("preserves Claude's distinct task and tool ids through backgrounding and full list updates", () => {
+    const jobs = new ClaudeJobs(() => {}, () => {});
+    jobs.handle({ type: "system", subtype: "task_started", task_id: "t", tool_use_id: "u", task_type: "local_agent" });
+    jobs.handle({ type: "system", subtype: "task_updated", task_id: "t", patch: { is_backgrounded: true } });
+    const chat = { ...session, blocks: [agent("u"), agent("second")] };
+    const ids = () => runningWork(chat, true, jobs.snapshot())?.map(r => r.id);
+    expect(ids()).toEqual(["t", "second"]);
+    jobs.handle({ type: "system", subtype: "background_tasks_changed",
+      tasks: [{ task_id: "t", task_type: "local_agent", description: "Review" }] });
+    expect(ids()).toEqual(["t", "second"]);
+    jobs.clear();
+    expect(runningWork(chat, false, jobs.snapshot())).toBeUndefined();
+  });
+
+  it("bounds names and counts, with no output or file paths", () => {
+    const jobs = Array.from({ length: 51 }, (_, i) => ({
+      ...job, id: String(i), description: i ? "x".repeat(130) : "Build /private/secret C:\\home\\me\noutput",
+    }));
+    const rows = runningWork(session, false, jobs)!;
+    expect(rows).toHaveLength(50);
+    expect(rows[0].name).toBe("Build … …");
+    expect(rows[1].name).toHaveLength(120);
+    expect(JSON.stringify(rows)).not.toContain("output");
+  });
+});

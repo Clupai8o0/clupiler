@@ -161,6 +161,7 @@ export function sameJobs(
     const other = b[index];
     return (
       job.id === other.id &&
+      job.callId === other.callId &&
       job.description === other.description &&
       job.kind === other.kind &&
       job.startedAt === other.startedAt

@@ -800,7 +800,7 @@ export function createHostRpc(
           sessionId,
           sessionId.startsWith("node:")
             ? engine.mirror.sync(sessionId, revision)
-            : engine.store.sync(sessionId, revision),
+            : engine.sync(sessionId, revision),
           sessionId.startsWith("node:") ? engine.mirror.folders({ sessionId }) : engine.store.sessionPlace(sessionId),
         );
         break;

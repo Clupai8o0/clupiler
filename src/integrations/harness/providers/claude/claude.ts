@@ -1931,6 +1931,7 @@ function handleAgentLifecycle(
     // The list carries no tool_use_id and often lands before task_started, so
     // find the Agent call that spawned it rather than opening a second row.
     const toolUseId = unclaimedAgentCall(live, row.description);
+    live.jobs.link(row.taskId, toolUseId ?? `agent:${row.description}`);
     live.agentTasks.set(row.taskId, {
       taskId: row.taskId,
       toolUseId,

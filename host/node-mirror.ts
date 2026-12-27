@@ -17,6 +17,7 @@ import {
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 import { chatLine, chatRequest } from "./chat-line";
+import { publishedWork } from "../src/features/phoneHub/model/running";
 
 const ONLINE_MS = 45_000;
 const ACK_MS = 15_000;
@@ -364,13 +365,20 @@ export class NodeMirror {
   /** Turns end with the window they ran in. Another computer that is out of
    * reach may well go on, so there the last known state stays. */
   private settle(node: NodeState | undefined): void {
-    if (!node?.here) return;
+    if (!node) return;
     for (const [id, row] of node.sessions) {
-      const { summary } = row;
-      if (summary.status !== "running" && !summary.needsInput) continue;
+      const { summary, content } = row;
+      const interrupt = node.here && (summary.status === "running" || summary.needsInput);
+      const work = content?.session.running?.length;
+      if (!interrupt && !work) continue;
       node.sessions.set(id, {
         ...row,
-        summary: { ...summary, status: "interrupted", runId: null, needsInput: false },
+        summary: interrupt ? { ...summary, status: "interrupted", runId: null, needsInput: false } : summary,
+        // Offline transcripts stay readable. Only a fresh publish can vouch for live jobs.
+        ...(work && content ? {
+          contentKey: "",
+          content: { ...content, session: { ...content.session, running: undefined } },
+        } : {}),
         revision: ++this.revision,
       });
     }
@@ -617,8 +625,10 @@ export class NodeMirror {
         },
       } };
     }
+    const { jobs: _legacy, running, ...session } = content.session;
     return { kind: "snapshot", value: {
-      ...content, status: summary.status, runId: summary.runId, projectId, revision, session: { ...content.session, id },
+      ...content, status: summary.status, runId: summary.runId, projectId, revision,
+      session: { ...session, id, running: publishedWork(running) },
     } };
   }
 

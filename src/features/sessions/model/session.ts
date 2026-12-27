@@ -344,6 +344,8 @@ export type TurnMetrics = {
 export type AgentJob = {
   /** Provider task id (Claude `task_id`). */
   id: string;
+  /** The originating tool call, when it has a different id from the task. */
+  callId?: string;
   description: string;
   kind: "shell" | "agent" | "other";
   /** Epoch ms the app first saw it. */

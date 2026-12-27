@@ -89,7 +89,8 @@ nonisolated final class RowBuilderTests: XCTestCase {
     {
         let meta = SessionMeta(id: "s", title: "", harness: "", model: "", runtimeMode: "supervised",
                                modelSettings: [:], busy: false, pendingQuestion: nil, context: nil,
-                               cwd: "", worktreeCwd: nil, worktreeRemoved: false, queuedMessages: [], queueStatus: nil)
+                               cwd: "", worktreeCwd: nil, worktreeRemoved: false, queuedMessages: [], queueStatus: nil,
+                               running: [])
         return SessionInput(session: HostSession(meta: meta, blocks: blocks, projectId: "p", revision: 1,
                                                 runId: run, status: "running", updatedAt: 0, archived: false, movedTo: nil))
     }

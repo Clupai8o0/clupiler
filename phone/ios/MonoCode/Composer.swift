@@ -47,6 +47,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     weak var field: UITextView?
     let picks: DraftPicks
     let queue = QueueState()
+    let background = RunningState()
     private let model: any PhoneModel
     private let chat: ScreenChat
     private let feed: TranscriptFeed
@@ -70,6 +71,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
 
     func update(session meta: SessionMeta?, modelName: String, working: Bool, runID: String?)
     {
+        background.update(meta?.running ?? [])
         queue.update(messages: meta?.queuedMessages ?? [], status: meta?.queueStatus,
                      harness: meta?.harness ?? "", working: working)
         if self.meta?.id != meta?.id || self.meta?.modelSettings != meta?.modelSettings

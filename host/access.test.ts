@@ -461,6 +461,28 @@ it("shows client projects only to a phone that may see them, and never a folder 
   expect((await sees("projects.open", { cwd: secret.path })).status).toBe(400);
 });
 
+it("hides a mirrored job and its watch revision when the phone loses client access", async () => {
+  const { store, engine, phone, folder, directory } = setup();
+  home.path = directory;
+  const cwd = folder("Documents", "projects", "upwork", "acme");
+  const running = [{ id: "a", kind: "agent", startedAt: 1, name: "Review" }];
+  const meta = { id: "s", projectId: "p", title: "Task", cwd, harness: "claude", status: "idle", updatedAt: 1 };
+  engine.mirror.publish({
+    nodeId: "mac", projects: [{ id: "p", cwd, name: "Client" }],
+    sessions: [{ summary: meta, contentKey: "one", content: {
+      projectId: "p", session: { id: "s", cwd, blocks: [], running },
+    } }],
+  }, { own: new Map(), clients: true, looks: [], projects: [] });
+  const { device, call } = phone(PHONE_RIGHTS);
+  const sessionId = "node:mac:s";
+  const { value } = (await call("sessions.sync", { sessionId })).result;
+  expect(value.session.running).toEqual(running);
+  store.setPhoneRights(device.id, FULL);
+  expect(await call("sessions.sync", { sessionId })).toMatchObject({ error: "Session not found on this machine" });
+  const watch = await call("sessions.watch", { known: { [sessionId]: value.revision }, timeoutMs: 0 });
+  expect(watch.result.changed).toEqual([{ id: sessionId, revision: -1 }]);
+});
+
 it("answers with what the phone may see at the end of its request", async () => {
   const { store, engine, repo, phone, directory } = setup();
   home.path = directory;

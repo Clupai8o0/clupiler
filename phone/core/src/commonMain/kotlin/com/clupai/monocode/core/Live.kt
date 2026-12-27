@@ -61,7 +61,7 @@ class LiveSession(
         while (refreshes.tryReceive().isSuccess) {
             // A new start always performs its own initial sync.
         }
-        current.value = initial
+        current.value = initial?.withoutRunning()
         connection.value = Link.Connecting
         job = scope.launch {
             var listRevision: Long? = null
@@ -102,6 +102,9 @@ class LiveSession(
                         current.value = null
                         return@launch
                     }
+                    if (bootId != null && bootId != result.bootId) {
+                        current.value = current.value?.withoutRunning()
+                    }
                     needsSync = change != null || bootId != null && bootId != result.bootId
                     if (result.listRevision != listRevision || result.bootId != bootId || result.timedOut) {
                         refreshMachines()
@@ -109,6 +112,10 @@ class LiveSession(
                     listRevision = result.listRevision
                     bootId = result.bootId
                 } catch (error: HostError) {
+                    if (current.value?.meta?.running?.isNotEmpty() == true) {
+                        current.value = current.value?.withoutRunning()
+                        needsSync = true
+                    }
                     if (error is HostError.Unauthorized) {
                         connection.value = Link.Unauthorized
                         return@launch

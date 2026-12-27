@@ -278,6 +278,7 @@ data class SessionMeta(
     val worktreeRemoved: Boolean = false,
     val queuedMessages: List<QueuedMessage> = emptyList(),
     val queueStatus: String? = null,
+    val running: List<RunningJob> = emptyList(),
 )
 {
     /** Where this chat works. Null when that isn't known, or when its copy of [project]'s folder is gone. */

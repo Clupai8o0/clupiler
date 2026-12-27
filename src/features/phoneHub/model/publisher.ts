@@ -296,7 +296,7 @@ export function startPublisher(options: Options) {
           try {
             const session = await options.load(id, clients);
             if (!session || session.id !== id || !shareable(session, clients)) continue;
-            source = { ...chat, session };
+            source = { ...chat, session, saved: true };
           } catch (error) {
             console.warn("[phoneHub] Could not read saved chat", id, error);
             skipped++;

@@ -69,6 +69,103 @@ function setup(harness: "codex" | "claude" | "grok" = "codex", orchestrate = fal
   };
 }
 
+describe("phone background jobs", () => {
+  const job = { id: "job", startedAt: 100, kind: "shell" as const, description: "Check types" };
+
+  it("reuses a busy provider across turns and waits for its last job's cleanup before spawning again", async () => {
+    const { engine, store, provider, turns, id } = setup();
+    const send = (commandId: string) => engine.command({ type: "send", commandId, sessionId: id, text: commandId });
+    send("one");
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].input.onEvent({ type: "jobs.updated", jobs: [job] });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    send("two");
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    turns[0].input.onEvent({ type: "session.ended", code: 1 });
+    expect(engine.sync(id)).toMatchObject({ value: { session: { running: [{ id: "job" }] } } });
+    turns[1].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(provider.stop).not.toHaveBeenCalled();
+    let finish!: () => void;
+    vi.mocked(provider.stop).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    turns[1].input.onEvent({ type: "jobs.updated", jobs: [] });
+    send("three");
+    await setImmediate();
+    expect(turns).toHaveLength(2);
+    finish();
+    await vi.waitFor(() => expect(turns).toHaveLength(3));
+    turns[1].input.onEvent({ type: "jobs.updated", jobs: [job] });
+    expect(engine.sync(id)).not.toHaveProperty("value.session.running");
+    turns[2].finish();
+  });
+
+  it("keeps the job after settlement, wakes a watch for it alone, then forgets the process", async () => {
+    const { engine, store, provider, turns, id } = setup("claude");
+    const unwatch = vi.fn();
+    let jobs!: (list: typeof job[]) => void;
+    provider.watchSession = (_, watcher) => {
+      jobs = watcher.jobs;
+      return unwatch;
+    };
+    engine.command({ type: "send", commandId: "build", sessionId: id, text: "build" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    jobs([job]);
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(provider.stop).not.toHaveBeenCalled();
+    expect(engine.busyCount).toBe(1);
+    expect(engine.sync(id)).toMatchObject({ value: { session: {
+      running: [{ id: "job", kind: "shell", name: "Check types", startedAt: 100 }],
+    } } });
+    expect(JSON.stringify(store.sessions())).not.toContain("Check types");
+    const { revision } = store.session(id);
+    const watch = engine.watch({ ...engine.listPosition(), known: { [id]: revision }, timeoutMs: 1000 },
+      new AbortController().signal);
+    jobs([{ ...job, description: "Test" }]);
+    expect((await watch).changed).toEqual([{ id, revision: revision + 1 }]);
+    expect(engine.sync(id, revision)).toMatchObject({
+      kind: "delta", blocks: [], value: { session: { running: [{ name: "Test" }] } },
+    });
+    jobs([]);
+    expect(unwatch).toHaveBeenCalledOnce();
+    expect(provider.stop).toHaveBeenCalledWith(id);
+    jobs([job]);
+    expect(engine.sync(id, revision + 1)).not.toHaveProperty("value.session.running");
+    expect(engine.busyCount).toBe(0);
+  });
+
+  it("counts pending calls once, clears them on exit and ignores late events", async () => {
+    const { engine, turns, id } = setup("grok");
+    engine.command({ type: "send", commandId: "work", sessionId: id, text: "work" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const emit = turns[0].input.onEvent;
+    emit({ type: "tool.started", title: "Explore", kind: "agent", callId: "one" });
+    emit({ type: "tool.started", title: "Run", kind: "agent", callId: "two" });
+    emit({ type: "jobs.updated", jobs: [{ ...job, id: "one", kind: "agent" }] });
+    expect(engine.sync(id)).toMatchObject({ value: { session: { running: [{ id: "one" }, { id: "two" }] } } });
+    emit({ type: "session.ended", code: 1 });
+    emit({ type: "jobs.updated", jobs: [job] });
+    expect(engine.sync(id)).not.toHaveProperty("value.session.running");
+    turns[0].finish();
+  });
+
+  it("accepts session events after the turn but never resurrects jobs after process death", async () => {
+    const { engine, store, turns, id } = setup();
+    engine.command({ type: "send", commandId: "work", sessionId: id, text: "work" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const emit = turns[0].input.onEvent;
+    emit({ type: "jobs.updated", jobs: [job] });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    const { revision } = store.session(id);
+    emit({ type: "session.ended", code: 0 });
+    emit({ type: "jobs.updated", jobs: [job] });
+    expect(engine.sync(id, revision)).toMatchObject({ kind: "delta", blocks: [] });
+    expect(engine.sync(id)).not.toHaveProperty("value.session.running");
+  });
+});
+
 function pendingSteer() {
   let accept!: () => void;
   let refuse!: (reason: unknown) => void;

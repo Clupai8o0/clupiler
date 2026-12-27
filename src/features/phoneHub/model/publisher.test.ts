@@ -76,6 +76,28 @@ it("publishes queue-only changes without inline bytes, preserving the local atta
   hub.stop();
 });
 
+it("publishes work-only changes, then clears the list when only saved history remains", async () => {
+  const { start, read, publish } = setup();
+  const job = { id: "job", description: "Check", kind: "shell" as const, startedAt: 1 };
+  const withJob = { ...session, jobs: [job] };
+  const hub = start(async () => withJob);
+  await tick();
+  const last = () => publish.mock.calls.at(-1)![0].sessions[0].content!.session;
+  for (const description of ["Check", "Build"]) {
+    read.mockResolvedValue({ name: "Mac", chats: [{ row, session: { ...session, jobs: [{ ...job, description }] } }] });
+    hub.changed();
+    await tick(1000);
+    expect(last().running).toMatchObject([{ id: "job", name: description }]);
+    expect(last().jobs).toBeUndefined();
+  }
+  read.mockResolvedValue({ name: "Mac", chats: [{ row }] });
+  hub.changed();
+  await tick(1000);
+  expect(last().running).toBeUndefined();
+  expect(last().jobs).toBeUndefined();
+  hub.stop();
+});
+
 it("explains queue refusals and replays the first reply after a lost acknowledgement", async () => {
   const { start, commands, dispatch, ack } = setup();
   const now: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };

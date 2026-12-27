@@ -57,6 +57,7 @@ import { SecretResolver } from "./secrets";
 import { MAX_REMOTE_ATTACHMENT_BYTES, parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror, readLooks, withoutClients } from "./node-mirror";
+import { BackgroundWork } from "./background-work";
 import { accountEnv } from "./accounts";
 import { checkout, fromHome, PhoneAccess, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
@@ -402,7 +403,7 @@ export class HostEngine {
     string,
     {
       value: HostSession;
-      events: HarnessEvent[];
+      events: (HarnessEvent | { type: "background" })[];
       timer?: ReturnType<typeof setTimeout>;
     }
   >();
@@ -412,6 +413,22 @@ export class HostEngine {
   private listRevision = 1;
   private revisions = new Map<string, number>();
   private watches = new SessionWatches();
+  private work = new BackgroundWork(
+    id => {
+      // Only a revision marker goes to disk. A job-only change wakes an open chat.
+      const live = this.live.get(id);
+      if (live) {
+        live.events.push({ type: "background" });
+        this.scheduledFlush(id, this.provider(live.value.session.harness));
+      } else if (this.revisions.has(id)) {
+        this.save(this.store.session(id), { type: "background" });
+      }
+    },
+    id => this.running.has(id),
+    id => {
+      if (!this.closing && this.revisions.has(id)) this.bindProvider(this.store.session(id));
+    },
+  );
   readonly terminals = new Terminals();
   /** Shown in the window here too, like a project the command line opened. */
   /** Projects left out of a phone's list because their folder was gone. */
@@ -459,6 +476,10 @@ export class HostEngine {
     return this.live.get(id)?.value ?? (this.revisions.has(id) ? this.store.session(id) : undefined);
   }
 
+  sync(id: string, revision?: number) {
+    return this.store.sync(id, revision, this.work.get(id));
+  }
+
   sessions(): HostSession[] {
     return this.store.sessions().map((value) => this.live.get(value.session.id)?.value ?? value);
   }
@@ -484,6 +505,10 @@ export class HostEngine {
           clearTimeout(timer);
         }
       }
+    } else if (this.work.get(id)) {
+      this.work.release(id);
+      this.save(value, { type: "background" });
+      await this.work.ready(id);
     } else {
       await this.provider(value.session.harness).stop(id);
       // stop forgets the provider conversation, including during orchestration recovery.
@@ -621,7 +646,7 @@ export class HostEngine {
         : "Another change to this folder is already in progress");
     // With a folder, only those that work in its checkout: each chat can have a copy of its own.
     const running = (session: HostSessionSummary) =>
-      session.status === "running" && (folder === undefined || sameCheckout(session, folder));
+      (session.status === "running" || this.work.get(session.id)?.length) && (folder === undefined || sameCheckout(session, folder));
     if (
       this.store.summaries(projectId).some(running) ||
       (folder !== undefined && this.mirror.windowChats().some(running))
@@ -703,7 +728,8 @@ export class HostEngine {
    * files or a repository. An automatic update waits until this is zero.
    */
   get busyCount(): number {
-    return this.running.size + this.gitSteps.size + this.steps + this.terminals.inUseCount + this.sources.runningCount +
+    const background = [...this.work.ids].filter(id => !this.running.has(id)).length;
+    return this.running.size + background + this.gitSteps.size + this.steps + this.terminals.inUseCount + this.sources.runningCount +
       (this.control.orchestrator.working ? 1 : 0);
   }
 
@@ -755,6 +781,7 @@ export class HostEngine {
       throw new Error("Stop orchestration before deleting its lead or workers");
     }
     this.store.deleteSession(id);
+    this.work.release(id);
     this.control.grants.revoke(id);
     this.revisions.delete(id);
     this.listRevision++;
@@ -772,6 +799,7 @@ export class HostEngine {
       if (this.session(id)?.status === "running") {
         void this.stopSession(id).catch((error) => console.error("Could not stop archived session:", error));
       } else {
+        if (this.work.get(id)) this.work.release(id);
         this.control.pauseLead(id, "The lead was archived. Send a new turn to resume its retained workers.");
       }
     }
@@ -947,6 +975,7 @@ export class HostEngine {
           if (value.status === "running") {
             throw new Error("Stop the turn before moving this session");
           }
+          effect = () => this.work.release(command.sessionId);
           value = {
             ...value,
             movedTo: command.movedTo,
@@ -1446,6 +1475,7 @@ export class HostEngine {
         try {
           if (!this.closing && !active.cancelled) {
             const prepared = await this.control.beforeTurn(session.id, prompt, ownerSend);
+            await this.work.ready(session.id);
             if (this.closing || active.cancelled) {
               throw new Error("Turn stopped before provider startup");
             }
@@ -1462,7 +1492,7 @@ export class HostEngine {
               providerAccountId: session.providerAccountId,
               controlsAgents: this.control.orchestrator.run(session.id)?.status === "active",
               intent,
-              onEvent: (event) => this.event(session.id, runId!, event),
+              onEvent: this.work.start(session.id, runId!, provider, event => this.event(session.id, runId!, event)),
             };
             if (prompt === null) await provider.compact!(input);
             else {
@@ -1493,7 +1523,10 @@ export class HostEngine {
         }
         // Keep the session running until the old process has stopped. Otherwise
         // a follow-up can race cleanup and have its newly spawned child killed.
-        await provider.stop(session.id);
+        if (this.closing || active.cancelled || error || !this.work.get(session.id)?.length) {
+          this.work.forget(session.id);
+          await provider.stop(session.id);
+        }
         this.flush(session.id);
         this.live.delete(session.id);
         const latest = this.store.session(session.id);
@@ -1532,6 +1565,7 @@ export class HostEngine {
       })
       .catch((error) => {
         active.error = error instanceof Error ? error.message : String(error);
+        this.work.forget(session.id);
         clearTimeout(this.live.get(session.id)?.timer);
         console.error(
           "Session persistence failed; stopping its provider:",
@@ -1686,6 +1720,7 @@ export class HostEngine {
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
+    await this.work.close();
     await this.control.close();
     await copies;
     // Title and branch helpers run outside a turn; a pending one would keep

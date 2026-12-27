@@ -11,7 +11,8 @@ import type {
   RemoteProvider,
   SessionSync,
 } from "../src/features/connections/model/protocol";
-import type { LinkedWorkItem } from "../src/features/sessions/model/session";
+import type { AgentJob, LinkedWorkItem } from "../src/features/sessions/model/session";
+import { runningWork } from "../src/features/phoneHub/model/running";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
 import { chatLine, chatRequest } from "./chat-line";
 import { openHostDatabase } from "./migrations";
@@ -277,10 +278,15 @@ export class HostStore {
     return result;
   }
 
-  sync(id: string, revision?: number): SessionSync {
+  sync(id: string, revision?: number, jobs?: AgentJob[]): SessionSync {
     const value = this.session(id);
     const { blockRevisions, ...snapshot } = value;
     if (revision === value.revision) return { kind: "unchanged", revision };
+    const running = jobs && runningWork(value.session, value.status === "running", jobs);
+    if (running || value.session.jobs || value.session.running) {
+      const { jobs: _legacy, ...session } = value.session;
+      snapshot.session = { ...session, running };
+    }
     if (revision === undefined || revision > value.revision || !blockRevisions)
       return { kind: "snapshot", value: snapshot };
     const {

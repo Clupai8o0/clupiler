@@ -116,6 +116,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
     val working = session?.status == "running" || session?.meta?.busy == true
     val meta = session?.meta
+    val jobs = if (link == Link.Online && away == null) meta?.running.orEmpty() else emptyList()
     val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, working) {
         MessageQueue(meta, working)
     }
@@ -135,7 +136,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId, follow)
     SideEffect { guard.seen(standing) }
 
-    ChatPage(queue.rows.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
+    ChatPage(queue.rows.isNotEmpty() || jobs.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
@@ -207,7 +208,10 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             val limit = queueHeight(maxHeight, meta?.pendingQuestion != null)
             QueueSlot(queue, model, draft, link == Link.Online && away == null, limit)
         }
-        Box(composer) {
+        Column(composer) {
+            if (jobs.isNotEmpty()) {
+                key(chat.sessionId) { RunningLine(jobs) }
+            }
             Composer(
                 model = model,
                 chat = chat,

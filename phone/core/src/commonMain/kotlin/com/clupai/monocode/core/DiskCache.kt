@@ -60,7 +60,7 @@ class DiskCache(directory: String)
     @Throws(IOException::class)
     fun putSession(value: HostSession): Unit = synchronized(lock) {
         val key = cacheKey(value.meta.id)
-        write("session-queue-$key.json", HostJson.encodeToString(value))
+        write("session-queue-$key.json", HostJson.encodeToString(value.withoutRunning()))
         deleteIfPossible(Path(dir, "session-$key.json"))
     }
 

@@ -17,6 +17,7 @@ import type {
   SteerTurnInput,
   CompactContextInput,
   ApprovalDecision,
+  ProviderSessionWatcher,
 } from "../src/integrations/harness/core/types";
 import type { UserQuestionReply } from "../src/features/sessions/model/userQuestion";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
@@ -39,6 +40,7 @@ import {
 import { respondQuestion as respondPiQuestion } from "../src/integrations/harness/providers/pi/piFamily";
 
 export interface HostProvider {
+  watchSession?(id: string, watcher: ProviderSessionWatcher): () => void;
   runTextPrompt?(input: TextPromptInput): Promise<string>;
   send(input: SendTurnInput): Promise<void>;
   steer?(input: SteerTurnInput): Promise<void>;
@@ -75,6 +77,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     shutdown: stopCodexTextPrompt,
   },
   claude: {
+    watchSession: claude.watchClaudeSession,
     runTextPrompt: runClaudeTextPrompt,
     send: claude.sendClaudeTurn,
     steer: claude.steerClaudeTurn,
