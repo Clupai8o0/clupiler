@@ -29,7 +29,10 @@ const APP = "/work/monocode";
 const NOW = new Date("2026-12-28T10:00:00Z");
 const BUG = { title: "Sidebar jumps", happened: "It scrolled to the top." };
 
+let policyFolders: string[] = [];
+
 beforeEach(() => {
+  policyFolders = ["/work/clients"];
   localStorage.clear();
   __resetReadyCache();
 });
@@ -44,7 +47,7 @@ function hostFor(over: Partial<AgentAppHost> = {}): AgentAppHost {
     now: () => NOW,
     policy: async () => ({
       version: 1,
-      clientFolders: ["/work/clients"],
+      clientFolders: policyFolders,
       projects: { "/work/off": { operator: false } },
     }),
     canonical: async (path: string) =>
@@ -189,9 +192,14 @@ describe("bugs.report", () => {
       title: "Leak", happened: "token=abc123secret",
     });
     await call(session("a", "/work/clients/Big  Co"), "bugs.report", { ...BUG, title: "Big  Co tab jumps" });
+    await call(session("b", "/work/clients/acme"), "bugs.report", { ...BUG, title: "Header Bearer\nxyz789secretvalue" });
+    policyFolders.push("/Users/sam/clients");
+    await call(session("d", "/Users/sam/clients/Globex/web"), "bugs.report", {
+      title: "Globex preview blank", happened: "Opened ~/clients/Globex/web/index.html",
+    });
     await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
     const saved = JSON.stringify(readyItems(APP));
-    for (const part of [/ibm/i, /Big +Co/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
+    for (const part of [/ibm/i, /Big +Co/, /globex/i, /xyz789/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
     expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 

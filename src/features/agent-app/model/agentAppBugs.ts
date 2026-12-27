@@ -83,25 +83,43 @@ async function bugTarget(
 const CLIENT = "a client project";
 
 /** Folder names that are ordinary words in a bug report and name no client. */
-const GENERIC_NAMES = new Set(["api", "app", "client", "server", "site", "src", "web"]);
+const GENERIC_NAMES = new Set([
+  "api", "app", "client", "clients", "code", "documents", "projects",
+  "server", "site", "src", "web", "work",
+]);
+
+/** What a client folder is called: its parent when it is just "web" or "app". */
+function clientName(path: string): string | undefined {
+  return path
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .slice(-2)
+    .reverse()
+    .find((name) => !GENERIC_NAMES.has(name.toLowerCase()));
+}
 
 /**
  * Takes credentials, then the client's folders and project names, out of a
  * report. In that order: masking first could split a credential in two.
  */
 function cleanText(value: string, clients: readonly string[]): string {
-  const escape = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // Longest first, so a folder inside another goes whole.
-  const paths = [...clients].sort((a, b) => b.length - a.length);
-  const names = paths.map(projectName).filter(
-    (name) => name && !GENERIC_NAMES.has(name.toLowerCase()),
-  );
+  // Any run of spaces matches: a title's spacing is tidied before this.
+  const pattern = (part: string) =>
+    part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  const paths = clients
+    .flatMap((path) => [
+      path,
+      path.replace(/^\/(?:Users|home)\/[^/]+(?=\/)/, "~"),
+    ])
+    // Longest first, so a folder inside another goes whole.
+    .sort((a, b) => b.length - a.length);
+  const names = clients.map(clientName).filter((name) => name !== undefined);
   let masked = redactSecrets(value);
   for (const path of paths)
-    masked = masked.replace(new RegExp(escape(path), "gi"), "[client project]");
+    masked = masked.replace(new RegExp(pattern(path), "gi"), "[client project]");
   for (const name of names)
     masked = masked.replace(
-      new RegExp(`(?<![\\p{L}\\p{N}])${escape(name)}(?![\\p{L}\\p{N}])`, "giu"),
+      new RegExp(`(?<![\\p{L}\\p{N}])${pattern(name)}(?![\\p{L}\\p{N}])`, "giu"),
       "[client project]",
     );
   return masked;
@@ -195,9 +213,9 @@ export async function handleAgentBugs(
         );
       const report = {
         title: cleanText(
-          text(input.title, "title", 120),
+          text(input.title, "title", 120).replace(/\s+/g, " "),
           target.clients,
-        ).replace(/\s+/g, " "),
+        ),
         happened: text(input.happened, "happened", 8000),
         expected:
           input.expected === undefined
