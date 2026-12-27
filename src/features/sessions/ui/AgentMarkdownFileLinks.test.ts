@@ -197,4 +197,47 @@ describe("markdown file navigation", () => {
     ]);
     expect(onOpenFile).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["- **1. Walk:** /Users/me/site/docs/1-walk.html", "/Users/me/site/docs/1-walk.html", undefined],
+    ["See (/repo/src/main.ts:12:3).", "/repo/src/main.ts", { line: 12, column: 3 }],
+    ["Saved to /tmp/report.html, done", "/tmp/report.html", undefined],
+    ["Open **/Users/me/a-b_c/page.html**", "/Users/me/a-b_c/page.html", undefined],
+  ] as const)(
+    "opens a full path written as plain text: %s",
+    async (text, path, navigation) => {
+      await render(text);
+      const links = container.querySelectorAll<HTMLAnchorElement>("a");
+      expect(links).toHaveLength(1);
+      expect(links[0].textContent).toBe(text.match(/\/[^\s*),]+[a-z0-9]/)![0]);
+      await act(async () => links[0].click());
+      expect(onOpenFile).toHaveBeenCalledWith(path, navigation);
+    },
+  );
+
+  it("links every plain path in a line and keeps the words between them", async () => {
+    await render("Compare /tmp/a.html and /tmp/b.html now");
+    expect(container.querySelectorAll("a")).toHaveLength(2);
+    expect(container.textContent).toContain(
+      "Compare /tmp/a.html and /tmp/b.html now",
+    );
+  });
+
+  it.each([
+    "The route /blog/feed.xml is live",
+    "Use and/or, 1/2, /clear and /Users/me/projects",
+    "Look in /usr/lib/python3.12 for it",
+    "```\n/tmp/a.html\n```",
+  ])("leaves this text unlinked: %s", async (text) => {
+    await render(text);
+    expect(container.querySelector("a")).toBeNull();
+  });
+
+  it("keeps a link whose label is a path pointing where it says", async () => {
+    await render("[/tmp/a.html](/tmp/b.html)");
+    const links = container.querySelectorAll<HTMLAnchorElement>("a");
+    expect(links).toHaveLength(1);
+    await act(async () => links[0].click());
+    expect(onOpenFile).toHaveBeenCalledWith("/tmp/b.html", undefined);
+  });
 });
