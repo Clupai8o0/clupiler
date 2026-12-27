@@ -7,7 +7,7 @@ import {
 } from "../data/operatorPolicyStore";
 
 export type OperatorPolicyState = {
-  /** null until the first load finishes, or while it keeps failing. */
+  /** null until the file has been read, and again when it can't be. */
   policy: OperatorPolicy | null;
   error: string | null;
   /**
@@ -70,6 +70,8 @@ export function useOperatorPolicy(): OperatorPolicyState {
         },
         (failure: unknown) => {
           if (active) {
+            // An old answer could show a private project as open.
+            setPolicy(null);
             setError(errorText(failure));
           }
         },

@@ -100,8 +100,11 @@ describe("operator policy", () => {
     // Two rules, as on a disk where these are two folders: each keeps its own.
     const both = {
       ...policy,
-      projects: { ...policy.projects, "/a/Off": { operator: true } },
+      projects: { ...policy.projects, "/a/Off": { client: true } },
     };
+    expect(withProjectRule(both, "/a/Off", { client: undefined }).projects).toEqual(
+      policy.projects,
+    );
     expect(operatorProject(both, "/a/Off").operator).toBe(true);
     expect(operatorProject(both, "/a/off").operator).toBe(false);
   });
@@ -375,9 +378,20 @@ describe("making a project private", () => {
       async (next) => operatorProject(next, "/code/App").client,
     );
     expect(off.projects).toEqual({ "/code/App": { verifyCommand: "make" } });
-    const twice = { "/code/App": { client: true }, "/code/app": { client: true } };
-    expect(
-      withProjectRule({ ...policy, projects: twice }, "/code/app", { client: undefined }).projects,
-    ).toEqual({});
+  });
+
+  it("opens up a folder that has two rules, but never a second folder", async () => {
+    const twice: OperatorPolicy = {
+      ...policy,
+      projects: { "/code/App": { client: true }, "/code/app": { client: true } },
+    };
+    // One folder: its real spelling is /code/App.
+    const one = async (next: OperatorPolicy) =>
+      operatorProject(next, "/code/App").client || operatorProject(next, "/code/app").client;
+    expect(await one(await withProjectPrivate(twice, "/code/app", false, one))).toBe(false);
+    // Two folders, on a disk where letter case matters.
+    const off = await withProjectPrivate(twice, "/code/app", false, isClient);
+    expect(operatorProject(off, "/code/app").client).toBe(false);
+    expect(operatorProject(off, "/code/App").client).toBe(true);
   });
 });

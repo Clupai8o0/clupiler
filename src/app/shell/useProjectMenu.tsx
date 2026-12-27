@@ -225,12 +225,12 @@ function projectMenuExtraItems(
       id: "operator-client",
       label: "Private project",
       description:
-        isPrivate === null
+        !operator
           ? "Can't tell right now, because the saved rules could not be read."
           : "Other projects can't see its chats, and only Claude Code and Codex run here.",
       icon: Lock,
       checked: isPrivate ?? undefined,
-      disabled: !operator,
+      disabled: isPrivate === null,
     },
     {
       id: "operator-access",
@@ -499,7 +499,7 @@ export function useProjectMenu({
       setProjectChatsUseWorktrees(path, !projectChatsUseWorktrees(path));
       return false;
     } else if (action === "operator-client") {
-      if (!operatorPolicy.policy) return false;
+      if (menuPrivate === null) return false;
       saveOperatorRule((policy) =>
         withProjectPrivate(policy, path, !menuPrivate, windowProjectClient),
       );

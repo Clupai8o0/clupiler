@@ -27,7 +27,7 @@ import {
 import { Group, Row, Toggle } from "../../settings/ui/settingsControls";
 import { subscribeTabGroupAppearance, subscribeTabGroupLabels } from "../../workspace/model/tabGroups";
 import { usePrivateProject } from "../hooks/usePrivateProject";
-import { setProjectGroupAssignment } from "../model/projectGroups";
+import { setProjectGroupAssignment, subscribeProjectGroups } from "../model/projectGroups";
 import {
   collectRailProjects,
   isRemoteProjectPath,
@@ -166,6 +166,7 @@ export function ProjectsSettings(props: ProjectsSettingsProps): ReactNode {
       subscribeProjectProviders(update),
       subscribeTabGroupLabels(update),
       subscribeTabGroupAppearance(update),
+      subscribeProjectGroups(update),
     ];
     return () => stops.forEach((stop) => stop());
   }, []);

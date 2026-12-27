@@ -9,7 +9,7 @@ import {
 import { inboxNotificationProject } from "../../notifications/model/notificationProjects";
 import { ringAllowed } from "../../ringPlaces/model/ringPlaces";
 
-const KEY = "monocode.sounds";
+export const SOUNDS_KEY = "monocode.sounds";
 const ENABLED_AT_KEY = "monocode.soundsEnabledAt";
 
 export const SOUNDS_DEFAULT = true;
@@ -40,7 +40,7 @@ const CUES: Record<SoundCue, SoundName> = {
 
 export function loadSoundsEnabled(): boolean {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(SOUNDS_KEY);
     if (raw == null) return SOUNDS_DEFAULT;
     return raw === "1" || raw === "true";
   } catch {
@@ -51,7 +51,7 @@ export function loadSoundsEnabled(): boolean {
 export function saveSoundsEnabled(value: boolean) {
   const resuming = value && !loadSoundsEnabled();
   try {
-    writePreference(KEY, value ? "1" : "0");
+    writePreference(SOUNDS_KEY, value ? "1" : "0");
     if (resuming) localStorage.setItem(ENABLED_AT_KEY, String(Date.now()));
   } catch {
     // private mode / quota

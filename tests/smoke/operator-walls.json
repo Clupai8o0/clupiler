@@ -23,6 +23,7 @@
     },
     { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
     { "do": "waitFor", "text": "You said: peer-one", "timeout": 30000 },
+    { "do": "waitFor", "text": "worked for", "timeout": 30000 },
 
     { "do": "press", "key": "Meta+t" },
     { "do": "wait", "ms": 500 },

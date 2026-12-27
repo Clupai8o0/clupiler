@@ -131,7 +131,7 @@ describe("operator policy store", () => {
     });
   });
 
-  it.each(["{", '{"version":2}', '{"projects":{"/a":{"client":0}}}'])(
+  it.each(["{", "null", '{"version":2}', '{"projects":{"/a":{"client":0}}}'])(
     "propagates bad policy and retries rather than caching it: %s",
     async (text) => {
       vi.mocked(invoke).mockResolvedValueOnce(text).mockResolvedValueOnce(null);

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { HARNESS_TITLE, sessionDisplayTitle, type Session } from "../../sessions/model/session";
 import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
+import { writePreference } from "../../settings/model/storageFlags";
 import {
   allowsProjectNotification,
   type NotificationSubject,
@@ -8,7 +9,7 @@ import {
 import { monoReplyText } from "../../monos/model/monoReaction";
 import { knownNotificationProject } from "./notificationProjects";
 
-const KEY = "monocode.notifications";
+export const NOTIFICATIONS_KEY = "monocode.notifications";
 
 /** Off until the user opts in; enabling asks the OS for permission. */
 export const NOTIFICATIONS_DEFAULT = false;
@@ -23,7 +24,7 @@ export type NotificationPermission =
 
 export function loadNotificationsEnabled(): boolean {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(NOTIFICATIONS_KEY);
     if (raw == null) return NOTIFICATIONS_DEFAULT;
     return raw === "1" || raw === "true";
   } catch {
@@ -33,7 +34,7 @@ export function loadNotificationsEnabled(): boolean {
 
 export function saveNotificationsEnabled(value: boolean) {
   try {
-    localStorage.setItem(KEY, value ? "1" : "0");
+    writePreference(NOTIFICATIONS_KEY, value ? "1" : "0");
   } catch {
     // private mode / quota
   }

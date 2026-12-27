@@ -298,7 +298,8 @@ describe("Project policy", () => {
     await render(alpha);
     await render(beta);
     await act(async () => oldPath.resolve(true));
-    expect(checked("Private project")).toBe(false);
+    // Still being checked: no switch, rather than one that says "not private".
+    expect(container.querySelector("#setting-project-private button")).toBeNull();
     await publish({ ...store.policy, projects: { [beta]: { client: true } } });
     await act(async () => oldPolicy.resolve(false));
     expect(checked("Private project")).toBe(true);
@@ -485,6 +486,12 @@ describe("Project detail", () => {
     expect(container.querySelector("h1")?.textContent).toBe("Elsewhere");
     saveElsewhere("monocode:tab-group:mascots", "frog");
     expect(button("Mascot frog").getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      localStorage.setItem("monocode.projectGroups", '[{"id":"tools","name":"Tools","collapsed":false}]');
+      localStorage.setItem("monocode.projectGroupAssignments", JSON.stringify({ [alpha]: "tools" }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "monocode.projectGroupAssignments" }));
+    });
+    expect(container.querySelector("#setting-project-group")?.textContent).toContain("Tools");
     saveElsewhere("monocode:tab-group:logos", "/icons/alpha.png");
     expect(container.querySelector("header img")?.getAttribute("src")).toContain("/icons/alpha.png");
   });

@@ -71,6 +71,14 @@ it("loads the policy and re-reads it when the store announces a change", async (
   expect(state.policy).toBe(SECOND);
 });
 
+it("drops the policy when it can no longer be read", async () => {
+  vi.mocked(loadOperatorPolicy).mockRejectedValueOnce(new Error("unreadable"));
+  await act(async () => {
+    for (const listener of store.listeners) listener();
+  });
+  expect(state).toMatchObject({ policy: null, error: "unreadable" });
+});
+
 it("keeps the last good policy and exposes the error when a save fails", async () => {
   vi.mocked(saveOperatorPolicy).mockRejectedValueOnce(new Error("disk full"));
   let rejected: unknown;

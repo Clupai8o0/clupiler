@@ -123,18 +123,20 @@ function Usage({
   routing, change,
 }: {
   routing: ReturnType<typeof windowRouting>;
-  change: (next: RoutingSettings) => void;
+  /** Gets the settings as saved now, so another window's edit is kept. */
+  change: (edit: (settings: RoutingSettings) => RoutingSettings) => void;
 }) {
   const { settings, stateOf } = routing;
   const { burn, reserve } = settings;
   const setBurn = (patch: Partial<RoutingSettings["burn"]>) =>
-    change({ ...settings, burn: { ...burn, ...patch } });
-  const setKeep = (harness: HarnessId, keep?: number) => {
-    const next = { ...reserve };
-    if (keep === undefined) delete next[harness];
-    else next[harness] = { keep };
-    change({ ...settings, reserve: next });
-  };
+    change((saved) => ({ ...saved, burn: { ...saved.burn, ...patch } }));
+  const setKeep = (harness: HarnessId, keep?: number) =>
+    change((saved) => {
+      const next = { ...saved.reserve };
+      if (keep === undefined) delete next[harness];
+      else next[harness] = { keep };
+      return { ...saved, reserve: next };
+    });
   const addable = HARNESSES.filter((h) => !reserve[h]);
   const live = HARNESSES.filter((h) => isHarnessAvailable(h) && !stateOf(h).unknown);
   const burnLabel = "Use up a plan before it resets";
@@ -168,7 +170,7 @@ function Usage({
         label={paceLabel}
         description="Plans with more left than expected get more of the work."
       >
-        <Toggle label={paceLabel} on={settings.pace} onChange={(pace) => change({ ...settings, pace })} />
+        <Toggle label={paceLabel} on={settings.pace} onChange={(pace) => change((saved) => ({ ...saved, pace }))} />
       </Row>
       <Row
         label="Keep some in reserve"
@@ -362,7 +364,12 @@ export function ModelRolesSettings({ onOpenProjects }: { onOpenProjects?: () => 
           <div className="pt-8">
             <Usage
               routing={models.routing}
-              change={(next) => apply((policy) => ({ ...policy, routing: parseRoutingSettings(next) }))}
+              change={(edit) =>
+                apply((policy) => ({
+                  ...policy,
+                  routing: parseRoutingSettings(edit(policy.routing ?? DEFAULT_ROUTING)),
+                }))
+              }
             />
           </div>
         </>

@@ -5,6 +5,15 @@ import { notifyProjectPathsChanged } from "./recents";
 
 const GROUPS_KEY = "monocode.projectGroups";
 const ASSIGNMENTS_KEY = "monocode.projectGroupAssignments";
+/** Hears groups, and which project is in which, saved by another window. */
+export function subscribeProjectGroups(onChange: () => void): () => void {
+  const onStorage = ({ key }: StorageEvent) => {
+    if (key === null || key === GROUPS_KEY || key === ASSIGNMENTS_KEY) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 export type ProjectGroup = {

@@ -101,8 +101,10 @@ const texts = new WeakMap<OperatorPolicy, string>();
 
 function read(): Promise<OperatorPolicy> {
   return invoke<string | null>("operator_policy_load").then((text) => {
-    const policy = parseOperatorPolicy(text == null ? null : JSON.parse(text));
-    if (text != null) texts.set(policy, text);
+    if (text == null) return parseOperatorPolicy(null);
+    // Only a missing file means "no rules". A file that says null is broken.
+    const policy = parseOperatorPolicy(JSON.parse(text) ?? text);
+    texts.set(policy, text);
     return policy;
   });
 }

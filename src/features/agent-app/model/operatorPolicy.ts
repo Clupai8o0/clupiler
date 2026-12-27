@@ -176,6 +176,14 @@ function ruleFor(policy: OperatorPolicy, path: string): OperatorProjectRule {
   return {};
 }
 
+/** Every key a rule for this path is kept under, whatever its letter case. */
+function spellings(policy: OperatorPolicy, path: string): string[] {
+  const folded = pathKey(path).toLowerCase();
+  return Object.keys(policy.projects).filter(
+    (key) => key.toLowerCase() === folded,
+  );
+}
+
 /** Rust's `policy_key`: Windows device prefixes (`//?/`, `//?/UNC/`) are dropped. */
 function verifyKey(path: string): string {
   const windows =
@@ -431,31 +439,28 @@ export function operatorProjectClientSync(
 
 /**
  * A copy of the policy with one project's rule changed; `undefined` clears a
- * field. A rule kept under another letter case is changed where it is, or the
- * old one would go on applying to the folder it names.
+ * field. It changes the rule `ruleFor` reads: one kept only under another
+ * letter case is changed where it is.
  */
 export function withProjectRule(
   policy: OperatorPolicy,
   path: string,
   change: Partial<OperatorProjectRule>,
 ): OperatorPolicy {
-  const key = pathKey(path);
-  const folded = key.toLowerCase();
-  const projects = { ...policy.projects };
-  const saved = Object.keys(projects).filter(
-    (other) => other.toLowerCase() === folded,
+  const given = pathKey(path);
+  const key = policy.projects[given]
+    ? given
+    : (spellings(policy, path)[0] ?? given);
+  const rule = Object.fromEntries(
+    Object.entries({ ...policy.projects[key], ...change }).filter(
+      ([, value]) => value !== undefined,
+    ),
   );
-  for (const spelling of saved.length ? saved : [key]) {
-    const rule = Object.fromEntries(
-      Object.entries({ ...projects[spelling], ...change }).filter(
-        ([, value]) => value !== undefined,
-      ),
-    );
-    if (Object.keys(rule).length) {
-      projects[spelling] = rule;
-    } else {
-      delete projects[spelling];
-    }
+  const projects = { ...policy.projects };
+  if (Object.keys(rule).length) {
+    projects[key] = rule;
+  } else {
+    delete projects[key];
   }
   return { ...policy, projects };
 }
@@ -475,13 +480,17 @@ export async function withProjectPrivate(
 ): Promise<OperatorPolicy> {
   const inherited = withProjectRule(policy, path, { client: undefined });
   if ((await isClient(inherited, path)) === on) return inherited;
-  const next = withProjectRule(policy, path, { client: on });
-  if ((await isClient(next, path)) !== on) {
-    throw new Error(
-      "the folder this project links to is private. Change it on that folder's own page.",
-    );
+  let next = withProjectRule(policy, path, { client: on });
+  if ((await isClient(next, path)) === on) return next;
+  // Where letter case doesn't matter, one folder can have two rules. If the
+  // other one still decides, change it too.
+  for (const spelling of spellings(policy, path)) {
+    next = withProjectRule(next, spelling, { client: on });
   }
-  return next;
+  if ((await isClient(next, path)) === on) return next;
+  throw new Error(
+    "the folder this project links to is private. Change it on that folder's own page.",
+  );
 }
 
 // Re-exported so callers and tests use the same path comparison.

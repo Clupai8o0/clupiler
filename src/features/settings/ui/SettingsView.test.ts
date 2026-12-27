@@ -1371,6 +1371,24 @@ describe("a project's own agents", () => {
   });
 });
 
+describe("alert switches", () => {
+  it("follow a change saved in another window", async () => {
+    await render("notifications");
+    const on = (label: string) =>
+      container
+        .querySelector(`[role="switch"][aria-label="${label}"]`)
+        ?.getAttribute("aria-checked");
+    expect([on("Sounds"), on("Banners")]).toEqual(["true", "false"]);
+    act(() => {
+      for (const [key, value] of [["monocode.sounds", "0"], ["monocode.notifications", "1"]]) {
+        localStorage.setItem(key, value);
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      }
+    });
+    expect([on("Sounds"), on("Banners")]).toEqual(["false", "true"]);
+  });
+});
+
 describe("services that are off", () => {
   it("says where to turn them on", async () => {
     forceAllFeaturesOn(false);

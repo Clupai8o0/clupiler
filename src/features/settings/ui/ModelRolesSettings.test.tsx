@@ -172,6 +172,15 @@ describe("ModelRolesSettings", () => {
     expect(lastSaved().routing?.burn.minLeft).toBe(33);
   });
 
+  it("keeps a usage setting another window saved a moment ago", async () => {
+    await render();
+    const routing = { burn: { enabled: false, hours: 12, minLeft: 20 }, pace: true, reserve: {} };
+    store.policy = { ...store.policy!, routing };
+    await act(async () => button("Balance by pace").click());
+    await flush();
+    expect(lastSaved().routing).toMatchObject({ ...routing, pace: false });
+  });
+
   it("edits plan usage and the reserve list, and shows why a model comes first", async () => {
     localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
       "codex:default": { plan: "Pro", usedPercent: 57, resetsAt: "+14h", windowMinutes: 10_080 },

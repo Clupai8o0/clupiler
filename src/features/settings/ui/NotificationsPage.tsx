@@ -9,6 +9,7 @@ import {
 import {
   cachedNotificationPermission,
   loadNotificationsEnabled,
+  NOTIFICATIONS_KEY,
   openNotificationSettings,
   probeNotificationPermission,
   requestNotificationPermission,
@@ -20,9 +21,8 @@ import type { RecentProject } from "../../projects/model/recents";
 import { hasRingBridge, useRingStatus } from "../../ringPlaces/model/ringPlaces";
 import { RingPanel, useRingForm } from "../../ringPlaces/ui/RingButton";
 import { isFeatureOn } from "../../switches/model/featureSwitches";
-import { PREFERENCES_APPLIED } from "../../sync/model/settings";
 import { usePreferenceValue } from "../hooks/usePreferenceValue";
-import { loadSoundsEnabled, saveSoundsEnabled } from "../model/sounds";
+import { loadSoundsEnabled, saveSoundsEnabled, SOUNDS_KEY } from "../model/sounds";
 import {
   Group,
   RevealedSetting,
@@ -71,12 +71,7 @@ export function NotificationsPage({
 }
 
 function SoundsRow() {
-  const [on, setOn] = useState(loadSoundsEnabled);
-  useEffect(() => {
-    const reload = () => setOn(loadSoundsEnabled());
-    window.addEventListener(PREFERENCES_APPLIED, reload);
-    return () => window.removeEventListener(PREFERENCES_APPLIED, reload);
-  }, []);
+  const on = usePreferenceValue(SOUNDS_KEY, loadSoundsEnabled);
   return (
     <Row
       id="sounds"
@@ -86,17 +81,14 @@ function SoundsRow() {
       <Toggle
         label="Sounds"
         on={on}
-        onChange={(next) => {
-          saveSoundsEnabled(next);
-          setOn(next);
-        }}
+        onChange={saveSoundsEnabled}
       />
     </Row>
   );
 }
 
 function BannersRow() {
-  const [on, setOn] = useState(loadNotificationsEnabled);
+  const on = usePreferenceValue(NOTIFICATIONS_KEY, loadNotificationsEnabled);
   const [permission, setPermission] = useState<NotificationPermission>(
     cachedNotificationPermission,
   );
@@ -130,7 +122,6 @@ function BannersRow() {
         on={on}
         onChange={(next) => {
           saveNotificationsEnabled(next);
-          setOn(next);
           if (next) void requestNotificationPermission().then(setPermission);
         }}
       />
