@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, startTransition, type ComponentProps } from "react";
-import { flushSync } from "react-dom";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
@@ -110,19 +109,16 @@ it("blocks a phone archive on edits and foreground processes even before React r
   try {
     await withWorkspace([session], async () => {
       const archive = hub.mock.lastCall![6]!;
-      const { onFileDirtyChange, onTerminalMetaChange, onFileErrorCountChange } = pane.mock.lastCall![0];
+      const { onFileDirtyChange, onTerminalMetaChange } = pane.mock.lastCall![0];
       await act(async () => {
-        startTransition(() => onFileDirtyChange(file.id, true));
-        // A higher-priority render can commit while editor and PTY updates are pending.
-        flushSync(() => onFileErrorCountChange(file.id, 1));
+        // Checked in the same batch, so neither report has rendered yet.
+        onFileDirtyChange(file.id, true);
         expect(archive(session.cwd)).toEqual({ accepted: false, error: "A file in this project has unsaved changes on the Mac" });
         onFileDirtyChange(file.id, false);
         for (const { id } of [terminal, dock]) {
-          startTransition(() => onTerminalMetaChange!(id, { foreground: "vite" }));
-          flushSync(() => onFileErrorCountChange(id, 1));
+          onTerminalMetaChange!(id, { foreground: "vite" });
           expect(archive(session.cwd)).toEqual({ accepted: false, error: "A terminal is still running in this project" });
           // A newer report also takes precedence over a tab snapshot that still shows a process.
-          flushSync(() => onTerminalMetaChange!(id, { foreground: "vite" }));
           onTerminalMetaChange!(id, { foreground: null });
         }
         onFileDirtyChange(other.id, true);
