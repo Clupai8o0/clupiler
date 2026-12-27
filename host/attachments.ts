@@ -170,6 +170,15 @@ export function keepUploads(store: HostStore, files: Pick<RemoteAttachment, "id"
   }
 }
 
+export function uploadKept(store: HostStore, id: string) {
+  return existsSync(attachmentPath(store, id) + ".sent");
+}
+
+/** Back to an ordinary upload: usable for a retry, cleaned up after a day. */
+export function releaseUploads(store: HostStore, files: Pick<RemoteAttachment, "id">[]) {
+  for (const { id } of files) rmSync(attachmentPath(store, id) + ".sent", { force: true });
+}
+
 export function protectSession(session: Session, expired: Set<string>) {
   for (const row of [...session.blocks, ...(session.queuedMessages ?? [])]) {
     for (const file of row.attachments ?? []) expired.delete(file.id.toLowerCase());

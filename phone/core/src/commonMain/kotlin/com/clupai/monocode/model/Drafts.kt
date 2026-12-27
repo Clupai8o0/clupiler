@@ -17,7 +17,7 @@ import kotlinx.serialization.json.Json
 
 private const val FILE = "drafts.json"
 private const val MAX_ENTRIES = 50
-private const val MAX_TEXT = 20_000
+internal const val MAX_TEXT = 20_000
 private const val MAX_BYTES = 6_500_000L // Includes worst-case JSON escapes.
 
 @Serializable

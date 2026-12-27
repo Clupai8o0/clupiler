@@ -273,6 +273,12 @@ it.each(["suspend", "clock rollback"])("refuses an archive that expires during p
   });
 });
 
+it("does not archive while a stopped chat's process may still be working", () => {
+  const session = { ...row, blocks: [], modelSettings: {}, runtimeBusy: true } as unknown as Parameters<typeof archiveFromPhone>[1][number];
+  expect(archiveFromPhone(row.cwd, [session], remove)).toMatchObject({ accepted: false });
+  expect(remove).not.toHaveBeenCalled();
+});
+
 it("archives a rail-only pin but refuses unpublished paths, changed aliases and a chat that started since publish", async () => {
   savePinnedProjects(["/pin"]);
   await render();

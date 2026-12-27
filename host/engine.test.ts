@@ -327,6 +327,22 @@ describe("phone background jobs", () => {
     expect(provider.stop).not.toHaveBeenCalled();
   });
 
+  it("hears a background job's approval while the next send is still being prepared", async () => {
+    const { engine, store, id, send, turns, provider } = await parked();
+    send("second");
+    const { runId } = store.session(id);
+    turns[0].input.onEvent({ type: "approval.requested", requestId: 7, title: "Run" });
+    turns[0].input.onEvent({ type: "message.delta", text: "stale" });
+    await setImmediate();
+    engine.command({ type: "approve", sessionId: id, commandId: "allow", runId, requestId: 7, decision: "allow" });
+    expect(provider.approve).toHaveBeenCalledWith(id, 7, "allow");
+    turns[1].input.onEvent({ type: "approval.resolved", requestId: 7, decision: "allow" });
+    turns[1].finish();
+    await setImmediate();
+    expect(store.session(id)).toMatchObject({ status: "idle", runId });
+    expect(JSON.stringify(store.session(id).session.blocks)).not.toContain("stale");
+  });
+
   it("releases a held queue when a waiting command is chosen during a wake", async () => {
     const { engine, id, store, turns, send, watcher } = await parked();
     watcher.turnStarted("job");

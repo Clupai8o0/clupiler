@@ -1,7 +1,7 @@
 // What the MonoCode window on this computer shares with the engine here, and
 // how it manages the phones that then see it.
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -481,7 +481,7 @@ it("releases an unexpired move in the same chat as soon as its file send settles
   await move;
 });
 
-it("keeps a file once this computer's window has its path, even without an answer", async () => {
+it.each([undefined, false, true])("keeps a file once this computer's window has its path (answer: %s)", async accepted => {
   const { window, phone, folder, store } = setup();
   await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
   await phone("attachments.upload", upload);
@@ -491,7 +491,11 @@ it("keeps a file once this computer's window has its path, even without an answe
   await window("node.commands", { nodeId: "here", timeoutMs: 0 });
   expect(await window("node.attachment", { nodeId: "here", commandId: "crash", id: photo.id }))
     .toMatchObject({ path: expect.any(String) });
-  expect(readFileSync(join(store.attachmentDir, photo.id + ".sent"), "utf8")).toBe("");
+  const kept = () => existsSync(join(store.attachmentDir, photo.id + ".sent"));
+  expect(kept()).toBe(true);
+  if (accepted === undefined) return;
+  await window("node.ack", { nodeId: "here", commandId: "crash", receipt: { accepted } });
+  expect(kept()).toBe(accepted);
 });
 
 it("does not turn an undelivered file into a success after the phone times out", async () => {

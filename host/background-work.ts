@@ -21,6 +21,7 @@ function pendingTurn(origin: ProviderTurnOrigin): Turn {
 type Process = {
   provider: HostProvider;
   runId: string;
+  deliver: Sink;
   jobs: AgentJob[];
   turns: Turn[];
   /** Approvals and questions nobody has answered yet. */
@@ -88,8 +89,9 @@ export class BackgroundWork {
   start(id: string, run: { runId: string; sendEnded?: boolean }, provider: HostProvider, deliver: Sink) {
     const { runId } = run;
     const previous = this.processes.get(id);
-    const process: Process = previous ?? { provider, runId, jobs: [], turns: [], requests: new Set() };
+    const process: Process = previous ?? { provider, runId, deliver, jobs: [], turns: [], requests: new Set() };
     process.runId = runId;
+    process.deliver = deliver;
     this.processes.set(id, process);
     const update = (jobs: AgentJob[]) => {
       if (this.processes.get(id) !== process || sameJobs(process.jobs, jobs)) return;
@@ -163,7 +165,14 @@ export class BackgroundWork {
       });
     }
     return (event: HarnessEvent) => {
-      if (this.processes.get(id) !== process || process.runId !== runId) return;
+      if (this.processes.get(id) !== process) return;
+      if (process.runId !== runId) {
+        // The next send has begun, but Claude still uses this callback while it
+        // prepares. Pass a background job's requests on, and nothing else.
+        if (provider.watchSession && (event.type === "approval.requested" || event.type === "question.asked" ||
+            event.type === "approval.resolved" || event.type === "question.resolved")) route(event, process.deliver);
+        return;
+      }
       // Claude sends idle control requests to the last send's callback.
       if (provider.watchSession && run.sendEnded &&
           (event.type === "approval.requested" || event.type === "question.asked")) {

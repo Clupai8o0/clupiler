@@ -198,11 +198,16 @@ class AttachmentDraft internal constructor(
         }
     }
 
-    internal fun send(scope: CoroutineScope, host: HostClient, text: String, sent: () -> Unit)
+    internal fun send(scope: CoroutineScope, host: HostClient, typed: String, sent: () -> Unit)
     {
         if (current.value.busy || manifest.files.isEmpty()) {
             return
         }
+        // A restart cuts a very long draft short. Unedited, it is still the message
+        // that was already sent, so repeat it whole under its own id.
+        val whole = manifest.text.orEmpty()
+        val restored = typed.length >= MAX_TEXT - 1 && whole.length > MAX_TEXT && whole.startsWith(typed)
+        val text = if (restored) whole else typed
         val command = manifest.commandId?.takeIf { manifest.text == text } ?: HostClient.newCommandId()
         if (!save(manifest.copy(commandId = command, text = text))) {
             return

@@ -19,8 +19,9 @@ export function archiveFromPhone(
   if (loadArchivedProjects().some(matches)) return { accepted: true };
   for (const session of sessions) {
     if (!sameProjectPath(session.cwd, path)) continue;
-    const runtime = runtimeFor(session.id);
-    if (isInFlightSession(session) || (runtime && BUSY_PHASES.has(runtime.snapshot().phase))) {
+    const live = runtimeFor(session.id)?.snapshot();
+    // After an unanswered Stop the chat looks idle while its process still works.
+    if (isInFlightSession(session) || session.runtimeBusy || (live && (BUSY_PHASES.has(live.phase) || live.stopUnconfirmed))) {
       return { accepted: false, error: "A chat is still running in this project" };
     }
   }

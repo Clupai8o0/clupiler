@@ -181,6 +181,21 @@ class AttachmentDraftTest {
         assertFalse(path.exists())
     }
 
+    @Test fun repeatsAVeryLongMessageWholeAfterItsDraftWasCutShort() = modelTest { scope ->
+        val engine = Engine()
+        val files = draft(engine)
+        files.pick(10)
+        engine.loseResponse = true
+        val text = "a".repeat(MAX_TEXT + 5)
+        files.send(scope, engine.client, text) {}
+        until { !files.state.value.busy }
+        engine.loseResponse = false
+        val retry = draft(engine)
+        retry.send(scope, engine.client, text.take(MAX_TEXT)) {}
+        until { !retry.state.value.busy }
+        assertEquals(engine.sends.first(), engine.sends[1])
+    }
+
     @Test fun oldEngineKeepsFilesAndNamesTheMachine() = modelTest { scope ->
         val engine = Engine().apply { old = true }
         val files = draft(engine)

@@ -20,7 +20,7 @@ import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECE
 import { chatLine, chatRequest } from "./chat-line";
 import { publishedWork } from "../src/features/phoneHub/model/running";
 import { WindowArchives, type ArchiveTarget } from "./project-archive";
-import { keepUploads, protectSession, readUpload, resolveAttachments } from "./attachments";
+import { keepUploads, protectSession, readUpload, releaseUploads, resolveAttachments, uploadKept } from "./attachments";
 import type { HostStore } from "./store";
 import { WindowImages } from "./window-images";
 
@@ -64,7 +64,8 @@ type LocalWindow = {
 type Receipt = {
   nodeId: string;
   signature: string;
-  uploads?: { id: string; size: number }[];
+  /** Provisional: kept only because the window has its path. */
+  uploads?: { id: string; size: number; provisional?: boolean }[];
   expires: number;
   result: CommandReceipt;
   error?: string;
@@ -734,7 +735,11 @@ export class NodeMirror {
       const [local] = resolveAttachments(this.store, [file]);
       // The window saves this path before it acknowledges. A crash in between
       // must not let the cleanup delete a file that its message points at.
-      keepUploads(this.store, [file]);
+      const upload = pending.receipt.uploads?.find(({ id }) => id === file.id);
+      if (upload && !uploadKept(this.store, file.id)) {
+        upload.provisional = true;
+        keepUploads(this.store, [file]);
+      }
       return { path: local.path, size: file.size };
     }
     return readUpload(this.store, file, params.offset);
@@ -976,8 +981,10 @@ export class NodeMirror {
           keepUploads(this.store, record.uploads);
           if (!this.store.receipt(commandId, record.signature)) this.store.recordReceipt(record.signature, record.result);
         }
+        const refused = receipt.accepted ? [] : record.uploads?.filter(file => file.provisional) ?? [];
         delete record.uploads;
         this.save();
+        if (this.store) releaseUploads(this.store, refused);
       } catch (error) {
         Object.assign(record, previous);
         throw error;
