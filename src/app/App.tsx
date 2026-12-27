@@ -148,8 +148,9 @@ import {
   type OrchestrationWorkerDetail,
 } from "../features/orchestration/ui/OrchestrationActions";
 import { flushSync } from "react-dom";
-import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
-import { checkedReadyLaunch, readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
+import { addReadyItem, markReadyStarted, readyItems } from "../features/projectHome/model/readyList";
+import { findAppSource } from "../features/agent-app/data/appSource";
+import { checkedReadyLaunch, readySessionId, setReadyStarter, takeReadyItem } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
 import {
   notifyProjectHomeSessionsChanged,
@@ -552,7 +553,7 @@ import {
 } from "../features/providers/model/autoAccount";
 import { pickAccount, planShortName } from "../features/providers/model/accountPick";
 import { getCursorUsage } from "../features/providers/model/cursorUsage";
-import { startQuotaSnapshotSync } from "../features/providers/model/harnessQuotaWriter";
+import { startQuotaSnapshotSync, watchClientSeatConfig } from "../features/providers/model/harnessQuotaWriter";
 import { recordHarnessLimit } from "../features/providers/model/harnessUsage";
 import {
   continueElsewhereAuto,
@@ -1482,6 +1483,7 @@ setDangerGuard(
 );
 
 type AppProps = {
+  clientSeatPath?: string;
   windowTransfer?: WindowTransferPayload | null;
   resumed?: ResumedWorkspace | null;
   installedUpdate?: InstalledUpdate | null;
@@ -1508,6 +1510,7 @@ export default function App(props: AppProps) {
 }
 
 function Workspace({
+  clientSeatPath,
   windowTransfer = null,
   resumed = null,
   installedUpdate = null,
@@ -2061,6 +2064,7 @@ function Workspace({
   activeTabIdRef.current = activeTabId;
   useLayoutEffect(() => commitTabSwitch(activeTabId), [activeTabId]);
   // Slot 11c: the engine's role picks read who is out from this snapshot.
+  useEffect(() => watchClientSeatConfig(clientSeatPath), [clientSeatPath]);
   useEffect(() => startQuotaSnapshotSync(), []);
   // Slot 11c: remember when each harness last hit a usage limit, for meters
   // that have no usage source ("last limit 5m ago").
@@ -12770,6 +12774,32 @@ function Workspace({
         return;
       }
 
+      const accountError =
+        supportsProviderAccounts(harness) && !remoteProjectFor(input.source.cwd)
+          ? accountStartError(
+              harness,
+              input.source.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID,
+              input.source.cwd,
+            )
+          : undefined;
+      if (accountError) {
+        updateBtwThread(
+          input.sessionId,
+          input.userBlockId,
+          input.thread.id,
+          (thread) =>
+            thread
+              ? {
+                  ...thread,
+                  status: "error",
+                  updatedAt: Date.now(),
+                  error: accountError,
+                }
+              : undefined,
+        );
+        return;
+      }
+
       let prompt: string;
       try {
         prompt = buildBtwPrompt({
@@ -13361,6 +13391,20 @@ function Workspace({
         return true;
       }
 
+      const providerAccountId = supportsProviderAccounts(current.harness)
+        ? (current.providerAccountId ??
+          selectedProviderAccountId(current.harness, current.cwd))
+        : undefined;
+      const accountError =
+        supportsProviderAccounts(current.harness) && providerAccountId
+          ? accountStartError(current.harness, providerAccountId, current.cwd)
+          : undefined;
+      if (accountError) {
+        enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
+        flushHarnessEvents();
+        return true;
+      }
+
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
       const workCwd = sessionWorkCwd(current);
@@ -13383,10 +13427,7 @@ function Workspace({
             cwd: workCwd,
             model: current.model,
             modelSettings: current.modelSettings,
-            providerAccountId: supportsProviderAccounts(current.harness)
-              ? (current.providerAccountId ??
-                selectedProviderAccountId(current.harness, current.cwd))
-              : undefined,
+            providerAccountId,
             runtimeMode: current.runtimeMode,
             ephemeral: current.ephemeral === true,
             codexStore:
@@ -14049,6 +14090,18 @@ function Workspace({
         composeNoteMessage(message.noteCard, message.text),
         { harness: session.harness, sessionId, cwd },
       );
+      // Kept for its own turn, which shows why this login can't be used here.
+      if (
+        supportsProviderAccounts(session.harness) &&
+        accountStartError(
+          session.harness,
+          session.providerAccountId ??
+            selectedProviderAccountId(session.harness, session.cwd),
+          session.cwd,
+        )
+      ) {
+        throw new TurnNotReadyError("This login can't be used in this folder");
+      }
       await steerHarnessTurn({
         harness: session.harness,
         sessionId,
@@ -14787,7 +14840,8 @@ function Workspace({
         const freshRead = isChatAction(payload.action) ||
           (payload.action === "projects.look" && isHabitRun(source.id)) ||
           payload.action === "learn.status" ||
-          payload.action === "learn.pack.read";
+          payload.action === "learn.pack.read" ||
+          payload.action === "bugs.list";
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)
@@ -14948,6 +15002,12 @@ function Workspace({
             suggest: (item) => addReadyItem(
               sourceMono ? { ...item, fromMonoId: sourceMono.id } : item,
             ),
+            bugs: {
+              source: () => findAppSource(knownProjects()),
+              items: readyItems,
+              add: addReadyItem,
+              take: takeReadyItem,
+            },
             reportRun: (id, op) => reportRun(id, op, source),
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush

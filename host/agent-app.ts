@@ -99,13 +99,14 @@ export async function handleEngineApp(
     appInput = rest;
   }
   let usage: ReturnType<typeof engine.control.modelUsage> | undefined;
+  const modelUsage = (cwd: string) => usage ??= engine.control.modelUsage(cwd, policy, {
+    inherited: { [sourceValue.session.harness]: sourceValue.accountId },
+    pinned: rolePicked ? input.account as string | undefined : undefined,
+  });
   const host: AgentAppHost = {
     isMono: () => false,
     policy: async () => policy,
-    modelUsage: (cwd) => usage ??= engine.control.modelUsage(cwd, policy, {
-      inherited: { [sourceValue.session.harness]: sourceValue.accountId },
-      pinned: rolePicked ? input.account as string | undefined : undefined,
-    }),
+    modelUsage,
     modelCatalog() {
       const accounts = listAccounts(engine.store.directory);
       return engine.control.choices().map((choice) => ({
@@ -174,7 +175,7 @@ export async function handleEngineApp(
           throw new Error(`account ${asked} does not belong to ${launch.harness}; run models.list for its accounts`);
         }
         const inherited = launch.harness === sourceValue.session.harness ? sourceValue.accountId : undefined;
-        selectedAccount = asked ?? usage?.accountFor(launch.harness, inherited) ?? inherited;
+        selectedAccount = asked ?? modelUsage(launch.cwd).accountFor(launch.harness, inherited);
         accountEnv(engine.store.directory, launch.harness, selectedAccount);
       }
       startedId = `app-${boundedId(id)}`;

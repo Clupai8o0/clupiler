@@ -199,3 +199,14 @@ it("uses the Mono's current projects after the suggesting habit has ended", asyn
   removeMonoProject(mono.id, item.project);
   await expect(checkedReadyLaunch(parked)).rejects.toThrow(/no longer has access/);
 });
+
+it("starts a bug report whose reporting chat is gone, with Operator still checked", async () => {
+  const bug: ReadyItem = {
+    ...item, reason: "bug", from: "gone", fromProject: "tempo",
+    launch: { ...item.launch, sessionPatch: { title: "Work" } },
+  };
+  await expect(checkedReadyLaunch(bug)).resolves.toMatchObject({ cwd: "/link" });
+  await expect(checkedReadyLaunch({ ...bug, reason: "suggested" })).rejects.toThrow(/Mono/);
+  policy.projects = { "/link": { operator: false } };
+  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/Operator is off/);
+});

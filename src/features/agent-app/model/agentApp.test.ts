@@ -24,7 +24,7 @@ import type { Note } from "../../notes";
 import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { saveProviderAccount, selectProviderAccount } from "../../providers/model/providerAccounts";
-import { SMOKE_ACCOUNTS_KEY, setAutoAccount } from "../../providers/model/autoAccount";
+import { SMOKE_ACCOUNTS_KEY, setAutoAccount, setClientSeatConfig } from "../../providers/model/autoAccount";
 import { handleAgentApp, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
 
 const availableHarnesses = vi.hoisted(() => new Set(["codex"]));
@@ -2603,6 +2603,7 @@ describe("slot 6b: sessions a session starts", () => {
     availableHarnesses.clear();
     availableHarnesses.add("codex");
     localStorage.removeItem(SMOKE_ACCOUNTS_KEY);
+    setClientSeatConfig(null);
   });
 
   function startedSession(host: AgentAppHost): Session {
@@ -3004,7 +3005,8 @@ describe("slot 6b: sessions a session starts", () => {
     ).resolves.toMatchObject({ harness: "codex" });
   });
 
-  it("never picks the Panoptic-only Codex seat outside Panoptic", async () => {
+  it("never picks the client Codex seat outside its folder", async () => {
+    setClientSeatConfig('{"folder":"acme"}');
     const { source, host } = fixture();
     saveProviderAccount({ id: "account-codex-3", provider: "codex", label: "codex-3" });
     localStorage.setItem(
@@ -3039,23 +3041,23 @@ describe("slot 6b: sessions a session starts", () => {
         { prompt: "x", account: "codex-3" },
         host,
       ),
-    ).rejects.toThrow("only for Panoptic projects");
+    ).rejects.toThrow("treated as a client seat");
 
-    source.cwd = "/Users/test/Documents/projects/panoptic-demo";
+    source.cwd = "/Users/test/Documents/projects/acme-demo";
     await expect(
       handleAgentApp(source, "seat-personal", "sessions.start", { prompt: "x", account: "codex-3" }, host),
-    ).rejects.toThrow("only for Panoptic projects");
+    ).rejects.toThrow("treated as a client seat");
 
-    const panoptic = newSession("codex", "/Users/test/Documents/projects/upwork/Panoptic/app", "codex:test");
-    panoptic.id = "pan";
-    const inPanoptic = (await handleAgentApp(
-      panoptic,
-      "seat-pan",
+    const client = newSession("codex", "/Users/test/Documents/projects/upwork/Acme/app", "codex:test");
+    client.id = "client";
+    const inClient = (await handleAgentApp(
+      client,
+      "seat-client",
       "sessions.start",
       { prompt: "x", account: "codex-3" },
       host,
     )) as { account?: string };
-    expect(inPanoptic.account).toBe("account-codex-3");
+    expect(inClient.account).toBe("account-codex-3");
   });
 
   it("refuses a selected codex-3 seat when Auto is off and no account is named", async () => {
@@ -3065,6 +3067,6 @@ describe("slot 6b: sessions a session starts", () => {
     selectProviderAccount("codex", source.cwd, "account-codex-3");
     await expect(
       handleAgentApp(source, "seat-fallback", "sessions.start", { prompt: "x" }, host),
-    ).rejects.toThrow("only for Panoptic projects");
+    ).rejects.toThrow("treated as a client seat");
   });
 });

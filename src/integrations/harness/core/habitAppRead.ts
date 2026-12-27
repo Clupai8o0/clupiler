@@ -4,6 +4,7 @@ const READ_ACTIONS = new Set([
   "monos.list",
   "monos.all",
   "projects.look",
+  "bugs.list",
   "chats.recent",
   "chats.read",
   "sessions.list",

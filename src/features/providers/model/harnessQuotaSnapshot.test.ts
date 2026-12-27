@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  inClientSeatFolder,
+  parseClientSeatFolder,
   parseQuotaSnapshot,
   poolsQuotaUntil,
   snapshotQuotaUntil,
@@ -8,7 +10,32 @@ import {
 } from "./harnessQuotaSnapshot";
 
 const NOW = 1_000_000;
-const PANOPTIC = "/Users/test/Documents/projects/upwork/panoptic-app";
+const CLIENT_CWD = "/Users/test/Documents/projects/upwork/acme-app";
+
+describe("local client seat", () => {
+  it("rejects missing or malformed config and invalid folder names", () => {
+    const badNames = [7, "", " ", ".", "..", "acme/sub", "acme\\sub", "acme\n", "a".repeat(81)];
+    for (const text of [null, "{", "null", "{}", ...badNames.map((folder) => JSON.stringify({ folder }))]) {
+      const folder = parseClientSeatFolder(text);
+      expect(folder).toBeUndefined();
+      expect(inClientSeatFolder(CLIENT_CWD, folder)).toBe(false);
+    }
+    const folder = "a".repeat(80);
+    expect(parseClientSeatFolder(JSON.stringify({ folder }))).toBe(folder);
+  });
+
+  it("matches a literal name directly under upwork with a project boundary", () => {
+    const folder = parseClientSeatFolder('{"folder":"Ac.me+[1]"}');
+    const root = "/home/test/Documents/projects/upwork";
+    expect(inClientSeatFolder(root + "/STRAẞE", "straße")).toBe(true);
+    for (const suffix of ["", "-app", "_test", ".git", "/src"]) {
+      expect(inClientSeatFolder(root + "/ac.me+[1]" + suffix, folder)).toBe(true);
+    }
+    for (const path of ["acXmee1", "ac.me+[1]x", "other/ac.me+[1]", "ac.me+[1]/../other"]) {
+      expect(inClientSeatFolder(root + "/" + path, folder)).toBe(false);
+    }
+  });
+});
 
 describe("usage routing snapshot", () => {
   it("distinguishes older snapshots from empty health and drops invalid rows", () => {
@@ -115,15 +142,17 @@ describe("usage routing snapshot", () => {
 
   it("keeps the client login and model pools in their own scope", () => {
     const snapshot = parseQuotaSnapshot(JSON.stringify({
-      v: 1, savedAt: NOW, auto: { codex: true }, meters: {
-        codex: [{ ...meter, id: "meter-3" }],
+      v: 1, savedAt: NOW, auto: { codex: true }, clientSeatUntil: {}, meters: {
+        codex: [{ ...meter, id: "meter-3", blocked: true, clientSeatOnly: true }],
         antigravity: [{ ...meter, id: "Claude and GPT" }],
         opencode: [{ ...meter, id: "OpenRouter" }],
       },
     }));
-    const { stateOf } = snapshotRouting(snapshot, NOW, "/other");
+    const { stateOf } = snapshotRouting(snapshot, NOW);
     expect(stateOf("codex").burn).toBe(false);
-    expect(snapshotRouting(snapshot, NOW, PANOPTIC).stateOf("codex").burn).toBe(true);
+    expect(snapshotRouting(snapshot, NOW, true).stateOf("codex").burn).toBe(true);
+    const old = { ...snapshot!, clientSeatUntil: undefined };
+    expect(snapshotRouting(old, NOW, true).stateOf("codex").burn).toBe(false);
     expect(stateOf("antigravity", "antigravity:claude-a").burn).toBe(true);
     expect(stateOf("antigravity", "gemini-b").burn).toBe(false);
     expect(stateOf("opencode", "local/m").burn).toBe(false);
@@ -185,14 +214,21 @@ describe("slot 11c review fixes", () => {
     expect(poolsQuotaUntil("opencode", pools, NOW, "openrouter/z-ai/glm-5.4")).toBeNull();
   });
 
-  it("a Panoptic run reads the Panoptic table", () => {
+  it("a client run reads the client seat table", () => {
     const snapshot = parseQuotaSnapshot(JSON.stringify({
-      v: 1, savedAt: NOW, until: { codex: NOW + 5_000 }, pools: {}, panopticUntil: {},
+      v: 1, savedAt: NOW, until: { codex: NOW + 5_000 }, pools: {}, clientSeatUntil: {},
     }));
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC)).toBeUndefined();
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic-app")).toBe(NOW + 5_000);
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC + "/../other")).toBe(NOW + 5_000);
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBe(NOW + 5_000);
+    const until = (cwd: string) => snapshotQuotaUntil(snapshot, "codex", undefined, NOW, inClientSeatFolder(cwd, "acme"));
+    expect(until(CLIENT_CWD)).toBeUndefined();
+    expect(until("/x/acme-app")).toBe(NOW + 5_000);
+    expect(until(CLIENT_CWD + "/../other")).toBe(NOW + 5_000);
+    expect(until("/x/other")).toBe(NOW + 5_000);
+  });
+
+  it("does not carry a global limit into a missing client table", () => {
+    const snapshot = { v: 1 as const, savedAt: NOW, until: { codex: null }, pools: {} };
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, true)).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW)).toBeNull();
   });
 });
 
@@ -230,28 +266,28 @@ describe("slot 11c: snapshot hardening", () => {
     expect(snapshotQuotaUntil(fresh, "codex", undefined, NOW)).toBeNull();
   });
 
-  it("expires a Panoptic reading by the Panoptic table's own age", () => {
+  it("expires a client reading by the client table's own age", () => {
     const old = NOW - 61 * 60_000;
     const snapshot = parseQuotaSnapshot(
       JSON.stringify({
         v: 1, savedAt: NOW, pools: {},
         until: { codex: null }, untilAt: { codex: NOW },
-        panopticUntil: { codex: null }, panopticUntilAt: { codex: old },
+        clientSeatUntil: { codex: null }, clientSeatUntilAt: { codex: old },
       }),
     );
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC)).toBeUndefined();
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBeNull();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, true)).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW)).toBeNull();
   });
 
-  it("expires a Panoptic reading in an older snapshot that has no panopticUntilAt", () => {
+  it("expires a client reading when the snapshot has no clientSeatUntilAt", () => {
     const old = NOW - 70 * 60_000;
     const snapshot = parseQuotaSnapshot(
       JSON.stringify({
         v: 1, savedAt: NOW, pools: {},
         until: { codex: null }, untilAt: { codex: old },
-        panopticUntil: { codex: null },
+        clientSeatUntil: { codex: null },
       }),
     );
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC)).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, true)).toBeUndefined();
   });
 });

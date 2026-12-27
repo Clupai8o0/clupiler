@@ -712,12 +712,13 @@ export const AgentMarkdown = memo(function AgentMarkdown({
     }),
     [cwd, onOpenFile, onFileContextMenu, documentPath],
   );
+  const canOpenFiles = !!onOpenFile;
   const remarkPlugins = useMemo<PluggableList>(
     () => [
       ...Object.values(defaultRemarkPlugins),
-      [remarkWorkspaceFileLinks, { cwd }],
+      [remarkWorkspaceFileLinks, { cwd, barePaths: canOpenFiles }],
     ],
-    [cwd],
+    [cwd, canOpenFiles],
   );
   const remoteMedia = !!allowRemoteMedia;
   const visible = useContext(TranscriptVisibility);

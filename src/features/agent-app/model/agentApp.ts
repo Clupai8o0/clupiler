@@ -136,6 +136,7 @@ import {
   habitRuntimeMode,
   habitSummary,
 } from "./agentAppMonos";
+import { handleAgentBugs, type BugReportHost } from "./agentAppBugs";
 import {
   handleAgentAppStarters,
   isStarterAppAction,
@@ -282,6 +283,8 @@ export type AgentAppHost = {
    * an item with this id is already there.
    */
   suggest?(item: ReadyItem): boolean;
+  /** Reports of bugs in MonoCode itself; absent in the background engine. */
+  bugs?: BugReportHost;
   /** Slot 13: applies a checklist call to the session's steps; returns them. */
   checklist?(sessionId: string, op: ChecklistOp): Checklist;
   reportRun?(sessionId: string, op: ModelRunOp): readonly ModelRun[];
@@ -439,6 +442,9 @@ const FIELDS = new Map<string, readonly string[]>([
     ["action", "title", "items", "numbers", "number", "to", "group"],
   ],
   ["runs.report", ["action", "id", "route", "task", "ttlSec"]],
+  ["bugs.report", ["title", "happened", "expected", "steps"]],
+  ["bugs.list", ["id"]],
+  ["bugs.take", ["id"]],
   ["worktrees.list", ["project"]],
   ["worktrees.create", ["branch", "base", "existing", "project"]],
   ["folders.list", ["project"]],
@@ -666,7 +672,7 @@ async function requireProject(
   throw new Error(`Pass "project" to choose one. Yours: ${choices()}`);
 }
 
-function normalSession(source: Session, host: AgentAppHost): boolean {
+export function normalSession(source: Session, host: AgentAppHost): boolean {
   return !(
     isMcpSource(source.id) ||
     host.monoOf?.(source.id) ||
@@ -675,7 +681,7 @@ function normalSession(source: Session, host: AgentAppHost): boolean {
   );
 }
 
-function operatorPolicy(host: AgentAppHost): Promise<OperatorPolicy> {
+export function operatorPolicy(host: AgentAppHost): Promise<OperatorPolicy> {
   return host.policy?.() ?? Promise.resolve(EMPTY_OPERATOR_POLICY);
 }
 
@@ -699,7 +705,7 @@ async function reachableAppProjects(
 }
 
 /** A new or explicitly chosen checkout still receives the source's prompt. */
-async function clientProject(
+export async function clientProject(
   host: AgentAppHost,
   policy: OperatorPolicy,
   cwd: string,
@@ -714,7 +720,7 @@ async function clientProject(
 }
 
 /** The wall between two paths, checked as given and as they are on disk. */
-async function reachDenial(
+export async function reachDenial(
   host: AgentAppHost,
   sourcePath: string,
   targetPath: string,
@@ -1652,6 +1658,8 @@ export async function handleAgentApp(
   }
   if (isStarterAppAction(action))
     return handleAgentAppStarters(source, action, input, host);
+  if (action.startsWith("bugs."))
+    return handleAgentBugs(source, requestId, action, input, host);
   if (action.startsWith("artifacts."))
     return handleArtifacts(source, requestId, action, input, host);
   if (action.startsWith("soul."))

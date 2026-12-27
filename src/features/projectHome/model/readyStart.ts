@@ -9,6 +9,7 @@ import { supportsExactModel } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
 import { newChatRuntimeMode } from "../../sessions/model/session";
 import { listWorktrees } from "../../source-control/model/worktrees";
+import { markReadyStarted, readyItems } from "./readyList";
 import type { ReadyItem } from "./types";
 
 /**
@@ -19,6 +20,16 @@ import type { ReadyItem } from "./types";
 type Starter = (item: ReadyItem) => Promise<string>;
 
 let starter: Starter | null = null;
+
+/** Items whose launch is under way: not marked started yet, but spoken for. */
+const starting = new Set<string>();
+
+/** A running session claims an item itself; false when a start got there first. */
+export function takeReadyItem(id: string, sessionId: string, at: number): boolean {
+  if (starting.has(id)) return false;
+  markReadyStarted(id, sessionId, at);
+  return true;
+}
 
 export function setReadyStarter(next: Starter | null): void {
   starter = next;
@@ -68,8 +79,9 @@ export async function checkedReadyLaunch(
     }
   }
   // Regular sessions set startedBy. A Mono or habit uses the current roster,
-  // including when its original chat is no longer open.
-  if (!launch.sessionPatch?.startedBy && item.from) {
+  // including when its original chat is no longer open. A bug report carries
+  // nothing from its reporter but text, so it starts whoever sent it.
+  if (item.reason !== "bug" && !launch.sessionPatch?.startedBy && item.from) {
     const mono = item.fromMonoId
       ? findMono(item.fromMonoId)
       : monoForSession(item.from) ?? findMono(habitRunMono(item.from) ?? "");
@@ -107,11 +119,15 @@ export async function startReadyItems(
   const started: string[] = [];
   const failed: { id: string; error: string }[] = [];
   for (const item of items) {
-    if (item.startedAt) continue;
+    // Read again: while earlier ones launch, an item can be taken by a session,
+    // removed, or started from the other list that shows it.
+    const current = readyItems(item.project).find((row) => row.id === item.id);
+    if (!current || current.startedAt || starting.has(item.id)) continue;
     if (!starter) {
       failed.push({ id: item.id, error: "Sessions can't start in this window" });
       continue;
     }
+    starting.add(item.id);
     try {
       started.push(await starter(item));
     } catch (error) {
@@ -119,6 +135,8 @@ export async function startReadyItems(
         id: item.id,
         error: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      starting.delete(item.id);
     }
   }
   return { started, failed };
