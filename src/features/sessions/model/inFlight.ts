@@ -13,6 +13,15 @@ export const INTERRUPT_MESSAGE =
 export const BACKGROUND_STOPPED =
   "Background work stopped when Ringdown quit";
 
+/** Chats saved before the app was renamed hold these texts with its old name. */
+function withCurrentName(text: string): string {
+  return text.replace("MonoCode quit", "Ringdown quit");
+}
+
+export function isInterruptMessage(text: string): boolean {
+  return withCurrentName(text) === INTERRUPT_MESSAGE;
+}
+
 export const CONTINUE_PROMPT = "Continue from where you left off.";
 
 /** Shown when the app stopped mid-turn without a normal quit (crash, kill).
@@ -136,7 +145,7 @@ function isBackgroundNote(block: Session["blocks"][number] | undefined) {
   return (
     block?.role === "system" &&
     block.notice === "interrupt" &&
-    block.text.startsWith(BACKGROUND_STOPPED)
+    withCurrentName(block.text).startsWith(BACKGROUND_STOPPED)
   );
 }
 
@@ -179,7 +188,7 @@ export function continuePrompt(session: Session): string {
 
 /** The app's own nudge after a quit, not something the user asked for. */
 export function isContinuePrompt(text: string): boolean {
-  const trimmed = text.trim();
+  const trimmed = withCurrentName(text.trim());
   return trimmed === CONTINUE_PROMPT || trimmed === BACKGROUND_CONTINUE_PROMPT;
 }
 
@@ -218,7 +227,7 @@ export function canAutoContinue(session: Session): boolean {
 export function lastBlockIsInterrupt(session: Session): boolean {
   const last = session.blocks[session.blocks.length - 1];
   return (
-    (last?.role === "system" && last.text === INTERRUPT_MESSAGE) ||
+    (last?.role === "system" && isInterruptMessage(last.text)) ||
     isBackgroundNote(last)
   );
 }

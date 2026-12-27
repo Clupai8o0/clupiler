@@ -397,3 +397,29 @@ describe("background work at quit", () => {
     expect(continuePrompt(marked)).toBe(CONTINUE_PROMPT);
   });
 });
+
+describe("chats saved under the app's old name", () => {
+  const noted = (text: string) =>
+    chat("/tmp/a", {
+      providerSessionId: "p1",
+      blocks: [
+        { id: "u1", role: "user", text: "hello" },
+        { id: "n1", role: "system", text, notice: "interrupt" },
+      ],
+    });
+
+  it("still picks up a turn the quit cut off", () => {
+    const session = noted("Turn interrupted when MonoCode quit.");
+    expect(canAutoContinue(session)).toBe(true);
+    expect(continuePrompt(session)).toBe(CONTINUE_PROMPT);
+  });
+
+  it("still knows stopped background work and its nudge", () => {
+    const session = noted("Background work stopped when MonoCode quit: npm test.");
+    expect(canAutoContinue(session)).toBe(true);
+    expect(continuePrompt(session)).toBe(BACKGROUND_CONTINUE_PROMPT);
+    expect(
+      isContinuePrompt(BACKGROUND_CONTINUE_PROMPT.replace("Ringdown", "MonoCode")),
+    ).toBe(true);
+  });
+});
