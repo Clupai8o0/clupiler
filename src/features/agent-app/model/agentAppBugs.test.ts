@@ -161,9 +161,33 @@ describe("bugs.report", () => {
     await expect(call(source, "bugs.take", { id: item.id }, host)).rejects.toThrow(/sessions in monocode/);
   });
 
-  it("keeps other people's reports from a client session", async () => {
+  it("keeps other people's reports from anyone who also does client work", async () => {
     await call(tempo, "bugs.report", BUG);
-    expect(await call(session("c", "/work/clients/acme"), "bugs.list")).toMatchObject({ bugs: [] });
+    const id = "ready-tempo-1-r1";
+    const monoHost = hostFor({
+      isMono: () => true, monoOf: () => ({ id: "helper", projects: [APP, "/work/clients/acme"] }),
+    } as Partial<AgentAppHost>);
+    const checkout = { ...session("c", APP), worktreeCwd: "/work/clients/acme" };
+    for (const [source, host] of [
+      [session("c", "/work/clients/acme"), hostFor()],
+      [session("mono", "/monos/helper"), monoHost],
+      [checkout, hostFor()],
+    ] as [Session, AgentAppHost][])
+      expect(await call(source, "bugs.list", {}, host)).toMatchObject({ bugs: [] });
+    await expect(call(checkout, "bugs.take", { id })).rejects.toThrow(/sessions in monocode/);
+  });
+
+  it("masks short client names, leaves ordinary words, and still finds credentials", async () => {
+    await call(session("c", "/work/clients/IBM"), "bugs.report", {
+      title: "IBM tab jumps", happened: "token=IBM-private-value in ibm",
+    });
+    await call(session("t", "/work/clients/token"), "bugs.report", {
+      title: "Leak", happened: "token=abc123secret",
+    });
+    await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
+    const saved = JSON.stringify(readyItems(APP));
+    for (const part of [/ibm/i, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
+    expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 
   it("says so when MonoCode's source is not open, off, or this is the engine", async () => {
