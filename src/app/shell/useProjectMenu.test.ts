@@ -42,7 +42,7 @@ vi.mock("../../features/agent-app/data/operatorPolicyStore", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => undefined),
+  invoke: vi.fn(async (_command: string, args?: { path?: string }) => args?.path),
   convertFileSrc: (path: string) => path,
 }));
 vi.mock("../../platform/tauri/fs", async (importOriginal) => ({

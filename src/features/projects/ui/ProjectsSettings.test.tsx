@@ -288,6 +288,23 @@ describe("Project policy", () => {
     expect(checked("Private project")).toBe(true);
   });
 
+  it("shows and changes what the folder a project links to decides", async () => {
+    vi.mocked(invoke).mockImplementation(async (_, args) =>
+      args && "path" in args ? (args.path === alpha ? beta : args.path) : undefined,
+    );
+    store.policy.projects[beta] = { operator: false, verifyCommand: "make check" };
+    await render(alpha);
+    expect(checked("Let chats run other chats")).toBe(false);
+    expect(input("Check command").value).toBe("make check");
+    await click("Let chats run other chats");
+    expect(checked("Let chats run other chats")).toBe(true);
+    expect(store.policy.projects).toEqual({ [beta]: { verifyCommand: "make check" } });
+    type("Check command", "");
+    await click("Save");
+    expect(input("Check command").value).toBe("");
+    expect(store.policy.projects).toEqual({});
+  });
+
   it("ignores late checks for an earlier project or policy and keeps the sync answer on rejection", async () => {
     const oldPath = deferred<boolean>();
     const oldPolicy = deferred<boolean>();

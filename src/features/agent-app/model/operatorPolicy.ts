@@ -493,5 +493,85 @@ export async function withProjectPrivate(
   );
 }
 
+/**
+ * The keys whose rules reach this project through its real location, in the
+ * order the walls try them: the real folder's own, then other links to it.
+ */
+async function linkedRuleKeys(
+  policy: OperatorPolicy,
+  path: string,
+  canonical: (path: string) => Promise<string>,
+): Promise<string[]> {
+  const real = (at: string) =>
+    canonical(at)
+      .catch(() => at)
+      .then((found) => pathKey(found).toLowerCase());
+  const keys = Object.keys(policy.projects).sort();
+  const [target, ...targets] = await Promise.all([path, ...keys].map(real));
+  const linked = keys.filter((_, index) => targets[index] === target);
+  const own = linked.filter((key) => key.toLowerCase() === target);
+  return [...own, ...linked.filter((key) => !own.includes(key))];
+}
+
+/**
+ * Whether chats in this project may run other chats. The walls ask twice, for
+ * the path as written and for its real location, and either can say no.
+ */
+export async function operatorProjectOn(
+  policy: OperatorPolicy,
+  path: string,
+  canonical: (path: string) => Promise<string>,
+): Promise<boolean> {
+  if (!operatorProject(policy, path).operator) return false;
+  try {
+    const [expanded, real] = await Promise.all([
+      withCanonicalPaths(policy, canonical),
+      canonical(path),
+    ]);
+    return operatorProject(expanded, real).operator;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * A copy of the policy with "Let chats run other chats" switched for a
+ * project. Switching on also clears a rule on the folder it links to, because
+ * that one would keep it off.
+ */
+export async function withProjectOperator(
+  policy: OperatorPolicy,
+  path: string,
+  on: boolean,
+  canonical: (path: string) => Promise<string>,
+): Promise<OperatorPolicy> {
+  let next = withProjectRule(policy, path, { operator: on ? undefined : false });
+  if (!on) return next;
+  for (const key of await linkedRuleKeys(next, path, canonical)) {
+    if (await operatorProjectOn(next, path, canonical)) break;
+    next = withProjectRule(next, key, { operator: undefined });
+  }
+  return next;
+}
+
+/**
+ * A copy of the policy with a project's check command set, or cleared when
+ * empty. Clearing also clears one that comes from the folder it links to.
+ */
+export async function withProjectVerifyCommand(
+  policy: OperatorPolicy,
+  path: string,
+  command: string,
+  canonical: (path: string) => Promise<string>,
+): Promise<OperatorPolicy> {
+  let next = withProjectRule(policy, path, { verifyCommand: command || undefined });
+  if (command) return next;
+  for (const key of await linkedRuleKeys(next, path, canonical)) {
+    if (!(await operatorVerifyCommand(next, path, canonical))) break;
+    next = withProjectRule(next, key, { verifyCommand: undefined });
+  }
+  return next;
+}
+
 // Re-exported so callers and tests use the same path comparison.
 export { isEqualOrInside, pathKey, projectName };

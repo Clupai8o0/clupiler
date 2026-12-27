@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_OPERATOR_POLICY,
   operatorProject,
+  operatorProjectOn,
   operatorReach,
   operatorVerifyCommand,
   parseOperatorPolicy,
   reachableProjects,
   withCanonicalPaths,
+  withProjectOperator,
   withProjectPrivate,
   withProjectRule,
+  withProjectVerifyCommand,
   type OperatorPolicy,
 } from "./operatorPolicy";
 
@@ -393,5 +396,60 @@ describe("making a project private", () => {
     const off = await withProjectPrivate(twice, "/code/app", false, isClient);
     expect(operatorProject(off, "/code/app").client).toBe(false);
     expect(operatorProject(off, "/code/App").client).toBe(true);
+  });
+});
+
+describe("rules on the folder a project links to", () => {
+  // /link and /other both lead to /real.
+  const real = async (path: string) => (path === "/link" || path === "/other" ? "/real" : path);
+  const rules = (projects: OperatorPolicy["projects"]): OperatorPolicy => ({
+    ...EMPTY_OPERATOR_POLICY,
+    projects,
+  });
+
+  it("says chats can't run others when either the link or the real folder is off", async () => {
+    expect(await operatorProjectOn(rules({ "/link": { operator: false } }), "/link", real)).toBe(false);
+    expect(await operatorProjectOn(rules({ "/real": { operator: false } }), "/link", real)).toBe(false);
+    expect(await operatorProjectOn(rules({ "/other": { operator: false } }), "/link", real)).toBe(false);
+    expect(await operatorProjectOn(rules({ "/elsewhere": { operator: false } }), "/link", real)).toBe(true);
+  });
+
+  it("goes by the path as written when the folder can't be found", async () => {
+    const lost = async () => Promise.reject(new Error("gone"));
+    expect(await operatorProjectOn(rules({ "/link": { operator: false } }), "/link", lost)).toBe(false);
+    expect(await operatorProjectOn(rules({ "/real": { operator: false } }), "/link", lost)).toBe(true);
+  });
+
+  it("switches on for good, and leaves rules that don't decide alone", async () => {
+    const off = rules({ "/link": { operator: false }, "/real": { operator: false, client: true } });
+    const on = await withProjectOperator(off, "/link", true, real);
+    expect(on.projects).toEqual({ "/real": { client: true } });
+    expect(await operatorProjectOn(on, "/link", real)).toBe(true);
+
+    // The real folder has its own rule, so the other link's never applies here.
+    const other = rules({ "/other": { operator: false }, "/real": { operator: false, client: true } });
+    expect((await withProjectOperator(other, "/link", true, real)).projects).toEqual({
+      "/other": { operator: false },
+      "/real": { client: true },
+    });
+  });
+
+  it("switches off only the project asked for", async () => {
+    const off = await withProjectOperator(rules({ "/real": { client: true } }), "/link", false, real);
+    expect(off.projects).toEqual({ "/link": { operator: false }, "/real": { client: true } });
+  });
+
+  it("clears the check command that would really run, and sets one without touching the real folder", async () => {
+    const shared = rules({ "/real": { verifyCommand: "make", client: true } });
+    const cleared = await withProjectVerifyCommand(shared, "/link", "", real);
+    expect(cleared.projects).toEqual({ "/real": { client: true } });
+    expect(await operatorVerifyCommand(cleared, "/link", real)).toBeUndefined();
+
+    const own = await withProjectVerifyCommand(shared, "/link", "npm test", real);
+    expect(own.projects).toEqual({ ...shared.projects, "/link": { verifyCommand: "npm test" } });
+    expect(await operatorVerifyCommand(own, "/link", real)).toBe("npm test");
+    expect((await withProjectVerifyCommand(own, "/link", "", real)).projects).toEqual({
+      "/real": { client: true },
+    });
   });
 });

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openProjectHome } from "../../features/projectHome/model/homeOpen";
 import { openProjectSettings } from "../../features/projects/model/projectSettingsOpen";
 import { usePrivateProject } from "../../features/projects/hooks/usePrivateProject";
-import { windowProjectClient } from "../../features/orchestration/model/modelAvailability";
+import { useProjectAccess } from "../../features/projects/hooks/useProjectAccess";
+import { windowProjectClient, windowRealPath } from "../../features/orchestration/model/modelAvailability";
 import {
   AppWindow,
   Archive,
@@ -98,10 +99,9 @@ import {
   type OperatorPolicyChange,
 } from "../../features/agent-app/hooks/useOperatorPolicy";
 import {
-  operatorProject,
+  withProjectOperator,
   withProjectPrivate,
-  withProjectRule,
-  type OperatorProject,
+  withProjectVerifyCommand,
 } from "../../features/agent-app/model/operatorPolicy";
 import { VerifyCommandForm } from "./VerifyCommandForm";
 
@@ -120,9 +120,11 @@ function projectMenuExtraItems(
   projectGroups: ProjectGroup[],
   currentProjectGroupId: string | undefined,
   railOptions: boolean,
-  /** null while the Operator policy has not loaded; its items stay disabled. */
-  operator: OperatorProject | null,
+  /** False until the saved rules are read; the items that need them stay disabled. */
+  rulesRead: boolean,
   isPrivate: boolean | null,
+  /** null while a linked folder is still being checked. */
+  runsChats: boolean | null,
   /** null where chats never get a worktree (projects on another machine). */
   chatWorktrees: boolean | null,
 ): TabGroupMenuExtraItem[] {
@@ -225,7 +227,7 @@ function projectMenuExtraItems(
       id: "operator-client",
       label: "Private project",
       description:
-        !operator
+        !rulesRead
           ? "Can't tell right now, because the saved rules could not be read."
           : "Other projects can't see its chats, and only Claude Code and Codex run here.",
       icon: Lock,
@@ -237,20 +239,20 @@ function projectMenuExtraItems(
       label: "Let chats run other chats",
       description: "Agents here can see, message and start other chats.",
       icon: MessageMultiple,
-      checked: operator?.operator ?? true,
-      disabled: !operator,
+      checked: runsChats ?? undefined,
+      disabled: runsChats === null,
     },
     {
       id: "operator-verify",
       label: "Check command…",
       icon: Terminal,
-      disabled: !operator,
+      disabled: runsChats === null,
     },
     {
       id: "operator-models",
       label: "What can run here…",
       icon: Bot,
-      disabled: !operator,
+      disabled: !rulesRead,
     },
   );
   if (canRemove) {
@@ -336,6 +338,7 @@ export function useProjectMenu({
   const notificationPreferences = useProjectNotificationPreferences();
   const menuPath = projectMenu?.path;
   const menuPrivate = usePrivateProject(operatorPolicy.policy, menuPath ?? null);
+  const access = useProjectAccess(operatorPolicy.policy, menuPath ?? verifyMenu?.path ?? null);
   useNotificationProjects(menuPath ? [menuPath] : []);
   const readyNotificationProject = menuPath
     ? knownNotificationProject(menuPath)
@@ -505,14 +508,13 @@ export function useProjectMenu({
       );
       return false;
     } else if (action === "operator-access") {
-      if (!operatorPolicy.policy) return false;
-      const on = operatorProject(operatorPolicy.policy, path).operator;
+      if (!access) return false;
       saveOperatorRule((policy) =>
-        withProjectRule(policy, path, { operator: on ? false : undefined }),
+        withProjectOperator(policy, path, !access.operator, windowRealPath),
       );
       return false;
     } else if (action === "operator-verify") {
-      if (!operatorPolicy.policy) return false;
+      if (!access) return false;
       setVerifyMenu({ x: projectMenu.x, y: projectMenu.y, path });
     } else if (action === "project-home") {
       openProjectHome(path);
@@ -606,10 +608,9 @@ export function useProjectMenu({
             loadProjectGroupAssignments(),
           ),
           railOptions,
-          operatorPolicy.policy
-            ? operatorProject(operatorPolicy.policy, projectMenu.path)
-            : null,
+          operatorPolicy.policy !== null,
           menuPrivate,
+          access && access.operator,
           remoteProjectFor(projectMenu.path)
             ? null
             : projectChatsUseWorktrees(projectMenu.path),
@@ -740,18 +741,11 @@ export function useProjectMenu({
             {projectName(verifyMenu.path)}
           </p>
           <VerifyCommandForm
-            initial={
-              operatorPolicy.policy
-                ? (operatorProject(operatorPolicy.policy, verifyMenu.path)
-                    .verifyCommand ?? "")
-                : ""
-            }
+            initial={access?.verifyCommand ?? ""}
             onCancel={closeVerifyMenu}
             onSave={async (command) => {
               await operatorPolicy.update((policy) =>
-                withProjectRule(policy, verifyMenu.path, {
-                  verifyCommand: command || undefined,
-                }),
+                withProjectVerifyCommand(policy, verifyMenu.path, command, windowRealPath),
               );
               closeVerifyMenu();
             }}

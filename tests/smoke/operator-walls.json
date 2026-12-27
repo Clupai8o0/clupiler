@@ -63,7 +63,9 @@
     { "do": "snapshot", "name": "03-client-project-session" },
 
     { "do": "press", "selector": "[data-project-path$=\"-client\"]", "key": "Shift+F10" },
+    { "do": "waitFor", "selector": "[aria-label=\"Private project\"]:not([disabled])", "timeout": 5000 },
     { "do": "click", "text": "Private project" },
+    { "do": "waitFor", "selector": "[aria-label=\"Private project\"][aria-checked=\"true\"]", "timeout": 5000 },
     { "do": "wait", "ms": 500 },
     { "do": "snapshot", "name": "04-marked-client" },
 

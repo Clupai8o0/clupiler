@@ -10,13 +10,13 @@ import {
   type OperatorPolicyChange,
 } from "../../agent-app/hooks/useOperatorPolicy";
 import {
-  operatorProject,
+  withProjectOperator,
   withProjectPrivate,
-  withProjectRule,
+  withProjectVerifyCommand,
   type OperatorPolicy,
 } from "../../agent-app/model/operatorPolicy";
 import { remoteProjectFor } from "../../connections/model/remoteProjects";
-import { windowProjectClient } from "../../orchestration/model/modelAvailability";
+import { windowProjectClient, windowRealPath } from "../../orchestration/model/modelAvailability";
 import {
   loadProjectProviderSettings,
   projectChatsUseWorktrees,
@@ -27,6 +27,7 @@ import {
 import { Group, Row, Toggle } from "../../settings/ui/settingsControls";
 import { subscribeTabGroupAppearance, subscribeTabGroupLabels } from "../../workspace/model/tabGroups";
 import { usePrivateProject } from "../hooks/usePrivateProject";
+import { useProjectAccess } from "../hooks/useProjectAccess";
 import { setProjectGroupAssignment, subscribeProjectGroups } from "../model/projectGroups";
 import {
   collectRailProjects,
@@ -314,11 +315,12 @@ function ProjectRow({ look, pinned, settings, onOpen }: ProjectInfo & { onOpen: 
   const { path, name } = look;
   const { policy, setPrivate } = settings;
   const isPrivate = usePrivateProject(policy, path);
+  const access = useProjectAccess(policy, path);
   const badges = [
     pinned && "Pinned",
     loadProjectProviderSettings(path).askForApprovals && "Asks first",
     !isRemote(path) && !projectChatsUseWorktrees(path) && "Works in folder",
-    policy && !operatorProject(policy, path).operator && "Kept to itself",
+    access && !access.operator && "Kept to itself",
   ];
 
   return (
@@ -484,6 +486,7 @@ function ProjectDetail({
 function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectPolicy }) {
   const { policy, apply, setPrivate } = settings;
   const isPrivate = usePrivateProject(policy, path);
+  const access = useProjectAccess(policy, path);
   const folder = usePrivateFolder(policy, path, isPrivate);
 
   return (
@@ -514,10 +517,10 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
       >
         <PolicySwitch
           label="Let chats run other chats"
-          on={policy && operatorProject(policy, path).operator}
+          on={access && access.operator}
           error={settings.error}
           onChange={(on) =>
-            apply((current) => withProjectRule(current, path, { operator: on ? undefined : false }))
+            apply((current) => withProjectOperator(current, path, on, windowRealPath))
           }
         />
       </Row>
@@ -538,17 +541,18 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
 
 function CheckCommand({ path, settings }: { path: string; settings: ProjectPolicy }) {
   const { policy, apply } = settings;
-  const saved = policy ? (operatorProject(policy, path).verifyCommand ?? "") : "";
+  const access = useProjectAccess(policy, path);
+  const saved = access?.verifyCommand ?? "";
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const value = draft ?? saved;
   const command = value.trim();
   const tooLong = command.length > VERIFY_COMMAND_MAX;
   const save = async () => {
-    if (!policy || saving || tooLong || value === saved) return;
+    if (!access || saving || tooLong || value === saved) return;
     setSaving(true);
     const success = await apply((current) =>
-      withProjectRule(current, path, { verifyCommand: command || undefined }),
+      withProjectVerifyCommand(current, path, command, windowRealPath),
     );
     if (success) setDraft((text) => (text === value ? null : text));
     setSaving(false);
@@ -567,7 +571,7 @@ function CheckCommand({ path, settings }: { path: string; settings: ProjectPolic
         spellCheck={false}
         autoComplete="off"
         aria-invalid={tooLong}
-        disabled={!policy}
+        disabled={!access}
         value={value}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {

@@ -35,11 +35,14 @@ export function installedModelChoices(): ModelAvailability["installed"] {
   }));
 }
 
+/** The real location of a folder, links followed. Rejects when it can't be found. */
+export function windowRealPath(path: string): Promise<string> {
+  return invoke<string>("operator_path_canonical", { path });
+}
+
 /** Whether `cwd` is a client project, by its path or its real location. */
 export function windowProjectClient(policy: OperatorPolicy, cwd: string, checkout?: string): Promise<boolean> {
-  return operatorProjectClient(
-    policy, cwd, (path) => invoke<string>("operator_path_canonical", { path }), checkout,
-  );
+  return operatorProjectClient(policy, cwd, windowRealPath, checkout);
 }
 
 export function windowModelAvailability(
