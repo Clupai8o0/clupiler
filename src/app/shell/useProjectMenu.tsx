@@ -122,7 +122,7 @@ function projectMenuExtraItems(
   railOptions: boolean,
   /** null while the Operator policy has not loaded; its items stay disabled. */
   operator: OperatorProject | null,
-  isPrivate: boolean,
+  isPrivate: boolean | null,
   /** null where chats never get a worktree (projects on another machine). */
   chatWorktrees: boolean | null,
 ): TabGroupMenuExtraItem[] {
@@ -225,9 +225,11 @@ function projectMenuExtraItems(
       id: "operator-client",
       label: "Private project",
       description:
-        "Other projects can't see its chats, and only Claude Code and Codex run here.",
+        isPrivate === null
+          ? "Can't tell right now, because the saved rules could not be read."
+          : "Other projects can't see its chats, and only Claude Code and Codex run here.",
       icon: Lock,
-      checked: isPrivate,
+      checked: isPrivate ?? undefined,
       disabled: !operator,
     },
     {

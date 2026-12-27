@@ -7,12 +7,13 @@ import { windowProjectClient } from "../../orchestration/model/modelAvailability
 
 /**
  * Whether a project is private, by the same check the walls use. It starts
- * from the path as written, then follows links to the real folder.
+ * from the path as written, then follows links to the real folder. Null while
+ * the policy is not known, which must never be shown as "not private".
  */
 export function usePrivateProject(
   policy: OperatorPolicy | null,
   path: string | null,
-): boolean {
+): boolean | null {
   const [answer, setAnswer] = useState<{
     policy: OperatorPolicy;
     path: string;
@@ -33,7 +34,7 @@ export function usePrivateProject(
     };
   }, [policy, path]);
 
-  if (!policy || !path) return false;
+  if (!policy || !path) return null;
   return answer?.policy === policy && answer.path === path
     ? answer.on
     : operatorProject(policy, path).client;

@@ -293,7 +293,7 @@ describe("slot 11c: quota writer readings", () => {
     const { loadCursorUsage } = await import("./cursorUsage");
     const { setCachedRateLimits } = await import("./rateLimitsCache");
     const { idleRateLimits } = await import("./rateLimits");
-    const { saveOperatorPolicy, cachedRoutingSettings } = await import("../../agent-app/data/operatorPolicyStore");
+    const { loadOperatorPolicy, saveOperatorPolicy, cachedRoutingSettings } = await import("../../agent-app/data/operatorPolicyStore");
     const saved: string[] = [];
     const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null);
     try {
@@ -311,7 +311,7 @@ describe("slot 11c: quota writer readings", () => {
       expect(first.routing.reserve.cursor.keep).toBe(50);
       await saveOperatorPolicy({
         version: 1, clientFolders: [], projects: {}, routing: { ...cachedRoutingSettings(), reserve: {} },
-      });
+      }, await loadOperatorPolicy());
       await vi.advanceTimersByTimeAsync(1_500);
       expect(JSON.parse(saved[1]).routing.reserve).toEqual({});
     } finally {

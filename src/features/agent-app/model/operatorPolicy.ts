@@ -429,24 +429,33 @@ export function operatorProjectClientSync(
   }
 }
 
-/** A copy of the policy with one project's rule changed; `undefined` clears a field. */
+/**
+ * A copy of the policy with one project's rule changed; `undefined` clears a
+ * field. A rule kept under another letter case is changed where it is, or the
+ * old one would go on applying to the folder it names.
+ */
 export function withProjectRule(
   policy: OperatorPolicy,
   path: string,
   change: Partial<OperatorProjectRule>,
 ): OperatorPolicy {
   const key = pathKey(path);
-  // A rule kept under another letter case applies here too; start from it.
-  const rule = Object.fromEntries(
-    Object.entries({ ...ruleFor(policy, path), ...change }).filter(
-      ([, value]) => value !== undefined,
-    ),
-  );
+  const folded = key.toLowerCase();
   const projects = { ...policy.projects };
-  if (Object.keys(rule).length) {
-    projects[key] = rule;
-  } else {
-    delete projects[key];
+  const saved = Object.keys(projects).filter(
+    (other) => other.toLowerCase() === folded,
+  );
+  for (const spelling of saved.length ? saved : [key]) {
+    const rule = Object.fromEntries(
+      Object.entries({ ...projects[spelling], ...change }).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    if (Object.keys(rule).length) {
+      projects[spelling] = rule;
+    } else {
+      delete projects[spelling];
+    }
   }
   return { ...policy, projects };
 }

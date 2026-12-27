@@ -26,6 +26,7 @@ import {
   setCachedRateLimits,
 } from "../../providers/model/rateLimitsCache";
 import { loadProjectProviderSettings } from "../../sessions/model/projectProviders";
+import { forceAllFeaturesOn } from "../../switches/model/featureSwitches";
 import { handoffContextMark } from "../../sessions/model/freshHandoff";
 import {
   HARNESSES,
@@ -1367,6 +1368,25 @@ describe("a project's own agents", () => {
     expect(cursorToggle.closest(".settings-row")?.textContent).toContain(
       "Hidden everywhere",
     );
+  });
+});
+
+describe("services that are off", () => {
+  it("says where to turn them on", async () => {
+    forceAllFeaturesOn(false);
+    try {
+      await render("inbox");
+      expect(container.textContent).toContain(
+        "GitLab, Azure DevOps, Jira, Linear",
+      );
+      const open = [
+        ...container.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((node) => node.textContent === "Open Features")!;
+      await act(async () => open.click());
+      expect(onSelectSection).toHaveBeenCalledWith("features");
+    } finally {
+      forceAllFeaturesOn(true);
+    }
   });
 });
 

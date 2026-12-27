@@ -74,11 +74,24 @@ pub fn operator_policy_load(app: AppHandle) -> Result<Option<String>, String> {
 /// Sent to every window after a save, so each drops its cached copy.
 pub const OPERATOR_POLICY_CHANGED: &str = "operator-policy-changed";
 
+/// Held from the check to the write, so two windows saving at once cannot
+/// undo each other.
+static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Saves the policy if the file still holds `expected`, the text the change
+/// started from (`None`: there was no file). False means someone else saved
+/// first and nothing was written.
 #[tauri::command]
-pub fn operator_policy_save(app: AppHandle, text: String) -> Result<(), String> {
-    save_at(&operator_policy_path(&app)?, &text)?;
-    let _ = app.emit(OPERATOR_POLICY_CHANGED, ());
-    Ok(())
+pub fn operator_policy_save(
+    app: AppHandle,
+    text: String,
+    expected: Option<String>,
+) -> Result<bool, String> {
+    let saved = replace_at(&operator_policy_path(&app)?, expected.as_deref(), &text)?;
+    if saved {
+        let _ = app.emit(OPERATOR_POLICY_CHANGED, ());
+    }
+    Ok(saved)
 }
 
 /// The path as it is on disk: symlinks resolved and, on macOS, the true
@@ -141,6 +154,17 @@ fn load_at(path: &Path) -> Result<Option<String>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+fn replace_at(path: &Path, expected: Option<&str>, text: &str) -> Result<bool, String> {
+    let _saving = SAVING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if load_at(path)?.as_deref() != expected {
+        return Ok(false);
+    }
+    save_at(path, text)?;
+    Ok(true)
 }
 
 fn save_at(path: &Path, text: &str) -> Result<(), String> {
@@ -320,6 +344,52 @@ mod tests {
         let too_large = format!("{prefix}{}\"}}", "é".repeat(MAX_POLICY_BYTES / 2));
         assert!(save_at(&file.0, &too_large).is_err());
         assert_eq!(load_at(&file.0).unwrap(), Some(at_limit));
+    }
+
+    #[test]
+    fn operator_policy_saves_only_over_the_text_it_started_from() {
+        let file = PolicyFile::new();
+        let first = r#"{"version":1,"projects":{"/a":{"client":true}}}"#;
+        let second = r#"{"version":1,"projects":{"/b":{"client":true}}}"#;
+        assert_eq!(replace_at(&file.0, Some(first), second), Ok(false));
+        assert!(!file.0.exists());
+        assert_eq!(replace_at(&file.0, None, first), Ok(true));
+        assert_eq!(replace_at(&file.0, None, second), Ok(false));
+        assert_eq!(load_at(&file.0).unwrap().as_deref(), Some(first));
+        assert_eq!(replace_at(&file.0, Some(first), second), Ok(true));
+        assert_eq!(load_at(&file.0).unwrap().as_deref(), Some(second));
+        assert!(replace_at(&file.0, Some(second), "{").is_err());
+        assert_eq!(load_at(&file.0).unwrap().as_deref(), Some(second));
+    }
+
+    #[test]
+    fn operator_policy_keeps_every_rule_when_windows_save_at_once() {
+        let file = PolicyFile::new();
+        std::thread::scope(|scope| {
+            for window in 0..4 {
+                let path = &file.0;
+                scope.spawn(move || {
+                    for project in 0..5 {
+                        let key = format!("/w{window}/p{project}");
+                        loop {
+                            let current = load_at(path).unwrap();
+                            let mut policy: serde_json::Value = current
+                                .as_deref()
+                                .map(|text| serde_json::from_str(text).unwrap())
+                                .unwrap_or_else(|| serde_json::json!({"version": 1, "projects": {}}));
+                            policy["projects"][&key] = serde_json::json!({"client": true});
+                            let text = policy.to_string();
+                            if replace_at(path, current.as_deref(), &text).unwrap() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let saved: serde_json::Value =
+            serde_json::from_str(&load_at(&file.0).unwrap().unwrap()).unwrap();
+        assert_eq!(saved["projects"].as_object().unwrap().len(), 20);
     }
 
     #[test]

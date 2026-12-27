@@ -142,8 +142,18 @@ async function renderCloud() {
   });
 }
 
+it("stays short until someone sets a server up", async () => {
+  await renderCloud();
+  expect(container.querySelector("input, select, details")).toBeNull();
+  await act(async () => button("Set up").click());
+  expect(
+    container.querySelector('input[aria-label="Hetzner API token"]'),
+  ).not.toBeNull();
+});
+
 it("asks for prices only once a Hetzner token is saved", async () => {
   await renderCloud();
+  await act(async () => button("Set up").click());
   expect(
     vi
       .mocked(invoke)
@@ -154,6 +164,7 @@ it("asks for prices only once a Hetzner token is saved", async () => {
 
 it("saves only the entered token, clears the field and loads Singapore prices", async () => {
   await renderCloud();
+  await act(async () => button("Set up").click());
   const token = container.querySelector<HTMLInputElement>(
     'input[aria-label="Hetzner API token"]',
   )!;

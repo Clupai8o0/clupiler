@@ -31,17 +31,12 @@ export function updateOperatorPolicy(
   change: OperatorPolicyChange,
 ): Promise<OperatorPolicy> {
   const edit = turn.then(async () => {
-    let current = await loadOperatorPolicy({ fresh: true });
     for (;;) {
+      const current = await loadOperatorPolicy({ fresh: true });
       const next = await change(current);
       if (next === current) return current;
-      // Another window may have saved while a linked folder was being followed.
-      const latest = await loadOperatorPolicy({ fresh: true });
-      if (JSON.stringify(latest) === JSON.stringify(current)) {
-        await saveOperatorPolicy(next);
-        return next;
-      }
-      current = latest;
+      // Not saved when another window got there first: start again from its file.
+      if (await saveOperatorPolicy(next, current)) return next;
     }
   });
   turn = edit.catch(() => undefined);

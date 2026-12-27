@@ -95,10 +95,16 @@ let generation = 0;
 const listeners = new Set<() => void>();
 let watching = false;
 
+// The text each policy was read from, so a save can tell whether the file has
+// changed since.
+const texts = new WeakMap<OperatorPolicy, string>();
+
 function read(): Promise<OperatorPolicy> {
-  return invoke<string | null>("operator_policy_load").then((text) =>
-    parseOperatorPolicy(text == null ? null : JSON.parse(text)),
-  );
+  return invoke<string | null>("operator_policy_load").then((text) => {
+    const policy = parseOperatorPolicy(text == null ? null : JSON.parse(text));
+    if (text != null) texts.set(policy, text);
+    return policy;
+  });
 }
 
 function notify(): void {
@@ -169,15 +175,27 @@ export async function loadProjectAccess(cwd: string, from = cwd, checkout?: stri
   };
 }
 
+/**
+ * Saves a policy worked out from `from`, which this store loaded. False, with
+ * nothing written, when the file has changed since `from` was read.
+ */
 export async function saveOperatorPolicy(
   policy: OperatorPolicy,
-): Promise<void> {
+  from: OperatorPolicy,
+): Promise<boolean> {
   const checked = parseOperatorPolicy(policy);
-  await invoke("operator_policy_save", { text: JSON.stringify(checked) });
+  const text = JSON.stringify(checked);
+  const saved = await invoke<boolean>("operator_policy_save", {
+    text,
+    expected: texts.get(from) ?? null,
+  });
+  if (saved === false) return false;
+  texts.set(checked, text);
   generation += 1;
   cache = Promise.resolve(checked);
   rememberRouting(checked);
   notify();
+  return true;
 }
 
 /** Another window saved: drop the cache and tell this window's listeners. */

@@ -65,7 +65,7 @@ export function Group({
     <section
       id={id ? settingDomId(id) : undefined}
       data-setting-id={id}
-      className="pt-8 first:pt-0"
+      className="pt-8 first:pt-0 [header+&]:pt-2"
     >
       <div className="flex items-end gap-4 pb-2.5">
         <div className="min-w-0 flex-1">

@@ -25,7 +25,7 @@ import {
   subscribeProjectProviders,
 } from "../../sessions/model/projectProviders";
 import { Group, Row, Toggle } from "../../settings/ui/settingsControls";
-import { subscribeTabGroupLabels } from "../../workspace/model/tabGroups";
+import { subscribeTabGroupAppearance, subscribeTabGroupLabels } from "../../workspace/model/tabGroups";
 import { usePrivateProject } from "../hooks/usePrivateProject";
 import { setProjectGroupAssignment } from "../model/projectGroups";
 import {
@@ -89,7 +89,32 @@ function useProjectPolicy() {
   return { policy, apply, setPrivate, error: actionError ?? error, setActionError };
 }
 
-function usePrivateFolder(policy: OperatorPolicy | null, path: string, isPrivate: boolean) {
+/**
+ * A switch kept in the policy file. Until the file is read there is no answer
+ * to show, and an off switch would say "not private".
+ */
+function PolicySwitch({
+  label,
+  on,
+  error,
+  onChange,
+}: {
+  label: string;
+  on: boolean | null;
+  error: string | null;
+  onChange: (on: boolean) => void;
+}) {
+  if (on === null) {
+    return (
+      <span role="status" className="text-[12px] text-content/50">
+        {error ? "Can't tell" : <span className="sr-only">Checking</span>}
+      </span>
+    );
+  }
+  return <Toggle label={label} on={on} onChange={onChange} />;
+}
+
+function usePrivateFolder(policy: OperatorPolicy | null, path: string, isPrivate: boolean | null) {
   const [linked, setLinked] = useState<{ policy: OperatorPolicy; path: string; folder: string }>();
   const key = pathKey(path);
   const own =
@@ -140,6 +165,7 @@ export function ProjectsSettings(props: ProjectsSettingsProps): ReactNode {
       subscribeProjectRailOrder(update),
       subscribeProjectProviders(update),
       subscribeTabGroupLabels(update),
+      subscribeTabGroupAppearance(update),
     ];
     return () => stops.forEach((stop) => stop());
   }, []);
@@ -332,10 +358,10 @@ function ProjectRow({ look, pinned, settings, onOpen }: ProjectInfo & { onOpen: 
     >
       <div role="group" aria-label={path} className="mr-8 flex items-center gap-2">
         <span className="text-[11px] text-content/55">Private</span>
-        <Toggle
+        <PolicySwitch
           label={`Private: ${name}`}
           on={isPrivate}
-          disabled={!policy}
+          error={settings.error}
           onChange={(on) => setPrivate(path, on)}
         />
       </div>
@@ -469,10 +495,10 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
           (folder ? ` On because it is inside ${prettyCwd(folder)}.` : "")
         }
       >
-        <Toggle
+        <PolicySwitch
           label="Private project"
           on={isPrivate}
-          disabled={!policy}
+          error={settings.error}
           onChange={(on) => setPrivate(path, on)}
         />
       </Row>
@@ -485,10 +511,10 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
             : "Agents here can see, message and start your other chats. Private projects stay out of reach."
         }
       >
-        <Toggle
+        <PolicySwitch
           label="Let chats run other chats"
-          on={!!policy && operatorProject(policy, path).operator}
-          disabled={!policy}
+          on={policy && operatorProject(policy, path).operator}
+          error={settings.error}
           onChange={(on) =>
             apply((current) => withProjectRule(current, path, { operator: on ? undefined : false }))
           }
@@ -583,19 +609,23 @@ function NewChats({
 
   return (
     <Group title="New chats">
-      {!remote && (
-        <Row
-          id="project-own-copy"
-          label="Own copy of the code per chat"
-          description="Each new chat works in its own git worktree, so chats don't clash. Turn off to work right in the project folder."
-        >
+      <Row
+        id="project-own-copy"
+        label="Own copy of the code per chat"
+        description={
+          remote
+            ? "Only for projects on this computer. This one is on another machine."
+            : "Each new chat works in its own git worktree, so chats don't clash. Turn off to work right in the project folder."
+        }
+      >
+        {!remote && (
           <Toggle
             label="Own copy of the code per chat"
             on={projectChatsUseWorktrees(path)}
             onChange={(on) => setProjectChatsUseWorktrees(path, on)}
           />
-        </Row>
-      )}
+        )}
+      </Row>
       <CheckCommand path={path} settings={settings} />
       <Row
         id="project-models"
@@ -635,12 +665,15 @@ function ManageProject({
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const { path, name } = look;
-  if (remote && !onArchiveProject && !onDeleteProject) return null;
 
   return (
     <Group title="Manage">
-      {!remote && (
-        <Row id="project-folder" label="Folder" description={path}>
+      <Row
+        id="project-folder"
+        label="Folder"
+        description={remote ? `${path}, on another machine.` : path}
+      >
+        {!remote && (
           <SecondaryButton
             onClick={() => {
               setError(null);
@@ -649,13 +682,13 @@ function ManageProject({
           >
             {REVEAL_LABEL}
           </SecondaryButton>
-          {error && (
-            <p role="alert" className="text-xs text-red-400">
-              {error}
-            </p>
-          )}
-        </Row>
-      )}
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-red-400">
+            {error}
+          </p>
+        )}
+      </Row>
       {onArchiveProject && (
         <Row
           id="project-archive"

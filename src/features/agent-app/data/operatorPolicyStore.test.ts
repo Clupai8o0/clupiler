@@ -24,10 +24,10 @@ beforeEach(() => {
 
 describe("operator policy store", () => {
   it("publishes the saved routing settings for synchronous account picks", async () => {
-    vi.mocked(invoke).mockResolvedValue(null);
+    vi.mocked(invoke).mockResolvedValue(true);
     const { saveOperatorPolicy, cachedRoutingSettings } = await import("./operatorPolicyStore");
     const routing = { ...cachedRoutingSettings(), pace: false, reserve: {} };
-    await saveOperatorPolicy({ ...EMPTY_OPERATOR_POLICY, routing });
+    await saveOperatorPolicy({ ...EMPTY_OPERATOR_POLICY, routing }, EMPTY_OPERATOR_POLICY);
     expect(JSON.parse((vi.mocked(invoke).mock.calls[0][1] as { text: string }).text).routing).toEqual(routing);
     expect(cachedRoutingSettings()).toEqual(routing);
   });
@@ -151,7 +151,7 @@ describe("operator policy store", () => {
   });
 
   it("persists saves, updates the cache and notifies subscribed listeners", async () => {
-    vi.mocked(invoke).mockResolvedValue(undefined);
+    vi.mocked(invoke).mockResolvedValue(true);
     const { loadOperatorPolicy, saveOperatorPolicy, subscribeOperatorPolicy } =
       await import("./operatorPolicyStore");
     const listener = vi.fn();
@@ -161,15 +161,43 @@ describe("operator policy store", () => {
       clientFolders: ["/client"],
       projects: {},
     };
-    await saveOperatorPolicy(policy);
+    await saveOperatorPolicy(policy, EMPTY_OPERATOR_POLICY);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("operator_policy_save", {
       text: JSON.stringify(policy),
+      expected: null,
     });
     expect(await loadOperatorPolicy()).toEqual(policy);
     expect(listener).toHaveBeenCalledTimes(1);
     unsubscribe();
-    await saveOperatorPolicy(EMPTY_OPERATOR_POLICY);
+    await saveOperatorPolicy(EMPTY_OPERATOR_POLICY, policy);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves only over the text the change started from", async () => {
+    const first = '{ "version": 1, "clientFolders": ["/client"] }';
+    vi.mocked(invoke).mockResolvedValueOnce(first);
+    const { loadOperatorPolicy, saveOperatorPolicy, subscribeOperatorPolicy } =
+      await import("./operatorPolicyStore");
+    const loaded = await loadOperatorPolicy();
+    const listener = vi.fn();
+    subscribeOperatorPolicy(listener);
+    vi.mocked(invoke).mockResolvedValueOnce(false);
+    expect(await saveOperatorPolicy(EMPTY_OPERATOR_POLICY, loaded)).toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith("operator_policy_save", {
+      text: JSON.stringify(EMPTY_OPERATOR_POLICY),
+      expected: first,
+    });
+    expect(await loadOperatorPolicy()).toBe(loaded);
+    expect(listener).not.toHaveBeenCalled();
+
+    vi.mocked(invoke).mockResolvedValue(true);
+    expect(await saveOperatorPolicy(EMPTY_OPERATOR_POLICY, loaded)).toBe(true);
+    const saved = await loadOperatorPolicy();
+    await saveOperatorPolicy(loaded, saved);
+    expect(invoke).toHaveBeenLastCalledWith("operator_policy_save", {
+      text: JSON.stringify(loaded),
+      expected: JSON.stringify(EMPTY_OPERATOR_POLICY),
+    });
   });
 
   it("leaves cache and listeners alone when persistence fails", async () => {
@@ -181,11 +209,10 @@ describe("operator policy store", () => {
     subscribeOperatorPolicy(listener);
     vi.mocked(invoke).mockRejectedValueOnce(new Error("read only"));
     await expect(
-      saveOperatorPolicy({
-        version: 1,
-        clientFolders: ["/client"],
-        projects: {},
-      }),
+      saveOperatorPolicy(
+        { version: 1, clientFolders: ["/client"], projects: {} },
+        EMPTY_OPERATOR_POLICY,
+      ),
     ).rejects.toThrow("read only");
     expect(await loadOperatorPolicy()).toEqual(EMPTY_OPERATOR_POLICY);
     expect(listener).not.toHaveBeenCalled();
@@ -200,7 +227,7 @@ describe("operator policy store", () => {
             finish = resolve;
           }),
       )
-      .mockResolvedValueOnce(undefined);
+      .mockResolvedValueOnce(true);
     const { loadOperatorPolicy, saveOperatorPolicy } =
       await import("./operatorPolicyStore");
     const first = loadOperatorPolicy();
@@ -210,7 +237,7 @@ describe("operator policy store", () => {
       clientFolders: ["/client"],
       projects: {},
     };
-    await saveOperatorPolicy(policy);
+    await saveOperatorPolicy(policy, EMPTY_OPERATOR_POLICY);
     finish(null);
     await Promise.all([first, second]);
     expect(await loadOperatorPolicy()).toEqual(policy);
@@ -238,7 +265,7 @@ describe("operator policy store", () => {
             finish = resolve;
           }),
       )
-      .mockResolvedValueOnce(undefined);
+      .mockResolvedValueOnce(true);
     const { loadOperatorPolicy, saveOperatorPolicy } =
       await import("./operatorPolicyStore");
     const stale = loadOperatorPolicy({ fresh: true });
@@ -247,7 +274,7 @@ describe("operator policy store", () => {
       clientFolders: ["/client"],
       projects: {},
     };
-    await saveOperatorPolicy(policy);
+    await saveOperatorPolicy(policy, EMPTY_OPERATOR_POLICY);
     finish(null);
     await stale;
     expect(await loadOperatorPolicy()).toEqual(policy);

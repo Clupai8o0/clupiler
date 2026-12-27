@@ -13,7 +13,7 @@ const store = vi.hoisted(() => ({
 
 vi.mock("../data/operatorPolicyStore", () => ({
   loadOperatorPolicy: vi.fn(async () => store.policy),
-  saveOperatorPolicy: vi.fn(async () => undefined),
+  saveOperatorPolicy: vi.fn(async () => true),
   subscribeOperatorPolicy: (listener: () => void) => {
     store.listeners.add(listener);
     return () => {
@@ -93,9 +93,12 @@ it("takes the saved policy and clears the error", async () => {
 describe("updateOperatorPolicy", () => {
   beforeEach(() => {
     vi.mocked(saveOperatorPolicy).mockReset();
-    vi.mocked(saveOperatorPolicy).mockImplementation(async (next) => {
+    // Like the file: a save lands only over the policy it started from.
+    vi.mocked(saveOperatorPolicy).mockImplementation(async (next, from) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
+      if (store.policy !== from) return false;
       store.policy = next;
+      return true;
     });
   });
 
@@ -135,6 +138,25 @@ describe("updateOperatorPolicy", () => {
       clientFolders: ["/other-window"],
       projects: { "/a": { client: true } },
     });
+  });
+
+  it("works a change out again when another window saves at the same moment", async () => {
+    const save = vi.mocked(saveOperatorPolicy).getMockImplementation()!;
+    vi.mocked(saveOperatorPolicy).mockImplementationOnce(async (next, from) => {
+      store.policy = { ...FIRST, projects: { "/client": { client: true } } };
+      return save(next, from);
+    });
+    const saved = await updateOperatorPolicy((policy) => ({
+      ...policy,
+      clientFolders: ["/c"],
+    }));
+    expect(saveOperatorPolicy).toHaveBeenCalledTimes(2);
+    expect(saved).toEqual({
+      version: 1,
+      clientFolders: ["/c"],
+      projects: { "/client": { client: true } },
+    });
+    expect(store.policy).toBe(saved);
   });
 
   it("writes nothing when the change changes nothing", async () => {

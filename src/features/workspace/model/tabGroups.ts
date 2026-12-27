@@ -226,6 +226,17 @@ export function subscribeTabGroupLabels(onChange: () => void): () => void {
   return () => window.removeEventListener(LABELS_CHANGED, onChange);
 }
 
+/** Hears a name, colour, icon or mascot another window saved. */
+export function subscribeTabGroupAppearance(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const keys: readonly string[] = APPEARANCE_KEYS;
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || keys.includes(event.key)) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 function notifyTabGroupLabelsChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new Event(LABELS_CHANGED));

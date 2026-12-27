@@ -167,6 +167,8 @@ export function CloudMachines() {
     servers: [],
     unknown: [],
   });
+  // Closed until asked for: most people never rent a server.
+  const [opened, setOpened] = useState(false);
   const [hetznerInput, setHetznerInput] = useState("");
   const [claudeInput, setClaudeInput] = useState("");
   const [savingTokens, setSavingTokens] = useState(false);
@@ -386,16 +388,40 @@ export function CloudMachines() {
   };
 
   const tokensReady = status.hasHetznerToken && status.hasClaudeToken;
+  const inUse =
+    status.hasHetznerToken ||
+    status.hasClaudeToken ||
+    status.servers.length > 0 ||
+    status.unknown.length > 0 ||
+    Boolean(status.apiError || error);
+  const heading = (
+    <div className="min-w-0 flex-1">
+      <h3 className="text-[14px] font-medium">Rent a Hetzner server</h3>
+      <p className="mt-1 text-[12px] leading-relaxed text-content/45">
+        MonoCode creates the server, connects over SSH, and installs Claude
+        Code. Billing is on your Hetzner account.
+      </p>
+    </div>
+  );
+  if (!opened && !inUse) {
+    return (
+      <div className="flex items-start gap-4">
+        {heading}
+        <button
+          type="button"
+          aria-label="Set up a Hetzner server"
+          className={`${button} shrink-0`}
+          onClick={() => setOpened(true)}
+        >
+          Set up
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
-        <h3 className="text-[14px] font-medium">Rent a Hetzner server</h3>
-        <p className="mt-1 text-[12px] leading-relaxed text-content/45">
-          MonoCode creates the server, connects over SSH, and installs Claude
-          Code. Billing is on your Hetzner account.
-        </p>
-      </div>
+      {heading}
 
       <details
         className="flex flex-col gap-3"

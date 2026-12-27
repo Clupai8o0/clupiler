@@ -20,6 +20,8 @@
     { "do": "measure", "name": "cloud-section-visible", "timeout": 300,
       "action": { "do": "click", "selector": "[data-settings-page=\"connections\"]" },
       "in": "[data-setting-id=\"remote-machines\"]", "text": "Rent a Hetzner server" },
+    { "do": "click", "selector": "button[aria-label=\"Set up a Hetzner server\"]" },
+    { "do": "waitFor", "selector": "[data-setting-id=\"remote-machines\"] select", "timeout": 2000 },
     { "do": "expect", "selector": "[data-setting-id=\"remote-machines\"] select", "value": "sin" },
     { "do": "expectNot", "selector": "input[name=\"cloud-offer\"]" },
     { "do": "type", "selector": "input[aria-label=\"Hetzner API token\"]", "text": "SmokeHetznerToken" },

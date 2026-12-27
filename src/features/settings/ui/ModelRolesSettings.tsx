@@ -306,8 +306,9 @@ export function ModelRolesSettings({ onOpenProjects }: { onOpenProjects?: () => 
   return (
     <>
       <p className="max-w-xl pb-5 text-[13px] leading-relaxed text-content/60">
-        The model with the highest weight goes first, and ties keep their order.
-        These lists apply to every project.
+        A higher weight gives a model more of the work. The number beside it is
+        who goes next, after the usage each plan has left. These lists apply to
+        every project.
         {onOpenProjects ? (
           <>
             {" "}

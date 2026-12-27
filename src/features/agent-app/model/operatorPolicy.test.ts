@@ -97,7 +97,11 @@ describe("operator policy", () => {
       "target-client",
     );
     // An exact key still wins over a case variant.
-    const both = withProjectRule(policy, "/a/Off", { operator: true });
+    // Two rules, as on a disk where these are two folders: each keeps its own.
+    const both = {
+      ...policy,
+      projects: { ...policy.projects, "/a/Off": { operator: true } },
+    };
     expect(operatorProject(both, "/a/Off").operator).toBe(true);
     expect(operatorProject(both, "/a/off").operator).toBe(false);
   });
@@ -360,5 +364,20 @@ describe("making a project private", () => {
       isClient,
     );
     expect(operatorProject(off, "/code/app").client).toBe(false);
+  });
+
+  it("changes a rule where it is kept, whatever the path's letter case", async () => {
+    const off = await withProjectPrivate(
+      { ...policy, projects: { "/code/App": { client: true, verifyCommand: "make" } } },
+      "/code/app",
+      false,
+      // The real folder is /code/App, however the path was typed.
+      async (next) => operatorProject(next, "/code/App").client,
+    );
+    expect(off.projects).toEqual({ "/code/App": { verifyCommand: "make" } });
+    const twice = { "/code/App": { client: true }, "/code/app": { client: true } };
+    expect(
+      withProjectRule({ ...policy, projects: twice }, "/code/app", { client: undefined }).projects,
+    ).toEqual({});
   });
 });

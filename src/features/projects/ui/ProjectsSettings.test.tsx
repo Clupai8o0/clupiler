@@ -32,9 +32,11 @@ const store = vi.hoisted(() => ({
 
 vi.mock("../../agent-app/data/operatorPolicyStore", () => ({
   loadOperatorPolicy: vi.fn(async () => store.policy),
-  saveOperatorPolicy: vi.fn(async (next: OperatorPolicy) => {
+  saveOperatorPolicy: vi.fn(async (next: OperatorPolicy, from: OperatorPolicy) => {
+    if (store.policy !== from) return false;
     store.policy = next;
     for (const listener of store.listeners) listener();
+    return true;
   }),
   subscribeOperatorPolicy: (listener: () => void) => {
     store.listeners.add(listener);
@@ -302,11 +304,24 @@ describe("Project policy", () => {
     expect(checked("Private project")).toBe(true);
   });
 
-  it("keeps policy controls disabled on a failed load, then recovers on a store update", async () => {
+  it("never shows a private project as open when the rules can't be read", async () => {
+    vi.mocked(loadOperatorPolicy).mockRejectedValueOnce(new Error("unreadable policy"));
+    await render();
+    const row = container.querySelector(`[role="group"][aria-label="${alpha}"]`)!;
+    expect(row.textContent).toContain("Can't tell");
+    expect(row.querySelector("button")).toBeNull();
+    await publish({ ...store.policy, projects: { [alpha]: { client: true } } });
+    expect(checked("Private: alpha")).toBe(true);
+  });
+
+  it("shows no policy switch on a failed load, then recovers on a store update", async () => {
     vi.mocked(loadOperatorPolicy).mockRejectedValueOnce(new Error("unreadable policy"));
     await render(alpha);
-    expect(button("Private project").disabled).toBe(true);
-    expect(button("Let chats run other chats").disabled).toBe(true);
+    for (const id of ["project-private", "project-operator"]) {
+      const row = container.querySelector(`#setting-${id}`)!;
+      expect(row.querySelector("button")).toBeNull();
+      expect(row.querySelector('[role="status"]')?.textContent).toBe("Can't tell");
+    }
     expect(input("Check command").disabled).toBe(true);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("unreadable policy");
     await publish(store.policy);
@@ -319,6 +334,7 @@ describe("Project policy", () => {
     vi.mocked(saveOperatorPolicy).mockImplementationOnce(async (next) => {
       await pending.promise;
       store.policy = next;
+      return true;
     });
     await render(null, { recents: [{ path: beta, openedAt: 2 }] });
     await act(async () => {
@@ -403,7 +419,7 @@ describe("Project detail", () => {
     }
   });
 
-  it("stores new chat options, reacts to outside changes and hides local actions for remote projects", async () => {
+  it("stores new chat options, reacts to outside changes and explains what a remote project can't do", async () => {
     await render(alpha, { children: <h2>Extra settings</h2> });
     expect([...container.querySelectorAll("h2")].map((node) => node.textContent)).toEqual([
       "Privacy and access",
@@ -422,8 +438,11 @@ describe("Project detail", () => {
     const remote = "remote://host/code/other";
     act(() => setProjectChatsUseWorktrees(remote, false));
     await render(remote);
-    expect(container.querySelector("#setting-project-own-copy")).toBeNull();
-    expect(container.querySelector("#setting-project-folder")).toBeNull();
+    for (const id of ["project-own-copy", "project-folder"]) {
+      const row = container.querySelector(`#setting-${id}`)!;
+      expect(row.textContent).toContain("on another machine");
+      expect(row.querySelector("button")).toBeNull();
+    }
     await render(null, { cwd: remote });
     expect(button("Open other").textContent).not.toContain("Works in folder");
   });
@@ -452,6 +471,22 @@ describe("Project detail", () => {
     expect(container.querySelector("header img")?.getAttribute("src")).toContain("/icons/alpha.png");
     await click("Remove picture");
     expect(container.querySelector("header img")).toBeNull();
+  });
+
+  it("follows a name, color or picture another window saved", async () => {
+    await render(alpha);
+    // Another window's write reaches this one as a storage event alone.
+    const saveElsewhere = (key: string, value: string) =>
+      act(() => {
+        localStorage.setItem(key, JSON.stringify({ [alpha]: value }));
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      });
+    saveElsewhere("monocode:tab-group:labels", "Elsewhere");
+    expect(container.querySelector("h1")?.textContent).toBe("Elsewhere");
+    saveElsewhere("monocode:tab-group:mascots", "frog");
+    expect(button("Mascot frog").getAttribute("aria-pressed")).toBe("true");
+    saveElsewhere("monocode:tab-group:logos", "/icons/alpha.png");
+    expect(container.querySelector("header img")?.getAttribute("src")).toContain("/icons/alpha.png");
   });
 
   it("changes mascots, palette and custom color", async () => {

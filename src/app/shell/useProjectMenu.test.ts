@@ -32,6 +32,7 @@ vi.mock("../../features/agent-app/data/operatorPolicyStore", () => ({
     for (const listener of store.listeners) {
       listener();
     }
+    return true;
   }),
   subscribeOperatorPolicy: (listener: () => void) => {
     store.listeners.add(listener);

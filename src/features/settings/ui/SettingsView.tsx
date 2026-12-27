@@ -785,7 +785,11 @@ export function SettingsView({
                   onDeleteSessions={onDeleteWorktreeSessions}
                 />
               ) : null}
-              {section === "inbox" ? <InboxPage /> : null}
+              {section === "inbox" ? (
+                <InboxPage
+                  onOpenFeature={(id) => onReveal("features", `feature-${id}`)}
+                />
+              ) : null}
               {section === "archive" ? (
                 <ArchivePage
                   cwd={cwd}
@@ -1347,7 +1351,15 @@ function HandoffMarkRow() {
   );
 }
 
-function InboxPage() {
+const EXTRA_SERVICES = [
+  ["integration.gitlab", "GitLab"],
+  ["integration.azureDevops", "Azure DevOps"],
+  ["integration.jira", "Jira"],
+  ["integration.linear", "Linear"],
+] as const;
+
+function InboxPage({ onOpenFeature }: { onOpenFeature: (id: string) => void }) {
+  const off = EXTRA_SERVICES.filter(([id]) => !isFeatureOn(id));
   return (
     <>
       <Group
@@ -1429,6 +1441,19 @@ function InboxPage() {
           description="Issues assigned to you, from the teams you pick."
         >
           <LinearSettings />
+        </Group>
+      ) : null}
+
+      {off.length > 0 ? (
+        <Group title="More services">
+          <Row
+            label={off.map(([, name]) => name).join(", ")}
+            description="Turn one on under Features, then connect it here."
+          >
+            <SecondaryButton onClick={() => onOpenFeature(off[0]![0])}>
+              Open Features
+            </SecondaryButton>
+          </Row>
         </Group>
       ) : null}
     </>
@@ -3147,8 +3172,8 @@ function KeybindingsPage() {
 
   return (
     <Group
-      title="Shortcuts"
-      description="Click a shortcut to record new keys. Press Delete while recording to disable it."
+      title="All shortcuts"
+      description="Click one, then press the new keys. Press Delete instead to turn it off."
       action={
         <div className="flex items-center gap-3">
           <span className="shrink-0 text-[12px] text-content/40 tabular-nums">
@@ -3959,7 +3984,7 @@ function MonoRow({ mono }: { mono: Mono }) {
       }
     >
       <span className="text-[12px] leading-5 text-content/50">
-        Show Mono spawned session on the sidebar
+        Show its chats in the sidebar
       </span>
       <Toggle
         label={`Show sessions started by ${look.name} in sidebar`}

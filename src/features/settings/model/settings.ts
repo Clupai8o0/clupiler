@@ -115,7 +115,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     id: "keybindings",
     group: "basics",
     label: "Shortcuts",
-    description: "Every keyboard shortcut. Click one to change it.",
+    description: "See and change the keys for everything.",
     keywords: "keybindings hotkey keyboard binding",
   },
   {
@@ -205,7 +205,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     id: "inbox",
     group: "connections",
     label: "Services",
-    description: "Connect GitHub, GitLab, Azure DevOps, Jira and Linear.",
+    description: "Where your issues and pull requests come from.",
     keywords:
       "inbox github gitlab linear jira atlassian azure devops connect token integration",
   },
