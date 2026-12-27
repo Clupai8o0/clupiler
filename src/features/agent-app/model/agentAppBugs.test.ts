@@ -9,6 +9,7 @@ import type { ReadyItem } from "../../projectHome/model/types";
 import {
   __resetReadyCache,
   addReadyItem,
+  clearReadyItems,
   markReadyStarted,
   readyItems,
 } from "../../projectHome/model/readyList";
@@ -96,7 +97,10 @@ describe("bugs.report", () => {
     const again = await call(
       session("yap-1", "/work/yap"), "bugs.report", { ...BUG, title: "sidebar  jumps!" }, hostFor(), "r2",
     );
-    expect(again).toMatchObject({ id: "ready-tempo-1-r1", alreadyReported: true });
+    // Without where the first one came from.
+    expect(again).toEqual({ title: "sidebar jumps!", status: "open", alreadyReported: true });
+    expect(await call(tempo, "bugs.report", BUG, hostFor(), "r2"))
+      .toMatchObject({ id: "ready-tempo-1-r1", alreadyReported: true });
     expect(readyItems(APP)).toHaveLength(1);
     // Once taken, the same title is a new report: the bug came back.
     markReadyStarted("ready-tempo-1-r1", "fixer", 1);
@@ -195,11 +199,15 @@ describe("bugs.list and bugs.take", () => {
     });
     setReadyStarter(starter);
     const start = startReadyItems(items);
+    // The reporting chat's card shows it too; a second Start does nothing.
+    expect(await startReadyItems(items)).toEqual({ started: [], failed: [] });
     await expect(call(fixer, "bugs.take", { id })).rejects.toThrow(/starting that bug/);
     finish();
     await start;
     // A failed start frees it, and a taken one is not started from a stale list.
     await expect(call(fixer, "bugs.take", { id })).resolves.toMatchObject({ sessionId: "fixer" });
+    expect(await startReadyItems(items)).toEqual({ started: [], failed: [] });
+    clearReadyItems([id]);
     expect(await startReadyItems(items)).toEqual({ started: [], failed: [] });
     expect(starter).toHaveBeenCalledTimes(1);
     setReadyStarter(null);

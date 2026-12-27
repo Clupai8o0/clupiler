@@ -152,7 +152,13 @@ export async function handleAgentBugs(
         (item) =>
           !item.startedAt && titleKey(item.title) === titleKey(report.title),
       );
-      if (same) return { ...bugView(same), alreadyReported: true };
+      if (same) {
+        const seen = same.from === source.id || seesAllBugs(source, host, project);
+        return {
+          ...(seen ? bugView(same) : { title: report.title, status: "open" }),
+          alreadyReported: true,
+        };
+      }
       // The fix runs as a new chat in MonoCode's project would, not with the
       // reporting session's model or permissions.
       const chat = newDefaultSession(project);

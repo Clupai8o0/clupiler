@@ -119,9 +119,10 @@ export async function startReadyItems(
   const started: string[] = [];
   const failed: { id: string; error: string }[] = [];
   for (const item of items) {
-    // Read again: a session can take an item while earlier ones launch.
+    // Read again: while earlier ones launch, an item can be taken by a session,
+    // removed, or started from the other list that shows it.
     const current = readyItems(item.project).find((row) => row.id === item.id);
-    if (item.startedAt || current?.startedAt) continue;
+    if (!current || current.startedAt || starting.has(item.id)) continue;
     if (!starter) {
       failed.push({ id: item.id, error: "Sessions can't start in this window" });
       continue;

@@ -14738,7 +14738,8 @@ function Workspace({
         const freshRead = isChatAction(payload.action) ||
           (payload.action === "projects.look" && isHabitRun(source.id)) ||
           payload.action === "learn.status" ||
-          payload.action === "learn.pack.read";
+          payload.action === "learn.pack.read" ||
+          payload.action === "bugs.list";
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)
