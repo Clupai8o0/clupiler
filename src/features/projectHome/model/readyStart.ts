@@ -68,8 +68,9 @@ export async function checkedReadyLaunch(
     }
   }
   // Regular sessions set startedBy. A Mono or habit uses the current roster,
-  // including when its original chat is no longer open.
-  if (!launch.sessionPatch?.startedBy && item.from) {
+  // including when its original chat is no longer open. A bug report carries
+  // nothing from its reporter but text, so it starts whoever sent it.
+  if (item.reason !== "bug" && !launch.sessionPatch?.startedBy && item.from) {
     const mono = item.fromMonoId
       ? findMono(item.fromMonoId)
       : monoForSession(item.from) ?? findMono(habitRunMono(item.from) ?? "");

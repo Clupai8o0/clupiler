@@ -183,6 +183,23 @@ describe("ReadyList", () => {
     expect(mockedClear).toHaveBeenCalledWith(["a", "b"]);
   });
 
+  it("leaves a bug report unticked and says which project it came from", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({ id: "a", title: "Suggested work" }),
+            item({ id: "b", title: "Sidebar jumps", reason: "bug", fromProject: "tempo" }),
+          ]}
+        />,
+      );
+    });
+    const ticked = [...container.querySelectorAll<HTMLInputElement>("input")].map((box) => box.checked);
+    expect(ticked).toEqual([true, false]);
+    expect(container.textContent).toContain("Bug report from tempo");
+    expect(container.textContent).toContain("Start 1 session");
+  });
+
   it("shows destination when project differs from homeProject", () => {
     act(() => {
       root.render(

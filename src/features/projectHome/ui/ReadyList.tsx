@@ -20,6 +20,7 @@ import type { ReadyItem, ReadyReason } from "../model/types";
 const REASON_LABEL: Record<ReadyReason, string> = {
   suggested: "Suggested",
   "over-limit": "Over the 4-per-turn limit",
+  bug: "Bug report",
 };
 
 type Props = {
@@ -100,13 +101,17 @@ export function ReadyList({ items, homeProject, onOpenSession }: Props) {
     const fresh = unstarted
       .map((item) => item.id)
       .filter((id) => !seen.current.has(id));
+    // Bug reports arrive on their own from other projects: the user picks them.
+    const reported = new Set(
+      unstarted.filter((item) => item.reason === "bug").map((item) => item.id),
+    );
     for (const id of fresh) seen.current.add(id);
     const freshSet = new Set(fresh);
     const pickFresh = !userToggled.current;
     setPicked((prev) => {
       const next = new Set<string>();
       for (const item of unstarted) {
-        if (prev.has(item.id) || (pickFresh && freshSet.has(item.id))) {
+        if (prev.has(item.id) || (pickFresh && freshSet.has(item.id) && !reported.has(item.id))) {
           next.add(item.id);
         }
       }
@@ -292,7 +297,9 @@ function ReadyRow({
             <p className="mt-0.5 text-[11.5px] leading-snug text-content/50">
               <MetaLine
                 parts={[
-                  REASON_LABEL[item.reason],
+                  item.fromProject
+                    ? `${REASON_LABEL[item.reason]} from ${item.fromProject}`
+                    : REASON_LABEL[item.reason],
                   destination,
                   launchMeta,
                   effort,
