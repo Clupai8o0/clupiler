@@ -1,6 +1,6 @@
 import { projectKey } from "../../../shared/lib/paths";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
-import type { HostCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
+import type { WindowCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
 import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
@@ -28,6 +28,7 @@ type Options = {
     name: string; chats: HubChat[]; rail?: string[]; seen?: (omitted: string[]) => string[];
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
+  archive?: (cwd: string, clients: boolean, signal: AbortSignal) => Promise<Receipt | undefined>;
   load: (id: string, clients: boolean) => Promise<Session | null>;
   runtime: (id: string, published: HostSessionSummary, clients: boolean) => Target | undefined | Promise<Target | undefined>;
   saving: () => boolean;
@@ -100,6 +101,8 @@ export function startPublisher(options: Options) {
   const { signal } = lifetime;
   let sent = new Map<string, PublishedChat>();
   let commandTargets: ReadonlyMap<string, PublishedChat> | undefined;
+  let projectTargets: Map<string, string> | undefined;
+  let archiveVersion = 0;
   let need = new Set<string>();
   let needIcons = new Set<string>();
   const buildLooks = createLooks(changed);
@@ -123,7 +126,21 @@ export function startPublisher(options: Options) {
     options.status({ ...lastSuccess, error: messages[messages.length - 1] });
   }
 
-  async function dispatch(command: HostCommand, key: string): Promise<Receipt | undefined> {
+  async function dispatch(command: WindowCommand, key: string): Promise<Receipt | undefined> {
+    if (command.type === "archiveProject") {
+      // Resolve only an id we published. Never decode a caller's string as a path.
+      const cwd = projectTargets?.get(command.projectId);
+      const result = cwd && await options.archive?.(cwd, clients, signal);
+      if (!result) return { accepted: false, error: "Open it on the Mac" };
+      if (result.accepted) {
+        recordReceipt(key, result);
+        // No pre-archive snapshot may land after node.ack and look like a restore.
+        archiveVersion++;
+        changed();
+        await sending?.catch(() => {});
+      }
+      return result;
+    }
     const mapped = phoneCommand(command);
     if (!mapped || !("sessionId" in command)) {
       return { accepted: false, error: "Open it on the Mac" };
@@ -162,7 +179,7 @@ export function startPublisher(options: Options) {
     }
   }
 
-  async function receiptFor(command: HostCommand): Promise<Receipt | undefined> {
+  async function receiptFor(command: WindowCommand): Promise<Receipt | undefined> {
     const key = JSON.stringify([machineId, nodeId, command.commandId]);
     try {
       // A redelivered approval can arrive after its turn or runtime is gone.
@@ -185,7 +202,7 @@ export function startPublisher(options: Options) {
   async function poll() {
     polling = true;
     let delay = 0;
-    let pending: HostCommand[] = [];
+    let pending: WindowCommand[] = [];
     let pendingReceipt: Receipt | undefined;
     while (!signal.aborted) {
       let method = "node.commands";
@@ -193,7 +210,7 @@ export function startPublisher(options: Options) {
         if (!pending.length) {
           const result = await request(machineId, method, {
             nodeId, timeoutMs: 25_000,
-          }) as { commands: HostCommand[] };
+          }) as { commands: WindowCommand[] };
           if (signal.aborted) return;
           if (!Array.isArray(result.commands)) throw new Error("Invalid command list");
           pending = [...result.commands];
@@ -267,6 +284,7 @@ export function startPublisher(options: Options) {
       const leaving = retiring.get(machineId);
       if (leaving) await leaving;
       if (signal.aborted) return;
+      const version = archiveVersion;
       const { name, chats, rail = [], seen } = await options.read(clients);
       computer = name;
       const entries = new Map<string, HubEntry>();
@@ -363,6 +381,10 @@ export function startPublisher(options: Options) {
       }
       // A restarted Mac can receive commands for chats already on the hub
       // before its first receipt. After that only accepted publishes change targets.
+      if (version !== archiveVersion) return;
+      const targets = new Map(looks.map(({ cwd }) => [encodeURIComponent(projectKey(cwd)), cwd]));
+      for (const { id, cwd } of projects) targets.set(id, cwd);
+      projectTargets ??= targets;
       commandTargets ??= next;
       if (!polling) void poll();
       lastAttempt = Date.now();
@@ -379,6 +401,7 @@ export function startPublisher(options: Options) {
         dirty = true;
       }
       commandTargets = sent;
+      projectTargets = targets;
       options.onPublished?.(sent);
       waiting = new Map(ordered.filter(chat => deferred.has(chat.row.id)).map((chat, i) => [chat.row.id, i]));
       const requested = result.need.filter(id => sent.has(id));

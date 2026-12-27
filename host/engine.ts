@@ -502,7 +502,7 @@ export class HostEngine {
       throw new Error("Project path is not a directory");
     const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin, Date.now());
     const back = this.missing.delete(project.id);
-    if (added || back || this.mirror.removedAt[project.id] !== undefined) this.listsChanged();
+    if (added || back || this.mirror.removalTime(project.id) !== undefined) this.listsChanged();
     return project;
   }
 
@@ -586,16 +586,16 @@ export class HostEngine {
 
   async phoneProjects(): Promise<HostProject[]> {
     const projects = this.store.projects();
-    const removed = this.mirror.removedAt;
-    const activity = Object.keys(removed).length ? this.store.projectActivity() : undefined;
     const exists = await Promise.all(projects.map(async ({ id, cwd }) => {
       const found = await stat(cwd).then(info => info.isDirectory(), () => false);
       // At once: it can be opened again while the other folders are looked up.
       if (!found) this.missing.add(id);
       return found;
     }));
-    return projects.filter(({ id, createdAt }, i) => {
-      if (!exists[i]) return false;
+    const removed = this.mirror.removedAt;
+    const activity = Object.keys(removed).length ? this.store.projectActivity() : undefined;
+    const windows = this.store.windowProjects().filter(({ id }) => this.mirror.windowSummaries(id).length);
+    return projects.filter((_, i) => exists[i]).concat(windows).filter(({ id, createdAt }) => {
       const at = removed[id];
       return at === undefined || (createdAt ?? 0) > at || (activity?.get(id) ?? 0) > at ||
         this.mirror.windowSummaries(id).some(chat => chat.updatedAt > at);
@@ -684,7 +684,7 @@ export class HostEngine {
     this.revisions.set(value.session.id, value.revision);
     // The list shows each session's summary; any change in it but the
     // revision and time stamp (status, title, needs-you, draft ...) is a list change.
-    const removed = this.mirror.removedAt[value.projectId];
+    const removed = this.mirror.removalTime(value.projectId);
     if (!previous || listKey(previous) !== listKey(value) ||
       (removed !== undefined && previous.updatedAt <= removed && value.updatedAt > removed)) {
       this.listRevision++;

@@ -31,6 +31,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "phones.machines": "read",
 
   "commands.dispatch": "chat",
+  "projects.archive": "chat",
   "sessions.update": "chat",
   "attachments.upload": "chat",
   "sync.put": "chat",
@@ -342,6 +343,16 @@ export class PhoneAccess {
       throw new NotAllowed("This can only be done on the computer");
     }
     const { projectId, sessionId } = params;
+    if (method === "projects.archive") {
+      // The handler selects from the phone's current list. A missing or hidden
+      // id is an already absent row, including after a successful first call.
+      if (typeof projectId !== "string" || !projectId.trim() || projectId.length > MAX_PATH ||
+        /[/\\\0]/.test(projectId) || typeof params.commandId !== "string" || !params.commandId.trim() ||
+        Object.keys(params).some(key => key !== "projectId" && key !== "commandId")) {
+        throw new Error("Invalid request");
+      }
+      return params;
+    }
     // The methods turn these into text, so a list with one id would slip past
     // the checks below.
     for (const value of [projectId, sessionId, params.cwd, params.worktreeCwd, params.path, params.folder]) {

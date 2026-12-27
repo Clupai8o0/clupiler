@@ -595,6 +595,22 @@ class FakePhoneModel(
         openSession(SessionSummary(chat.row.id, chat.row.projectId, chat.row.title, chat.row.harness, chat.row.model))
     }
 
+    override fun archiveProject(project: FeedProject)
+    {
+        val before = feed.value
+        fun belongs(chat: FeedChat) = chat.machineId == project.machineId && chat.row.projectId == project.project.id
+        when {
+            project.offline -> showNotice("Open MonoCode on ${project.machine} to archive this project")
+            (before.working + before.needsYou).any { belongs(it) && it.row.running } ->
+                showNotice("A chat is still running in this project")
+            else -> feed.value = before.copy(
+                projects = before.projects.filterNot { it.id == project.id },
+                needsYou = before.needsYou.filterNot(::belongs),
+                earlier = before.earlier.filterNot(::belongs),
+            )
+        }
+    }
+
     override fun openProject(project: FeedProject)
     {
         reach(project.machineId, project.machine, project.offline)

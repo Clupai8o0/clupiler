@@ -872,6 +872,11 @@ class RealPhoneModel(
         }
     }
 
+    override fun archiveProject(project: FeedProject)
+    {
+        board?.archive(project)
+    }
+
     override fun openProject(project: FeedProject)
     {
         if (switchTo(project.machineId, screen.value)) {

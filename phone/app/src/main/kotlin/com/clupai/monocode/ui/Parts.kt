@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -82,16 +83,22 @@ fun Modifier.tap(
     enabled: Boolean = true,
     role: Role? = Role.Button,
     label: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier
 {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.97f else 1f, tween(120), label = "press")
-    return graphicsLayer {
+    val scaled = graphicsLayer {
         scaleX = scale
         scaleY = scale
-    }.clickable(source, indication = null, enabled = enabled, onClickLabel = label, role = role, onClick = onClick)
+    }
+    if (onLongClick == null) {
+        return scaled.clickable(source, indication = null, enabled = enabled, onClickLabel = label, role = role, onClick = onClick)
+    }
+    return scaled.combinedClickable(source, indication = null, enabled = enabled, onClickLabel = label, role = role,
+        onLongClick = onLongClick, onClick = onClick)
 }
 
 /** A tap on a row as wide as the page: the whole row lights up under the finger. */

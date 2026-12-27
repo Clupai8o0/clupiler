@@ -1,0 +1,41 @@
+# Debug demo only. No real project is selected.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- tapOn:
+    id: "tab-projects"
+- assertVisible:
+    id: "project-proj-monocode"
+- longPressOn:
+    id: "project-proj-monocode"
+- tapOn: "Archive"
+- assertVisible: "Archive monocode\\?"
+- tapOn: "Archive"
+- assertVisible: "A chat is still running in this project"
+- assertVisible:
+    id: "project-proj-monocode"
+- scrollUntilVisible:
+    element:
+      id: "project-proj-yap"
+    direction: DOWN
+- longPressOn:
+    id: "project-proj-yap"
+- tapOn: "Archive"
+- assertVisible: "Archive yap\\?"
+- assertVisible: "Its chats are kept\\. You can bring it back on the Mac\\."
+- tapOn: "Cancel"
+- assertVisible:
+    id: "project-proj-yap"
+- longPressOn:
+    id: "project-proj-yap"
+- tapOn: "Archive"
+- assertVisible: "Archive yap\\?"
+- tapOn: "Archive"
+- extendedWaitUntil:
+    notVisible:
+      id: "project-proj-yap"
+    timeout: 5000
+- assertVisible:
+    id: "projects-list"

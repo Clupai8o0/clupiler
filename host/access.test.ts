@@ -408,6 +408,11 @@ it("never shows a hidden folder, however it is reached", async () => {
       if (need === "never" || ["environment.describe", "projects.list", "sync.get", "sync.put", "devices.revokeSelf"].includes(method)) continue;
       // These name a folder or a terminal instead.
       if (need === "full" && method !== "terminal.open") continue;
+      if (method === "projects.archive") {
+        // An absent project is already off the list.
+        expect(await call(method, { projectId: id, commandId: id })).toEqual({ status: 200, result: { ok: true } });
+        continue;
+      }
       const answer = await call(method, { projectId: id, sessionId: visible, path: "note.txt" });
       expect(answer, `${name}: ${method}`).toMatchObject({ status: 400, error: "Project is not registered on this machine" });
     }
@@ -447,6 +452,13 @@ it("shows client projects only to a phone that may see them, and never a folder 
   for (const [method, need] of Object.entries(PHONE_NEEDS)) {
     if (need === "never" || ["environment.describe", "projects.list", "sync.get", "sync.put", "devices.revokeSelf"].includes(method)) continue;
     if (need === "full" && method !== "terminal.open") continue;
+    if (method === "projects.archive") {
+      const missing = await call(method, { projectId: "missing", commandId: "missing" });
+      expect(await call(method, { projectId: project.id, commandId: "client" })).toEqual(missing);
+      expect(await sees(method, { projectId: hidden.id, commandId: "hidden" })).toEqual(missing);
+      expect((await sees("projects.list")).result).toMatchObject([{ id: project.id }]);
+      continue;
+    }
     const ask = { projectId: project.id, path: "note.txt", query: "note", ...size, known: {}, timeoutMs: 0 };
     expect(await call(method, ask), method).toMatchObject({ status: 400, error: "Project is not registered on this machine" });
     expect((await sees(method, ask)).error, method).not.toBe("Project is not registered on this machine");

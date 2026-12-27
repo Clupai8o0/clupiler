@@ -13,6 +13,7 @@ import { isChatAction, type ChatSummary } from "../features/agent-app/model/agen
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
+import { archiveFromPhone } from "../features/phoneHub/model/projectArchive";
 import type { QueueCommand } from "../features/phoneHub/model/publisher";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
 import { useMachineUpkeep } from "../features/connections/model/machineUpkeep";
@@ -1023,7 +1024,7 @@ import {
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
-import { localFolderFor, rememberRailProject } from "../features/connections/model/localEngineProjects";
+import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1515,7 +1516,7 @@ function Workspace({
   );
   const [recents, setRecents] = useState(() =>
     resumed?.projectCwd && looksLikeProject(resumed.projectCwd)
-      ? rememberRailProject(resumed.projectCwd)
+      ? resumeRailProject(resumed.projectCwd)
       : loadRecents(),
   );
   const [seed] = useState(() => {
@@ -3518,7 +3519,7 @@ function Workspace({
       .then((cwd) => {
         if (!looksLikeProject(cwd)) return;
         setProjectCwd(cwd);
-        setRecents((prev) => (prev.length > 0 ? prev : rememberRailProject(cwd)));
+        setRecents((prev) => (prev.length > 0 ? prev : resumeRailProject(cwd)));
         setSessions((prev) =>
           prev.map((s) => (s.cwd === "~" ? { ...s, cwd } : s)),
         );
@@ -11749,7 +11750,15 @@ function Workspace({
     },
     [sessionState, onMoveQueuedMessage, onSteerQueuedMessage],
   );
-  usePhoneHub(sessionState, history, recents, loadedProjects, !windowTransfer, dispatchWindowQueue);
+  const archivePhoneProject = useCallback(
+    (path: string) => archiveFromPhone(path, [...sessionState.snapshot(), ...windowRuns.values()], onRemoveProject),
+    [sessionState, windowRuns, onRemoveProject],
+  );
+  const phoneRail = useMemo(
+    () => [...collectRailProjects(recents, localFolderFor(projectCwd), []).values()],
+    [recents, projectCwd],
+  );
+  usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject);
 
   const onResumeQueue = useCallback(
     (sessionId: string) => {

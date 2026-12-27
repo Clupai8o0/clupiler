@@ -101,7 +101,7 @@ export type ProjectLook = { color: string; sprite: string; icon?: string };
 export type PublishedLook = ProjectLook & { cwd: string; name?: string; offRail?: true };
 export type PublishReceipt = { need: string[]; needIcons?: string[]; clients?: true };
 /** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
-export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number; look?: ProjectLook };
+export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number; look?: ProjectLook; offRail?: true };
 
 /** What a phone connected through a relay may do besides reading. `full`: also add projects and use the terminal.
  * `clients`: also see this machine's client projects. Full control doesn't include it. */
@@ -359,6 +359,10 @@ export function applySessionSync(
     },
   };
 }
+/** Only carried by node.commands. The window resolves its own published id. */
+export type ArchiveProjectCommand = { type: "archiveProject"; commandId: string; projectId: string };
+export type WindowCommand = HostCommand | ArchiveProjectCommand;
+
 export type HostCommand =
   | {
       type: "create";

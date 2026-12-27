@@ -10,6 +10,7 @@ import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MachineChats
 import com.clupai.monocode.core.PhoneRight
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -238,6 +239,29 @@ internal class ChatBoard(
     /** Null until they were read once. */
     fun projects(machineId: String): List<HostProject>? =
         entries.firstOrNull { it.machine.id == machineId }?.feed?.state?.value?.projects
+
+    fun archive(project: FeedProject)
+    {
+        val entry = entries.firstOrNull { it.machine.id == project.machineId } ?: return
+        val row = entry.feed.state.value?.projects?.find { it.id == project.project.id } ?: return
+        if (!running || entry.feed.link.value != Link.Online || row.machine?.online == false) {
+            failed("Open MonoCode on ${project.machine} to archive this project")
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                entry.feed.archive(row.id)
+            } catch (error: HostError) {
+                if (entries.any { it.feed === entry.feed }) {
+                    failed(if (error is HostError.Remote && error.message in ChatFeed.UNKNOWN_METHOD) {
+                        "Update MonoCode on ${project.machine} to archive from the phone"
+                    } else {
+                        error.message ?: "Could not archive this project"
+                    })
+                }
+            }
+        }
+    }
 
     fun approve(chat: FeedChat, decision: Decision)
     {

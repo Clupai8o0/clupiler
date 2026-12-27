@@ -3,9 +3,10 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import type { HostCommand, RemoteMachine } from "../../connections/model/protocol";
+import type { HostCommand, RemoteMachine, WindowCommand } from "../../connections/model/protocol";
 import { rememberRemoteProject } from "../../connections/model/remoteProjects";
-import { savePinnedProjects } from "../../projects/model/recents";
+import { archiveProject, loadArchivedProjects, loadRecents, rememberProject, savePinnedProjects } from "../../projects/model/recents";
+import { archiveFromPhone } from "./projectArchive";
 import { notifyTabGroupLogosChanged, saveTabGroupLabel } from "../../workspace/model/tabGroups";
 import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
 import type { TurnSink } from "../../sessions/runtime/runtimeTypes";
@@ -42,10 +43,12 @@ let machines: RemoteMachine[];
 let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; name?: string }[]; seen?: string[] }[];
 let failNextPublish: boolean;
 let aliases: Set<string>;
-let deliver: (result: { commands: HostCommand[] }) => void;
+let deliver: (result: { commands: WindowCommand[] }) => void;
 const dispatchQueue = vi.fn(() => ({ accepted: true }));
+const remove = vi.fn((path: string, _options: { purgeData: false }) => archiveProject(path));
+const archive = (path: string) => archiveFromPhone(path, store.snapshot(), remove);
 function Workspace() {
-  usePhoneHub(store, history, recents, loaded, true, dispatchQueue);
+  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive);
   return createElement(PhoneHubSettings, { machines, loaded: true });
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
@@ -180,6 +183,53 @@ it("routes only queue actions to a Grok window once and rechecks its folder befo
     deliver({ commands: [{ ...now, commandId: "private" }] });
   });
   expect(dispatchQueue).toHaveBeenCalledTimes(2);
+});
+
+it("archives a published project through the rail once, keeps history off the wire and allows restore", async () => {
+  rememberProject(row.cwd);
+  await render();
+  await click();
+  const command = { type: "archiveProject", commandId: "archive", projectId: encodeURIComponent(row.cwd) } as const;
+  await act(async () => {
+    deliver({ commands: [command, command] });
+    await vi.advanceTimersByTimeAsync(1100);
+  });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(row.cwd, { purgeData: false });
+  expect(loadArchivedProjects()).toMatchObject([{ path: row.cwd }]);
+  expect(loadRecents()).toEqual([]);
+  expect(history).toEqual([row]);
+  expect(publications.at(-1)?.sessions.some(item => item.summary.cwd === row.cwd)).toBe(false);
+  expect(publications.at(-1)?.looks.some(item => item.cwd === row.cwd)).toBe(false);
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: "hub", method: "node.ack", params: {
+      nodeId: publications[0].nodeId, commandId: "archive", receipt: { accepted: true },
+    },
+  });
+  await act(async () => {
+    rememberProject(row.cwd);
+    store.update([chat]);
+    await vi.advanceTimersByTimeAsync(16000);
+  });
+  expect(publications.at(-1)?.sessions.some(item => item.summary.cwd === row.cwd)).toBe(true);
+});
+
+it("archives a rail-only pin but refuses unpublished paths, changed aliases and a chat that started since publish", async () => {
+  savePinnedProjects(["/pin"]);
+  await render();
+  await click();
+  aliases.add(saved.cwd);
+  store.update([{ ...chat, busy: true }]);
+  await act(async () => {
+    deliver({ commands: ["/not-published", saved.cwd, row.cwd, "/pin"].map((cwd, i) =>
+      ({ type: "archiveProject", commandId: String(i), projectId: encodeURIComponent(cwd) })) });
+  });
+  expect(remove).toHaveBeenCalledExactlyOnceWith("/pin", { purgeData: false });
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: "hub", method: "node.ack", params: {
+      nodeId: publications[0].nodeId, commandId: "2",
+      receipt: { accepted: false, error: "A chat is still running in this project" },
+    },
+  });
 });
 
 it("does no hub work until this Mac is switched on", async () => {

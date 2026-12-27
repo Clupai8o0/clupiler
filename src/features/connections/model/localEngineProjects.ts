@@ -9,6 +9,7 @@ import {
 } from "../../sessions/model/sessionFolders";
 import {
   isRemoteProjectPath,
+  loadArchivedProjects,
   loadRecents,
   rememberProject,
   replaceProjectPath,
@@ -74,7 +75,8 @@ export async function mergeLocalEngineProjects(
       const target = existing ?? project.cwd;
       mergeSessionFolders(key, target);
       replaceProjectPath(key, target);
-    } else if (fresh.has(project.id) && !existing) {
+    } else if (fresh.has(project.id) && !existing && !project.offRail &&
+      !loadArchivedProjects().some(item => sameProjectPath(item.path, project.cwd))) {
       rememberProject(project.cwd);
       added.push(project.cwd);
     }
@@ -134,6 +136,14 @@ export function rememberRailProject(path: string): RecentProject[] {
   if (folder !== path && !loadRecents().some((recent) => sameProjectPath(recent.path, folder)))
     guessed.add(pathKey(folder));
   return rememberProject(folder);
+}
+
+/** Restoring the old workspace at launch must not undo another desktop's archive. */
+export function resumeRailProject(path: string): RecentProject[] {
+  const folder = localFolderFor(path);
+  return loadArchivedProjects().some(item => sameProjectPath(item.path, folder))
+    ? loadRecents()
+    : rememberRailProject(path);
 }
 
 /** Moves the old entry's session folders under the local folder, merging
