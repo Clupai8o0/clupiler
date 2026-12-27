@@ -432,8 +432,9 @@ export function withProjectRule(
   change: Partial<OperatorProjectRule>,
 ): OperatorPolicy {
   const key = pathKey(path);
+  // A rule kept under another letter case applies here too; start from it.
   const rule = Object.fromEntries(
-    Object.entries({ ...policy.projects[key], ...change }).filter(
+    Object.entries({ ...ruleFor(policy, path), ...change }).filter(
       ([, value]) => value !== undefined,
     ),
   );
@@ -444,6 +445,24 @@ export function withProjectRule(
     delete projects[key];
   }
   return { ...policy, projects };
+}
+
+/**
+ * A copy of the policy with a project made private (`client`) or not. The
+ * project keeps no rule of its own when its folder already gives the answer,
+ * so it goes on following that folder. `isClient` is the same check the walls
+ * use, so a project that is private through a linked folder can be opened up.
+ */
+export async function withProjectPrivate(
+  policy: OperatorPolicy,
+  path: string,
+  on: boolean,
+  isClient: (policy: OperatorPolicy, path: string) => Promise<boolean>,
+): Promise<OperatorPolicy> {
+  const inherited = withProjectRule(policy, path, { client: undefined });
+  return (await isClient(inherited, path)) === on
+    ? inherited
+    : withProjectRule(policy, path, { client: on });
 }
 
 // Re-exported so callers and tests use the same path comparison.

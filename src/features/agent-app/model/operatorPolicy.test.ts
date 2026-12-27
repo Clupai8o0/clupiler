@@ -7,6 +7,7 @@ import {
   parseOperatorPolicy,
   reachableProjects,
   withCanonicalPaths,
+  withProjectPrivate,
   withProjectRule,
   type OperatorPolicy,
 } from "./operatorPolicy";
@@ -306,5 +307,52 @@ describe("operatorVerifyCommand", () => {
       projects: { "//Server/Share/Repo": { verifyCommand: "npm test" } },
     };
     expect(await operatorVerifyCommand(unc, "\\\\?\\UNC\\Server\\Share\\Repo\\", () => "/none")).toBe("npm test");
+  });
+});
+
+describe("making a project private", () => {
+  const isClient = async (policy: OperatorPolicy, path: string) =>
+    operatorProject(policy, path).client;
+  const policy: OperatorPolicy = {
+    version: 1,
+    clientFolders: ["/work/clients"],
+    projects: { "/code/App": { verifyCommand: "npm test" } },
+  };
+
+  it("sets and clears a rule for a project outside every private folder", async () => {
+    const on = await withProjectPrivate(policy, "/code/site", true, isClient);
+    expect(on.projects["/code/site"]).toEqual({ client: true });
+    const off = await withProjectPrivate(on, "/code/site", false, isClient);
+    expect(off.projects["/code/site"]).toBeUndefined();
+  });
+
+  it("opens up one project inside a private folder, then follows the folder again", async () => {
+    const off = await withProjectPrivate(policy, "/work/clients/acme", false, isClient);
+    expect(off.projects["/work/clients/acme"]).toEqual({ client: false });
+    const on = await withProjectPrivate(off, "/work/clients/acme", true, isClient);
+    expect(on.projects["/work/clients/acme"]).toBeUndefined();
+    expect(operatorProject(on, "/work/clients/acme").client).toBe(true);
+  });
+
+  it("writes an explicit rule when a linked folder still makes the project private", async () => {
+    const linked = async (next: OperatorPolicy, path: string) =>
+      next.projects[path]?.client ?? true;
+    const off = await withProjectPrivate(policy, "/tmp/acme", false, linked);
+    expect(off.projects["/tmp/acme"]).toEqual({ client: false });
+  });
+
+  it("keeps the rest of a rule stored under another letter case", async () => {
+    const on = await withProjectPrivate(policy, "/code/app", true, isClient);
+    expect(operatorProject(on, "/code/app")).toMatchObject({
+      client: true,
+      verifyCommand: "npm test",
+    });
+    const off = await withProjectPrivate(
+      { ...policy, projects: { "/code/App": { client: true } } },
+      "/code/app",
+      false,
+      isClient,
+    );
+    expect(operatorProject(off, "/code/app").client).toBe(false);
   });
 });
