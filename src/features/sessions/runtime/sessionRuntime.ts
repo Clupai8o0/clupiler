@@ -288,10 +288,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   }
 
   function prepend(messages: readonly QueuedMessage[]): QueuedMessage[] {
-    return [...messages, ...state.queue].sort(
-      (a, b) =>
-        (frontOrder.get(a.id) ?? Infinity) - (frontOrder.get(b.id) ?? Infinity),
-    );
+    // Place each one after earlier submissions, wherever a move left those.
+    // Sorting the whole queue would undo the move.
+    const queue = [...state.queue];
+    const rank = (message: QueuedMessage) => frontOrder.get(message.id) ?? Infinity;
+    for (const message of [...messages].reverse()) {
+      let at = queue.length;
+      while (at && rank(queue[at - 1]) >= rank(message)) at--;
+      queue.splice(at, 0, message);
+    }
+    return queue;
   }
 
   /** Starts the first message that is not held, unless it is being edited. */
@@ -910,7 +916,6 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         } else if (command.type === "queue.move") {
           const visibleQueue = moveQueuedMessage(state.visibleQueue ?? queue, message, command.index);
           const waiting = new Set(queue.map(m => m.id));
-          frontOrder.clear();
           change({ queue: visibleQueue.filter(m => waiting.has(m.id)), visibleQueue }, "queue message moved");
         } else {
           queue.splice(index, 1);

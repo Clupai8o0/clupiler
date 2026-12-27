@@ -8791,6 +8791,7 @@ function Workspace({
         if (!mono) {
           change(session => selectQueuedSteer(session, message));
         }
+        let scheduled = false;
         const sending = deliverQueuedFollowUp({
           message,
           selected: !mono,
@@ -8844,6 +8845,7 @@ function Workspace({
             );
           },
           deferred: () => {
+            scheduled = true;
             clearSteering(sessionId);
             change((session) => ({
               ...(mono ? session : sendQueuedNext(session, message)),
@@ -8863,7 +8865,8 @@ function Workspace({
           },
         });
         if (mono) return sending;
-        return sending.finally(() => change(session =>
+        // Running next is a success too: a phone must not offer to send it again.
+        return sending.then(sent => sent || scheduled).finally(() => change(session =>
           session.sendingQueuedMessageId === message.id ? { ...session, sendingQueuedMessageId: undefined } : session,
         ));
       }

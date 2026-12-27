@@ -1096,7 +1096,9 @@ export class HostEngine {
             value = { ...value, session: moveQueued(value.session, message, "up") };
           } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message) ||
             (active.providerStart != null && !this.work.pendingTurn(sessionId))) {
-            value = { ...value, session: moveQueued(value.session, { ...message, error: undefined }, 0) };
+            const session = moveQueued(value.session, { ...message, error: undefined }, 0);
+            // Choosing a message releases a held queue once this turn ends well.
+            value = { ...value, session: active ? { ...session, queueStatus: "active" } : session };
           } else {
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
             effect = saved => this.steer(active, saved, provider, message);
@@ -1578,9 +1580,12 @@ export class HostEngine {
         // change the queue. Only the end of a turn starts the grace period.
         await this.finishSteers(active);
         // Keep even wakes that ended before the send. Iteration also picks
-        // up turns that join while an earlier one is still settling.
-        for (const joined of active.joined) {
-          if (active.cancelled || this.closing || active.persistenceFailed) break;
+        // up turns that join while an earlier one is still settling, and
+        // waits for approvals that a background job still needs.
+        for (let i = 0; !active.cancelled && !this.closing && !active.persistenceFailed; i++) {
+          if (i === active.joined.length) this.work.carryRequests(session.id);
+          const joined = active.joined[i];
+          if (!joined) break;
           onTurnResult(await joined.done);
         }
         error ??= active.error;

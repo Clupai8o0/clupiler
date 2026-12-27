@@ -12,11 +12,19 @@ type Sink = (event: HarnessEvent) => void;
 export type ProviderTurn = { origin: ProviderTurnOrigin; done: Promise<ProviderTurnResult> };
 type Turn = ProviderTurn & { end: (result: ProviderTurnResult) => void };
 
+function pendingTurn(origin: ProviderTurnOrigin): Turn {
+  let end!: Turn["end"];
+  const done = new Promise<ProviderTurnResult>(resolve => { end = resolve; });
+  return { origin, done, end };
+}
+
 type Process = {
   provider: HostProvider;
   runId: string;
   jobs: AgentJob[];
   turns: Turn[];
+  /** Approvals and questions nobody has answered yet. */
+  requests: Set<number>;
   input?: { ids: Set<number>; sink: Sink; end: Turn["end"] };
   stream?: { sink: Sink; end: "message.completed" | "reasoning.completed" };
   awaitingWake?: boolean;
@@ -52,6 +60,15 @@ export class BackgroundWork {
     return this.processes.get(id)?.turns.at(-1);
   }
 
+  /** A background job can ask just before the turn ends. Settling would drop
+   * the question and leave the job waiting, so hold the run until the answer. */
+  carryRequests(id: string) {
+    const process = this.processes.get(id);
+    if (!process?.provider.watchSession || !process.jobs.length || process.input || !process.requests.size) return;
+    const turn = pendingTurn("follow-up");
+    process.input = { ids: new Set(process.requests), sink: this.begin(id, turn), end: turn.end };
+  }
+
   /** A job can finish during a send. Give Claude the same chance to wake
    * after that send settles as it gets when the job finishes while idle. */
   keepAlive(id: string): boolean {
@@ -71,7 +88,7 @@ export class BackgroundWork {
   start(id: string, run: { runId: string; sendEnded?: boolean }, provider: HostProvider, deliver: Sink) {
     const { runId } = run;
     const previous = this.processes.get(id);
-    const process: Process = previous ?? { provider, runId, jobs: [], turns: [] };
+    const process: Process = previous ?? { provider, runId, jobs: [], turns: [], requests: new Set() };
     process.runId = runId;
     this.processes.set(id, process);
     const update = (jobs: AgentJob[]) => {
@@ -91,6 +108,8 @@ export class BackgroundWork {
         this.forget(id);
         this.changed(id);
       }
+      if (event.type === "approval.requested" || event.type === "question.asked") process.requests.add(event.requestId);
+      if (event.type === "approval.resolved" || event.type === "question.resolved") process.requests.delete(event.requestId);
       // A background request can resolve on a real wake's stream. It has
       // no turnEnded of its own, so keep it off the provider's turn stack.
       const input = process.input;
@@ -117,13 +136,11 @@ export class BackgroundWork {
         return process.input.sink;
       }
       clearTimeout(process.timer);
-      let end!: Turn["end"];
-      const done = new Promise<ProviderTurnResult>(resolve => { end = resolve; });
-      const turn = { origin, done, end };
+      const turn = pendingTurn(origin);
       try {
         const sink = this.begin(id, turn);
         if (requestId != null) {
-          process.input = { ids: new Set([requestId]), sink, end };
+          process.input = { ids: new Set([requestId]), sink, end: turn.end };
           return sink;
         }
         process.awaitingWake = false;

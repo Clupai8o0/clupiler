@@ -481,6 +481,19 @@ it("releases an unexpired move in the same chat as soon as its file send settles
   await move;
 });
 
+it("keeps a file once this computer's window has its path, even without an answer", async () => {
+  const { window, phone, folder, store } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  void phone("commands.dispatch", {
+    type: "send", commandId: "crash", sessionId: "node:here:chat", text: "", attachments: [photo],
+  }).catch(() => {});
+  await window("node.commands", { nodeId: "here", timeoutMs: 0 });
+  expect(await window("node.attachment", { nodeId: "here", commandId: "crash", id: photo.id }))
+    .toMatchObject({ path: expect.any(String) });
+  expect(readFileSync(join(store.attachmentDir, photo.id + ".sent"), "utf8")).toBe("");
+});
+
 it("does not turn an undelivered file into a success after the phone times out", async () => {
   vi.useFakeTimers();
   const { window, phone, folder } = setup();

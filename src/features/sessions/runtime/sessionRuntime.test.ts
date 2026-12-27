@@ -286,6 +286,38 @@ describe("SessionRuntime", () => {
     expect(h.turns[1].request.id).toBe("s1");
     expect(h.ids()).toEqual(["s2", "normal"]);
   });
+
+  it("keeps missed steers in order when another message moves up between their answers", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("s1", "steer");
+    h.send("s2", "steer");
+    h.send("x", "queue");
+    h.send("y", "queue");
+    h.steers[0].reject(new TurnNotReadyError("ended"));
+    await flush();
+    h.runtime.dispatch({ type: "queue.move", id: "y", index: "up" });
+    h.steers[1].reject(new TurnNotReadyError("ended"));
+    await flush();
+    expect(h.ids()).toEqual(["s1", "s2", "y", "x"]);
+  });
+
+  it("does not undo a move when a later steer misses", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("s1", "steer");
+    h.send("s2", "steer");
+    h.send("x", "queue");
+    h.steers[0].reject(new TurnNotReadyError("ended"));
+    await flush();
+    h.runtime.dispatch({ type: "queue.move", id: "x", index: 0 });
+    h.steers[1].reject(new TurnNotReadyError("ended"));
+    await flush();
+    expect(h.ids()).toEqual(["x", "s1", "s2"]);
+  });
+
   it("keeps an unexpected steer error available and pauses the queue", async () => {
     const h = setup();
     h.send("a");

@@ -303,6 +303,46 @@ describe("phone background jobs", () => {
     ]);
   });
 
+  it.each(["send", "wake"])("keeps a background job's approval that arrives just before a %s ends", async kind => {
+    const { engine, store, id, send, turns, watcher, provider } = await parked();
+    let emit;
+    if (kind === "send") {
+      send("second");
+      await setImmediate();
+      emit = turns[1].input.onEvent;
+    } else {
+      emit = watcher.turnStarted("job");
+    }
+    emit({ type: "approval.requested", requestId: 7, title: "Run" });
+    if (kind === "send") turns[1].finish();
+    else watcher.turnEnded({ status: "completed" });
+    await setImmediate();
+    const { runId } = store.session(id);
+    expect(engine.session(id)).toMatchObject({ status: "running" });
+    engine.command({ type: "approve", sessionId: id, commandId: "allow", runId, requestId: 7, decision: "allow" });
+    expect(provider.approve).toHaveBeenCalledWith(id, 7, "allow");
+    turns.at(-1)!.input.onEvent({ type: "approval.resolved", requestId: 7, decision: "allow" });
+    await setImmediate();
+    expect(store.session(id).status).toBe("idle");
+    expect(provider.stop).not.toHaveBeenCalled();
+  });
+
+  it("releases a held queue when a waiting command is chosen during a wake", async () => {
+    const { engine, id, store, turns, send, watcher } = await parked();
+    watcher.turnStarted("job");
+    send("later");
+    send("/review");
+    watcher.turnEnded({ status: "failed", error: "Bad job" });
+    await setImmediate();
+    expect(store.session(id).session.queueStatus).toBe("paused");
+    watcher.turnStarted("job");
+    engine.command({ type: "sendQueued", sessionId: id, commandId: "now", messageId: "/review" });
+    watcher.turnEnded({ status: "completed" });
+    await setImmediate();
+    await setImmediate();
+    expect(turns.map(t => t.input.text)).toEqual(["first", "/review"]);
+  });
+
   it.each(["failed", "interrupted"] as const)("holds the queue when a joined turn %s", async status => {
     const { id, store, turns, send, watcher } = await parked();
     send("second");

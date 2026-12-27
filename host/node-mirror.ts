@@ -732,6 +732,9 @@ export class NodeMirror {
     }
     if (this.nodes.get(nodeId)?.here) {
       const [local] = resolveAttachments(this.store, [file]);
+      // The window saves this path before it acknowledges. A crash in between
+      // must not let the cleanup delete a file that its message points at.
+      keepUploads(this.store, [file]);
       return { path: local.path, size: file.size };
     }
     return readUpload(this.store, file, params.offset);
