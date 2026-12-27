@@ -374,6 +374,15 @@ export async function runSmokeStep(
         target.dispatchEvent(new Event("scroll"));
         return { ok: true, ms: ctx.now() - started };
       }
+      case "select": {
+        const target = document.querySelector(step.selector);
+        if (target) window.getSelection()?.selectAllChildren(target);
+        return {
+          ok: target !== null,
+          ms: ctx.now() - started,
+          ...(target ? {} : { error: `select target not found: ${step.selector}` }),
+        };
+      }
       case "wait":
         await ctx.sleep(step.ms);
         return { ok: true, ms: step.ms };

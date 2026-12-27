@@ -1,6 +1,18 @@
-import { FilePlusCorner, MessageSquarePlus } from "../../../shared/ui/icons";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  FilePlusCorner,
+  MessageSquarePlus,
+  Terminal,
+} from "../../../shared/ui/icons";
+import {
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Popover } from "../../../shared/ui/Popover";
+import { selectedCommand } from "../../terminal/model/terminalCommand";
+import { AddToTerminalContext } from "../../terminal/ui/AddToTerminalButton";
 import { type TranscriptSelection } from "../model/transcriptSelection";
 
 type Props = {
@@ -18,6 +30,7 @@ export function TranscriptSelectionMenu({
 }: Props) {
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
+  const addToTerminal = useContext(AddToTerminalContext);
 
   // Scrolling or resizing moves the text out from under the menu, so the
   // selection it acts on is gone; drop it rather than chase the range.
@@ -33,6 +46,7 @@ export function TranscriptSelectionMenu({
   }, [selection]);
 
   if (!selection) return null;
+  const command = addToTerminal ? selectedCommand(selection.text) : null;
 
   return (
     <Popover
@@ -47,7 +61,10 @@ export function TranscriptSelectionMenu({
       aria-label="Selected text actions"
       className="p-1"
     >
-      <div className="flex min-w-36 flex-col items-stretch gap-0.5">
+      <div
+        key={selection.text}
+        className="flex min-w-36 flex-col items-stretch gap-0.5"
+      >
         {onAddToChat ? (
           <SelectionAction
             label="Add to chat"
@@ -55,6 +72,22 @@ export function TranscriptSelectionMenu({
             onDismiss={onDismiss}
           >
             <MessageSquarePlus
+              aria-hidden="true"
+              className="size-3.5"
+              strokeWidth={1.75}
+            />
+          </SelectionAction>
+        ) : null}
+        {addToTerminal && command ? (
+          <SelectionAction
+            label="Add to terminal"
+            failure="Couldn't add to terminal."
+            onSelect={async () => {
+              if (!(await addToTerminal(command))) throw new Error();
+            }}
+            onDismiss={onDismiss}
+          >
+            <Terminal
               aria-hidden="true"
               className="size-3.5"
               strokeWidth={1.75}
@@ -81,17 +114,26 @@ export function TranscriptSelectionMenu({
 
 function SelectionAction({
   label,
+  failure = "Could not save note.",
   children,
   onSelect,
   onDismiss,
 }: {
   label: string;
+  failure?: string;
   children: ReactNode;
   onSelect: () => void | Promise<void>;
   onDismiss: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
   return (
     <>
       <button
@@ -104,6 +146,8 @@ function SelectionAction({
           try {
             const result = onSelect();
             if (result) await result;
+            // Something else may be selected by the time this is done.
+            if (!shown.current) return;
             window.getSelection()?.removeAllRanges();
             onDismiss();
           } catch (error) {
@@ -117,12 +161,12 @@ function SelectionAction({
         {children}
         {label}
       </button>
-      {error && (
+      {error !== null && (
         <span
           role="alert"
           className="max-w-xs px-2.5 py-1 text-xs text-content/70"
         >
-          Could not save note. {error}
+          {failure} {error}
         </span>
       )}
     </>

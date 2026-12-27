@@ -29,6 +29,16 @@ describe("parseSmokeScript", () => {
     expect(() => parseSmokeScript({ name: "bad", steps: [{ do: "paste", text }] })).toThrow(/text must be a string/);
   });
 
+  it("accepts select with a selector only", () => {
+    const parse = (step: object) =>
+      parseSmokeScript({ name: "select", steps: [step] });
+    expect(parse({ do: "select", selector: "code" }).steps[0]).toEqual({
+      do: "select",
+      selector: "code",
+    });
+    expect(() => parse({ do: "select" })).toThrow(/selector/);
+  });
+
   it("accepts scroll to top or bottom and rejects other targets", () => {
     const script = parseSmokeScript({
       name: "scroll",

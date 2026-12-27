@@ -1,4 +1,4 @@
-import { listProjectFiles, type ProjectFile } from "../../../platform/tauri/fs";
+import { listProjectFiles, statFiles, type ProjectFile } from "../../../platform/tauri/fs";
 import { subscribeDirsChanged } from "./fileTree";
 import { scorePath, type FuzzyHit } from "../../../shared/lib/fuzzy";
 import { resolveWorkspacePath, slash } from "../../../shared/lib/paths";
@@ -210,6 +210,15 @@ export function rankProjectFiles(
   return scored.slice(0, limit);
 }
 
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    const [stat] = await statFiles([path]);
+    return stat?.mtimeMs != null;
+  } catch {
+    return false;
+  }
+}
+
 /** Resolve a transcript or markdown file link to an existing project file. */
 export async function resolveOpenablePath(
   cwd: string,
@@ -235,6 +244,10 @@ export async function resolveOpenablePath(
   const exact = byPath.get(normalizedDirect);
   if (exact) return exact.path;
 
+  // The index leaves out ignored files and everything outside the project. A
+  // link to one that exists means that file, not a namesake inside the project.
+  if (await fileExists(direct)) return direct;
+
   const relHint = relativePathHint(href, cwd, direct);
   const exactRelative = files.find(
     (file) =>
@@ -247,7 +260,7 @@ export async function resolveOpenablePath(
     (file) =>
       file.relative === relHint ||
       file.relative.endsWith(`/${relHint}`) ||
-      relHint.endsWith(file.relative),
+      relHint.endsWith(`/${file.relative}`),
   );
   if (suffixMatches.length === 1) return suffixMatches[0].path;
 

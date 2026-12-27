@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { terminalCommand } from "./terminalCommand";
+import { selectedCommand, terminalCommand } from "./terminalCommand";
 
 describe("terminalCommand", () => {
   it("offers shell fences only", () => {
@@ -56,6 +56,14 @@ describe("terminalCommand", () => {
     expect(
       terminalCommand("$ npm run build\n> vite build\n", "console"),
     ).toBe("npm run build");
+  });
+
+  it("takes any selected words, without prompt marks", () => {
+    expect(selectedCommand("npm\u00a0run dev ")).toBe("npm run dev");
+    expect(selectedCommand("src/app/App.tsx")).toBe("src/app/App.tsx");
+    expect(selectedCommand("$ npm i\nadded 1 package")).toBe("npm i");
+    expect(selectedCommand("$ cat <<EOF\n> a\n> EOF")).toBeNull();
+    expect(selectedCommand("ls\u001b[201~\u0003")).toBe("ls[201~");
   });
 
   it("keeps a script that only mentions a dollar later on", () => {

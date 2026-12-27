@@ -219,6 +219,131 @@
       "timeout": 5000
     },
     {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Try `touch ran-four.txt` now.\\n\\n```shell\\ntouch ran-five.txt\\n\\ntouch ran-six.txt\\n```\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "touch ran-four.txt",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "select",
+      "selector": "[data-selectable-agent-response] :not(pre) > code"
+    },
+    {
+      "do": "waitFor",
+      "text": "Add to terminal",
+      "in": "[role=toolbar]"
+    },
+    {
+      "do": "snapshot",
+      "name": "05-selected"
+    },
+    {
+      "do": "click",
+      "text": "Add to terminal"
+    },
+    {
+      "do": "waitFor",
+      "text": "touch ran-four.txt",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows",
+      "timeout": 45000
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-four.txt",
+      "missing": true
+    },
+    {
+      "do": "press",
+      "selector": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-helper-textarea",
+      "key": "Enter"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-four.txt",
+      "equals": "",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "select",
+      "selector": ".markdown-code-shell:has([data-language=\"shell\"]) pre"
+    },
+    {
+      "do": "waitFor",
+      "text": "Add to terminal",
+      "in": "[role=toolbar]"
+    },
+    {
+      "do": "click",
+      "text": "Add to terminal"
+    },
+    {
+      "do": "waitFor",
+      "text": "touch ran-six.txt",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows",
+      "timeout": 45000
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-five.txt",
+      "missing": true
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-six.txt",
+      "missing": true
+    },
+    {
+      "do": "snapshot",
+      "name": "06-selected-lines"
+    },
+    {
+      "do": "press",
+      "selector": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-helper-textarea",
+      "key": "Enter"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-five.txt",
+      "equals": "",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-six.txt",
+      "equals": "",
+      "timeout": 5000
+    },
+    {
       "do": "quit"
     }
   ]
