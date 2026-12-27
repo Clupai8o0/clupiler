@@ -14,6 +14,7 @@ import {
   TurnNotReadyError,
   type HarnessEvent,
   type HarnessSessionInput,
+  type SendTurnInput,
 } from "../src/integrations/harness/core/types";
 import {
   HARNESS_LABEL,
@@ -59,7 +60,7 @@ import { SecretResolver } from "./secrets";
 import { MAX_REMOTE_ATTACHMENT_BYTES, parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror, readLooks, withoutClients } from "./node-mirror";
-import { BackgroundWork } from "./background-work";
+import { BackgroundWork, type ProviderTurn } from "./background-work";
 import { accountEnv } from "./accounts";
 import { checkout, fromHome, PhoneAccess, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
@@ -361,6 +362,8 @@ function queuedSend(sessionId: string, message: QueuedMessage, commandId: string
 
 type ActiveTurn = {
   runId: string;
+  providerStarted: boolean;
+  stopping?: Promise<void>;
   done: Promise<void>;
   cancelled: boolean;
   persistenceFailed: boolean;
@@ -427,6 +430,7 @@ export class HostEngine {
     id => {
       if (!this.closing && this.revisions.has(id)) this.bindProvider(this.store.session(id));
     },
+    (id, turn) => this.providerTurn(id, turn),
   );
   readonly terminals = new Terminals();
   /** Shown in the window here too, like a project the command line opened. */
@@ -645,7 +649,7 @@ export class HostEngine {
         : "Another change to this folder is already in progress");
     // With a folder, only those that work in its checkout: each chat can have a copy of its own.
     const running = (session: HostSessionSummary) =>
-      (session.status === "running" || this.work.get(session.id)?.length) && (folder === undefined || sameCheckout(session, folder));
+      (session.status === "running" || this.work.get(session.id)) && (folder === undefined || sameCheckout(session, folder));
     if (
       this.store.summaries(projectId).some(running) ||
       (folder !== undefined && this.mirror.windowChats().some(running))
@@ -826,8 +830,17 @@ export class HostEngine {
         "Session persistence failed; stopping its provider:",
         error instanceof Error ? error.message : "unknown error",
       );
-      void provider.stop(id);
+      void this.stopProvider(id, provider);
     }
+  }
+
+  private stopProvider(id: string, provider: HostProvider): Promise<void> {
+    const active = this.running.get(id);
+    if (!active || !provider.watchSession) return provider.stop(id);
+    // A forced stop may produce no turnEnded. Unblock settlement and make
+    // it wait for this very stop before another send can reuse the process.
+    this.work.forget(id);
+    return active.stopping ??= provider.stop(id);
   }
 
   private retrySettlement(
@@ -857,7 +870,7 @@ export class HostEngine {
           const active = this.running.get(id);
           this.running.delete(id);
           this.bindProvider(latest);
-          this.notifyCompletion(id, active?.cancelled ? "cancelled" : "failed",
+          this.notifyCompletion(id, active, active?.cancelled ? "cancelled" : "failed",
             active?.error ?? "Session storage failed during this turn. Inspect its work before continuing.");
         } catch (error) {
           console.error(
@@ -1064,7 +1077,8 @@ export class HostEngine {
           if (value.unconfirmedSteers?.includes(messageId)) throw new Error("This message is already being sent");
           if (command.type === "moveQueued") {
             value = { ...value, session: moveQueued(value.session, message, "up") };
-          } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message)) {
+          } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message) ||
+            (active.providerStarted && !this.work.pendingTurn(sessionId))) {
             value = { ...value, session: moveQueued(value.session, { ...message, error: undefined }, 0) };
           } else {
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
@@ -1245,15 +1259,14 @@ export class HostEngine {
               if (!this.control.completions.has(command.sessionId)) {
                 this.control.pauseLead(command.sessionId, "The lead was stopped. Send a new turn to resume its retained workers.");
               }
-              const fallback = setTimeout(() => {
+              const forceStop = () => {
                 if (this.running.get(command.sessionId) === active) {
-                  void provider.stop(command.sessionId).catch((error) => console.error("Could not stop cancelled provider:", error));
+                  void this.stopProvider(command.sessionId, provider).catch((error) => console.error("Could not stop cancelled provider:", error));
                 }
-              }, 2_000);
+              };
+              const fallback = setTimeout(forceStop, 2_000);
               void active?.done.finally(() => clearTimeout(fallback));
-              void provider
-                .cancel(command.sessionId)
-                .catch(() => provider.stop(command.sessionId));
+              void provider.cancel(command.sessionId).catch(forceStop);
             };
           } else if (command.type === "approve") {
             const pending = value.session.blocks.some(
@@ -1430,7 +1443,7 @@ export class HostEngine {
     const pending = deliver().then(() => finish(), reason => finish({ reason })).catch(error => {
       active.persistenceFailed = true;
       console.error("Could not save the steer result:", error);
-      void provider.stop(id).catch(reason => console.error("Could not stop the provider:", reason));
+      void this.stopProvider(id, provider).catch(reason => console.error("Could not stop the provider:", reason));
     });
     active.steers.set(message.id, pending);
   }
@@ -1450,9 +1463,32 @@ export class HostEngine {
     }
   }
 
+  private providerTurn(id: string, turn: ProviderTurn) {
+    if (this.closing) {
+      this.work.release(id);
+      return () => {};
+    }
+    // Like the window runtime, join an accepted (even still starting) send.
+    // Only the owner of the run can settle it or advance its queue.
+    let runId = this.running.get(id)?.runId;
+    if (!runId) {
+      const current = this.store.session(id);
+      runId = randomUUID();
+      const session = turn.origin === "job"
+        ? applyHarnessEvent(current.session, { type: "status", text: "Woken by a finished background job" })
+        : current.session;
+      const value = this.save({
+        ...current, status: "running", runId,
+        session: { ...session, busy: true, pendingQuestion: undefined },
+      }, { type: "provider.turnStarted", origin: turn.origin });
+      this.run(value, turn);
+    }
+    return (event: HarnessEvent) => this.event(id, runId, event);
+  }
+
   private run(
     value: HostSession,
-    prompt: string | null,
+    prompt: string | null | ProviderTurn,
     intent?: "default" | "plan" | "build",
     attachments: Session["blocks"][number]["attachments"] = [],
     ownerSend = false,
@@ -1460,9 +1496,10 @@ export class HostEngine {
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
+    const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
       runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
-      acceptingSteers: false, steers: new Map(), missedSteers: new Map(),
+      providerStarted, acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
     this.running.set(session.id, active);
     this.live.set(session.id, { value, events: [] });
@@ -1470,8 +1507,17 @@ export class HostEngine {
       .then(async () => {
         let error: string | undefined;
         let interrupted = false;
+        const onTurnResult: NonNullable<SendTurnInput["onTurnResult"]> = result => {
+          active.acceptingSteers = false;
+          if (result.status !== "completed") {
+            interrupted = result.status === "interrupted" || result.status === "cancelled";
+            error = result.error || active.error || `Provider turn ${result.status}.`;
+          }
+        };
         try {
-          if (!this.closing && !active.cancelled) {
+          if (providerStarted) {
+            onTurnResult(await prompt.done);
+          } else if (!this.closing && !active.cancelled) {
             const prepared = await this.control.beforeTurn(session.id, prompt, ownerSend);
             await this.work.ready(session.id);
             if (this.closing || active.cancelled) {
@@ -1498,13 +1544,7 @@ export class HostEngine {
                 ...input,
                 text: prepared,
                 onAccepted: () => { active.acceptingSteers = true; },
-                onTurnResult: (result) => {
-                  active.acceptingSteers = false;
-                  if (result.status !== "completed") {
-                    interrupted = result.status === "interrupted" || result.status === "cancelled";
-                    error = result.error || active.error || `Provider turn ${result.status}.`;
-                  }
-                },
+                onTurnResult,
                 attachments: prepareAttachments(attachments),
               });
             }
@@ -1515,15 +1555,23 @@ export class HostEngine {
         // Stay running (also for stop, retire and delete) until no answer can
         // change the queue. Only the end of a turn starts the grace period.
         await this.finishSteers(active);
+        // A wake can arrive between the provider's result and our settlement,
+        // including while a steer is awaiting confirmation.
+        while (!active.cancelled && !this.closing && !active.persistenceFailed) {
+          const joined = this.work.pendingTurn(session.id);
+          if (!joined) break;
+          await joined.done;
+        }
         error ??= active.error;
         if (active.persistenceFailed) {
           error ??= "Session storage failed during this turn. Inspect its work before continuing.";
         }
         // Keep the session running until the old process has stopped. Otherwise
         // a follow-up can race cleanup and have its newly spawned child killed.
-        if (this.closing || active.cancelled || error || !this.work.get(session.id)?.length) {
+        if (this.closing || active.cancelled || active.persistenceFailed ||
+          (error && !provider.watchSession) || !this.work.keepAlive(session.id)) {
           this.work.forget(session.id);
-          await provider.stop(session.id);
+          await this.stopProvider(session.id, provider);
         }
         this.flush(session.id);
         this.live.delete(session.id);
@@ -1548,7 +1596,10 @@ export class HostEngine {
           // provider works again, so it releases the queue that was held.
           const queue = next.session.queuedMessages;
           if (clean) next.session.usageLimit = undefined;
-          if (queue?.length) next.session.queueStatus = clean && queue.some(row => !row.error) ? "active" : "paused";
+          if (queue?.length) {
+            const held = providerStarted && next.session.queueStatus === "paused";
+            next.session.queueStatus = clean && !held && queue.some(row => !row.error) ? "active" : "paused";
+          }
           const settled = this.save(next, { type: "settled", error, cancelled: active.cancelled });
           // A user stop or failed turn keeps follow-ups queued; only a clean
           // idle settlement drains the head automatically.
@@ -1559,7 +1610,7 @@ export class HostEngine {
         // stop/forget releases callbacks and native resources; bind only retained
         // provider conversation identity for an explicit future follow-up.
         this.bindProvider(this.store.session(session.id));
-        this.notifyCompletion(session.id, active.cancelled || interrupted ? "cancelled" : error ? "failed" : "completed", error);
+        this.notifyCompletion(session.id, active, active.cancelled || interrupted ? "cancelled" : error ? "failed" : "completed", error);
       })
       .catch((error) => {
         active.error = error instanceof Error ? error.message : String(error);
@@ -1574,7 +1625,13 @@ export class HostEngine {
       });
   }
 
-  private notifyCompletion(id: string, status: "completed" | "failed" | "cancelled", error?: string): void {
+  private notifyCompletion(id: string, active: ActiveTurn | undefined, status: "completed" | "failed" | "cancelled", error?: string): void {
+    if (active?.providerStarted) {
+      // A failed wake still pauses its lead. A pending submission callback
+      // belongs to the queued send, and the worker already handed back.
+      if (!this.control.completions.has(id)) this.control.settled(id, { status, text: "", error });
+      return;
+    }
     const worker = this.store.session(id);
     const { blocks, startedBy } = worker.session;
     const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
@@ -1615,7 +1672,12 @@ export class HostEngine {
         }
       }
     }
-    const session = applyHarnessEvent(live.value.session, event);
+    // A provider turn has no prompt block. Count its usage without overwriting
+    // the previous prompt's metrics or assigning it a new provider turn id.
+    const current = live.value.session;
+    const session = this.running.get(id)?.providerStarted && (event.type === "turn.metrics" || event.type === "turn.started")
+      ? { ...applyHarnessEvent({ ...current, blocks: [] }, event), blocks: current.blocks }
+      : applyHarnessEvent(current, event);
     if (session === live.value.session) {
       this.control.observe(id, event);
       return;
@@ -1714,7 +1776,7 @@ export class HostEngine {
     this.retryTimers.clear();
     await Promise.all(
       [...this.running.keys()].map((id) =>
-        this.provider(this.store.session(id).session.harness).stop(id),
+        this.stopProvider(id, this.provider(this.store.session(id).session.harness)),
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));

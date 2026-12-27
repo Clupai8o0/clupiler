@@ -1,12 +1,25 @@
 import type { AgentJob } from "../src/features/sessions/model/session";
 import { sameJobs } from "../src/features/sessions/model/usageMeters";
-import type { HarnessEvent } from "../src/integrations/harness/core/types";
+import type { HarnessEvent, ProviderTurnOrigin, ProviderTurnResult } from "../src/integrations/harness/core/types";
 import type { HostProvider } from "./providers";
+
+// Claude drops the job before the next init/assistant frame. There is no
+// "will wake" flag, and a stopped job may never produce another frame. Hooks
+// or a busy Mac can hold that frame for seconds. Ending early loses the reply.
+const WAKE_GRACE_MS = 10_000;
+
+type Sink = (event: HarnessEvent) => void;
+export type ProviderTurn = { origin: ProviderTurnOrigin; done: Promise<ProviderTurnResult> };
+type Turn = ProviderTurn & { end: (result: ProviderTurnResult) => void };
 
 type Process = {
   provider: HostProvider;
   runId: string;
   jobs: AgentJob[];
+  turns: Turn[];
+  stream?: { sink: Sink; end: "message.completed" | "reasoning.completed" };
+  awaitingWake?: boolean;
+  timer?: ReturnType<typeof setTimeout>;
   unwatch?: () => void;
 };
 
@@ -19,6 +32,7 @@ export class BackgroundWork {
     private changed: (id: string) => void,
     private inTurn: (id: string) => boolean,
     private rebind: (id: string) => void,
+    private begin: (id: string, turn: ProviderTurn) => Sink,
   ) {}
 
   get(id: string) {
@@ -33,27 +47,40 @@ export class BackgroundWork {
     return this.stopping.get(id);
   }
 
-  start(id: string, runId: string, provider: HostProvider, deliver: (event: HarnessEvent) => void) {
+  pendingTurn(id: string) {
+    return this.processes.get(id)?.turns.at(-1);
+  }
+
+  /** A job can finish during a send. Give Claude the same chance to wake
+   * after that send settles as it gets when the job finishes while idle. */
+  keepAlive(id: string): boolean {
+    const process = this.processes.get(id);
+    if (!process) return false;
+    process.stream = undefined;
+    if (process.jobs.length || process.turns.length) return true;
+    if (!process.awaitingWake) return false;
+    clearTimeout(process.timer);
+    process.timer = setTimeout(() => {
+      if (this.processes.get(id) === process && !this.inTurn(id)) this.release(id);
+    }, WAKE_GRACE_MS);
+    process.timer.unref();
+    return true;
+  }
+
+  start(id: string, runId: string, provider: HostProvider, deliver: Sink) {
     const previous = this.processes.get(id);
-    const process: Process = previous ?? { provider, runId, jobs: [] };
+    const process: Process = previous ?? { provider, runId, jobs: [], turns: [] };
     process.runId = runId;
     this.processes.set(id, process);
     const update = (jobs: AgentJob[]) => {
       if (this.processes.get(id) !== process || sameJobs(process.jobs, jobs)) return;
+      clearTimeout(process.timer);
+      process.awaitingWake = !!provider.watchSession && !jobs.length;
       process.jobs = jobs;
       this.changed(id);
-      if (!jobs.length && !this.inTurn(id)) this.release(id);
+      if (!this.inTurn(id) && !this.keepAlive(id)) this.release(id);
     };
-    if (!previous) {
-      process.unwatch = provider.watchSession?.(id, {
-        jobs: update,
-        // The engine only owns turns it starts. Never replay unsolicited prose into another turn.
-        turnStarted: () => () => {},
-        turnEnded: () => {},
-      });
-    }
-    return (event: HarnessEvent) => {
-      if (this.processes.get(id) !== process || process.runId !== runId) return;
+    const route = (event: HarnessEvent, sink: Sink) => {
       if (event.type === "jobs.updated") {
         update(event.jobs);
         return;
@@ -62,14 +89,52 @@ export class BackgroundWork {
         this.forget(id);
         this.changed(id);
       }
-      deliver(event);
+      // Joined turns share a run, never a streaming text block.
+      if (event.type === process.stream?.end) process.stream = undefined;
+      if (provider.watchSession && (event.type === "message.delta" || event.type === "reasoning.delta")) {
+        if (process.stream && process.stream.sink !== sink) sink({ type: process.stream.end });
+        process.stream = { sink, end: event.type === "message.delta" ? "message.completed" : "reasoning.completed" };
+      }
+      sink(event);
+    };
+    if (!previous) {
+      process.unwatch = provider.watchSession?.(id, {
+        jobs: update,
+        turnStarted: origin => {
+          if (this.processes.get(id) !== process) return () => {};
+          clearTimeout(process.timer);
+          process.awaitingWake = false;
+          let end!: Turn["end"];
+          const done = new Promise<ProviderTurnResult>(resolve => { end = resolve; });
+          const turn = { origin, done, end };
+          process.turns.push(turn);
+          try {
+            const sink = this.begin(id, turn);
+            return event => {
+              if (process.turns.includes(turn)) route(event, sink);
+            };
+          } catch (error) {
+            // Never leave an unrecorded turn running with the chat's rights.
+            console.error("Could not start provider turn:", error);
+            this.release(id);
+            return () => {};
+          }
+        },
+        turnEnded: result => process.turns.pop()?.end(result),
+      });
+    }
+    return (event: HarnessEvent) => {
+      if (this.processes.get(id) === process && process.runId === runId) route(event, deliver);
     };
   }
 
   forget(id: string) {
     const process = this.processes.get(id);
     this.processes.delete(id);
-    process?.unwatch?.();
+    if (!process) return;
+    clearTimeout(process.timer);
+    for (const turn of process.turns.splice(0)) turn.end({ status: "interrupted" });
+    process.unwatch?.();
   }
 
   /** The last job can finish just as another send comes in. Wait for cleanup before reusing the id. */
