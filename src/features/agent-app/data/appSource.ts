@@ -2,8 +2,18 @@ import { readTextFile } from "../../../platform/tauri/fs";
 import { pathKey } from "../../../shared/lib/paths";
 import { isLocalProject } from "../../projects/model/recents";
 
-/** Kept through renames of the app, unlike its folder or product name. */
-const APP_IDENTIFIER = /"identifier"\s*:\s*"com\.monocode\./;
+/** The app's own identifiers. They outlive renames, unlike its folder or product name. */
+const APP_IDENTIFIERS = ["com.monocode.desktop", "com.monocode.next", "com.monocode.next.dev"];
+
+function isAppConfig(text: string): boolean {
+  try {
+    return APP_IDENTIFIERS.includes(
+      (JSON.parse(text) as { identifier?: string } | null)?.identifier ?? "",
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The open project that holds MonoCode's own source, where bug reports go.
@@ -20,7 +30,7 @@ export async function findAppSource(
   const found = await Promise.all(
     local.map(async (path) => {
       const config = await readTextFile(`${path}/src-tauri/tauri.conf.json`).catch(() => "");
-      if (!APP_IDENTIFIER.test(config)) return undefined;
+      if (!isAppConfig(config)) return undefined;
       // Only a linked worktree has a .git file; a main checkout has a folder.
       const linked = await readTextFile(`${path}/.git`).then(() => true, () => false);
       return { path, linked };

@@ -24,7 +24,8 @@ export type BugReportHost = {
   source(): Promise<string | undefined>;
   items(project: string): ReadyItem[];
   add(item: ReadyItem): boolean;
-  take(id: string, sessionId: string, at: number): void;
+  /** False while the user's own start of it is under way. */
+  take(id: string, sessionId: string, at: number): boolean;
 };
 
 const HOW_TO_TELL =
@@ -65,7 +66,8 @@ async function bugProject(
 }
 
 function titleKey(title: string): string {
-  return title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // Symbols stay: "+ button broken" and "- button broken" are two bugs.
+  return title.toLowerCase().replace(/\s+/g, " ").replace(/[\s.!]+$/, "");
 }
 
 function bugPrompt(
@@ -88,6 +90,12 @@ function bugPrompt(
     `<bug_report>\n${redactSecrets(body)}\n</bug_report>`,
     "Work from the branch the running app is built from; the newest entry in `.claude/handoff.md`, if there is one, says which. Add a test that fails without the fix.",
   ].join("\n\n");
+}
+
+/** Reports can quote other projects, so only MonoCode's own sessions see all. */
+function seesAllBugs(source: Session, host: AgentAppHost, project: string): boolean {
+  const cwds = host.monoOf?.(source.id)?.projects ?? [source.cwd];
+  return cwds.some((cwd) => pathKey(cwd) === pathKey(project));
 }
 
 function bugView(item: ReadyItem) {
@@ -164,7 +172,7 @@ export async function handleAgentBugs(
           sessionPatch: { title: report.title },
         },
         from: source.id,
-        fromProject: projectName(source.cwd),
+        fromProject: redactSecrets(projectName(source.cwd)),
         reason: "bug",
         addedAt: now.getTime(),
       };
@@ -176,11 +184,15 @@ export async function handleAgentBugs(
       };
     }
     case "bugs.list": {
+      const all = seesAllBugs(source, host, project);
+      const visible = reports().filter((item) => all || item.from === source.id);
       if (input.id !== undefined) {
-        const item = find(text(input.id, "id", 400));
+        const id = text(input.id, "id", 400);
+        const item = visible.find((entry) => entry.id === id);
+        if (!item) throw new Error("No bug report with that id; run bugs.list");
         return { ...bugView(item), report: item.launch.prompt };
       }
-      return { project: projectName(project), bugs: reports().map(bugView) };
+      return { project: projectName(project), bugs: visible.map(bugView) };
     }
     case "bugs.take": {
       if (
@@ -193,7 +205,8 @@ export async function handleAgentBugs(
       const item = find(text(input.id, "id", 400));
       if (item.startedAt && item.sessionId !== source.id)
         throw new Error("Another session already took that bug");
-      if (!item.startedAt) bugs.take(item.id, source.id, now.getTime());
+      if (!item.startedAt && !bugs.take(item.id, source.id, now.getTime()))
+        throw new Error("The user is starting that bug right now");
       return { ...bugView(find(item.id)), report: item.launch.prompt };
     }
   }

@@ -315,7 +315,8 @@ Actions:
                   the same title is returned instead of adding a second one.
                   Off in client projects: tell the user instead.
   bugs.list      {}  Reported bugs, open and taken. {"id":"..."} returns one
-                  with its full report.
+                  with its full report. Outside the MonoCode project you see
+                  only the ones you reported.
   bugs.take      {"id":"..."}  Only in the MonoCode project. Mark a report as
                   being fixed by this session, so no one else starts it.
   sessions.stop {"sessionId":"..."}

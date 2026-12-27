@@ -150,7 +150,7 @@ import {
 import { flushSync } from "react-dom";
 import { addReadyItem, markReadyStarted, readyItems } from "../features/projectHome/model/readyList";
 import { findAppSource } from "../features/agent-app/data/appSource";
-import { checkedReadyLaunch, readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
+import { checkedReadyLaunch, readySessionId, setReadyStarter, takeReadyItem } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
 import {
   notifyProjectHomeSessionsChanged,
@@ -14903,7 +14903,7 @@ function Workspace({
               source: () => findAppSource(knownProjects()),
               items: readyItems,
               add: addReadyItem,
-              take: markReadyStarted,
+              take: takeReadyItem,
             },
             reportRun: (id, op) => reportRun(id, op, source),
             checklist: (sessionId, op) => {
