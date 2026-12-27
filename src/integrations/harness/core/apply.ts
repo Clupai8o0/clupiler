@@ -286,17 +286,19 @@ export function applyHarnessEvent(
   }
 }
 
+function isMidTurnMessage(block: Block): boolean {
+  return block.role === "user" && block.sentAt != null && block.startedAt == null;
+}
+
+function turnPromptIndex(blocks: Block[]): number {
+  return lastMatchingBlock(blocks, block => block.role === "user" && !isMidTurnMessage(block));
+}
+
 function mergeTurnMetrics(
   session: Session,
   event: Extract<HarnessEvent, { type: "turn.metrics" }>,
+  userIndex: number,
 ): Session {
-  let userIndex = -1;
-  for (let index = session.blocks.length - 1; index >= 0; index -= 1) {
-    if (session.blocks[index].role === "user") {
-      userIndex = index;
-      break;
-    }
-  }
   if (userIndex < 0) return session;
 
   const current = session.blocks[userIndex];
@@ -326,13 +328,7 @@ function mergeTurnMetrics(
  */
 function addLateCost(session: Session, costUsd: number | undefined): Session {
   if (costUsd == null || !Number.isFinite(costUsd) || costUsd <= 0) return session;
-  let userIndex = -1;
-  for (let index = session.blocks.length - 1; index >= 0; index -= 1) {
-    if (session.blocks[index].role === "user") {
-      userIndex = index;
-      break;
-    }
-  }
+  const userIndex = turnPromptIndex(session.blocks);
   const current = userIndex >= 0 ? session.blocks[userIndex] : undefined;
   const hadCost = current?.turnMetrics?.costUsd != null;
   const blocks = session.blocks.slice();
@@ -371,8 +367,9 @@ function addReportedTurn(
   session: Session,
   event: Extract<HarnessEvent, { type: "turn.metrics" }>,
 ): Session {
-  const user = [...session.blocks].reverse().find((block) => block.role === "user");
-  const next = addUsageTotals(mergeTurnMetrics(session, event), event);
+  const index = turnPromptIndex(session.blocks);
+  const user = session.blocks[index];
+  const next = addUsageTotals(mergeTurnMetrics(session, event, index), event);
   if (!user?.turnMetrics?.lateCounted || next === session || !countsTowardTotals(event)) return next;
   const totals = next.usageTotals!;
   const hasCost = event.costUsd != null && Number.isFinite(event.costUsd) && event.costUsd >= 0;
@@ -675,7 +672,7 @@ export function appendSteerUser(
   session: Session,
   text: string,
   attachments: Attachment[] = [],
-  extra?: UserTurnExtra,
+  extra?: UserTurnExtra & { id?: string },
 ): Session {
   return {
     ...session,
@@ -683,7 +680,7 @@ export function appendSteerUser(
     blocks: [
       ...session.blocks,
       {
-        id: crypto.randomUUID(),
+        id: extra?.id ?? crypto.randomUUID(),
         role: "user",
         text,
         sentAt: Date.now(),
@@ -978,7 +975,13 @@ function appendBlock(session: Session, block: Block): Session {
   };
 }
 
-/** Only ordinary status rows leave an open prose stream intact. */
+/** Status rows and steers leave the current provider message open. */
+function streamIndex(blocks: Block[]): number {
+  return lastMatchingBlock(blocks, block =>
+    (block.role !== "system" || !!block.interjection) && !isMidTurnMessage(block),
+  );
+}
+
 function patchStreaming(
   session: Session,
   role: "assistant" | "reasoning",
@@ -990,13 +993,7 @@ function patchStreaming(
     (typeof input === "string" ? !input : input.every((text) => !text))
   )
     return session;
-  let index = session.blocks.length - 1;
-  while (
-    index >= 0 &&
-    session.blocks[index].role === "system" &&
-    !session.blocks[index].interjection
-  )
-    index--;
+  const index = streamIndex(session.blocks);
   const last = session.blocks[index];
   // A completion closes one provider message. The next delta is a new message
   // even when no tool or status row landed between them; joining the two can
@@ -1393,13 +1390,7 @@ function findToolIndex(
 }
 
 function sealLastStream(blocks: Block[]): Block[] {
-  let index = blocks.length - 1;
-  while (
-    index >= 0 &&
-    blocks[index].role === "system" &&
-    !blocks[index].interjection
-  )
-    index--;
+  const index = streamIndex(blocks);
   const last = blocks[index];
   if (
     !last?.streaming ||

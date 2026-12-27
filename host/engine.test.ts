@@ -185,31 +185,28 @@ async function runningQueue(...ids: string[]) {
   h.provider.steer = answer.steer;
   const now = (messageId: string, commandId = "now") =>
     engine.command({ type: "sendQueued", sessionId, commandId, messageId });
-  const move = (messageId: string, index: number, commandId = "move") =>
-    engine.command({ type: "moveQueued", sessionId, commandId, messageId, index });
+  const move = (messageId: string, commandId = "move") =>
+    engine.command({ type: "moveQueued", sessionId, commandId, messageId });
   const session = () => h.store.session(sessionId).session;
   const queue = () => session().queuedMessages?.map(row => row.id) ?? [];
   return { ...h, ...answer, send, now, move, session, queue };
 }
 
 describe("phone queue commands", () => {
-  it("validates a message id and a nonnegative safe index without needing a run id", () => {
+  it("validates a message id without needing an index or run id", () => {
     const base = { commandId: "cmd", sessionId: "chat", messageId: "q".repeat(200) };
     for (const type of ["sendQueued", "moveQueued"]) {
-      const command = { ...base, type, ...(type === "moveQueued" && { index: 0 }) };
+      const command = { ...base, type };
       expect(parseCommand(command)).toEqual(command);
       for (const messageId of [" ", "x\0", "a".repeat(201), 1, undefined]) {
         expect(() => parseCommand({ ...command, messageId })).toThrow("Invalid message ID");
       }
     }
-    for (const index of [undefined, "0", -1, 1.1, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => parseCommand({ ...base, type: "moveQueued", index })).toThrow("Invalid queue index");
-    }
   });
 
   it.each(["moveQueued", "sendQueued"])("requires chat access for %s and hides client chats", type => {
     const { engine, store, id } = setup();
-    const params = { type, sessionId: id, messageId: "m", index: 0, commandId: "cmd" };
+    const params = { type, sessionId: id, messageId: "m", commandId: "cmd" };
     const check = (rights: ("chat" | "clients")[]) =>
       new PhoneAccess(store, engine.mirror, rights).check("commands.dispatch", params);
     expect(() => check([])).toThrow(/not allowed/);
@@ -221,20 +218,33 @@ describe("phone queue commands", () => {
     expect(check(["chat", "clients"])).toEqual(params);
   });
 
-  it("persists clamped moves once and reports messages that left the queue", async () => {
+  it("moves up once and reports messages that left the queue", async () => {
     const { queue, move, now, store, id, turns } = await runningQueue("a", "b", "c");
-    const receipt = move("c", 0);
-    expect(queue()).toEqual(["c", "a", "b"]);
-    move("c", Number.MAX_SAFE_INTEGER, "last");
-    expect(move("c", 0)).toEqual(receipt);
-    expect(() => move("b", 0)).toThrow(/different payload/);
+    const receipt = move("c");
+    expect(queue()).toEqual(["a", "c", "b"]);
+    expect(move("c")).toEqual(receipt);
+    expect(() => move("b")).toThrow(/different payload/);
     expect(store.sessions().find(row => row.session.id === id)?.session.queuedMessages?.map(row => row.id))
-      .toEqual(["a", "b", "c"]);
+      .toEqual(["a", "c", "b"]);
     turns[0].finish();
     await vi.waitFor(() => expect(turns).toHaveLength(2));
     expect(turns[1].input.text).toBe("a");
-    expect(() => move("a", 0, "late")).toThrow("This message was already sent or removed");
+    expect(() => move("a", "late")).toThrow("This message was already sent or removed");
     expect(() => now("a")).toThrow("This message was already sent or removed");
+  });
+
+  it("never moves a message down after two earlier messages leave", async () => {
+    const { engine, id, now, accept, queue } = await runningQueue("a", "b", "c", "d", "e");
+    const stale = { type: "moveQueued", sessionId: id, commandId: "move", messageId: "d", index: 2 };
+    now("a");
+    now("b", "second");
+    accept();
+    await setImmediate();
+    expect(queue()).toEqual(["c", "d", "e"]);
+    engine.command(stale);
+    expect(queue()).toEqual(["d", "c", "e"]);
+    engine.command({ ...stale, commandId: "first" });
+    expect(queue()).toEqual(["d", "c", "e"]);
   });
 
   it("keeps the saved image until acceptance and appends one user block after batched output", async () => {
@@ -247,7 +257,7 @@ describe("phone queue commands", () => {
     const receipt = now("image");
     expect(now("image")).toEqual(receipt);
     expect(() => now("image", "again")).toThrow("already being sent");
-    expect(() => move("image", 0)).toThrow("already being sent");
+    expect(() => move("image")).toThrow("already being sent");
     expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       sessionId: id, text: "", cwd: project.cwd, model: "codex:test", attachments: [expect.objectContaining({ data })],
     }));
@@ -263,7 +273,7 @@ describe("phone queue commands", () => {
     expect(queue()).toEqual([]);
     expect(session().blocks).toMatchObject([
       { id: "start" }, { role: "assistant", text: "Already working" },
-      { role: "user", id: "image", text: "", startedAt: expect.any(Number), sentAt: expect.any(Number), attachments: [attachment] },
+      { role: "user", id: "image", text: "", sentAt: expect.any(Number), attachments: [attachment] },
     ]);
     expect(session().blocks.at(-1)?.attachments?.[0]).not.toHaveProperty("data");
     expect(store.summaries(project.id)[0].line).toBe("Already working");
@@ -275,6 +285,54 @@ describe("phone queue commands", () => {
     expect(turns).toHaveLength(1);
   });
 
+  it.each([false, true])("runs missed steers in submission order (reverse replies: %s)", async reverse => {
+    const h = await runningQueue("later", "a", "b");
+    const second = pendingSteer();
+    h.now("b");
+    h.provider.steer = second.steer;
+    h.now("a", "second");
+    h.turns[0].finish();
+    for (const answer of reverse ? [second, h] : [h, second]) {
+      answer.refuse(new TurnNotReadyError("ended"));
+      await setImmediate();
+    }
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1].input.text).toBe("b");
+    expect(h.queue()).toEqual(["a", "later"]);
+  });
+
+  it("keeps missed steers in order when another message moves up between replies", async () => {
+    const h = await runningQueue("later", "a", "b");
+    const second = pendingSteer();
+    h.now("a");
+    h.provider.steer = second.steer;
+    h.now("b", "second");
+    h.refuse(new TurnNotReadyError("ended"));
+    await setImmediate();
+    h.move("later");
+    second.refuse(new TurnNotReadyError("ended"));
+    await setImmediate();
+    expect(h.queue()).toEqual(["later", "a", "b"]);
+  });
+
+  it("keeps the original turn's model and metrics separate from a steer", async () => {
+    const { now, accept, turns, session } = await runningQueue("extra");
+    now("extra");
+    accept();
+    await setImmediate();
+    const { onEvent } = turns[0].input;
+    onEvent({ type: "session.configChanged", runningTurnModel: "codex:other" });
+    onEvent({ type: "turn.metrics", inputTokens: 42, final: true });
+    onEvent({ type: "turn.metrics", costUsd: 0.02, lateCost: true });
+    expect(session().blocks).toMatchObject([
+      { id: "start", turnModel: { id: "codex:other" }, turnMetrics: { inputTokens: 42, costUsd: 0.02 } },
+      { id: "extra", sentAt: expect.any(Number), turnModel: { id: "codex:test" } },
+    ]);
+    expect(session().blocks[1].startedAt).toBeUndefined();
+    expect(session().blocks[1].turnMetrics).toBeUndefined();
+    expect(session().usageTotals?.turns).toBe(1);
+  });
+
   it.each(["accept", "miss", "fail"])("waits for a late %s before releasing any follow-up", async outcome => {
     const { now, session, turns, queue, accept, refuse, move, store, id } = await runningQueue("a", "b", "c");
     const receipt = now("b");
@@ -282,7 +340,7 @@ describe("phone queue commands", () => {
     await setImmediate();
     expect(turns).toHaveLength(1);
     expect(queue()).toEqual(["a", "b", "c"]);
-    expect(() => move("b", 0)).toThrow("already being sent");
+    expect(() => move("b")).toThrow("already being sent");
     if (outcome === "accept") accept();
     else refuse(outcome === "miss" ? new TurnNotReadyError("ended") : new Error("File refused"));
     await vi.waitFor(() => expect(turns).toHaveLength(2));
@@ -404,7 +462,7 @@ describe("phone queue commands", () => {
       if (action === "retire") {
         retire();
         expect(() => now("a", "after")).toThrow(/moved/);
-        expect(() => move("b", 0)).toThrow(/moved/);
+        expect(() => move("b")).toThrow(/moved/);
       }
       if (action === "retry") now("a", "retry");
       accept();
@@ -451,7 +509,7 @@ describe("phone queue commands", () => {
     turns[0].finish();
   });
 
-  it("passes a worker's pre-steer answer across a lead steer exactly once", async () => {
+  it("passes a worker's whole streamed answer across worker and lead steers exactly once", async () => {
     const { engine, id, turns, send, now, store, provider } = await runningQueue();
     provider.steer = vi.fn(async () => {});
     const worker = await engine.control.handle({
@@ -459,12 +517,20 @@ describe("phone queue commands", () => {
       input: { prompt: "Check output" },
     }) as { id: string };
     await vi.waitFor(() => expect(turns).toHaveLength(2));
-    turns[1].input.onEvent({ type: "message.delta", text: "Finished checks\nCheck: passed" });
+    turns[1].input.onEvent({ type: "message.delta", text: "Finished checks\nCheck: pa" });
     engine.command({ type: "send", sessionId: worker.id, commandId: "worker-row", text: "Any risks?" });
     engine.command({ type: "sendQueued", sessionId: worker.id, messageId: "worker-row", commandId: "worker-now" });
+    await setImmediate();
+    turns[1].input.onEvent({ type: "message.delta", text: "ssed\nRisks: flaky tests" });
     turns[1].finish();
     await vi.waitFor(() => expect(store.session(worker.id).status).toBe("idle"));
-    expect(store.session(id).session.blocks.at(-1)?.handback?.check).toBe("passed");
+    expect(store.session(id).session.blocks.at(-1)?.handback).toMatchObject({
+      changed: "Finished checks", check: "passed", risks: "flaky tests",
+    });
+    expect(store.session(worker.id).session.blocks.slice(-2)).toMatchObject([
+      { role: "assistant", text: "Finished checks\nCheck: passed\nRisks: flaky tests" },
+      { role: "user", id: "worker-row" },
+    ]);
     send("join");
     now("join");
     send("next");

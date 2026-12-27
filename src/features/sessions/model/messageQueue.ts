@@ -15,6 +15,18 @@ export function queuedHead(session: Session): QueuedMessage | undefined {
   return session.queuedMessages?.find(row => !row.error);
 }
 
+/** Resolve a phone's Move up against the queue at the time of the edit. */
+export function moveQueuedMessage(
+  queue: readonly QueuedMessage[],
+  message: QueuedMessage,
+  index: number | "up",
+): QueuedMessage[] {
+  const to = index === "up" ? queue.findIndex(row => row.id === message.id) - 1 : index;
+  const next = queue.filter(row => row.id !== message.id);
+  next.splice(Math.max(0, Math.min(to, next.length)), 0, message);
+  return next;
+}
+
 /** Send now lifts the previous pause at selection time. Stop or failure
  * during preparation can then pause the queue again without being undone. */
 export function selectQueuedSteer(session: Session, message: QueuedMessage): Session {

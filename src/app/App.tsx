@@ -772,6 +772,7 @@ import {
   canDispatchQueuedHead,
   canSteerQueuedHead,
   dequeueQueuedMessage,
+  moveQueuedMessage,
   needsOwnTurn,
   queuedHead,
   queuedMessageForSubmit,
@@ -11609,7 +11610,7 @@ function Workspace({
   );
 
   const onMoveQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, index: number) => {
+    (sessionId: string, messageId: string, index: number | "up") => {
       const runtime = queueRuntime(sessionId);
       if (runtime) {
         runtime.dispatch({ type: "queue.move", id: messageId, index });
@@ -11618,11 +11619,10 @@ function Workspace({
       setSessions((prev) =>
         prev.map((session) => {
           const queue = session.queuedMessages;
-          const from = queue?.findIndex((m) => m.id === messageId) ?? -1;
-          if (session.id !== sessionId || !queue || from < 0) return session;
-          const next = queue.filter((m) => m.id !== messageId);
-          next.splice(Math.max(0, Math.min(index, next.length)), 0, queue[from]);
-          return { ...session, queuedMessages: next };
+          if (session.id !== sessionId || !queue) return session;
+          const message = queue.find(m => m.id === messageId);
+          if (!message) return session;
+          return { ...session, queuedMessages: moveQueuedMessage(queue, message, index) };
         }),
       );
     },
@@ -11721,19 +11721,22 @@ function Workspace({
         ));
         return true;
       }
-      return onSubmit(sessionId, message.text, message.attachments, {
+      // Idle sends must wait for project sync. A busy turn owns its steer and any retry.
+      const submit = session.busy ? onSubmit : submitSession;
+      const accepted = submit(sessionId, message.text, message.attachments, {
         followUpBehavior: "steer",
         queuedMessageId: message.id,
         noteCard: message.noteCard,
         handoffCard: message.handoffCard,
         intent: message.intent,
       });
+      return typeof accepted === "boolean" ? accepted : accepted.catch(() => false);
     },
-    [onSubmit, queueRuntime],
+    [onSubmit, submitSession, queueRuntime],
   );
 
   const dispatchWindowQueue = useCallback(
-    (session: Session, command: QueueCommand) => {
+    async (session: Session, command: QueueCommand) => {
       if (isMonoSession(session.id) || sessionState.session(session.id) !== session)
         return { accepted: false, error: "Open it on the Mac to answer this chat" };
       if (!session.queuedMessages?.some(row => row.id === command.id))
@@ -11742,7 +11745,7 @@ function Workspace({
         return { accepted: false, error: "This message is already being sent" };
       if (command.type === "queue.move") {
         onMoveQueuedMessage(session.id, command.id, command.index);
-      } else if (!onSteerQueuedMessage(session.id, command.id)) {
+      } else if (!(await onSteerQueuedMessage(session.id, command.id))) {
         return { accepted: false, error: "The Mac could not send this message. Try again when the chat is ready." };
       }
       return { accepted: true };

@@ -593,6 +593,30 @@ describe("streamed markdown", () => {
 });
 
 describe("appendSteerUser", () => {
+  it("continues a stream past a steer but starts a new reply after completion", () => {
+    let session = appendUser(newSession("codex", "/repo"), "Test it");
+    session = applyHarnessEvent(session, { type: "message.delta", text: "Run" });
+    session = appendSteerUser(session, "Also lint");
+    session = applyHarnessEvent(session, { type: "message.delta", text: "Running" });
+    session = applyHarnessEvent(session, { type: "message.completed" });
+    session = applyHarnessEvent(session, { type: "message.delta", text: "Done" });
+    expect(session.blocks.slice(1)).toMatchObject([
+      { role: "assistant", text: "Running", streaming: false },
+      { role: "user", text: "Also lint" },
+      { role: "assistant", text: "Done", streaming: true },
+    ]);
+  });
+
+  it("counts late cost and a final report once across a steer", () => {
+    let session = appendUser(newSession("claude", "/repo"), "Test it");
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.01, lateCost: true });
+    session = appendSteerUser(session, "Also lint");
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 5, final: true });
+    expect(session.usageTotals?.turns).toBe(1);
+    expect(session.blocks[0].turnMetrics).toEqual({ costUsd: 0.01, inputTokens: 5 });
+    expect(session.blocks[1].turnMetrics).toBeUndefined();
+  });
+
   it("times a mid-turn message and keeps timing the turn from its start", () => {
     vi.useFakeTimers();
     try {

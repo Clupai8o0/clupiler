@@ -15,14 +15,14 @@ import {
 } from "../../sessions/runtime/appRuntimes";
 import { subscribeTabGroupLabels, TAB_GROUP_LOGOS_CHANGED } from "../../workspace/model/tabGroups";
 import { pickSessions, shareable, shareablePath, type HubChat } from "./phoneHub";
-import { startPublisher, type PublishedChat, type QueueCommand } from "./publisher";
+import { startPublisher, type PublishedChat, type QueueCommand, type QueueReceipt } from "./publisher";
 import { readPhoneHubConfig, updateHubStatus, usePhoneHubConfig } from "./settings";
 
 type Workspace = {
   history: SessionSummary[];
   recents: RecentProject[];
   loadedProjects: ReadonlySet<string>;
-  dispatchQueue?: (session: Session, command: QueueCommand) => { accepted: boolean; error?: string };
+  dispatchQueue?: (session: Session, command: QueueCommand) => QueueReceipt;
 };
 
 function lastMessageAt(session: Session) {

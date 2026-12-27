@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { renameHostWorktreeBranch, resolveHostWorktree } from "./git-worktrees";
 import {
+  appendSteerUser,
   applyHarnessEvent,
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
@@ -29,6 +30,7 @@ import { namedWorktreeBranch } from "../src/features/source-control/model/worktr
 import {
   canDispatchQueuedHead,
   dequeueQueuedMessage,
+  moveQueuedMessage,
   needsOwnTurn,
   queuedHead,
   STEER_GRACE_MS,
@@ -206,9 +208,7 @@ export function parseCommand(input: unknown): HostCommand {
   if (v.type === "compact") return { type: "compact", commandId, sessionId };
   if (v.type === "sendQueued" || v.type === "moveQueued") {
     const messageId = text(v.messageId, "message ID", 200);
-    if (v.type === "sendQueued") return { type: "sendQueued", commandId, sessionId, messageId };
-    if (!Number.isSafeInteger(v.index) || Number(v.index) < 0) throw new Error("Invalid queue index");
-    return { type: "moveQueued", commandId, sessionId, messageId, index: Number(v.index) };
+    return { type: v.type, commandId, sessionId, messageId };
   }
   if (v.type === "send" || v.type === "draft") {
     const attachments = parseRemoteAttachments(v.attachments);
@@ -343,10 +343,8 @@ function waitingMessage(session: Session, id: string): QueuedMessage {
   return message;
 }
 
-function moveQueued(session: Session, message: QueuedMessage, index: number): Session {
-  const queue = session.queuedMessages!.filter(row => row.id !== message.id);
-  queue.splice(Math.min(index, queue.length), 0, message);
-  return { ...session, queuedMessages: queue };
+function moveQueued(session: Session, message: QueuedMessage, index: number | "up"): Session {
+  return { ...session, queuedMessages: moveQueuedMessage(session.queuedMessages!, message, index) };
 }
 
 function queuedSend(sessionId: string, message: QueuedMessage, commandId: string) {
@@ -369,6 +367,7 @@ type ActiveTurn = {
   error?: string;
   acceptingSteers: boolean;
   steers: Map<string, Promise<void>>;
+  missedSteers: Map<string, number>;
 };
 
 function listKey(value: HostSession): string {
@@ -1064,12 +1063,12 @@ export class HostEngine {
           const active = this.running.get(sessionId);
           if (value.unconfirmedSteers?.includes(messageId)) throw new Error("This message is already being sent");
           if (command.type === "moveQueued") {
-            value = { ...value, session: moveQueued(value.session, message, command.index) };
+            value = { ...value, session: moveQueued(value.session, message, "up") };
           } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message)) {
             value = { ...value, session: moveQueued(value.session, { ...message, error: undefined }, 0) };
           } else {
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
-            effect = saved => this.steer(active, saved.session, provider, message);
+            effect = saved => this.steer(active, saved, provider, message);
           }
         } else if (command.type === "send" || command.type === "compact") {
           if (
@@ -1392,8 +1391,9 @@ export class HostEngine {
     }
   }
 
-  private steer(active: ActiveTurn, session: Session, provider: HostProvider, message: QueuedMessage): void {
+  private steer(active: ActiveTurn, { session, revision }: HostSession, provider: HostProvider, message: QueuedMessage): void {
     const { id, cwd, model, modelSettings } = session;
+    active.missedSteers.delete(message.id);
     const deliver = async () => provider.steer!({
       sessionId: id, cwd, model, modelSettings, text: message.text,
       attachments: prepareAttachments(message.attachments),
@@ -1408,16 +1408,14 @@ export class HostEngine {
       const remaining = value.unconfirmedSteers!.filter(key => key !== message.id);
       let next = value.session;
       if (!rejection) {
-        const now = Date.now();
-        next = {
-          ...dequeueQueuedMessage(next, message.id),
-          blocks: [...next.blocks, {
-            id: message.id, role: "user", text: message.text, startedAt: now, sentAt: now,
-            ...(message.attachments.length ? { attachments: message.attachments } : {}),
-          }],
-        };
+        next = appendSteerUser(dequeueQueuedMessage(next, message.id), message.text, message.attachments, { id: message.id });
       } else if (rejection.reason instanceof TurnNotReadyError) {
-        next = moveQueued(next, { ...message, error: undefined }, 0);
+        // Insert after earlier submissions wherever they are now, even after a Move up.
+        const queue = next.queuedMessages!.filter(row => row.id !== message.id);
+        const after = queue.findLastIndex(row => (active.missedSteers.get(row.id) ?? Infinity) < revision);
+        active.missedSteers.set(message.id, revision);
+        queue.splice(after + 1, 0, { ...message, error: undefined });
+        next = { ...next, queuedMessages: queue };
       } else {
         const reason = rejection.reason;
         const error = (reason instanceof Error ? reason.message : String(reason)) || "Could not send this message";
@@ -1464,7 +1462,7 @@ export class HostEngine {
     const provider = this.provider(session.harness);
     const active: ActiveTurn = {
       runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
-      acceptingSteers: false, steers: new Map(),
+      acceptingSteers: false, steers: new Map(), missedSteers: new Map(),
     };
     this.running.set(session.id, active);
     this.live.set(session.id, { value, events: [] });

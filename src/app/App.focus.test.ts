@@ -72,6 +72,30 @@ async function reportRun(sessionId: string, action = "start") {
   await act(async () => sendReport(sessionId, action));
 }
 
+it("refuses an idle window's phone send when project sync fails", async () => {
+  const chat = newSession("grok", "/tmp/project");
+  chat.queuedMessages = [{ id: "q", text: "Try this", attachments: [] }];
+  chat.queueStatus = "paused";
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const location = await import("../features/projects/model/projectLocation");
+  const sync = vi.spyOn(location, "synchronizeProjectLocation");
+  try {
+    await withWorkspace([chat], async () => {
+      sync.mockRejectedValueOnce(new Error("Folder unavailable"));
+      const [store, , , , , dispatch] = hub.mock.lastCall!;
+      await act(async () => {
+        const receipt = await dispatch!(store.session(chat.id)!, { type: "queue.sendNow", id: "q" });
+        expect(sync).toHaveBeenCalledWith(chat.cwd);
+        expect(receipt).toMatchObject({ accepted: false, error: expect.any(String) });
+      });
+      expect(store.session(chat.id)?.queuedMessages).toMatchObject([{ id: "q" }]);
+    });
+  } finally {
+    sync.mockRestore();
+    hub.mockRestore();
+  }
+}, 30_000);
+
 it("marks only finished turns unseen while background runs keep their working mark", async () => {
   const other = newSession("claude", "/repo");
   const turn = { ...newSession("claude", "/repo"), busy: true };
