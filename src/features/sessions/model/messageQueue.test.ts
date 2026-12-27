@@ -7,6 +7,8 @@ import {
   isEditingQueuedHead,
   queuedHead,
   queuedMessageForSubmit,
+  selectQueuedSteer,
+  sendQueuedNext,
 } from "./messageQueue";
 import { newSession, type QueuedMessage, type Session } from "./session";
 
@@ -24,6 +26,31 @@ function chat(patch: Partial<Session> = {}): Session {
 }
 
 describe("queuedHead", () => {
+  it("runs the explicit selection next from a paused queue and skips failed rows", () => {
+    const failed = { ...queued("a"), error: "Try again" };
+    const selected = { ...queued("c"), error: "Try again" };
+    const running = chat({ busy: true, queueStatus: "paused", queuedMessages: [failed, queued("b"), selected] });
+    const next = { ...sendQueuedNext(running, selected), busy: false };
+    expect(queuedMessageForSubmit(next, "c", "dispatch")?.error).toBeUndefined();
+    expect(queuedHead(next)?.id).toBe("c");
+    const after = dequeueQueuedMessage(next, "c");
+    expect(queuedMessageForSubmit(after, "b", "dispatch")?.id).toBe("b");
+    const last = dequeueQueuedMessage(after, "b");
+    expect(last.queueStatus).toBe("paused");
+    expect(queuedHead(last)).toBeUndefined();
+    expect(queuedMessageForSubmit(last, "a", "steer")).toEqual(failed);
+  });
+
+  it("respects only pauses that occur after a window steer is selected", () => {
+    const running = chat({ busy: true, queueStatus: "paused" });
+    const selected = running.queuedMessages![1];
+    const preparing = selectQueuedSteer(running, selected);
+    const ended = { ...preparing, busy: false };
+    const next = sendQueuedNext(ended, selected);
+    expect(next.queueStatus).toBe("active");
+    expect(queuedHead(next)?.id).toBe(selected.id);
+    expect(sendQueuedNext({ ...ended, queueStatus: "paused" }, selected).queueStatus).toBe("paused");
+  });
   it("returns the first queued follow-up", () => {
     expect(queuedHead(chat())?.id).toBe("a");
     expect(queuedHead(chat({ queuedMessages: undefined }))).toBeUndefined();

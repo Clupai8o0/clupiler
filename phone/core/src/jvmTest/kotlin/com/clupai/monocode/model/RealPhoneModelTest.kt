@@ -7,11 +7,18 @@ import com.clupai.monocode.core.MODEL_CATALOG
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
+import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.ProjectMachine
+import com.clupai.monocode.core.json
+import com.clupai.monocode.core.params
+import com.clupai.monocode.core.parseObject
 import com.clupai.monocode.core.result
 import com.clupai.monocode.core.snapshot
 import com.clupai.monocode.core.watchResult
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -20,8 +27,10 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Rule
@@ -65,6 +74,166 @@ class RealPhoneModelTest
     }
 
     private fun receipt() = MockResponse().setBody(result("""{"commandId":"c","sessionId":"s","revision":2}"""))
+
+    private fun queuedSnapshot(revision: Long, ids: String = "ab"): MockResponse
+    {
+        val rows = ids.map { """{"id":"$it","text":"$it"}""" }
+        val messages = """"queuedMessages":$rows"""
+        return MockResponse().setBody(result(snapshot(revision).replace("\"busy\":true", messages)))
+    }
+
+    private suspend fun openQueue(phone: RealPhoneModel, server: MockWebServer, ids: String = "ab")
+    {
+        server.enqueue(queuedSnapshot(1, ids))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.resume()
+        awaitIo { phone.link.value == Link.Online && phone.session.value != null && server.requestCount == 3 }
+    }
+
+    @Test fun aMoveWaitsForItsReceiptEvenWhenAnotherClientChangesTheOrder() = withChat { phone, server ->
+        openQueue(phone, server, "abc")
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.moveQueuedUp("c")
+        awaitIo { server.requestCount == 4 }
+        server.enqueue(queuedSnapshot(2, "bc"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.refresh()
+        awaitIo { phone.session.value?.revision == 2L && server.requestCount == 6 }
+        assertEquals(setOf("c"), phone.pendingQueued.value)
+        server.enqueue(queuedSnapshot(3, "acb"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.refresh()
+        awaitIo { phone.session.value?.revision == 3L }
+        assertEquals(setOf("c"), phone.pendingQueued.value)
+        pauseAndWait(phone)
+    }
+
+    @Test fun aSyncedSendWinsOverALateFailure() = withChat { phone, server ->
+        openQueue(phone, server)
+        val release = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            var revision = 1L
+            override fun dispatch(request: RecordedRequest): MockResponse
+            {
+                return when (parseObject(request.body.readUtf8())["method"]) {
+                    json("\"commands.dispatch\"") -> {
+                        release.await(5, TimeUnit.SECONDS)
+                        answered.countDown()
+                        MockResponse().setBody("""{"error":"late"}""")
+                    }
+                    json("\"sessions.sync\"") -> if (++revision == 2L) {
+                        queuedSnapshot(2)
+                    } else {
+                        MockResponse().setBody(result(snapshot(3, "b")))
+                    }
+                    else -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                }
+            }
+        }
+        phone.sendQueued("b")
+        awaitIo { server.requestCount == 4 }
+        phone.refresh()
+        awaitIo { phone.session.value?.revision == 2L && server.requestCount == 6 }
+        assertEquals(setOf("b"), phone.pendingQueued.value)
+        phone.refresh()
+        awaitIo { phone.session.value?.revision == 3L }
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        release.countDown()
+        awaitIo { answered.count == 0L }
+        drain()
+        assertNull(phone.notice.value)
+        pauseAndWait(phone)
+    }
+
+    @Test fun queueMovesOnceAndWaitsForTheRefreshEvenWhenItIsUnchanged() = withChat { phone, server ->
+        openQueue(phone, server)
+        phone.moveQueuedUp("a")
+        phone.moveQueuedUp("b")
+        phone.moveQueuedUp("b")
+        phone.sendQueued("b")
+        assertEquals(setOf("b"), phone.pendingQueued.value)
+        server.enqueue(receipt())
+        awaitIo { server.requestCount >= 5 }
+        repeat(3) { server.takeRequest() }
+        val move = parseObject(server.takeRequest().body.readUtf8()).params()
+        assertEquals(json("\"moveQueued\""), move["type"])
+        assertEquals(json("\"b\""), move["messageId"])
+        assertEquals(json("0"), move["index"])
+        assertEquals(json("\"sessions.sync\""), parseObject(server.takeRequest().body.readUtf8())["method"])
+        assertEquals(setOf("b"), phone.pendingQueued.value)
+        server.enqueue(MockResponse().setBody(result("""{"kind":"unchanged","revision":1}""")))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        awaitIo { phone.pendingQueued.value.isEmpty() && server.requestCount == 6 }
+        pauseAndWait(phone)
+    }
+
+    @Test fun aFailedQueueActionCanBeRetriedAndAnOldHostNamesTheMachineToUpdate() = withChat { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        for ((error, notice) in listOf(
+            "try again" to "Couldn't send it now: try again",
+            "Unsupported command" to "Update MonoCode on Mac.local to do this from the phone",
+            "Open it on the Mac" to "Update MonoCode on Studio to do this from the phone",
+        )) {
+            if (error == "Open it on the Mac") {
+                phone.projects.value = listOf(HostProject("p", "/p", "Project", ProjectMachine("mac", "Studio")))
+            }
+            server.enqueue(MockResponse().setBody("""{"error":"$error"}"""))
+            phone.sendQueued("b")
+            assertEquals(setOf("b"), phone.pendingQueued.value)
+            awaitIo { phone.notice.value != null }
+            assertEquals(notice, phone.notice.value)
+            assertTrue(phone.pendingQueued.value.isEmpty())
+            phone.dismissNotice()
+        }
+        phone.link.value = Link.Offline("offline")
+        phone.sendQueued("a")
+        phone.moveQueuedUp("b")
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        assertEquals(2, phone.session.value!!.meta.queuedMessages.size)
+    }
+
+    @Test fun aLateQueueFailureDoesNotAppearInAnotherChat() = withChat { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        phone.sendQueued("b")
+        awaitIo { server.requestCount == 4 }
+        phone.openSession(SessionSummary("other", "p"))
+        server.enqueue(MockResponse().setBody("""{"error":"late"}"""))
+        drain()
+        assertNull(phone.notice.value)
+        phone.openSession(SessionSummary("s", "p"))
+        assertTrue(phone.pendingQueued.value.isEmpty())
+    }
+
+    @Test fun aPendingQueueActionBelongsToOneChatOnOneMachine() = withChat { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        val machine = phone.machines.value.single().id
+        phone.sendQueued("a")
+        awaitIo { server.requestCount == 4 }
+        phone.openSession(SessionSummary("other", "p"))
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        phone.openSession(SessionSummary("s", "p"))
+        assertEquals(setOf("a"), phone.pendingQueued.value)
+        MockWebServer().use { other ->
+            other.enqueue(MockResponse().setBody(result(DESCRIPTOR.replace("env-1", "env-2"))))
+            phone.pair(other.url("/").toString(), token, "Second")
+            awaitIo { phone.machines.value.size == 2 }
+            phone.openSession(SessionSummary("s", "p"))
+            assertTrue(phone.pendingQueued.value.isEmpty())
+            phone.openMachine(machine)
+            phone.openSession(SessionSummary("s", "p"))
+            assertEquals(setOf("a"), phone.pendingQueued.value)
+            server.enqueue(receipt())
+            server.enqueue(MockResponse().setBody(result(snapshot(2))))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            phone.resume()
+            awaitIo { phone.session.value?.revision == 2L && phone.pendingQueued.value.isEmpty() }
+            pauseAndWait(phone)
+        }
+    }
 
     @Test fun theLastWordIsStillSavedWhenThePhoneGoesToSleepBetweenWrites() = withChat { phone, server ->
         val disk = DiskCache(File(folder.root, store.get("cacheId")!!))

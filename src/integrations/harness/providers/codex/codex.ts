@@ -243,12 +243,8 @@ export async function steerCodexTurn(input: SteerTurnInput): Promise<void> {
   try {
     await live.rpc.request("turn/steer", params);
   } catch (error) {
-    // Codex may refuse before its turn-completed notification arrives (or
-    // while that notification waits behind other work): still a miss.
-    if (
-      live.activeTurnId !== turnId ||
-      STEER_MISSED.test(error instanceof Error ? error.message : String(error))
-    )
+    // Completion alone cannot tell us whether a lost reply was an acceptance.
+    if (STEER_MISSED.test(error instanceof Error ? error.message : String(error)))
       throw new TurnNotReadyError(
         "The Codex turn ended before the follow-up arrived",
       );

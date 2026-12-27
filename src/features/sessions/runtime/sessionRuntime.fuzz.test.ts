@@ -405,6 +405,17 @@ async function runSeed(seed: number) {
         time += ms;
         const kills = h.port.kill.mock.calls.length;
         h.advance(ms);
+        // An expired steer may have landed, just like a quit before its reply.
+        // It must be individually held before a late acceptance can arrive.
+        h.steers.forEach((steer, index) => {
+          if (steeringDone.has(steer) || steer.guard.waiting()) return;
+          const id = steer.message.id;
+          const snapshot = h.runtime.snapshot();
+          expect(snapshot.heldIds).toContain(id);
+          expect(snapshot.queue.find(row => row.id === id)?.error).toContain("not confirmed");
+          repeats.set(id, (repeats.get(id) ?? 0) + 1);
+          finishSteer(index);
+        });
         if (h.port.kill.mock.calls.length > kills && turn) {
           // kill revokes ownership even when the broken start promise never settles.
           revoked.add(turn);

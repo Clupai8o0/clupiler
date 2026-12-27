@@ -405,6 +405,7 @@ describe("phone hub mirror", () => {
 
   it.each([
     { type: "send", text: "go" }, { type: "cancel", runId: "run" },
+    { type: "sendQueued", messageId: "row" }, { type: "moveQueued", messageId: "row", index: 1 },
     { type: "answer", runId: "run", requestId: 42, reply: { kind: "skipped" } },
   ])("queues $type and passes the node's refusal back to the phone", async (fields) => {
     const { rpc } = setup();
@@ -439,12 +440,16 @@ describe("phone hub mirror", () => {
     expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
     await stale;
     await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/replaced turn/);
-    const send = { type: "send", sessionId, commandId: "send", text: "go" };
-    const removed = expect(rpc("commands.dispatch", send)).rejects.toThrow(/Session not found/);
+    const removed = [
+      { type: "send", text: "go" },
+      { type: "sendQueued", messageId: "row" },
+      { type: "moveQueued", messageId: "row", index: 0 },
+    ].map(fields => expect(rpc("commands.dispatch", { ...fields, sessionId, commandId: fields.type }))
+      .rejects.toThrow(/Session not found/));
     await setImmediate();
     await rpc("node.publish", { ...publish, sessions: [] });
     expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
-    await removed;
+    await Promise.all(removed);
   });
 
   it("keeps commands for a valid poll when an earlier poll's token is revoked", async () => {

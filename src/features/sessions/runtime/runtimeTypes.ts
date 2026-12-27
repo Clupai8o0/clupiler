@@ -14,8 +14,7 @@ import type { QueueHold, QueueHolds } from "../model/queueHolds";
  * pipeline in the desktop app, the harness registry in tests) starts, steers,
  * cancels and kills turns. Turn end is decided by the port's `start()` promise,
  * which settles on the provider's own turn-completed signal: no timers guess
- * when a turn is over. The only timer is the stop fallback, and it logs when
- * it fires.
+ * when a turn is over. Steer acknowledgement timers start only after it ends.
  */
 import type {
   HarnessEvent,
@@ -136,6 +135,8 @@ export type RuntimeSnapshot = {
   failure?: RuntimeFailure;
   /** Waiting follow-ups. Free messages first (send order), then held ones. */
   queue: readonly QueuedMessage[];
+  /** Display and save selected rows in place while their steer owns delivery. */
+  visibleQueue?: readonly QueuedMessage[];
   /** Every hold on the queue, by owner (see `queueHolds.ts`). */
   holds: QueueHolds;
   /** Queued (or pending-steer) messages some hold covers (derived from `holds`). */
@@ -277,11 +278,15 @@ export type TurnSink = {
  * Same class the Codex adapter already throws. */
 export { TurnNotReadyError } from "../../../integrations/harness/core/types";
 
-/**
- * Provider side of one session. The desktop app implements it with its turn
- * pipeline (prompt preparation, attachments, checkpoints, `sendHarnessTurn`);
- * tests implement it with the harness registry or a scripted fake.
- */
+/** Recheck the turn before sending and the acknowledgement before displaying. */
+export type SteerGuard = {
+  /** A port with asynchronous preparation calls this before its first await. */
+  preparing(): void;
+  beginDelivery(): boolean;
+  waiting(): boolean;
+};
+
+/** Provider side of one session, implemented by the app's turn pipeline. */
 export type TurnPort = {
   /** Start a turn. Resolves when the provider's turn has ended (its own
    * turn-completed / interrupted / failed signal), never on a guess. Rejects
@@ -289,7 +294,7 @@ export type TurnPort = {
   start(request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
   /** Add a message to the running turn. Throws `TurnNotReadyError` when the
    * turn is gone; any other error keeps the message queued with `error` set. */
-  steer(message: QueuedMessage): Promise<void>;
+  steer(message: QueuedMessage, guard: SteerGuard): Promise<void>;
   /** Ask the provider to interrupt the running turn (Codex `turn/interrupt`). */
   cancel(): Promise<void>;
   /** Kill the child but keep resume state. Resolve only once it has exited. */

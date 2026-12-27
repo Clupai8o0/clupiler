@@ -98,6 +98,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         self.replies = replies
         self.picks = picks
         super.init(frame: .zero, collectionViewLayout: transcriptLayout)
+        accessibilityIdentifier = "transcript"
         // display() restores its own reading anchor. layoutSubviews() owns
         // following and fold offsets, including intermediate animation frames.
         transcriptLayout.isReading = { [weak self] in

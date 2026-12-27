@@ -4,6 +4,7 @@ import type {
 } from "../../connections/model/protocol";
 import { isLocalProject } from "../../projects/model/recents";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
+import { persistableAttachment } from "../../sessions/model/attachments";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
@@ -42,8 +43,16 @@ export function pickSessions(chats: HubChat[], now: number, clients = false): Hu
     .slice(0, 200);
 }
 
-function contentKey({ row, runtime }: HubChat): string {
-  return `${row.updatedAt}:${runtime?.revision ?? 0}`;
+// Queue edits replace the array and can precede a history or runtime update.
+// Keep prompts and attachment bytes out of the key, including on heartbeats.
+const queueVersions = new WeakMap<NonNullable<Session["queuedMessages"]>, number>();
+let nextQueueVersion = 0;
+function contentKey({ row, runtime, session }: HubChat): string {
+  const key = `${row.updatedAt}:${runtime?.revision ?? 0}`;
+  const queue = session?.queuedMessages;
+  if (!queue?.length) return key;
+  if (!queueVersions.has(queue)) queueVersions.set(queue, ++nextQueueVersion);
+  return `${key}:${session?.queueStatus ?? ""}:${queueVersions.get(queue)}`;
 }
 
 export function needsContent(chat: HubChat, previous: PublishedEntry | undefined, need: ReadonlySet<string>) {
@@ -94,8 +103,15 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
   const entry: HubEntry = { summary, contentKey: retained?.contentKey ?? contentKey(chat) };
   if (includeContent && session) {
     const start = Math.max(0, session.blocks.length - RECENT_BLOCKS);
-    const blocks = session.blocks.filter((block, index) => index >= start || pendingApproval(block));
-    entry.content = { ...meta, session: { ...session, blocks } };
+    const blocks = session.blocks
+      .filter((block, index) => index >= start || pendingApproval(block))
+      .map(block => block.attachments
+        ? { ...block, attachments: block.attachments.map(persistableAttachment) }
+        : block);
+    const queuedMessages = session.queuedMessages?.map(message => ({
+      ...message, attachments: message.attachments.map(persistableAttachment),
+    }));
+    entry.content = { ...meta, session: { ...session, blocks, queuedMessages } };
   }
   return entry;
 }
@@ -122,6 +138,10 @@ export function lookPaths(rail: string[], projects: HostProject[]) {
 
 export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
   switch (command.type) {
+    case "sendQueued":
+      return { type: "queue.sendNow", id: command.messageId };
+    case "moveQueued":
+      return { type: "queue.move", id: command.messageId, index: command.index };
     case "approve":
       // Codex converts allow/deny to accept/decline at the provider boundary.
       return { type: "approve", requestId: command.requestId, decision: command.decision };

@@ -6,6 +6,7 @@ import type {
 } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { transferProviderSession } from "./child";
+import { TurnNotReadyError } from "./types";
 import type { GeneratedSessionTitle } from "../../../features/sessions/model/sessionTitle";
 import type { PrContent } from "../../../features/source-control/model/gitText";
 import { hasLiveCatalog, modelsFor } from "../../../features/sessions/model/models";
@@ -309,6 +310,9 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
         cwd: input.cwd,
         appAccess: input.appAccess === true,
       });
+    // A missing acknowledgement from the previous turn cannot serialize
+    // this turn's steers behind a promise that may never settle.
+    sessionSteerTails.delete(input.sessionId);
     activeTurnSessions.add(input.sessionId);
     try {
       await adapter.sendTurn({
@@ -384,8 +388,10 @@ export function rewindHarnessLastTurn(
 
 export function steerHarnessTurn(
   input: SteerTurnInput & { harness: HarnessId },
+  canSend?: () => boolean,
 ): Promise<void> {
   return queueSteerOperation(input.sessionId, async () => {
+    if (canSend && !canSend()) throw new TurnNotReadyError("The original turn has ended");
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);

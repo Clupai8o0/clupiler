@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { HostCommand } from "../../connections/model/protocol";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type { Session } from "../../sessions/model/session";
-import { setup } from "../../sessions/runtime/sessionRuntime.testkit";
+import { projectRuntime } from "../../sessions/runtime/appRuntimes";
+import { flush, setup } from "../../sessions/runtime/sessionRuntime.testkit";
 import {
   buildEntry, lookPaths, needsContent, phoneCommand, pickSessions, projectsFor,
   type HubChat,
@@ -124,6 +125,53 @@ describe("Mac mirror", () => {
 
 describe("phone commands", () => {
   const ids = { commandId: "abc", sessionId: "chat", requestId: 9, runId: "other" };
+  it("moves and sends the original queue id through the runtime", async () => {
+    const h = setup();
+    h.send("first");
+    h.turns[0].sink.accepted();
+    h.send("a");
+    h.send("b");
+    const target = { sessionId: "chat", messageId: "b" };
+    h.runtime.dispatch(phoneCommand({ ...target, commandId: "move", type: "moveQueued", index: 0 })!);
+    expect(h.ids()).toEqual(["b", "a"]);
+    h.runtime.dispatch(phoneCommand({ ...target, commandId: "now", type: "sendQueued" })!);
+    expect(h.ids()).toEqual(["a"]);
+    expect(h.steers).toHaveLength(1);
+    const published = () => buildEntry({ row, session: projectRuntime(session, h.runtime.snapshot()) }, true)
+      .content!.session.queuedMessages?.map(m => m.id);
+    expect(published()).toEqual(["b", "a"]);
+    h.steers[0].resolve();
+    await flush();
+    expect(published()).toEqual(["a"]);
+  });
+
+  it.each([true, false])("keeps a selected message in place until confirmation (starting: %s)", async starting => {
+    const h = setup();
+    h.send("turn");
+    if (!starting) h.turns[0].sink.accepted();
+    for (const id of ["first", "selected", "later"]) h.send(id);
+    const cmd = phoneCommand({ ...ids, type: "sendQueued", messageId: "selected" })!;
+    expect(h.runtime.dispatch(cmd).accepted).toBe(true);
+    const projected = () => projectRuntime(session, h.runtime.snapshot()).queuedMessages;
+    expect(projected()?.map(m => m.id)).toEqual(["first", "selected", "later"]);
+    expect(h.persist.mock.calls.at(-1)?.[0]).toMatchObject({
+      queue: [{ id: "first" }, { id: "selected" }, { id: "later" }], unconfirmed: ["selected"],
+    });
+    expect(h.runtime.dispatch(cmd).accepted).toBe(false);
+    expect(h.runtime.dispatch({ type: "queue.move", id: "selected", index: 0 }).accepted).toBe(false);
+    h.runtime.dispatch({ type: "queue.move", id: "first", index: 1 });
+    expect(projected()?.map(m => m.id)).toEqual(["selected", "first", "later"]);
+    h.runtime.dispatch({ type: "queue.move", id: "first", index: 0 });
+    if (starting) h.turns[0].sink.accepted();
+    expect(h.steers).toHaveLength(1);
+    h.steers[0].reject(new Error("Refused"));
+    await flush();
+    expect(projected()).toMatchObject([{ id: "first" }, { id: "selected", error: "Refused" }, { id: "later" }]);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[1].request.id).toBe("first");
+  });
+
   it("delivers Allow to the provider exactly once through a real SessionRuntime", () => {
     const h = setup();
     h.send("question");

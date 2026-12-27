@@ -15,13 +15,14 @@ import {
 } from "../../sessions/runtime/appRuntimes";
 import { subscribeTabGroupLabels, TAB_GROUP_LOGOS_CHANGED } from "../../workspace/model/tabGroups";
 import { pickSessions, shareable, shareablePath, type HubChat } from "./phoneHub";
-import { startPublisher, type PublishedChat } from "./publisher";
+import { startPublisher, type PublishedChat, type QueueCommand } from "./publisher";
 import { readPhoneHubConfig, updateHubStatus, usePhoneHubConfig } from "./settings";
 
 type Workspace = {
   history: SessionSummary[];
   recents: RecentProject[];
   loadedProjects: ReadonlySet<string>;
+  dispatchQueue?: (session: Session, command: QueueCommand) => { accepted: boolean; error?: string };
 };
 
 function lastMessageAt(session: Session) {
@@ -165,11 +166,17 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     const current = store.session(id);
     if (!current || !await pathCheck(clients)(current)) return undefined;
     const session = store.session(id);
-    if (!session || !usesSessionRuntime(session, false) || session.ephemeral || session.inboxAsk ||
+    if (!session || session.ephemeral || session.inboxAsk ||
       session.cwd !== current.cwd || session.worktreeCwd !== current.worktreeCwd ||
       session.cwd !== published.cwd || session.worktreeCwd !== published.worktreeCwd ||
       workspace().history.some(row => row.id === id && row.archived)) return undefined;
-    return runtimeFor(id);
+    if (usesSessionRuntime(session, false)) return runtimeFor(id);
+    // Other harnesses still use the window's own queue. Only expose those
+    // controls, after the same path and archive checks as a runtime chat.
+    const { dispatchQueue } = workspace();
+    if (dispatchQueue && !session.pendingSwitch && !session.worktreeRemoved && !runtimeFor(id)) {
+      return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };
+    }
   }
   return { read, load, runtime, onPublished };
 }
@@ -180,6 +187,7 @@ export function usePhoneHub(
   recents: RecentProject[],
   loadedProjects: ReadonlySet<string>,
   mainWindow: boolean,
+  dispatchQueue?: Workspace["dispatchQueue"],
 ) {
   const config = usePhoneHubConfig();
   const enabled = mainWindow && IS_MAC && config.enabled;
@@ -187,12 +195,12 @@ export function usePhoneHub(
   const machine = machines.find(machine => machine.id === config.machineId);
   const paired = loaded && !!machine;
   const localEnvironment = machine?.id === LOCAL_ENGINE_MACHINE_ID ? machine.environmentId : undefined;
-  const workspace = useRef({ history, recents, loadedProjects });
+  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue });
   const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
   useEffect(() => {
-    workspace.current = { history, recents, loadedProjects };
+    workspace.current = { history, recents, loadedProjects, dispatchQueue };
     publisher.current?.changed();
-  }, [history, recents, loadedProjects]);
+  }, [history, recents, loadedProjects, dispatchQueue]);
 
   useEffect(() => {
     if (!enabled || !paired) return;

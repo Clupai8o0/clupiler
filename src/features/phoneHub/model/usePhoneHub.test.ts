@@ -43,8 +43,9 @@ let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; 
 let failNextPublish: boolean;
 let aliases: Set<string>;
 let deliver: (result: { commands: HostCommand[] }) => void;
+const dispatchQueue = vi.fn(() => ({ accepted: true }));
 function Workspace() {
-  usePhoneHub(store, history, recents, loaded, true);
+  usePhoneHub(store, history, recents, loaded, true, dispatchQueue);
   return createElement(PhoneHubSettings, { machines, loaded: true });
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
@@ -61,6 +62,7 @@ const click = async () => {
   await act(async () => toggle().click());
 };
 beforeEach(() => {
+  dispatchQueue.mockClear();
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class {
@@ -155,6 +157,29 @@ it("delivers a hidden window's approval without waiting for any polling timer", 
     },
   });
   Reflect.deleteProperty(document, "hidden");
+});
+
+it("routes only queue actions to a Grok window once and rechecks its folder before delivery", async () => {
+  const grok: Session = {
+    ...chat, harness: "grok", busy: true, queueStatus: "active",
+    queuedMessages: [{ id: "q", text: "Later", attachments: [] }],
+  };
+  store.update([grok]);
+  await render();
+  await click();
+  const now: HostCommand = { type: "sendQueued", commandId: "now", sessionId: chat.id, messageId: "q" };
+  const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: chat.id, messageId: "q", index: 0 };
+  await act(async () => {
+    deliver({ commands: [move, now, now, { type: "send", commandId: "new", sessionId: chat.id, text: "Hello" }] });
+  });
+  expect(dispatchQueue).toHaveBeenCalledTimes(2);
+  expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: 0 });
+  expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q" });
+  aliases.add(chat.cwd);
+  await act(async () => {
+    deliver({ commands: [{ ...now, commandId: "private" }] });
+  });
+  expect(dispatchQueue).toHaveBeenCalledTimes(2);
 });
 
 it("does no hub work until this Mac is switched on", async () => {

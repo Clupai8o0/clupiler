@@ -284,6 +284,29 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
         })
     }
 
+    @Throws(Exception::class)
+    suspend fun sendQueued(sessionId: String, messageId: String, commandId: String = newCommandId()): CommandReceipt
+    {
+        return dispatch(buildJsonObject {
+            put("type", "sendQueued")
+            put("commandId", commandId)
+            put("sessionId", sessionId)
+            put("messageId", messageId)
+        })
+    }
+
+    @Throws(Exception::class)
+    suspend fun moveQueued(sessionId: String, messageId: String, index: Int, commandId: String = newCommandId()): CommandReceipt
+    {
+        return dispatch(buildJsonObject {
+            put("type", "moveQueued")
+            put("commandId", commandId)
+            put("sessionId", sessionId)
+            put("messageId", messageId)
+            put("index", index)
+        })
+    }
+
     /** `{type:"cancel", commandId, sessionId, runId}`: stops the running turn. */
     @Throws(Exception::class)
     suspend fun cancel(sessionId: String, runId: String, commandId: String = newCommandId()): CommandReceipt

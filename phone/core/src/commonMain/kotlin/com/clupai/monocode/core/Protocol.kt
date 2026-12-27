@@ -239,6 +239,27 @@ data class QuestionPrompt(
 @Serializable
 data class ContextUsage(val used: Long = 0, val window: Long? = null)
 
+@Serializable
+data class QueuedAttachment(val name: String = "")
+
+@Serializable
+data class MonoSessionCompletion(val title: String = "", val status: String = "", val sessionCount: Int = 0)
+
+@Serializable
+data class QueuedCard(val title: String = "", val brief: String = "")
+
+@Serializable
+data class QueuedMessage(
+    val id: String,
+    val text: String = "",
+    val attachments: List<QueuedAttachment> = emptyList(),
+    val error: String? = null,
+    val intent: String? = null,
+    val monoSessionCompletion: MonoSessionCompletion? = null,
+    val noteCard: QueuedCard? = null,
+    val handoffCard: QueuedCard? = null,
+)
+
 /** `HostSession.session`, without blocks (blocks travel separately in deltas). */
 @Serializable
 data class SessionMeta(
@@ -255,6 +276,8 @@ data class SessionMeta(
     val cwd: String = "",
     val worktreeCwd: String? = null,
     val worktreeRemoved: Boolean = false,
+    val queuedMessages: List<QueuedMessage> = emptyList(),
+    val queueStatus: String? = null,
 )
 {
     /** Where this chat works. Null when that isn't known, or when its copy of [project]'s folder is gone. */

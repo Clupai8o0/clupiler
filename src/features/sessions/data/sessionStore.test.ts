@@ -1266,6 +1266,7 @@ describe("a queue read back after a restart", () => {
       expect(recordToSession(saved).queueStatus).toBe("active");
       markSteering(session.id, "q");
       expect(recordToSession(saved).queueStatus).toBe("paused");
+      expect(recordToSession(saved).queuedMessages?.[0].error).toContain("not confirmed");
       // A mark for a message that has since left the queue means nothing.
       markSteering(session.id, "gone");
       expect(recordToSession(saved).queueStatus).toBe("active");

@@ -7,6 +7,12 @@ import {
 import { hostProviders } from "./providers";
 import { HARNESSES } from "../src/features/sessions/model/session";
 
+it("only offers steering on harnesses that can accept a mid-turn message", () => {
+  expect(REMOTE_PROVIDERS.filter(id => hostProviders[id].steer).sort()).toEqual([
+    "claude", "codex", "cursor", "hermes", "omp", "opencode", "pi",
+  ]);
+});
+
 it("exposes every local harness through the remote host contract", () => {
   expect(Object.keys(hostProviders).sort()).toEqual(
     [...REMOTE_PROVIDERS].sort(),

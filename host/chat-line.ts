@@ -46,7 +46,7 @@ function says(block: Block, running: boolean): string {
   if (running) {
     if (block.role === "tool" || block.role === "approval") return block.tool?.title?.trim() || block.text;
     if (block.role === "reasoning") return "Thinking";
-    if (block.role === "user") return "Starting";
+    if (block.role === "user" && block.sentAt == null) return "Starting";
   }
   const message = block.role === "assistant" || (!running && block.role === "system" && !!block.notice);
   return message && block.text ? lineOf(block.text, running) : "";

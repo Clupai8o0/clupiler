@@ -14,6 +14,7 @@ import com.clupai.monocode.core.ModelSetting
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.ProjectMachine
+import com.clupai.monocode.core.QueuedMessage
 import com.clupai.monocode.core.SettingChoice
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
@@ -751,6 +752,7 @@ class FakePhoneModel(
 
     override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
     override val pendingReplies: StateFlow<Set<ReplyKey>> = MutableStateFlow(emptySet())
+    override val pendingQueued: StateFlow<Set<String>> = MutableStateFlow(emptySet())
 
     override fun takeUnsent(sessionId: String): String? = null
 
@@ -769,12 +771,40 @@ class FakePhoneModel(
     override fun send(text: String)
     {
         val current = _session.value ?: return
+        if (current.meta.busy || current.status == "running") {
+            val messages = current.meta.queuedMessages + QueuedMessage("q-${current.revision}", text)
+            _session.value = current.copy(meta = current.meta.copy(queuedMessages = messages), revision = current.revision + 1)
+            return
+        }
         val nextBlock = Block(
             id = "b-user-${current.blocks.size + 1}",
             role = "user",
             text = text,
         )
         _session.value = current.copy(blocks = current.blocks + nextBlock)
+    }
+
+    override fun sendQueued(messageId: String) = actOnQueue(messageId, move = false)
+
+    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, move = true)
+
+    private fun actOnQueue(messageId: String, move: Boolean)
+    {
+        val current = _session.value ?: return
+        if (_link.value != Link.Online || _projects.value?.find { it.id == current.projectId }?.machine?.online == false) {
+            return
+        }
+        val change = current.queueChange(messageId, move) ?: return
+        val messages = current.meta.queuedMessages.toMutableList()
+        val message = messages.removeAt(change.index)
+        var blocks = current.blocks
+        if (change.target != null) {
+            messages.add(change.target, message)
+        } else {
+            blocks = blocks + Block(message.id, "user", message.text)
+        }
+        _session.value = current.copy(meta = current.meta.copy(queuedMessages = messages), blocks = blocks,
+            revision = current.revision + 1)
     }
 
     override fun stop(runId: String)

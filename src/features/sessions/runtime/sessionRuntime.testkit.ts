@@ -8,6 +8,7 @@ import type {
   RejectReason,
   RuntimeDeps,
   RuntimeReceipt,
+  SteerGuard,
   TurnSink,
 } from "./runtimeTypes";
 import { createSessionRuntime } from "./sessionRuntime";
@@ -55,7 +56,7 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
     }
   > = [];
   const steers: Array<
-    ReturnType<typeof deferred<void>> & { message: QueuedMessage }
+    ReturnType<typeof deferred<void>> & { message: QueuedMessage; guard: SteerGuard }
   > = [];
   let watcher: PortSessionHandler | undefined;
   const unwatch = vi.fn(() => {
@@ -67,8 +68,8 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
       turns.push(turn);
       return turn.promise;
     }),
-    steer: vi.fn((message: QueuedMessage) => {
-      const steer = { ...deferred<void>(), message };
+    steer: vi.fn((message: QueuedMessage, guard: SteerGuard) => {
+      const steer = { ...deferred<void>(), message, guard };
       steers.push(steer);
       return steer.promise;
     }),

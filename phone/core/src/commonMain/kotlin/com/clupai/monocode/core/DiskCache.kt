@@ -52,12 +52,16 @@ class DiskCache(directory: String)
     }
 
     fun session(sessionId: String): HostSession? = synchronized(lock) {
-        read("session-${cacheKey(sessionId)}.json")
+        val key = cacheKey(sessionId)
+        // Older phones discarded the queue. Keep the transcript offline, but don't offer that revision for sync.
+        read<HostSession>("session-queue-$key.json") ?: read<HostSession>("session-$key.json")?.copy(revision = -1)
     }
 
     @Throws(IOException::class)
     fun putSession(value: HostSession): Unit = synchronized(lock) {
-        write("session-${cacheKey(value.meta.id)}.json", HostJson.encodeToString(value))
+        val key = cacheKey(value.meta.id)
+        write("session-queue-$key.json", HostJson.encodeToString(value))
+        deleteIfPossible(Path(dir, "session-$key.json"))
     }
 
     /** The project's last `models.list` answer, shown while a fresh one loads. Models depend on the project folder. */

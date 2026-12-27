@@ -47,6 +47,7 @@ class LiveSession(
     private val current = MutableStateFlow<HostSession?>(null)
     private val connection = MutableStateFlow<Link>(Link.Connecting)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
+    private val afterSync = ArrayDeque<() -> Unit>()
     private var job: Job? = null
 
     val state: StateFlow<HostSession?> = current.asStateFlow()
@@ -70,7 +71,8 @@ class LiveSession(
             while (currentCoroutineContext().isActive) {
                 try {
                     if (needsSync) {
-                        val known = current.value
+                        val known = current.value?.takeIf { it.revision >= 0 }
+                        val waiting = afterSync.size
                         val sync = client.sync(sessionId, known?.revision)
                         current.value = try {
                             applySync(known, sync)
@@ -83,6 +85,7 @@ class LiveSession(
                         }
                         needsSync = false
                         connection.value = Link.Online
+                        repeat(waiting) { afterSync.removeFirst().invoke() }
                         failures = 0
                     }
                     val result = watchOrRefresh(refreshes) {
@@ -128,6 +131,12 @@ class LiveSession(
                 }
             }
         }
+    }
+
+    /** Includes unchanged replies, which [state] won't emit. A sync already under way doesn't count. */
+    internal fun afterNextSync(done: () -> Unit)
+    {
+        afterSync.addLast(done)
     }
 
     fun refresh(): Unit

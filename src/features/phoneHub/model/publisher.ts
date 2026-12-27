@@ -17,6 +17,8 @@ type Runtime = {
   dispatch(command: RuntimeCommand): RuntimeReceipt;
   snapshot(): { phase: RuntimePhase; turn?: { seq: number } };
 };
+export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" }>;
+type Target = Runtime | { dispatchQueue(command: QueueCommand): Receipt };
 type Options = {
   machineId: string;
   nodeId: string;
@@ -27,7 +29,7 @@ type Options = {
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
   load: (id: string, clients: boolean) => Promise<Session | null>;
-  runtime: (id: string, published: HostSessionSummary, clients: boolean) => Runtime | undefined | Promise<Runtime | undefined>;
+  runtime: (id: string, published: HostSessionSummary, clients: boolean) => Target | undefined | Promise<Target | undefined>;
   saving: () => boolean;
   status: (status: HubStatus) => void;
 };
@@ -133,7 +135,7 @@ export function startPublisher(options: Options) {
       return { accepted: false, error: "Open it on the Mac to answer this chat" };
     }
     // Request ids may start at 1 again after a provider restart.
-    if (command.type === "cancel" || command.type === "approve" || command.type === "answer") {
+    if ("snapshot" in runtime && (command.type === "cancel" || command.type === "approve" || command.type === "answer")) {
       const { phase, turn } = runtime.snapshot();
       if (!turn || !BUSY_PHASES.has(phase) || command.runId !== `turn-${turn.seq}`) {
         return { accepted: false, error: command.type === "cancel" ? "That turn has ended" : "That request has ended" };
@@ -143,8 +145,17 @@ export function startPublisher(options: Options) {
     // the id synchronously first. A failed write must prevent dispatch.
     recordReceipt(key, { accepted: true });
     try {
+      if ("dispatchQueue" in runtime) {
+        if (mapped.type === "queue.move" || mapped.type === "queue.sendNow") return runtime.dispatchQueue(mapped);
+        return { accepted: false, error: "Open it on the Mac to answer this chat" };
+      }
       const result = runtime.dispatch(mapped);
-      return result.accepted ? { accepted: true } : { accepted: false, error: result.reason };
+      if (result.accepted) return { accepted: true };
+      if (result.reason === "unknown-message")
+        return { accepted: false, error: "This message was already sent or removed" };
+      if (result.reason === "held")
+        return { accepted: false, error: "Wait until this chat finishes moving before sending the message" };
+      return { accepted: false, error: result.reason };
     } catch (error) {
       console.warn("[phoneHub] Runtime failed to handle phone command", error);
       return { accepted: false, error: "Could not run this command on the Mac" };

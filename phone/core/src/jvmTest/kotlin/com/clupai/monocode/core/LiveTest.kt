@@ -110,6 +110,32 @@ class LiveTest
         live.stop()
     }
 
+    @Test fun aCacheFromBeforeQueuesStillDisplaysButAsksForASnapshot() = runBlocking {
+        val folder = java.nio.file.Files.createTempDirectory("queue-cache").toFile()
+        try {
+            val cache = DiskCache(folder)
+            val key = sha256("s".encodeToByteArray()).toHexString()
+            val old = folder.resolve("session-v2.$key.json")
+            old.writeText(HostJson.encodeToString(session()))
+            val queue = """"queueStatus":"paused","queuedMessages":[{"id":"m","text":"waiting"}]"""
+            enqueue(snapshot().replace("\"busy\":true", queue))
+            holdWatch()
+            val live = LiveSession(client, "s", scope.backgroundScope)
+            live.start(cache.session("s"))
+            assertEquals("hello", live.state.value?.blocks?.single()?.text)
+            until { live.state.value?.meta?.queueStatus == "paused" }
+            request()
+            assertEquals(json("""{"sessionId":"s"}"""), request().params())
+            cache.putSession(live.state.value!!)
+            assertEquals(1L, cache.session("s")?.revision)
+            assertEquals("m", cache.session("s")?.meta?.queuedMessages?.single()?.id)
+            assertFalse(old.exists())
+            live.stop()
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun networkFailureGoesOfflineAndRecoversAfterScheduledBackoff() = runBlocking {
         server.enqueue(MockResponse().setBody("not json"))
         enqueue(snapshot())

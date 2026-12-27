@@ -25,6 +25,7 @@ import {
   stopHarnessJob,
   applyHarnessSettings,
   sendHarnessTurn,
+  steerHarnessTurn,
   type HarnessAdapter,
 } from "./registry";
 import type { SendTurnInput, SteerTurnInput } from "./types";
@@ -69,6 +70,22 @@ describe("harness registry", () => {
         .filter((id) => id === "claude" || id === "codex" || id === "cursor")
         .sort(),
     ).toEqual(["claude", "codex", "cursor"]);
+  });
+
+  it("checks the original turn again after waiting behind another steer", async () => {
+    let finish!: () => void;
+    const steerTurn = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    registerHarness(stub("codex", { steerTurn }));
+    const input = { sessionId: "late", harness: "codex" as const, cwd: "/repo", model: "m", text: "more" };
+    const first = steerHarnessTurn(input);
+    await vi.waitFor(() => expect(steerTurn).toHaveBeenCalledOnce());
+    let current = true;
+    const later = steerHarnessTurn(input, () => current);
+    current = false;
+    finish();
+    await first;
+    await expect(later).rejects.toThrow("The original turn has ended");
+    expect(steerTurn).toHaveBeenCalledOnce();
   });
 
   it("announces readiness when the provider accepts, while preserving the caller's acceptance callback", async () => {

@@ -217,6 +217,8 @@ export type HostSession = {
   autoWorktreeBranch?: string;
   /** Host-only: the revision at which each block last changed. */
   blockRevisions?: Record<string, number>;
+  /** A crash before acknowledgement must leave these messages for manual retry. */
+  unconfirmedSteers?: string[];
   /** Slot 7: the named host account this session runs on; missing = default login. */
   accountId?: string;
   /** A background lead; configuration survives host restarts, credentials do not. */
@@ -390,6 +392,8 @@ export type HostCommand =
       movedTo: SessionMove;
     }
   | { type: "compact"; commandId: string; sessionId: string }
+  | { type: "sendQueued"; commandId: string; sessionId: string; messageId: string }
+  | { type: "moveQueued"; commandId: string; sessionId: string; messageId: string; index: number }
   | {
       type: "send";
       commandId: string;

@@ -51,6 +51,49 @@ function setup(publisher = startPublisher) {
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
 }
 
+it("publishes queue-only changes without inline bytes, preserving the local attachments", async () => {
+  const { start, read, publish } = setup();
+  const file = { id: "image", name: "image.png", kind: "image" as const, mimeType: "image/png", size: 3, data: "cG5n" };
+  const a = { id: "a", text: "first", attachments: [file] };
+  const b = { id: "b", text: "second", attachments: [] };
+  const queued: Session = { ...session, queuedMessages: [a, b], queueStatus: "active" };
+  const hub = start();
+  await tick();
+  for (const next of [queued, { ...queued, queueStatus: "paused" as const },
+    { ...queued, queuedMessages: [b, a] }, { ...queued, queuedMessages: [b, { ...a, error: "retry" }] },
+    { ...session, blocks: [{ ...a, role: "user" as const }] }]) {
+    read.mockResolvedValue({ name: "Mac", chats: [{ row, session: next }] });
+    hub.changed();
+    await tick(1000);
+    const entry = publish.mock.calls.at(-1)![0].sessions[0];
+    expect(entry.content).toBeDefined();
+    expect(entry.content?.session.queueStatus).toBe(next.queueStatus);
+    expect(entry.content?.session.queuedMessages?.map(({ id, error }) => [id, error]))
+      .toEqual(next.queuedMessages?.map(({ id, error }) => [id, error]));
+    expect(JSON.stringify(entry)).not.toContain(file.data);
+  }
+  expect(file.data).toBe("cG5n");
+  hub.stop();
+});
+
+it("explains queue refusals and replays the first reply after a lost acknowledgement", async () => {
+  const { start, commands, dispatch, ack } = setup();
+  const now: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
+  const move: HostCommand = { type: "moveQueued", sessionId: "chat", commandId: "move", messageId: "y", index: 0 };
+  dispatch.mockReturnValueOnce({ accepted: false, reason: "held" })
+    .mockReturnValueOnce({ accepted: false, reason: "unknown-message" });
+  commands.mockResolvedValueOnce({ commands: [now, move, now] });
+  const hub = start();
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(ack.mock.calls.map(([params]) => params)).toEqual([
+    { nodeId: "mac", commandId: "now", receipt: { accepted: false, error: expect.stringContaining("finishes moving") } },
+    { nodeId: "mac", commandId: "move", receipt: { accepted: false, error: "This message was already sent or removed" } },
+    ack.mock.calls[0][0],
+  ]);
+  hub.stop();
+});
+
 it("only sends requested icons in bounded batches, after chat content and the rail fit", async () => {
   const keys = ["a", "b", "c", "d", "e"].map(c => c.repeat(64));
   const icons = new Map(keys.map(key => [key, "A".repeat(80_000)]));

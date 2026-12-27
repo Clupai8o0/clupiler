@@ -65,11 +65,55 @@ describe("SessionRuntime", () => {
           ? { type, message: message("fresh") }
           : { type, id: "queued" },
       );
+      expect(h.turns).toHaveLength(1);
       h.steers[0].resolve();
       await flush();
       expect(h.turns[1].request.id).toBe(type === "send" ? "fresh" : "queued");
     },
   );
+
+  it("expires unanswered steers only after turn end, and ignores a late reply", async () => {
+    const h = setup();
+    h.send("turn");
+    h.turns[0].sink.accepted();
+    h.send("waiting");
+    h.send("selected");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "selected" });
+    const guard = h.steers[0].guard;
+    h.advance(60_000);
+    expect(guard.beginDelivery()).toBe(true);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(guard.beginDelivery()).toBe(false);
+    expect(guard.waiting()).toBe(true);
+    expect(h.turns).toHaveLength(1);
+    const stopped = h.runtime.stopped();
+    h.advance(2_001);
+    await stopped;
+    expect(guard.waiting()).toBe(false);
+    expect(h.turns[1].request.id).toBe("waiting");
+    h.steers[0].resolve();
+    await flush();
+    expect(h.runtime.snapshot().queue).toMatchObject([{ id: "selected", error: expect.stringContaining("not confirmed") }]);
+    expect(h.runtime.snapshot().queuePaused).toBe(true);
+  });
+
+  it("sends the selected message first if its attachments are still being prepared at turn end", async () => {
+    const h = setup();
+    h.send("turn");
+    h.turns[0].sink.accepted();
+    h.send("waiting");
+    h.send("selected");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "selected" });
+    const { guard } = h.steers[0];
+    guard.preparing();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[1].request.id).toBe("selected");
+    h.advance(5_000);
+    expect(guard.beginDelivery()).toBe(false);
+    expect(h.ids()).toEqual(["waiting"]);
+  });
 
   it("retains starting steers if a subscriber stops synchronously on acceptance", async () => {
     const h = setup();

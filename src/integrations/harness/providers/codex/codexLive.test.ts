@@ -277,6 +277,19 @@ describe("codex live turn sequence", () => {
     },
   );
 
+  it("does not automatically retry a lost steer reply after completion", async () => {
+    const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+    const steering = steerCodexTurn({
+      sessionId: "codex-live", cwd: "/repo", model: "codex:gpt-5.4", text: "follow-up", attachments: [],
+    });
+    await waitFor(() => parse().some((m) => m.method === "turn/steer"), "turn/steer");
+    const steer = parse().find((m) => m.method === "turn/steer")!;
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await first.turn;
+    onLine!(JSON.stringify({ id: steer.id, error: { code: -32600, message: "Connection lost" } }));
+    await expect(steering).rejects.toThrow("Connection lost");
+  });
+
   it("does not mark a next turn with the old id when a steer reply comes late", async () => {
     const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
     const steering = steerCodexTurn({
