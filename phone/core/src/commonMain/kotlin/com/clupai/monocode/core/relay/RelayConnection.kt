@@ -91,7 +91,7 @@ internal class RelayConnection private constructor(
     private var deathJob: Job? = null
 
     /** One request, one answer. Many may run at once. Cancelling it sends CANCEL. Throws [RelayLost] when the connection ends first. */
-    suspend fun call(body: String): HubAnswer
+    suspend fun call(body: String, readTimeoutMs: Long = READ_TIMEOUT_MS): HubAnswer
     {
         val bytes = body.encodeToByteArray()
         if (bytes.size > MAX_REQUEST) {
@@ -119,7 +119,7 @@ internal class RelayConnection private constructor(
                 throw early
             }
             try {
-                return answerOf(call)
+                return answerOf(call, readTimeoutMs)
             } catch (error: CancellationException) {
                 finish(call, cancel = true)
                 throw error
@@ -130,11 +130,11 @@ internal class RelayConnection private constructor(
     }
 
     /** A connection can work while one answer never comes, so each call has its own limit. */
-    private suspend fun answerOf(call: Outgoing): HubAnswer
+    private suspend fun answerOf(call: Outgoing, readTimeoutMs: Long): HubAnswer
     {
         while (true) {
             val before = call.moved
-            withTimeoutOrNull(READ_TIMEOUT_MS) { call.answer.await() }?.let { return it }
+            withTimeoutOrNull(readTimeoutMs) { call.answer.await() }?.let { return it }
             if (call.moved == before) {
                 finish(call, cancel = true)
                 throw HostError.Network("$name took too long to answer")

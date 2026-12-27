@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -44,13 +47,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
@@ -111,6 +115,11 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
         else -> null
     }
     val working = session?.status == "running" || session?.meta?.busy == true
+    val meta = session?.meta
+    val jobs = if (link == Link.Online && away == null) meta?.running.orEmpty() else emptyList()
+    val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, working) {
+        MessageQueue(meta, working)
+    }
     val blocks = remember(session?.blocks) {
         session?.blocks?.filter { !it.internal && it.visible }?.distinctBy { it.id }.orEmpty()
     }
@@ -127,10 +136,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId, follow)
     SideEffect { guard.seen(standing) }
 
-    Column(
-        Modifier.fillMaxSize().background(Mono.Background)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-    ) {
+    ChatPage(queue.rows.isNotEmpty() || jobs.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
@@ -151,7 +157,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             Unpaired(hostName, last = machines.size <= 1, model::unpair)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val room = (maxHeight - 80.dp).coerceAtLeast(0.dp)
+            val room = maxHeight - minOf(80.dp, maxHeight * 0.3f)
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (session == null) {
@@ -180,6 +186,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                             run = run,
                             prompt = prompt,
                             enabled = canReply(prompt.requestId, question = true),
+                            compact = room < 180.dp * LocalDensity.current.fontScale,
                             modifier = Modifier.padding(horizontal = 12.dp).heightIn(max = minOf(340.dp, room)),
                             skip = {
                                 if (run != null && model.shows(chat) && guard.settled) {
@@ -197,14 +204,46 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                 }
             }
         }
-        Composer(
-            model = model,
-            chat = chat,
-            session = session,
-            closed = away?.let { "$it can't be reached. You can read this chat, but not write in it." },
-            draft = draft,
-            sent = { follow = true },
-        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val limit = queueHeight(maxHeight, meta?.pendingQuestion != null)
+            QueueSlot(queue, model, draft, link == Link.Online && away == null, limit)
+        }
+        Column(composer) {
+            if (jobs.isNotEmpty()) {
+                key(chat.sessionId) { RunningLine(jobs) }
+            }
+            Composer(
+                model = model,
+                chat = chat,
+                session = session,
+                closed = away?.let { "$it can't be reached. You can read this chat, but not write in it." },
+                draft = draft,
+                sent = { follow = true },
+            )
+        }
+    }
+}
+
+/** With a very tall keyboard the controls alone can exceed the window. Keep the field in view and let
+ * the whole page scroll back to the question, with a finite viewport for each list. */
+@Composable
+private fun ChatPage(waiting: Boolean, question: Boolean, content: @Composable ColumnScope.(Modifier) -> Unit)
+{
+    var composerHeight by remember { mutableStateOf(60.dp) }
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Mono.Background)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
+        val height = queuePageHeight(composerHeight, question, density.fontScale)
+        val page = if (waiting && maxHeight < height) {
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true).height(height)
+        } else {
+            Modifier.fillMaxSize()
+        }
+        Column(page) {
+            content(Modifier.onSizeChanged { composerHeight = with(density) { it.height.toDp() } })
+        }
     }
 }
 

@@ -11,7 +11,7 @@ import {
 /** Jobs outlive individual turns; the provider's full list always wins. */
 export class ClaudeJobs {
   private running = new Map<string, AgentJob>();
-  private known = new Map<string, { description: string; taskType: string }>();
+  private known = new Map<string, { description: string; taskType: string; callId?: string }>();
 
   constructor(
     private changed: (jobs: AgentJob[]) => void,
@@ -35,6 +35,7 @@ export class ClaudeJobs {
       this.known.set(started.taskId, {
         description: started.description,
         taskType: started.taskType,
+        callId: started.toolUseId ?? (isAgentTaskType(started.taskType) ? `agent:${started.description}` : undefined),
       });
       if (started.backgrounded) {
         this.put(started.taskId, started.description, started.taskType);
@@ -73,11 +74,24 @@ export class ClaudeJobs {
         this.known.set(task.taskId, {
           description: task.description,
           taskType: task.taskType,
+          callId: this.known.get(task.taskId)?.callId,
         });
         this.put(task.taskId, task.description, task.taskType);
       }
     }
     if (JSON.stringify(this.snapshot()) !== previous) {
+      this.changed(this.snapshot());
+    }
+  }
+
+  /** A full list can precede task_started. Use the same call as the transcript. */
+  link(id: string, callId: string): void {
+    const known = this.known.get(id);
+    if (!known || known.callId === callId) return;
+    known.callId = callId;
+    const job = this.running.get(id);
+    if (job) {
+      job.callId = callId;
       this.changed(this.snapshot());
     }
   }
@@ -92,8 +106,10 @@ export class ClaudeJobs {
   }
 
   private put(id: string, description: string, taskType: string): void {
+    const callId = this.known.get(id)?.callId;
     this.running.set(id, {
       id,
+      ...(callId ? { callId } : {}),
       description,
       kind:
         taskType === "local_bash"

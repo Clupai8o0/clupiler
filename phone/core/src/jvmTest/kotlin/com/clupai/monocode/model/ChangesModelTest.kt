@@ -48,7 +48,7 @@ internal class FakeHub(private val handle: suspend (String, JsonObject) -> Strin
 
     fun calls(method: String) = asked.filter { it.first == method }.map { it.second }
 
-    override suspend fun post(url: String, token: String, body: String): HubAnswer
+    override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
     {
         val request = parseObject(body)
         val method = request.getValue("method").jsonPrimitive.content

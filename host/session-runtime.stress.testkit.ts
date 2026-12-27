@@ -74,6 +74,24 @@ export const idle = (runtime: SessionRuntime, timeout = 5000) =>
     timeout,
   );
 
+// The fake uses its own wording for a definite miss. Match Codex's actual
+// refusal: an unknown error after completion must not trigger a blind retry.
+export class FakeCodexBackend extends HostChildBackend {
+  override listen<T>(event: string, handler: (event: { payload: T }) => void) {
+    return super.listen<T>(event, (message) => {
+      const payload = message.payload as { line?: string };
+      if (event === "harness-stdout" && payload.line?.includes('"message":"No matching active turn to steer"')) {
+        const frame = JSON.parse(payload.line);
+        if (frame.error?.message === "No matching active turn to steer") {
+          frame.error.message = "no active turn to steer";
+          payload.line = JSON.stringify(frame);
+        }
+      }
+      handler(message);
+    });
+  }
+}
+
 /** Each suite owns its actual children and wire log; no shared dev server. */
 export function stressHarness() {
   let directory: string;
@@ -95,7 +113,7 @@ export function stressHarness() {
     vi.stubEnv("FAKE_AGENT_LOG", logFile);
     vi.stubEnv("FAKE_AGENT_SPEED", "0.05");
     vi.stubEnv("FAKE_AGENT_SCENARIO", "reply");
-    backend = new HostChildBackend({ codex: binary });
+    backend = new FakeCodexBackend({ codex: binary });
     configureChildBackend(backend);
     release = await acquireHarnessBridge();
     setCodexBinaryResolver(async () => ({ path: binary }));

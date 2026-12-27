@@ -55,7 +55,7 @@ nonisolated struct ToolRow: Equatable, Sendable {
 
 nonisolated struct ChatRow: Equatable, Sendable {
     enum Content: Equatable, Sendable {
-        case user(String, draft: Bool)
+        case user(String, draft: Bool, files: [MessageFile] = [])
         case markdown(MarkdownPiece)
         case reasoning(String?)
         case approval(ApprovalRow)
@@ -216,7 +216,7 @@ actor RowBuilder {
         let content: ChatRow.Content?
         switch block.role {
         case "user":
-            content = .user(block.text, draft: block.draft)
+            content = .user(block.text, draft: block.draft, files: block.attachments.map(MessageFile.init))
         case "system":
             content = .system(block.text, error: block.notice == "error")
         case "reasoning":

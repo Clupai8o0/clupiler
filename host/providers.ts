@@ -14,8 +14,10 @@ import * as antigravity from "../src/integrations/harness/providers/antigravity/
 import * as devin from "../src/integrations/harness/providers/devin/devin";
 import type {
   SendTurnInput,
+  SteerTurnInput,
   CompactContextInput,
   ApprovalDecision,
+  ProviderSessionWatcher,
 } from "../src/integrations/harness/core/types";
 import type { UserQuestionReply } from "../src/features/sessions/model/userQuestion";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
@@ -38,8 +40,10 @@ import {
 import { respondQuestion as respondPiQuestion } from "../src/integrations/harness/providers/pi/piFamily";
 
 export interface HostProvider {
+  watchSession?(id: string, watcher: ProviderSessionWatcher): () => void;
   runTextPrompt?(input: TextPromptInput): Promise<string>;
   send(input: SendTurnInput): Promise<void>;
+  steer?(input: SteerTurnInput): Promise<void>;
   compact?(input: CompactContextInput): Promise<void>;
   cancel(id: string): Promise<void>;
   stop(id: string): Promise<void>;
@@ -61,6 +65,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
   codex: {
     runTextPrompt: runCodexTextPrompt,
     send: codex.sendCodexTurn,
+    steer: codex.steerCodexTurn,
     compact: codex.compactCodexContext,
     cancel: codex.cancelCodexTurn,
     stop: codex.forgetCodexSession,
@@ -72,8 +77,10 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     shutdown: stopCodexTextPrompt,
   },
   claude: {
+    watchSession: claude.watchClaudeSession,
     runTextPrompt: runClaudeTextPrompt,
     send: claude.sendClaudeTurn,
+    steer: claude.steerClaudeTurn,
     compact: claude.compactClaudeContext,
     cancel: claude.cancelClaudeTurn,
     stop: claude.forgetClaudeSession,
@@ -86,6 +93,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
   },
   cursor: {
     send: cursor.sendCursorTurn,
+    steer: cursor.steerCursorTurn,
     cancel: cursor.cancelCursorTurn,
     stop: cursor.forgetCursorSession,
     bind: cursor.bindCursorSession,
@@ -105,6 +113,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
   },
   opencode: {
     send: opencode.sendOpenCodeTurn,
+    steer: opencode.steerOpenCodeTurn,
     compact: opencode.compactOpenCodeContext,
     cancel: opencode.cancelOpenCodeTurn,
     stop: opencode.forgetOpenCodeSession,
@@ -115,6 +124,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
   },
   pi: {
     send: pi.sendPiTurn,
+    steer: pi.steerPiTurn,
     compact: pi.compactPiContext,
     cancel: pi.cancelPiTurn,
     stop: pi.forgetPiSession,
@@ -126,6 +136,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
   },
   omp: {
     send: omp.sendOmpTurn,
+    steer: omp.steerOmpTurn,
     compact: omp.compactOmpContext,
     cancel: omp.cancelOmpTurn,
     stop: omp.forgetOmpSession,
@@ -145,6 +156,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
   },
   hermes: {
     send: hermes.sendHermesTurn,
+    steer: hermes.steerHermesTurn,
     cancel: hermes.cancelHermesTurn,
     stop: hermes.forgetHermesSession,
     bind: hermes.bindHermesSession,

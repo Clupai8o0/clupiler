@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HostCommand } from "../../connections/model/protocol";
+import type { HostCommand, WindowCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import type { HubChat, HubEntry } from "./phoneHub";
 import * as looks from "./looks";
+import * as attachments from "./phoneAttachments";
 import { MAX_PUBLISH_BODY } from "./limits";
 import { startPublisher } from "./publisher";
 
@@ -28,7 +29,7 @@ afterEach(() => {
 
 function setup(publisher = startPublisher) {
   const publish = vi.fn(async (_params: { sessions: HubEntry[]; icons?: Record<string, string> }) => ({ need: [] as string[] }));
-  const commands = vi.fn(() => new Promise<{ commands: HostCommand[] }>(() => undefined));
+  const commands = vi.fn(() => new Promise<{ commands: WindowCommand[] }>(() => undefined));
   const ack = vi.fn(async (_params: unknown) => ({ ok: true }));
   const request = vi.fn(async (_machine: string, method: string, params: unknown) => {
     if (method === "node.publish") return publish(params as { sessions: HubEntry[] });
@@ -50,6 +51,122 @@ function setup(publisher = startPublisher) {
   });
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
 }
+
+it("keeps polling other chats during a download and orders the sending chat across redeliveries", async () => {
+  const { start, read, commands, dispatch, ack, request, status } = setup();
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session }, {
+    row: { ...row, id: "other" }, session: { ...session, id: "other" },
+  }] });
+  const file = { id: "id", name: "test", size: 1, kind: "file" as const, mimeType: "text/plain" };
+  const command: HostCommand = { ...send, commandId: "files", attachments: [file] };
+  const download = Promise.withResolvers<Awaited<ReturnType<typeof attachments.phoneAttachments>>>();
+  const fetch = vi.spyOn(attachments, "phoneAttachments").mockReturnValue(download.promise);
+  commands.mockResolvedValueOnce({ commands: [command] }).mockResolvedValueOnce({ commands: [
+    command, send, { type: "cancel", sessionId: "other", commandId: "stop", runId: "turn-2" },
+  ] });
+  const next = Promise.withResolvers<{ commands: HostCommand[] }>();
+  commands.mockReturnValueOnce(next.promise);
+  const hub = start();
+  await tick();
+  expect(request).toHaveBeenCalledWith("hub", "node.commands", expect.objectContaining({ inFlight: ["files"] }));
+  expect(ack).toHaveBeenCalledExactlyOnceWith({ nodeId: "mac", commandId: "stop", receipt: { accepted: true } });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "stop" });
+  ack.mockRejectedValueOnce(new Error("lost reply"));
+  download.resolve([{ ...file, path: "/saved" }]);
+  await tick();
+  next.resolve({ commands: [] });
+  await tick();
+  expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ error: expect.stringContaining("lost reply") }));
+  expect(dispatch.mock.calls.slice(1).map(([cmd]) => cmd.message.id)).toEqual(["phone-files", "phone-c1"]);
+  await tick(1000);
+  expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ error: undefined }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(ack.mock.calls[2]).toEqual(ack.mock.calls[1]);
+  hub.stop();
+});
+
+it("rejects an attachment failure as one message and remembers the refusal for redelivery", async () => {
+  const { start, commands, dispatch, ack, request } = setup();
+  const command: HostCommand = {
+    type: "send", sessionId: "chat", commandId: "files", text: "Do not send alone",
+    attachments: [{ id: "id", name: "test", size: 1, kind: "file", mimeType: "text/plain" }],
+  };
+  commands.mockResolvedValueOnce({ commands: [command, command] });
+  const hub = start();
+  await tick();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(call => call[1] === "node.attachment")).toHaveLength(1);
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(ack).toHaveBeenCalledWith(expect.objectContaining({
+    commandId: "files", receipt: { accepted: false, error: "The Mac couldn't save all the files. Try sending again." },
+  }));
+  hub.stop();
+});
+
+it("publishes queue-only changes without inline bytes, preserving the local attachments", async () => {
+  const { start, read, publish } = setup();
+  const file = { id: "image", name: "image.png", kind: "image" as const, mimeType: "image/png", size: 3, data: "cG5n" };
+  const a = { id: "a", text: "first", attachments: [file] };
+  const b = { id: "b", text: "second", attachments: [] };
+  const queued: Session = { ...session, queuedMessages: [a, b], queueStatus: "active" };
+  const hub = start();
+  await tick();
+  for (const next of [queued, { ...queued, queueStatus: "paused" as const },
+    { ...queued, queuedMessages: [b, a] }, { ...queued, queuedMessages: [b, { ...a, error: "retry" }] },
+    { ...session, blocks: [{ ...a, role: "user" as const }] }]) {
+    read.mockResolvedValue({ name: "Mac", chats: [{ row, session: next }] });
+    hub.changed();
+    await tick(1000);
+    const entry = publish.mock.calls.at(-1)![0].sessions[0];
+    expect(entry.content).toBeDefined();
+    expect(entry.content?.session.queueStatus).toBe(next.queueStatus);
+    expect(entry.content?.session.queuedMessages?.map(({ id, error }) => [id, error]))
+      .toEqual(next.queuedMessages?.map(({ id, error }) => [id, error]));
+    expect(JSON.stringify(entry)).not.toContain(file.data);
+  }
+  expect(file.data).toBe("cG5n");
+  hub.stop();
+});
+
+it("publishes work-only changes, then clears the list when only saved history remains", async () => {
+  const { start, read, publish } = setup();
+  const job = { id: "job", description: "Check", kind: "shell" as const, startedAt: 1 };
+  const withJob = { ...session, jobs: [job] };
+  const hub = start(async () => withJob);
+  await tick();
+  const last = () => publish.mock.calls.at(-1)![0].sessions[0].content!.session;
+  for (const description of ["Check", "Build"]) {
+    read.mockResolvedValue({ name: "Mac", chats: [{ row, session: { ...session, jobs: [{ ...job, description }] } }] });
+    hub.changed();
+    await tick(1000);
+    expect(last().running).toMatchObject([{ id: "job", name: description }]);
+    expect(last().jobs).toBeUndefined();
+  }
+  read.mockResolvedValue({ name: "Mac", chats: [{ row }] });
+  hub.changed();
+  await tick(1000);
+  expect(last().running).toBeUndefined();
+  expect(last().jobs).toBeUndefined();
+  hub.stop();
+});
+
+it("explains queue refusals and replays the first reply after a lost acknowledgement", async () => {
+  const { start, commands, dispatch, ack } = setup();
+  const now: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
+  const move: HostCommand = { type: "moveQueued", sessionId: "chat", commandId: "move", messageId: "y" };
+  dispatch.mockReturnValueOnce({ accepted: false, reason: "held" })
+    .mockReturnValueOnce({ accepted: false, reason: "unknown-message" });
+  commands.mockResolvedValueOnce({ commands: [now, move, now] });
+  const hub = start();
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(ack.mock.calls.map(([params]) => params)).toEqual([
+    { nodeId: "mac", commandId: "now", receipt: { accepted: false, error: expect.stringContaining("finishes moving") } },
+    { nodeId: "mac", commandId: "move", receipt: { accepted: false, error: "This message was already sent or removed" } },
+    ack.mock.calls[0][0],
+  ]);
+  hub.stop();
+});
 
 it("only sends requested icons in bounded batches, after chat content and the rail fit", async () => {
   const keys = ["a", "b", "c", "d", "e"].map(c => c.repeat(64));
@@ -374,6 +491,50 @@ it("deduplicates a delivery across sharing toggles while the first ack is in fli
   current.stop();
 });
 
+it("never replays a window send as successful while project sync is pending", async () => {
+  const first = setup();
+  const command: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
+  const pending = Promise.withResolvers<{ accepted: boolean; error?: string }>();
+  const dispatchQueue = vi.fn(() => pending.promise);
+  first.commands.mockResolvedValueOnce({ commands: [command] });
+  const old = startPublisher({
+    ...first, machineId: "hub", nodeId: "mac", load: async () => session, runtime: () => ({ dispatchQueue }),
+  });
+  await tick();
+  expect(dispatchQueue).toHaveBeenCalledOnce();
+  expect(first.ack).not.toHaveBeenCalled();
+  old.stop();
+
+  const reloaded = setup();
+  reloaded.commands.mockResolvedValueOnce({ commands: [command] });
+  const current = reloaded.start();
+  await tick();
+  expect(reloaded.dispatch).not.toHaveBeenCalled();
+  expect(reloaded.ack).toHaveBeenCalledWith(expect.objectContaining({
+    receipt: { accepted: false, error: expect.any(String) },
+  }));
+  pending.resolve({ accepted: false, error: "Folder unavailable" });
+  await tick();
+  current.stop();
+});
+
+it("keeps a confirmed window send accepted even if its receipt cannot replace the reservation", async () => {
+  const first = setup();
+  const command: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
+  const dispatchQueue = vi.fn(async () => {
+    vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => { throw new Error("Storage full"); });
+    return { accepted: true };
+  });
+  first.commands.mockResolvedValueOnce({ commands: [command, command] });
+  const hub = startPublisher({
+    ...first, machineId: "hub", nodeId: "mac", load: async () => session, runtime: () => ({ dispatchQueue }),
+  });
+  await tick();
+  expect(dispatchQueue).toHaveBeenCalledOnce();
+  expect(first.ack.mock.calls[0][0]).toMatchObject({ receipt: { accepted: true } });
+  hub.stop();
+});
+
 it("records a send before dispatch and acknowledges redelivery after a window reload", async () => {
   const first = setup();
   first.commands.mockResolvedValueOnce({ commands: [send] });
@@ -401,6 +562,35 @@ it("records a send before dispatch and acknowledges redelivery after a window re
   expect(storedAtDispatch).toContain(send.commandId);
   expect(storedAtDispatch).not.toContain(send.text);
   current.stop();
+});
+
+it("acknowledges an applied archive and replaces a stale snapshot even when the receipt store is full", async () => {
+  const { start, commands, publish, read, ack } = setup(options => startPublisher({
+    ...options, archive: async () => ({ accepted: true }),
+  }));
+  let deliver!: () => void;
+  commands.mockImplementationOnce(() => new Promise(resolve => {
+    deliver = () => resolve({ commands: [{ type: "archiveProject", projectId: encodeURIComponent(row.cwd),
+      commandId: "archive", expiresAfterPollMs: 15_000 }] });
+  }));
+  const hub = start();
+  await tick();
+  let finish!: () => void;
+  read.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ name: "Mac", chats: [{ row, session }] });
+  })).mockResolvedValue({ name: "Mac", chats: [] });
+  hub.changed();
+  await tick(1000);
+  const setItem = vi.fn(() => { throw new Error("Storage full"); });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+  deliver();
+  await tick();
+  finish();
+  await tick();
+  hub.stop();
+  expect(setItem).toHaveBeenCalled();
+  expect(ack).toHaveBeenCalledExactlyOnceWith({ nodeId: "mac", commandId: "archive", receipt: { accepted: true } });
+  expect(publish.mock.calls.map(([params]) => params.sessions.length)).toEqual([1, 0]);
 });
 
 it("won't run a command when its id cannot be persisted", async () => {

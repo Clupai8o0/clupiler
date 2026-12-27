@@ -1,8 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { mergeLocalEngineProjects, resumeRailProject } from "../../connections/model/localEngineProjects";
+import { seenCliProjects } from "../../connections/model/cliProjects";
+import { archiveFromPhone } from "../../phoneHub/model/projectArchive";
 import { listMonos, ROSTER_KEY } from "../../monos/model/mono";
-import { loadPinnedProjects, loadRecents } from "../../projects/model/recents";
+import {
+  archiveProject, collectRailProjects, loadArchivedProjects, loadPinnedProjects, loadRecents, rememberProject,
+} from "../../projects/model/recents";
 import { loadMaskEmails, saveMaskEmails } from "../../settings/model/displayPrefs";
 import { clearFeatureSwitchTestOverride, pendingFeatureOn, subscribeFeatures } from "../../switches/model/featureSwitches";
 import { syncOnce } from "./sync";
@@ -154,6 +159,28 @@ it("rejects unknown settings even alongside a retired Crayon key", async () => {
   next.sections.settings = { "monocode.crayonTheme": true, "monocode.someOtherKey": true };
   doc = { rev: 2, body: JSON.stringify(next) };
   await expect(syncOnce("hub", base)).rejects.toThrow("Invalid sync profile");
+});
+
+it("keeps a phone archive through desktop sync and a first CLI list until an explicit restore", async () => {
+  rememberProject(repo);
+  const initial = await syncOnce("hub");
+  expect(archiveFromPhone(repo, [], archiveProject)).toEqual({ accepted: true });
+  await syncOnce("hub", initial);
+  localStorage.clear();
+  const open = rememberProject(other);
+  const pulled = await syncOnce("hub");
+  expect(collectRailProjects(open, other).has(other)).toBe(false);
+  expect(resumeRailProject(other)).toEqual([]);
+  const engine = [{ cwd: other, id: "engine", name: "two", origin: "cli" as const }];
+  await mergeLocalEngineProjects("here", engine, async path => path);
+  expect(loadRecents()).toEqual([]);
+  expect(loadArchivedProjects()).toMatchObject([{ path: other }]);
+  expect(seenCliProjects("here", new Set())).toContain("engine");
+  await syncOnce("hub", pulled);
+  expect(JSON.parse(doc.body!).sections.projects["host/o/r"].archivedAt).toBeGreaterThan(0);
+  rememberProject(other);
+  await syncOnce("hub", pulled);
+  expect(JSON.parse(doc.body!).sections.projects["host/o/r"]?.archivedAt).toBeUndefined();
 });
 
 it("applies archives and restores the matching project on unarchive", async () => {

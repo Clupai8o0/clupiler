@@ -19,7 +19,7 @@ import kotlinx.serialization.json.*
 internal data class HubAnswer(val status: Int, val text: String)
 
 internal interface HubTransport {
-    suspend fun post(url: String, token: String, body: String): HubAnswer
+    suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long = READ_TIMEOUT_MS): HubAnswer
 
     /** Running calls finish, then nothing stays open. The next [post] may connect again. */
     fun rest() {}
@@ -33,6 +33,7 @@ private fun transportFor(pairing: Pairing): HubTransport
 internal expect fun defaultTransport(): HubTransport
 
 internal const val READ_TIMEOUT_MS = SESSION_WATCH_MAX_MS + 15_000
+internal const val FILE_SEND_TIMEOUT_MS = 5 * 60_000L + 15_000
 
 /**
  * Calls one host over `POST {baseUrl}/rpc`, or through a relay when the pairing has one.
@@ -274,13 +275,39 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
 
     /** `{type:"send", commandId, sessionId, text}` */
     @Throws(Exception::class)
-    suspend fun send(sessionId: String, text: String, commandId: String = newCommandId()): CommandReceipt
+    suspend fun send(sessionId: String, text: String, commandId: String = newCommandId(),
+                     attachments: List<RemoteAttachment> = emptyList()): CommandReceipt
     {
         return dispatch(buildJsonObject {
             put("type", "send")
             put("commandId", commandId)
             put("sessionId", sessionId)
             put("text", text)
+            if (attachments.isNotEmpty()) {
+                put("attachments", HostJson.encodeToJsonElement(attachments))
+            }
+        })
+    }
+
+    @Throws(Exception::class)
+    suspend fun sendQueued(sessionId: String, messageId: String, commandId: String = newCommandId()): CommandReceipt
+    {
+        return dispatch(buildJsonObject {
+            put("type", "sendQueued")
+            put("commandId", commandId)
+            put("sessionId", sessionId)
+            put("messageId", messageId)
+        })
+    }
+
+    @Throws(Exception::class)
+    suspend fun moveQueued(sessionId: String, messageId: String, commandId: String = newCommandId()): CommandReceipt
+    {
+        return dispatch(buildJsonObject {
+            put("type", "moveQueued")
+            put("commandId", commandId)
+            put("sessionId", sessionId)
+            put("messageId", messageId)
         })
     }
 
@@ -389,6 +416,9 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
         return descriptor
     }
 
+    internal suspend fun attachmentPart(method: String, params: JsonObject): AttachmentPart =
+        decoding { HostJson.decodeFromJsonElement(rpc(method, params)) }
+
     private suspend fun rpc(method: String, params: JsonObject): JsonElement
     {
         val id = environmentId ?: descriptionMutex.withLock {
@@ -407,7 +437,10 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
             put("method", method)
             put("params", params)
         }
-        val (status, text) = transport.post("${pairing.baseUrl.trimEnd('/')}/rpc", pairing.token, body.toString())
+        val fileSend = method == "commands.dispatch" && params["type"] == JsonPrimitive("send") &&
+            (params["attachments"] as? JsonArray)?.isNotEmpty() == true
+        val timeout = if (fileSend) FILE_SEND_TIMEOUT_MS else READ_TIMEOUT_MS
+        val (status, text) = transport.post("${pairing.baseUrl.trimEnd('/')}/rpc", pairing.token, body.toString(), timeout)
         if (status == 401) {
             val message = try {
                 HostJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content
@@ -431,11 +464,17 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     {
         val value = element.jsonObject
         val session = value.required("session").jsonObject
-        return HostJson.decodeFromJsonElement(buildJsonObject {
+        val chat = HostJson.decodeFromJsonElement<HostSession>(buildJsonObject {
             value.filterKeys { it != "session" }.forEach { (key, item) -> put(key, item) }
             put("meta", JsonObject(session.filterKeys { it != "blocks" }))
             put("blocks", if (snapshot) session.required("blocks") else JsonArray(emptyList()))
         })
+        val jobs = chat.meta.running
+        if (jobs.isEmpty()) {
+            return chat
+        }
+        val unique = jobs.distinctBy { it.id }.take(50)
+        return if (jobs.size == unique.size) chat else chat.copy(meta = chat.meta.copy(running = unique))
     }
 
     private fun JsonObject.required(key: String): JsonElement

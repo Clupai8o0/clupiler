@@ -101,7 +101,7 @@ export type ProjectLook = { color: string; sprite: string; icon?: string };
 export type PublishedLook = ProjectLook & { cwd: string; name?: string; offRail?: true };
 export type PublishReceipt = { need: string[]; needIcons?: string[]; clients?: true };
 /** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
-export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number; look?: ProjectLook };
+export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number; look?: ProjectLook; offRail?: true };
 
 /** What a phone connected through a relay may do besides reading. `full`: also add projects and use the terminal.
  * `clients`: also see this machine's client projects. Full control doesn't include it. */
@@ -201,8 +201,15 @@ export type HostWorktree = {
   isMain: boolean;
   missing: boolean;
 };
+export type RunningJob = {
+  id: string;
+  name: string;
+  kind: "shell" | "agent" | "other";
+  startedAt: number;
+};
+
 export type HostSession = {
-  session: Session;
+  session: Session & { running?: RunningJob[] };
   projectId: string;
   revision: number;
   /** Local host snapshots can omit this. Mac mirrors send null without a turn. */
@@ -217,6 +224,8 @@ export type HostSession = {
   autoWorktreeBranch?: string;
   /** Host-only: the revision at which each block last changed. */
   blockRevisions?: Record<string, number>;
+  /** A crash before acknowledgement must leave these messages for manual retry. */
+  unconfirmedSteers?: string[];
   /** Slot 7: the named host account this session runs on; missing = default login. */
   accountId?: string;
   /** A background lead; configuration survives host restarts, credentials do not. */
@@ -312,7 +321,7 @@ export type SessionSync =
       kind: "delta";
       base: number;
       value: Omit<HostSession, "session" | "blockRevisions"> & {
-        session: Omit<Session, "blocks">;
+        session: Omit<HostSession["session"], "blocks">;
       };
       blockIds: string[];
       blocks: Block[];
@@ -357,6 +366,14 @@ export function applySessionSync(
     },
   };
 }
+/** Only carried by node.commands. The window resolves its own published id. */
+export type ArchiveProjectCommand = {
+  type: "archiveProject"; commandId: string; projectId: string;
+  /** Relative to the start of node.commands on each machine, so transit time counts even with clock skew. */
+  expiresAfterPollMs: number;
+};
+export type WindowCommand = HostCommand | ArchiveProjectCommand;
+
 export type HostCommand =
   | {
       type: "create";
@@ -390,6 +407,8 @@ export type HostCommand =
       movedTo: SessionMove;
     }
   | { type: "compact"; commandId: string; sessionId: string }
+  | { type: "sendQueued"; commandId: string; sessionId: string; messageId: string }
+  | { type: "moveQueued"; commandId: string; sessionId: string; messageId: string }
   | {
       type: "send";
       commandId: string;

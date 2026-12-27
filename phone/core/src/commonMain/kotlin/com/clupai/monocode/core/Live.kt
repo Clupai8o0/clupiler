@@ -47,6 +47,7 @@ class LiveSession(
     private val current = MutableStateFlow<HostSession?>(null)
     private val connection = MutableStateFlow<Link>(Link.Connecting)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
+    private val afterSync = ArrayDeque<() -> Unit>()
     private var job: Job? = null
 
     val state: StateFlow<HostSession?> = current.asStateFlow()
@@ -60,7 +61,7 @@ class LiveSession(
         while (refreshes.tryReceive().isSuccess) {
             // A new start always performs its own initial sync.
         }
-        current.value = initial
+        current.value = initial?.withoutRunning()
         connection.value = Link.Connecting
         job = scope.launch {
             var listRevision: Long? = null
@@ -70,7 +71,8 @@ class LiveSession(
             while (currentCoroutineContext().isActive) {
                 try {
                     if (needsSync) {
-                        val known = current.value
+                        val known = current.value?.takeIf { it.revision >= 0 }
+                        val waiting = afterSync.size
                         val sync = client.sync(sessionId, known?.revision)
                         current.value = try {
                             applySync(known, sync)
@@ -83,6 +85,7 @@ class LiveSession(
                         }
                         needsSync = false
                         connection.value = Link.Online
+                        repeat(waiting) { afterSync.removeFirst().invoke() }
                         failures = 0
                     }
                     val result = watchOrRefresh(refreshes) {
@@ -99,6 +102,9 @@ class LiveSession(
                         current.value = null
                         return@launch
                     }
+                    if (bootId != null && bootId != result.bootId) {
+                        current.value = current.value?.withoutRunning()
+                    }
                     needsSync = change != null || bootId != null && bootId != result.bootId
                     if (result.listRevision != listRevision || result.bootId != bootId || result.timedOut) {
                         refreshMachines()
@@ -106,6 +112,10 @@ class LiveSession(
                     listRevision = result.listRevision
                     bootId = result.bootId
                 } catch (error: HostError) {
+                    if (current.value?.meta?.running?.isNotEmpty() == true) {
+                        current.value = current.value?.withoutRunning()
+                        needsSync = true
+                    }
                     if (error is HostError.Unauthorized) {
                         connection.value = Link.Unauthorized
                         return@launch
@@ -128,6 +138,12 @@ class LiveSession(
                 }
             }
         }
+    }
+
+    /** Includes unchanged replies, which [state] won't emit. A sync already under way doesn't count. */
+    internal fun afterNextSync(done: () -> Unit)
+    {
+        afterSync.addLast(done)
     }
 
     fun refresh(): Unit

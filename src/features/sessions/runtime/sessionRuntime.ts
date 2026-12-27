@@ -1,4 +1,5 @@
 import type { QueuedMessage } from "../model/session";
+import { moveQueuedMessage, STEER_GRACE_MS, UNCONFIRMED } from "../model/messageQueue";
 import {
   canSendNow,
   coversNew,
@@ -38,6 +39,8 @@ import {
   type RuntimeSnapshot,
   type SessionRuntime,
 } from "./runtimeTypes";
+
+type Selection = Pick<RuntimeSnapshot, "queue" | "editingId" | "holds">;
 
 function detail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -81,7 +84,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   const requestHistory = new Map<string, { seq: number; answered: boolean }>();
   // A steer response remains authoritative even after its turn ends. Until all
   // responses arrive, the pump must not let normal follow-ups overtake a miss.
-  const steering = new Map<number, QueuedMessage>();
+  const steering = new Map<number, { message: QueuedMessage; turn: LiveTurn; startGrace: () => void }>();
+  const inFlight = () => [...steering.values()].map(entry => entry.message);
   const frontOrder = new Map<string, number>();
   const pendingOrder = new Map<string, number>();
   let order = 0;
@@ -144,6 +148,20 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       reason,
     };
     const next = { ...state, ...patch };
+    // A selected row still appears in the queue until its acknowledgement.
+    // Keep it out of the pump's queue so it has only one delivery owner.
+    const sending = new Set([...next.steeringIds, ...next.pendingSteers.map(m => m.id)]);
+    const visible = sending.size ? [...next.queue] : undefined;
+    if (visible) {
+      const previous = patch.visibleQueue ?? state.visibleQueue ?? state.queue;
+      const waiting = new Set(next.queue.map(m => m.id));
+      let index = 0;
+      for (const row of previous) {
+        if (sending.has(row.id)) visible.splice(index++, 0, row);
+        else if (waiting.has(row.id)) index++;
+      }
+    }
+    next.visibleQueue = visible && visible.length > next.queue.length ? visible : undefined;
     // Hold marks live only as long as their message waits.
     const waiting = [...next.queue, ...next.pendingSteers].map((m) => m.id);
     const holds = prune(next.holds, waiting);
@@ -184,8 +202,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     }
   }
 
-  /** What a quit keeps. Steers not yet confirmed are saved at the front, so a
-   * quit never loses one (restore holds them for the user to resend). */
+  /** Keep selected rows in place and prepend direct steers on quit. */
   function persisted(snapshot: RuntimeSnapshot): PersistedRuntime {
     const {
       sessionId,
@@ -197,8 +214,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       heldIds,
       holdReason,
     } = snapshot;
-    const unconfirmed = [...steering.values(), ...snapshot.pendingSteers];
+    const unconfirmed = [...inFlight(), ...snapshot.pendingSteers];
     const ids = new Set(unconfirmed.map((m) => m.id));
+    const queue = snapshot.visibleQueue ?? snapshot.queue;
+    const visible = new Set(queue.map(m => m.id));
     return structuredClone({
       sessionId,
       phase,
@@ -206,8 +225,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       lastEnding,
       failure,
       queue: [
-        ...unconfirmed,
-        ...snapshot.queue.filter((m) => !ids.has(m.id)),
+        ...unconfirmed.filter(m => !visible.has(m.id)),
+        ...queue,
       ],
       holds: holds.map((hold) => ({ ...hold, ids: [...hold.ids] })),
       heldIds: [...heldIds],
@@ -269,10 +288,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   }
 
   function prepend(messages: readonly QueuedMessage[]): QueuedMessage[] {
-    return [...messages, ...state.queue].sort(
-      (a, b) =>
-        (frontOrder.get(a.id) ?? Infinity) - (frontOrder.get(b.id) ?? Infinity),
-    );
+    // Place each one after earlier submissions, wherever a move left those.
+    // Sorting the whole queue would undo the move.
+    const queue = [...state.queue];
+    const rank = (message: QueuedMessage) => frontOrder.get(message.id) ?? Infinity;
+    for (const message of [...messages].reverse()) {
+      let at = queue.length;
+      while (at && rank(queue[at - 1]) >= rank(message)) at--;
+      queue.splice(at, 0, message);
+    }
+    return queue;
   }
 
   /** Starts the first message that is not held, unless it is being edited. */
@@ -295,6 +320,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     if (!live(turn)) return;
     active = undefined;
     if (turn.timer !== undefined) clearTimer(turn.timer);
+    for (const pending of steering.values()) {
+      if (pending.turn === turn) pending.startGrace();
+    }
     for (const message of state.pendingSteers) {
       frontOrder.set(message.id, pendingOrder.get(message.id)!);
       pendingOrder.delete(message.id);
@@ -363,10 +391,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     pump();
   }
 
-  function steer(turn: LiveTurn, message: QueuedMessage, rank: number): void {
-    steering.set(rank, message);
+  function steer(turn: LiveTurn, message: QueuedMessage, rank: number, selection?: Selection): void {
+    let timer: unknown;
+    let preparing = false;
     const finish = (error?: { value: unknown }) => {
-      steering.delete(rank);
+      if (!steering.delete(rank)) return;
+      if (timer !== undefined) clearTimer(timer);
       // Wake waiters after this steer's requeue below has landed.
       const wake = () => {
         if (steering.size > 0) return;
@@ -379,15 +409,20 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         return;
       }
       const patch: Partial<RuntimeSnapshot> = {
-        steeringIds: [...steering.values()].map((m) => m.id),
+        steeringIds: inFlight().map(m => m.id),
       };
       let reason = "steer accepted";
       if (error) {
-        frontOrder.set(message.id, rank);
         const missed = error.value instanceof TurnNotReadyError;
-        patch.queue = prepend([
-          { ...message, ...(missed ? {} : { error: detail(error.value) }) },
-        ]);
+        const row = { ...message, error: missed ? undefined : detail(error.value) };
+        if (!missed && state.visibleQueue?.some(m => m.id === row.id)) {
+          const waiting = new Set(state.queue.map(m => m.id));
+          patch.queue = state.visibleQueue.filter(m => waiting.has(m.id) || m.id === row.id)
+            .map(m => m.id === row.id ? row : m);
+        } else {
+          frontOrder.set(message.id, rank);
+          patch.queue = prepend([row]);
+        }
         // A steer that missed a running turn runs next; one cut off by Stop
         // or a failure, or refused with an error, waits for the user.
         if (!missed || turn.stopping || turn.failed) {
@@ -412,9 +447,22 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       pump();
       wake();
     };
+    steering.set(rank, {
+      message,
+      turn,
+      startGrace: () => {
+        // No provider call yet. Put it first as soon as settlement has run.
+        if (preparing) {
+          queueMicrotask(() => finish({ value: new TurnNotReadyError("Turn ended during preparation") }));
+        } else {
+          timer = setTimer(() => finish({ value: new Error(UNCONFIRMED) }), STEER_GRACE_MS);
+        }
+      },
+    });
     change(
       {
-        steeringIds: [...steering.values()].map((m) => m.id),
+        ...selection,
+        steeringIds: inFlight().map(m => m.id),
         pendingSteers: state.pendingSteers.filter((m) => m.id !== message.id),
       },
       "steer requested",
@@ -424,7 +472,15 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           return;
         }
         try {
-          void deps.port.steer(message).then(
+          void deps.port.steer(message, {
+            preparing: () => { preparing = true; },
+            beginDelivery: () => {
+              if (!live(turn) || turn.stopping || turn.providerEnded || !steering.has(rank)) return false;
+              preparing = false;
+              return true;
+            },
+            waiting: () => !disposed && steering.has(rank),
+          }).then(
             () => finish(),
             (value: unknown) => finish({ value }),
           );
@@ -588,7 +644,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
-  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue"): void {
+  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue", selection?: Selection): void {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
@@ -601,18 +657,19 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         ) {
           pendingOrder.set(owned.id, rank);
           change(
-            { pendingSteers: [...state.pendingSteers, owned] },
+            { ...selection, pendingSteers: [...state.pendingSteers, owned] },
             "steer waiting for acceptance",
           );
           if (active?.accepted) flushSteers(active);
-        } else steer(active, owned, rank);
+        } else steer(active, owned, rank, selection);
       } else if (mode === "sendNow") {
         // Keep the selected row first even when settlement sorts missed steers.
         frontOrder.set(owned.id, 0);
         change(
           {
-            queue: [owned, ...state.queue],
-            holds: holding(state.holds, { type: "added", id: owned.id }),
+            ...selection,
+            queue: [owned, ...(selection?.queue ?? state.queue)],
+            holds: holding(selection?.holds ?? state.holds, { type: "added", id: owned.id }),
           },
           "queued to send next",
         );
@@ -709,6 +766,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           isProviderTurn(state.turn)
         )
           return "not-failed";
+        if (steering.size) return "held";
         begin(state.failure.request, "retry");
         break;
       case "job.stop":
@@ -856,31 +914,25 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           };
           change({ queue }, "queue message edited");
         } else if (command.type === "queue.move") {
-          queue.splice(index, 1);
-          queue.splice(
-            Math.max(0, Math.min(queue.length, command.index)),
-            0,
-            message,
-          );
-          frontOrder.clear();
-          change({ queue }, "queue message moved");
+          const visibleQueue = moveQueuedMessage(state.visibleQueue ?? queue, message, command.index);
+          const waiting = new Set(queue.map(m => m.id));
+          change({ queue: visibleQueue.filter(m => waiting.has(m.id)), visibleQueue }, "queue message moved");
         } else {
           queue.splice(index, 1);
           frontOrder.delete(message.id);
-          change(
-            {
-              queue,
-              editingId:
-                state.editingId === message.id ? undefined : state.editingId,
-            },
-            command.type === "queue.remove"
-              ? "queue message removed"
-              : "queue send now",
-          );
+          const selection = {
+            queue,
+            holds: holding(state.holds, { type: "left", id: message.id }),
+            editingId: state.editingId === message.id ? undefined : state.editingId,
+          };
           if (command.type === "queue.sendNow") {
-            if (active) send(message, "sendNow");
-            else begin(message, "queue send now");
-          }
+            const selected = { ...message, error: undefined };
+            if (active) send(selected, "sendNow", selection);
+            else if (steering.size) {
+              frontOrder.set(message.id, 0);
+              change({ ...selection, queue: [selected, ...queue] }, "queued to send next");
+            } else begin(selected, "queue send now", queue);
+          } else change(selection, "queue message removed");
         }
         pump();
       }
@@ -1012,6 +1064,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       notifications.length = 0;
       const turn = active;
       active = undefined;
+      for (const pending of steering.values()) {
+        if (pending.turn === turn) pending.startGrace();
+      }
       if (turn?.timer !== undefined) clearTimer(turn.timer);
       // A stop already asked; otherwise ask now. Either way the child is
       // killed if the turn has not ended in time, so a hung provider never

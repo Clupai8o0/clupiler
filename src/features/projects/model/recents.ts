@@ -450,6 +450,8 @@ export function collectRailProjects(
       map.set(key, { path: normalize(path), openedAt: 0 });
     }
   }
+  // A sync can archive the current folder while its tabs are still open.
+  for (const { path } of loadArchivedProjects()) map.delete(pathKey(path));
   return map;
 }
 

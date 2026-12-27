@@ -57,14 +57,14 @@ internal class RelayTransport(
     private var idle: Job? = null
 
     /** url and token are ignored: the phone's key is its identity. */
-    override suspend fun post(url: String, token: String, body: String): HubAnswer
+    override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
     {
         mutex.withLock {
             running += 1
             idle?.cancel()
         }
         try {
-            return send(body)
+            return send(body, readTimeoutMs)
         } catch (error: HostError) {
             throw error
         } catch (error: Throwable) {
@@ -86,13 +86,13 @@ internal class RelayTransport(
         }
     }
 
-    private suspend fun send(body: String): HubAnswer
+    private suspend fun send(body: String, readTimeoutMs: Long): HubAnswer
     {
         var shared = false
         try {
             return onLine { line, open ->
                 shared = open
-                line.opened.await().call(body)
+                line.opened.await().call(body, readTimeoutMs)
             }
         } catch (lost: RelayLost) {
             // It may have died long before anyone noticed. Every request is safe to repeat, so try a new line, once.
@@ -100,7 +100,7 @@ internal class RelayTransport(
                 throw lost
             }
         }
-        return onLine { line, _ -> line.opened.await().call(body) }
+        return onLine { line, _ -> line.opened.await().call(body, readTimeoutMs) }
     }
 
     /** Runs [use] with the line of this round, and whether it was already open. */

@@ -3,11 +3,12 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import type { HostCommand, RemoteMachine } from "../../connections/model/protocol";
+import type { HostCommand, RemoteMachine, WindowCommand } from "../../connections/model/protocol";
 import { rememberRemoteProject } from "../../connections/model/remoteProjects";
-import { savePinnedProjects } from "../../projects/model/recents";
+import { archiveProject, loadArchivedProjects, loadRecents, rememberProject, savePinnedProjects } from "../../projects/model/recents";
+import { archiveFromPhone } from "./projectArchive";
 import { notifyTabGroupLogosChanged, saveTabGroupLabel } from "../../workspace/model/tabGroups";
-import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
+import { ensureRuntime, loadRuntimeState, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
 import type { TurnSink } from "../../sessions/runtime/runtimeTypes";
 import { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import type { Session } from "../../sessions/model/session";
@@ -42,9 +43,12 @@ let machines: RemoteMachine[];
 let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; name?: string }[]; seen?: string[] }[];
 let failNextPublish: boolean;
 let aliases: Set<string>;
-let deliver: (result: { commands: HostCommand[] }) => void;
+let deliver: (result: { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] }) => void;
+const dispatchQueue = vi.fn(() => ({ accepted: true }));
+const remove = vi.fn((path: string, _options: { purgeData: false }) => archiveProject(path));
+const archive = (path: string) => archiveFromPhone(path, store.snapshot(), remove);
 function Workspace() {
-  usePhoneHub(store, history, recents, loaded, true);
+  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive);
   return createElement(PhoneHubSettings, { machines, loaded: true });
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
@@ -61,6 +65,7 @@ const click = async () => {
   await act(async () => toggle().click());
 };
 beforeEach(() => {
+  dispatchQueue.mockClear();
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class {
@@ -78,6 +83,9 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async (cmd, input) => {
     if (cmd === "remote_machines") return machines;
     if (cmd === "home_dir") return "/Users/me";
+    if (cmd === "write_attachment") return "/pasted";
+    if (cmd === "inspect_paths") return [{ size: 3, isDir: false }];
+    if (cmd === "read_file_base64") return "YWJj";
     if (cmd === "sync_project_origins") return ["Laptop", {}, {}];
     if (cmd === "operator_path_canonical") {
       const { path } = input as { path: string };
@@ -99,6 +107,8 @@ beforeEach(() => {
     }
     if (method === "node.commands") return new Promise(resolve => { deliver = resolve; });
     if (method === "node.ack") return { ok: true };
+    if (method === "node.attachment") return { size: 3, offset: 3, data: "YWJj" };
+    if (method === "attachments.upload") return { offset: 3 };
     throw new Error(method);
   });
   vi.mocked(listSessionsByProject).mockResolvedValue([saved]);
@@ -155,6 +165,137 @@ it("delivers a hidden window's approval without waiting for any polling timer", 
     },
   });
   Reflect.deleteProperty(document, "hidden");
+});
+
+it("passes a remote photo to the agent once and serves only requested pictures of a shared chat", async () => {
+  const file = { id: "photo", name: "test.png", kind: "image" as const, size: 3, mimeType: "image/png" };
+  const startTurn = vi.fn<AppTurnHooks["startTurn"]>(() => new Promise(() => {}));
+  ensureRuntime(chat, () => ({
+    startTurn, cancelTurn: async () => undefined, killTurn: async () => undefined,
+    steerTurn: async () => undefined, respondApproval: () => undefined,
+    respondQuestion: () => undefined, changed: () => undefined,
+  }));
+  await render();
+  await click();
+  const command: HostCommand = { type: "send", sessionId: chat.id, text: "", commandId: "photo-send", attachments: [file] };
+  await act(async () => deliver({ commands: [command, command] }));
+  expect(startTurn).toHaveBeenCalledExactlyOnceWith(chat.id, expect.objectContaining({
+    text: "", attachments: [{ ...file, path: "/pasted" }],
+  }), expect.anything());
+  expect(loadRuntimeState(chat.id)?.turn?.request.attachments).toEqual([{ ...file, path: "/pasted" }]);
+  await act(async () => deliver({ commands: [{ ...command, commandId: "queued" }] }));
+  expect(loadRuntimeState(chat.id)?.queue.at(-1)?.attachments).toEqual([{ ...file, path: "/pasted" }]);
+  store.update([{ ...chat, blocks: [{ id: "a", role: "user", text: "", attachments: [{ ...file, data: "YWJj" }] }] }]);
+  const images = [{ sessionId: chat.id, id: "photo" }, { sessionId: chat.id, id: "missing" }];
+  await act(async () => deliver({ commands: [], images }));
+  aliases.add(chat.cwd);
+  await act(async () => deliver({ commands: [], images }));
+  const uploads = vi.mocked(invoke).mock.calls.filter(([, args]) => (args as { method?: string })?.method === "attachments.upload");
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0][1]).toMatchObject({ params: { id: "photo", data: "YWJj" } });
+});
+
+it("routes sends and queue actions to a Grok window once and rechecks its folder before delivery", async () => {
+  const grok: Session = {
+    ...chat, harness: "grok", busy: true, queueStatus: "active",
+    queuedMessages: [{ id: "q", text: "Later", attachments: [] }],
+  };
+  store.update([grok]);
+  await render();
+  await click();
+  const now: HostCommand = { type: "sendQueued", commandId: "now", sessionId: chat.id, messageId: "q" };
+  const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: chat.id, messageId: "q" };
+  await act(async () => {
+    deliver({ commands: [move, now, now, { type: "send", commandId: "new", sessionId: chat.id, text: "Hello" }] });
+  });
+  expect(dispatchQueue).toHaveBeenCalledTimes(3);
+  expect(dispatchQueue).toHaveBeenNthCalledWith(3, grok, expect.objectContaining({ type: "send" }));
+  expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: "up" });
+  expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q" });
+  aliases.add(chat.cwd);
+  await act(async () => {
+    deliver({ commands: [{ ...now, commandId: "private" }] });
+  });
+  expect(dispatchQueue).toHaveBeenCalledTimes(3);
+});
+
+it("archives a published project through the rail once, keeps history off the wire and allows restore", async () => {
+  rememberProject(row.cwd);
+  await render();
+  await click();
+  const command = { type: "archiveProject", commandId: "archive", projectId: encodeURIComponent(row.cwd),
+    expiresAfterPollMs: 15_000 } as const;
+  await act(async () => {
+    deliver({ commands: [command, command] });
+    await vi.advanceTimersByTimeAsync(1100);
+  });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(row.cwd, { purgeData: false });
+  expect(loadArchivedProjects()).toMatchObject([{ path: row.cwd }]);
+  expect(loadRecents()).toEqual([]);
+  expect(history).toEqual([row]);
+  expect(publications.at(-1)?.sessions.some(item => item.summary.cwd === row.cwd)).toBe(false);
+  expect(publications.at(-1)?.looks.some(item => item.cwd === row.cwd)).toBe(false);
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: "hub", method: "node.ack", params: {
+      nodeId: publications[0].nodeId, commandId: "archive", receipt: { accepted: true },
+    },
+  });
+  await act(async () => {
+    rememberProject(row.cwd);
+    store.update([chat]);
+    await vi.advanceTimersByTimeAsync(16000);
+  });
+  expect(publications.at(-1)?.sessions.some(item => item.summary.cwd === row.cwd)).toBe(true);
+});
+
+it.each(["suspend", "clock rollback"])("refuses an archive that expires during path checks (%s)", async cause => {
+  await render();
+  await click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    if (cause === "suspend") {
+      vi.setSystemTime(Date.now() + 1);
+    } else {
+      vi.setSystemTime(Date.now() - 60_000);
+      vi.advanceTimersByTime(1);
+    }
+    return row.cwd;
+  });
+  await act(async () => {
+    deliver({ commands: [{ type: "archiveProject", commandId: "late", projectId: encodeURIComponent(row.cwd),
+      expiresAfterPollMs: 15_000 }] });
+  });
+  expect(remove).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: "hub", method: "node.ack", params: {
+      nodeId: publications[0].nodeId, commandId: "late", receipt: { accepted: false, error: "Archive request expired" },
+    },
+  });
+});
+
+it("does not archive while a stopped chat's process may still be working", () => {
+  const session = { ...row, blocks: [], modelSettings: {}, runtimeBusy: true } as unknown as Parameters<typeof archiveFromPhone>[1][number];
+  expect(archiveFromPhone(row.cwd, [session], remove)).toMatchObject({ accepted: false });
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("archives a rail-only pin but refuses unpublished paths, changed aliases and a chat that started since publish", async () => {
+  savePinnedProjects(["/pin"]);
+  await render();
+  await click();
+  aliases.add(saved.cwd);
+  store.update([{ ...chat, busy: true }]);
+  await act(async () => {
+    deliver({ commands: ["/not-published", saved.cwd, row.cwd, "/pin"].map((cwd, i) =>
+      ({ type: "archiveProject", commandId: String(i), projectId: encodeURIComponent(cwd), expiresAfterPollMs: 15_000 })) });
+  });
+  expect(remove).toHaveBeenCalledExactlyOnceWith("/pin", { purgeData: false });
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: "hub", method: "node.ack", params: {
+      nodeId: publications[0].nodeId, commandId: "2",
+      receipt: { accepted: false, error: "A chat is still running in this project" },
+    },
+  });
 });
 
 it("does no hub work until this Mac is switched on", async () => {

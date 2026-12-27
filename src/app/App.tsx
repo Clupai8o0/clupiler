@@ -13,6 +13,8 @@ import { isChatAction, type ChatSummary } from "../features/agent-app/model/agen
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
+import { archiveFromPhone } from "../features/phoneHub/model/projectArchive";
+import type { QueueCommand } from "../features/phoneHub/model/publisher";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
 import { useMachineUpkeep } from "../features/connections/model/machineUpkeep";
 import { hasMobileAttachments, mobileAttachments } from "../features/mobile/model/mobileAttachments";
@@ -771,7 +773,12 @@ import {
   canDispatchQueuedHead,
   canSteerQueuedHead,
   dequeueQueuedMessage,
+  moveQueuedMessage,
+  needsOwnTurn,
+  queuedHead,
   queuedMessageForSubmit,
+  selectQueuedSteer,
+  sendQueuedNext,
 } from "../features/sessions/model/messageQueue";
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
@@ -1018,7 +1025,7 @@ import {
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
-import { localFolderFor, rememberRailProject } from "../features/connections/model/localEngineProjects";
+import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1295,7 +1302,7 @@ function lastAssistantTextInTurn(session: Session): string {
     const block = session.blocks[index];
     if (session.queuedMessages?.some((message) => message.blockId === block.id))
       continue;
-    if (block.role === "user") return "";
+    if (block.role === "user" && (block.sentAt == null || block.startedAt != null)) return "";
     if (block.role === "assistant" && block.text.trim()) return block.text;
   }
   return "";
@@ -1512,7 +1519,7 @@ function Workspace({
   );
   const [recents, setRecents] = useState(() =>
     resumed?.projectCwd && looksLikeProject(resumed.projectCwd)
-      ? rememberRailProject(resumed.projectCwd)
+      ? resumeRailProject(resumed.projectCwd)
       : loadRecents(),
   );
   const [seed] = useState(() => {
@@ -2006,7 +2013,6 @@ function Workspace({
   );
   const loadedProjectsRef = useRef(loadedProjects);
   loadedProjectsRef.current = loadedProjects;
-  usePhoneHub(sessionState, history, recents, loadedProjects, !windowTransfer);
   usePhoneMachines(!windowTransfer);
   useMachineUpkeep(!windowTransfer);
   /** Project whose listing failed, so the error cannot leak to another one. */
@@ -2031,6 +2037,20 @@ function Workspace({
   dirtyFilesRef.current = dirtyFiles;
   const projectTerminalsRef = useRef(projectTerminals);
   projectTerminalsRef.current = projectTerminals;
+  // A phone archive may race a render or a close dialog restoring older tabs.
+  // Keep the latest editor and PTY reports until their files actually close.
+  const fileActivity = useRef(new Map<string, boolean>());
+  useLayoutEffect(() => {
+    const reports = fileActivity.current;
+    if (!reports.size) return;
+    const open = new Set(filesInWorkspaceTabs(tabs).map(file => file.id));
+    for (const dock of projectTerminals) {
+      for (const file of dock.pane.files) open.add(file.id);
+    }
+    for (const id of reports.keys()) {
+      if (!open.has(id)) reports.delete(id);
+    }
+  }, [tabs, projectTerminals]);
   const projectTerminalFocusedRef = useRef(projectTerminalFocused);
   projectTerminalFocusedRef.current = projectTerminalFocused;
   const activeTabIdRef = useRef(activeTabId);
@@ -3517,7 +3537,7 @@ function Workspace({
       .then((cwd) => {
         if (!looksLikeProject(cwd)) return;
         setProjectCwd(cwd);
-        setRecents((prev) => (prev.length > 0 ? prev : rememberRailProject(cwd)));
+        setRecents((prev) => (prev.length > 0 ? prev : resumeRailProject(cwd)));
         setSessions((prev) =>
           prev.map((s) => (s.cwd === "~" ? { ...s, cwd } : s)),
         );
@@ -4275,6 +4295,9 @@ function Workspace({
 
   const onTerminalMetaChange = useCallback(
     (fileId: string, patch: TerminalMetaPatch) => {
+      if (patch.foreground !== undefined) {
+        fileActivity.current.set(fileId, !!patch.foreground?.trim());
+      }
       setProjectTerminals((prev) => patchProjectTerminals(prev, fileId, patch));
       setTabs((prev) =>
         prev.map((tab) => updateTerminalTab(tab, fileId, patch)),
@@ -8091,6 +8114,7 @@ function Workspace({
 
   const onFileDirtyChange = useCallback(
     (fileId: string, dirty: boolean) => {
+      fileActivity.current.set(fileId, dirty);
       // An edited preview must not be replaced by the next click.
       if (dirty) onPinFile(fileId);
       setDirtyFiles((prev) => {
@@ -8748,13 +8772,13 @@ function Workspace({
         return true;
       }
 
-      if (mono && current.busy && options?.queuedMessageId) {
+      if (current.busy && options?.queuedMessageId && !options.runtimeTurn) {
         const message = current.queuedMessages?.find(
           (entry) => entry.id === options.queuedMessageId,
         );
         if (
           !message ||
-          !canSteerQueuedHead(current) ||
+          (mono ? !canSteerQueuedHead(current) : current.sendingQueuedMessageId || pendingSwitch || needsOwnTurn(message)) ||
           !canSteerHarness(current.harness) ||
           operatorCommand.matched
         )
@@ -8767,8 +8791,14 @@ function Workspace({
           sessionsRef.current = next;
           setSessions(next);
         };
-        return deliverQueuedFollowUp({
+        if (!mono) {
+          change(session => selectQueuedSteer(session, message));
+        }
+        let scheduled = false;
+        const sending = deliverQueuedFollowUp({
           message,
+          selected: !mono,
+          observe: mono ? undefined : check => sessionState.subscribe(sessionId, check),
           current: () =>
             sessionsRef.current.find((session) => session.id === sessionId),
           isCurrentTurn: () => turnGen.current.get(sessionId) === gen,
@@ -8786,7 +8816,7 @@ function Workspace({
               }),
             };
           },
-          steer: (prepared) => {
+          steer: (prepared, canSend) => {
             // From here the agent may have it: a quit before the answer
             // must not send it a second time.
             markSteering(sessionId, message.id);
@@ -8801,12 +8831,13 @@ function Workspace({
                 prepared.text,
               ),
               attachments: prepared.attachments,
-            });
+            }, canSend);
           },
           delivered: () => {
             // The mark stays: until the shorter queue is saved, a restart
             // would still find this message in it. Once it has left the
             // saved queue the mark matches nothing.
+            flushHarnessEvents();
             change((session) =>
               acknowledgeMonoMessage(session, message, {
                 mode: "follow-up",
@@ -8815,38 +8846,35 @@ function Workspace({
                 cards: userTurnCards(noteCard),
               }),
             );
-            flushHarnessEvents();
           },
           deferred: () => {
-            clearSteering(sessionId);
-            change((session) => ({ ...session, turnReady: false }));
-          },
-          failed: (error) => {
+            scheduled = true;
             clearSteering(sessionId);
             change((session) => ({
+              ...(mono ? session : sendQueuedNext(session, message)),
+              turnReady: false,
+            }));
+          },
+          failed: (error) => {
+            // Keep the durable mark until the next send saves this error.
+            change((session) => ({
               ...session,
-              queueStatus: "paused",
+              queueStatus: mono || !session.queuedMessages?.some(row => row.id !== message.id && !row.error)
+                ? "paused" : session.queueStatus,
               queuedMessages: session.queuedMessages?.map((entry) =>
-                entry.id === message.id ? { ...entry, error } : entry,
+                entry.id === message.id ? { ...entry, error: error || "Could not send this message" } : entry,
               ),
             }));
           },
         });
+        if (mono) return sending;
+        // Running next is a success too: a phone must not offer to send it again.
+        return sending.then(sent => sent || scheduled).finally(() => change(session =>
+          session.sendingQueuedMessageId === message.id ? { ...session, sendingQueuedMessageId: undefined } : session,
+        ));
       }
 
       if (current.busy && !pendingSwitch && !options?.runtimeTurn) {
-        if (
-          operatorCommand.matched &&
-          options?.queuedMessageId &&
-          options.followUpBehavior === "steer"
-        ) {
-          enqueueHarnessEvent(sessionId, {
-            type: "status",
-            text: "/operator starts a new turn after the current turn finishes.",
-          });
-          flushHarnessEvents();
-          return false;
-        }
         const steerable =
           isLiveHarness(current.harness) && canSteerHarness(current.harness);
         const followUpBehavior =
@@ -8912,15 +8940,12 @@ function Workspace({
         const cards = userTurnCards(noteCard);
         const nextSessions = sessionsRef.current.map((s) => {
           if (s.id !== sessionId) return s;
-          let next: Session = {
+          const next: Session = {
             ...s,
             inboxCard: rawCommand ? s.inboxCard : undefined,
             noteCard: rawCommand ? s.noteCard : undefined,
             handoffCard: rawCommand ? s.handoffCard : undefined,
           };
-          if (options?.queuedMessageId) {
-            next = dequeueQueuedMessage(next, options.queuedMessageId);
-          }
           return appendSteerUser(next, submittedText, visible, {
             ...cards,
             ...(options?.appRequestId
@@ -9907,7 +9932,7 @@ function Workspace({
           const handbacks: HandbackMeta[] = [];
           for (let i = current.blocks.length - 1; i >= 0; i--) {
             const block = current.blocks[i];
-            if (block.role === "user" && !block.draft && !block.internal) break;
+            if (block.role === "user" && (block.sentAt == null || block.startedAt != null) && !block.draft && !block.internal) break;
             if (block.handback) handbacks.unshift(block.handback);
           }
           if (handbacks.length) {
@@ -10256,6 +10281,7 @@ function Workspace({
     },
     [
       keepSavedBranch,
+      sessionState,
       applyProjectLocationChange,
       countLateTurnCost,
       dismissNoticesForContinuedSession,
@@ -11419,8 +11445,8 @@ function Workspace({
     const timers: number[] = [];
     const scheduled = new Set<string>();
     for (const session of sessions) {
-      const queued = session.queuedMessages ?? [];
-      if (queued.length === 0) continue;
+      const next = queuedHead(session);
+      if (!session.queuedMessages?.length || session.sendingQueuedMessageId) continue;
       // The session's runtime sends its own queue.
       if (chatRuntime(session.id, session)) continue;
       // A chat cut off by a quit picks its turn up first (auto-continue
@@ -11437,27 +11463,26 @@ function Workspace({
         setSessions((prev) =>
           prev.map((entry) =>
             entry.id === session.id
-              ? { ...entry, queueStatus: "active" }
+              ? { ...entry, queueStatus: queuedHead(entry) ? "active" : "paused" }
               : entry,
           ),
         );
         continue;
       }
       if (
+        !next ||
         !(
           canDispatchQueuedHead(session) ||
           (monoForSession(session.id) &&
             canSteerQueuedHead(session) &&
             canSteerHarness(session.harness) &&
-            !consumeOperatorCommand(queued[0].text).matched)
+            !consumeOperatorCommand(next.text).matched)
         ) ||
         queueDispatchingRef.current.has(session.id)
       ) {
         continue;
       }
 
-      const next = queued[0];
-      if (!next) continue;
       queueDispatchingRef.current.add(session.id);
       scheduled.add(session.id);
       timers.push(
@@ -11466,9 +11491,10 @@ function Workspace({
           const latest = sessionsRef.current.find(
             (entry) => entry.id === session.id,
           );
-          const head = latest?.queuedMessages?.[0];
+          const head = latest && queuedHead(latest);
           if (
             !latest ||
+            latest.sendingQueuedMessageId ||
             !head ||
             head.id !== next.id ||
             (canAutoContinue(latest) &&
@@ -11523,7 +11549,7 @@ function Workspace({
                 (steering
                   ? canSteerQueuedHead(current)
                   : canDispatchQueuedHead(current)) &&
-                current.queuedMessages?.[0] === head
+                queuedHead(current) === head
               ) {
                 setSessions((prev) =>
                   prev.map((entry) =>
@@ -11609,7 +11635,7 @@ function Workspace({
   );
 
   const onMoveQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, index: number) => {
+    (sessionId: string, messageId: string, index: number | "up") => {
       const runtime = queueRuntime(sessionId);
       if (runtime) {
         runtime.dispatch({ type: "queue.move", id: messageId, index });
@@ -11618,11 +11644,10 @@ function Workspace({
       setSessions((prev) =>
         prev.map((session) => {
           const queue = session.queuedMessages;
-          const from = queue?.findIndex((m) => m.id === messageId) ?? -1;
-          if (session.id !== sessionId || !queue || from < 0) return session;
-          const next = queue.filter((m) => m.id !== messageId);
-          next.splice(Math.max(0, Math.min(index, next.length)), 0, queue[from]);
-          return { ...session, queuedMessages: next };
+          if (session.id !== sessionId || !queue) return session;
+          const message = queue.find(m => m.id === messageId);
+          if (!message) return session;
+          return { ...session, queuedMessages: moveQueuedMessage(queue, message, index) };
         }),
       );
     },
@@ -11704,8 +11729,7 @@ function Workspace({
     (sessionId: string, messageId: string) => {
       const runtime = queueRuntime(sessionId);
       if (runtime) {
-        runtime.dispatch({ type: "queue.sendNow", id: messageId });
-        return;
+        return runtime.dispatch({ type: "queue.sendNow", id: messageId }).accepted;
       }
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
@@ -11713,27 +11737,74 @@ function Workspace({
       const message = session
         ? queuedMessageForSubmit(session, messageId, "steer")
         : undefined;
-      if (!session || !message) return;
+      if (!session || !message || session.sendingQueuedMessageId) return false;
       // A row reserved for a session being launched would run twice.
-      if (session.queueHolds && !canSendNow(session.queueHolds, messageId)) return;
-      if (message.intent === "orchestrate" && session.busy) {
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: "Orchestration planning will start after the current turn finishes.",
-        });
-        flushHarnessEvents();
-        return;
+      if (session.queueHolds && !canSendNow(session.queueHolds, messageId)) return false;
+      if (session.busy && (!session.turnReady || !canSteerHarness(session.harness) || needsOwnTurn(message))) {
+        setSessions(prev => prev.map(entry =>
+          entry.id === sessionId ? sendQueuedNext(entry, message) : entry,
+        ));
+        return true;
       }
-      onSubmit(sessionId, message.text, message.attachments, {
+      // Idle sends must wait for project sync. A busy turn owns its steer and any retry.
+      const submit = session.busy ? onSubmit : submitSession;
+      const accepted = submit(sessionId, message.text, message.attachments, {
         followUpBehavior: "steer",
         queuedMessageId: message.id,
         noteCard: message.noteCard,
         handoffCard: message.handoffCard,
         intent: message.intent,
       });
+      return typeof accepted === "boolean" ? accepted : accepted.catch(() => false);
     },
-    [onSubmit, enqueueHarnessEvent, flushHarnessEvents, queueRuntime],
+    [onSubmit, submitSession, queueRuntime],
   );
+
+  const dispatchWindowQueue = useCallback(
+    async (session: Session, command: QueueCommand) => {
+      if (isMonoSession(session.id) || sessionState.session(session.id) !== session)
+        return { accepted: false, error: "Open it on the Mac to answer this chat" };
+      if (command.type === "send") {
+        const { id, text, attachments, intent } = command.message;
+        if (session.blocks.some(block => block.appRequestId === id) || session.queuedMessages?.some(row => row.id === id))
+          return { accepted: true };
+        // Without a runtime a steer reports success before the agent has it. Queue
+        // it instead: the phone clears its draft on this answer.
+        const followUpBehavior = queueRuntime(session.id) ? undefined : "queue" as const;
+        return await submitSessionRef.current(session.id, text, attachments, { appRequestId: id, followsUp: true, intent, followUpBehavior })
+          ? { accepted: true }
+          : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
+      }
+      if (!session.queuedMessages?.some(row => row.id === command.id))
+        return { accepted: false, error: "This message was already sent or removed" };
+      if (session.sendingQueuedMessageId === command.id)
+        return { accepted: false, error: "This message is already being sent" };
+      if (command.type === "queue.move") {
+        onMoveQueuedMessage(session.id, command.id, command.index);
+      } else if (!(await onSteerQueuedMessage(session.id, command.id))) {
+        return { accepted: false, error: "The Mac could not send this message. Try again when the chat is ready." };
+      }
+      return { accepted: true };
+    },
+    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, queueRuntime],
+  );
+  const archivePhoneProject = useCallback(
+    (path: string) => {
+      const files = filesInWorkspaceTabs(filterTabsForProject(tabsRef.current, sessionsRef.current, path));
+      for (const dock of projectTerminalsRef.current) {
+        if (sameProjectPath(dock.projectPath, path)) files.push(...dock.pane.files);
+      }
+      return archiveFromPhone(path, [...sessionState.snapshot(), ...windowRuns.values()], onRemoveProject, {
+        files, dirtyFiles: dirtyFilesRef.current, reports: fileActivity.current,
+      });
+    },
+    [sessionState, windowRuns, onRemoveProject],
+  );
+  const phoneRail = useMemo(
+    () => [...collectRailProjects(recents, localFolderFor(projectCwd), []).values()],
+    [recents, projectCwd],
+  );
+  usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject);
 
   const onResumeQueue = useCallback(
     (sessionId: string) => {
@@ -13955,17 +14026,13 @@ function Workspace({
             notStarted,
           );
       }),
-    steerTurn: async (sessionId, message) => {
+    steerTurn: async (sessionId, message, guard) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session)
         throw new TurnNotReadyError("The chat closed before the follow-up");
-      // Commands and orchestration need a turn of their own: run it next.
-      if (
-        message.intent === "orchestrate" ||
-        consumeOperatorCommand(message.text).matched ||
-        isNativeCommandPrompt(message.text, session.harness)
-      )
+      if (!canSteerHarness(session.harness) || needsOwnTurn(message))
         throw new TurnNotReadyError("Runs as its own turn");
+      guard.preparing();
       const cwd = sessionWorkCwd(session);
       const prepared = await prepareAttachments(message.attachments);
       const prompt = await preparePrompt(
@@ -13980,7 +14047,8 @@ function Workspace({
         modelSettings: session.modelSettings,
         text: prompt,
         attachments: prepared,
-      });
+      }, guard.beginDelivery);
+      if (!guard.waiting()) return;
       // Shown once the provider has taken it, so a missed steer never leaves
       // a bubble behind: it goes back to the queue instead.
       flushHarnessEvents();

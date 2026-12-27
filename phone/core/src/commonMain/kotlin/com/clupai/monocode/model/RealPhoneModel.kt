@@ -225,10 +225,30 @@ class RealPhoneModel(
     override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
     /** One per machine used since the app opened: a message still on its way to one outlives a switch to another. */
     private val draftsOf = mutableMapOf<String, Drafts>()
+    private val fileDrafts = mutableMapOf<Pair<String, String>, AttachmentDraft>()
+
+    override fun attachments(sessionId: String): AttachmentDraft
+    {
+        val machine = if (sessionId == NEW_CHAT) NEW_CHAT else cacheId
+        return fileDrafts.getOrPut(machine to sessionId) {
+            AttachmentDraft(Path(cacheRoot, machine), sessionId) { clients[machine] }
+        }
+    }
     private val drafts: Drafts get() = draftsFor(cacheId)
     override val newSession = MutableStateFlow<NewSessionState?>(null)
     override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
     private val sending = mutableSetOf<ReplyKey>()
+    override val pendingQueued = MutableStateFlow<Set<String>>(emptySet())
+    private class QueueAction(
+        val machine: String,
+        val machineName: String,
+        val chat: String,
+        val change: QueueChange,
+    )
+    {
+        var receipt: Long? = null
+    }
+    private val queueActions = mutableSetOf<QueueAction>()
 
     init {
         val saved = prefs.get("pairing")?.let {
@@ -307,9 +327,13 @@ class RealPhoneModel(
     {
         val shown = current()
         kept = (others.map { it.id } + cacheId).toSet()
+        queueActions.removeAll { it.machine !in kept }
         projectIcons.keep(kept - NO_CACHE)
         client?.let { now -> clients.put(cacheId, now)?.takeIf { it !== now }?.rest() }
         (clients.keys - kept).forEach { clients.remove(it)?.rest() }
+        for (key in fileDrafts.keys.filter { it.first !in kept && it.first != NEW_CHAT }) {
+            fileDrafts.remove(key)?.forget()
+        }
         board?.show((others + listOfNotNull(shown)).map { BoardMachine(it.id, it.label, clientFor(it)) })
         machines.value = (others + listOfNotNull(shown))
             .map { PhoneMachine(it.id, it.label, it.pairing.baseUrl.substringAfter("://"), it === shown) }
@@ -397,7 +421,7 @@ class RealPhoneModel(
         awake.value = false
         projectIcons.pause()
         recallModel?.pause()
-        stopLoops()
+        stopLoops(leaving = false)
         board?.stop()
         clients.values.forEach { it.rest() }
         if (newChatDraft.isInitialized()) {
@@ -789,6 +813,7 @@ class RealPhoneModel(
         left?.reset(null)
         draftsOf.clear()
         newChatDraft.value.reset(Path(cacheRoot, NEW_CHAT))
+        attachments(NEW_CHAT).forget()
         useCache(NO_CACHE)
         unsent.value = emptyMap()
         client = null
@@ -860,6 +885,11 @@ class RealPhoneModel(
         }
     }
 
+    override fun archiveProject(project: FeedProject)
+    {
+        board?.archive(project)
+    }
+
     override fun openProject(project: FeedProject)
     {
         if (switchTo(project.machineId, screen.value)) {
@@ -897,6 +927,7 @@ class RealPhoneModel(
         stopLoops()
         session.value = cache.session(id)
         screen.value = Screen.Chat(projectId, id, title)
+        showPendingQueue()
         startLoops()
     }
 
@@ -959,6 +990,26 @@ class RealPhoneModel(
     override fun send(text: String)
     {
         val id = openSessionId() ?: return
+        val files = attachments(id)
+        if (files.state.value.busy) {
+            return
+        }
+        if (files.state.value.files.isNotEmpty()) {
+            val host = client ?: return
+            val own = drafts
+            own.save(id, text)
+            own.flush()
+            files.send(scope, host, text) {
+                if (own.draft(id) == text) {
+                    own.save(id, "")
+                    own.flush()
+                }
+                if (host === client && id == openSessionId()) {
+                    liveChat?.refresh()
+                }
+            }
+            return
+        }
         if (text.isBlank()) {
             return
         }
@@ -972,6 +1023,71 @@ class RealPhoneModel(
                 host.send(id, text, commandId)
                 own.finish(commandId, refused = false)
             }
+        }
+    }
+
+    override fun sendQueued(messageId: String) = actOnQueue(messageId, move = false)
+
+    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, move = true)
+
+    private fun QueueAction.here() = machine == cacheId && chat == openSessionId()
+
+    private fun showPendingQueue()
+    {
+        pendingQueued.value = queueActions.filter { it.here() }.mapTo(mutableSetOf()) { it.change.message.id }
+    }
+
+    private fun finish(action: QueueAction)
+    {
+        if (queueActions.remove(action) && action.here()) {
+            showPendingQueue()
+        }
+    }
+
+    private fun actOnQueue(messageId: String, move: Boolean)
+    {
+        val id = openSessionId() ?: return
+        val chat = session.value?.takeIf { it.meta.id == id } ?: return
+        val project = projects.value?.find { it.id == chat.projectId }
+        if (link.value != Link.Online || project?.machine?.online == false || messageId in pendingQueued.value) {
+            return
+        }
+        val change = chat.queueChange(messageId, move) ?: return
+        val machine = project?.machine?.name ?: current()?.label ?: "this machine"
+        val action = QueueAction(cacheId, machine, id, change)
+        queueActions.add(action)
+        showPendingQueue()
+        command(
+            if (move) "Couldn't move it up" else "Couldn't send it now",
+            queued = action,
+        ) { host ->
+            val receipt = if (move) {
+                host.moveQueued(id, messageId)
+            } else {
+                host.sendQueued(id, messageId)
+            }
+            action.receipt = receipt.revision
+            if (action in queueActions && action.here()) {
+                if (session.value?.let { change.shown(it, receipt.revision) } == true) {
+                    finish(action)
+                } else {
+                    liveChat?.afterNextSync { finish(action) }
+                }
+            }
+        }
+    }
+
+    // A watch can show delivery or rejection before the request answers.
+    private fun reconcileQueue(chat: HostSession?)
+    {
+        if (pendingQueued.value.isEmpty()) {
+            return
+        }
+        val changed = queueActions.removeAll { action ->
+            action.here() && (chat == null || action.change.shown(chat, action.receipt))
+        }
+        if (changed) {
+            showPendingQueue()
         }
     }
 
@@ -1262,7 +1378,8 @@ class RealPhoneModel(
         val project = target.project
         val state = newSession.value ?: return
         val pick = state.pick ?: return
-        if (state.starting) {
+        val firstFiles = attachments(state.draftKey)
+        if (state.starting || firstFiles.state.value.busy) {
             return
         }
         newSession.value = state.copy(starting = true, error = null)
@@ -1313,13 +1430,23 @@ class RealPhoneModel(
             if (!switchTo(target.machineId, under)) {
                 return@launch
             }
+            val hasFiles = firstFiles.state.value.files.isNotEmpty()
+            if (hasFiles && !firstFiles.transferTo(attachments(receipt.sessionId))) {
+                notice.value = "Couldn't move the files. They're still in the new chat draft."
+                return@launch
+            }
             saveDraft(state.draftKey, "")
+            // Both composers trim on retry. Keep the draft and command identity identical.
+            val message = firstMessage.trim()
+            if (hasFiles) {
+                saveDraft(receipt.sessionId, message)
+            }
             stopLoops()
             session.value = null
             screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
             startLoops()
-            if (firstMessage.isNotBlank()) {
-                send(firstMessage)
+            if (message.isNotEmpty() || hasFiles) {
+                send(message)
             }
             // Its own job, so leaving the new chat at once can't cancel the save.
             scope.launch { saveSheet(target) { it.putLastPick(pick) } }
@@ -1332,20 +1459,29 @@ class RealPhoneModel(
         failure: String,
         current: HostClient? = client,
         onFailed: () -> Unit = {},
+        queued: QueueAction? = null,
         run: suspend (HostClient) -> Unit,
     )
     {
         if (current == null) {
+            queued?.let(::finish)
             onFailed()
             return
         }
         scope.launch {
             try {
                 run(current)
-                if (client === current) {
+                if (queued?.here() ?: (client === current)) {
                     liveChat?.refresh()
                 }
             } catch (error: HostError) {
+                if (queued != null) {
+                    // A late timeout mustn't suggest resending a message the watch already showed as delivered.
+                    if (queued !in queueActions) {
+                        return@launch
+                    }
+                    finish(queued)
+                }
                 onFailed()
                 if (client !== current) {
                     return@launch
@@ -1353,7 +1489,15 @@ class RealPhoneModel(
                 if (error is HostError.Unauthorized) {
                     link.value = Link.Unauthorized
                 }
-                notice.value = "$failure: ${error.message}"
+                if (queued != null && !queued.here()) {
+                    return@launch
+                }
+                notice.value = if (queued != null &&
+                    (error.message == "Unsupported command" || error.message == "Open it on the Mac")) {
+                    "Update MonoCode on ${queued.machineName} to do this from the phone"
+                } else {
+                    "$failure: ${error.message}"
+                }
                 if (error is HostError.Remote && screen.value is Screen.Chat) {
                     refreshMachines()
                 }
@@ -1531,6 +1675,9 @@ class RealPhoneModel(
             is Screen.Chat -> {
                 val live = LiveSession(current, now.sessionId, scope, ::refreshMachines)
                 liveChat = live
+                queueActions.filter { it.here() && it.receipt != null }.forEach { action ->
+                    live.afterNextSync { finish(action) }
+                }
                 live.start(session.value)
                 mirror = scope.launch {
                     launch { live.link.collect(::showLink) }
@@ -1541,6 +1688,9 @@ class RealPhoneModel(
                                     saveQuietly(store, id) { it.putSession(chat) }
                                 }
                             }
+                            if (chat !== session.value) {
+                                reconcileQueue(chat)
+                            }
                             session.value = chat
                             reconcileReplies(chat)
                         }
@@ -1550,8 +1700,11 @@ class RealPhoneModel(
         }
     }
 
-    private fun stopLoops()
+    private fun stopLoops(leaving: Boolean = true)
     {
+        if (leaving) {
+            pendingQueued.value = emptySet()
+        }
         if (screen.value == Screen.Recall) {
             recallModel?.hide()
         }

@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
-import { HostChildBackend } from "./child-backend";
+import { FakeCodexBackend } from "./session-runtime.stress.testkit";
 import {
   acquireHarnessBridge,
   configureChildBackend,
@@ -73,7 +73,7 @@ type WireFrame = {
 type WireLine = { dir: "in" | "out"; line: string; t: number };
 
 /** Hold only the provider terminal frame, never its interrupt RPC receipt. */
-class TerminalGateBackend extends HostChildBackend {
+class TerminalGateBackend extends FakeCodexBackend {
   holdInterrupted = false;
   pending: Array<() => void> = [];
 

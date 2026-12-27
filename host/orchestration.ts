@@ -372,12 +372,15 @@ export class EngineControl {
       throw new Error("Resume or stop orchestration before sending the lead another turn.");
     }
     if (text === null) return ""; // Compaction does not send a prompt.
-    // The current user block was just appended. Send cards since the previous message once.
+    // Only full prompts carry cards. A steer (sentAt) may follow a card
+    // without having delivered it. A draft may also follow the new prompt.
     const blocks = value.session.blocks;
+    const startsPrompt = (block: typeof blocks[number]) =>
+      block.role === "user" && block.sentAt == null && !block.draft && !block.internal && !block.compaction;
     const handbacks = [];
-    for (let index = blocks.length - 2; index >= 0; index--) {
+    for (let index = blocks.findLastIndex(startsPrompt) - 1; index >= 0; index--) {
       const block = blocks[index];
-      if (block.role === "user" && !block.draft && !block.internal && !block.compaction) break;
+      if (startsPrompt(block)) break;
       if (block.handback) {
         const worker = this.engine.session(block.handback.workerId);
         if (worker && !worker.movedTo && worker.session.startedBy === id && this.canHandBack(value, worker)) {

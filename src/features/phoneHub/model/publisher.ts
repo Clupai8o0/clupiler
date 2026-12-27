@@ -1,10 +1,12 @@
 import { projectKey } from "../../../shared/lib/paths";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
-import type { HostCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
+import type { WindowCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
 import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
 import { createLooks } from "./looks";
+import { phoneAttachments } from "./phoneAttachments";
+import { uploadRemoteAttachments } from "../../connections/model/remoteAttachments";
 import {
   buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable,
   type HubChat, type HubEntry, type PublishedEntry,
@@ -17,6 +19,9 @@ type Runtime = {
   dispatch(command: RuntimeCommand): RuntimeReceipt;
   snapshot(): { phase: RuntimePhase; turn?: { seq: number } };
 };
+export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" | "send" }>;
+export type QueueReceipt = Receipt | Promise<Receipt>;
+type Target = Runtime | { dispatchQueue(command: QueueCommand): QueueReceipt };
 type Options = {
   machineId: string;
   nodeId: string;
@@ -26,8 +31,9 @@ type Options = {
     name: string; chats: HubChat[]; rail?: string[]; seen?: (omitted: string[]) => string[];
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
+  archive?: (cwd: string, clients: boolean, signal: AbortSignal, expired: () => boolean) => Promise<Receipt | undefined>;
   load: (id: string, clients: boolean) => Promise<Session | null>;
-  runtime: (id: string, published: HostSessionSummary, clients: boolean) => Runtime | undefined | Promise<Runtime | undefined>;
+  runtime: (id: string, published: HostSessionSummary, clients: boolean) => Target | undefined | Promise<Target | undefined>;
   saving: () => boolean;
   status: (status: HubStatus) => void;
 };
@@ -98,6 +104,8 @@ export function startPublisher(options: Options) {
   const { signal } = lifetime;
   let sent = new Map<string, PublishedChat>();
   let commandTargets: ReadonlyMap<string, PublishedChat> | undefined;
+  let projectTargets: Map<string, string> | undefined;
+  let archiveVersion = 0;
   let need = new Set<string>();
   let needIcons = new Set<string>();
   const buildLooks = createLooks(changed);
@@ -109,9 +117,10 @@ export function startPublisher(options: Options) {
   const here = machineId === LOCAL_ENGINE_MACHINE_ID || undefined;
   /** What the engine here last said. Another computer never gets client projects, whatever it says. */
   let clients = false;
-  const errors = new Map<"publish" | "commands", string>();
+  type Channel = "publish" | "commands" | `ack:${string}`;
+  const errors = new Map<Channel, string>();
 
-  function report(channel: "publish" | "commands", failure?: string) {
+  function report(channel: Channel, failure?: string) {
     errors.delete(channel);
     if (failure) {
       console.warn("[phoneHub]", failure);
@@ -121,8 +130,42 @@ export function startPublisher(options: Options) {
     options.status({ ...lastSuccess, error: messages[messages.length - 1] });
   }
 
-  async function dispatch(command: HostCommand, key: string): Promise<Receipt | undefined> {
-    const mapped = phoneCommand(command);
+  async function dispatch(command: WindowCommand, key: string): Promise<Receipt | undefined> {
+    if (command.type === "archiveProject") {
+      // Resolve only an id we published. Never decode a caller's string as a path.
+      const cwd = projectTargets?.get(command.projectId);
+      // The monotonic clock ignores clock corrections. The wall clock counts time asleep.
+      const expired = () => !Number.isFinite(command.expiresAfterPollMs) ||
+        Math.max(performance.now() - pollStartedAt, Date.now() - pollWallTime) >= command.expiresAfterPollMs;
+      const result = cwd && await options.archive?.(cwd, clients, signal, expired);
+      if (!result) return { accepted: false, error: "Open it on the Mac" };
+      if (result.accepted) {
+        try {
+          recordReceipt(key, result);
+        } catch (error) {
+          console.warn("[phoneHub] Could not store the receipt for an applied archive", error);
+        }
+        // No pre-archive snapshot may land after node.ack and look like a restore.
+        archiveVersion++;
+        changed();
+        await sending?.catch(() => {});
+      }
+      return result;
+    }
+    let mapped: RuntimeCommand | undefined;
+    if (command.type === "send" && command.attachments?.length && commandTargets?.has(command.sessionId)) {
+      try {
+        const files = await phoneAttachments(command, !!here, (id, offset) => {
+          if (signal.aborted || !commandTargets?.has(command.sessionId)) throw new Error("Chat closed");
+          return request(machineId, "node.attachment", { nodeId, commandId: command.commandId, id, offset });
+        });
+        mapped = phoneCommand(command, files);
+      } catch {
+        return { accepted: false, error: "The Mac couldn't save all the files. Try sending again." };
+      }
+    } else {
+      mapped = phoneCommand(command);
+    }
     if (!mapped || !("sessionId" in command)) {
       return { accepted: false, error: "Open it on the Mac" };
     }
@@ -133,7 +176,7 @@ export function startPublisher(options: Options) {
       return { accepted: false, error: "Open it on the Mac to answer this chat" };
     }
     // Request ids may start at 1 again after a provider restart.
-    if (command.type === "cancel" || command.type === "approve" || command.type === "answer") {
+    if ("snapshot" in runtime && (command.type === "cancel" || command.type === "approve" || command.type === "answer")) {
       const { phase, turn } = runtime.snapshot();
       if (!turn || !BUSY_PHASES.has(phase) || command.runId !== `turn-${turn.seq}`) {
         return { accepted: false, error: command.type === "cancel" ? "That turn has ended" : "That request has ended" };
@@ -141,17 +184,41 @@ export function startPublisher(options: Options) {
     }
     // The window may die after the runtime acts but before node.ack. Reserve
     // the id synchronously first. A failed write must prevent dispatch.
-    recordReceipt(key, { accepted: true });
+    const windowSend = "dispatchQueue" in runtime && mapped.type !== "queue.move";
+    recordReceipt(key, windowSend
+      ? { accepted: false, error: "The Mac hasn't confirmed delivery. Check the chat before trying again." }
+      : { accepted: true });
     try {
+      if ("dispatchQueue" in runtime) {
+        if (mapped.type !== "queue.move" && mapped.type !== "queue.sendNow" && mapped.type !== "send") {
+          return { accepted: false, error: "Open it on the Mac to answer this chat" };
+        }
+        const receipt = await runtime.dispatchQueue(mapped);
+        if (windowSend && receipt.accepted) {
+          try {
+            recordReceipt(key, receipt);
+          } catch (error) {
+            // Already sent. Keep the reservation so a retry cannot send it again.
+            console.warn("[phoneHub] Could not save the Mac's confirmation", error);
+          }
+        }
+        return receipt;
+      }
       const result = runtime.dispatch(mapped);
-      return result.accepted ? { accepted: true } : { accepted: false, error: result.reason };
+      if (result.accepted) return { accepted: true };
+      if (result.reason === "unknown-message")
+        return { accepted: false, error: "This message was already sent or removed" };
+      if (result.reason === "held")
+        return { accepted: false, error: "Wait until this chat finishes moving before sending the message" };
+      return { accepted: false, error: mapped.type === "send" && mapped.message.attachments.length
+        ? "The Mac couldn't send this message. Try again." : result.reason };
     } catch (error) {
       console.warn("[phoneHub] Runtime failed to handle phone command", error);
       return { accepted: false, error: "Could not run this command on the Mac" };
     }
   }
 
-  async function receiptFor(command: HostCommand): Promise<Receipt | undefined> {
+  async function receiptFor(command: WindowCommand): Promise<Receipt | undefined> {
     const key = JSON.stringify([machineId, nodeId, command.commandId]);
     try {
       // A redelivered approval can arrive after its turn or runtime is gone.
@@ -167,43 +234,106 @@ export function startPublisher(options: Options) {
     }
   }
 
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  function wait(ms: number) {
+    return new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        retryTimers.delete(timer);
+        resolve();
+      }, ms);
+      retryTimers.add(timer);
+    });
+  }
+
+  // A transport outage can outlast the local receipt retention window.
+  async function acknowledge(commandId: string, receipt: Receipt | undefined) {
+    let delay = 0;
+    const channel = `ack:${commandId}` as const;
+    while (receipt && !signal.aborted) {
+      try {
+        const ack = await request(machineId, "node.ack", { nodeId, commandId, receipt }) as { ok: boolean };
+        if (!ack.ok) throw new Error("The hub refused the command receipt");
+        break;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (/Unknown node command|expired node command/i.test(String(error))) {
+          console.warn("[phoneHub] Dropping expired command receipt", commandId, error);
+          break;
+        }
+        report(channel, `node.ack failed: ${String(error)}`);
+        delay = backoff(delay);
+        await wait(delay);
+      }
+    }
+    if (delay && !signal.aborted) report(channel);
+  }
+
+  // Only the chat receiving files has to wait. A second poll can redeliver
+  // the same command before the download even reaches the runtime.
+  const downloading = new Map<string, Promise<Receipt | undefined>>();
+  const inFlight = new Map<string, Promise<Receipt | undefined>>();
+  function queueBehindFiles(command: WindowCommand) {
+    if (!("sessionId" in command)) return false;
+    const { sessionId, commandId } = command;
+    const previous = downloading.get(sessionId);
+    if (!previous && !(command.type === "send" && command.attachments?.length)) return false;
+    const ready = previous ?? Promise.resolve();
+    const result = inFlight.get(commandId) ?? ready.then(() =>
+      signal.aborted ? undefined : receiptFor(command));
+    inFlight.set(commandId, result);
+    // A lost ack response must not delay the next action the hub releases.
+    const done = ready.then(() => result).finally(() => {
+      if (downloading.get(sessionId) === done) downloading.delete(sessionId);
+    });
+    downloading.set(sessionId, done);
+    void done.then(receipt => acknowledge(commandId, receipt)).finally(() => inFlight.delete(commandId));
+    return true;
+  }
+
+  async function sharePicture({ sessionId, id }: { sessionId: string; id: string }) {
+    if (!commandTargets?.has(sessionId)) return;
+    const { chats } = await options.read(clients);
+    const chat = chats.find(item => item.row.id === sessionId);
+    if (!chat) return;
+    const session = chat.session ?? await options.load(sessionId, clients);
+    if (!session || !shareable(session, clients) || signal.aborted || !commandTargets?.has(sessionId)) return;
+    // Resolve only a picture already attached to this chat. A request cannot name a path.
+    const picture = session.blocks.flatMap(block => block.attachments ?? [])
+      .find(file => file.id === id && file.kind === "image");
+    if (picture) await uploadRemoteAttachments(machineId, [picture]);
+  }
+
   let polling = false;
+  let pollStartedAt = 0;
+  let pollWallTime = 0;
   // A completed long poll starts the next one, even in a hidden webview.
   // Keep unacknowledged receipts across transport failures, never redo a send.
   async function poll() {
     polling = true;
     let delay = 0;
-    let pending: HostCommand[] = [];
-    let pendingReceipt: Receipt | undefined;
+    let pending: WindowCommand[] = [];
     while (!signal.aborted) {
       let method = "node.commands";
       try {
         if (!pending.length) {
+          pollStartedAt = performance.now();
+          pollWallTime = Date.now();
           const result = await request(machineId, method, {
             nodeId, timeoutMs: 25_000,
-          }) as { commands: HostCommand[] };
+            ...(inFlight.size ? { inFlight: [...inFlight.keys()] } : {}),
+          }) as { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] };
           if (signal.aborted) return;
           if (!Array.isArray(result.commands)) throw new Error("Invalid command list");
           pending = [...result.commands];
+          for (const image of result.images ?? []) {
+            void sharePicture(image).catch(() => console.warn("[phoneHub] Could not share this picture"));
+          }
         }
         method = "node.ack";
         while (pending.length && !signal.aborted) {
           const command = pending[0];
-          // A transport outage can outlast the local receipt retention window.
-          pendingReceipt ??= await receiptFor(command);
-          if (signal.aborted || !pendingReceipt) return;
-          try {
-            const ack = await request(machineId, method, {
-              nodeId, commandId: command.commandId, receipt: pendingReceipt,
-            }) as { ok: boolean };
-            if (!ack.ok) throw new Error("The hub refused the command receipt");
-          } catch (error) {
-            if (!/Unknown node command|expired node command/i.test(String(error))) throw error;
-            console.warn("[phoneHub] Dropping expired command receipt", command.commandId, error);
-          }
+          if (!queueBehindFiles(command)) await acknowledge(command.commandId, await receiptFor(command));
           pending.shift();
-          pendingReceipt = undefined;
           delay = 0;
         }
         if (signal.aborted) return;
@@ -215,7 +345,7 @@ export function startPublisher(options: Options) {
         if (signal.aborted) return;
         report("commands", `${method} failed: ${String(error)}`);
         delay = backoff(delay);
-        await new Promise<void>(resolve => { retryTimer = setTimeout(resolve, delay); });
+        await wait(delay);
       }
     }
   }
@@ -256,6 +386,7 @@ export function startPublisher(options: Options) {
       const leaving = retiring.get(machineId);
       if (leaving) await leaving;
       if (signal.aborted) return;
+      const version = archiveVersion;
       const { name, chats, rail = [], seen } = await options.read(clients);
       computer = name;
       const entries = new Map<string, HubEntry>();
@@ -285,7 +416,7 @@ export function startPublisher(options: Options) {
           try {
             const session = await options.load(id, clients);
             if (!session || session.id !== id || !shareable(session, clients)) continue;
-            source = { ...chat, session };
+            source = { ...chat, session, saved: true };
           } catch (error) {
             console.warn("[phoneHub] Could not read saved chat", id, error);
             skipped++;
@@ -321,7 +452,7 @@ export function startPublisher(options: Options) {
         if (!listed.has(projectKey(look.cwd))) look.offRail = true;
       }
       const params = {
-        nodeId, name, here, projects, sessions, looks,
+        nodeId, name, here, projects, sessions, looks, phoneAttachments: true,
         seen: here && seen?.(paths.slice(MAX_LOOKS).filter(path => listed.has(projectKey(path)))).slice(0, MAX_SEEN),
       };
       const budget = MAX_PUBLISH_BODY - RPC_OVERHEAD - bytes(params);
@@ -352,6 +483,10 @@ export function startPublisher(options: Options) {
       }
       // A restarted Mac can receive commands for chats already on the hub
       // before its first receipt. After that only accepted publishes change targets.
+      if (version !== archiveVersion) return;
+      const targets = new Map(looks.map(({ cwd }) => [encodeURIComponent(projectKey(cwd)), cwd]));
+      for (const { id, cwd } of projects) targets.set(id, cwd);
+      projectTargets ??= targets;
       commandTargets ??= next;
       if (!polling) void poll();
       lastAttempt = Date.now();
@@ -368,6 +503,7 @@ export function startPublisher(options: Options) {
         dirty = true;
       }
       commandTargets = sent;
+      projectTargets = targets;
       options.onPublished?.(sent);
       waiting = new Map(ordered.filter(chat => deferred.has(chat.row.id)).map((chat, i) => [chat.row.id, i]));
       const requested = result.need.filter(id => sent.has(id));
@@ -404,7 +540,7 @@ export function startPublisher(options: Options) {
   function stop() {
     lifetime.abort();
     clearTimeout(timer);
-    clearTimeout(retryTimer);
+    for (const retry of retryTimers) clearTimeout(retry);
   }
 
   /** Stops, and takes this window's chats off the hub. */

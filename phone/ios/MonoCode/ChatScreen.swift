@@ -3,6 +3,7 @@ import MonoCore
 
 struct ChatScreen: View {
     @StateObject private var state: ChatState
+    @LocalState private var height: CGFloat = 0
 
     init(chat: ScreenChat, model: any PhoneModel, tap: Speed?)
     {
@@ -14,7 +15,7 @@ struct ChatScreen: View {
             ChatLinkLine()
             GeometryReader { space in
                 VStack(spacing: 0) {
-                    Transcript(feed: state.feed, pick: state.composer.pick) { approval, decision in
+                    Transcript(feed: state.feed, files: state.composer.files, pick: state.composer.pick) { approval, decision in
                         guard let run = approval.runID, state.isCurrent else { return }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         state.model.approve(runId: run, requestId: approval.requestID, decision: decision)
@@ -35,8 +36,10 @@ struct ChatScreen: View {
                         .environmentObject(state.feed.replies)
                 }
             }
-            ChatComposer(state: state.composer, replies: state.feed.replies, projectID: state.chat.projectId)
+            ChatComposer(state: state.composer, replies: state.feed.replies, projectID: state.chat.projectId,
+                         available: height)
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
         .background(Mono.background)
         .modifier(ChatBar(header: state.header, projectID: state.chat.projectId))
         .task { await state.collect() }
@@ -134,6 +137,7 @@ private struct ChatComposer: View {
     let state: ComposerState
     let replies: ReplyStatus
     let projectID: String
+    let available: CGFloat
 
     private var away: String? {
         if app.link is LinkOffline { return app.hostName }
@@ -143,6 +147,12 @@ private struct ChatComposer: View {
 
     var body: some View {
         let closed = away.map { "\($0) can't be reached. You can read this chat, but not write in it." }
+        QueueSlot(state: state.queue, online: closed == nil && app.link is LinkOnline,
+                  available: available, act: state.actOnQueue)
+            .task { await state.watchQueue() }
+        if closed == nil && app.link is LinkOnline {
+            RunningLine(state: state.background)
+        }
         Composer(state: state, closed: closed)
             .onChange(of: closed, initial: true) { _, text in
                 if replies.away != (text != nil) { replies.away = text != nil }

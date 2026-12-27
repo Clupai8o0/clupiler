@@ -64,6 +64,8 @@ interface PhoneModel
     /** Opens it on its own machine. */
     fun openChat(chat: FeedChat)
     fun openProject(project: FeedProject)
+    /** Confirmed on the Projects page. Never queued while offline. */
+    fun archiveProject(project: FeedProject)
     /** Answers what [chat] showed as waiting; the host refuses it when that is no longer what waits. */
     fun approve(chat: FeedChat, decision: Decision)
     fun answer(chat: FeedChat, answers: Map<String, List<String>>, custom: Map<String, String>)
@@ -97,6 +99,11 @@ interface PhoneModel
     fun takeUnsent(sessionId: String): String?
 
     fun send(text: String)
+    fun attachments(sessionId: String): AttachmentDraft
+    /** Waiting messages in the open chat with a send or move still on its way. */
+    val pendingQueued: StateFlow<Set<String>>
+    fun sendQueued(messageId: String)
+    fun moveQueuedUp(messageId: String)
 
     /*
      * The actions below carry the runId the screen showed when the user tapped, never the latest one, so a tap on

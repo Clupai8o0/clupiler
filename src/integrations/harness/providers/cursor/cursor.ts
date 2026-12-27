@@ -162,7 +162,7 @@ export async function sendCursorTurn(input: SendTurnInput): Promise<void> {
 
 export async function steerCursorTurn(input: SteerTurnInput): Promise<void> {
   const live = liveByThread.get(input.sessionId);
-  if (!live) throw new TurnNotReadyError("No active Cursor session");
+  if (!live?.promptActive || live.cancelled) throw new TurnNotReadyError("No active Cursor prompt");
 
   const blocks = promptBlocks(input.text, input.attachments);
   if (blocks.length === 0) return;

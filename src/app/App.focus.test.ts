@@ -6,9 +6,10 @@ import { emit } from "@tauri-apps/api/event";
 import { expect, it, vi } from "vitest";
 import { newSession, type Session } from "../features/sessions/model/session";
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
-import { CONTINUE_PROMPT } from "../features/sessions/model/inFlight";
+import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
 import { lastProjectPath } from "../features/projects/model/recents";
-import { newTab } from "../features/workspace/model/layout";
+import { createProjectTerminal } from "../features/projects/model/projectTerminal";
+import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab } from "../features/workspace/model/layout";
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
 import { createMono, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
 import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
@@ -23,6 +24,7 @@ const { sidebar, toasts, pane } = vi.hoisted(() => ({
 vi.mock("./shell/Sidebar", () => ({ Sidebar: sidebar }));
 vi.mock("../features/sessions/ui/ApprovalToasts", () => ({ ApprovalToasts: toasts }));
 vi.mock("../features/workspace/ui/PaneTree", () => ({ PaneTree: pane }));
+vi.mock("../features/terminal/ui/ProjectTerminalDock", () => ({ ProjectTerminalDock: () => null }));
 vi.mock("../features/settings/ui/SettingsView", () => ({ SettingsView: () => null }));
 vi.mock("../features/inbox/ui/InboxView", () => ({ InboxView: () => null }));
 vi.mock("../features/search/ui/SearchView", () => ({ SearchView: () => null }));
@@ -36,6 +38,7 @@ async function withWorkspace(
   check: () => Promise<void>,
   history: SessionSummary[] = [],
   ipc: Parameters<typeof mockIPC>[0] = () => new Promise(() => {}),
+  panes?: Pick<ResumedWorkspace, "tabs" | "projectTerminals">,
 ) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");
@@ -44,10 +47,10 @@ async function withWorkspace(
   const root = createRoot(container);
   try {
     const { default: App } = await import("./App");
-    const tabs = sessions.map((session) => newTab(session.id));
+    const tabs = panes?.tabs ?? sessions.map((session) => newTab(session.id));
     await act(async () => root.render(createElement(App, {
       history,
-      resumed: { sessions, tabs, activeTabId: tabs[0].id, projectCwd: sessions[0].cwd },
+      resumed: { sessions, tabs, activeTabId: tabs[0].id, projectCwd: sessions[0].cwd, projectTerminals: panes?.projectTerminals },
     })));
     await check();
   } finally {
@@ -71,6 +74,64 @@ function sendReport(sessionId: string, action = "start", runId = "r") {
 async function reportRun(sessionId: string, action = "start") {
   await act(async () => sendReport(sessionId, action));
 }
+
+it("refuses an idle window's phone send when project sync fails", async () => {
+  const chat = newSession("grok", "/tmp/project");
+  chat.queuedMessages = [{ id: "q", text: "Try this", attachments: [] }];
+  chat.queueStatus = "paused";
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const location = await import("../features/projects/model/projectLocation");
+  const sync = vi.spyOn(location, "synchronizeProjectLocation");
+  try {
+    await withWorkspace([chat], async () => {
+      sync.mockRejectedValueOnce(new Error("Folder unavailable"));
+      const [store, , , , , dispatch] = hub.mock.lastCall!;
+      await act(async () => {
+        const receipt = await dispatch!(store.session(chat.id)!, { type: "queue.sendNow", id: "q" });
+        expect(sync).toHaveBeenCalledWith(chat.cwd);
+        expect(receipt).toMatchObject({ accepted: false, error: expect.any(String) });
+      });
+      expect(store.session(chat.id)?.queuedMessages).toMatchObject([{ id: "q" }]);
+    });
+  } finally {
+    sync.mockRestore();
+    hub.mockRestore();
+  }
+}, 30_000);
+
+it("blocks a phone archive on edits and foreground processes even before React renders", async () => {
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const session = newSession("codex", "/archive");
+  const file = newFileTab("/other/note", session.cwd);
+  const other = newFileTab("/other/keep", "/other");
+  const terminal = newTerminalFile(session.cwd);
+  const dock = newTerminalFile("/other");
+  try {
+    await withWorkspace([session], async () => {
+      const archive = hub.mock.lastCall![6]!;
+      const { onFileDirtyChange, onTerminalMetaChange } = pane.mock.lastCall![0];
+      await act(async () => {
+        // Checked in the same batch, so neither report has rendered yet.
+        onFileDirtyChange(file.id, true);
+        expect(archive(session.cwd)).toEqual({ accepted: false, error: "A file in this project has unsaved changes on the Mac" });
+        onFileDirtyChange(file.id, false);
+        for (const { id } of [terminal, dock]) {
+          onTerminalMetaChange!(id, { foreground: "vite" });
+          expect(archive(session.cwd)).toEqual({ accepted: false, error: "A terminal is still running in this project" });
+          // A newer report also takes precedence over a tab snapshot that still shows a process.
+          onTerminalMetaChange!(id, { foreground: null });
+        }
+        onFileDirtyChange(other.id, true);
+        expect(archive(session.cwd)).toEqual({ accepted: true });
+      });
+    }, [], undefined, {
+      tabs: [newTab(session.id), newEditorWorkspaceTab(file), newTerminalWorkspaceTab(terminal), newEditorWorkspaceTab(other)],
+      projectTerminals: [createProjectTerminal(session.cwd, dock)],
+    });
+  } finally {
+    hub.mockRestore();
+  }
+}, 30_000);
 
 it("marks only finished turns unseen while background runs keep their working mark", async () => {
   const other = newSession("claude", "/repo");

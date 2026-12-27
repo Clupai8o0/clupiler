@@ -1,8 +1,46 @@
 import { isPreparingHandoff } from "./handoff";
 import type { QueuedMessage, Session } from "./session";
 
+export const STEER_GRACE_MS = 2_000;
+export const UNCONFIRMED = "Delivery was not confirmed. Check the chat before sending this message again.";
+
+/** Slash commands and mode changes must go through turn startup. */
+export function needsOwnTurn(message: QueuedMessage): boolean {
+  return !!message.monoSessionCompletion ||
+    (!!message.intent && message.intent !== "default") ||
+    /^\s*\/[^\s/\\]+(?=\s|$)/.test(message.text);
+}
+
 export function queuedHead(session: Session): QueuedMessage | undefined {
-  return session.queuedMessages?.[0];
+  return session.queuedMessages?.find(row => !row.error);
+}
+
+/** Resolve a phone's Move up against the queue at the time of the edit. */
+export function moveQueuedMessage(
+  queue: readonly QueuedMessage[],
+  message: QueuedMessage,
+  index: number | "up",
+): QueuedMessage[] {
+  const to = index === "up" ? queue.findIndex(row => row.id === message.id) - 1 : index;
+  const next = queue.filter(row => row.id !== message.id);
+  next.splice(Math.max(0, Math.min(to, next.length)), 0, message);
+  return next;
+}
+
+/** Send now lifts the previous pause at selection time. Stop or failure
+ * during preparation can then pause the queue again without being undone. */
+export function selectQueuedSteer(session: Session, message: QueuedMessage): Session {
+  return { ...session, sendingQueuedMessageId: message.id, queueStatus: "active" };
+}
+
+export function sendQueuedNext(session: Session, message: QueuedMessage): Session {
+  const queue = session.queuedMessages;
+  if (!queue?.includes(message)) return session;
+  return {
+    ...session,
+    queueStatus: session.sendingQueuedMessageId === message.id ? session.queueStatus : "active",
+    queuedMessages: [{ ...message, error: undefined }, ...queue.filter(row => row !== message)],
+  };
 }
 
 /** Hold auto-dispatch only while the item about to send is being edited. */
@@ -21,7 +59,8 @@ export function dequeueQueuedMessage(
   return {
     ...session,
     queuedMessages: queuedMessages.length > 0 ? queuedMessages : undefined,
-    queueStatus: queuedMessages.length > 0 ? session.queueStatus : undefined,
+    queueStatus: !queuedMessages.length ? undefined
+      : queuedMessages.every(row => row.error) ? "paused" : session.queueStatus,
     editingQueuedMessageId:
       session.editingQueuedMessageId === messageId
         ? undefined

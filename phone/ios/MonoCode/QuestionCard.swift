@@ -26,7 +26,7 @@ struct QuestionSlot: View {
     var body: some View {
         if let prompt = state.prompt {
             let key = RequestKey(runID: state.runID, requestID: prompt.requestId)
-            QuestionCard(prompt: prompt, key: key, limit: min(340, max(0, available - 80)), model: model)
+            QuestionCard(prompt: prompt, key: key, limit: min(340, available - min(80, available * 0.3)), model: model)
                 .id(key)
                 .padding(.horizontal, 12)
         }
@@ -67,29 +67,35 @@ private struct QuestionCard: View {
     @LocalState private var headerHeight: CGFloat = 48
     @LocalState private var actionsHeight: CGFloat = 68
 
-    /// Skip and Send stay in view; only the questions between them scroll.
+    /// When the keyboard and queue leave less than one tap between Skip and Send, scroll the whole card.
     var body: some View {
-        VStack(spacing: 0) {
-            header
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { headerHeight = $0 }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(prompt.questions, id: \.id) { question in
-                        questionBody(question)
+        let controls = headerHeight + actionsHeight
+        let compact = limit - controls < 44
+        ScrollView {
+            VStack(spacing: 0) {
+                header
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { headerHeight = $0 }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(prompt.questions, id: \.id) { question in
+                            questionBody(question)
+                        }
                     }
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { questionsHeight = $0 }
                 }
-                .padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { questionsHeight = $0 }
+                .scrollDisabled(compact)
+                .frame(height: compact ? questionsHeight : min(limit - controls, questionsHeight))
+                actions
+                    .modifier(ReplyButtons(run: key.runID, request: key.requestID, question: true))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { actionsHeight = $0 }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: max(0, min(limit - headerHeight - actionsHeight, questionsHeight)))
-            actions
-                .modifier(ReplyButtons(run: key.runID, request: key.requestID, question: true))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { actionsHeight = $0 }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(limit, controls + questionsHeight))
         .font(.subheadline)
         .lineSpacing(2)
         .background(Mono.surface, in: .mono(Mono.radiusCard))

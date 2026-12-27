@@ -83,6 +83,36 @@ function setup() {
 }
 
 describe("phone hub mirror", () => {
+  it("wakes on work alone, forgets idle jobs on expiry and never restores them from disk", async () => {
+    vi.useFakeTimers();
+    const { rpc, restart } = setup();
+    const running = [{ id: "a", name: "Build", kind: "agent", startedAt: 42 }];
+    const idle = { ...summary, status: "idle", runId: null, needsInput: false };
+    const next = { summary: idle, contentKey: "jobs", content: {
+      ...content, status: "idle", runId: null, session: { ...content.session, running },
+    } };
+    const update = { ...publish, sessions: [next] };
+    await rpc("node.publish", { ...publish, sessions: [{ ...entry, summary: idle }] });
+    const before = (await rpc("sessions.sync", { sessionId })).value.revision;
+    const { listRevision } = await rpc("sessions.watch", { known: {} });
+    const watch = rpc("sessions.watch", { known: { [sessionId]: before }, listRevision });
+    await setImmediate();
+    await rpc("node.publish", update);
+    const { changed } = await watch;
+    expect(changed).toMatchObject([{ id: sessionId }]);
+    const revision = changed[0].revision;
+    expect((await rpc("sessions.sync", { sessionId, revision: before })).value.session.running).toEqual(running);
+    await vi.advanceTimersByTimeAsync(45_001);
+    const offline = (await rpc("sessions.sync", { sessionId, revision })).value.session;
+    expect(offline.running).toBeUndefined();
+    expect(offline.blocks).toEqual(content.session.blocks);
+    expect(await rpc("node.publish", { ...publish, sessions: [{ ...next, content: undefined }] }))
+      .toMatchObject({ need: [summary.id] });
+    await rpc("node.publish", update);
+    await restart();
+    expect((await rpc("sessions.sync", { sessionId })).value.session.running).toBeUndefined();
+  });
+
   const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   const icon = digest(Buffer.from(data, "base64"));
@@ -405,6 +435,7 @@ describe("phone hub mirror", () => {
 
   it.each([
     { type: "send", text: "go" }, { type: "cancel", runId: "run" },
+    { type: "sendQueued", messageId: "row" }, { type: "moveQueued", messageId: "row" },
     { type: "answer", runId: "run", requestId: 42, reply: { kind: "skipped" } },
   ])("queues $type and passes the node's refusal back to the phone", async (fields) => {
     const { rpc } = setup();
@@ -439,12 +470,16 @@ describe("phone hub mirror", () => {
     expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
     await stale;
     await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/replaced turn/);
-    const send = { type: "send", sessionId, commandId: "send", text: "go" };
-    const removed = expect(rpc("commands.dispatch", send)).rejects.toThrow(/Session not found/);
+    const removed = [
+      { type: "send", text: "go" },
+      { type: "sendQueued", messageId: "row" },
+      { type: "moveQueued", messageId: "row" },
+    ].map(fields => expect(rpc("commands.dispatch", { ...fields, sessionId, commandId: fields.type }))
+      .rejects.toThrow(/Session not found/));
     await setImmediate();
     await rpc("node.publish", { ...publish, sessions: [] });
     expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
-    await removed;
+    await Promise.all(removed);
   });
 
   it("keeps commands for a valid poll when an earlier poll's token is revoked", async () => {

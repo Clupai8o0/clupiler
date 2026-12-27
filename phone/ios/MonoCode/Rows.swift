@@ -1,7 +1,9 @@
 import SwiftUI
+import MonoCore
 
 struct TranscriptRow: View {
     let row: ChatRow
+    let files: AttachmentDraft?
     let expanded: Bool
     let beginFold: (Bool) -> () -> Void
     let decide: (ApprovalRow, Bool) -> Void
@@ -17,10 +19,14 @@ struct TranscriptRow: View {
 
     @ViewBuilder private var content: some View {
         switch row.content {
-        case .user(let text, let draft):
+        case .user(let text, let draft, let items):
             BubbleLayout {
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(verbatim: text)
+                    if !items.isEmpty, let files {
+                        MessageFiles(items: items, draft: files)
+                    }
+                    if !text.isEmpty {
+                        Text(verbatim: text)
                         .font(.body).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16)
@@ -28,6 +34,7 @@ struct TranscriptRow: View {
                         .background(Mono.surfaceRaised, in: UnevenRoundedRectangle(
                             topLeadingRadius: 22, bottomLeadingRadius: 22, bottomTrailingRadius: 7,
                             topTrailingRadius: 22, style: .continuous))
+                    }
                     if draft {
                         Text("Draft").font(.caption2).foregroundStyle(Mono.textFaint).padding(.trailing, 6)
                     }

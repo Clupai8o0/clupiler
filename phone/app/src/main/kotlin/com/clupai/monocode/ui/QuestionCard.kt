@@ -84,12 +84,13 @@ internal data class QuestionAnswers(
 internal fun questionTitle(prompt: QuestionPrompt): String? =
     prompt.title.nonBlank() ?: prompt.questions.firstOrNull()?.header.nonBlank()
 
-/** Skip and Send stay in view; only the questions between them scroll. */
+/** Keep Skip and Send in view unless that would squeeze out the questions between them. */
 @Composable
 internal fun QuestionCard(
     run: String?,
     prompt: QuestionPrompt,
     enabled: Boolean,
+    compact: Boolean,
     skip: () -> Unit,
     send: (Map<String, List<String>>, Map<String, String>) -> Unit,
     modifier: Modifier = Modifier,
@@ -102,7 +103,8 @@ internal fun QuestionCard(
     val title = questionTitle(prompt)
     val dim = Modifier.alpha(if (enabled) 1f else 0.45f)
     Column(
-        modifier.fillMaxWidth().testTag("question-card").panel(Mono.CardShape).border(1.dp, Mono.Stroke, Mono.CardShape),
+        modifier.fillMaxWidth().testTag("question-card").panel(Mono.CardShape).border(1.dp, Mono.Stroke, Mono.CardShape)
+            .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 2.dp),
@@ -111,8 +113,9 @@ internal fun QuestionCard(
             Text(title.orEmpty(), Modifier.weight(1f), color = Mono.TextMuted, style = Type.Caption)
             TextTap("Skip", skip, dim.testTag("question-skip"), Mono.TextMuted, enabled)
         }
+        val questions = if (compact) Modifier else Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
         Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            questions.padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             for (question in prompt.questions) {

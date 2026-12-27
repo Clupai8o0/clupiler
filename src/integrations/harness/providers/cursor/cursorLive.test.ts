@@ -30,11 +30,13 @@ vi.mock("./cursorStore", () => ({
 
 const {
   sendCursorTurn,
+  steerCursorTurn,
   cancelCursorTurn,
   stopCursorSession,
   __cursorTestReset,
 } = await import("./cursor");
 import type { HarnessEvent } from "../../core/types";
+import { TurnNotReadyError } from "../../core/types";
 import { newSession } from "../../../../features/sessions/model/session";
 import { applyHarnessEvent } from "../../core/apply";
 
@@ -142,6 +144,24 @@ afterEach(async () => {
 });
 
 describe("cursor background subagents", () => {
+  it("rejects a steer after the prompt ends even while final subagents are loading", async () => {
+    const { promptId, turn } = await startTurn("cursor-live");
+    let done!: () => void;
+    stores.subagents.mockImplementationOnce(() => new Promise(resolve => { done = () => resolve([]); }));
+    emitAgentStart();
+    reply(promptId, {});
+    await waitFor(() => !!done, "final child refresh");
+    try {
+      await expect(steerCursorTurn({
+        sessionId: "cursor-live", cwd: "/repo", model: "cursor:composer-2.5", text: "next", attachments: [],
+      })).rejects.toBeInstanceOf(TurnNotReadyError);
+      expect(outboundRequest("session/steer")).toBeUndefined();
+    } finally {
+      done();
+      await turn;
+    }
+  });
+
   it("recovers native child steps without parent-attributed ACP events and enriches foreground names", async () => {
     const run = {
       agentId: "child_1",

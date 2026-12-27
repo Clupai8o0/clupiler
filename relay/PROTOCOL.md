@@ -162,6 +162,10 @@ MonoCode window shares client chats only with the engine on its own computer.
 
 Taking `full` away, or removing the phone, ends its terminals and running copies.
 
+With `chat`, `commands.dispatch` accepts `sendQueued {sessionId, messageId, commandId}` to send now or run next, and
+`moveQueued {sessionId, messageId, commandId}` to move up one place in the engine or Mac window's current queue.
+The first message stays first. A retry with the same `commandId` acts once.
+
 A phone loses answers often. `git.action`, `projects.clone`, `projects.create` and a new `terminal.open` take a `commandId`:
 asked again with the same one within a day, the machine doesn't do it again but gives the same answer.
 

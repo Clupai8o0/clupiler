@@ -1,0 +1,84 @@
+# Needs the same fake host and test project as chat.yaml.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- runFlow: new-chat-asks.yaml
+- inputText: "[[fake:long secs=100]]"
+- tapOn:
+    id: "new-chat-start"
+- extendedWaitUntil:
+    visible:
+      id: "stop"
+    timeout: 10000
+- tapOn:
+    id: "composer"
+- inputText: "second"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible:
+      id: "queued-row"
+      text: "second"
+    timeout: 5000
+- tapOn:
+    id: "composer"
+- inputText: "third"
+- tapOn:
+    id: "send"
+# With large text the queue may fit only one message above the keyboard.
+- repeat:
+    times: 8
+    while:
+      notVisible:
+        id: "queued-up"
+        text: "Move up: third"
+    commands:
+      - assertVisible:
+          id: "composer"
+      - swipe:
+          from:
+            id: "queued-(row|send|up)"
+            index: 0
+          direction: UP
+          duration: 650
+- assertVisible: "Waiting"
+- tapOn:
+    id: "queued-up"
+    text: "Move up: third"
+# Only the second message can move up now.
+- repeat:
+    times: 6
+    while:
+      notVisible:
+        id: "queued-up"
+        text: "Move up: second"
+    commands:
+      - assertVisible:
+          id: "composer"
+      - swipe:
+          from:
+            id: "queued-(row|send|up)"
+            index: 0
+          direction: UP
+          duration: 650
+- assertVisible:
+    id: "queued-up"
+    text: "Move up: second"
+# The order must hold once the host has answered. Dragging from a button could press it.
+- extendedWaitUntil:
+    notVisible: "nothing here"
+    timeout: 1000
+- assertNotVisible: "Move up: third"
+# Compose puts the label on a child of the tagged button, so match the label alone.
+- tapOn: "Send now: third"
+- extendedWaitUntil:
+    notVisible:
+      id: "queued-(row|send|up)"
+      text: "(Move up: |Send now: |Sending…: )?third"
+    timeout: 10000
+- assertVisible:
+    id: "queued-row"
+    text: "second"
+- assertVisible:
+    text: "third"
+    childOf:
+      id: "transcript"

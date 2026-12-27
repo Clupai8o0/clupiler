@@ -6,10 +6,12 @@ import { newSession, type Session } from "./session";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((accept) => {
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((accept, refuse) => {
     resolve = accept;
+    reject = refuse;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function delivery() {
@@ -61,6 +63,92 @@ function delivery() {
 }
 
 describe("pending Mono follow-up delivery", () => {
+  it("keeps an explicitly selected window message until it is accepted, even when its turn ends first", async () => {
+    const d = delivery();
+    const [first, second] = d.session().queuedMessages!;
+    d.patch({ queueStatus: "paused", turnReady: false, sendingQueuedMessageId: first.id, queuedMessages: [second, first] });
+    const answer = deferred<void>();
+    d.options.steer.mockReturnValueOnce(answer.promise);
+    const sending = deliverQueuedFollowUp({ ...d.options, selected: true });
+    await vi.waitFor(() => expect(d.options.steer).toHaveBeenCalledOnce());
+    expect(d.options.steer).toHaveBeenCalledTimes(1);
+    expect(d.session().queuedMessages).toEqual([second, first]);
+    d.stop();
+    answer.resolve();
+    expect(await sending).toBe(true);
+    expect(d.session().queuedMessages).toEqual([second]);
+    expect(d.session().queueStatus).toBe("paused");
+  });
+
+  it("leaves a rejected window message available for retry", async () => {
+    const d = delivery();
+    d.patch({ sendingQueuedMessageId: d.options.message.id });
+    d.options.steer.mockRejectedValueOnce(new Error("Refused"));
+    expect(await deliverQueuedFollowUp({ ...d.options, selected: true })).toBe(false);
+    expect(d.options.delivered).not.toHaveBeenCalled();
+    expect(d.session().queuedMessages?.[0]).toMatchObject({ id: "first", error: "Refused" });
+  });
+
+  it("defers the selected message if the turn finishes during preparation", async () => {
+    const d = delivery();
+    d.patch({ sendingQueuedMessageId: d.options.message.id });
+    const prepared = deferred<string>();
+    d.options.prepare.mockReturnValueOnce(prepared.promise);
+    let check!: () => void;
+    const sending = deliverQueuedFollowUp({
+      ...d.options, selected: true, observe: listener => { check = listener; return vi.fn(); },
+    });
+    d.patch({ busy: false });
+    check();
+    expect(await sending).toBe(false);
+    prepared.resolve("late");
+    await Promise.resolve();
+    expect(d.options.steer).not.toHaveBeenCalled();
+    expect(d.options.deferred).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a late rejection after Stop", async () => {
+    const d = delivery();
+    d.patch({ sendingQueuedMessageId: d.options.message.id });
+    const answer = deferred<void>();
+    d.options.steer.mockReturnValueOnce(answer.promise);
+    const sending = deliverQueuedFollowUp({ ...d.options, selected: true });
+    await vi.waitFor(() => expect(d.options.steer).toHaveBeenCalledOnce());
+    d.stop();
+    answer.reject(new Error("No acknowledgement"));
+    expect(await sending).toBe(false);
+    expect(d.session().queuedMessages?.[0].error).toBe("No acknowledgement");
+  });
+
+  it("bounds a window steer after the turn and ignores its late acknowledgement", async () => {
+    vi.useFakeTimers();
+    try {
+      const d = delivery();
+      d.patch({ sendingQueuedMessageId: d.options.message.id });
+      const answer = deferred<void>();
+      d.options.steer.mockReturnValueOnce(answer.promise);
+      let check!: () => void;
+      const remove = vi.fn();
+      const sending = deliverQueuedFollowUp({
+        ...d.options, selected: true, observe: listener => { check = listener; return remove; },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(d.options.steer).toHaveBeenCalledOnce();
+      expect(d.options.failed).not.toHaveBeenCalled();
+      d.patch({ busy: false });
+      check();
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(await sending).toBe(false);
+      expect(remove).toHaveBeenCalledOnce();
+      expect(d.session().queuedMessages?.[0].error).toContain("not confirmed");
+      answer.resolve();
+      await Promise.resolve();
+      expect(d.options.delivered).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("waits for cold startup and never lets a later message overtake the head", async () => {
     const d = delivery();
     d.patch({ turnReady: false });
@@ -75,7 +163,7 @@ describe("pending Mono follow-up delivery", () => {
     ).toBe(false);
     expect(d.options.steer).not.toHaveBeenCalled();
     expect(await deliverQueuedFollowUp(d.options)).toBe(true);
-    expect(d.options.steer).toHaveBeenCalledWith("Use TypeScript");
+    expect(d.options.steer).toHaveBeenCalledWith("Use TypeScript", expect.any(Function));
     expect(d.session().queuedMessages?.map((message) => message.id)).toEqual([
       "second",
     ]);

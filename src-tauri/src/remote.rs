@@ -704,6 +704,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "node.publish"
             | "node.commands"
             | "node.ack"
+            | "node.attachment"
             | "phones.get"
             | "phones.setup"
             | "phones.code"
@@ -1741,6 +1742,7 @@ mod tests {
             "node.publish",
             "node.commands",
             "node.ack",
+            "node.attachment",
             "phones.get",
             "phones.setup",
             "phones.code",

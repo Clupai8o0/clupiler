@@ -5,6 +5,57 @@ import UIKit
 @testable import MonoCode
 
 nonisolated final class InputTests: XCTestCase {
+    @MainActor func testQueueIgnoresStreamingAndKeepsTheSharedButtonRules() throws
+    {
+        let state = QueueState()
+        func messages() -> [QueuedMessage]
+        {
+            ["first", " second "].map {
+                QueuedMessage(id: $0, text: $0, attachments: [], error: nil, intent: nil,
+                              monoSessionCompletion: nil, noteCard: nil, handoffCard: nil)
+            }
+        }
+        state.update(messages: messages(), status: "paused", harness: "grok", working: true)
+        let first = try XCTUnwrap(state.rows.first)
+        XCTAssertEqual(state.heading, "Paused")
+        XCTAssertFalse(first.send)
+        XCTAssertFalse(first.moveUp)
+        let second = try XCTUnwrap(state.rows.last)
+        XCTAssertTrue(second.moveUp)
+        XCTAssertEqual(second.label, "second")
+        XCTAssertEqual(second.sendLabel, "Send next")
+        var publications = 0
+        let watch = state.objectWillChange.sink { publications += 1 }
+        state.update(messages: messages(), status: "paused", harness: "grok", working: true)
+        XCTAssertEqual(publications, 0)
+        XCTAssertTrue(first === state.rows.first)
+        watch.cancel()
+        state.update(messages: messages(), status: "active", harness: "grok", working: false)
+        XCTAssertEqual(state.heading, "Waiting")
+        XCTAssertEqual(state.rows.first?.sendLabel, "Send now")
+        XCTAssertEqual(state.rows.first?.send, true)
+        state.update(messages: [], status: nil, harness: "grok", working: false)
+        XCTAssertTrue(state.rows.isEmpty)
+    }
+
+    @MainActor func testWaitingActionsUseTheOpenChatAndLeaveItsDraftAlone() throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
+        model.openChat(chat: try XCTUnwrap(model.feed.value.working.first))
+        let chat = try XCTUnwrap(model.screen.value as? ScreenChat)
+        let state = ComposerState(model: model, chat: chat, feed: TranscriptFeed(tap: nil))
+        model.saveDraft(sessionId: chat.sessionId, text: "still typing")
+        model.send(text: "second")
+        model.send(text: "third")
+        let third = try XCTUnwrap(model.session.value?.meta.queuedMessages.last)
+        state.actOnQueue(third.id, move: true)
+        XCTAssertEqual(model.session.value?.meta.queuedMessages.first?.text, "third")
+        state.actOnQueue(third.id, move: false)
+        XCTAssertEqual(model.session.value?.meta.queuedMessages.map(\.text), ["second"])
+        XCTAssertEqual(model.session.value?.blocks.last?.text, "third")
+        XCTAssertEqual(model.draft(sessionId: chat.sessionId), "still typing")
+    }
+
     @MainActor func testTerminalRepliesUseSevenBitControlsAndKeepUTF8()
     {
         XCTAssertEqual(shellInput([0x9B, 0x36, 0x6E]), "\u{1B}[6n")

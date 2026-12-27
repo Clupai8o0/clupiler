@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ringdown: your coding agents ring when they need you</title>
+<meta name="description" content="Run Claude Code, Codex and your other coding agents side by side on your Mac, and answer them from your phone. Open source, built on MonoCode.">
+<meta name="theme-color" content="#f4b41a">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/national-park-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: "National Park"; src: url("fonts/national-park-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "National Park"; src: url("fonts/national-park-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+/* Amber is the app's own colour for "an agent is waiting". Answer the card and the page goes calm. */
+:root {
+  --waiting: #f4b41a;
+  --calm: #d5e0cd;
+  --ground: var(--waiting);
+  --ink: #1d1a14;
+  --night: #1a1a1b;
+  --raised: #29292b;
+  --paper: #f3f1ea;
+  --quiet: #b3b0a8;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --edge: clamp(20px, 5vw, 80px);
+}
+:root.answered { --ground: var(--calm); }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; background: var(--ground); transition: background-color 700ms ease-out; }
+body { margin: 0; color: var(--ink); font: 400 19px/1.5 "National Park", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ul, pre, figure { margin: 0; padding: 0; }
+h1, h2, h3 { font-weight: 700; text-wrap: balance; }
+p { text-wrap: pretty; }
+img { display: block; width: 100%; height: auto; }
+a { color: inherit; text-underline-offset: 0.18em; text-decoration-thickness: 2px; }
+a:hover { text-decoration-thickness: 3px; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; border-radius: 6px; }
+
+.wrap { max-width: 1360px; margin: 0 auto; padding: 0 var(--edge); }
+
+header.wrap { display: flex; justify-content: space-between; align-items: center; padding-top: 28px; }
+.brand { display: inline-flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 700; text-decoration: none; }
+.brand svg { width: 32px; height: 32px; }
+
+h1 { font-size: clamp(42px, 8.3vw, 124px); line-height: 0.98; letter-spacing: -0.03em; padding: clamp(48px, 7vw, 88px) 0 clamp(32px, 4vw, 56px); }
+h1 span { display: block; }
+.open { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 460px); gap: 40px clamp(40px, 8vw, 128px); align-items: start; }
+.lead { font-size: clamp(20px, 1.8vw, 25px); line-height: 1.42; max-width: 30em; }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 28px; padding-top: 32px; font-size: 19px; }
+.button { display: inline-block; padding: 14px 26px 15px; border-radius: 12px; background: var(--ink); color: var(--paper); font-weight: 700; text-decoration: none; transition: background-color 150ms ease-out, transform 150ms ease-out; }
+.button:hover { background: #3a3427; }
+.button:active { transform: translateY(1px); }
+
+.card { background: var(--night); color: var(--paper); border-radius: 24px; padding: 20px; font-size: 17px; line-height: 1.4; }
+.who { display: flex; gap: 14px; align-items: center; }
+.who svg { flex: none; width: 48px; height: 48px; }
+.who strong { display: block; font-size: 19px; line-height: 1.25; }
+.who span { color: var(--quiet); font-size: 16px; }
+.card code { display: block; margin: 16px 0; padding: 12px 16px; border-radius: 12px; background: #0f0f10; font: 16px/1.4 var(--mono); }
+.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.answers button, .again { font: 700 17px/1 "National Park", system-ui, sans-serif; color: var(--paper); background: var(--raised); border: 0; border-radius: 12px; min-height: 48px; cursor: pointer; transition: background-color 150ms ease-out, transform 150ms ease-out; }
+.answers button:hover, .again:hover { background: #3b3b3e; }
+.answers .yes { background: var(--paper); color: var(--night); }
+.answers .yes:hover { background: #d9d6cc; }
+.answers button:active, .again:active { transform: translateY(1px); }
+.reply { min-height: 48px; }
+.reply p + p { padding-top: 6px; }
+.again { margin-top: 16px; padding: 0 20px; }
+[hidden] { display: none !important; }
+.waiting { padding: 14px 4px 0; font-size: 17px; }
+
+@keyframes ring {
+  0%, 100% { transform: rotate(0); }
+  10%, 30%, 50%, 70% { transform: rotate(-1.1deg); }
+  20%, 40%, 60%, 80% { transform: rotate(1.1deg); }
+}
+.ringing { animation: ring 520ms linear 900ms 1, ring 520ms linear 1700ms 1; }
+
+.wrap.shot { padding-top: clamp(48px, 6vw, 88px); }
+.shot img { border-radius: clamp(8px, 1.2vw, 18px); }
+figcaption { padding-top: 16px; text-wrap: pretty; font-size: 18px; max-width: 38em; }
+
+h2 { font-size: clamp(36px, 5.2vw, 76px); line-height: 1.02; letter-spacing: -0.025em; }
+.wrap.phone { padding-top: clamp(88px, 12vw, 176px); padding-bottom: clamp(88px, 12vw, 176px); }
+.phone-top { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px clamp(32px, 6vw, 96px); align-items: end; }
+.phones { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(20px, 4vw, 64px); padding-top: clamp(40px, 5vw, 72px); list-style: none; }
+.phones img { border-radius: 11% / 5.1%; }
+.phones p { padding-top: 20px; max-width: 24em; }
+
+.adds { background: var(--night); color: var(--paper); padding: clamp(80px, 10vw, 152px) 0; }
+.adds h2 { max-width: 12em; }
+.list { list-style: none; padding-top: clamp(40px, 5vw, 72px); display: grid; gap: clamp(28px, 3vw, 40px); }
+.list li { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 6px clamp(32px, 6vw, 96px); align-items: baseline; }
+.list h3 { font-size: clamp(24px, 2.5vw, 36px); line-height: 1.12; letter-spacing: -0.015em; }
+.list p { color: #d2cfc6; max-width: 34em; }
+
+.build { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px clamp(32px, 6vw, 96px); padding-top: clamp(88px, 11vw, 160px); align-items: start; }
+.build p { padding-top: 20px; max-width: 30em; }
+pre { background: var(--night); color: var(--paper); border-radius: 18px; padding: 28px; font: 16px/1.8 var(--mono); overflow-x: auto; }
+
+.wrap.credit { padding-top: clamp(88px, 11vw, 160px); padding-bottom: 72px; }
+.credit .big { font-size: clamp(26px, 3.1vw, 44px); line-height: 1.24; letter-spacing: -0.015em; font-weight: 700; max-width: 23em; }
+.credit .small { padding-top: 32px; font-size: 17px; max-width: 44em; }
+
+@media (max-width: 820px) {
+  body { font-size: 18px; }
+  .open, .phone-top, .build { grid-template-columns: minmax(0, 1fr); }
+  .list li { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  h1 { font-size: 9.3vw; }
+  .shot img { border-radius: 24px; }
+  .phones { grid-template-columns: repeat(3, 68vw); overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 calc(-1 * var(--edge)); padding-left: var(--edge); padding-right: var(--edge); scroll-padding-left: var(--edge); }
+  .phones li { scroll-snap-align: start; }
+  pre { font-size: 12.5px; padding: 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html, .button, .answers button, .again { transition: none; }
+  .ringing { animation: none; }
+}
+</style>
+</head>
+<body>
+<header class="wrap">
+  <a class="brand" href="#top" id="top">
+    <svg viewBox="0 0 8 8" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><path d="M3 0h2v1H3zM2 1h4v1H2zM1 2h6v3H1zM0 5h8v1H0zM3 7h2v1H3z"/></svg>
+    Ringdown
+  </a>
+  <a href="https://github.com/Clupai8o0/monocode">GitHub</a>
+</header>
+
+<main>
+  <section class="wrap">
+    <h1><span>Your agents ring</span> <span>when they need you.</span></h1>
+    <div class="open">
+      <div>
+        <p class="lead">Ringdown runs Claude Code, Codex and your other coding agents side by side on your Mac. When one stops to ask you something, answer it there or from your phone.</p>
+        <p class="go"><a class="button" href="https://github.com/Clupai8o0/monocode">See the code on GitHub</a> <a href="#build">Build it yourself</a></p>
+      </div>
+      <div>
+        <div class="card ringing" id="card">
+          <div class="who">
+            <svg viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect width="12" height="12" rx="2.6" fill="#4a2140"/><path fill="#f06bb4" d="M4 3h4v1H4zM3 4h6v1H3zM2 5h8v2H2zM5 7h2v2H5z"/><path fill="#4a2140" d="M4 5h1v1H4zM7 5h1v1H7z"/></svg>
+            <div><strong>Week view drops the last day</strong><span>weather, on MacBook Pro</span></div>
+          </div>
+          <code>npm test -- week</code>
+          <div class="answers" id="answers" hidden><button type="button" data-answer="deny">Deny</button><button type="button" class="yes" data-answer="allow">Allow</button></div>
+          <div class="reply" id="reply" role="status" hidden></div>
+          <button type="button" class="again" id="again" hidden>Ring me again</button>
+        </div>
+        <p class="waiting" id="waiting" hidden>This one is waiting for you. Go on, answer it.</p>
+      </div>
+    </div>
+  </section>
+
+  <figure class="wrap shot">
+    <picture><source media="(max-width: 600px)" srcset="desktop-chat.webp" width="968" height="1558"><img src="desktop.webp" width="2720" height="1700" alt="The Mac app with two chats side by side. On the left Claude has fixed a week view and waits for permission to run the tests. On the right Codex has reviewed the same branch and lists one finding."></picture>
+    <figcaption>Claude fixes the bug while Codex reviews the branch. The amber marks show which chat is waiting for you.</figcaption>
+  </figure>
+
+  <section class="wrap phone">
+    <div class="phone-top">
+      <h2>Do the rest from your phone.</h2>
+      <p class="lead">There are native apps for iPhone and Android. Start a chat, open a terminal or clone a project from either one.</p>
+    </div>
+    <ul class="phones" tabindex="0" aria-label="Pictures of the phone app">
+      <li><img src="phone-chats.webp" width="720" height="1565" loading="lazy" alt="The Chats page on iPhone. Two cards at the top need an answer: one asks to run a test, one asks which export format to use."><p>Waiting questions come first, with the answers on the card.</p></li>
+      <li><img src="phone-changes.webp" width="720" height="1565" loading="lazy" alt="The Changes page on iPhone, showing a code change line by line with a box to commit three files."><p>Read the changes, commit, push and open the pull request.</p></li>
+      <li><img src="phone-machines.webp" width="720" height="1565" loading="lazy" alt="The Machines page on iPhone, listing a MacBook Pro, a laptop called vivobook and a Pi that is off."><p>All your computers are in one list. Scan a code to add another.</p></li>
+    </ul>
+  </section>
+
+  <section class="adds">
+    <div class="wrap">
+      <h2>More that this fork adds to MonoCode</h2>
+      <ul class="list">
+        <li><h3>Chats that talk to each other</h3><p>One agent can message another, even in a different project. A feed shows you what they said.</p></li>
+        <li><h3>A model for each job</h3><p>Pick who builds and who reviews. A plan that is about to reset gets used up first.</p></li>
+        <li><h3>Cost by project</h3><p>See what each project would cost at list prices, worked out from the tokens your agents used.</p></li>
+        <li><h3>Your steps on a checklist</h3><p>When part of the job is yours, the agent lists it beside the chat and ticks it off with you.</p></li>
+        <li><h3>More computers</h3><p>Add a machine over SSH, or rent a Hetzner server from inside the app. Ringdown sets it up.</p></li>
+        <li><h3>A private line to your phone</h3><p>Host the small relay yourself. It passes sealed messages along and can’t read them.</p></li>
+        <li><h3>Something to do while you wait</h3><p>Work through a course, or play chess, poker or solitaire until somebody rings.</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="wrap build" id="build">
+    <div>
+      <h2>Build it yourself</h2>
+      <p>There is no download yet. You need Node 20 or newer, Rust, and at least one coding agent already signed in. It uses the plans you already pay for.</p>
+      <p>This is a personal project, used daily on a Mac. Inside, the app still calls itself MonoCode.</p>
+    </div>
+    <pre tabindex="0"><code>git clone https://github.com/Clupai8o0/monocode.git
+cd monocode
+npm install
+npm run tauri dev</code></pre>
+  </section>
+</main>
+
+<footer class="wrap credit">
+  <p class="big">Ringdown is built on <a href="https://github.com/hardbeat920/monocode">MonoCode by Nick</a>, which is open source under the MIT licence. Nick’s work has moved on to a new version 2. This fork carries on from version 1.</p>
+  <p class="small">Works with Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity and more. Those names belong to their owners. Ringdown isn’t affiliated with them, or with MonoCode.</p>
+</footer>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var card = document.getElementById("card");
+  var answers = document.getElementById("answers");
+  var reply = document.getElementById("reply");
+  var again = document.getElementById("again");
+  var waiting = document.getElementById("waiting");
+  var asking = waiting.textContent;
+  var title = document.title;
+  var timer = 0;
+  var lines = {
+    allow: ["Allowed. Running the tests.", "All passed. The week shows seven days again."],
+    deny: ["Denied. The tests won’t run.", "The fix is saved in two files for you to read."]
+  };
+
+  function say(text) {
+    var line = document.createElement("p");
+    line.textContent = text;
+    reply.appendChild(line);
+  }
+
+  function answer(choice) {
+    card.classList.remove("ringing");
+    answers.hidden = true;
+    reply.textContent = "";
+    reply.hidden = false;
+    again.hidden = false;
+    again.focus({ preventScroll: true });
+    say(lines[choice][0]);
+    timer = setTimeout(function () { say(lines[choice][1]); }, 1100);
+    root.classList.add("answered");
+    waiting.textContent = "Nobody is waiting for you now.";
+    document.title = title;
+  }
+
+  function ring() {
+    clearTimeout(timer);
+    reply.hidden = true;
+    again.hidden = true;
+    answers.hidden = false;
+    root.classList.remove("answered");
+    waiting.textContent = asking;
+    document.title = "(1) " + title;
+    void card.offsetWidth;
+    card.classList.add("ringing");
+    answers.querySelector(".yes").focus({ preventScroll: true });
+  }
+
+  answers.addEventListener("click", function (event) {
+    var button = event.target.closest("button");
+    if (button) {
+      answer(button.dataset.answer);
+    }
+  });
+  again.addEventListener("click", ring);
+  answers.hidden = false;
+  waiting.hidden = false;
+  document.title = "(1) " + title;
+})();
+</script>
+</body>
+</html>

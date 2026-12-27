@@ -5,9 +5,15 @@ import {
   readSync,
   writeSync,
   statSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Attachment } from "../src/features/sessions/model/session";
+import type { Attachment, Session } from "../src/features/sessions/model/session";
 import type { RemoteAttachment } from "../src/features/connections/model/protocol";
 import type { HostStore } from "./store";
 
@@ -26,7 +32,8 @@ export function writeAttachmentChunk(
   store: HostStore,
   input: Record<string, unknown>,
 ): { offset: number } {
-  const path = attachmentPath(store, String(input.id ?? ""));
+  if (typeof input.id !== "string") throw new Error("Invalid attachment ID");
+  const path = attachmentPath(store, input.id);
   const offset = input.offset;
   const size = input.size;
   const encoded = input.data;
@@ -49,11 +56,29 @@ export function writeAttachmentChunk(
   )
     throw new Error("Invalid attachment chunk size");
   mkdirSync(store.attachmentDir, { recursive: true, mode: 0o700 });
+  // Bind the total to the first part. A later request can't turn a prefix
+  // into a complete file, or append bytes to a file already in a chat.
+  const declared = path + ".size";
+  if (existsSync(declared)) {
+    if (readFileSync(declared, "utf8") !== String(size)) throw new Error("The file size changed. Attach it again.");
+  } else {
+    const previous = statSync(path, { throwIfNoEntry: false });
+    if (previous && previous.size !== size) throw new Error("The file size changed. Attach it again.");
+    if (!previous && offset !== 0) throw new Error("Attachment chunks are out of order");
+    writeFileSync(declared, String(size), { mode: 0o600 });
+  }
   const fd = openSync(path, Number(offset) === 0 ? "a+" : "r+", 0o600);
   try {
     const length = statSync(path).size;
+    if (input.probe === true && offset === 0 && !bytes.length) {
+      const now = new Date();
+      utimesSync(path, now, now);
+      return { offset: length };
+    }
     if (length === Number(offset)) {
-      writeSync(fd, bytes, 0, bytes.length, Number(offset));
+      if (writeSync(fd, bytes, 0, bytes.length, Number(offset)) !== bytes.length) {
+        throw new Error("Could not save the entire file. Try sending again.");
+      }
     } else if (length >= Number(offset) + bytes.length) {
       const existing = Buffer.alloc(bytes.length);
       readSync(fd, existing, 0, existing.length, Number(offset));
@@ -77,14 +102,14 @@ export function parseRemoteAttachments(value: unknown): RemoteAttachment[] {
       throw new Error("Invalid attachment");
     const v = entry as Record<string, unknown>;
     if (
-      !UUID.test(String(v.id ?? "")) ||
+      typeof v.id !== "string" || !UUID.test(v.id) ||
       typeof v.name !== "string" ||
       !v.name.trim() ||
       v.name.length > 255 ||
       typeof v.mimeType !== "string" ||
       !v.mimeType.trim() ||
       v.mimeType.length > 128 ||
-      !["image", "audio", "file"].includes(String(v.kind)) ||
+      typeof v.kind !== "string" || !["image", "audio", "file"].includes(v.kind) ||
       !Number.isSafeInteger(v.size) ||
       Number(v.size) < 0 ||
       Number(v.size) > MAX_REMOTE_ATTACHMENT_BYTES
@@ -103,32 +128,81 @@ export function parseRemoteAttachments(value: unknown): RemoteAttachment[] {
 export function resolveAttachments(
   store: HostStore,
   refs: RemoteAttachment[],
-): Attachment[] {
+): (Attachment & { path: string })[] {
   return refs.map((ref) => {
     const path = attachmentPath(store, ref.id);
-    if (statSync(path).size !== ref.size)
-      throw new Error(`Attachment ${ref.name} is incomplete`);
+    if (statSync(path, { throwIfNoEntry: false })?.size !== ref.size ||
+        (existsSync(path + ".size") && readFileSync(path + ".size", "utf8") !== String(ref.size)))
+      throw new Error(`The upload of ${ref.name} is incomplete. Try sending again.`);
     return { ...ref, path };
   });
 }
 
 /** Reads only an attachment already accepted into this session. Paths supplied
  * by the client are never used, and each response stays below the RPC cap. */
-export function readAttachmentChunk(store: HostStore, input: Record<string, unknown>) {
-  const session = store.session(String(input.sessionId ?? ""));
-  const attachment = session.session.blocks.flatMap((block) => block.attachments ?? [])
+export function readAttachmentChunk(store: HostStore, input: Record<string, unknown>, mirrored?: Session) {
+  const session = mirrored ?? store.session(String(input.sessionId ?? "")).session;
+  const attachment = session.blocks.flatMap((block) => block.attachments ?? [])
     .find((file) => file.id === input.id);
   if (!attachment || attachment.kind !== "image") throw new Error("Image attachment not found");
-  const offset = input.offset;
+  return readUpload(store, attachment, input.offset, input.limit);
+}
+
+export function readUpload(store: HostStore, attachment: RemoteAttachment, offset: unknown, limit?: unknown) {
   if (!Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > attachment.size)
     throw new Error("Invalid attachment offset");
-  const path = attachmentPath(store, attachment.id);
-  if (statSync(path).size !== attachment.size) throw new Error("Attachment is incomplete");
+  const [{ path }] = resolveAttachments(store, [attachment]);
   // Non-final chunks are divisible by three, so the client can join base64.
-  const bytes = Buffer.alloc(Math.min(3 * Math.floor(MAX_CHUNK_BYTES / 3), attachment.size - Number(offset)));
+  const cap = limit === 128 * 1024 ? limit : MAX_CHUNK_BYTES;
+  const bytes = Buffer.alloc(Math.min(3 * Math.floor(cap / 3), attachment.size - Number(offset)));
   const fd = openSync(path, "r");
   try {
     const read = readSync(fd, bytes, 0, bytes.length, Number(offset));
-    return { data: bytes.subarray(0, read).toString("base64"), offset: Number(offset) + read, size: attachment.size };
+    if (read !== bytes.length) throw new Error("The file could not be read. Try again.");
+    return { data: bytes.toString("base64"), offset: Number(offset) + read, size: attachment.size };
   } finally { closeSync(fd); }
+}
+
+/** A window's published tail can disappear while its full history still uses the original path. */
+export function keepUploads(store: HostStore, files: Pick<RemoteAttachment, "id" | "size">[]) {
+  for (const { id } of files) {
+    writeFileSync(attachmentPath(store, id) + ".sent", "", { mode: 0o600 });
+  }
+}
+
+export function uploadKept(store: HostStore, id: string) {
+  return existsSync(attachmentPath(store, id) + ".sent");
+}
+
+/** Back to an ordinary upload: usable for a retry, cleaned up after a day. */
+export function releaseUploads(store: HostStore, files: Pick<RemoteAttachment, "id">[]) {
+  for (const { id } of files) rmSync(attachmentPath(store, id) + ".sent", { force: true });
+}
+
+export function protectSession(session: Session, expired: Set<string>) {
+  for (const row of [...session.blocks, ...(session.queuedMessages ?? [])]) {
+    for (const file of row.attachments ?? []) expired.delete(file.id.toLowerCase());
+  }
+}
+
+export function sweepUploads(store: HostStore, protect: (expired: Set<string>) => void, now = Date.now()) {
+  if (!existsSync(store.attachmentDir)) return;
+  const expired = new Set<string>();
+  for (const id of readdirSync(store.attachmentDir)) {
+    if (!UUID.test(id)) continue;
+    const path = attachmentPath(store, id);
+    if (!existsSync(path + ".sent") && statSync(path).mtimeMs <= now - 86_400_000) expired.add(id.toLowerCase());
+  }
+  if (!expired.size) return;
+  protect(expired);
+  // Stream snapshots only when there are candidates. Drafts are user blocks.
+  for (const row of store.db.prepare("SELECT snapshot FROM sessions WHERE instr(snapshot, 'attachments')").iterate()) {
+    protectSession(JSON.parse(String(row.snapshot)).session, expired);
+  }
+  for (const id of readdirSync(store.attachmentDir)) {
+    if (!expired.has(id.toLowerCase())) continue;
+    const path = attachmentPath(store, id);
+    rmSync(path, { force: true });
+    rmSync(path + ".size", { force: true });
+  }
 }

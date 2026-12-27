@@ -3,6 +3,7 @@ import SwiftUI
 
 struct Transcript: UIViewRepresentable {
     let feed: TranscriptFeed
+    let files: AttachmentDraft
     let pick: (String, String, Bool) -> Void
     let approve: (ApprovalRow, Decision) -> Void
 
@@ -15,6 +16,7 @@ struct Transcript: UIViewRepresentable {
     {
         let collection = TranscriptView(replies: feed.replies, picks: feed.picks)
         collection.pick = pick
+        collection.files = files
         collection.decide = { approval, allow in approve(approval, allow ? .allow : .deny) }
         feed.attach(collection)
         return collection
@@ -86,6 +88,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     private var frames: [Speed] = []
     private var dragOffset: CGFloat = 0
     var categoryChanged: (() -> Void)?
+    var files: AttachmentDraft?
     var decide: ((ApprovalRow, Bool) -> Void)?
     var pick: ((String, String, Bool) -> Void)?
     private let replies: ReplyStatus
@@ -98,6 +101,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         self.replies = replies
         self.picks = picks
         super.init(frame: .zero, collectionViewLayout: transcriptLayout)
+        accessibilityIdentifier = "transcript"
         // display() restores its own reading anchor. layoutSubviews() owns
         // following and fold offsets, including intermediate animation frames.
         transcriptLayout.isReading = { [weak self] in
@@ -128,8 +132,8 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     {
         guard let row = rows[id] else { return }
         let open = expanded.contains(id)
-        cell.contentConfiguration = UIHostingConfiguration { [replies, picks] in
-            TranscriptRow(row: row, expanded: open) { [weak self] value in
+        cell.contentConfiguration = UIHostingConfiguration { [replies, picks, files] in
+            TranscriptRow(row: row, files: files, expanded: open) { [weak self] value in
                 self?.beginFold(id: id, expanding: value) ?? {}
             } decide: { [weak self] approval, allow in
                 guard let self, answers.settled else { return }

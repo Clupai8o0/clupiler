@@ -139,7 +139,7 @@ export function captureHandback(
   let start = "";
   for (let i = worker.blocks.length - 1; i >= 0; i--) {
     const block = worker.blocks[i];
-    if (block.role === "user" && !block.draft) {
+    if (block.role === "user" && !block.draft && block.sentAt == null) {
       start = block.id;
       break;
     }
@@ -164,7 +164,7 @@ export function handbackFromWorker(
   // turn that failed before replying never reuses an older "Check: passed".
   for (let i = worker.blocks.length - 1; i >= 0; i--) {
     if (worker.blocks[i].draft) continue;
-    if (worker.blocks[i].role === "user") break;
+    if (worker.blocks[i].role === "user" && worker.blocks[i].sentAt == null) break;
     if (worker.blocks[i].role === "assistant") {
       lastReply = worker.blocks[i];
       break;

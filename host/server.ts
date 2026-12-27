@@ -25,6 +25,7 @@ import { NotAllowed, PhoneAccess } from "./access";
 import type { RelayLink } from "./relay/link";
 import { answerPhones } from "./relay/phones";
 import { HostEngine } from "./engine";
+import { archivePhoneProject } from "./project-archive";
 import { PHONE_RIGHTS, type HostDevice } from "./store";
 import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
@@ -333,11 +334,15 @@ export function createHostRpc(
     };
     // This computer's own window doesn't need its chats back; a phone does.
     const phone = !!device.rights;
-    return [
-      ...(phone ? await engine.phoneProjects() : engine.store.projects()),
-      ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
-    ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
+    const projects = phone ? await engine.phoneProjects() : engine.store.projects();
+    return projects.map((project) => {
+      // A window may be seeing this CLI project for the first time since the phone put it away.
+      const removed = !phone && project.origin === "cli" ? engine.mirror.removalTime(project.id) : undefined;
+      if (removed !== undefined && removed >= (project.createdAt ?? 0)) return { ...project, machine, offRail: true as const };
+      return { ...project, machine };
+    }).concat(engine.mirror.projects(phone));
   };
+  const archiving = new Map<string, Promise<void>>();
   /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice.
    * `about` is part of it, so an id can't bring back the answer of another request. */
   const steps = new Map<string, { device: string; expires: number; answer: Promise<unknown> }>();
@@ -492,6 +497,7 @@ export function createHostRpc(
             "chats.list",
             "projects.browse",
             "projects.origin",
+            "projects.archive",
             "settings",
             "models.list",
             "approvals",
@@ -515,6 +521,7 @@ export function createHostRpc(
             "git.patch",
             "git.action",
             "attachments.upload",
+            "attachments.phone",
             "attachments.read",
             "sessions.draft",
             "sessions.plan",
@@ -544,9 +551,24 @@ export function createHostRpc(
       case "node.ack":
         result = engine.mirror.ack(params);
         break;
+      case "node.attachment":
+        result = engine.mirror.attachment(params);
+        break;
       case "projects.list":
         result = await projectRows(device);
         break;
+      case "projects.archive": {
+        if (!access) throw new NotAllowed("Only a paired phone can archive a project here");
+        const projectId = String(params.projectId);
+        const archived = await once(device, [method], params.commandId, async () => {
+          const project = (await projectRows(device)).find(row => row.id === projectId);
+          if (project) await archivePhoneProject(engine, project, () => caller.device()?.rights, archiving);
+          return projectId;
+        });
+        if (archived !== projectId) throw new Error("Command ID already used for another command");
+        result = { ok: true };
+        break;
+      }
       case "projects.icon": {
         const { projectId, icon } = params;
         if (typeof projectId !== "string" || typeof icon !== "string" || !/^[0-9a-f]{64}$/.test(icon))
@@ -800,14 +822,17 @@ export function createHostRpc(
           sessionId,
           sessionId.startsWith("node:")
             ? engine.mirror.sync(sessionId, revision)
-            : engine.store.sync(sessionId, revision),
+            : engine.sync(sessionId, revision),
           sessionId.startsWith("node:") ? engine.mirror.folders({ sessionId }) : engine.store.sessionPlace(sessionId),
         );
         break;
       }
-      case "node.commands":
-        result = await engine.mirror.commands(params, signal, () => !!caller.device());
+      case "node.commands": {
+        const batch = await engine.mirror.commands(params, signal, () => !!caller.device());
+        const images = engine.mirror.images.take(String(params.nodeId));
+        result = images.length ? { ...batch, images } : batch;
         break;
+      }
       case "sessions.watch":
         result = await engine.watch(params as SessionWatchParams, signal);
         break;
@@ -862,12 +887,19 @@ export function createHostRpc(
           );
         result = engine.command(params);
         break;
-      case "attachments.upload":
-        result = writeAttachmentChunk(engine.store, params);
+      case "attachments.upload": {
+        const part = writeAttachmentChunk(engine.store, params);
+        engine.mirror.images.uploaded(params.id, part.offset);
+        result = part;
         break;
-      case "attachments.read":
-        result = readAttachmentChunk(engine.store, params);
+      }
+      case "attachments.read": {
+        const session = typeof params.sessionId === "string" && params.sessionId.startsWith("node:")
+          ? await engine.mirror.imageSession(params.sessionId, params.id) : undefined;
+        if (session) current()?.check("attachments.read", params);
+        result = readAttachmentChunk(engine.store, params, session);
         break;
+      }
       case "devices.revokeSelf":
         // Only the caller's own credential. Sessions and other devices
         // are unaffected; the host keeps running. A phone that leaves this

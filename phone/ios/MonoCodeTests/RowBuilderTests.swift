@@ -79,17 +79,28 @@ nonisolated final class RowBuilderTests: XCTestCase {
     @MainActor private var fonts: RowFonts { RowFonts(category: .large) }
 
     @MainActor private func block(_ id: String, _ role: String, _ text: String, streaming: Bool = false,
-                       hidden: Bool = false, approval: Approval? = nil) -> Block
+                       hidden: Bool = false, approval: Approval? = nil, files: [RemoteAttachment] = []) -> Block
     {
         Block(id: id, role: role, text: text, streaming: streaming, startedAt: nil, durationMs: nil,
-              tool: nil, approval: approval, notice: nil, internal: hidden, draft: false)
+              tool: nil, approval: approval, notice: nil, internal: hidden, draft: false, attachments: files)
+    }
+
+    @MainActor func testPictureAndDocumentWithoutTextSurviveTranscriptUpdates() async
+    {
+        let picture = RemoteAttachment(id: "p", name: "shot.png", mimeType: "image/png", kind: "image", size: 19)
+        let document = RemoteAttachment(id: "d", name: "note.txt", mimeType: "text/plain", kind: "file", size: 3)
+        let files = [picture, document]
+        _ = await builder.build(input([block("u", "user", "")]), fonts: fonts, tailOnly: false)
+        let update = await builder.build(input([block("u", "user", "", files: files)]), fonts: fonts, tailOnly: false)
+        XCTAssertEqual(update.rows["u"]?.content, .user("", draft: false, files: files.map(MessageFile.init)))
     }
 
     @MainActor private func input(_ blocks: [Block], run: String? = nil) -> SessionInput
     {
         let meta = SessionMeta(id: "s", title: "", harness: "", model: "", runtimeMode: "supervised",
                                modelSettings: [:], busy: false, pendingQuestion: nil, context: nil,
-                               cwd: "", worktreeCwd: nil, worktreeRemoved: false)
+                               cwd: "", worktreeCwd: nil, worktreeRemoved: false, queuedMessages: [], queueStatus: nil,
+                               running: [])
         return SessionInput(session: HostSession(meta: meta, blocks: blocks, projectId: "p", revision: 1,
                                                 runId: run, status: "running", updatedAt: 0, archived: false, movedTo: nil))
     }

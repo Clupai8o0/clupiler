@@ -43,6 +43,8 @@ class ChatFeed(
     private val old = MutableStateFlow(false)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
     private var job: Job? = null
+    private var archiveVersion = 0
+    private val archiving = mutableSetOf<String>()
     /** The chat on screen: whatever happens in it is seen. */
     private var open: String? = null
 
@@ -73,9 +75,14 @@ class ChatFeed(
             while (isActive) {
                 try {
                     if (needsList) {
+                        val version = archiveVersion
                         val answer = client.chats(current.value?.chats.orEmpty().associate { it.id to it.revision })
-                        current.update { merge(it, answer) }
-                        listed(answer.projects, connection.value != Link.Online || answer.bootId != bootId)
+                        if (version != archiveVersion) {
+                            continue // An older reply must not put a confirmed archive back in the cache.
+                        }
+                        val next = merge(current.value, answer)
+                        current.value = next
+                        listed(next.projects, connection.value != Link.Online || answer.bootId != bootId)
                         bootId = answer.bootId
                         listRevision = answer.listRevision
                         needsList = false
@@ -137,6 +144,30 @@ class ChatFeed(
         job = null
     }
 
+    /** Never replay from the cache. A positive receipt updates the list only,
+     * leaving transcripts and drafts intact. */
+    internal suspend fun archive(projectId: String)
+    {
+        if (!archiving.add(projectId)) {
+            return
+        }
+        try {
+            client.archiveProject(projectId)
+            archiveVersion++
+            current.update { before ->
+                before?.copy(
+                    projects = before.projects.filterNot { it.id == projectId },
+                    chats = before.chats.filterNot { it.projectId == projectId },
+                    finished = before.finished - before.chats.filter { it.projectId == projectId }.map { it.id }.toSet(),
+                )
+            }
+        } finally {
+            archiving.remove(projectId)
+            // A list may have omitted the row while we were waiting for the receipt.
+            refresh()
+        }
+    }
+
     /** The chat on screen, or null when none of this machine's is. */
     fun show(chatId: String?)
     {
@@ -154,7 +185,11 @@ class ChatFeed(
         val finished = chats.filter {
             it.id != open && !it.running && (had[it.id]?.running == true || it.id in before?.finished.orEmpty())
         }
-        return MachineChats(answer.projects, chats, finished.mapTo(mutableSetOf()) { it.id }, answer.rights)
+        // The window may publish the change before the receipt reaches this phone.
+        val projects = if (archiving.isEmpty()) answer.projects else answer.projects + before?.projects.orEmpty().filter {
+            it.id in archiving && answer.projects.none { fresh -> fresh.id == it.id }
+        }
+        return MachineChats(projects, chats, finished.mapTo(mutableSetOf()) { it.id }, answer.rights)
     }
 
     companion object

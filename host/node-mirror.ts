@@ -13,10 +13,16 @@ import {
   type PublishedLook,
   type PublishReceipt,
   type SessionSync,
+  type WindowCommand,
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 import { chatLine, chatRequest } from "./chat-line";
+import { publishedWork } from "../src/features/phoneHub/model/running";
+import { WindowArchives, type ArchiveTarget } from "./project-archive";
+import { keepUploads, protectSession, readUpload, releaseUploads, resolveAttachments, uploadKept } from "./attachments";
+import type { HostStore } from "./store";
+import { WindowImages } from "./window-images";
 
 const ONLINE_MS = 45_000;
 const ACK_MS = 15_000;
@@ -39,6 +45,7 @@ type NodeState = {
   name: string;
   /** The window on this computer, which only phones need to hear of. */
   here?: boolean;
+  phoneAttachments?: boolean;
   lastSeenAt: number;
   projects: NodeProject[];
   looks: NodeLook[];
@@ -57,12 +64,15 @@ type LocalWindow = {
 type Receipt = {
   nodeId: string;
   signature: string;
+  /** Provisional: kept only because the window has its path. */
+  uploads?: { id: string; size: number; provisional?: boolean }[];
   expires: number;
   result: CommandReceipt;
   error?: string;
 };
 type SavedMirror = {
   revision: number;
+  archived?: Record<string, number>;
   nodes: Array<Omit<NodeState, "sessions"> & { sessions: Row[] }>;
   receipts: Receipt[];
 };
@@ -70,12 +80,13 @@ type Pending = {
   receipt: Receipt;
   command: HostCommand;
   deliveries: number;
+  inFlight?: boolean;
   /** False once the phone that sent it was removed. */
   wanted: () => boolean;
   answer: Promise<CommandReceipt>;
   finish: (error?: string) => void;
 };
-type Poll = { authenticated: () => boolean; deliver: (commands: HostCommand[]) => void; stop: () => void };
+type Poll = { startedAt: number; authenticated: () => boolean; deliver: (commands: WindowCommand[]) => void; stop: () => void };
 
 function identifier(value: unknown, label: string, max = 128): string {
   if (typeof value !== "string" || !value.trim() || value.length > max || value.includes("\0")) {
@@ -221,6 +232,7 @@ function staleTarget(command: HostCommand, row: Row | undefined): string | undef
 
 /** Node data never goes into the host's local project or provider registries. */
 export class NodeMirror {
+  readonly images = new WindowImages();
   private readonly path?: string;
   private revision = 0;
   private nodes = new Map<string, NodeState>();
@@ -229,7 +241,10 @@ export class NodeMirror {
   private expiry = new Map<string, ReturnType<typeof setTimeout> | null>();
   private receipts = new Map<string, Receipt>();
   private pending = new Map<string, Pending>();
+  private downloading = new Map<string, string>();
   private polls = new Map<string, Poll>();
+  private archives = new WindowArchives();
+  private archived: Record<string, number> = {};
   private contentSizes = new WeakMap<HostSession, number>();
   private closed = false;
 
@@ -237,6 +252,7 @@ export class NodeMirror {
     directory: string | undefined,
     private readonly changed: () => void,
     private readonly parseCommand: (raw: unknown) => HostCommand,
+    private readonly store?: HostStore,
   ) {
     if (!directory) return;
     this.path = join(directory, "node-mirror.json");
@@ -264,6 +280,7 @@ export class NodeMirror {
       this.receipts = new Map(saved.receipts.map((receipt) => [receipt.result.commandId, receipt]));
       this.pruneReceipts();
       this.revision = saved.revision;
+      this.archived = saved.archived ?? {};
       this.nodes = nodes;
       for (const node of nodes.values()) this.settle(node);
       this.trimContent();
@@ -332,6 +349,7 @@ export class NodeMirror {
     this.pruneReceipts();
     const saved: SavedMirror = {
       revision: this.revision,
+      archived: this.archived,
       nodes: [...this.nodes.values()].map((node) => ({ ...node, sessions: [...node.sessions.values()] })),
       receipts: [...this.receipts.values()],
     };
@@ -364,13 +382,20 @@ export class NodeMirror {
   /** Turns end with the window they ran in. Another computer that is out of
    * reach may well go on, so there the last known state stays. */
   private settle(node: NodeState | undefined): void {
-    if (!node?.here) return;
+    if (!node) return;
     for (const [id, row] of node.sessions) {
-      const { summary } = row;
-      if (summary.status !== "running" && !summary.needsInput) continue;
+      const { summary, content } = row;
+      const interrupt = node.here && (summary.status === "running" || summary.needsInput);
+      const work = content?.session.running?.length;
+      if (!interrupt && !work) continue;
       node.sessions.set(id, {
         ...row,
-        summary: { ...summary, status: "interrupted", runId: null, needsInput: false },
+        summary: interrupt ? { ...summary, status: "interrupted", runId: null, needsInput: false } : summary,
+        // Offline transcripts stay readable. Only a fresh publish can vouch for live jobs.
+        ...(work && content ? {
+          contentKey: "",
+          content: { ...content, session: { ...content.session, running: undefined } },
+        } : {}),
         revision: ++this.revision,
       });
     }
@@ -409,13 +434,14 @@ export class NodeMirror {
     const places: Record<string, string> = {};
     for (const { id, cwd } of local?.projects ?? []) {
       if (looks.some(look => look.cwd === cwd)) places[id] = cwd;
-      if (seen.includes(id) && !folders.has(cwd)) removedAt[id] = previous?.removedAt[id] ?? now;
+      if (seen.includes(id) && !folders.has(cwd)) removedAt[id] = previous?.removedAt[id] ?? this.archived[id] ?? now;
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
       !isDeepStrictEqual(previous.looks, looks) || !isDeepStrictEqual(previous.removedAt, removedAt) ||
       !isDeepStrictEqual(previous.places, places) ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
     const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, places, lastSeenAt: now };
+    node.phoneAttachments = params.phoneAttachments === true;
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
     const withdrawn: Pending[] = [];
@@ -429,6 +455,19 @@ export class NodeMirror {
       }
     }
     const oldRevision = this.revision;
+    // A restored rail entry supersedes a phone archive. An off-rail chat,
+    // or another machine with the same folder name, does not.
+    const beforeArchive = this.archived;
+    this.archived = { ...beforeArchive };
+    for (const { id, cwd } of local?.projects ?? []) {
+      if (folders.has(cwd)) delete this.archived[id];
+    }
+    const rail = new Set(looks.filter(look => !look.offRail).map(look => look.source ?? look.cwd));
+    for (const project of projects) {
+      if (rail.has(project.cwd)) {
+        delete this.archived[project.own ?? prefix(nodeId, project.id)];
+      }
+    }
     // A row names its project by `own`, so a change there is a change to the row.
     const ownOf = (state?: NodeState) => new Map(state?.projects.map((project) => [project.id, project.own]));
     const [ownBefore, ownNow] = [ownOf(previous), ownOf(node)];
@@ -449,6 +488,7 @@ export class NodeMirror {
       for (const { node, row } of evicted) node.sessions.set(row.summary.id, row);
       for (const pending of withdrawn) pending.receipt.error = NO_ANSWER;
       this.revision = oldRevision;
+      this.archived = beforeArchive;
       if (previous) this.nodes.set(nodeId, previous);
       else this.nodes.delete(nodeId);
       throw error;
@@ -457,7 +497,8 @@ export class NodeMirror {
     this.scheduleExpiry(node);
     const before = this.icons.size;
     const needIcons = this.receiveIcons(looks, params.icons);
-    if (changed || this.revision !== oldRevision || before !== this.icons.size) this.changed();
+    if (changed || this.revision !== oldRevision || before !== this.icons.size ||
+      !isDeepStrictEqual(beforeArchive, this.archived)) this.changed();
     const need = [...sessions.values()].filter(row => !row.content).map(row => row.summary.id);
     return needIcons.length ? { need, needIcons } : { need };
   }
@@ -493,7 +534,54 @@ export class NodeMirror {
   }
 
   get removedAt(): Readonly<Record<string, number>> {
-    return this.localWindow?.removedAt ?? {};
+    const removed = { ...this.localWindow?.removedAt };
+    for (const [id, at] of Object.entries(this.archived)) removed[id] = Math.max(removed[id] ?? 0, at);
+    return removed;
+  }
+
+  /** Hot path for transcript updates: no copy of the full list. */
+  removalTime(id: string): number | undefined {
+    const local = this.localWindow?.removedAt[id];
+    const phone = this.archived[id];
+    return local === undefined ? phone : Math.max(local, phone ?? 0);
+  }
+
+  markArchived(id: string) {
+    const before = this.archived;
+    this.archived = { ...before, [id]: Date.now() };
+    try {
+      this.save();
+    } catch (error) {
+      this.archived = before;
+      throw error;
+    }
+    this.changed();
+  }
+
+  archiveTarget({ id, cwd }: HostProject, windowOnly: boolean): ArchiveTarget | undefined {
+    const key = splitId(id);
+    let target: (ArchiveTarget & { lastSeenAt: number }) | undefined;
+    for (const node of this.nodes.values()) {
+      if (key ? key.nodeId !== node.nodeId : !node.here) continue;
+      const project = node.projects.find(p => key ? p.id === key.local && !p.own : p.own === id);
+      if (key && !project) continue;
+      const look = node.looks.find(item => item.cwd === (key ? project?.cwd : node.places[id] ?? cwd));
+      // Only a window project or a rail entry requires the window. An engine
+      // project can have an old off-rail chat in a window too.
+      const folder = look && !look.offRail ? look.source ?? look.cwd
+        : key || windowOnly || !look ? project?.cwd : undefined;
+      if (!folder || (target && node.lastSeenAt < target.lastSeenAt)) continue;
+      const projectId = project?.cwd === folder ? project.id : encodeURIComponent(folder);
+      target = { nodeId: node.nodeId, projectId, folder, online: this.online(node), lastSeenAt: node.lastSeenAt };
+    }
+    return target;
+  }
+
+  requestArchive(target: ArchiveTarget, open: string, check: () => string | undefined) {
+    const answer = this.archives.request(target, open, check, ACK_MS);
+    const poll = this.polls.get(target.nodeId);
+    if (poll?.authenticated()) poll.deliver(this.takeCommands(target.nodeId));
+    return answer;
   }
 
   lookFor(id: string, cwd?: string) {
@@ -519,7 +607,7 @@ export class NodeMirror {
   projects(here = false) {
     return [...this.nodes.values()].filter((node) => here || !node.here).flatMap((node) => {
       const machine = { id: node.nodeId, name: node.name, online: this.online(node), lastSeenAt: node.lastSeenAt };
-      return node.projects.filter((project) => !project.own)
+      return node.projects.filter((project) => !project.own && (!here || !this.archived[prefix(node.nodeId, project.id)]))
         .map(({ own: _own, ...project }) => ({ ...project, id: prefix(node.nodeId, project.id), machine }));
     });
   }
@@ -598,6 +686,65 @@ export class NodeMirror {
     return this.row(id)?.revision;
   }
 
+  async imageSession(id: string, fileId: unknown) {
+    const key = splitId(id);
+    const node = key && this.nodes.get(key.nodeId);
+    const session = this.row(id)?.content?.session;
+    const file = session?.blocks.flatMap(block => block.attachments ?? []).find(item => item.id === fileId);
+    if (!key || !node || !session || file?.kind !== "image") throw new Error("Image attachment not found");
+    if (this.store && node.phoneAttachments && this.online(node)) {
+      await this.images.ensure(this.store, key.nodeId, { sessionId: key.local, id: file.id }, file.size, () => {
+        const poll = this.polls.get(key.nodeId);
+        if (poll?.authenticated()) poll.deliver([]);
+      });
+      if (this.row(id)?.content?.session !== session) {
+        const latest = this.row(id)?.content?.session;
+        if (!latest) throw new Error("Image attachment not found");
+        return latest;
+      }
+    }
+    return session;
+  }
+
+  protectUploads(expired: Set<string>) {
+    for (const node of this.nodes.values()) {
+      for (const row of node.sessions.values()) {
+        if (row.content) protectSession(row.content.session, expired);
+      }
+    }
+    this.pruneReceipts();
+    for (const { uploads } of this.receipts.values()) {
+      for (const file of uploads ?? []) expired.delete(file.id.toLowerCase());
+    }
+    for (const { command, deliveries } of this.pending.values()) {
+      if (!deliveries && command.type === "send") {
+        for (const file of command.attachments ?? []) expired.delete(file.id.toLowerCase());
+      }
+    }
+  }
+
+  attachment(params: Params) {
+    const nodeId = nodeIdOf(params.nodeId);
+    const pending = this.pending.get(identifier(params.commandId, "command ID"));
+    const command = pending?.command;
+    const file = command?.type === "send" && command.attachments?.find(item => item.id === params.id);
+    if (!this.store || !file || pending?.receipt.nodeId !== nodeId || !pending.deliveries || !pending.wanted()) {
+      throw new Error("This file is unavailable for this message.");
+    }
+    if (this.nodes.get(nodeId)?.here) {
+      const [local] = resolveAttachments(this.store, [file]);
+      // The window saves this path before it acknowledges. A crash in between
+      // must not let the cleanup delete a file that its message points at.
+      const upload = pending.receipt.uploads?.find(({ id }) => id === file.id);
+      if (upload && !uploadKept(this.store, file.id)) {
+        upload.provisional = true;
+        keepUploads(this.store, [file]);
+      }
+      return { path: local.path, size: file.size };
+    }
+    return readUpload(this.store, file, params.offset);
+  }
+
   sync(id: string, known?: number): SessionSync {
     const key = splitId(id);
     const row = this.row(id);
@@ -617,23 +764,42 @@ export class NodeMirror {
         },
       } };
     }
+    const { jobs: _legacy, running, ...session } = content.session;
     return { kind: "snapshot", value: {
-      ...content, status: summary.status, runId: summary.runId, projectId, revision, session: { ...content.session, id },
+      ...content, status: summary.status, runId: summary.runId, projectId, revision,
+      session: { ...session, id, running: publishedWork(running) },
     } };
   }
 
   // A poll can finish after its publisher stopped. Allow one more delivery
   // while the receipt is outstanding. The Mac deduplicates by command id.
-  private takeCommands(nodeId: string): HostCommand[] {
-    const commands: HostCommand[] = [];
+  private takeCommands(nodeId: string): WindowCommand[] {
+    const commands: WindowCommand[] = this.archives.take(nodeId, this.polls.get(nodeId)?.startedAt);
     for (const pending of this.pending.values()) {
-      if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2) continue;
+      if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2 || pending.inFlight) continue;
+      const { command, receipt } = pending;
+      // Keep later actions here, where their deadlines can still cancel them.
+      if (!pending.deliveries && this.downloading.has(receipt.result.sessionId)) continue;
       if (!pending.wanted()) {
         if (!pending.deliveries) pending.receipt.error = NOT_ALLOWED;
         pending.finish(pending.receipt.error);
         continue;
       }
-      commands.push(pending.command);
+      // Only a delivered file send can receive a late acceptance. Keep its
+      // reservation as long as an abandoned upload, including across restarts.
+      if (!pending.deliveries && command.type === "send" && command.attachments?.length) {
+        receipt.uploads = command.attachments.map(({ id, size }) => ({ id, size }));
+        receipt.expires = Date.now() + 86_400_000;
+        try {
+          this.save();
+        } catch {
+          this.receipts.delete(command.commandId);
+          pending.finish("Could not save the file send. Try again.");
+          continue;
+        }
+        this.downloading.set(receipt.result.sessionId, command.commandId);
+      }
+      commands.push(command);
       pending.deliveries++;
     }
     return commands;
@@ -643,7 +809,7 @@ export class NodeMirror {
     params: Params,
     signal: AbortSignal,
     authenticated: () => boolean,
-  ): Promise<{ commands: HostCommand[] }> {
+  ): Promise<{ commands: WindowCommand[] }> {
     if (this.closed) throw new Error("Host is stopping");
     signal.throwIfAborted();
     const nodeId = nodeIdOf(params.nodeId);
@@ -665,8 +831,23 @@ export class NodeMirror {
       if (online !== this.online(node)) this.changed();
     }
     this.polls.get(nodeId)?.deliver([]);
+    // Keep the second delivery for a replacement window. This also applies
+    // if a different command wakes this poll while a file is downloading.
+    const inFlight = new Set(Array.isArray(params.inFlight) ? params.inFlight : []);
+    for (const [id, pending] of this.pending) {
+      if (pending.receipt.nodeId === nodeId && pending.deliveries) pending.inFlight = inFlight.has(id);
+    }
+    // The Mac can still be saving a file after a timeout or hub restart.
+    // A replacement publisher no longer reports that work.
+    for (const [session, id] of this.downloading) {
+      if (splitId(session)?.nodeId === nodeId && !this.pending.has(id)) this.downloading.delete(session);
+    }
+    for (const id of inFlight) {
+      const receipt = this.receipts.get(id);
+      if (receipt?.nodeId === nodeId && receipt.uploads?.length) this.downloading.set(receipt.result.sessionId, id);
+    }
     const commands = this.takeCommands(nodeId);
-    if (commands.length || timeout <= 0) return { commands };
+    if (commands.length || timeout <= 0 || this.images.has(nodeId)) return { commands };
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer);
@@ -678,6 +859,7 @@ export class NodeMirror {
         reject(signal.reason);
       };
       const poll: Poll = {
+        startedAt: performance.now(),
         authenticated,
         deliver: (commands) => {
           cleanup();
@@ -696,7 +878,7 @@ export class NodeMirror {
 
   async dispatch(params: Params, wanted: () => boolean = () => true): Promise<CommandReceipt> {
     if (this.closed) throw new Error("Host is stopping");
-    if (!["send", "cancel", "approve", "answer"].includes(String(params.type))) throw new Error(OPEN_ON_MAC);
+    if (!["send", "sendQueued", "moveQueued", "cancel", "approve", "answer"].includes(String(params.type))) throw new Error(OPEN_ON_MAC);
     const sessionId = String(params.sessionId);
     const key = splitId(sessionId);
     if (!key) throw new Error("Invalid node session ID");
@@ -704,6 +886,11 @@ export class NodeMirror {
     const command = this.parseCommand({ ...params, sessionId: local });
     const { commandId } = command;
     const signature = createHash("sha256").update(JSON.stringify([nodeId, command])).digest("hex");
+    const files = command.type === "send" ? command.attachments : undefined;
+    // A phone may restore a draft after the mirror's short retry window.
+    // Acknowledged file sends have the same durable receipts as engine chats.
+    const accepted = files?.length && this.store?.receipt(commandId, signature);
+    if (accepted) return accepted;
     this.pruneReceipts();
     const recorded = this.receipts.get(commandId);
     if (recorded) {
@@ -719,6 +906,12 @@ export class NodeMirror {
     if (!this.online(node)) throw new Error(offlineMessage(node));
     const stale = staleTarget(command, row);
     if (stale) throw new Error(stale);
+    if (files?.length) {
+      if (!node.phoneAttachments || !this.store) {
+        throw new Error(`Update MonoCode on ${node.name} to send files from the phone`);
+      }
+      resolveAttachments(this.store, files);
+    }
 
     // Record the uncertain outcome before delivery. A crash after a Mac has
     // acted must not cause an automatic retry to send the command twice.
@@ -728,17 +921,19 @@ export class NodeMirror {
     };
     this.receipts.set(commandId, receipt);
     try {
-      this.save();
+      // File reservations are written on first delivery in takeCommands.
+      if (!files?.length) this.save();
     } catch (error) {
       this.receipts.delete(commandId);
       throw error;
     }
     let finish!: Pending["finish"];
     const answer = new Promise<CommandReceipt>((resolve, reject) => {
-      const timer = setTimeout(() => finish(NO_ANSWER), ACK_MS);
+      const timer = setTimeout(() => finish(NO_ANSWER), files?.length ? 5 * 60_000 : ACK_MS);
       finish = (error) => {
         clearTimeout(timer);
         this.pending.delete(commandId);
+        this.releaseDownload(receipt);
         if (error) reject(new Error(error));
         else resolve(receipt.result);
       };
@@ -750,6 +945,13 @@ export class NodeMirror {
     return answer;
   }
 
+  private releaseDownload({ result: { sessionId, commandId }, nodeId }: Receipt) {
+    if (this.downloading.get(sessionId) === commandId) {
+      this.downloading.delete(sessionId);
+      this.polls.get(nodeId)?.deliver([]);
+    }
+  }
+
   ack(params: Params): { ok: true } {
     if (this.closed) throw new Error("Host is stopping");
     const nodeId = nodeIdOf(params.nodeId);
@@ -759,29 +961,44 @@ export class NodeMirror {
       (receipt.error !== undefined && typeof receipt.error !== "string")) {
       throw new Error("Invalid command receipt");
     }
+    if (this.archives.ack(nodeId, commandId, receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC))) {
+      return { ok: true };
+    }
     this.pruneReceipts();
     const record = this.receipts.get(commandId);
     if (!record || record.nodeId !== nodeId) throw new Error("Unknown node command");
     const pending = this.pending.get(commandId);
-    if (pending) {
-      if (!pending.deliveries) throw new Error("Command has not been delivered");
+    // The phone may have stopped waiting (or the hub restarted) while the Mac
+    // was saving the files. Its decision still settles the original send.
+    if (pending || (record.uploads?.length && record.error === NO_ANSWER)) {
+      if (pending && !pending.deliveries) throw new Error("Command has not been delivered");
       const previous = { ...record };
       record.error = receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC);
       record.expires = Date.now() + RECEIPT_MS;
       record.result = { ...record.result, revision: this.revisionOf(record.result.sessionId) ?? record.result.revision };
       try {
+        if (receipt.accepted && this.store && record.uploads?.length) {
+          keepUploads(this.store, record.uploads);
+          if (!this.store.receipt(commandId, record.signature)) this.store.recordReceipt(record.signature, record.result);
+        }
+        const refused = receipt.accepted ? [] : record.uploads?.filter(file => file.provisional) ?? [];
+        delete record.uploads;
         this.save();
+        if (this.store) releaseUploads(this.store, refused);
       } catch (error) {
         Object.assign(record, previous);
         throw error;
       }
-      pending.finish(record.error);
+      if (pending) pending.finish(record.error);
+      else this.releaseDownload(record);
     }
     return { ok: true };
   }
 
   close(): void {
+    this.images.close();
     this.closed = true;
+    this.archives.close();
     for (const timer of this.expiry.values()) {
       if (timer) clearTimeout(timer);
     }

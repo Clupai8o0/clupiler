@@ -14,6 +14,7 @@ import com.clupai.monocode.core.ModelSetting
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.ProjectMachine
+import com.clupai.monocode.core.QueuedMessage
 import com.clupai.monocode.core.SettingChoice
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
@@ -22,6 +23,7 @@ import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
 import com.clupai.monocode.core.WorkFolder
+import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.Card
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.CourseOutline
@@ -37,6 +39,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemTemporaryDirectory
 
 class FakePhoneModel(
     initialScreen: Screen = Screen.Projects,
@@ -440,6 +444,7 @@ class FakePhoneModel(
     {
         picks.clear()
         drafts.clear()
+        deleteContents(demoImages)
         _pairing.value = null
         _screen.value = Screen.Pair
     }
@@ -540,6 +545,7 @@ class FakePhoneModel(
     override fun openSession(summary: SessionSummary)
     {
         if (_session.value?.meta?.id != summary.id || _session.value?.projectId != summary.projectId) {
+            deleteContents(demoImages)
             _session.value = if (summary.id == bigChat?.id) {
                 bigSession(summary)
             } else {
@@ -592,6 +598,22 @@ class FakePhoneModel(
     {
         reach(chat.machineId, chat.machine, chat.offline)
         openSession(SessionSummary(chat.row.id, chat.row.projectId, chat.row.title, chat.row.harness, chat.row.model))
+    }
+
+    override fun archiveProject(project: FeedProject)
+    {
+        val before = feed.value
+        fun belongs(chat: FeedChat) = chat.machineId == project.machineId && chat.row.projectId == project.project.id
+        when {
+            project.offline -> showNotice("Open MonoCode on ${project.machine} to archive this project")
+            (before.working + before.needsYou).any { belongs(it) && it.row.running } ->
+                showNotice("A chat is still running in this project")
+            else -> feed.value = before.copy(
+                projects = before.projects.filterNot { it.id == project.id },
+                needsYou = before.needsYou.filterNot(::belongs),
+                earlier = before.earlier.filterNot(::belongs),
+            )
+        }
     }
 
     override fun openProject(project: FeedProject)
@@ -695,7 +717,9 @@ class FakePhoneModel(
         val state = _newSession.value ?: return
         val project = state.project?.project ?: (_screen.value as? Screen.Sessions)?.project ?: return
         val pick = state.pick ?: return
-        if (state.starting) {
+        val draft = attachments(state.draftKey)
+        val files = draft.state.value.files
+        if (state.starting || draft.state.value.busy) {
             return
         }
         _newSession.value = state.copy(starting = true, error = null)
@@ -715,6 +739,10 @@ class FakePhoneModel(
         val currentList = _sessions.value.orEmpty()
         _sessions.value = listOf(summary) + currentList
         drafts.remove(state.draftKey)
+        deleteContents(demoImages)
+        if (files.isNotEmpty()) {
+            draft.complete()
+        }
         _newSession.value = null
         under = _screen.value
         _screen.value = Screen.Chat(
@@ -730,12 +758,13 @@ class FakePhoneModel(
                 model = pick.model,
                 cwd = folder(summary.projectId),
             ),
-            blocks = if (firstMessage.isNotBlank()) {
+            blocks = if (firstMessage.isNotBlank() || files.isNotEmpty()) {
                 listOf(
                     Block(
                         id = "b-user-1",
                         role = "user",
                         text = firstMessage,
+                        attachments = files,
                     ),
                 )
             } else {
@@ -751,11 +780,18 @@ class FakePhoneModel(
 
     override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
     override val pendingReplies: StateFlow<Set<ReplyKey>> = MutableStateFlow(emptySet())
+    override val pendingQueued: StateFlow<Set<String>> = MutableStateFlow(emptySet())
 
     override fun takeUnsent(sessionId: String): String? = null
 
     private val picks = mutableMapOf<String, DraftPicks>()
     private val drafts = mutableMapOf<String, String>()
+    private val fileDrafts = mutableMapOf<String, AttachmentDraft>()
+    private val demoRoot = Path(SystemTemporaryDirectory, "demo-$now")
+    private val demoImages = Path(demoRoot, "sent")
+    override fun attachments(sessionId: String) = fileDrafts.getOrPut(sessionId) {
+        AttachmentDraft(demoRoot, sessionId, demoImages) { null }
+    }
 
     override fun picks(sessionId: String): DraftPicks = picks.getOrPut(sessionId, ::DraftPicks)
 
@@ -769,12 +805,48 @@ class FakePhoneModel(
     override fun send(text: String)
     {
         val current = _session.value ?: return
+        val draft = attachments(current.meta.id)
+        val files = draft.state.value.files
+        if (files.isNotEmpty()) {
+            draft.complete()
+            drafts.remove(current.meta.id)
+        }
+        if (current.meta.busy || current.status == "running") {
+            val messages = current.meta.queuedMessages + QueuedMessage("q-${current.revision}", text,
+                files.map { com.clupai.monocode.core.QueuedAttachment(it.name) })
+            _session.value = current.copy(meta = current.meta.copy(queuedMessages = messages), revision = current.revision + 1)
+            return
+        }
         val nextBlock = Block(
             id = "b-user-${current.blocks.size + 1}",
             role = "user",
             text = text,
+            attachments = files,
         )
         _session.value = current.copy(blocks = current.blocks + nextBlock)
+    }
+
+    override fun sendQueued(messageId: String) = actOnQueue(messageId, move = false)
+
+    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, move = true)
+
+    private fun actOnQueue(messageId: String, move: Boolean)
+    {
+        val current = _session.value ?: return
+        if (_link.value != Link.Online || _projects.value?.find { it.id == current.projectId }?.machine?.online == false) {
+            return
+        }
+        val change = current.queueChange(messageId, move) ?: return
+        val messages = current.meta.queuedMessages.toMutableList()
+        val message = messages.removeAt(change.index)
+        var blocks = current.blocks
+        if (change.target != null) {
+            messages.add(change.target, message)
+        } else {
+            blocks = blocks + Block(message.id, "user", message.text)
+        }
+        _session.value = current.copy(meta = current.meta.copy(queuedMessages = messages), blocks = blocks,
+            revision = current.revision + 1)
     }
 
     override fun stop(runId: String)

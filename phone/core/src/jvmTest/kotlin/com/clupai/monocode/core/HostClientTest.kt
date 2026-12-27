@@ -157,6 +157,8 @@ class HostClientTest
         assertEquals("Chat", value.meta.title)
         assertEquals(ContextUsage(170), value.meta.context)
         assertTrue(value.meta.busy)
+        assertTrue(value.meta.queuedMessages.isEmpty())
+        assertNull(value.meta.queueStatus)
         assertEquals(listOf(Block("a", "user", "hello")), value.blocks)
         assertEquals("p", value.projectId)
         server.takeRequest()
@@ -169,6 +171,26 @@ class HostClientTest
         assertEquals(json("""{"sessionId":"s","revision":1}"""), parseObject(server.takeRequest().body.readUtf8()).params())
         enqueue("""{"kind":"unchanged","revision":2}""")
         assertEquals(SessionSync.Unchanged(2), client.sync("s", 2))
+    }
+
+    @Test fun waitingMessagesSurviveSyncAndCacheButNullFieldsAreEmpty() = runBlocking {
+        enqueue(DESCRIPTOR)
+        val queue = """"queueStatus":"paused","queuedMessages":[
+            {"id":"a","text":"hello","error":"retry","attachments":[{"name":"x","data":"ignored"}]},
+            {"id":"b","text":"","attachments":null,"monoSessionCompletion":{"sessionCount":3,"extra":true}}
+        ]"""
+        enqueue(snapshot().replace("\"busy\":true", queue))
+        val meta = (client.sync("s", null) as SessionSync.Snapshot).value.meta
+        assertEquals("paused", meta.queueStatus)
+        assertEquals(QueuedMessage("a", "hello", listOf(QueuedAttachment("x")), "retry"), meta.queuedMessages.first())
+        assertEquals(MonoSessionCompletion(sessionCount = 3), meta.queuedMessages.last().monoSessionCompletion)
+        val cached = HostJson.encodeToString(meta)
+        assertFalse(cached.contains("ignored"))
+        assertEquals(meta, HostJson.decodeFromString<SessionMeta>(cached))
+        enqueue(delta().replace("\"title\":\"Updated\"", """"queuedMessages":null,"queueStatus":null"""))
+        val cleared = (client.sync("s", 1) as SessionSync.Delta).value.meta
+        assertTrue(cleared.queuedMessages.isEmpty())
+        assertNull(cleared.queueStatus)
     }
 
     @Test fun chunkedSyncJoinsUtf16PiecesAndUsesTheirOffsets() = runBlocking {
@@ -212,6 +234,8 @@ class HostClientTest
 
         val commands = listOf(
             """{"type":"send","commandId":"c","sessionId":"s","text":"hello"}""",
+            """{"type":"sendQueued","commandId":"c","sessionId":"s","messageId":"m"}""",
+            """{"type":"moveQueued","commandId":"c","sessionId":"s","messageId":"m"}""",
             """{"type":"cancel","commandId":"c","sessionId":"s","runId":"r"}""",
             """{"type":"approve","commandId":"c","sessionId":"s","runId":"r","requestId":1,"decision":"allow"}""",
             """{"type":"approve","commandId":"c","sessionId":"s","runId":"r","requestId":1,"decision":"deny"}""",
@@ -220,6 +244,8 @@ class HostClientTest
         )
         commands.forEach { enqueue("""{"commandId":"c","sessionId":"s","revision":2}""") }
         assertEquals(CommandReceipt("c", "s", 2), client.send("s", "hello", "c"))
+        client.sendQueued("s", "m", "c")
+        client.moveQueued("s", "m", "c")
         client.cancel("s", "r", "c")
         client.approve("s", "r", 1, Decision.Allow, "c")
         client.approve("s", "r", 1, Decision.Deny, "c")
@@ -233,6 +259,20 @@ class HostClientTest
         assertNotEquals(HostClient.newCommandId(), HostClient.newCommandId())
         UUID.fromString(HostClient.newCommandId())
         assertTrue(HostClient.defaultHttp().readTimeoutMillis >= SESSION_WATCH_MAX_MS + 15_000)
+    }
+
+    @Test fun onlyFileSendsWaitForTheFiveMinuteWindowAck() = runBlocking {
+        val timeouts = mutableListOf<Int>()
+        val http = HostClient.defaultHttp().newBuilder().addInterceptor {
+            timeouts += it.readTimeoutMillis()
+            it.proceed(it.request())
+        }.build()
+        val host = HostClient(client.pairing, http)
+        enqueue(DESCRIPTOR)
+        repeat(2) { enqueue("""{"commandId":"c","sessionId":"s","revision":2}""") }
+        host.send("s", "", attachments = listOf(RemoteAttachment("id", "x.png", "image/png", "image", 3)))
+        host.send("s", "hello")
+        assertEquals(listOf(40_000, 315_000, 40_000), timeouts)
     }
 
     @Test fun modelsListDecodesTheLiveCatalogAndOmitsNullProject() = runBlocking {

@@ -59,6 +59,7 @@ import type {
 
 import { HARNESSES, RUNTIME_MODES, restoreHabitDelegation } from "../model/session";
 import { steeringMessage } from "../model/steeringMark";
+import { UNCONFIRMED } from "../model/messageQueue";
 
 import { restoreOrchestrationProposal } from "../../orchestration/model/orchestrationPlan";
 
@@ -1799,18 +1800,9 @@ export { STALE_QUEUE_MS };
  * so does one whose head was being handed to the agent, so it is never sent
  * twice.
  */
-function restoredQueueStatus(record: SessionRecord): MessageQueueStatus {
+function restoredQueueStatus(record: SessionRecord, pending?: QueuedMessage): MessageQueueStatus {
   const updatedAt = sanitizeTimestamp(record.updatedAt);
-  if (record.queueStatus === "paused") return "paused";
-  // The agent may already have the follow-up that was on its way at the quit.
-  const steering = steeringMessage(record.id);
-  if (
-    steering &&
-    Array.isArray(record.queuedMessages) &&
-    record.queuedMessages.some((message) => message?.id === steering)
-  ) {
-    return "paused";
-  }
+  if (record.queueStatus === "paused" || pending) return "paused";
   if (updatedAt == null || Date.now() - updatedAt > STALE_QUEUE_MS) {
     return "paused";
   }
@@ -1825,6 +1817,10 @@ export function recordToSession(record: SessionRecord): Session {
     : [];
   const linkedWorkItem = sanitizeLinkedWorkItem(record.linkedWorkItem);
   const queuedMessages = sanitizeQueuedMessages(record.queuedMessages);
+  // A later Send now may release the queue, never this uncertain row.
+  const steering = queuedMessages.length ? steeringMessage(record.id) : undefined;
+  const pending = queuedMessages.find(row => row.id === steering);
+  if (pending) pending.error ??= UNCONFIRMED;
   const usageTotals = sanitizeUsageTotals(record.usageTotals);
   const worktreeMeta =
     record.worktreeMeta && typeof record.worktreeMeta === "object"
@@ -1849,7 +1845,7 @@ export function recordToSession(record: SessionRecord): Session {
     title: record.title,
     blocks,
     ...(queuedMessages.length
-      ? { queuedMessages, queueStatus: restoredQueueStatus(record) }
+      ? { queuedMessages, queueStatus: restoredQueueStatus(record, pending) }
       : {}),
     ...(record.monoTranscript ? { monoTranscript: record.monoTranscript } : {}),
     busy: false,

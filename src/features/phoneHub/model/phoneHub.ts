@@ -4,15 +4,19 @@ import type {
 } from "../../connections/model/protocol";
 import { isLocalProject } from "../../projects/model/recents";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
-import { sessionNeedsInput, type Session } from "../../sessions/model/session";
+import { persistableAttachment } from "../../sessions/model/attachments";
+import { sessionNeedsInput, type Attachment, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
 import { pendingApproval, RECENT_BLOCKS } from "./limits";
+import { runningWork } from "./running";
 
 export type HubChat = {
   row: SessionSummary;
   session?: Session;
-  runtime?: { revision: number; phase: RuntimePhase; turn?: { seq: number } };
+  /** A saved transcript can preserve pending input, but can't establish live work. */
+  saved?: boolean;
+  runtime?: { revision: number; phase: RuntimePhase; turn?: { seq: number; origin?: string; startedAt?: number } };
 };
 
 export type HubEntry = {
@@ -42,8 +46,30 @@ export function pickSessions(chats: HubChat[], now: number, clients = false): Hu
     .slice(0, 200);
 }
 
-function contentKey({ row, runtime }: HubChat): string {
-  return `${row.updatedAt}:${runtime?.revision ?? 0}`;
+// Queue edits replace the array and can precede a history or runtime update.
+// Keep prompts and attachment bytes out of the key, including on heartbeats.
+const versions = new WeakMap<object, number>();
+let nextVersion = 0;
+function version(value: object) {
+  if (!versions.has(value)) versions.set(value, ++nextVersion);
+  return versions.get(value);
+}
+
+function workFor({ session, runtime, saved }: HubChat) {
+  if (!session || saved) return;
+  const open = runtime ? BUSY_PHASES.has(runtime.phase) : !!session.busy;
+  const at = open && runtime?.turn?.origin ? runtime.turn.startedAt : undefined;
+  const start = at == null ? undefined : session.blocks.findIndex(b => b.startedAt != null && b.startedAt >= at);
+  return runningWork(session, open, session.jobs, start === -1 ? session.blocks.length : start);
+}
+
+function contentKey(chat: HubChat): string {
+  const { row, runtime, session } = chat;
+  let key = `${row.updatedAt}:${runtime?.revision ?? 0}`;
+  const queue = session?.queuedMessages;
+  if (queue?.length) key += `:${session?.queueStatus ?? ""}:${version(queue)}`;
+  if (session && workFor(chat)) key += `:work:${version(session)}`;
+  return key;
 }
 
 export function needsContent(chat: HubChat, previous: PublishedEntry | undefined, need: ReadonlySet<string>) {
@@ -52,7 +78,8 @@ export function needsContent(chat: HubChat, previous: PublishedEntry | undefined
   // History can lag a live chat and has no runtime revision. Only a newer
   // row or a project change should replace the hub's copy on unload.
   if (!session && !runtime) {
-    return row.updatedAt > previous.summary.updatedAt || row.cwd !== previous.summary.cwd;
+    return previous.contentKey.includes(":work:") ||
+      row.updatedAt > previous.summary.updatedAt || row.cwd !== previous.summary.cwd;
   }
   return previous.contentKey !== contentKey(chat);
 }
@@ -94,8 +121,17 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
   const entry: HubEntry = { summary, contentKey: retained?.contentKey ?? contentKey(chat) };
   if (includeContent && session) {
     const start = Math.max(0, session.blocks.length - RECENT_BLOCKS);
-    const blocks = session.blocks.filter((block, index) => index >= start || pendingApproval(block));
-    entry.content = { ...meta, session: { ...session, blocks } };
+    const blocks = session.blocks
+      .filter((block, index) => index >= start || pendingApproval(block))
+      .map(block => block.attachments
+        ? { ...block, attachments: block.attachments.map(persistableAttachment) }
+        : block);
+    const queuedMessages = session.queuedMessages?.map(message => ({
+      ...message, attachments: message.attachments.map(persistableAttachment),
+    }));
+    const { jobs: _jobs, ...rest } = session;
+    const work = workFor(chat);
+    entry.content = { ...meta, session: { ...rest, blocks, queuedMessages, ...(work && { running: work }) } };
   }
   return entry;
 }
@@ -120,8 +156,12 @@ export function lookPaths(rail: string[], projects: HostProject[]) {
   return [...paths.values()];
 }
 
-export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
+export function phoneCommand(command: HostCommand, files: Attachment[] = []): RuntimeCommand | undefined {
   switch (command.type) {
+    case "sendQueued":
+      return { type: "queue.sendNow", id: command.messageId };
+    case "moveQueued":
+      return { type: "queue.move", id: command.messageId, index: "up" };
     case "approve":
       // Codex converts allow/deny to accept/decline at the provider boundary.
       return { type: "approve", requestId: command.requestId, decision: command.decision };
@@ -130,13 +170,13 @@ export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
     case "cancel":
       return { type: "stop" };
     case "send":
-      // The phone sends text. A host attachment id isn't a file on this Mac.
-      if (command.attachments?.length || !command.text.trim()) return undefined;
+      if ((!files.length && !command.text.trim()) || files.length !== (command.attachments?.length ?? 0) ||
+          files.some((file, i) => file.id !== command.attachments?.[i].id || !file.path)) return undefined;
       return {
         type: "send",
         message: {
           id: `phone-${command.commandId}`, text: command.text,
-          attachments: [], intent: command.intent ?? "default",
+          attachments: files, intent: command.intent ?? "default",
         },
       };
     default:

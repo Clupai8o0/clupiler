@@ -19,13 +19,14 @@ import {
   type PortTurnResult,
   type RuntimeSnapshot,
   type SessionRuntime,
+  type SteerGuard,
   type TurnSink,
 } from "./runtimeTypes";
 
 /** The App's turn pipeline, read through a ref so closures stay current. */
 export type AppTurnHooks = {
   startTurn(sessionId: string, request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
-  steerTurn(sessionId: string, message: QueuedMessage): Promise<void>;
+  steerTurn(sessionId: string, message: QueuedMessage, guard: SteerGuard): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
   killTurn(sessionId: string): Promise<void>;
   respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
@@ -242,7 +243,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     providerLabel: session.harness === "claude" ? "Claude" : "Codex",
     port: {
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
-      steer: (message) => hooks().steerTurn(sessionId, message),
+      steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
       cancel: () => hooks().cancelTurn(sessionId),
       kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
@@ -341,7 +342,8 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   const busy = BUSY_PHASES.has(snapshot.phase);
   const runtimeBusy = busy || !!snapshot.stopUnconfirmed;
   const turnReady = snapshot.phase === "running";
-  const queued = snapshot.queue.length > 0;
+  const queue = snapshot.visibleQueue ?? snapshot.queue;
+  const queued = queue.length > 0;
   const hasJobs = snapshot.jobs.length > 0;
   const queueStatus = queued ? (snapshot.queuePaused ? "paused" : "active") : undefined;
   const sending = snapshot.steeringIds[0];
@@ -349,7 +351,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
     !!session.busy === busy &&
     !!session.runtimeBusy === runtimeBusy &&
     !!session.turnReady === turnReady &&
-    sameQueue(session.queuedMessages, snapshot.queue) &&
+    sameQueue(session.queuedMessages, queue) &&
     sameJobs(session.jobs, snapshot.jobs) &&
     session.queueStatus === queueStatus &&
     session.editingQueuedMessageId === snapshot.editingId &&
@@ -363,7 +365,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
     runtimeBusy: runtimeBusy || undefined,
     turnReady,
     jobs: hasJobs ? [...snapshot.jobs] : undefined,
-    queuedMessages: queued ? [...snapshot.queue] : undefined,
+    queuedMessages: queued ? [...queue] : undefined,
     queueStatus,
     editingQueuedMessageId: snapshot.editingId,
     sendingQueuedMessageId: sending,

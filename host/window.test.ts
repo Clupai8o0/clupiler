@@ -1,7 +1,7 @@
 // What the MonoCode window on this computer shares with the engine here, and
 // how it manages the phones that then see it.
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -431,6 +431,183 @@ it("has a phone ask again once a folder is hidden", async () => {
     expect(await waiting).toMatchObject({ timedOut: false, listRevision: listRevision + 1 });
     expect(await phone("projects.list")).toHaveLength(hidden ? 0 : 1);
   }
+});
+
+const photo = {
+  id: "4889c623-8e67-4b48-8943-cc01664546da", kind: "image", name: "shot.png", size: 3, mimeType: "image/png",
+};
+const upload = { id: photo.id, size: 3, offset: 0, data: "YWJj" };
+
+it("reserves file redelivery for a replacement publisher and records its late refusal", async () => {
+  vi.useFakeTimers();
+  const { window, phone, folder, engine } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  const command = { type: "send", commandId: "file", sessionId: "node:here:chat", text: "", attachments: [photo] };
+  const unanswered = expect(phone("commands.dispatch", command)).rejects.toThrow("may still run");
+  const poll = { nodeId: "here", timeoutMs: 0 };
+  expect((await window("node.commands", poll)).commands).toHaveLength(1);
+  const waiting = window("node.commands", { nodeId: "here", inFlight: ["file"] });
+  const move = { type: "moveQueued", sessionId: command.sessionId, commandId: "move", messageId: "q" };
+  const timedOut = expect(phone("commands.dispatch", move)).rejects.toThrow("may still run");
+  expect((await waiting).commands).toEqual([]);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await timedOut;
+  expect((await window("node.commands", poll)).commands).toMatchObject([{ commandId: "file" }]);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  await unanswered;
+  await window("node.ack", { nodeId: "here", commandId: "file", receipt: { accepted: false, error: "Incomplete" } });
+  await expect(phone("commands.dispatch", command)).rejects.toThrow("Incomplete");
+  const expired = new Set([photo.id]);
+  engine.mirror.protectUploads(expired);
+  expect(expired.size).toBe(1);
+});
+
+it("releases an unexpired move in the same chat as soon as its file send settles", async () => {
+  const { window, phone, folder } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  const sessionId = "node:here:chat";
+  const file = phone("commands.dispatch", { type: "send", commandId: "file", sessionId, text: "", attachments: [photo] });
+  const move = phone("commands.dispatch", { type: "moveQueued", commandId: "move", sessionId, messageId: "q" });
+  const poll = { nodeId: "here" };
+  expect((await window("node.commands", poll)).commands).toMatchObject([{ commandId: "file" }]);
+  const waiting = window("node.commands", { ...poll, inFlight: ["file"] });
+  await window("node.ack", { ...poll, commandId: "file", receipt: { accepted: true } });
+  await file;
+  expect((await waiting).commands).toEqual([]);
+  expect((await window("node.commands", { ...poll, timeoutMs: 0 })).commands).toMatchObject([{ commandId: "move" }]);
+  await window("node.ack", { ...poll, commandId: "move", receipt: { accepted: true } });
+  await move;
+});
+
+it.each([undefined, false, true])("keeps a file once this computer's window has its path (answer: %s)", async accepted => {
+  const { window, phone, folder, store } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  void phone("commands.dispatch", {
+    type: "send", commandId: "crash", sessionId: "node:here:chat", text: "", attachments: [photo],
+  }).catch(() => {});
+  await window("node.commands", { nodeId: "here", timeoutMs: 0 });
+  expect(await window("node.attachment", { nodeId: "here", commandId: "crash", id: photo.id }))
+    .toMatchObject({ path: expect.any(String) });
+  const kept = () => existsSync(join(store.attachmentDir, photo.id + ".sent"));
+  expect(kept()).toBe(true);
+  if (accepted === undefined) return;
+  await window("node.ack", { nodeId: "here", commandId: "crash", receipt: { accepted } });
+  expect(kept()).toBe(accepted);
+});
+
+it("does not turn an undelivered file into a success after the phone times out", async () => {
+  vi.useFakeTimers();
+  const { window, phone, folder } = setup();
+  await window("node.publish", { ...shared(folder("shop")), phoneAttachments: true });
+  await phone("attachments.upload", upload);
+  const command = { type: "send", commandId: "missed", sessionId: "node:here:chat", text: "", attachments: [photo] };
+  const unanswered = expect(phone("commands.dispatch", command)).rejects.toThrow("may still run");
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  await unanswered;
+  await window("node.ack", { nodeId: "here", commandId: "missed", receipt: { accepted: true } });
+  await expect(phone("commands.dispatch", command)).rejects.toThrow("may still run");
+});
+
+it.each(["timeout", "restart"])("pins a late file acceptance after %s and replays it beyond the mirror cache", async reason => {
+  vi.useFakeTimers();
+  const host = setup();
+  const publish = { ...shared(host.folder("shop")), phoneAttachments: true };
+  const command = { type: "send", commandId: "late", sessionId: "node:here:chat", text: "look", attachments: [photo] };
+  await host.window("node.publish", publish);
+  await host.phone("attachments.upload", upload);
+  const unanswered = expect(host.phone("commands.dispatch", command)).rejects.toThrow("may still run");
+  expect((await host.window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toHaveLength(1);
+  const current = reason === "restart" ? await host.restart() : host;
+  await vi.advanceTimersByTimeAsync(reason === "restart" ? 11 * 60_000 : 5 * 60_000 + 1);
+  await unanswered;
+  const expired = new Set([photo.id]);
+  current.engine.mirror.protectUploads(expired);
+  expect(expired.size).toBe(0);
+  await current.window("node.publish", publish);
+  const move = expect(current.phone("commands.dispatch", {
+    type: "moveQueued", commandId: "expired", sessionId: command.sessionId, messageId: "q",
+  })).rejects.toThrow("may still run");
+  const poll = { nodeId: "here", timeoutMs: 0 };
+  expect((await current.window("node.commands", { ...poll, inFlight: ["late"] })).commands).toEqual([]);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await move;
+  const ack = { nodeId: "here", commandId: "late", receipt: { accepted: true } };
+  await current.window("node.ack", ack);
+  await current.window("node.ack", ack);
+  expect((await current.window("node.commands", poll)).commands).toEqual([]);
+  expect(readFileSync(join(host.store.attachmentDir, photo.id + ".sent"), "utf8")).toBe("");
+  vi.setSystemTime(Date.now() + 86_400_000);
+  const next = await host.restart();
+  expect(await next.phone("commands.dispatch", command)).toMatchObject({ commandId: "late" });
+  await expect(next.phone("commands.dispatch", { ...command, text: "changed" })).rejects.toThrow(/different payload/);
+});
+
+it.each([true, false])("delivers complete files once and only to the addressed window (here=%s)", async here => {
+  const { window, phone, folder, store, restart } = setup();
+  const cwd = folder("shop");
+  const publish = { ...shared(cwd), here };
+  const sessionId = "node:here:chat";
+  const command = {
+    type: "send", commandId: "upload", sessionId, text: "",
+    attachments: [{ ...photo, path: "/from-phone", data: "ignored" }],
+  };
+  const read = { nodeId: "here", commandId: "upload", id: photo.id, offset: 0 };
+  await window("node.publish", publish);
+  await expect(phone("commands.dispatch", command)).rejects.toThrow("Update MonoCode on Mac to send files from the phone");
+  await window("node.publish", { ...publish, phoneAttachments: true });
+  await phone("attachments.upload", { ...upload, data: "YQ==" });
+  await expect(phone("commands.dispatch", command)).rejects.toThrow("incomplete");
+  await phone("attachments.upload", { ...upload, offset: 1, data: "YmM=" });
+  await expect(phone("commands.dispatch", { ...command, attachments: [photo, { ...photo,
+    id: "12345678-1234-4234-8234-123456789abc" }] })).rejects.toThrow("incomplete");
+  await expect(phone("commands.dispatch", { ...command, attachments: [] })).rejects.toThrow("Invalid prompt");
+  expect((await window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toEqual([]);
+  const first = phone("commands.dispatch", command);
+  const retry = phone("commands.dispatch", command);
+  await expect(window("node.attachment", read)).rejects.toThrow("unavailable");
+  expect((await window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands)
+    .toEqual([{ ...command, sessionId: "chat", attachments: [photo] }]);
+  await expect(phone("node.attachment", read)).rejects.toThrow("computer");
+  for (const other of [{ nodeId: "other" }, { commandId: "other" }, { id: "other" }]) {
+    await expect(window("node.attachment", { ...read, ...other })).rejects.toThrow("unavailable");
+  }
+  expect(await window("node.attachment", read)).toEqual(here
+    ? { path: join(store.attachmentDir, photo.id), size: 3 }
+    : { data: upload.data, size: 3, offset: 3 });
+  await window("node.ack", { ...read, receipt: { accepted: true } });
+  expect(await first).toEqual(await retry);
+  await expect(window("node.attachment", read)).rejects.toThrow("unavailable");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 86_400_000);
+  const next = await restart();
+  expect(await next.phone("commands.dispatch", command)).toEqual(await first);
+  expect((await next.window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toEqual([]);
+});
+
+it("retrieves a window picture on demand, then refuses reads and sends when its folder is hidden", async () => {
+  const { window, phone, folder } = setup();
+  const cwd = folder("shop");
+  const publish = shared(cwd);
+  const session = publish.sessions[0].content.session;
+  Object.assign(session, { blocks: [{ role: "user", id: "u", text: "", attachments: [photo] }] });
+  await window("node.publish", { ...publish, phoneAttachments: true });
+  const sessionId = "node:here:chat";
+  const request = { sessionId, id: photo.id, offset: 0 };
+  await expect(phone("attachments.read", { ...request, id: "other" })).rejects.toThrow("not found");
+  const poll = window("node.commands", { nodeId: "here" });
+  const image = phone("attachments.read", request);
+  expect(await poll).toEqual({ commands: [], images: [{ sessionId: "chat", id: photo.id }] });
+  await window("attachments.upload", upload);
+  expect(await image).toEqual({ data: upload.data, offset: 3, size: 3 });
+  expect(await phone("attachments.read", request)).toEqual(await image);
+  expect(JSON.stringify(await phone("sessions.sync", { sessionId }))).not.toContain(upload.data);
+  await window("phones.hide", { folder: cwd, hidden: true });
+  await expect(phone("attachments.read", request)).rejects.toThrow("Session not found");
+  await expect(phone("commands.dispatch", { type: "send", commandId: "hidden", sessionId, text: "", attachments: [photo] }))
+    .rejects.toThrow("Session not found");
 });
 
 it("never hands the window what a removed phone asked for", async () => {
