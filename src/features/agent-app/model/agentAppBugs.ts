@@ -38,6 +38,11 @@ type BugTarget = {
   clients: string[];
   /** The report comes from client work. */
   client: boolean;
+  /**
+   * Reports can quote other projects, so only MonoCode's own sessions see all,
+   * and never one that also works for a client: its wall stays closed inwards.
+   */
+  seesAll: boolean;
 };
 
 /**
@@ -62,10 +67,11 @@ async function bugTarget(
   )
     clients.push(source.cwd, ...(source.worktreeCwd ? [source.worktreeCwd] : []));
   // A Mono's chat can hold work from any of its projects.
-  const roster = host.monoOf?.(source.id)?.projects ?? [];
-  for (const path of roster)
+  // Read once, so a roster edited meanwhile cannot split the checks.
+  const roster = host.monoOf?.(source.id)?.projects;
+  for (const path of roster ?? [])
     if (await clientProject(host, policy, path)) clients.push(path);
-  for (const origin of [source.cwd, ...roster]) {
+  for (const origin of [source.cwd, ...(roster ?? [])]) {
     const denial = await reachDenial(host, origin, project, true);
     if (denial)
       throw new Error(`${denial.message} ${HOW_TO_TELL}`);
@@ -77,7 +83,15 @@ async function bugTarget(
   const others = [...new Set([...clients, ...real])].filter(
     (path) => pathKey(path) !== pathKey(project),
   );
-  return { project, client: clients.length > 0, clients: others };
+  const client = clients.length > 0;
+  return {
+    project,
+    client,
+    clients: others,
+    seesAll:
+      !client &&
+      (roster ?? [source.cwd]).some((cwd) => pathKey(cwd) === pathKey(project)),
+  };
 }
 
 const CLIENT = "a client project";
@@ -88,12 +102,11 @@ const GENERIC_NAMES = new Set([
   "server", "site", "src", "web", "work",
 ]);
 
-/** What a client folder is called: its parent when it is just "web" or "app". */
+/** What a client folder is called: the nearest folder above when it is just "web" or "app". */
 function clientName(path: string): string | undefined {
   return path
     .split(/[\\/]/)
     .filter(Boolean)
-    .slice(-2)
     .reverse()
     .find((name) => !GENERIC_NAMES.has(name.toLowerCase()));
 }
@@ -160,20 +173,6 @@ function bugPrompt(
     .join("\n\n");
 }
 
-/**
- * Reports can quote other projects, so only MonoCode's own sessions see all,
- * and never one that also works for a client: its wall stays closed inwards.
- */
-function seesAllBugs(
-  source: Session,
-  host: AgentAppHost,
-  { project, client }: BugTarget,
-): boolean {
-  if (client) return false;
-  const cwds = host.monoOf?.(source.id)?.projects ?? [source.cwd];
-  return cwds.some((cwd) => pathKey(cwd) === pathKey(project));
-}
-
 function bugView(item: ReadyItem) {
   return {
     id: item.id,
@@ -231,7 +230,7 @@ export async function handleAgentBugs(
           !item.startedAt && titleKey(item.title) === titleKey(report.title),
       );
       if (same) {
-        const seen = same.from === source.id || seesAllBugs(source, host, target);
+        const seen = same.from === source.id || target.seesAll;
         return {
           ...(seen ? bugView(same) : { title: report.title, status: "open" }),
           alreadyReported: true,
@@ -270,8 +269,7 @@ export async function handleAgentBugs(
       };
     }
     case "bugs.list": {
-      const all = seesAllBugs(source, host, target);
-      const visible = reports().filter((item) => all || item.from === source.id);
+      const visible = reports().filter((item) => target.seesAll || item.from === source.id);
       if (input.id !== undefined) {
         const id = text(input.id, "id", 400);
         const item = visible.find((entry) => entry.id === id);

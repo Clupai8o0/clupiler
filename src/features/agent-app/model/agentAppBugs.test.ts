@@ -194,8 +194,8 @@ describe("bugs.report", () => {
     await call(session("a", "/work/clients/Big  Co"), "bugs.report", { ...BUG, title: "Big  Co tab jumps" });
     await call(session("b", "/work/clients/acme"), "bugs.report", { ...BUG, title: "Header Bearer\nxyz789secretvalue" });
     policyFolders.push("/Users/sam/clients");
-    await call(session("d", "/Users/sam/clients/Globex/web"), "bugs.report", {
-      title: "Globex preview blank", happened: "Opened ~/clients/Globex/web/index.html",
+    await call(session("d", "/Users/sam/clients/Globex/src/web"), "bugs.report", {
+      title: "Globex preview blank", happened: "Opened ~/clients/Globex/src/web/index.html",
     });
     await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
     const saved = JSON.stringify(readyItems(APP));
