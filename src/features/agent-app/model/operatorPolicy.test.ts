@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_OPERATOR_POLICY,
   operatorProject,
+  operatorProjectClient,
   operatorProjectOn,
   operatorReach,
   operatorVerifyCommand,
   parseOperatorPolicy,
   reachableProjects,
   withCanonicalPaths,
-  withProjectOperator,
+  withProjectAccess,
   withProjectPrivate,
   withProjectRule,
-  withProjectVerifyCommand,
   type OperatorPolicy,
 } from "./operatorPolicy";
 
@@ -414,6 +414,28 @@ describe("rules on the folder a project links to", () => {
     expect(await operatorProjectOn(rules({ "/elsewhere": { operator: false } }), "/link", real)).toBe(true);
   });
 
+  it.each([
+    { verifyCommand: "npm test" },
+    { operator: false },
+    { models: { plan: [{ harness: "claude" as const, model: "claude:sonnet-5" }] } },
+  ])("keeps a project private when its first rule of its own is %j", async (change) => {
+    // Only a link to /real was made private; /real follows it until it has a rule.
+    const before = rules({ "/link": { client: true } });
+    const isClient = (policy: OperatorPolicy) => operatorProjectClient(policy, "/real", real);
+    expect(await isClient(before)).toBe(true);
+    const after = await withProjectAccess(before, "/real", change, real);
+    expect(after.projects["/real"]).toEqual({ ...change, client: true });
+    expect(await isClient(after)).toBe(true);
+  });
+
+  it("keeps the check command and the chat limit when a linked project is made private", async () => {
+    const before = rules({ "/real": { verifyCommand: "make", operator: false } });
+    const after = await withProjectAccess(before, "/link", { private: true }, real);
+    expect(await operatorProjectClient(after, "/link", real)).toBe(true);
+    expect(await operatorVerifyCommand(after, "/link", real)).toBe("make");
+    expect(await operatorProjectOn(after, "/link", real)).toBe(false);
+  });
+
   it("goes by the path as written when the folder can't be found", async () => {
     const lost = async () => Promise.reject(new Error("gone"));
     expect(await operatorProjectOn(rules({ "/link": { operator: false } }), "/link", lost)).toBe(false);
@@ -422,34 +444,56 @@ describe("rules on the folder a project links to", () => {
 
   it("switches on for good, and leaves rules that don't decide alone", async () => {
     const off = rules({ "/link": { operator: false }, "/real": { operator: false, client: true } });
-    const on = await withProjectOperator(off, "/link", true, real);
+    const on = await withProjectAccess(off, "/link", { operator: true }, real);
     expect(on.projects).toEqual({ "/real": { client: true } });
     expect(await operatorProjectOn(on, "/link", real)).toBe(true);
 
     // The real folder has its own rule, so the other link's never applies here.
     const other = rules({ "/other": { operator: false }, "/real": { operator: false, client: true } });
-    expect((await withProjectOperator(other, "/link", true, real)).projects).toEqual({
+    expect((await withProjectAccess(other, "/link", { operator: true }, real)).projects).toEqual({
       "/other": { operator: false },
       "/real": { client: true },
     });
   });
 
+  it("leaves a second folder alone when only letter case tells them apart", async () => {
+    const same = async (path: string) => path;
+    const twins = rules({ "/code/App": { operator: false }, "/code/app": { operator: false } });
+    const on = await withProjectAccess(twins, "/code/app", { operator: true }, same);
+    expect(await operatorProjectOn(on, "/code/app", same)).toBe(true);
+    expect(await operatorProjectOn(on, "/code/App", same)).toBe(false);
+
+    const checks = rules({ "/code/App": { verifyCommand: "make" }, "/code/app": { verifyCommand: "npm test" } });
+    const cleared = await withProjectAccess(checks, "/code/app", { verifyCommand: "" }, same);
+    expect(await operatorVerifyCommand(cleared, "/code/app", same)).toBeUndefined();
+    expect(await operatorVerifyCommand(cleared, "/code/App", same)).toBe("make");
+  });
+
+  it("switches one folder on when it has a rule under two spellings", async () => {
+    const disk = async (path: string) => (path.toLowerCase() === "/code/app" ? "/code/App" : path);
+    const twice = rules({ "/code/App": { operator: false }, "/code/app": { operator: false } });
+    const on = await withProjectAccess(twice, "/code/app", { operator: true }, disk);
+    expect(await operatorProjectOn(on, "/code/app", disk)).toBe(true);
+    expect(await operatorProjectOn(on, "/code/App", disk)).toBe(true);
+  });
+
   it("switches off only the project asked for", async () => {
-    const off = await withProjectOperator(rules({ "/real": { client: true } }), "/link", false, real);
+    const off = await withProjectAccess(rules({ "/real": { client: true } }), "/link", { operator: false }, real);
     expect(off.projects).toEqual({ "/link": { operator: false }, "/real": { client: true } });
   });
 
-  it("clears the check command that would really run, and sets one without touching the real folder", async () => {
-    const shared = rules({ "/real": { verifyCommand: "make", client: true } });
-    const cleared = await withProjectVerifyCommand(shared, "/link", "", real);
-    expect(cleared.projects).toEqual({ "/real": { client: true } });
-    expect(await operatorVerifyCommand(cleared, "/link", real)).toBeUndefined();
-
-    const own = await withProjectVerifyCommand(shared, "/link", "npm test", real);
+  it("sets and clears a check command without touching the real folder's", async () => {
+    const shared = rules({ "/other": { verifyCommand: "lint" }, "/real": { verifyCommand: "make", client: true } });
+    const own = await withProjectAccess(shared, "/link", { verifyCommand: "npm test" }, real);
     expect(own.projects).toEqual({ ...shared.projects, "/link": { verifyCommand: "npm test" } });
     expect(await operatorVerifyCommand(own, "/link", real)).toBe("npm test");
-    expect((await withProjectVerifyCommand(own, "/link", "", real)).projects).toEqual({
-      "/real": { client: true },
-    });
+
+    // Clearing gives no command, not the other folder's.
+    for (const before of [own, shared]) {
+      const cleared = await withProjectAccess(before, "/link", { verifyCommand: "" }, real);
+      expect(await operatorVerifyCommand(cleared, "/link", real)).toBeUndefined();
+      expect(cleared.projects).toMatchObject(shared.projects);
+      expect(await operatorProjectClient(cleared, "/link", real)).toBe(true);
+    }
   });
 });

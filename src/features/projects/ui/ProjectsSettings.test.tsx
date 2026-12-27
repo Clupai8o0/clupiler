@@ -302,7 +302,7 @@ describe("Project policy", () => {
     type("Check command", "");
     await click("Save");
     expect(input("Check command").value).toBe("");
-    expect(store.policy.projects).toEqual({});
+    expect(store.policy.projects[beta]).toEqual({ verifyCommand: "make check" });
   });
 
   it("ignores late checks for an earlier project or policy and keeps the sync answer on rejection", async () => {
@@ -385,11 +385,12 @@ describe("Project policy", () => {
 
   it("keeps changes published while a privacy edit was resolving a path", async () => {
     await render(alpha);
-    const pending = deferred<boolean>();
-    vi.spyOn(availability, "windowProjectClient").mockReturnValueOnce(pending.promise);
+    const realPath = deferred<string>();
+    vi.mocked(invoke).mockImplementationOnce(() => realPath.promise);
     await click("Private project");
+    expect(store.policy.projects).toEqual({});
     await publish({ ...store.policy, projects: { [alpha]: { verifyCommand: "make" } } });
-    await act(async () => pending.resolve(false));
+    await act(async () => realPath.resolve(alpha));
     expect(store.policy.projects[alpha]).toEqual({ client: true, verifyCommand: "make" });
   });
 });

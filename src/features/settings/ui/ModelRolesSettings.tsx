@@ -5,14 +5,15 @@ import { powerTimer } from "../../power/model/powerTimers";
 import { subscribeRoutingMeters, windowRouting } from "../../providers/model/routingMeters";
 import { ChevronDown, ChevronUp, X } from "../../../shared/ui/icons";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
-import { useOperatorPolicy } from "../../agent-app/hooks/useOperatorPolicy";
+import { useOperatorPolicy, type OperatorPolicyChange } from "../../agent-app/hooks/useOperatorPolicy";
 import {
   operatorModelRoles,
-  operatorProject,
+  withProjectAccess,
   withProjectRule,
   type OperatorPolicy,
 } from "../../agent-app/model/operatorPolicy";
-import { installedModelChoices } from "../../orchestration/model/modelAvailability";
+import { usePrivateProject } from "../../projects/hooks/usePrivateProject";
+import { installedModelChoices, windowRealPath } from "../../orchestration/model/modelAvailability";
 import {
   DEFAULT_WEIGHT,
   MODEL_ROLE_LABEL,
@@ -232,12 +233,16 @@ function usePolicyEdits() {
   const pending = useRef(0);
   const current = draft ?? saved;
 
-  const apply = (change: (policy: OperatorPolicy) => OperatorPolicy) => {
+  /** `save` is for a change that has to look something up first. */
+  const apply = (
+    change: (policy: OperatorPolicy) => OperatorPolicy,
+    save: OperatorPolicyChange = change,
+  ) => {
     if (!current) return;
     setActionError(null);
     setDraft((shown) => change(shown ?? current));
     pending.current += 1;
-    void update(change)
+    void update(save)
       .catch((failure: unknown) => {
         setActionError(`Could not save: ${errorText(failure)}`);
       })
@@ -277,6 +282,7 @@ function useRoleModels(current: OperatorPolicy | null, project?: string) {
     return () => { unsubscribe(); stop(); };
   }, []);
 
+  const isPrivate = usePrivateProject(current, project ?? null);
   const { installed, choices } = allInstalledChoices();
   const routing = windowRouting(project ?? "", Date.now(), current?.routing ?? DEFAULT_ROUTING);
   return {
@@ -285,7 +291,8 @@ function useRoleModels(current: OperatorPolicy | null, project?: string) {
     routing,
     availability: {
       installed, routing,
-      client: !!(current && project && operatorProject(current, project).client),
+      // Until it is known, only what a private project may run.
+      client: !!project && isPrivate !== false,
       quotaUntil: routing.quotaUntil,
     },
   };
@@ -402,17 +409,19 @@ export function ProjectModelRoles({ project }: { project: string }) {
   const roles = current ? operatorModelRoles(current, project) : null;
 
   const setRole = (role: ModelRole, entries: ModelRoleEntry[] | undefined) => {
-    apply((policy) => {
+    const change = (policy: OperatorPolicy) => {
       const next: ModelRoleTable = { ...operatorModelRoles(policy, project).project };
       if (entries) {
         next[role] = entries;
       } else {
         delete next[role];
       }
-      return withProjectRule(policy, project, {
-        models: Object.keys(next).length > 0 ? next : undefined,
-      });
-    });
+      return { models: Object.keys(next).length > 0 ? next : undefined };
+    };
+    apply(
+      (policy) => withProjectRule(policy, project, change(policy)),
+      (policy) => withProjectAccess(policy, project, change(policy), windowRealPath),
+    );
   };
 
   return (

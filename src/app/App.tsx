@@ -7936,6 +7936,31 @@ function Workspace({
     [activeTabId, invalidateLoadedSession, onSelectProject, persistSession, windowRuns],
   );
 
+  /** Archiving closes the project's tabs, so unsaved files are asked about first. */
+  const onRemoveProjectAsked = useCallback(
+    async (path: string, options: { purgeData: boolean }) => {
+      const files = filesInWorkspaceTabs(
+        filterTabsForProject(tabsRef.current, sessionsRef.current, path),
+      );
+      for (const dock of projectTerminalsRef.current) {
+        if (sameProjectPath(dock.projectPath, path)) files.push(...dock.pane.files);
+      }
+      const unsaved = files.some(
+        (file) => isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
+      );
+      // Deleting has its own dialog.
+      if (
+        unsaved &&
+        !options.purgeData &&
+        !(await confirmDiscardUnsaved("Archive this project with unsaved files?"))
+      ) {
+        return;
+      }
+      onRemoveProject(path, options);
+    },
+    [onRemoveProject],
+  );
+
   const onRestoreProject = useCallback(
     (path: string) => {
       setRecents(rememberRailProject(path));
@@ -18004,7 +18029,7 @@ function Workspace({
       busyProjectPaths={busyProjectPaths}
       onSelectProject={onSelectProject}
       onOpenProject={pickProject}
-      onRemoveProject={onRemoveProject}
+      onRemoveProject={onRemoveProjectAsked}
       monos={sidebarMonos}
       monoViewActive={monoCovers}
       onNew={onNew}
@@ -18662,7 +18687,7 @@ function Workspace({
                       onDeleteSession={onDeleteHistorySession}
                       onRestoreProject={onRestoreProject}
                       onArchiveProject={(path) =>
-                        onRemoveProject(path, { purgeData: false })
+                        void onRemoveProjectAsked(path, { purgeData: false })
                       }
                       onDeleteProject={(path) =>
                         onRemoveProject(path, { purgeData: true })

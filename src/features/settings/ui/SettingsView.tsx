@@ -370,6 +370,7 @@ import {
   searchSettings,
   CLASSIC_LAYOUT_HIDDEN_SETTINGS,
   INSET_LAYOUT_HIDDEN_SETTINGS,
+  SOLID_HIDDEN_SETTINGS,
   settingsSectionDescription,
   settingsSectionLabel,
   COLLAPSED_PROJECT_RAIL_MODE_DEFAULT,
@@ -543,14 +544,29 @@ export function SettingsView({
   // that page has mounted the row.
   useEffect(() => {
     if (!revealed) return;
+    const scroll = () => {
+      const row = document.getElementById(settingDomId(revealed));
+      row?.scrollIntoView?.({ block: "center" });
+      return !!row;
+    };
+    // Some rows appear only once their saved settings are read.
+    let waiting: MutationObserver | undefined;
     // A project quick action lets the project card focus itself after discovery.
-    if (!(revealed === "project-notifications" && notificationProjectPath)) {
-      document
-        .getElementById(settingDomId(revealed))
-        ?.scrollIntoView?.({ block: "center" });
+    if (
+      !(revealed === "project-notifications" && notificationProjectPath) &&
+      !scroll() &&
+      page.current
+    ) {
+      waiting = new MutationObserver(() => {
+        if (scroll()) waiting?.disconnect();
+      });
+      waiting.observe(page.current, { childList: true, subtree: true });
     }
     const timer = window.setTimeout(() => setRevealed(null), 1800);
-    return () => window.clearTimeout(timer);
+    return () => {
+      waiting?.disconnect();
+      window.clearTimeout(timer);
+    };
   }, [
     revealed,
     section,
@@ -830,9 +846,12 @@ function SettingsSearch({
       searchSettings(
         query,
         undefined,
-        insetLayout
-          ? INSET_LAYOUT_HIDDEN_SETTINGS
-          : CLASSIC_LAYOUT_HIDDEN_SETTINGS,
+        new Set([
+          ...(insetLayout
+            ? INSET_LAYOUT_HIDDEN_SETTINGS
+            : CLASSIC_LAYOUT_HIDDEN_SETTINGS),
+          ...(loadSolidTheme() ? SOLID_HIDDEN_SETTINGS : []),
+        ]),
       ),
     [query, insetLayout],
   );

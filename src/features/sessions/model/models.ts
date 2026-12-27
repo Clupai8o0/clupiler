@@ -803,9 +803,17 @@ function emitPickerVisibility() {
 export function subscribePickerVisibility(
   onStoreChange: () => void,
 ): () => void {
+  // Another window's change arrives as a storage event.
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === HIDDEN_PICKER_PROVIDERS_KEY || event.key === null) {
+      emitPickerVisibility();
+    }
+  };
   pickerVisibilityListeners.add(onStoreChange);
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
     pickerVisibilityListeners.delete(onStoreChange);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
   };
 }
 

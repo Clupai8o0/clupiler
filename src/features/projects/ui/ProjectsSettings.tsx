@@ -10,10 +10,9 @@ import {
   type OperatorPolicyChange,
 } from "../../agent-app/hooks/useOperatorPolicy";
 import {
-  withProjectOperator,
-  withProjectPrivate,
-  withProjectVerifyCommand,
+  withProjectAccess,
   type OperatorPolicy,
+  type ProjectAccessChange,
 } from "../../agent-app/model/operatorPolicy";
 import { remoteProjectFor } from "../../connections/model/remoteProjects";
 import { windowProjectClient, windowRealPath } from "../../orchestration/model/modelAvailability";
@@ -84,10 +83,10 @@ function useProjectPolicy() {
     }
   };
 
-  const setPrivate = (path: string, on: boolean) =>
-    apply((current) => withProjectPrivate(current, path, on, windowProjectClient));
+  const setAccess = (path: string, change: ProjectAccessChange) =>
+    apply((current) => withProjectAccess(current, path, change, windowRealPath));
 
-  return { policy, apply, setPrivate, error: actionError ?? error, setActionError };
+  return { policy, apply, setAccess, error: actionError ?? error, setActionError };
 }
 
 /**
@@ -313,7 +312,7 @@ type ProjectInfo = { look: ProjectLook; pinned: boolean; settings: ProjectPolicy
 
 function ProjectRow({ look, pinned, settings, onOpen }: ProjectInfo & { onOpen: (path: string) => void }) {
   const { path, name } = look;
-  const { policy, setPrivate } = settings;
+  const { policy, setAccess } = settings;
   const isPrivate = usePrivateProject(policy, path);
   const access = useProjectAccess(policy, path);
   const badges = [
@@ -365,7 +364,7 @@ function ProjectRow({ look, pinned, settings, onOpen }: ProjectInfo & { onOpen: 
           label={`Private: ${name}`}
           on={isPrivate}
           error={settings.error}
-          onChange={(on) => setPrivate(path, on)}
+          onChange={(on) => setAccess(path, { private: on })}
         />
       </div>
     </Row>
@@ -484,7 +483,7 @@ function ProjectDetail({
 }
 
 function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectPolicy }) {
-  const { policy, apply, setPrivate } = settings;
+  const { policy, setAccess } = settings;
   const isPrivate = usePrivateProject(policy, path);
   const access = useProjectAccess(policy, path);
   const folder = usePrivateFolder(policy, path, isPrivate);
@@ -503,7 +502,7 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
           label="Private project"
           on={isPrivate}
           error={settings.error}
-          onChange={(on) => setPrivate(path, on)}
+          onChange={(on) => setAccess(path, { private: on })}
         />
       </Row>
       <Row
@@ -519,9 +518,7 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
           label="Let chats run other chats"
           on={access && access.operator}
           error={settings.error}
-          onChange={(on) =>
-            apply((current) => withProjectOperator(current, path, on, windowRealPath))
-          }
+          onChange={(operator) => setAccess(path, { operator })}
         />
       </Row>
       <Row
@@ -540,7 +537,7 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
 }
 
 function CheckCommand({ path, settings }: { path: string; settings: ProjectPolicy }) {
-  const { policy, apply } = settings;
+  const { policy, setAccess } = settings;
   const access = useProjectAccess(policy, path);
   const saved = access?.verifyCommand ?? "";
   const [draft, setDraft] = useState<string | null>(null);
@@ -551,9 +548,7 @@ function CheckCommand({ path, settings }: { path: string; settings: ProjectPolic
   const save = async () => {
     if (!access || saving || tooLong || value === saved) return;
     setSaving(true);
-    const success = await apply((current) =>
-      withProjectVerifyCommand(current, path, command, windowRealPath),
-    );
+    const success = await setAccess(path, { verifyCommand: command });
     if (success) setDraft((text) => (text === value ? null : text));
     setSaving(false);
   };

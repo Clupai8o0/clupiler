@@ -5,8 +5,8 @@ import { refreshHarnessCatalogs } from "../../../integrations/harness/core/regis
 import { LAYER } from "../../../shared/lib/layers";
 import { projectName } from "../../../shared/lib/paths";
 import { X } from "../../../shared/ui/icons";
-import { operatorProject, type OperatorPolicy } from "../../agent-app/model/operatorPolicy";
-import { windowModelAvailability, windowProjectClient } from "../../orchestration/model/modelAvailability";
+import type { OperatorPolicy } from "../../agent-app/model/operatorPolicy";
+import { windowModelAvailability } from "../../orchestration/model/modelAvailability";
 import {
   projectModelRows,
   type ProjectModelRow,
@@ -14,6 +14,7 @@ import {
 import { modelsFor } from "../../sessions/model/models";
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
+import { usePrivateProject } from "../hooks/usePrivateProject";
 
 type Props = {
   path: string;
@@ -34,17 +35,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
   const uid = useId();
   const titleId = `${uid}-title`;
 
-  // The path as written first, then its real location (symlinks resolved).
-  const [client, setClient] = useState(() => operatorProject(policy, path).client);
-  useEffect(() => {
-    let live = true;
-    void windowProjectClient(policy, path).then((value) => {
-      if (live) setClient(value);
-    });
-    return () => {
-      live = false;
-    };
-  }, [policy, path]);
+  const client = usePrivateProject(policy, path);
 
   const [, setCatalogsRead] = useState(0);
 
@@ -112,7 +103,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
       name: model.name,
     })),
   }));
-  const availability = windowModelAvailability(path, client);
+  const availability = windowModelAvailability(path, client ?? true);
   const rows = projectModelRows(all, availability);
 
   const groups: {
@@ -159,7 +150,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
             </h2>
             <p className="mt-1 text-[12px] leading-snug text-content/55">
               {displayName}
-              {availability.client
+              {client
                 ? " · Private project: only Claude Code and Codex can run here."
                 : ""}
             </p>
@@ -176,7 +167,11 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-none pr-1">
-          {groups.map((group) => (
+          {client === null ? (
+            <p role="status" className="px-1 text-[12px] text-content/50">
+              Checking what this project allows…
+            </p>
+          ) : groups.map((group) => (
             <section key={group.harness} className="space-y-1">
               <div className="flex items-center gap-2 px-1">
                 <HarnessIcon

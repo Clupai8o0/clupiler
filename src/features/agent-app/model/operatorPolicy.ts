@@ -493,22 +493,22 @@ export async function withProjectPrivate(
   );
 }
 
-/**
- * The keys whose rules reach this project through its real location, in the
- * order the walls try them: the real folder's own, then other links to it.
- */
+type Canonical = (path: string) => Promise<string>;
+
+/** The keys whose rules reach this project through its real location, in stored order. */
 async function linkedRuleKeys(
   policy: OperatorPolicy,
   path: string,
-  canonical: (path: string) => Promise<string>,
+  canonical: Canonical,
 ): Promise<string[]> {
   const real = (at: string) =>
     canonical(at)
       .catch(() => at)
       .then((found) => pathKey(found).toLowerCase());
-  const keys = Object.keys(policy.projects).sort();
+  const keys = Object.keys(policy.projects);
   const [target, ...targets] = await Promise.all([path, ...keys].map(real));
   const linked = keys.filter((_, index) => targets[index] === target);
+  // The walls take the real folder's own rule before another link's.
   const own = linked.filter((key) => key.toLowerCase() === target);
   return [...own, ...linked.filter((key) => !own.includes(key))];
 }
@@ -520,7 +520,7 @@ async function linkedRuleKeys(
 export async function operatorProjectOn(
   policy: OperatorPolicy,
   path: string,
-  canonical: (path: string) => Promise<string>,
+  canonical: Canonical,
 ): Promise<boolean> {
   if (!operatorProject(policy, path).operator) return false;
   try {
@@ -534,43 +534,99 @@ export async function operatorProjectOn(
   }
 }
 
+/** A rule that says nothing new, so that no other folder's rule applies here. */
+function withPlainRule(policy: OperatorPolicy, key: string): OperatorPolicy {
+  return { ...policy, projects: { ...policy.projects, [key]: { operator: true } } };
+}
+
 /**
- * A copy of the policy with "Let chats run other chats" switched for a
- * project. Switching on also clears a rule on the folder it links to, because
- * that one would keep it off.
+ * Lets a project's rule go back to "on". A rule left empty stays while another
+ * letter case of the path has one: that can be another folder, and its rule
+ * would otherwise take over here.
  */
-export async function withProjectOperator(
+function withOperatorCleared(policy: OperatorPolicy, path: string): OperatorPolicy {
+  const key = pathKey(path);
+  const next = withProjectRule(policy, path, { operator: undefined });
+  return policy.projects[key] && !next.projects[key] && spellings(next, path).length
+    ? withPlainRule(next, key)
+    : next;
+}
+
+/** Switching on also clears the rule behind a link, which would keep it off. */
+async function withOperator(
   policy: OperatorPolicy,
   path: string,
   on: boolean,
-  canonical: (path: string) => Promise<string>,
+  canonical: Canonical,
 ): Promise<OperatorPolicy> {
-  let next = withProjectRule(policy, path, { operator: on ? undefined : false });
-  if (!on) return next;
+  if (!on) return withProjectRule(policy, path, { operator: false });
+  let next = withOperatorCleared(policy, path);
   for (const key of await linkedRuleKeys(next, path, canonical)) {
     if (await operatorProjectOn(next, path, canonical)) break;
-    next = withProjectRule(next, key, { operator: undefined });
+    next = withOperatorCleared(next, key);
   }
   return next;
 }
 
 /**
- * A copy of the policy with a project's check command set, or cleared when
- * empty. Clearing also clears one that comes from the folder it links to.
+ * With no command of its own a project runs the one behind a link. Clearing it
+ * leaves that folder's alone: a rule here wins, even one without a command.
  */
-export async function withProjectVerifyCommand(
+async function withVerifyCommand(
   policy: OperatorPolicy,
   path: string,
   command: string,
-  canonical: (path: string) => Promise<string>,
+  canonical: Canonical,
 ): Promise<OperatorPolicy> {
-  let next = withProjectRule(policy, path, { verifyCommand: command || undefined });
-  if (command) return next;
-  for (const key of await linkedRuleKeys(next, path, canonical)) {
-    if (!(await operatorVerifyCommand(next, path, canonical))) break;
-    next = withProjectRule(next, key, { verifyCommand: undefined });
-  }
-  return next;
+  if (command) return withProjectRule(policy, path, { verifyCommand: command });
+  const next = withProjectRule(policy, path, { verifyCommand: undefined });
+  return (await operatorVerifyCommand(next, path, canonical))
+    ? withPlainRule(next, pathKey(path))
+    : next;
+}
+
+/** What a person can change about one project. */
+export type ProjectAccessChange =
+  | { private: boolean }
+  | { operator: boolean }
+  | { verifyCommand: string }
+  | { models: ModelRoleTable | undefined };
+
+/**
+ * A copy of the policy with one thing changed for a project, and nothing else.
+ * A project can follow the rule of a folder it links to, or that links to it.
+ * Its first rule of its own hides that one, so whatever would be lost with it
+ * (being private, above all) is written into the new rule.
+ */
+export async function withProjectAccess(
+  policy: OperatorPolicy,
+  path: string,
+  change: ProjectAccessChange,
+  canonical: Canonical,
+): Promise<OperatorPolicy> {
+  const isClient = (at: OperatorPolicy, project: string) =>
+    operatorProjectClient(at, project, canonical);
+  const next =
+    "private" in change
+      ? await withProjectPrivate(policy, path, change.private, isClient)
+      : "operator" in change
+        ? await withOperator(policy, path, change.operator, canonical)
+        : "verifyCommand" in change
+          ? await withVerifyCommand(policy, path, change.verifyCommand, canonical)
+          : withProjectRule(policy, path, change);
+
+  const effective = (at: OperatorPolicy) =>
+    Promise.all([
+      isClient(at, path),
+      operatorProjectOn(at, path, canonical),
+      operatorVerifyCommand(at, path, canonical),
+    ]);
+  const [was, now] = await Promise.all([effective(policy), effective(next)]);
+  const keep: Partial<OperatorProjectRule> = {};
+  if (!("private" in change) && was[0] !== now[0]) keep.client = was[0];
+  if (!("operator" in change) && was[1] !== now[1]) keep.operator = was[1];
+  if (!("verifyCommand" in change) && was[2] !== now[2]) keep.verifyCommand = was[2];
+  return Object.keys(keep).length ? withProjectRule(next, path, keep) : next;
 }
 
 // Re-exported so callers and tests use the same path comparison.

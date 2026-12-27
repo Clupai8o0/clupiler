@@ -12,8 +12,8 @@ export type OperatorPolicyState = {
   error: string | null;
   /**
    * Changes the saved file, starting from what it holds now. Rejects when the
-   * save fails; the last good policy stays in `policy`. Return the policy
-   * unchanged to skip the write.
+   * save fails; `policy` then holds what the file says, or null when it can't
+   * be read. Return the policy unchanged to skip the write.
    */
   update(change: OperatorPolicyChange): Promise<OperatorPolicy>;
 };
@@ -54,7 +54,10 @@ export function useOperatorPolicy(): OperatorPolicyState {
 
   useEffect(() => {
     let active = true;
+    let latest = 0;
     const read = () => {
+      // Answers can arrive out of order; only the newest read counts.
+      const turn = ++latest;
       let pending: Promise<OperatorPolicy>;
       try {
         pending = loadOperatorPolicy();
@@ -63,13 +66,13 @@ export function useOperatorPolicy(): OperatorPolicyState {
       }
       pending.then(
         (next) => {
-          if (active) {
+          if (active && turn === latest) {
             setPolicy(next);
             setError(null);
           }
         },
         (failure: unknown) => {
-          if (active) {
+          if (active && turn === latest) {
             // An old answer could show a private project as open.
             setPolicy(null);
             setError(errorText(failure));
@@ -92,6 +95,9 @@ export function useOperatorPolicy(): OperatorPolicyState {
       setError(null);
       return next;
     } catch (failure) {
+      // After a failed save the rules are still known. When reading them is
+      // what failed they are not, and old ones could show a private project as open.
+      await loadOperatorPolicy().then(setPolicy, () => setPolicy(null));
       setError(errorText(failure));
       throw failure;
     }

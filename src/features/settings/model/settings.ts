@@ -854,6 +854,19 @@ export const CLASSIC_LAYOUT_HIDDEN_SETTINGS: ReadonlySet<string> = new Set([
   "inset-glass",
 ]);
 
+/** Appearance rows with nothing to change while Solid paints every area. */
+export const SOLID_HIDDEN_SETTINGS: ReadonlySet<string> = new Set([
+  "workspace-theme",
+  "inset-glass",
+  "accent-color",
+  "hue",
+  "saturation",
+  "dark-lightness",
+  "sidebar-opacity",
+  "blur",
+  "main-pane-glass",
+]);
+
 /** Individual settings first, then whole sections, so a row wins its own name. */
 export function searchSettings(
   query: string,

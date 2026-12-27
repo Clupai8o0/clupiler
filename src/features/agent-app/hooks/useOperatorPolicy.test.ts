@@ -92,6 +92,33 @@ it("keeps the last good policy and exposes the error when a save fails", async (
   expect(state.error).toBe("disk full");
 });
 
+it("ignores an older read that answers after a newer one", async () => {
+  let older!: (policy: OperatorPolicy) => void;
+  vi.mocked(loadOperatorPolicy)
+    .mockReturnValueOnce(new Promise((resolve) => { older = resolve; }))
+    .mockResolvedValueOnce(SECOND);
+  await act(async () => {
+    for (const listener of store.listeners) {
+      listener();
+      listener();
+    }
+  });
+  expect(state.policy).toBe(SECOND);
+  await act(async () => older(FIRST));
+  expect(state.policy).toBe(SECOND);
+});
+
+it("drops the policy when a change finds the file unreadable", async () => {
+  vi.mocked(loadOperatorPolicy)
+    .mockRejectedValueOnce(new Error("unreadable policy"))
+    .mockRejectedValueOnce(new Error("unreadable policy"));
+  await act(async () => {
+    await expect(state.update((policy) => ({ ...policy, clientFolders: ["/x"] }))).rejects.toThrow("unreadable");
+  });
+  expect(state.policy).toBeNull();
+  expect(state.error).toBe("unreadable policy");
+});
+
 it("takes the saved policy and clears the error", async () => {
   await act(async () => state.update(() => SECOND));
   expect(state.policy).toBe(SECOND);

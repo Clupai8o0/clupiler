@@ -11,6 +11,7 @@ import {
   CLASSIC_LAYOUT_HIDDEN_SETTINGS,
   INSET_LAYOUT_HIDDEN_SETTINGS,
   SETTINGS_SECTIONS,
+  SOLID_HIDDEN_SETTINGS,
   loadNotesPreference,
   searchSettings,
   type SettingsSectionId,
@@ -26,6 +27,7 @@ import {
   setCachedRateLimits,
 } from "../../providers/model/rateLimitsCache";
 import { loadProjectProviderSettings } from "../../sessions/model/projectProviders";
+import { loadOperatorPolicy } from "../../agent-app/data/operatorPolicyStore";
 import { forceAllFeaturesOn } from "../../switches/model/featureSwitches";
 import { handoffContextMark } from "../../sessions/model/freshHandoff";
 import {
@@ -1296,6 +1298,52 @@ describe("settings search", () => {
     expect(localStorage.getItem("monocode.keybindingOverrides")).toBeNull();
   });
 
+  it("leaves out what Solid replaces, and only that", async () => {
+    const hidden = loadInsetLayout()
+      ? INSET_LAYOUT_HIDDEN_SETTINGS
+      : CLASSIC_LAYOUT_HIDDEN_SETTINGS;
+    await render("appearance");
+    const before = renderedSettingIds();
+    await type("accent color");
+    expect(options().map((item) => item.textContent)).toContain("Accent colorAppearance");
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    localStorage.setItem("monocode.solidTheme", "1");
+    await render("appearance");
+    const gone = before.filter((id) => !renderedSettingIds().includes(id));
+    expect(gone.sort()).toEqual(
+      [...SOLID_HIDDEN_SETTINGS].filter((id) => !hidden.has(id)).sort(),
+    );
+    await type("accent color");
+    expect(options().map((item) => item.textContent)).not.toContain("Accent colorAppearance");
+  });
+
+  it("scrolls to a row that appears only once its settings are read", async () => {
+    const rest = vi.mocked(invoke).getMockImplementation()!;
+    let load!: (text: string | null) => void;
+    const file = new Promise<string | null>((resolve) => { load = resolve; });
+    // A failed read empties the store's cache, so the page has to read again.
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("unreadable"));
+    await loadOperatorPolicy({ fresh: true }).catch(() => undefined);
+    vi.mocked(invoke).mockImplementation(async (command, args) =>
+      command === "operator_policy_load" ? file : rest(command, args));
+    const scrolled: string[] = [];
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(function (this: HTMLElement) { scrolled.push(this.id); });
+
+    await render("models");
+    await type("models for each job");
+    await act(async () => options()[0]!.click());
+    expect(container.querySelector("#setting-role-models")).toBeNull();
+    expect(scrolled).not.toContain("setting-role-models");
+
+    await act(async () => load(null));
+    await vi.waitFor(() => expect(scrolled).toContain("setting-role-models"));
+    scroll.mockRestore();
+  });
+
   it("reveals a setting on the current page", async () => {
     await render("general");
     await type("format on save");
@@ -1386,6 +1434,23 @@ describe("alert switches", () => {
       }
     });
     expect([on("Sounds"), on("Banners")]).toEqual(["false", "true"]);
+  });
+});
+
+describe("agents hidden from the picker", () => {
+  it("follow a change saved in another window", async () => {
+    await render("providers");
+    const shown = () =>
+      container
+        .querySelector('[aria-label="Show Cursor in the model picker"]')
+        ?.getAttribute("aria-checked");
+    expect(shown()).toBe("true");
+    act(() => {
+      const key = "monocode.hiddenPickerProviders";
+      localStorage.setItem(key, JSON.stringify(["cursor"]));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(shown()).toBe("false");
   });
 });
 

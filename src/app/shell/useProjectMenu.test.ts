@@ -12,6 +12,7 @@ import {
   projectChatsUseWorktrees,
 } from "../../features/sessions/model/projectProviders";
 import { OPEN_PROJECT_SETTINGS_EVENT } from "../../features/projects/model/projectSettingsOpen";
+import { invoke } from "@tauri-apps/api/core";
 import { useProjectMenu } from "./useProjectMenu";
 
 const store = vi.hoisted(() => ({
@@ -315,5 +316,30 @@ describe("What can run here dialog", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(document.querySelector("[data-project-models-dialog]")).toBeNull();
+  });
+
+  it("lists nothing until it knows whether the project is private", async () => {
+    await openMenu(PERSONAL_APP);
+    const answers: (() => void)[] = [];
+    const rest = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) =>
+      command === "operator_path_canonical"
+        ? new Promise<string>((resolve) => {
+            answers.push(() => resolve((args as { path: string }).path));
+          })
+        : rest(command, args));
+    try {
+      await act(async () => item("What can run here…").click());
+      const dialog = document.querySelector("[data-project-models-dialog]")!;
+      expect(dialog.textContent).toContain("Checking what this project allows…");
+      expect(dialog.querySelector("section")).toBeNull();
+
+      await act(async () => answers.splice(0).forEach((answer) => answer()));
+      await flush();
+      expect(dialog.textContent).not.toContain("Checking");
+      expect(dialog.querySelector("section")).not.toBeNull();
+    } finally {
+      vi.mocked(invoke).mockImplementation(rest);
+    }
   });
 });

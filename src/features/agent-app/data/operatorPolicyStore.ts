@@ -133,7 +133,13 @@ export function loadOperatorPolicy(
           rememberRouting(policy);
         }
       },
-      (error) => { if (generation === seen) rememberError(error); },
+      (error) => {
+        if (generation === seen) {
+          // Whatever was read before is no longer known to be true.
+          cache = undefined;
+          rememberError(error);
+        }
+      },
     );
     return pending;
   }

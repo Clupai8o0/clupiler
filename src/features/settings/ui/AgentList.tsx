@@ -42,6 +42,7 @@ import {
   defaultModelId,
   firstEnabledHarness,
   getModelSnapshot,
+  getPickerVisibilitySnapshot,
   hasLiveCatalog,
   loadDefaultModels,
   loadHiddenPickerProviders,
@@ -55,6 +56,7 @@ import {
   saveNewChatModelMode,
   savePickerProviderVisible,
   subscribeModels,
+  subscribePickerVisibility,
 } from "../../sessions/model/models";
 import {
   loadProjectProviderSettings,
@@ -92,9 +94,12 @@ export function AgentList({ project = null }: { project?: string | null }) {
   const [choice, setChoice] = useState(loadLastModelChoice);
   const [newChatMode, setNewChatMode] = useState(loadNewChatModelMode);
   const [defaultModels, setDefaultModels] = useState(loadDefaultModels);
-  const [hiddenGlobally, setHiddenGlobally] = useState(
-    loadHiddenPickerProviders,
+  useSyncExternalStore(
+    subscribePickerVisibility,
+    getPickerVisibilitySnapshot,
+    getPickerVisibilitySnapshot,
   );
+  const hiddenGlobally = loadHiddenPickerProviders();
 
   useEffect(() => {
     void probeHarnessAvailability();
@@ -157,11 +162,6 @@ export function AgentList({ project = null }: { project?: string | null }) {
       return;
     }
     savePickerProviderVisible(harness, visible);
-    setHiddenGlobally((prev) =>
-      visible
-        ? prev.filter((id) => id !== harness)
-        : [...new Set([...prev, harness])],
-    );
   };
 
   return (

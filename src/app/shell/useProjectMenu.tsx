@@ -3,7 +3,7 @@ import { openProjectHome } from "../../features/projectHome/model/homeOpen";
 import { openProjectSettings } from "../../features/projects/model/projectSettingsOpen";
 import { usePrivateProject } from "../../features/projects/hooks/usePrivateProject";
 import { useProjectAccess } from "../../features/projects/hooks/useProjectAccess";
-import { windowProjectClient, windowRealPath } from "../../features/orchestration/model/modelAvailability";
+import { windowRealPath } from "../../features/orchestration/model/modelAvailability";
 import {
   AppWindow,
   Archive,
@@ -99,9 +99,7 @@ import {
   type OperatorPolicyChange,
 } from "../../features/agent-app/hooks/useOperatorPolicy";
 import {
-  withProjectOperator,
-  withProjectPrivate,
-  withProjectVerifyCommand,
+  withProjectAccess,
 } from "../../features/agent-app/model/operatorPolicy";
 import { VerifyCommandForm } from "./VerifyCommandForm";
 
@@ -504,13 +502,13 @@ export function useProjectMenu({
     } else if (action === "operator-client") {
       if (menuPrivate === null) return false;
       saveOperatorRule((policy) =>
-        withProjectPrivate(policy, path, !menuPrivate, windowProjectClient),
+        withProjectAccess(policy, path, { private: !menuPrivate }, windowRealPath),
       );
       return false;
     } else if (action === "operator-access") {
       if (!access) return false;
       saveOperatorRule((policy) =>
-        withProjectOperator(policy, path, !access.operator, windowRealPath),
+        withProjectAccess(policy, path, { operator: !access.operator }, windowRealPath),
       );
       return false;
     } else if (action === "operator-verify") {
@@ -745,7 +743,7 @@ export function useProjectMenu({
             onCancel={closeVerifyMenu}
             onSave={async (command) => {
               await operatorPolicy.update((policy) =>
-                withProjectVerifyCommand(policy, verifyMenu.path, command, windowRealPath),
+                withProjectAccess(policy, verifyMenu.path, { verifyCommand: command }, windowRealPath),
               );
               closeVerifyMenu();
             }}
