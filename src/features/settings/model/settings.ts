@@ -19,6 +19,7 @@ import {
   FEATURES,
   isFeatureOn,
   isInboxIntegrationEnabled,
+  type FeatureId,
 } from "../../switches/model/featureSwitches";
 import type { InboxProvider } from "../../inbox/model/githubTasks";
 
@@ -37,30 +38,37 @@ const SECTION_KEY = "monocode.settingsSection";
 
 export type SettingsSectionId =
   | "general"
-  | "features"
-  | "connections"
-  | "sync"
+  | "notifications"
   | "appearance"
-  | "learn"
-  | "keybindings"
   | "chat"
-  | "providers"
-  | "mcp"
-  | "skills"
-  | "monos"
-  | "operator"
-  | "models"
-  | "inbox"
+  | "keybindings"
+  | "learn"
+  | "features"
+  | "projects"
   | "worktrees"
-  | "archive";
+  | "archive"
+  | "providers"
+  | "models"
+  | "monos"
+  | "skills"
+  | "mcp"
+  | "connections"
+  | "inbox";
+
+/** Pages that were folded into another one, so a saved page still opens. */
+const RETIRED_SECTIONS: Record<string, SettingsSectionId> = {
+  operator: "projects",
+  sync: "connections",
+};
 
 /** Rail buckets. Sections list in order under their group label. */
-export type SettingsGroupId = "app" | "agents" | "workspace";
+export type SettingsGroupId = "basics" | "projects" | "agents" | "connections";
 
 export const SETTINGS_GROUPS: { id: SettingsGroupId; label: string }[] = [
-  { id: "app", label: "App" },
+  { id: "basics", label: "Basics" },
+  { id: "projects", label: "Your work" },
   { id: "agents", label: "Agents" },
-  { id: "workspace", label: "Workspace" },
+  { id: "connections", label: "Connections" },
 ];
 
 export type SettingsSection = {
@@ -75,141 +83,131 @@ export type SettingsSection = {
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   {
     id: "general",
-    group: "app",
+    group: "basics",
     label: "General",
     description:
-      "The build you are running, how MonoCode reaches you, and the panels it shows.",
-    keywords: "version update sounds notifications notes rail",
+      "Your version, how files open and save, and how the app behaves.",
+    keywords: "version update files editor autosave power tray import move in",
   },
   {
-    id: "features",
-    group: "app",
-    label: "Features",
-    description:
-      "Turn optional providers, integrations, and workspace panels on or off without rebuilding.",
-    keywords:
-      "toggle switch provider integration inbox notes automations reminders devin",
-  },
-  {
-    id: "connections",
-    group: "app",
-    label: "Connections",
-    description:
-      "Run agents on your other machines, and pair your phone with this desktop.",
-    keywords:
-      "ssh remote host machine server environment always on mobile phone iphone qr pair router",
-  },
-  {
-    id: "sync",
-    group: "app",
-    label: "Sync",
-    description:
-      "Share your Monos, their instructions, project pins, groups, and preferences across desktops.",
-    keywords: "hub machines devices profile",
+    id: "notifications",
+    group: "basics",
+    label: "Notifications",
+    description: "When MonoCode plays a sound or sends you an alert.",
+    keywords: "sounds alerts mute ring banner reminder",
   },
   {
     id: "appearance",
-    group: "app",
+    group: "basics",
     label: "Appearance",
-    description:
-      "Theme, tint, translucency, workspace layout, and conversation backgrounds.",
+    description: "Theme, colors, layout and chat backgrounds.",
     keywords:
       "theme dark light color accent glass blur zoom scale wallpaper rail sidebar",
   },
   {
-    id: "learn",
-    group: "app",
-    label: "Learn",
-    description: "Courses, card reviews, Pattern Rush and your companion.",
-    keywords: "folder study packs buddy pixel seasonal looks talks room new cards",
+    id: "chat",
+    group: "basics",
+    label: "Chat",
+    description: "How chats read, and what happens when you send a message.",
+    keywords: "transcript composer prompt message follow-up hand off",
   },
   {
     id: "keybindings",
-    group: "app",
-    label: "Keybindings",
-    description:
-      "Every shortcut the workspace handles, from the app menu and the key handler.",
-    keywords: "shortcut hotkey keyboard binding",
+    group: "basics",
+    label: "Shortcuts",
+    description: "Every keyboard shortcut. Click one to change it.",
+    keywords: "keybindings hotkey keyboard binding",
   },
   {
-    id: "chat",
-    group: "agents",
-    label: "Chat",
-    description:
-      "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open.",
+    id: "learn",
+    group: "basics",
+    label: "Learn",
+    description: "Courses, card reviews, Pattern Rush and your companion.",
     keywords:
-      "transcript composer prompt message diff review layout format save editor",
+      "folder study packs buddy pixel seasonal looks talks room new cards",
+  },
+  {
+    id: "features",
+    group: "basics",
+    label: "Features",
+    description: "Turn whole parts of MonoCode on or off.",
+    keywords:
+      "toggle switch provider integration inbox notes automations reminders devin",
+  },
+  {
+    id: "projects",
+    group: "projects",
+    label: "Projects",
+    description: "Make a project private, and choose how agents work in it.",
+    keywords: "private client operator wall project folder permissions",
+  },
+  {
+    id: "worktrees",
+    group: "projects",
+    label: "Worktrees",
+    description: "Extra copies of a project's code, so chats don't clash.",
+    keywords: "git branch worktree working copy project create delete",
+  },
+  {
+    id: "archive",
+    group: "projects",
+    label: "Archive",
+    description: "Projects and chats you have put away.",
+    keywords: "archived restore delete hidden",
   },
   {
     id: "providers",
     group: "agents",
-    label: "Providers",
-    description:
-      "Provider accounts, agent CLIs MonoCode can drive, and the model new sessions start with.",
+    label: "Accounts and agents",
+    description: "Sign in to your accounts and pick which agents you use.",
     keywords:
-      "account sign in login model harness claude codex gemini cli default hooks",
-  },
-  {
-    id: "mcp",
-    group: "agents",
-    label: "MCP",
-    description:
-      "Find MCP servers across providers and manage their connections.",
-    keywords:
-      "tools servers connections oauth authenticate login claude codex cursor opencode",
-  },
-  {
-    id: "skills",
-    group: "agents",
-    label: "Skills",
-    description:
-      "Discover and manage file skills from project, personal, and harness folders.",
-    keywords: "skill instructions prompt",
-  },
-  {
-    id: "monos",
-    group: "agents",
-    label: "Monos",
-    description:
-      "The resident agent beside your tabs, and which projects have one.",
-    keywords: "mono resident agent mascot claim project title bar",
-  },
-  {
-    id: "operator",
-    group: "agents",
-    label: "Operator",
-    description: "Which sessions can see and message each other.",
-    keywords: "client, wall, verify, operator, sessions",
+      "providers account sign in login model harness claude codex gemini cli default hooks",
   },
   {
     id: "models",
     group: "agents",
     label: "Models and roles",
-    description: "Which models run each role, globally or for this project.",
-    keywords: "models roles weight lead frontend backend tests reviewer",
+    description: "Which model does which kind of work, and when to switch.",
+    keywords: "models roles weight lead frontend backend tests reviewer usage",
+  },
+  {
+    id: "monos",
+    group: "agents",
+    label: "Monos",
+    description: "Your own agents, which live beside your projects.",
+    keywords: "mono resident agent mascot claim project title bar",
+  },
+  {
+    id: "skills",
+    group: "agents",
+    label: "Skills",
+    description: "Saved instructions your agents can use.",
+    keywords: "skill instructions prompt",
+  },
+  {
+    id: "mcp",
+    group: "agents",
+    label: "Tools (MCP)",
+    description:
+      "Extra tools for your agents, and outside agents that can use MonoCode.",
+    keywords:
+      "tools servers connections oauth authenticate login claude codex cursor opencode",
+  },
+  {
+    id: "connections",
+    group: "connections",
+    label: "Devices",
+    description: "Your other computers and phones, and what they share.",
+    keywords:
+      "connections ssh remote host machine server environment always on mobile phone iphone qr pair router sync hub desktop",
   },
   {
     id: "inbox",
-    group: "workspace",
-    label: "Inbox",
-    description:
-      "Manage Inbox services and notification preferences for each project.",
+    group: "connections",
+    label: "Services",
+    description: "Connect GitHub, GitLab, Azure DevOps, Jira and Linear.",
     keywords:
-      "github gitlab linear jira atlassian azure devops connect token integration",
-  },
-  {
-    id: "archive",
-    group: "workspace",
-    label: "Archive",
-    description: "Projects and conversations you have archived.",
-    keywords: "archived restore delete hidden",
-  },
-  {
-    id: "worktrees",
-    group: "workspace",
-    label: "Worktrees",
-    description: "Manage additional worktrees for each project.",
-    keywords: "git branch worktree working copy project create delete",
+      "inbox github gitlab linear jira atlassian azure devops connect token integration",
   },
 ];
 
@@ -242,6 +240,8 @@ export type SettingsEntry = {
   section: SettingsSectionId;
   label: string;
   keywords?: string;
+  /** The row is only there while this part of the app is on. */
+  feature?: FeatureId;
 };
 
 export const SETTINGS_INDEX: SettingsEntry[] = [
@@ -265,9 +265,9 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   },
   {
     id: "profile-sync",
-    section: "sync",
-    label: "Sync now",
-    keywords: "paired hub last synced devices",
+    section: "connections",
+    label: "Sync",
+    keywords: "sync now paired hub last synced devices desktop profile share monos pins",
   },
   {
     id: "mcp-access",
@@ -301,6 +301,126 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "mono reset soul name projects sessions sidebar visibility hidden show",
   },
   {
+    id: "project-list",
+    section: "projects",
+    label: "Your projects",
+    keywords: "private client project settings list permissions",
+  },
+  {
+    id: "private-folders",
+    section: "projects",
+    label: "Private folders",
+    keywords: "client folders operator wall every project inside",
+  },
+  {
+    id: "project-private",
+    section: "projects",
+    label: "Private project",
+    keywords: "client project hide confidential sensitive wall secret",
+  },
+  {
+    id: "project-operator",
+    section: "projects",
+    label: "Let chats run other chats",
+    keywords: "operator sessions message read other chats",
+  },
+  {
+    id: "project-full-access",
+    section: "projects",
+    label: "Full access for new chats",
+    keywords: "permissions approve approvals ask first commands",
+  },
+  {
+    id: "project-own-copy",
+    section: "projects",
+    label: "Own copy of the code per chat",
+    keywords: "git worktree per chat isolated branch",
+  },
+  {
+    id: "project-verify",
+    section: "projects",
+    label: "Check command",
+    keywords: "verify command tests done worker npm test",
+  },
+  {
+    id: "project-models",
+    section: "projects",
+    label: "What can run here",
+    keywords: "models allowed blocked project",
+  },
+  {
+    id: "project-agents",
+    section: "projects",
+    label: "Agents in this project",
+    keywords: "default agent model picker provider project",
+  },
+  {
+    id: "project-roles",
+    section: "projects",
+    label: "Models for this project",
+    keywords: "roles weight lead frontend backend tests reviewer override",
+  },
+  {
+    id: "project-alerts",
+    section: "projects",
+    label: "Notifications for this project",
+    keywords: "mute sounds banners project",
+  },
+  {
+    id: "project-name",
+    section: "projects",
+    label: "Project name",
+    keywords: "rename label",
+  },
+  {
+    id: "project-icon",
+    section: "projects",
+    label: "Project icon",
+    keywords: "logo picture mascot",
+  },
+  {
+    id: "project-color",
+    section: "projects",
+    label: "Project color",
+    keywords: "colour tint",
+  },
+  {
+    id: "project-background",
+    section: "projects",
+    label: "Project background",
+    keywords: "wallpaper image picture",
+  },
+  {
+    id: "project-group",
+    section: "projects",
+    label: "Project group",
+    keywords: "folder group sort",
+  },
+  {
+    id: "project-pin",
+    section: "projects",
+    label: "Keep project at the top",
+    keywords: "pin pinned",
+  },
+  {
+    id: "project-folder",
+    section: "projects",
+    label: "Project folder",
+    keywords: "reveal finder path location",
+  },
+  {
+    id: "project-archive",
+    section: "projects",
+    label: "Archive project",
+    keywords: "hide put away",
+  },
+  {
+    id: "project-delete",
+    section: "projects",
+    label: "Delete project",
+    keywords: "remove forget",
+  },
+  {
     id: "project-worktrees",
     section: "worktrees",
     label: "Project worktrees",
@@ -320,21 +440,28 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   },
   {
     id: "sounds",
-    section: "general",
+    section: "notifications",
     label: "Sounds",
     keywords: "audio cue chime mute volume",
   },
   {
     id: "notifications",
-    section: "general",
-    label: "Notifications",
-    keywords: "notify alert toast permission reminder background",
+    section: "notifications",
+    label: "Banners",
+    keywords: "notifications notify alert toast permission reminder background",
   },
   {
-    id: "notes",
-    section: "general",
-    label: "Notes",
-    keywords: "notebook markdown rail scratchpad",
+    id: "alert-again",
+    section: "notifications",
+    label: "Remind me again",
+    keywords: "repeat alert unanswered question approval waiting minutes",
+  },
+  {
+    id: "ring-places",
+    section: "notifications",
+    label: "When sounds play",
+    keywords: "ring only at saved places location home always never quiet",
+    feature: "ringPlaces",
   },
   ...(IS_MAC
     ? [
@@ -353,16 +480,36 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "editor open top workspace normal session pane beside chat",
   },
   {
+    id: "autosave",
+    section: "general",
+    label: "Autosave",
+    keywords: "save files automatically editor",
+  },
+  {
     id: "power-saving",
     section: "general",
     label: "Power saving",
     keywords: "battery low power mode energy cpu background animation polling",
   },
   {
+    id: "role-models",
+    section: "models",
+    label: "Models for each job",
+    keywords:
+      "role lead frontend backend tests reviewer weight order default model builder",
+  },
+  {
+    id: "usage-routing",
+    section: "models",
+    label: "Making the most of your plans",
+    keywords:
+      "usage quota plan reset pace balance reserve cursor limit routing spend percent left",
+  },
+  {
     id: "continue-elsewhere",
-    section: "general",
-    label: "Continue in another harness at a limit",
-    keywords: "usage limit handoff codex claude cursor quota switch automatic",
+    section: "models",
+    label: "Switch agent at a limit",
+    keywords: "continue in another harness usage limit handoff codex claude cursor quota automatic",
   },
   {
     id: "tab-animations",
@@ -523,6 +670,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "queue steer interrupt send while running",
   },
   {
+    id: "handoff-mark",
+    section: "chat",
+    label: "Offer a fresh chat",
+    keywords: "hand off long context tokens full compact new chat",
+  },
+  {
     id: "model-controls",
     section: "chat",
     label: "Model controls",
@@ -543,13 +696,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   },
   {
     id: "format-on-save",
-    section: "chat",
+    section: "general",
     label: "Format on save",
     keywords: "prettier quotes editor save format",
   },
   {
     id: "diff-view",
-    section: "chat",
+    section: "general",
     label: "Diff view",
     keywords: "unified editor review changes working tree",
   },
@@ -562,14 +715,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   {
     id: "agent-clis",
     section: "providers",
-    label: "Agent CLIs",
-    keywords:
-      "codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
+    label: "Agents",
+    keywords: "agent clis providers default model picker codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
   },
   {
     id: "new-chat-last-used-model",
     section: "providers",
-    label: "Start new chats with the last used model",
+    label: "Start with the last model you used",
     keywords: "default provider remember previous recent model new chat",
   },
   {
@@ -581,9 +733,15 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   {
     id: "provider-accounts",
     section: "providers",
-    label: "Provider accounts",
+    label: "Accounts",
     keywords:
       "account sign in login rename remove delete credentials profile usage limit quota exhausted",
+  },
+  {
+    id: "auto-account",
+    section: "providers",
+    label: "Pick the best account for me",
+    keywords: "automatic auto account new chats claude codex usage",
   },
   {
     id: "show-remaining-usage",
@@ -611,7 +769,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   },
   {
     id: "project-notifications",
-    section: "inbox",
+    section: "notifications",
     label: "Project notifications",
     keywords: "mute resume sounds banners reminders categories",
   },
@@ -668,6 +826,9 @@ function matchScore(
   keywords?: string,
 ): number | null {
   const lower = label.toLowerCase();
+  // The exact name wins, with or without its "s", so typing a page's name
+  // opens that page.
+  if (lower === needle || lower === `${needle}s`) return -1;
   if (lower.startsWith(needle)) return 0;
   if (lower.includes(needle)) return 1;
   if (keywords?.toLowerCase().includes(needle)) return 2;
@@ -705,6 +866,8 @@ export function searchSettings(
 
   for (const entry of SETTINGS_INDEX) {
     if (hidden.has(entry.id)) continue;
+    if (!settingsSectionVisible(entry.section)) continue;
+    if (entry.feature && !isFeatureOn(entry.feature)) continue;
     if (isInboxProviderId(entry.id) && !isInboxIntegrationEnabled(entry.id))
       continue;
     const score = matchScore(needle, entry.label, entry.keywords);
@@ -770,7 +933,8 @@ export function settingsSectionDescription(id: SettingsSectionId): string {
 
 export function loadSettingsSection(): SettingsSectionId {
   try {
-    const raw = localStorage.getItem(SECTION_KEY);
+    const saved = localStorage.getItem(SECTION_KEY) ?? "";
+    const raw = RETIRED_SECTIONS[saved] ?? saved;
     return isSettingsSectionId(raw) && settingsSectionVisible(raw)
       ? raw
       : SETTINGS_SECTION_DEFAULT;
@@ -1023,9 +1187,13 @@ export const NOTES_ENABLED_DEFAULT = true;
 /** Fired on `window` when the Notes UI setting flips. */
 export const NOTES_ENABLED_CHANGE_EVENT = "monocode:notes-enabled-change";
 
-export function loadNotesEnabled(): boolean {
-  if (!isFeatureOn("notes")) return false;
+/** The saved choice alone, whether or not the Notes feature is running. */
+export function loadNotesPreference(): boolean {
   return readFlag(NOTES_ENABLED_KEY) ?? NOTES_ENABLED_DEFAULT;
+}
+
+export function loadNotesEnabled(): boolean {
+  return isFeatureOn("notes") && loadNotesPreference();
 }
 
 export function saveNotesEnabled(value: boolean) {

@@ -1480,7 +1480,7 @@ describe("continue in another harness", () => {
     search("fake");
     expect(container.querySelector('[data-picker-group="cursor"]')).toBeNull();
     expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("Cursor");
-    expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("client project");
+    expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("private project");
   });
 
   it("keeps the first pick while the wait-or-stop prompt shows, even on Enter in search", () => {

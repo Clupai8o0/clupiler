@@ -193,7 +193,7 @@ function CreatedClientCard({
   );
 }
 
-/** Settings > MCP: manage outside agents reaching MonoCode over MCP. */
+/** Settings > Tools (MCP): manage outside agents reaching MonoCode over MCP. */
 export function McpAccessSection({
   recents = [],
 }: {
@@ -273,8 +273,8 @@ export function McpAccessSection({
         setClientMixWarning(
           clientPath
             ? chosen.length > 1
-              ? `${projectName(clientPath)} is a client project. Mixing it with another project means calls from this client will be refused — give it its own client.`
-              : `${projectName(clientPath)} is a client project. Remove it to use Learning.`
+              ? `${projectName(clientPath)} is a private project. Mixing it with another project means calls from this client will be refused — give it its own client.`
+              : `${projectName(clientPath)} is a private project. Remove it to use Learning.`
             : null,
         );
       })

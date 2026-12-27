@@ -11,6 +11,7 @@ import {
   clearProjectProviders,
   projectChatsUseWorktrees,
 } from "../../features/sessions/model/projectProviders";
+import { OPEN_PROJECT_SETTINGS_EVENT } from "../../features/projects/model/projectSettingsOpen";
 import { useProjectMenu } from "./useProjectMenu";
 
 const store = vi.hoisted(() => ({
@@ -121,7 +122,7 @@ function typeInto(input: HTMLInputElement, value: string) {
 async function clickSave() {
   const save = [
     ...document.querySelectorAll<HTMLButtonElement>(
-      '[aria-label="Verify command"] button',
+      '[aria-label="Check command"] button',
     ),
   ].find((button) => button.textContent === "Save")!;
   await act(async () => save.click());
@@ -145,21 +146,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("project menu Operator items", () => {
+describe("project menu access items", () => {
+  it("opens the project's own page in Settings", async () => {
+    const opened: string[] = [];
+    const listen = (event: Event) =>
+      opened.push((event as CustomEvent<string>).detail);
+    window.addEventListener(OPEN_PROJECT_SETTINGS_EVENT, listen);
+    try {
+      await openMenu(PERSONAL_APP);
+      await act(async () => item("Project settings…").click());
+    } finally {
+      window.removeEventListener(OPEN_PROJECT_SETTINGS_EVENT, listen);
+    }
+    expect(opened).toEqual([PERSONAL_APP]);
+  });
+
   it("shows a project under a client folder as a client project", async () => {
     await openMenu(CLIENT_APP);
-    const client = item("Client project");
+    const client = item("Private project");
     expect(client.getAttribute("role")).toBe("menuitemcheckbox");
     expect(client.getAttribute("aria-checked")).toBe("true");
     expect(client.getAttribute("aria-description")).toBe(
-      "Other projects can't see its sessions; its sessions only see this project.",
+      "Other projects can't see its chats, and only Claude Code and Codex run here.",
     );
-    expect(item("Operator").getAttribute("aria-checked")).toBe("true");
+    expect(item("Let chats run other chats").getAttribute("aria-checked")).toBe("true");
   });
 
   it.each([CLIENT_APP, CLIENT_APP.toUpperCase()])("turns off inherited client status for %s", async (path) => {
     await openMenu(path);
-    await act(async () => item("Client project").click());
+    await act(async () => item("Private project").click());
     await flush();
     const saved = lastSaved();
     expect(saved.projects[path]?.client).toBe(false);
@@ -171,8 +186,8 @@ describe("project menu Operator items", () => {
   it("removes the rule when a project outside client folders is turned off", async () => {
     store.policy = policy({ [PERSONAL_APP]: { client: true } });
     await openMenu(PERSONAL_APP);
-    expect(item("Client project").getAttribute("aria-checked")).toBe("true");
-    await act(async () => item("Client project").click());
+    expect(item("Private project").getAttribute("aria-checked")).toBe("true");
+    await act(async () => item("Private project").click());
     await flush();
     expect(lastSaved().projects[PERSONAL_APP]?.client).toBeUndefined();
     expect(operatorProject(lastSaved(), PERSONAL_APP).client).toBe(false);
@@ -180,8 +195,8 @@ describe("project menu Operator items", () => {
 
   it("turns a personal project into a client project", async () => {
     await openMenu(PERSONAL_APP);
-    expect(item("Client project").getAttribute("aria-checked")).toBe("false");
-    await act(async () => item("Client project").click());
+    expect(item("Private project").getAttribute("aria-checked")).toBe("false");
+    await act(async () => item("Private project").click());
     await flush();
     expect(lastSaved().projects[PERSONAL_APP]?.client).toBe(true);
   });
@@ -189,26 +204,26 @@ describe("project menu Operator items", () => {
   it("switches worktrees per chat off and on for one project", async () => {
     clearProjectProviders(PERSONAL_APP);
     await openMenu(PERSONAL_APP);
-    expect(item("Worktree per chat").getAttribute("aria-checked")).toBe("true");
-    await act(async () => item("Worktree per chat").click());
+    expect(item("Own copy of the code per chat").getAttribute("aria-checked")).toBe("true");
+    await act(async () => item("Own copy of the code per chat").click());
     expect(projectChatsUseWorktrees(PERSONAL_APP)).toBe(false);
     expect(projectChatsUseWorktrees(CLIENT_APP)).toBe(true);
     // The menu stays open and shows the new state.
-    expect(item("Worktree per chat").getAttribute("aria-checked")).toBe("false");
-    await act(async () => item("Worktree per chat").click());
+    expect(item("Own copy of the code per chat").getAttribute("aria-checked")).toBe("false");
+    await act(async () => item("Own copy of the code per chat").click());
     expect(projectChatsUseWorktrees(PERSONAL_APP)).toBe(true);
   });
 
   it("switches Operator off, and back on by removing the field", async () => {
     await openMenu(PERSONAL_APP);
-    await act(async () => item("Operator").click());
+    await act(async () => item("Let chats run other chats").click());
     await flush();
     expect(lastSaved().projects[PERSONAL_APP]?.operator).toBe(false);
 
     await act(async () => menu.open(PERSONAL_APP, 20, 20));
     await flush();
-    expect(item("Operator").getAttribute("aria-checked")).toBe("false");
-    await act(async () => item("Operator").click());
+    expect(item("Let chats run other chats").getAttribute("aria-checked")).toBe("false");
+    await act(async () => item("Let chats run other chats").click());
     await flush();
     expect(lastSaved().projects[PERSONAL_APP]?.operator).toBeUndefined();
   });
@@ -216,7 +231,7 @@ describe("project menu Operator items", () => {
   it("keeps the menu open and shows the error when a save fails", async () => {
     store.fail = new Error("disk full");
     await openMenu(PERSONAL_APP);
-    await act(async () => item("Operator").click());
+    await act(async () => item("Let chats run other chats").click());
     await flush();
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
@@ -228,21 +243,21 @@ describe("project menu Operator items", () => {
 describe("verify command popover", () => {
   it("saves the trimmed command", async () => {
     await openMenu(PERSONAL_APP);
-    await act(async () => item("Verify command…").click());
-    expect(document.querySelector('[aria-label="Verify command"]')).not.toBeNull();
+    await act(async () => item("Check command…").click());
+    expect(document.querySelector('[aria-label="Check command"]')).not.toBeNull();
     expect(verifyInput().placeholder).toBe("npm test");
     typeInto(verifyInput(), "  npm run check  ");
     await clickSave();
     expect(lastSaved().projects[PERSONAL_APP]?.verifyCommand).toBe(
       "npm run check",
     );
-    expect(document.querySelector('[aria-label="Verify command"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Check command"]')).toBeNull();
   });
 
   it("removes the command when saved empty", async () => {
     store.policy = policy({ [PERSONAL_APP]: { verifyCommand: "npm test" } });
     await openMenu(PERSONAL_APP);
-    await act(async () => item("Verify command…").click());
+    await act(async () => item("Check command…").click());
     expect(verifyInput().value).toBe("npm test");
     typeInto(verifyInput(), "   ");
     await clickSave();
@@ -251,29 +266,29 @@ describe("verify command popover", () => {
 
   it("refuses a command over 2000 characters", async () => {
     await openMenu(PERSONAL_APP);
-    await act(async () => item("Verify command…").click());
+    await act(async () => item("Check command…").click());
     typeInto(verifyInput(), "x".repeat(2001));
     await clickSave();
     expect(saveOperatorPolicy).not.toHaveBeenCalled();
     expect(
-      document.querySelector('[aria-label="Verify command"] [role="alert"]')
+      document.querySelector('[aria-label="Check command"] [role="alert"]')
         ?.textContent,
     ).toContain("2,000");
   });
 
   it("closes on Escape without saving", async () => {
     await openMenu(PERSONAL_APP);
-    await act(async () => item("Verify command…").click());
+    await act(async () => item("Check command…").click());
     typeInto(verifyInput(), "npm test");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
-    expect(document.querySelector('[aria-label="Verify command"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Check command"]')).toBeNull();
     expect(saveOperatorPolicy).not.toHaveBeenCalled();
   });
 });
 
-describe("Models for this project dialog", () => {
+describe("What can run here dialog", () => {
   it("lists the item right after Verify command… and opens the dialog", async () => {
     await openMenu(CLIENT_APP);
     const labels = [
@@ -281,18 +296,18 @@ describe("Models for this project dialog", () => {
         '[role="menuitem"], [role="menuitemcheckbox"]',
       ),
     ].map((button) => button.getAttribute("aria-label") ?? button.textContent);
-    const verifyIdx = labels.indexOf("Verify command…");
+    const verifyIdx = labels.indexOf("Check command…");
     expect(verifyIdx).toBeGreaterThan(-1);
-    expect(labels[verifyIdx + 1]).toBe("Models for this project…");
+    expect(labels[verifyIdx + 1]).toBe("What can run here…");
 
-    await act(async () => item("Models for this project…").click());
+    await act(async () => item("What can run here…").click());
     await flush();
 
     const dialog = document.querySelector("[data-project-models-dialog]");
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).toContain("Models for this project");
+    expect(dialog?.textContent).toContain("What can run here");
     expect(dialog?.textContent).toContain(
-      "Client project: only Claude Code and Codex can run here.",
+      "Private project: only Claude Code and Codex can run here.",
     );
 
     await act(async () => {

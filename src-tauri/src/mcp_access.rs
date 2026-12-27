@@ -22,7 +22,7 @@ pub const WHOAMI: &str = "mcp.whoami";
 pub(crate) const MAX_LEARN_INPUT: usize = 256 * 1024;
 pub(crate) const REQUEST_TIMEOUT: &str = "Control request timed out. Retry with the same request ID.";
 pub const ACCESS_OFF: &str =
-    "Outside agent access is off in MonoCode. Turn it on in Settings > MCP.";
+    "Outside agent access is off in MonoCode. Turn it on in Settings > Tools (MCP).";
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

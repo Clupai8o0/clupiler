@@ -72,13 +72,13 @@ describe("projectModelRows", () => {
         model: "cursor:composer-2.5",
         modelName: "Composer 2.5",
         allowed: false,
-        reason: "client project",
+        reason: "private project",
       },
       {
         harness: "grok",
         title: HARNESS_TITLE.grok,
         allowed: false,
-        reason: "client project",
+        reason: "private project",
       },
       {
         harness: "antigravity",
@@ -86,7 +86,7 @@ describe("projectModelRows", () => {
         model: "antigravity:gemini-4",
         modelName: "Gemini 4",
         allowed: false,
-        reason: "client project",
+        reason: "private project",
       },
     ]);
   });

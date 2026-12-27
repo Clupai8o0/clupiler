@@ -64,7 +64,7 @@ export async function checkedReadyLaunch(
   if (access.denial) throw new Error(access.denial.message);
   if (!access.operator) throw new Error("Operator is off in this project.");
   if (access.client && !CLIENT_HARNESSES.includes(harness)) {
-    throw new Error("Client projects can only start Claude or Codex sessions.");
+    throw new Error("Private projects can only start Claude or Codex chats.");
   }
   if (worktreeCwd && pathKey(worktreeCwd) !== pathKey(cwd)) {
     // Check both ends: an old registration can survive reuse of the directory.

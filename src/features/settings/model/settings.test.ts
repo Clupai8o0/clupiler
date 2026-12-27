@@ -32,6 +32,7 @@ import {
   keybindingPressed,
   matchCustomKeybinding,
   loadQuickComposerShortcut,
+  loadSettingsSection,
   loadTabAnimationsEnabled,
   NOTES_ENABLED_DEFAULT,
   saveComposerRunner,
@@ -618,28 +619,29 @@ describe("settings navigation", () => {
   it("lists every section under exactly one rail group", () => {
     const groups = settingsSectionsByGroup();
     expect(groups.map((group) => group.label)).toEqual([
-      "App",
+      "Basics",
+      "Your work",
       "Agents",
-      "Workspace",
+      "Connections",
     ]);
     expect(groups.flatMap((group) => group.sections.map((s) => s.id))).toEqual([
       "general",
-      "features",
-      "connections",
-      "sync",
+      "notifications",
       "appearance",
-      "learn",
-      "keybindings",
       "chat",
-      "providers",
-      "mcp",
-      "skills",
-      "monos",
-      "operator",
-      "models",
-      "inbox",
-      "archive",
+      "keybindings",
+      "learn",
+      "features",
+      "projects",
       "worktrees",
+      "archive",
+      "providers",
+      "models",
+      "monos",
+      "skills",
+      "mcp",
+      "connections",
+      "inbox",
     ]);
   });
 
@@ -651,6 +653,16 @@ describe("settings navigation", () => {
     } finally {
       forceAllFeaturesOn(true);
     }
+  });
+
+  it("opens the page a saved, retired page was folded into", () => {
+    mockLocalStorage();
+    localStorage.setItem("monocode.settingsSection", "operator");
+    expect(loadSettingsSection()).toBe("projects");
+    localStorage.setItem("monocode.settingsSection", "sync");
+    expect(loadSettingsSection()).toBe("connections");
+    localStorage.setItem("monocode.settingsSection", "nonsense");
+    expect(loadSettingsSection()).toBe("general");
   });
 
   it("points every indexed setting at a real section", () => {
@@ -704,10 +716,35 @@ describe("settings search", () => {
     });
 
     expect(searchSettings("prettier")[0]).toMatchObject({
-      section: "chat",
+      section: "general",
       settingId: "format-on-save",
       label: "Format on save",
     });
+  });
+
+  it("finds making a project private by every name people give it", () => {
+    for (const query of ["private", "client project", "confidential"]) {
+      expect(
+        searchSettings(query).map((result) => result.settingId),
+        query,
+      ).toContain("project-private");
+    }
+    expect(searchSettings("private project")[0]).toMatchObject({
+      section: "projects",
+      settingId: "project-private",
+    });
+  });
+
+  it("leaves out rows of a part of the app that is off", () => {
+    const ids = () => searchSettings("saved places").map((result) => result.settingId);
+    expect(ids()).toContain("ring-places");
+    forceAllFeaturesOn(false);
+    try {
+      expect(ids()).not.toContain("ring-places");
+      expect(searchSettings("github").map((result) => result.section)).not.toContain("inbox");
+    } finally {
+      forceAllFeaturesOn(true);
+    }
   });
 
   it("returns a whole page with no setting id", () => {

@@ -10,10 +10,10 @@ import {
   Internet,
   Keyboard,
   ListBullet,
-  MessageMultiple,
+  FolderOpen,
   MessageSquare,
   Palette,
-  RefreshCw,
+  Bell,
   SlidersHorizontal,
   Sparkles,
   AiIdea,
@@ -29,7 +29,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   general: SlidersHorizontal,
   features: AiIdea,
   connections: Internet,
-  sync: RefreshCw,
+  notifications: Bell,
   appearance: Palette,
   learn: GraduationCap,
   keybindings: Keyboard,
@@ -38,7 +38,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   mcp: Globe,
   skills: Sparkles,
   monos: Ghost,
-  operator: MessageMultiple,
+  projects: FolderOpen,
   models: ListBullet,
   inbox: Inbox,
   worktrees: FolderTree,
@@ -70,6 +70,7 @@ export function SettingsNav({ section, onSelect, onClose }: Props) {
             {group.sections.map((item) => (
               <NavRow
                 key={item.id}
+                page={item.id}
                 label={item.label}
                 icon={SECTION_ICONS[item.id]}
                 active={item.id === section}
@@ -87,11 +88,13 @@ export function SettingsNav({ section, onSelect, onClose }: Props) {
 }
 
 function NavRow({
+  page,
   label,
   icon: Icon,
   active = false,
   onClick,
 }: {
+  page?: SettingsSectionId;
   label: string;
   icon: IconComponent;
   active?: boolean;
@@ -101,6 +104,7 @@ function NavRow({
     <button
       type="button"
       onClick={onClick}
+      data-settings-page={page}
       aria-current={active ? "true" : undefined}
       className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left ${
         active

@@ -155,12 +155,12 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
               id={titleId}
               className="text-[13px] font-medium leading-tight text-content"
             >
-              Models for this project
+              What can run here
             </h2>
             <p className="mt-1 text-[12px] leading-snug text-content/55">
               {displayName}
               {availability.client
-                ? " · Client project: only Claude Code and Codex can run here."
+                ? " · Private project: only Claude Code and Codex can run here."
                 : ""}
             </p>
           </div>

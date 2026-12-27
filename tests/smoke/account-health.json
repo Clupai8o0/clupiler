@@ -41,8 +41,8 @@
       "text": "Claude (Work) sign-in ends in 2 h"
     },
     { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
-    { "do": "waitFor", "text": "Providers" },
-    { "do": "click", "text": "Providers" },
+    { "do": "waitFor", "selector": "[data-settings-page=\"providers\"]" },
+    { "do": "click", "selector": "[data-settings-page=\"providers\"]" },
     { "do": "waitFor", "in": "[data-setting-id=\"account-reminders\"]", "text": "Account reminders" },
     { "do": "expect", "in": "[data-setting-id=\"account-reminders\"]", "text": "Claude (Work) sign-in ends in 2 h" },
     { "do": "wait", "ms": 300 },

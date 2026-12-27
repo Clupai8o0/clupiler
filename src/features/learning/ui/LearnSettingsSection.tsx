@@ -168,7 +168,7 @@ function PhoneSettings({ Group, Row, hub }: Controls & { hub: string })
     <Group title="Phone">
       <Row label="Hub" description={machines.length
         ? "Share cards and progress with your phone."
-        : loaded ? "Pair a machine in Connections first." : "Looking for paired machines…"}>
+        : loaded ? "Add a machine in Devices first." : "Looking for paired machines…"}>
         <select aria-label="Phone hub" className={field} value={hub} disabled={syncing}
           onChange={event => {
             setError("");

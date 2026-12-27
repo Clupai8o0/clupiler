@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openProjectHome } from "../../features/projectHome/model/homeOpen";
+import { openProjectSettings } from "../../features/projects/model/projectSettingsOpen";
+import { usePrivateProject } from "../../features/projects/hooks/usePrivateProject";
+import { windowProjectClient } from "../../features/orchestration/model/modelAvailability";
 import {
   AppWindow,
   Archive,
@@ -90,13 +93,15 @@ import { useProjectNotificationPreferences } from "../../features/notifications/
 import { useNotificationProjects } from "../../features/notifications/hooks/useNotificationProjects";
 import { updateNotificationPreferences } from "../../features/notifications/model/notificationPreferences";
 import type { ExplorerMenuItem } from "../../features/files/ui/ExplorerMenu";
-import { useOperatorPolicy } from "../../features/agent-app/hooks/useOperatorPolicy";
 import {
-  isEqualOrInside,
+  useOperatorPolicy,
+  type OperatorPolicyChange,
+} from "../../features/agent-app/hooks/useOperatorPolicy";
+import {
   operatorProject,
+  withProjectPrivate,
   withProjectRule,
   type OperatorProject,
-  type OperatorProjectRule,
 } from "../../features/agent-app/model/operatorPolicy";
 import { VerifyCommandForm } from "./VerifyCommandForm";
 
@@ -117,6 +122,7 @@ function projectMenuExtraItems(
   railOptions: boolean,
   /** null while the Operator policy has not loaded; its items stay disabled. */
   operator: OperatorProject | null,
+  isPrivate: boolean,
   /** null where chats never get a worktree (projects on another machine). */
   chatWorktrees: boolean | null,
 ): TabGroupMenuExtraItem[] {
@@ -139,6 +145,7 @@ function projectMenuExtraItems(
   ];
   const items: TabGroupMenuExtraItem[] = [
     { id: "project-home", label: "Project home", icon: House },
+    { id: "project-settings", label: "Project settings…", icon: Settings },
     {
       id: "background",
       label: "Background image",
@@ -207,7 +214,7 @@ function projectMenuExtraItems(
   if (chatWorktrees !== null) {
     items.push({
       id: "chat-worktrees",
-      label: "Worktree per chat",
+      label: "Own copy of the code per chat",
       description: "Off: new chats work right in the project folder.",
       icon: GitBranch,
       checked: chatWorktrees,
@@ -216,30 +223,30 @@ function projectMenuExtraItems(
   items.push(
     {
       id: "operator-client",
-      label: "Client project",
+      label: "Private project",
       description:
-        "Other projects can't see its sessions; its sessions only see this project.",
+        "Other projects can't see its chats, and only Claude Code and Codex run here.",
       icon: Lock,
-      checked: operator?.client ?? false,
+      checked: isPrivate,
       disabled: !operator,
     },
     {
       id: "operator-access",
-      label: "Operator",
-      description: "Sessions here can list and message other sessions.",
+      label: "Let chats run other chats",
+      description: "Agents here can see, message and start other chats.",
       icon: MessageMultiple,
       checked: operator?.operator ?? true,
       disabled: !operator,
     },
     {
       id: "operator-verify",
-      label: "Verify command…",
+      label: "Check command…",
       icon: Terminal,
       disabled: !operator,
     },
     {
       id: "operator-models",
-      label: "Models for this project…",
+      label: "What can run here…",
       icon: Bot,
       disabled: !operator,
     },
@@ -326,6 +333,7 @@ export function useProjectMenu({
   const groupLogos = useTabGroupLogos();
   const notificationPreferences = useProjectNotificationPreferences();
   const menuPath = projectMenu?.path;
+  const menuPrivate = usePrivateProject(operatorPolicy.policy, menuPath ?? null);
   useNotificationProjects(menuPath ? [menuPath] : []);
   const readyNotificationProject = menuPath
     ? knownNotificationProject(menuPath)
@@ -375,21 +383,17 @@ export function useProjectMenu({
     restoreFocus();
   };
 
-  /** Saves an Operator rule; the menu stays open until the save lands. */
-  const saveOperatorRule = (path: string, change: Partial<OperatorProjectRule>) => {
-    const policy = operatorPolicy.policy;
-    if (!policy) {
-      return;
-    }
+  /** Saves a project rule; the menu stays open until the save lands. */
+  const saveOperatorRule = (change: OperatorPolicyChange) => {
     void operatorPolicy
-      .save(withProjectRule(policy, path, change))
+      .update(change)
       .then(() => {
         setProjectMenu(null);
         restoreFocus();
       })
       .catch((error: unknown) => {
         setMenuError(
-          `Could not save the Operator setting: ${
+          `Could not save: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
@@ -493,30 +497,25 @@ export function useProjectMenu({
       setProjectChatsUseWorktrees(path, !projectChatsUseWorktrees(path));
       return false;
     } else if (action === "operator-client") {
-      const policy = operatorPolicy.policy;
-      if (!policy) return false;
-      if (operatorProject(policy, path).client) {
-        // Under a client folder only an explicit false turns it off.
-        const byFolder = policy.clientFolders.some((folder) =>
-          isEqualOrInside(path.toLowerCase(), folder.toLowerCase()),
-        );
-        saveOperatorRule(path, { client: byFolder ? false : undefined });
-      } else {
-        saveOperatorRule(path, { client: true });
-      }
+      if (!operatorPolicy.policy) return false;
+      saveOperatorRule((policy) =>
+        withProjectPrivate(policy, path, !menuPrivate, windowProjectClient),
+      );
       return false;
     } else if (action === "operator-access") {
-      const policy = operatorPolicy.policy;
-      if (!policy) return false;
-      saveOperatorRule(path, {
-        operator: operatorProject(policy, path).operator ? false : undefined,
-      });
+      if (!operatorPolicy.policy) return false;
+      const on = operatorProject(operatorPolicy.policy, path).operator;
+      saveOperatorRule((policy) =>
+        withProjectRule(policy, path, { operator: on ? false : undefined }),
+      );
       return false;
     } else if (action === "operator-verify") {
       if (!operatorPolicy.policy) return false;
       setVerifyMenu({ x: projectMenu.x, y: projectMenu.y, path });
     } else if (action === "project-home") {
       openProjectHome(path);
+    } else if (action === "project-settings") {
+      openProjectSettings(path);
     } else if (action === "operator-models") {
       if (!operatorPolicy.policy) return false;
       setModelsProject({
@@ -608,6 +607,7 @@ export function useProjectMenu({
           operatorPolicy.policy
             ? operatorProject(operatorPolicy.policy, projectMenu.path)
             : null,
+          menuPrivate,
           remoteProjectFor(projectMenu.path)
             ? null
             : projectChatsUseWorktrees(projectMenu.path),
@@ -727,7 +727,7 @@ export function useProjectMenu({
           gap={0}
           width={300}
           role="dialog"
-          aria-label="Verify command"
+          aria-label="Check command"
           onDismiss={closeVerifyMenu}
           className="space-y-1 overflow-y-auto p-3"
         >
@@ -746,11 +746,7 @@ export function useProjectMenu({
             }
             onCancel={closeVerifyMenu}
             onSave={async (command) => {
-              const policy = operatorPolicy.policy;
-              if (!policy) {
-                throw new Error("The Operator settings have not loaded yet.");
-              }
-              await operatorPolicy.save(
+              await operatorPolicy.update((policy) =>
                 withProjectRule(policy, verifyMenu.path, {
                   verifyCommand: command || undefined,
                 }),

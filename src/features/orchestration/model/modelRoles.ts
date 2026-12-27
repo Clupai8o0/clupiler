@@ -254,7 +254,7 @@ function clock(at: number): string {
 
 /** Short reason text: "client project", "not installed", "out of quota until 14:00". */
 export function blockedText(skip: Pick<SkippedModel, "reason" | "until" | "used" | "keep">): string {
-  if (skip.reason === "client") return "client project";
+  if (skip.reason === "client") return "private project";
   if (skip.reason === "not-installed") return "not installed";
   if (skip.reason === "reserve")
     return `kept in reserve (${Math.round(skip.used ?? 0)}% used, keeps ${skip.keep}%)`;

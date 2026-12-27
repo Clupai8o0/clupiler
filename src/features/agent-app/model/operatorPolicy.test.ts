@@ -341,6 +341,12 @@ describe("making a project private", () => {
     expect(off.projects["/tmp/acme"]).toEqual({ client: false });
   });
 
+  it("says so when the linked folder's own rule would keep the project private", async () => {
+    await expect(
+      withProjectPrivate(policy, "/tmp/acme", false, async () => true),
+    ).rejects.toThrow("the folder this project links to is private");
+  });
+
   it("keeps the rest of a rule stored under another letter case", async () => {
     const on = await withProjectPrivate(policy, "/code/app", true, isClient);
     expect(operatorProject(on, "/code/app")).toMatchObject({

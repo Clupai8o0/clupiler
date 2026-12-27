@@ -35,8 +35,8 @@
     { "do": "snapshot", "name": "03-past-chat-reopened" },
 
     { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
-    { "do": "waitFor", "text": "MCP", "timeout": 5000 },
-    { "do": "click", "text": "MCP" },
+    { "do": "waitFor", "selector": "[data-settings-page=\"mcp\"]", "timeout": 5000 },
+    { "do": "click", "selector": "[data-settings-page=\"mcp\"]" },
     { "do": "waitFor", "text": "Allow outside agents", "timeout": 5000 },
     { "do": "snapshot", "name": "04-settings-outside-agents" },
     { "do": "rss", "name": "rss-after" },

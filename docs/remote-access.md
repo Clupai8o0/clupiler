@@ -6,7 +6,7 @@ A folder on a connected machine is a project in the rail, marked with a globe. E
 
 ## Connect through SSH
 
-In **Settings → Connections → Add machine**, enter an SSH address (`user@my-mac-mini`) or an alias from your SSH config and click **Connect**. The machine picker also links to this Settings page. An optional name and SSH port are available.
+In **Settings → Devices → Add machine**, enter an SSH address (`user@my-mac-mini`) or an alias from your SSH config and click **Connect**. The machine picker also links to this Settings page. An optional name and SSH port are available.
 
 On Linux and macOS, MonoCode Next sends its bundled engine over SSH. The machine checks the archive, reuses a matching Node runtime or downloads it from nodejs.org, and verifies the download against a pinned checksum. Windows setup requires a matching Next release archive. Setup starts a background service, pairs this desktop, and opens a private SSH forward. Connecting to a running host leaves its agents alone.
 
@@ -27,7 +27,7 @@ The forward binds to a temporary port on the laptop's loopback interface. Quitti
 
 ## Secrets from 1Password
 
-In **Settings → Connections**, open **Secrets** under a Next SSH machine. Add an environment variable name and a reference such as `op://Agents/app/key`. Enter only the reference. Each machine reads 1Password with its own local token and passes the value only in the agent’s environment.
+In **Settings → Devices**, open **Secrets** under a Next SSH machine. Add an environment variable name and a reference such as `op://Agents/app/key`. Enter only the reference. Each machine reads 1Password with its own local token and passes the value only in the agent’s environment.
 
 For a Hetzner server, choose **Give 1Password access** and approve Touch ID on the Mac. The Mac creates a read-only service account for that server’s access to the Agents vault and sends its token directly over SSH. Access expires after 1, 7 or 30 days. Lab machines keep their existing shared token unless you deliberately choose **Replace**.
 
@@ -68,7 +68,7 @@ Open an SSH tunnel from your laptop:
 ssh -N -L 3775:127.0.0.1:3775 user@your-host
 ```
 
-Under **Settings → Connections → Connect to an existing host by URL**, enter `http://127.0.0.1:3775` and the device token.
+Under **Settings → Devices → Connect to an existing host by URL**, enter `http://127.0.0.1:3775` and the device token.
 
 When the laptop wakes, restore the SSH tunnel. The remote view reconnects automatically and loads the host's latest persisted snapshot. An uncertain request retains its original command ID, including creation of a new session and its first message. **Retry** asks the host for that same command’s receipt, so a lost response does not create another conversation or submit the prompt again. Pending requests survive restarting the desktop and belong to the tab that created them.
 
@@ -102,7 +102,7 @@ For Linux and macOS targets, development desktops read the two host files from `
 
 **Update Host** restarts an SSH host and interrupts active turns. The desktop reconnects with the existing credential. Linux and macOS keep up to three builds under `~/.monocode-next-host/runtime` and restore the previous build if the new one fails its 30-second health check. Before a new build upgrades the host database it saves a copy in `~/.monocode-next-host/backups`; if the update then fails, that copy is put back before the previous build starts, and the upgraded file is kept beside it as `failed-update-<time>.db`. Desktops paired or revoked during the failed update stay that way. The copy is only put back once no engine holds the data folder; otherwise the previous build is not started and the copy waits in `backups`. Update URL connections manually on the host.
 
-A machine added over SSH by an older version of MonoCode still points at the old engine (port 3774), so Settings › Connections shows **Move to new engine** instead of Reconnect, and the desktop sends it no requests. Moving installs the Next engine beside the old one on port 3775 and pairs this desktop again; the old engine and its data are left alone.
+A machine added over SSH by an older version of MonoCode still points at the old engine (port 3774), so Settings › Devices shows **Move to new engine** instead of Reconnect, and the desktop sends it no requests. Moving installs the Next engine beside the old one on port 3775 and pairs this desktop again; the old engine and its data are left alone.
 
 ## Scope of this first version
 

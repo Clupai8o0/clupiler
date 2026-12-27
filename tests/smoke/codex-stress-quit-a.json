@@ -35,7 +35,7 @@
     },
     {
       "do": "waitFor",
-      "text": "Providers",
+      "selector": "[data-settings-page=\"projects\"]",
       "timeout": 5000
     },
     {
@@ -44,25 +44,16 @@
     },
     {
       "do": "click",
-      "text": "Providers"
+      "selector": "[data-settings-page=\"projects\"]"
     },
     {
       "do": "waitFor",
-      "selector": "button[aria-label^=\"Provider defaults scope:\"]",
+      "selector": "[data-setting-id=\"project-list\"] button[aria-label^=\"Open \"]",
       "timeout": 5000
     },
     {
       "do": "click",
-      "selector": "button[aria-label^=\"Provider defaults scope:\"]"
-    },
-    {
-      "do": "waitFor",
-      "selector": "[aria-label=\"Provider defaults scope\"][role=\"listbox\"]",
-      "timeout": 3000
-    },
-    {
-      "do": "click",
-      "selector": "[role=\"listbox\"] [role=\"option\"]:nth-of-type(2)"
+      "selector": "[data-setting-id=\"project-list\"] button[aria-label^=\"Open \"]"
     },
     {
       "do": "waitFor",

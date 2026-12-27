@@ -24,6 +24,85 @@ import {
   resolveTabGroupMascot,
 } from "../../workspace/model/tabGroups";
 import type { RecentProject } from "../../projects/model/recents";
+import { Group, Row, Toggle } from "../../settings/ui/settingsControls";
+
+type NotificationKind = ReturnType<
+  typeof useNotificationProjects
+>["projects"][number]["kind"];
+
+function categoriesFor(kind: NotificationKind) {
+  return NOTIFICATION_CATEGORIES.filter((category) => {
+    if (kind === "linear" || kind === "jira") return category.id === "issues";
+    if (kind === "local")
+      return !["pullRequests", "issues"].includes(category.id);
+    return true;
+  });
+}
+
+/** Returns what went wrong, or null once saved. */
+function saveCategory(
+  projectId: string,
+  category: NotificationCategory,
+  enabled: boolean,
+): string | null {
+  try {
+    const disabled = loadNotificationPreferences()[projectId]?.disabled ?? [];
+    updateNotificationPreferences([projectId], {
+      disabled: enabled
+        ? disabled.filter((id) => id !== category)
+        : [...disabled, category],
+    });
+    return null;
+  } catch {
+    return "Could not save notification preferences. Please try again.";
+  }
+}
+
+/** One project's alerts, for its own Settings page. */
+export function ProjectNotificationCard({ path }: { path: string }) {
+  const { projects } = useNotificationProjects([path]);
+  const preferences = useProjectNotificationPreferences();
+  const [error, setError] = useState<string | null>(null);
+  const project = projects.find((item) =>
+    item.paths.some((itemPath) => pathKey(itemPath) === pathKey(path)),
+  );
+  if (!project) return null;
+  const preference = preferences[project.id] ?? { disabled: [] };
+  return (
+    <Group
+      id="project-alerts"
+      title="Notifications"
+      description="What this project can alert you about."
+    >
+      <Row
+        label="Mute this project"
+        description={
+          isProjectMuted(preference)
+            ? "Your choices below apply again when it ends."
+            : "Pauses every alert and keeps your choices."
+        }
+      >
+        <NotificationMuteControl projectIds={[project.id]} />
+      </Row>
+      {categoriesFor(project.kind).map((category) => (
+        <Row key={category.id} label={category.label}>
+          <Toggle
+            label={category.label}
+            on={!preference.disabled.includes(category.id)}
+            onChange={(on) =>
+              setError(saveCategory(project.id, category.id, on))
+            }
+          />
+        </Row>
+      ))}
+      {error ? (
+        <p role="alert" className="px-4 py-3 text-[12px] text-red-400">
+          {error}
+        </p>
+      ) : null}
+    </Group>
+  );
+}
 
 type Props = {
   cwd: string;
@@ -89,23 +168,11 @@ export function ProjectNotificationSettings({
     };
   }, [notificationProjectPath, notificationSettingsRequest, targetId]);
 
-  function setCategory(
+  const setCategory = (
     projectId: string,
     category: NotificationCategory,
     enabled: boolean,
-  ) {
-    try {
-      const disabled = loadNotificationPreferences()[projectId]?.disabled ?? [];
-      updateNotificationPreferences([projectId], {
-        disabled: enabled
-          ? disabled.filter((id) => id !== category)
-          : [...disabled, category],
-      });
-      setError(null);
-    } catch {
-      setError("Could not save notification preferences. Please try again.");
-    }
-  }
+  ) => setError(saveCategory(projectId, category, enabled));
 
   return (
     <section
@@ -119,9 +186,8 @@ export function ProjectNotificationSettings({
             Project notifications
           </h2>
           <p className="mt-1 text-[12px] leading-relaxed text-content/45">
-            Choose sounds, banners and sidebar indicators by category. Mute
-            pauses them without changing your choices. Unread items stay marked
-            in Inbox.
+            Pick what each project can alert you about. Mute pauses a project
+            and keeps your choices.
           </p>
         </div>
         {projects.length ? (
@@ -154,7 +220,7 @@ export function ProjectNotificationSettings({
             role="status"
             className="px-4 py-3.5 text-[12px] leading-relaxed text-content/45"
           >
-            Open a project or connect an Inbox provider to configure its notifications.
+            Open a project or connect a service, and it will show up here.
           </p>
         ) : null}
         {projects.length ? (
@@ -198,15 +264,7 @@ export function ProjectNotificationSettings({
                 const logoPath = key
                   ? resolveTabGroupLogo(key, groupLogos)
                   : null;
-                const categories = NOTIFICATION_CATEGORIES.filter(
-                  (category) => {
-                    if (project.kind === "linear" || project.kind === "jira")
-                      return category.id === "issues";
-                    if (project.kind === "local")
-                      return !["pullRequests", "issues"].includes(category.id);
-                    return true;
-                  },
-                );
+                const categories = categoriesFor(project.kind);
                 const enabledCount = categories.filter(
                   (category) =>
                     !preferences[project.id]?.disabled.includes(category.id),

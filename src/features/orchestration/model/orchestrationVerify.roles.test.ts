@@ -92,7 +92,7 @@ describe("slot 8b: reviewers from the table", () => {
       availability: { installed: [], client: true },
     });
     const { results } = await go(h);
-    expect(results.review).toEqual({ skipped: "no different model available (Cursor skipped: client project)" });
+    expect(results.review).toEqual({ skipped: "no different model available (Cursor skipped: private project)" });
   });
   it("runs the second reviewer when the first list has no usable model", async () => {
     const lists = {

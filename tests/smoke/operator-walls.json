@@ -62,7 +62,7 @@
     { "do": "snapshot", "name": "03-client-project-session" },
 
     { "do": "press", "selector": "[data-project-path$=\"-client\"]", "key": "Shift+F10" },
-    { "do": "click", "text": "Client project" },
+    { "do": "click", "text": "Private project" },
     { "do": "wait", "ms": 500 },
     { "do": "snapshot", "name": "04-marked-client" },
 

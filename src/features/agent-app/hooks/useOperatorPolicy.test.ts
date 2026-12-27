@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OperatorPolicy } from "../model/operatorPolicy";
-import { saveOperatorPolicy } from "../data/operatorPolicyStore";
-import { useOperatorPolicy, type OperatorPolicyState } from "./useOperatorPolicy";
+import { loadOperatorPolicy, saveOperatorPolicy } from "../data/operatorPolicyStore";
+import { updateOperatorPolicy, useOperatorPolicy, type OperatorPolicyState } from "./useOperatorPolicy";
 
 const store = vi.hoisted(() => ({
   policy: null as OperatorPolicy | null,
@@ -75,7 +75,7 @@ it("keeps the last good policy and exposes the error when a save fails", async (
   vi.mocked(saveOperatorPolicy).mockRejectedValueOnce(new Error("disk full"));
   let rejected: unknown;
   await act(async () => {
-    await state.save(SECOND).catch((error: unknown) => {
+    await state.update(() => SECOND).catch((error: unknown) => {
       rejected = error;
     });
   });
@@ -85,7 +85,67 @@ it("keeps the last good policy and exposes the error when a save fails", async (
 });
 
 it("takes the saved policy and clears the error", async () => {
-  await act(async () => state.save(SECOND));
+  await act(async () => state.update(() => SECOND));
   expect(state.policy).toBe(SECOND);
   expect(state.error).toBeNull();
+});
+
+describe("updateOperatorPolicy", () => {
+  beforeEach(() => {
+    vi.mocked(saveOperatorPolicy).mockReset();
+    vi.mocked(saveOperatorPolicy).mockImplementation(async (next) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      store.policy = next;
+    });
+  });
+
+  it("never lets two saves at once undo each other", async () => {
+    await Promise.all([
+      updateOperatorPolicy((policy) => ({
+        ...policy,
+        projects: { ...policy.projects, "/a": { client: true } },
+      })),
+      updateOperatorPolicy((policy) => ({
+        ...policy,
+        projects: { ...policy.projects, "/b": { verifyCommand: "npm test" } },
+      })),
+    ]);
+    expect(store.policy?.projects).toEqual({
+      "/a": { client: true },
+      "/b": { verifyCommand: "npm test" },
+    });
+  });
+
+  it("starts from the file, not from what a screen last showed", async () => {
+    vi.mocked(loadOperatorPolicy).mockClear();
+    await updateOperatorPolicy((policy) => ({ ...policy, clientFolders: ["/c"] }));
+    expect(loadOperatorPolicy).toHaveBeenCalledWith({ fresh: true });
+  });
+
+  it("keeps what another window saved while a change was being worked out", async () => {
+    let first = true;
+    await updateOperatorPolicy(async (policy) => {
+      if (first) {
+        first = false;
+        store.policy = { ...policy, clientFolders: ["/other-window"] };
+      }
+      return { ...policy, projects: { "/a": { client: true } } };
+    });
+    expect(store.policy).toMatchObject({
+      clientFolders: ["/other-window"],
+      projects: { "/a": { client: true } },
+    });
+  });
+
+  it("writes nothing when the change changes nothing", async () => {
+    await updateOperatorPolicy((policy) => policy);
+    expect(saveOperatorPolicy).not.toHaveBeenCalled();
+  });
+
+  it("keeps going after a failed save", async () => {
+    vi.mocked(saveOperatorPolicy).mockRejectedValueOnce(new Error("disk full"));
+    await expect(updateOperatorPolicy(() => SECOND)).rejects.toThrow("disk full");
+    await expect(updateOperatorPolicy(() => SECOND)).resolves.toBe(SECOND);
+    expect(store.policy).toBe(SECOND);
+  });
 });

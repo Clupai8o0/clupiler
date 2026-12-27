@@ -452,6 +452,7 @@ export function withProjectRule(
  * project keeps no rule of its own when its folder already gives the answer,
  * so it goes on following that folder. `isClient` is the same check the walls
  * use, so a project that is private through a linked folder can be opened up.
+ * Rejects when a rule on the linked folder would keep it private anyway.
  */
 export async function withProjectPrivate(
   policy: OperatorPolicy,
@@ -460,9 +461,14 @@ export async function withProjectPrivate(
   isClient: (policy: OperatorPolicy, path: string) => Promise<boolean>,
 ): Promise<OperatorPolicy> {
   const inherited = withProjectRule(policy, path, { client: undefined });
-  return (await isClient(inherited, path)) === on
-    ? inherited
-    : withProjectRule(policy, path, { client: on });
+  if ((await isClient(inherited, path)) === on) return inherited;
+  const next = withProjectRule(policy, path, { client: on });
+  if ((await isClient(next, path)) !== on) {
+    throw new Error(
+      "the folder this project links to is private. Change it on that folder's own page.",
+    );
+  }
+  return next;
 }
 
 // Re-exported so callers and tests use the same path comparison.

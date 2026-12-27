@@ -41,7 +41,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "provider.devin",
     label: "Devin",
-    description: "Devin CLI sessions and usage.",
+    description: "Run Devin and see its usage.",
     group: "Providers",
     defaultOn: false,
     needsRestart: true,
@@ -49,7 +49,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "provider.fx",
     label: "fx",
-    description: "fx CLI sessions.",
+    description: "Run fx.",
     group: "Providers",
     defaultOn: false,
     needsRestart: true,
@@ -57,7 +57,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "provider.hermes",
     label: "Hermes",
-    description: "Hermes Agent CLI sessions.",
+    description: "Run Hermes Agent.",
     group: "Providers",
     defaultOn: false,
     needsRestart: true,
@@ -65,7 +65,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "provider.omp",
     label: "omp",
-    description: "omp CLI sessions.",
+    description: "Run omp.",
     group: "Providers",
     defaultOn: false,
     needsRestart: true,
@@ -73,7 +73,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "provider.pi",
     label: "Pi",
-    description: "Pi CLI sessions and usage.",
+    description: "Run Pi and see its usage.",
     group: "Providers",
     defaultOn: false,
     needsRestart: true,
@@ -81,7 +81,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "integration.jira",
     label: "Jira",
-    description: "Jira Cloud issues in Inbox and settings.",
+    description: "Jira Cloud issues in your Inbox.",
     group: "Integrations",
     defaultOn: false,
     needsRestart: true,
@@ -89,7 +89,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "integration.linear",
     label: "Linear",
-    description: "Linear issues in Inbox and settings.",
+    description: "Linear issues in your Inbox.",
     group: "Integrations",
     defaultOn: false,
     needsRestart: true,
@@ -97,7 +97,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "integration.gitlab",
     label: "GitLab",
-    description: "GitLab merge requests and issues in Inbox.",
+    description: "Merge requests and issues in your Inbox.",
     group: "Integrations",
     defaultOn: false,
     needsRestart: true,
@@ -105,7 +105,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "integration.azureDevops",
     label: "Azure DevOps",
-    description: "ADO pull requests and work items in Inbox.",
+    description: "Pull requests and work items in your Inbox.",
     group: "Integrations",
     defaultOn: false,
     needsRestart: true,
@@ -113,7 +113,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "reminders",
     label: "Reminders",
-    description: "Session reminders in the sidebar and native notifications.",
+    description: "Set a reminder on a chat and get an alert when it is due.",
     group: "Workspace",
     defaultOn: false,
     needsRestart: true,
@@ -121,7 +121,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "automations",
     label: "Automations",
-    description: "Scheduled and inbox-triggered agent automations.",
+    description: "Agents that start on a schedule, or when something lands in your Inbox.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
@@ -145,7 +145,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "cost",
     label: "Cost",
-    description: "Footer chip with what agents cost today and this week.",
+    description: "What your agents cost today and this week, in the footer.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
@@ -153,7 +153,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "inbox",
     label: "Inbox",
-    description: "Cross-repo work items and inbox background refresh.",
+    description: "Issues and pull requests from your services, in one place.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
@@ -161,7 +161,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "messages",
     label: "Messages",
-    description: "Messages between sessions and Send to all in the footer.",
+    description: "Chats can message each other, and you can write to all of them from the footer.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: false,
@@ -169,7 +169,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "notes",
     label: "Notes",
-    description: "Project notes on the rail and in the composer.",
+    description: "Notes for each project, in the sidebar and the message box.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
@@ -185,7 +185,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "elsewhere",
     label: "Elsewhere",
-    description: "Agent sessions on this project that MonoCode didn't start, read-only.",
+    description: "Chats on a project that were started outside MonoCode. You can read them, not reply.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,

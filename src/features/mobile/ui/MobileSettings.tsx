@@ -140,8 +140,9 @@ export function MobileSettings() {
 
   return (
     <div
+      id="setting-mobile-access"
       data-setting-id="mobile-access"
-      className="mt-10 flex flex-col gap-5 border-t border-stroke pt-8"
+      className="flex flex-col gap-5"
     >
       <div className="flex items-end justify-between gap-4">
         <div className="min-w-0">

@@ -62,7 +62,7 @@ export function ProjectHomeDialog({
             onClick={onOpenModels}
             className="mt-5 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           >
-            Models for this project…
+            What can run here…
           </button>
         ) : null}
       </div>

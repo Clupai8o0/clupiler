@@ -9,7 +9,7 @@ type Props = {
   onCancel: () => void;
 };
 
-/** One-field form for a project's Operator verify command. */
+/** One-field form for a project's check command. */
 export function VerifyCommandForm({ initial, onSave, onCancel }: Props) {
   const [value, setValue] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function VerifyCommandForm({ initial, onSave, onCancel }: Props) {
         htmlFor="operator-verify-command"
         className="mb-1.5 block px-1 text-xs font-medium text-content/85"
       >
-        Verify command
+        Check command
       </label>
       <input
         id="operator-verify-command"

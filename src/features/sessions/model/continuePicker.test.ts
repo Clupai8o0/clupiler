@@ -33,8 +33,8 @@ describe("orderHarnesses", () => {
 describe("pickerWalls", () => {
   it("walls every harness outside Claude and Codex in a client project", () => {
     expect(pickerWalls(["claude", "codex", "cursor", "grok"], { client: true, hidden: [] })).toEqual([
-      { harness: "cursor", reason: "client project" },
-      { harness: "grok", reason: "client project" },
+      { harness: "cursor", reason: "private project" },
+      { harness: "grok", reason: "private project" },
     ]);
   });
   it("walls a project's hidden providers", () => {
@@ -44,7 +44,7 @@ describe("pickerWalls", () => {
   });
   it("names client first when both apply", () => {
     expect(pickerWalls(["cursor"], { client: true, hidden: ["cursor"] })).toEqual([
-      { harness: "cursor", reason: "client project" },
+      { harness: "cursor", reason: "private project" },
     ]);
   });
   it("walls nothing in an open project", () => {
@@ -59,11 +59,11 @@ describe("wallNote", () => {
   it("groups harness titles by reason", () => {
     expect(
       wallNote([
-        { harness: "cursor", reason: "client project" },
-        { harness: "grok", reason: "client project" },
+        { harness: "cursor", reason: "private project" },
+        { harness: "grok", reason: "private project" },
         { harness: "pi", reason: "hidden for this project" },
       ]),
-    ).toBe("Hidden here: Cursor, Grok Build (client project); Pi (hidden for this project)");
+    ).toBe("Hidden here: Cursor, Grok Build (private project); Pi (hidden for this project)");
   });
 });
 

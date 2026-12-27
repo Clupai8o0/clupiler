@@ -471,12 +471,12 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                     <label className="mt-2 flex w-fit items-start gap-2 text-[12px] text-content/70">
                       <input
                         type="checkbox"
-                        aria-label={`Client projects on ${phone.name}`}
+                        aria-label={`Private projects on ${phone.name}`}
                         checked={phone.rights.includes("clients")}
                         disabled={busy}
                         onChange={event => void showClients(phone, event.target.checked)}
                       />
-                      Client projects: show the ones on this computer
+                      Private projects: show the ones on this computer
                     </label>
                   ) : null}
                 </div>

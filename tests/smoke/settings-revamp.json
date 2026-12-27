@@ -1,0 +1,443 @@
+{
+  "name": "settings-revamp",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
+    }
+  },
+  "steps": [
+    {
+      "do": "write",
+      "path": "{{project}}-client/README.md",
+      "text": "client\n"
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"-client\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path$=\"-client\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "waitFor",
+      "text": "Project settings…",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "snapshot",
+      "name": "01-project-menu"
+    },
+    {
+      "do": "measure",
+      "name": "project-settings-open",
+      "action": {
+        "do": "click",
+        "text": "Project settings…"
+      },
+      "selector": "[role=\"switch\"][aria-label=\"Private project\"][aria-checked=\"false\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "snapshot",
+      "name": "02-project-page"
+    },
+    {
+      "do": "measure",
+      "name": "private-on",
+      "action": {
+        "do": "click",
+        "selector": "[role=\"switch\"][aria-label=\"Private project\"]"
+      },
+      "selector": "[role=\"switch\"][aria-label=\"Private project\"][aria-checked=\"true\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{appData}}/operator-policy.json",
+      "equals": "{\"version\":1,\"clientFolders\":[],\"projects\":{\"{{project}}-client\":{\"client\":true}}}",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "See models"
+    },
+    {
+      "do": "waitFor",
+      "text": "Private project: only Claude Code and Codex can run here.",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-private-models"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"][aria-checked=\"false\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[role=\"switch\"][aria-label=\"Let chats run other chats\"][aria-checked=\"true\"]"
+    },
+    {
+      "do": "scroll",
+      "selector": "[data-setting-id=\"project-agents\"]",
+      "to": "bottom"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "snapshot",
+      "name": "04-project-page-bottom"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"projects\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-setting-id=\"project-list\"] [role=\"switch\"][aria-checked=\"true\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expect",
+      "in": "[data-setting-id=\"project-list\"]",
+      "text": "Asks first"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "snapshot",
+      "name": "05-project-list"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"general\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"format-on-save\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "06-general"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"notifications\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"alert-again\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "07-notifications"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"appearance\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "#project-rail-sort-manual"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "08-appearance"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"chat\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"handoff-mark\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "09-chat"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"keybindings\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "text": "App: Search"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "10-shortcuts"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"features\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "text": "Parts of the app"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "11-features"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"worktrees\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "text": "Extra copies of a project's code"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "12-worktrees"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"archive\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"show-archived\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "13-archive"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"providers\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"agent-clis\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "14-accounts"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"models\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "ul[aria-label=\"Lead models\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "15-models"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"monos\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"monos-enabled\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "16-monos"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"skills\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "text": "Saved instructions your agents can use"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "17-skills"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"mcp\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "text": "Allow outside agents"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "18-tools"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"connections\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"profile-sync\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "19-devices"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"inbox\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-setting-id=\"github\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 350
+    },
+    {
+      "do": "snapshot",
+      "name": "20-services"
+    },
+    {
+      "do": "type",
+      "selector": "[aria-label=\"Search settings\"]",
+      "text": "client project"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"option\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "21-search"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"option\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"switch\"][aria-label=\"Private project\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "snapshot",
+      "name": "22-search-opened"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

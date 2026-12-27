@@ -22,7 +22,6 @@ import {
   moreUrgent,
   dueAgain,
   failureKey,
-  NEEDS_AGAIN_MS,
   NeedsLedger,
   needsBySession,
   needsCount,
@@ -45,22 +44,13 @@ import {
   withoutCleared,
 } from "../model/clearedNeeds";
 import { publishNeedsItems, publishProjectNeeds } from "../model/projectNeeds";
+import { AGAIN_MS_KEY, loadAgainDelay } from "../model/againDelay";
+import { usePreferenceValue } from "../../settings/hooks/usePreferenceValue";
 import { runtimeViews, subscribeRuntimeViews } from "./runtimeViews";
 
 /** A failed turn or limit older than this at launch is not news: no banner. */
 const FRESH_ENDING_MS = 60_000;
 const AGAIN_TICK_MS = 15_000;
-/** Smoke runs shorten the 5-minute re-alert (`localStorage`, read at launch). */
-const AGAIN_MS_KEY = "monocode.needsYou.againMs";
-
-function againDelay(): number {
-  try {
-    const raw = Number(localStorage.getItem(AGAIN_MS_KEY));
-    return Number.isFinite(raw) && raw > 0 ? raw : NEEDS_AGAIN_MS;
-  } catch {
-    return NEEDS_AGAIN_MS;
-  }
-}
 
 export type NeedsYouState = {
   items: readonly NeedsItem[];
@@ -277,13 +267,14 @@ export function useNeedsYou(
     }
   }, [items, ledger, runtimes]);
 
-  // Once more after 5 minutes unanswered, unless the chat is on screen.
+  // Once more when left unanswered (Settings, Notifications), unless the chat
+  // is on screen.
+  const delay = usePreferenceValue(AGAIN_MS_KEY, loadAgainDelay);
   const firstSeenRef = useRef(new Map<string, number>());
   const alertedRef = useRef(new Set<string>());
   const liveRef = useRef(items);
   liveRef.current = items;
   useEffect(() => {
-    const delay = againDelay();
     const tick = () => {
       const skip = new Set<string>();
       if (isWindowFocused()) {
@@ -323,7 +314,7 @@ export function useNeedsYou(
       Math.min(AGAIN_TICK_MS, Math.max(250, delay / 4)),
       "poll",
     );
-  }, []);
+  }, [delay]);
   // A new item is stamped at once rather than at the next tick.
   useEffect(() => {
     dueAgain(
@@ -331,10 +322,10 @@ export function useNeedsYou(
       firstSeenRef.current,
       alertedRef.current,
       Date.now(),
-      againDelay(),
+      delay,
       new Set(items.map((item) => item.key)),
     );
-  }, [items]);
+  }, [items, delay]);
 
   const count = useMemo(() => needsCount(items), [items]);
   useEffect(() => {

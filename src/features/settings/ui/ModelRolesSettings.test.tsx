@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OperatorPolicy } from "../../agent-app/model/operatorPolicy";
 import { saveOperatorPolicy } from "../../agent-app/data/operatorPolicyStore";
-import { ModelRolesSettings } from "./ModelRolesSettings";
+import { ModelRolesSettings, ProjectModelRoles } from "./ModelRolesSettings";
 
 const store = vi.hoisted(() => ({
   policy: null as OperatorPolicy | null,
@@ -66,9 +66,22 @@ async function flush() {
   }
 }
 
-async function render(cwd?: string | null) {
-  await act(async () => root.render(createElement(ModelRolesSettings, { cwd })));
+async function render(onOpenProjects?: () => void) {
+  await act(async () => root.render(createElement(ModelRolesSettings, { onOpenProjects })));
   await flush();
+}
+
+async function renderProject(project: string) {
+  await act(async () => root.render(createElement(ProjectModelRoles, { project })));
+  await flush();
+}
+
+function button(label: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (node) => (node.getAttribute("aria-label") ?? node.textContent) === label,
+  );
+  expect(found, `button ${label}`).toBeDefined();
+  return found!;
 }
 
 function lastSaved(): OperatorPolicy {
@@ -158,17 +171,16 @@ describe("ModelRolesSettings", () => {
     expect(lastSaved().routing?.burn.minLeft).toBe(33);
   });
 
-  it("keeps usage global, edits the reserve list and shows why a model comes first", async () => {
+  it("edits plan usage and the reserve list, and shows why a model comes first", async () => {
     localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
       "codex:default": { plan: "Pro", usedPercent: 57, resetsAt: "+14h", windowMinutes: 10_080 },
     }));
     try {
-      await render("/project");
+      await render();
       const control = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
       expect(container.textContent).toContain("Grok access depends on Cursor usage");
       expect(container.textContent).toContain("Using up first");
       expect(control("Lead models").textContent).toContain("Codex first: 43% left, resets in 14h");
-      await act(async () => control("This project").click());
       await act(async () => control("Use up a plan before it resets").click());
       await act(async () => control("Balance by pace").click());
       await act(async () => control("Remove Cursor from reserve").click());
@@ -249,61 +261,22 @@ describe("ModelRolesSettings", () => {
     ]);
   });
 
-  it("writes into projects[key].models when the project switch is on and leaves policy.models untouched", async () => {
-    const projectPath = "/Users/me/projects/monocode";
-    const originalGlobal = structuredClone(store.policy!.models);
-    await render(projectPath);
-
-    const projectSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="This project"]',
-    )!;
-    expect(projectSwitch).not.toBeNull();
-    expect(container.textContent).toContain("monocode");
-
-    await act(async () => projectSwitch.click());
+  it("hides the plan numbers while using a plan up first is off", async () => {
+    await render();
+    const hours = () => container.querySelector('input[aria-label="Hours before reset"]');
+    expect(hours()).not.toBeNull();
+    await act(async () => button("Use up a plan before it resets").click());
     await flush();
+    expect(hours()).toBeNull();
+    expect(container.querySelector('input[aria-label="Minimum percent left"]')).toBeNull();
+    expect(lastSaved().routing?.burn).toMatchObject({ enabled: false, hours: 36, minLeft: 10 });
+  });
 
-    expect(container.textContent).toContain("Uses the global list");
-    const setButtons = [
-      ...container.querySelectorAll<HTMLButtonElement>("button"),
-    ].filter((button) => button.textContent === "Set for this project");
-    expect(setButtons.length).toBeGreaterThan(0);
-
-    // Override the first role (Lead) for this project.
-    await act(async () => setButtons[0]!.click());
-    await flush();
-
-    const savedAfterSet = lastSaved();
-    expect(savedAfterSet.models).toEqual(originalGlobal);
-    expect(savedAfterSet.projects[projectPath]?.models?.lead).toEqual([
-      { harness: "claude", model: "claude:opus-5-5", weight: 60 },
-      { harness: "codex", model: "codex:gpt-5.4", weight: 55 },
-    ]);
-
-    // Edit weight in project mode: global stays untouched.
-    const weightInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Weight for Claude Opus 5.5 as Lead"]',
-    )!;
-    setInputValue(weightInput, "90");
-    await flush();
-
-    const savedAfterEdit = lastSaved();
-    expect(savedAfterEdit.models).toEqual(originalGlobal);
-    expect(savedAfterEdit.projects[projectPath]?.models?.lead).toEqual([
-      { harness: "claude", model: "claude:opus-5-5", weight: 90 },
-      { harness: "codex", model: "codex:gpt-5.4", weight: 55 },
-    ]);
-
-    // Clearing the last project role sets models: undefined (removes project rule).
-    const useGlobal = [
-      ...container.querySelectorAll<HTMLButtonElement>("button"),
-    ].find((button) => button.textContent === "Use global")!;
-    await act(async () => useGlobal.click());
-    await flush();
-
-    const savedAfterClear = lastSaved();
-    expect(savedAfterClear.models).toEqual(originalGlobal);
-    expect(savedAfterClear.projects[projectPath]).toBeUndefined();
+  it("links to the projects page, where one project gets its own lists", async () => {
+    const onOpenProjects = vi.fn();
+    await render(onOpenProjects);
+    await act(async () => button("Pick a project").click());
+    expect(onOpenProjects).toHaveBeenCalledOnce();
   });
 
   it("shows Default for unstored roles and copies defaults in on first edit", async () => {
@@ -336,5 +309,52 @@ describe("ModelRolesSettings", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Could not save: disk full",
     );
+  });
+});
+
+describe("ProjectModelRoles", () => {
+  const project = "/Users/me/projects/monocode";
+
+  it("saves a project's own list and leaves the usual lists alone", async () => {
+    const usual = structuredClone(store.policy!.models);
+    await renderProject(project);
+    expect(container.textContent).toContain("Usual list: Claude Opus 5.5, GPT-5.4");
+
+    await act(async () => button("Change Lead for this project").click());
+    await flush();
+    expect(lastSaved().models).toEqual(usual);
+    expect(lastSaved().projects[project]?.models?.lead).toEqual([
+      { harness: "claude", model: "claude:opus-5-5", weight: 60 },
+      { harness: "codex", model: "codex:gpt-5.4", weight: 55 },
+    ]);
+
+    setInputValue(
+      container.querySelector<HTMLInputElement>('input[aria-label="Weight for Claude Opus 5.5 as Lead"]')!,
+      "90",
+    );
+    await flush();
+    expect(lastSaved().models).toEqual(usual);
+    expect(lastSaved().projects[project]?.models?.lead?.[0]?.weight).toBe(90);
+
+    // Going back to the usual list leaves no rule behind for the project.
+    await act(async () => button("Use the usual list for Lead").click());
+    await flush();
+    expect(lastSaved().models).toEqual(usual);
+    expect(lastSaved().projects[project]).toBeUndefined();
+  });
+
+  it("keeps the project's other options when its lists change", async () => {
+    store.policy = {
+      version: 1,
+      clientFolders: [],
+      projects: { [project]: { client: true, verifyCommand: "npm test" } },
+    };
+    await renderProject(project);
+    await act(async () => button("Change Lead for this project").click());
+    await flush();
+    expect(lastSaved().projects[project]).toMatchObject({ client: true, verifyCommand: "npm test" });
+    await act(async () => button("Use the usual list for Lead").click());
+    await flush();
+    expect(lastSaved().projects[project]).toEqual({ client: true, verifyCommand: "npm test" });
   });
 });

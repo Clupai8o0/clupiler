@@ -11,6 +11,7 @@ import {
   CLASSIC_LAYOUT_HIDDEN_SETTINGS,
   INSET_LAYOUT_HIDDEN_SETTINGS,
   SETTINGS_SECTIONS,
+  loadNotesPreference,
   searchSettings,
   type SettingsSectionId,
 } from "../model/settings";
@@ -24,6 +25,8 @@ import {
   clearCachedRateLimits,
   setCachedRateLimits,
 } from "../../providers/model/rateLimitsCache";
+import { loadProjectProviderSettings } from "../../sessions/model/projectProviders";
+import { handoffContextMark } from "../../sessions/model/freshHandoff";
 import {
   HARNESSES,
   HARNESS_TITLE,
@@ -137,13 +140,16 @@ afterEach(async () => {
 
 describe("settings pages", () => {
   it("keeps sync off until a paired hub is selected and enabled", async () => {
-    vi.mocked(invoke).mockImplementation(async (command) =>
-      command === "remote_machines" ? [{ id: "book", name: "Vivobook" }] : undefined);
-    await render("sync");
+    const rest = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) =>
+      command === "remote_machines" ? [{ id: "book", name: "Vivobook" }] : rest(command, args));
+    await render("connections");
     const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Sync"]')!;
     expect(toggle.disabled).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!.click());
+    await act(async () => container
+      .querySelector<HTMLButtonElement>('[data-setting-id="profile-sync"] [aria-haspopup="listbox"]')!
+      .click());
     const hub = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
       .find(node => node.textContent?.includes("Vivobook"))!;
     await act(async () => hub.click());
@@ -628,7 +634,7 @@ describe("settings pages", () => {
       notificationProjectPath: "/repo",
       notificationSettingsRequest: 1,
     };
-    await render("inbox", shortcut);
+    await render("notifications", shortcut);
     const project = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Notification categories for work/app"]',
     )!;
@@ -652,7 +658,7 @@ describe("settings pages", () => {
     expect(document.activeElement).toBe(search);
     scroll.mockClear();
 
-    await render("inbox", { ...shortcut, notificationSettingsRequest: 2 });
+    await render("notifications", { ...shortcut, notificationSettingsRequest: 2 });
 
     expect.soft(project.getAttribute("aria-expanded")).toBe("true");
     expect.soft(scroll).toHaveBeenCalledWith({ block: "nearest" });
@@ -677,7 +683,7 @@ describe("settings pages", () => {
         paths: ["/repo"],
       },
     ]);
-    await render("inbox", {
+    await render("notifications", {
       anchor: "project-notifications",
       notificationProjectPath: "/repo",
     });
@@ -700,7 +706,7 @@ describe("settings pages", () => {
 
   it("gives every section a rail group", () => {
     const groups = new Set(SETTINGS_SECTIONS.map((section) => section.group));
-    expect([...groups]).toEqual(["app", "agents", "workspace"]);
+    expect([...groups]).toEqual(["basics", "projects", "agents", "connections"]);
   });
 
   it("indexes each setting once", () => {
@@ -944,14 +950,28 @@ describe("settings pages", () => {
   )(
     "renders every indexed setting on the $section page",
     async ({ section }) => {
-      await render(section);
+      // Projects has a list and, one click in, each project's own page.
+      await render(section, { onArchiveProject: vi.fn(), onDeleteProject: vi.fn() });
+      const ids = new Set(renderedSettingIds());
+      if (section === "projects") {
+        await render(section, {
+          onArchiveProject: vi.fn(),
+          onDeleteProject: vi.fn(),
+          projectRequest: { path: "/repo" },
+        });
+        for (const id of renderedSettingIds()) ids.add(id);
+      }
       const hidden = loadInsetLayout()
         ? INSET_LAYOUT_HIDDEN_SETTINGS
         : CLASSIC_LAYOUT_HIDDEN_SETTINGS;
       const expected = SETTINGS_INDEX.filter(
-        (entry) => entry.section === section && !hidden.has(entry.id),
+        (entry) =>
+          entry.section === section &&
+          !hidden.has(entry.id) &&
+          // The saved places need the real app to read where this Mac is.
+          entry.id !== "ring-places",
       ).map((entry) => entry.id);
-      expect(renderedSettingIds().sort()).toEqual(expected.sort());
+      expect([...ids].sort()).toEqual(expected.sort());
     },
   );
 
@@ -1015,7 +1035,12 @@ describe("settings pages", () => {
     for (const section of SETTINGS_SECTIONS.map((item) => item.id)) {
       if (section === "skills") continue;
       await render(section);
-      for (const id of renderedSettingIds()) {
+      const ids = renderedSettingIds();
+      if (section === "projects") {
+        await render(section, { projectRequest: { path: "/repo" } });
+        ids.push(...renderedSettingIds());
+      }
+      for (const id of ids) {
         expect(
           SETTINGS_INDEX.some((entry) => entry.id === id),
           `${section}: ${id}`,
@@ -1061,12 +1086,12 @@ describe("settings search", () => {
     await render("general");
     await type("project notifications");
     expect(options().map((item) => item.textContent)).toEqual([
-      "Project notificationsInbox",
+      "Project notificationsNotifications",
     ]);
 
     await act(async () => options()[0]!.click());
-    expect(onSelectSection).toHaveBeenCalledWith("inbox");
-    await render("inbox");
+    expect(onSelectSection).toHaveBeenCalledWith("notifications");
+    await render("notifications");
     const section = container.querySelector(
       '[data-setting-id="project-notifications"]',
     );
@@ -1083,18 +1108,17 @@ describe("settings search", () => {
     await type("archive");
     expect(
       options().map((item) => item.querySelector("span")!.textContent),
-    ).toEqual(["Archive", "Show archived in the sidebar"]);
+    ).toEqual(["Archive", "Archive project", "Show archived in the sidebar"]);
 
     await type("notification");
     expect(
       options().map((item) => item.querySelector("span")!.textContent),
     ).toEqual([
       "Notifications",
+      "Notifications for this project",
       "Project notifications",
+      "Banners",
       "Claude Code hooks",
-      "Reminders",
-      "General",
-      "Inbox",
     ]);
   });
 
@@ -1273,35 +1297,24 @@ describe("settings search", () => {
 
   it("reveals a setting on the current page", async () => {
     await render("general");
-    await type("sounds");
+    await type("format on save");
     await act(async () => options()[0]!.click());
     expect(onSelectSection).not.toHaveBeenCalled();
-    const row = container.querySelector('[data-setting-id="sounds"]')!;
+    const row = container.querySelector('[data-setting-id="format-on-save"]')!;
     expect(row.className).toContain("bg-accent/10");
   });
 });
 
-describe("providers scope inheritance", () => {
-  async function selectScope(label: string) {
-    const trigger = container.querySelector<HTMLButtonElement>(
-      '[aria-label^="Provider defaults scope"]',
-    )!;
-    await act(async () => trigger.click());
-    const option = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-    ).find((node) => node.textContent?.trim() === label);
-    expect(option).toBeTruthy();
-    await act(async () => option!.click());
-  }
+describe("a project's own agents", () => {
+  const openRepo = () =>
+    render("projects", { projectRequest: { path: "/repo" } });
 
-  it("lets a project pin the global default provider while new chats follow the last pick", async () => {
+  it("lets a project pin the usual default agent while new chats follow the last pick", async () => {
     localStorage.setItem(
       "monocode.lastModel",
       JSON.stringify({ harness: "claude", model: "claude:opus-5" }),
     );
-    await render("providers");
-
-    await selectScope("repo");
+    await openRepo();
 
     const claudeRow = container
       .querySelector('[aria-label^="Claude Code model"]')!
@@ -1311,9 +1324,11 @@ describe("providers scope inheritance", () => {
     ).find((node) => node.textContent?.trim() === "Use by default");
     expect(pin).toBeTruthy();
     expect(pin!.disabled).toBe(false);
+    await act(async () => pin!.click());
+    expect(loadProjectProviderSettings("/repo").defaultHarness).toBe("claude");
   });
 
-  it("inherits the global default provider and picker visibility in project scope", async () => {
+  it("inherits the usual default agent and picker visibility", async () => {
     localStorage.setItem("monocode.newChatModel", "default");
     localStorage.setItem(
       "monocode.lastModel",
@@ -1323,11 +1338,9 @@ describe("providers scope inheritance", () => {
       "monocode.hiddenPickerProviders",
       JSON.stringify(["cursor"]),
     );
-    await render("providers");
+    await openRepo();
 
-    await selectScope("repo");
-
-    // A project with no overrides shows the inherited global default provider.
+    // A project with no choice of its own shows the usual default agent.
     const claudeRow = container
       .querySelector('[aria-label^="Claude Code model"]')!
       .closest(".settings-row")!;
@@ -1336,7 +1349,7 @@ describe("providers scope inheritance", () => {
     ).find((node) => node.textContent?.trim() === "Default");
     expect(claudeDefault).toBeTruthy();
 
-    // Picker visibility also inherits the global setting.
+    // Picker visibility also follows the choice made for every project.
     expect(
       container
         .querySelector<HTMLButtonElement>(
@@ -1348,11 +1361,86 @@ describe("providers scope inheritance", () => {
       '[aria-label="Show Cursor in the model picker"]',
     )!;
     expect(cursorToggle.getAttribute("aria-checked")).toBe("false");
-    // Global precedence: the project toggle cannot turn a globally hidden
-    // provider back on, so it is locked and explained.
+    // The project toggle cannot bring back an agent hidden everywhere, so it
+    // is locked and explained.
     expect(cursorToggle.hasAttribute("disabled")).toBe(true);
     expect(cursorToggle.closest(".settings-row")?.textContent).toContain(
-      "Hidden globally",
+      "Hidden everywhere",
     );
+  });
+});
+
+describe("settings that had no page before", () => {
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label^="${label}:"]`)!;
+
+  it("sets how long a chat gets before a fresh one is offered", async () => {
+    await render("chat");
+    expect(handoffContextMark()).toBe(150_000);
+    await act(async () => button("Offer a fresh chat").click());
+    const never = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ].find((node) => node.textContent?.trim() === "Never")!;
+    await act(async () => never.click());
+    expect(handoffContextMark()).toBe(Infinity);
+    expect(button("Offer a fresh chat").textContent).toContain("Never");
+  });
+
+  it("shows both Notes switches as one", async () => {
+    await render("features");
+    const notes = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[role="switch"][aria-label="Notes"]',
+      )!;
+    if (notes().getAttribute("aria-checked") !== "true") {
+      await act(async () => notes().click());
+    }
+    expect(loadNotesPreference()).toBe(true);
+    await act(async () => notes().click());
+    expect(notes().getAttribute("aria-checked")).toBe("false");
+    expect(loadNotesPreference()).toBe(false);
+    await act(async () => notes().click());
+    expect(notes().getAttribute("aria-checked")).toBe("true");
+    expect(loadNotesPreference()).toBe(true);
+  });
+});
+
+describe("the projects page", () => {
+  const switchFor = (label: string) =>
+    container.querySelector<HTMLButtonElement>(
+      `[role="switch"][aria-label="${label}"]`,
+    );
+
+  it("opens a project from the list and goes back with the breadcrumb", async () => {
+    await render("projects");
+    expect(switchFor("Private: repo")).not.toBeNull();
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Open repo"]')!.click(),
+    );
+    expect(switchFor("Private project")).not.toBeNull();
+    const back = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (node) => node.textContent === "Projects",
+    )!;
+    await act(async () => back.click());
+    expect(switchFor("Private project")).toBeNull();
+    expect(switchFor("Private: repo")).not.toBeNull();
+  });
+
+  it("opens straight on the project the app asks for, again and again", async () => {
+    const recents = [{ path: "/other", openedAt: 1 }];
+    await render("projects", { recents, projectRequest: { path: "/other" } });
+    expect(container.querySelector("h1")?.textContent).toBe("other");
+    await render("projects", { recents, projectRequest: { path: null } });
+    expect(switchFor("Private: other")).not.toBeNull();
+    await render("projects", { recents, projectRequest: { path: "/other" } });
+    expect(container.querySelector("h1")?.textContent).toBe("other");
+  });
+
+  it("starts at the list again after another page", async () => {
+    await render("projects", { projectRequest: { path: "/repo" } });
+    const request = { path: "/repo" };
+    await render("general", { projectRequest: request });
+    await render("projects", { projectRequest: request });
+    expect(switchFor("Private: repo")).not.toBeNull();
   });
 });

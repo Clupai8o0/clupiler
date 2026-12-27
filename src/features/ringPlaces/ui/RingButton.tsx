@@ -82,7 +82,7 @@ export function RingButton({ inset }: { inset?: boolean }) {
   );
 }
 
-function useRingForm() {
+export function useRingForm() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +103,7 @@ function useRingForm() {
   return { name, setName, busy, error, run };
 }
 
-function RingPanel({
+export function RingPanel({
   status,
   form,
 }: {

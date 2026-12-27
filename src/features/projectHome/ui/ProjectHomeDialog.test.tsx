@@ -317,7 +317,7 @@ describe("ProjectHomeDialog", () => {
       );
     });
     const btn = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Models for this project"),
+      b.textContent?.includes("What can run here"),
     )!;
     act(() => btn.click());
     expect(onOpenModels).toHaveBeenCalledOnce();

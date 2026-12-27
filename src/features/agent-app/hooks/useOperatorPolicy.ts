@@ -10,9 +10,43 @@ export type OperatorPolicyState = {
   /** null until the first load finishes, or while it keeps failing. */
   policy: OperatorPolicy | null;
   error: string | null;
-  /** Rejects when the save fails; the last good policy stays in `policy`. */
-  save(next: OperatorPolicy): Promise<void>;
+  /**
+   * Changes the saved file, starting from what it holds now. Rejects when the
+   * save fails; the last good policy stays in `policy`. Return the policy
+   * unchanged to skip the write.
+   */
+  update(change: OperatorPolicyChange): Promise<OperatorPolicy>;
 };
+
+export type OperatorPolicyChange = (
+  current: OperatorPolicy,
+) => OperatorPolicy | Promise<OperatorPolicy>;
+
+// Every save writes the whole file, so edits take turns and each one reads the
+// file first. Two cards saving at once must never undo each other: a lost
+// "private" would show one client's chats to another project.
+let turn: Promise<unknown> = Promise.resolve();
+
+export function updateOperatorPolicy(
+  change: OperatorPolicyChange,
+): Promise<OperatorPolicy> {
+  const edit = turn.then(async () => {
+    let current = await loadOperatorPolicy({ fresh: true });
+    for (;;) {
+      const next = await change(current);
+      if (next === current) return current;
+      // Another window may have saved while a linked folder was being followed.
+      const latest = await loadOperatorPolicy({ fresh: true });
+      if (JSON.stringify(latest) === JSON.stringify(current)) {
+        await saveOperatorPolicy(next);
+        return next;
+      }
+      current = latest;
+    }
+  });
+  turn = edit.catch(() => undefined);
+  return edit;
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -54,16 +88,17 @@ export function useOperatorPolicy(): OperatorPolicyState {
     };
   }, []);
 
-  const save = useCallback(async (next: OperatorPolicy) => {
+  const update = useCallback(async (change: OperatorPolicyChange) => {
     try {
-      await saveOperatorPolicy(next);
+      const next = await updateOperatorPolicy(change);
+      setPolicy(next);
+      setError(null);
+      return next;
     } catch (failure) {
       setError(errorText(failure));
       throw failure;
     }
-    setPolicy(next);
-    setError(null);
   }, []);
 
-  return { policy, error, save };
+  return { policy, error, update };
 }

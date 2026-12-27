@@ -269,7 +269,7 @@ it("warns that a single client project blocks Learning", async () => {
   await act(async () => button("Read").click());
   await act(async () => button("acme").click());
   await flush();
-  expect(container.querySelector("[role=alert]")?.textContent).toMatch(/client project.*Learning/);
+  expect(container.querySelector("[role=alert]")?.textContent).toMatch(/private project.*Learning/);
 });
 
 it("confirms before revoking a client", async () => {

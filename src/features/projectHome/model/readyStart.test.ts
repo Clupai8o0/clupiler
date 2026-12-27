@@ -151,7 +151,7 @@ it("checks both the client status and current repository of a parked checkout", 
   const checkout = { path: "/tree", isMain: false };
   trees.mockResolvedValue({ worktrees: [main, checkout] });
   policy.projects = { "/tree": { client: true } };
-  await expect(checkedReadyLaunch(linked, "/link")).rejects.toThrow(/Client projects/);
+  await expect(checkedReadyLaunch(linked, "/link")).rejects.toThrow(/Private projects/);
   policy.projects = {};
   await expect(checkedReadyLaunch(linked, "/link")).resolves.toMatchObject({ worktreeCwd: "/tree" });
   for (const worktrees of [[main], [main, { ...checkout, missing: true }], [main, { ...checkout, prunable: true }]]) {
@@ -168,7 +168,7 @@ it("checks both the client status and current repository of a parked checkout", 
 it("rejects a parked Cursor launch after the real project becomes client-only", async () => {
   await expect(checkedReadyLaunch(item, "/link")).resolves.toMatchObject({ harness: "cursor" });
   policy.projects = { "/project": { client: true } };
-  await expect(checkedReadyLaunch(item, "/link")).rejects.toThrow(/Client projects/);
+  await expect(checkedReadyLaunch(item, "/link")).rejects.toThrow(/Private projects/);
   const codex = { ...item, launch: { ...item.launch, harness: "codex" as const } };
   await expect(checkedReadyLaunch(codex, "/link")).resolves.toMatchObject({ harness: "codex" });
   await expect(checkedReadyLaunch(codex, "/other")).rejects.toThrow(/client project/);

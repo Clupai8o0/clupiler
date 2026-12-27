@@ -44,7 +44,7 @@ pub struct SshIdentity {
 
 pub const NEXT_ENGINE: &str = "next";
 
-pub const MOVE_TO_NEXT_ENGINE: &str = "This machine was added by an older version of MonoCode and still points at the old engine. In Settings › Connections, choose Move to new engine.";
+pub const MOVE_TO_NEXT_ENGINE: &str = "This machine was added by an older version of MonoCode and still points at the old engine. In Settings › Devices, choose Move to new engine.";
 
 impl SshTarget {
     pub fn uses_next_engine(&self) -> bool {
@@ -658,7 +658,7 @@ pub fn upgrade_script(
     only_if_idle: bool,
 ) -> Result<String, String> {
     if only_if_idle && platform == HostPlatform::Windows {
-        return Err("Windows machines are not updated automatically yet. In Settings › Connections, choose Update.".into());
+        return Err("Windows machines are not updated automatically yet. In Settings › Devices, choose Update.".into());
     }
     let script = bootstrap_script(platform, resource_dir)?;
     Ok(match platform {
@@ -779,7 +779,7 @@ impl Tunnel {
             }
             if !tunnel.alive() {
                 return Err(format!(
-                    "SSH connection failed: {}. Open Settings → Connections and reconnect to check access.",
+                    "SSH connection failed: {}. Open Settings → Devices and reconnect to check access.",
                     tunnel.stderr.lock().unwrap().trim()
                 ));
             }
@@ -793,7 +793,7 @@ impl Tunnel {
             }
             if Instant::now() >= deadline {
                 return Err(
-                    "SSH timed out. Open Settings → Connections and reconnect to authenticate."
+                    "SSH timed out. Open Settings → Devices and reconnect to authenticate."
                         .into(),
                 );
             }

@@ -308,7 +308,7 @@ function resolveAccountChoice(
       : null;
     if (!pick) {
       throw new Error(
-        `No other ${provider} account is configured; add one in Settings > Accounts or run models.list`,
+        `No other ${provider} account is configured; add one in Settings > Accounts and agents or run models.list`,
       );
     }
     return {
@@ -361,7 +361,7 @@ function resolveAccountChoice(
     }
     if (extra.length === 0) {
       throw new Error(
-        "No second Claude account is configured; add cx in Settings > Accounts",
+        "No second Claude account is configured; add cx in Settings > Accounts and agents",
       );
     }
     throw new Error(

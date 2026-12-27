@@ -7,7 +7,10 @@ import {
   updateNotificationPreferences,
 } from "../model/notificationPreferences";
 import { rememberNotificationProjects } from "../model/notificationProjects";
-import { ProjectNotificationSettings } from "./ProjectNotificationSettings";
+import {
+  ProjectNotificationCard,
+  ProjectNotificationSettings,
+} from "./ProjectNotificationSettings";
 import { invoke } from "@tauri-apps/api/core";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -62,6 +65,25 @@ function categoriesButton(project: string): HTMLButtonElement {
     `button[aria-label="Notification categories for ${project}"]`,
   )!;
 }
+
+it("changes one project's alerts from its own page", async () => {
+  await act(async () =>
+    root.render(createElement(ProjectNotificationCard, { path: "/work/app" })),
+  );
+  const finished = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Agent finished"]',
+    )!;
+  expect(finished().getAttribute("aria-checked")).toBe("true");
+  await act(async () => finished().click());
+
+  expect(finished().getAttribute("aria-checked")).toBe("false");
+  const saved = Object.values(loadNotificationPreferences());
+  expect(saved).toHaveLength(1);
+  expect(saved[0]!.disabled).toHaveLength(1);
+  await act(async () => finished().click());
+  expect(finished().getAttribute("aria-checked")).toBe("true");
+});
 
 it("saves only the selected project's categories while preserving its mute deadline", async () => {
   updateNotificationPreferences(["repository:github.com/me/private"], {

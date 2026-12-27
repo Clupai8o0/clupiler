@@ -23,7 +23,7 @@ export function pickerWalls(
   const walls: PickerWall[] = [];
   for (const harness of harnesses) {
     if (rules.client && !CLIENT_HARNESSES.includes(harness)) {
-      walls.push({ harness, reason: "client project" });
+      walls.push({ harness, reason: "private project" });
     } else if (hidden.has(harness)) {
       walls.push({ harness, reason: "hidden for this project" });
     }

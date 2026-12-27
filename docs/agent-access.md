@@ -42,7 +42,7 @@ Unknown fields and invalid options produce errors instead of being ignored.
 
 ## Outside agents over MCP
 
-In **Settings > MCP access**, turn on **Allow outside agents**, add a client and copy its one-time config into the agent. Keep MonoCode open.
+In **Settings > Tools (MCP)**, turn on **Allow outside agents**, add a client and copy its one-time config into the agent. Keep MonoCode open.
 
 **Learning** starts at **Off**, including for existing clients. It is separate from session access. Choose **Read** or **Edit roadmaps** and leave projects empty for a learning-only agent. If any selected project is a client project, MonoCode hides and refuses all three learning tools.
 

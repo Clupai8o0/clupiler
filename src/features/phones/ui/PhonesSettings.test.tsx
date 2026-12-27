@@ -514,7 +514,7 @@ it("shows client projects only on the computer where the person asks for it", as
   };
   await render();
   await settle();
-  const box = () => checkbox("Client projects on Pixel")!;
+  const box = () => checkbox("Private projects on Pixel")!;
   expect(box().checked).toBe(false);
   await act(async () => box().click());
   await settle();
@@ -544,7 +544,7 @@ it("offers no switch for client projects on a computer without any", async () =>
   await render();
   await settle();
   expect(checkbox("Full control for Pixel")).toBeTruthy();
-  expect(checkbox("Client projects on Pixel")).toBeFalsy();
+  expect(checkbox("Private projects on Pixel")).toBeFalsy();
 });
 
 it("makes a code for full control only when asked, and says what that means", async () => {

@@ -453,7 +453,7 @@ describe("blockedText and skippedText", () => {
   it("formats blocked reasons and local HH:MM quota reset times", () => {
     const until = new Date(2026, 0, 1, 14, 5).getTime();
 
-    expect(blockedText({ reason: "client" })).toBe("client project");
+    expect(blockedText({ reason: "client" })).toBe("private project");
     expect(blockedText({ reason: "not-installed" })).toBe("not installed");
     expect(blockedText({ reason: "quota" })).toBe("out of quota");
     expect(blockedText({ reason: "quota", until })).toBe("out of quota until 14:05");
@@ -463,7 +463,7 @@ describe("blockedText and skippedText", () => {
     ).toBe("Codex skipped: out of quota until 14:05");
     expect(
       skippedText({ harness: "antigravity", model: "gemini-4", reason: "client" }),
-    ).toBe("Antigravity skipped: client project");
+    ).toBe("Antigravity skipped: private project");
     expect(
       skippedText({ harness: "claude", model: "sonnet", reason: "not-installed" }),
     ).toBe("Claude Code skipped: not installed");

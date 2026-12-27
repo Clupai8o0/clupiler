@@ -4,8 +4,8 @@
   "steps": [
     { "do": "waitFor", "text": "New session", "timeout": 15000 },
     { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
-    { "do": "waitFor", "text": "Connections" },
-    { "do": "click", "text": "Connections" },
+    { "do": "waitFor", "selector": "[data-settings-page=\"connections\"]" },
+    { "do": "click", "selector": "[data-settings-page=\"connections\"]" },
     {
       "do": "waitFor",
       "in": "[data-setting-id=\"remote-machines\"]",

@@ -407,7 +407,7 @@ pub fn run_stdio() -> i32 {
         std::env::var("MONOCODE_MCP_TOKEN"),
         std::env::var("MONOCODE_MCP_ENDPOINT_FILE"),
     ) else {
-        eprintln!("monocode mcp needs MONOCODE_MCP_TOKEN and MONOCODE_MCP_ENDPOINT_FILE. Copy its config from Settings > MCP in MonoCode.");
+        eprintln!("monocode mcp needs MONOCODE_MCP_TOKEN and MONOCODE_MCP_ENDPOINT_FILE. Copy its config from Settings > Tools (MCP) in MonoCode.");
         return 2;
     };
     let mut forward = |action: &str, input: Value, id: &str| {

@@ -1,9 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { MoveInPanel } from "../../moveIn/ui/MoveIn";
-import {
-  setContinueElsewhereAuto,
-  useContinueElsewhereAuto,
-} from "../../sessions/model/continueElsewhere";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
@@ -19,9 +15,6 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDownCircle,
   Check,
-  ExternalLink,
-  FolderOpen,
-  Globe,
   ImagePlus,
   Loader,
   Pencil,
@@ -34,7 +27,6 @@ import {
 } from "../../../shared/ui/icons";
 import {
   useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -43,7 +35,6 @@ import {
   useSyncExternalStore,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
 } from "react";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import {
@@ -55,8 +46,18 @@ import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { JiraSettings } from "./JiraSettings";
 import { GradientBlurBackground } from "./GradientBlurBackground";
 import { McpSettings } from "./McpSettings";
-import { ModelRolesSettings } from "./ModelRolesSettings";
-import { OperatorSettings } from "./OperatorSettings";
+import { ModelRolesSettings, ProjectModelRoles } from "./ModelRolesSettings";
+import { AgentList } from "./AgentList";
+import { NotificationsPage } from "./NotificationsPage";
+import { ProjectsSettings } from "../../projects/ui/ProjectsSettings";
+import { ProjectNotificationCard } from "../../notifications/ui/ProjectNotificationSettings";
+import { usePreferenceValue } from "../hooks/usePreferenceValue";
+import {
+  CONTEXT_MARK_CHOICES,
+  CONTEXT_MARK_KEY,
+  handoffContextMark,
+  saveHandoffContextMark,
+} from "../../sessions/model/freshHandoff";
 import { InboxProviderMark } from "../../inbox/ui/InboxProviderMark";
 import { RemoveProjectDialog } from "../../projects/ui/RemoveProjectDialog";
 import { WindowControls } from "../../../app/shell/WindowControls";
@@ -203,57 +204,14 @@ import {
   UI_SCALE_PERCENTS,
 } from "../model/uiScale";
 import {
-  getHarnessAvailabilitySnapshot,
-  harnessUnavailableHint,
-  isHarnessAvailable,
-  probeHarnessAvailability,
-  subscribeHarnessAvailability,
-} from "../../../integrations/harness/core/availability";
-import {
-  inspectHarnessBinary,
-  type HarnessBinaryInspection,
-} from "../../../integrations/harness/core/child";
-import {
-  loadProviderBinaryPath,
-  providerBinaryPathChangePending,
-  saveProviderBinaryPath,
-  type ConfigurableBinaryProvider,
-} from "../../providers/model/providerBinaryPaths";
-import {
-  compareSemver,
-  MINIMUM_OPENCODE_VERSION,
-  parseOpenCodeVersion,
-} from "../../../integrations/harness/providers/opencode/opencodeProtocol";
-import {
   enforceHarnessIdleLimit,
-  refreshHarnessCatalogs,
 } from "../../../integrations/harness/core/registry";
 import { loginHarness } from "../../../integrations/harness/core/auth";
 import {
-  defaultModelId,
-  firstEnabledHarness,
-  getModelSnapshot,
-  hasLiveCatalog,
-  loadDefaultModels,
-  loadHiddenPickerProviders,
-  loadLastModelChoice,
-  loadNewChatModelMode,
-  modelsFor,
-  resolveModel,
-  saveDefaultModel,
-  saveLastModelChoice,
-  saveLastUsedModel,
-  saveNewChatModelMode,
-  savePickerProviderVisible,
-  subscribeModels,
-} from "../../sessions/model/models";
-import {
-  pathKey,
   prettyCwd,
   projectKey,
   projectName,
 } from "../../../shared/lib/paths";
-import { revealPath } from "../../../platform/tauri/fs";
 import { IS_LINUX, IS_MAC, IS_WIN } from "../../../platform/tauri/platform";
 import {
   loadArchivedProjects,
@@ -263,20 +221,9 @@ import {
   type RecentProject,
 } from "../../projects/model/recents";
 import {
-  HARNESSES,
   HARNESS_TITLE,
   sessionDisplayTitle,
-  type HarnessId,
 } from "../../sessions/model/session";
-import {
-  loadProjectProviderSettings,
-  projectProvidersRevision,
-  setProjectDefaultModel,
-  setProjectDefaultProvider,
-  setProjectFullAccess,
-  setProjectProviderHidden,
-  subscribeProjectProviders,
-} from "../../sessions/model/projectProviders";
 import {
   newProviderAccount,
   providerAccounts,
@@ -352,18 +299,9 @@ import {
   type LinearTeam,
 } from "../../inbox/model/linear";
 import {
-  loadTabGroupColors,
-  loadTabGroupCustomColors,
   loadTabGroupLabels,
-  loadTabGroupMascots,
-  resolveTabGroupColor,
   resolveTabGroupLabel,
-  resolveTabGroupLogo,
-  resolveTabGroupMascot,
 } from "../../workspace/model/tabGroups";
-import { useTabGroupLogos } from "../../projects/hooks/useTabGroupLogos";
-import { ProjectLogoIcon } from "../../projects/ui/ProjectLogoIcon";
-import { ProjectMascot } from "../../projects/ui/ProjectMascot";
 import { PixelMascot } from "../../projects/ui/PixelMascot";
 import {
   defaultMonoName,
@@ -398,7 +336,6 @@ import {
   loadFormatOnSave,
   loadGridArcadeEnabled,
   loadModelControls,
-  loadNotesEnabled,
   loadMonosEnabled,
   loadMonoMenuBarIcon,
   loadKeybindingOverrides,
@@ -421,7 +358,6 @@ import {
   saveFormatOnSave,
   saveGridArcadeEnabled,
   saveModelControls,
-  saveNotesEnabled,
   saveMonosEnabled,
   subscribeMonosEnabled,
   saveKeybindingOverride,
@@ -446,8 +382,14 @@ import {
   type ModelControls,
   type SettingsSearchResult,
   type SettingsSectionId,
+  loadAutosave,
+  saveAutosave,
+  subscribeAutosave,
 } from "../model/settings";
-import { loadSoundsEnabled, saveSoundsEnabled } from "../model/sounds";
+import {
+  setAutoAccount,
+  useAutoAccount,
+} from "../../providers/model/autoAccount";
 import { setQuickComposerShortcut } from "../../quick-composer/model/quickComposer";
 import {
   isGlobalShortcut,
@@ -456,15 +398,6 @@ import {
   quickComposerShortcutPreview,
   shortcutFromKeyEvent,
 } from "../../quick-composer/model/quickComposerShortcut";
-import {
-  cachedNotificationPermission,
-  loadNotificationsEnabled,
-  openNotificationSettings,
-  probeNotificationPermission,
-  requestNotificationPermission,
-  saveNotificationsEnabled,
-  type NotificationPermission,
-} from "../../notifications/model/notifications";
 import {
   installPendingUpdate,
   packageManagedInstall,
@@ -476,8 +409,7 @@ import {
 
 import { SkillsPage } from "../../skills/ui/SkillsPage";
 import { FeaturesSettings } from "../../switches/ui/FeaturesSettings";
-import { isFeatureOn, isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
-import { ProjectNotificationSettings } from "../../notifications/ui/ProjectNotificationSettings";
+import { isFeatureOn } from "../../switches/model/featureSwitches";
 import { WorktreesPage } from "../../source-control/ui/WorktreesPage";
 import {
   removeWorktree,
@@ -499,6 +431,8 @@ type Props = {
   notificationProjectPath?: string | null;
   /** Changes for each quick action, including repeated requests for one project. */
   notificationSettingsRequest?: number;
+  /** Project page to show, or its list for null. A new object is a new request. */
+  projectRequest?: { path: string | null } | null;
   recents?: RecentProject[];
   cwd: string;
   sessions: SessionSummary[];
@@ -522,6 +456,7 @@ type Props = {
   onOpenSession: (sessionId: string) => void;
   onArchiveSession: (sessionId: string, archived: boolean) => void;
   onDeleteSession: (sessionId: string) => void;
+  onArchiveProject?: (path: string) => void;
   onRestoreProject?: (path: string) => void;
   onDeleteProject?: (path: string) => void;
   onOpenWhatsNew: (version: string) => void;
@@ -531,11 +466,18 @@ type Props = {
   onProjectRailSortChange?: (sort: ProjectRailSort) => void;
 };
 
+/** Rows on the Projects list; the others belong to one project's page. */
+const PROJECT_LIST_SETTINGS: ReadonlySet<string> = new Set([
+  "project-list",
+  "private-folders",
+]);
+
 export function SettingsView({
   section,
   anchor = null,
   notificationProjectPath = null,
   notificationSettingsRequest = 0,
+  projectRequest = null,
   recents,
   cwd,
   sessions,
@@ -551,6 +493,7 @@ export function SettingsView({
   onOpenSession,
   onArchiveSession,
   onDeleteSession,
+  onArchiveProject,
   onRestoreProject,
   onDeleteProject,
   onOpenWhatsNew,
@@ -560,8 +503,13 @@ export function SettingsView({
   onProjectRailSortChange,
 }: Props) {
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
+  const page = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState<string | null>(anchor);
-  const [providerScope, setProviderScope] = useState(GLOBAL_PROVIDER_SCOPE);
+  // The project whose own page is open; null shows the list.
+  const [openProject, setOpenProject] = useState<string | null>(
+    projectRequest?.path ?? null,
+  );
+  const project = section === "projects" ? openProject : null;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const appearance = useAppearanceSettings(
@@ -574,8 +522,22 @@ export function SettingsView({
   useEffect(() => setRevealed(anchor), [anchor, notificationSettingsRequest]);
 
   useEffect(() => {
-    if (section !== "providers") setProviderScope(GLOBAL_PROVIDER_SCOPE);
+    if (projectRequest) setOpenProject(projectRequest.path);
+  }, [projectRequest]);
+
+  // Coming back to Projects later starts at the list again.
+  const lastSection = useRef(section);
+  useEffect(() => {
+    if (lastSection.current === "projects" && section !== "projects") {
+      setOpenProject(null);
+    }
+    lastSection.current = section;
   }, [section]);
+
+  // Each page starts at its top. Before the effect below, which may scroll on.
+  useEffect(() => {
+    page.current?.parentElement?.scrollTo?.({ top: 0 });
+  }, [section, project]);
 
   // Section is a dependency so a search result on another page scrolls once
   // that page has mounted the row.
@@ -589,17 +551,32 @@ export function SettingsView({
     }
     const timer = window.setTimeout(() => setRevealed(null), 1800);
     return () => window.clearTimeout(timer);
-  }, [revealed, section, notificationProjectPath, notificationSettingsRequest]);
+  }, [
+    revealed,
+    section,
+    project,
+    notificationProjectPath,
+    notificationSettingsRequest,
+  ]);
 
   const onReveal = useCallback(
     (next: SettingsSectionId, settingId: string | null) => {
       if (next !== section) onSelectSection?.(next);
-      if (settingId === NEW_CHAT_MODEL_SETTING.id) {
-        setProviderScope(GLOBAL_PROVIDER_SCOPE);
+      let target = settingId;
+      if (next === "projects") {
+        const onList =
+          settingId === null || PROJECT_LIST_SETTINGS.has(settingId);
+        // A project's own setting opens the project you are looking at, or
+        // the one behind Settings.
+        const path = onList
+          ? null
+          : (project ?? (looksLikeProject(cwd) ? cwd : null));
+        setOpenProject(path);
+        if (!onList && !path) target = "project-list";
       }
-      setRevealed(settingId);
+      setRevealed(target);
     },
-    [onSelectSection, section],
+    [cwd, onSelectSection, project, section],
   );
 
   useEffect(() => {
@@ -630,9 +607,28 @@ export function SettingsView({
         <span aria-hidden className="shrink-0 text-content/25">
           /
         </span>
-        <span className="min-w-0 truncate text-content">
-          {settingsSectionLabel(section)}
-        </span>
+        {project ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setOpenProject(null)}
+              className="shrink-0 rounded text-content/45 hover:text-content focus-visible:outline-2 focus-visible:outline-accent"
+              data-tauri-drag-region="false"
+            >
+              {settingsSectionLabel(section)}
+            </button>
+            <span aria-hidden className="shrink-0 text-content/25">
+              /
+            </span>
+            <span className="min-w-0 truncate text-content">
+              {projectLabel(project)}
+            </span>
+          </>
+        ) : (
+          <span className="min-w-0 truncate text-content">
+            {settingsSectionLabel(section)}
+          </span>
+        )}
       </div>
       <div
         className={`flex shrink-0 items-center gap-1.5 ${
@@ -698,11 +694,16 @@ export function SettingsView({
             ref={lockOverscroll}
             className="@container/settings min-h-0 flex-1 overflow-y-auto overscroll-none"
           >
-            <div className="mx-auto w-full max-w-5xl px-5 py-6 pb-16 @min-[560px]/settings:px-8 @min-[560px]/settings:py-8">
-              <PageHeader
-                title={settingsSectionLabel(section)}
-                description={settingsSectionDescription(section)}
-              />
+            <div
+              ref={page}
+              className="mx-auto w-full max-w-3xl px-5 py-6 pb-16 @min-[560px]/settings:px-8 @min-[560px]/settings:py-8"
+            >
+              {project ? null : (
+                <PageHeader
+                  title={settingsSectionLabel(section)}
+                  description={settingsSectionDescription(section)}
+                />
+              )}
               {section === "general" ? (
                 <GeneralPage
                   onOpenWhatsNew={onOpenWhatsNew}
@@ -714,13 +715,40 @@ export function SettingsView({
                 <div className="flex flex-col gap-10">
                   <ConnectionsSettings />
                   <MobileSettings />
+                  <Group
+                    id="profile-sync"
+                    title="Sync"
+                    description="Keep settings, Monos and your project list the same on your computers. Accounts, chats, memory, habits and private projects stay on this one."
+                  >
+                    <SyncSettings Row={Row} Toggle={Toggle} Select={Select} />
+                  </Group>
                 </div>
               ) : null}
-              {section === "sync" ? (
-                <Group id="profile-sync" title="Desktop profile"
-                  description="Accounts, chats, memory, habits, and client projects stay on this device.">
-                  <SyncSettings Row={Row} Toggle={Toggle} Select={Select} />
-                </Group>
+              {section === "notifications" ? (
+                <NotificationsPage
+                  cwd={cwd}
+                  recents={recents}
+                  notificationProjectPath={notificationProjectPath}
+                  notificationSettingsRequest={notificationSettingsRequest}
+                />
+              ) : null}
+              {section === "projects" ? (
+                <ProjectsSettings
+                  cwd={cwd}
+                  recents={recents}
+                  project={project}
+                  onProjectChange={setOpenProject}
+                  onArchiveProject={onArchiveProject}
+                  onDeleteProject={onDeleteProject}
+                >
+                  {project ? (
+                    <>
+                      <AgentList project={project} />
+                      <ProjectModelRoles project={project} />
+                      <ProjectNotificationCard path={project} />
+                    </>
+                  ) : null}
+                </ProjectsSettings>
               ) : null}
               {section === "appearance" ? (
                 <AppearancePage appearance={appearance} />
@@ -731,19 +759,18 @@ export function SettingsView({
               {section === "chat" ? <ChatPage /> : null}
               {section === "keybindings" ? <KeybindingsPage /> : null}
               {section === "monos" ? <MonosPage /> : null}
-              {section === "operator" ? <OperatorSettings /> : null}
-              {section === "models" ? <ModelRolesSettings cwd={cwd} /> : null}
+              {section === "models" ? (
+                <ModelRolesSettings
+                  onOpenProjects={() => onReveal("projects", "project-list")}
+                />
+              ) : null}
               {section === "mcp" ? (
                 <McpSettings cwd={cwd} recents={recents} />
               ) : null}
               {section === "providers" ? (
                 <ProvidersPage
-                  cwd={cwd}
-                  recents={recents}
-                  scope={providerScope}
-                  setScope={setProviderScope}
                   onOpenSettings={(target) => onReveal(
-                    target === "agents" ? "operator" : target,
+                    target === "agents" ? "projects" : target,
                     target === "providers" ? "provider-accounts" : null,
                   )}
                 />
@@ -758,14 +785,7 @@ export function SettingsView({
                   onDeleteSessions={onDeleteWorktreeSessions}
                 />
               ) : null}
-              {section === "inbox" ? (
-                <InboxPage
-                  cwd={cwd}
-                  recents={recents}
-                  notificationProjectPath={notificationProjectPath}
-                  notificationSettingsRequest={notificationSettingsRequest}
-                />
-              ) : null}
+              {section === "inbox" ? <InboxPage /> : null}
               {section === "archive" ? (
                 <ArchivePage
                   cwd={cwd}
@@ -936,22 +956,22 @@ function GeneralPage({
   onOpenWhatsNew: (version: string) => void;
   onReload: () => void;
 }) {
-  const [soundsEnabled, setSoundsEnabled] = useState(loadSoundsEnabled);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(
-    loadNotificationsEnabled,
-  );
-  const [notificationPermission, setNotificationPermission] =
-    useState<NotificationPermission>(cachedNotificationPermission);
-  const [notesEnabled, setNotesEnabled] = useState(loadNotesEnabled);
   const [fileTabMode, setFileTabMode] = useState<FileTabMode>(loadFileTabMode);
+  const autosave = useSyncExternalStore(
+    subscribeAutosave,
+    loadAutosave,
+    loadAutosave,
+  );
+  const [formatOnSave, setFormatOnSave] = useState(loadFormatOnSave);
+  const [diffViewer, setDiffViewer] = useState<DiffViewer>(loadDiffViewer);
   const [tabAnimationsEnabled, setTabAnimationsEnabled] = useState(
     loadTabAnimationsEnabled,
   );
   const [closeToTray, setCloseToTray] = useState(loadCloseToTray);
   useSyncedPreferences(() => {
-    setSoundsEnabled(loadSoundsEnabled());
-    setNotesEnabled(loadNotesEnabled());
     setFileTabMode(loadFileTabMode());
+    setFormatOnSave(loadFormatOnSave());
+    setDiffViewer(loadDiffViewer());
     setTabAnimationsEnabled(loadTabAnimationsEnabled());
   });
   const [quickComposerEnabled, setQuickComposerEnabled] = useState(
@@ -960,35 +980,6 @@ function GeneralPage({
   const [quickComposerError, setQuickComposerError] = useState<string | null>(
     null,
   );
-
-  // The user may flip the switch in System Settings and come back: re-read
-  // the OS state whenever the window regains focus while the toggle is on.
-  useEffect(() => {
-    if (!notificationsEnabled) return;
-    const refresh = () => {
-      void probeNotificationPermission().then(setNotificationPermission);
-    };
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [notificationsEnabled]);
-
-  const onSoundsEnabled = (next: boolean) => {
-    saveSoundsEnabled(next);
-    setSoundsEnabled(next);
-  };
-
-  const onNotificationsEnabled = (next: boolean) => {
-    saveNotificationsEnabled(next);
-    setNotificationsEnabled(next);
-    if (!next) return;
-    void requestNotificationPermission().then(setNotificationPermission);
-  };
-
-  const onNotesEnabled = (next: boolean) => {
-    saveNotesEnabled(next);
-    setNotesEnabled(next);
-  };
 
   const onQuickComposerEnabled = (next: boolean) => {
     saveQuickComposerEnabled(next);
@@ -1001,10 +992,27 @@ function GeneralPage({
     });
   };
 
-
   const onFileTabMode = (next: FileTabMode) => {
     saveFileTabMode(next);
     setFileTabMode(next);
+  };
+
+  const onAutosave = (next: boolean) => {
+    const enabled = saveAutosave(next);
+    // The File menu shows the same switch.
+    if (IS_MAC) {
+      void invoke("autosave_set_enabled", { enabled }).catch(() => {});
+    }
+  };
+
+  const onFormatOnSave = (next: boolean) => {
+    saveFormatOnSave(next);
+    setFormatOnSave(next);
+  };
+
+  const onDiffViewer = (next: DiffViewer) => {
+    saveDiffViewer(next);
+    setDiffViewer(next);
   };
 
   const onTabAnimationsEnabled = (next: boolean) => {
@@ -1019,50 +1027,15 @@ function GeneralPage({
 
   return (
     <>
-      <Group
-        title="Alerts"
-        description="How MonoCode reaches you while you are looking somewhere else."
-      >
-        <Row
-          id="sounds"
-          label="Sounds"
-          description="Short cues for project activity, finished turns, and available updates. Choose project notification categories in Inbox settings. Switches and Copy on a finished turn also play."
-        >
-          <Toggle
-            label="Sounds"
-            on={soundsEnabled}
-            onChange={onSoundsEnabled}
-          />
-        </Row>
-        <Row
-          id="notifications"
-          label="Notifications"
-          description="Notify when a reminder is due, or when an agent finishes or needs input in another session or while MonoCode is in the background. Click the notification to open that session."
-        >
-          {notificationsEnabled && notificationPermission === "denied" ? (
-            <NotificationsBlocked />
-          ) : null}
-          {notificationsEnabled && notificationPermission === "unsupported" ? (
-            <span className="text-[12px] text-content/45">
-              Not available on this platform
-            </span>
-          ) : null}
-          <Toggle
-            label="Notifications"
-            on={notificationsEnabled}
-            onChange={onNotificationsEnabled}
-          />
-        </Row>
+      <Group title="MonoCode">
+        <UpdateRow onOpenWhatsNew={onOpenWhatsNew} />
       </Group>
 
-      <Group
-        title="Workspace"
-        description="How project navigation and workspace tabs behave."
-      >
+      <Group title="Files">
         <Row
           id="file-tabs"
           label="File tabs"
-          description="Open files beside the active chat, or give each file a normal tab in the top bar. Top-bar files can still be combined into split panes."
+          description="Open files next to the chat, or as their own tabs in the top bar."
         >
           <Segmented
             label="File tabs"
@@ -1074,12 +1047,47 @@ function GeneralPage({
             onChange={onFileTabMode}
           />
         </Row>
+        <Row
+          id="autosave"
+          label="Autosave"
+          description="Save a file shortly after you stop typing."
+        >
+          <Toggle label="Autosave" on={autosave} onChange={onAutosave} />
+        </Row>
+        <Row
+          id="format-on-save"
+          label="Format on save"
+          description="Tidy supported files with Prettier when you save. Off keeps exactly what you typed."
+        >
+          <Toggle
+            label="Format on save"
+            on={formatOnSave}
+            onChange={onFormatOnSave}
+          />
+        </Row>
+        <Row
+          id="diff-view"
+          label="Diff view"
+          description="Read changes inside each file, or all changed files stacked on one page."
+        >
+          <Segmented
+            label="Diff view"
+            value={diffViewer}
+            options={[
+              { value: "editor", label: "Editor" },
+              { value: "unified", label: "Unified" },
+            ]}
+            onChange={onDiffViewer}
+          />
+        </Row>
+      </Group>
+
+      <Group title="How the app behaves">
         <PowerSavingRow />
-        <ContinueElsewhereRow />
         <Row
           id="tab-animations"
           label="Tab animations"
-          description="Animate tabs as they open and close. Turn this off for instant tab changes."
+          description="Animate tabs as they open and close."
         >
           <Toggle
             label="Tab animations"
@@ -1087,20 +1095,11 @@ function GeneralPage({
             onChange={onTabAnimationsEnabled}
           />
         </Row>
-        {isFeatureOn("notes") ? (
-          <Row
-            id="notes"
-            label="Notes"
-            description="A global markdown notebook on the project rail. Save a finished turn from the transcript, then mention it later with @note or add it to chat."
-          >
-            <Toggle label="Notes" on={notesEnabled} onChange={onNotesEnabled} />
-          </Row>
-        ) : null}
         {IS_MAC && (
           <Row
             id="quick-composer"
             label="Quick composer"
-            description={`Press ${quickComposerShortcutLabel(loadQuickComposerShortcut())} in any app to float a prompt over it and start a session without switching to MonoCode. Change the shortcut in Keybindings. Return starts it in the background; ⌘Return starts it and brings the session forward.`}
+            description={`Press ${quickComposerShortcutLabel(loadQuickComposerShortcut())} in any app to start a chat without switching to MonoCode. Return starts it in the background, ⌘Return brings it forward. Change the keys in Shortcuts.`}
           >
             {quickComposerError ? (
               <span className="text-[12px] text-content/45">
@@ -1118,7 +1117,7 @@ function GeneralPage({
           <Row
             id="close-to-tray"
             label="Close to tray"
-            description="Closing a window hides it to the system tray instead of quitting, so running agents keep going. Reopen from the tray icon, and quit for real from its menu. Turn this off to have close end the window."
+            description="Closing a window hides it in the system tray, so running agents keep going. Quit from the tray icon's menu."
           >
             <Toggle
               label="Close to tray"
@@ -1132,13 +1131,9 @@ function GeneralPage({
       <Group
         id="move-in"
         title="Move in"
-        description="Bring over projects, sessions, Monos and settings from the MonoCode you used before."
+        description="Bring over projects, chats, Monos and settings from the MonoCode you used before."
       >
         <MoveInPanel onReload={onReload} />
-      </Group>
-
-      <Group title="About">
-        <UpdateRow onOpenWhatsNew={onOpenWhatsNew} />
       </Group>
     </>
   );
@@ -1154,8 +1149,6 @@ function ChatPage() {
     useState<FollowUpBehavior>(loadFollowUpBehavior);
   const [modelControls, setModelControls] =
     useState<ModelControls>(loadModelControls);
-  const [diffViewer, setDiffViewer] = useState<DiffViewer>(loadDiffViewer);
-  const [formatOnSave, setFormatOnSave] = useState(loadFormatOnSave);
   const [composerRunner, setComposerRunner] = useState(loadComposerRunner);
   const composerAutocorrect = useComposerAutocorrect();
   const [gridArcadeEnabled, setGridArcadeEnabled] = useState(
@@ -1165,8 +1158,6 @@ function ChatPage() {
     setTranscriptLayout(loadTranscriptLayout());
     setFollowUpBehavior(loadFollowUpBehavior());
     setModelControls(loadModelControls());
-    setDiffViewer(loadDiffViewer());
-    setFormatOnSave(loadFormatOnSave());
     setComposerRunner(loadComposerRunner());
     setGridArcadeEnabled(loadGridArcadeEnabled());
   });
@@ -1201,16 +1192,6 @@ function ChatPage() {
     setModelControls(next);
   };
 
-  const onDiffViewer = (next: DiffViewer) => {
-    saveDiffViewer(next);
-    setDiffViewer(next);
-  };
-
-  const onFormatOnSave = (next: boolean) => {
-    saveFormatOnSave(next);
-    setFormatOnSave(next);
-  };
-
   const onComposerRunner = (next: boolean) => {
     saveComposerRunner(next);
     setComposerRunner(next);
@@ -1223,14 +1204,11 @@ function ChatPage() {
 
   return (
     <>
-      <Group
-        title="Transcript"
-        description="How a conversation reads as it grows."
-      >
+      <Group title="Reading">
         <Row
           id="transcript-layout"
           label="Transcript layout"
-          description="Full width keeps user prompts as a spanning card. Chat aligns them to the right with a max width, like a messaging app."
+          description="Show your messages across the full width, or on the right like a messaging app."
         >
           <Segmented
             label="Transcript layout"
@@ -1245,7 +1223,7 @@ function ChatPage() {
         <Row
           id="anchor-prompts"
           label="Anchor prompts to top"
-          description="When you send, the new prompt sits at the top of the transcript and the reply grows into the space below. Turn this off to keep the classic layout, with the latest message resting on the composer."
+          description="Your new message moves to the top and the reply fills the space below. Off keeps the latest text just above the composer."
         >
           <Toggle
             label="Anchor prompts to top"
@@ -1256,7 +1234,7 @@ function ChatPage() {
         <Row
           id="paced-reveal"
           label="Smooth text reveal"
-          description="Reveal incoming bursts gradually. Turn this off to show received text immediately. This changes presentation timing, not processing speed."
+          description="Replies appear smoothly instead of in bursts. Agents work at the same speed either way."
         >
           <Toggle
             label="Smooth text reveal"
@@ -1266,14 +1244,11 @@ function ChatPage() {
         </Row>
       </Group>
 
-      <Group
-        title="Composer"
-        description="What the composer does with what you type."
-      >
+      <Group title="Writing">
         <Row
           id="follow-up"
           label="Follow-up behavior"
-          description="Queue follow-ups until the active turn finishes, or steer the active turn immediately."
+          description="When you send while an agent is working: wait for it to finish, or steer it right away."
         >
           <Segmented
             label="Follow-up behavior"
@@ -1288,7 +1263,7 @@ function ChatPage() {
         <Row
           id="model-controls"
           label="Model controls"
-          description="Show model options beside the picker instead of inside the model menu."
+          description="Keep options like effort inside the model menu, or show them next to it."
         >
           <Segmented
             label="Model controls"
@@ -1303,7 +1278,7 @@ function ChatPage() {
         <Row
           id="composer-autocorrect"
           label="Autocorrect"
-          description="Spell check and autocorrect prompts in session and mono composers. Turn this off to keep the text exactly as typed."
+          description="Check spelling and fix typos as you write."
         >
           <Toggle
             label="Autocorrect"
@@ -1313,52 +1288,15 @@ function ChatPage() {
         </Row>
       </Group>
 
-      <Group
-        title="Editor"
-        description="What happens when you save a file in the workspace editor."
-      >
-        <Row
-          id="format-on-save"
-          label="Format on save"
-          description="Run Prettier on supported files before writing. Off keeps the text you typed, including quote style."
-        >
-          <Toggle
-            label="Format on save"
-            on={formatOnSave}
-            onChange={onFormatOnSave}
-          />
-        </Row>
+      <Group title="Long chats">
+        <HandoffMarkRow />
       </Group>
 
-      <Group
-        title="Code review"
-        description="Where a turn's changes open when you go to read them."
-      >
-        <Row
-          id="diff-view"
-          label="Diff view"
-          description="Editor keeps working-tree changes in the file. Unified stacks every changed file in one review, with sticky headers and collapsed unchanged lines."
-        >
-          <Segmented
-            label="Diff view"
-            value={diffViewer}
-            options={[
-              { value: "editor", label: "Editor" },
-              { value: "unified", label: "Unified" },
-            ]}
-            onChange={onDiffViewer}
-          />
-        </Row>
-      </Group>
-
-      <Group
-        title="Extras"
-        description="Idle animation, and nothing else. Turn both off for a still workspace."
-      >
+      <Group title="Just for fun">
         <Row
           id="composer-mascot"
           label="Composer mascot"
-          description="When a turn is running, the project mascot runs along the composer, bonks the scroll-to-latest button the first time, then jumps it, and sometimes grabs a coin."
+          description="The project mascot runs along the composer while an agent works."
         >
           <Toggle
             label="Composer mascot"
@@ -1369,7 +1307,7 @@ function ChatPage() {
         <Row
           id="empty-session-games"
           label="Empty session games"
-          description="Pac-man, Blocks, Runner and Stack rotate on the empty-session grid. Hover the band to take control. Turn this off to keep the pane still."
+          description="Small games play in an empty chat. Hover to take over."
         >
           <Toggle
             label="Empty session games"
@@ -1382,32 +1320,36 @@ function ChatPage() {
   );
 }
 
-function InboxPage({
-  cwd,
-  recents,
-  notificationProjectPath,
-  notificationSettingsRequest,
-}: {
-  cwd: string;
-  recents?: RecentProject[];
-  notificationProjectPath?: string | null;
-  notificationSettingsRequest?: number;
-}) {
-  const revealed = useContext(RevealedSetting);
+/** When a long chat offers to carry on in a fresh one. */
+function HandoffMarkRow() {
+  const mark = usePreferenceValue(CONTEXT_MARK_KEY, handoffContextMark);
+  const choices = CONTEXT_MARK_CHOICES.includes(mark)
+    ? CONTEXT_MARK_CHOICES
+    : [mark, ...CONTEXT_MARK_CHOICES];
+  return (
+    <Row
+      id="handoff-mark"
+      label="Offer a fresh chat"
+      description="Long chats get slower and cost more. Past this size, MonoCode offers to carry on in a new chat with a written summary."
+    >
+      <Select
+        label="Offer a fresh chat"
+        value={String(mark)}
+        options={choices.map((choice) => ({
+          value: String(choice),
+          label: Number.isFinite(choice)
+            ? `At ${choice.toLocaleString("en-US")} tokens`
+            : "Never",
+        }))}
+        onChange={(value) => saveHandoffContextMark(Number(value))}
+      />
+    </Row>
+  );
+}
+
+function InboxPage() {
   return (
     <>
-      <div
-        id={settingDomId("project-notifications")}
-        data-setting-id="project-notifications"
-      >
-        <ProjectNotificationSettings
-          cwd={cwd}
-          recents={recents}
-          notificationProjectPath={notificationProjectPath}
-          notificationSettingsRequest={notificationSettingsRequest}
-          highlighted={revealed === "project-notifications"}
-        />
-      </div>
       <Group
         id="github"
         title={
@@ -3277,435 +3219,14 @@ function KeybindingsPage() {
   );
 }
 
-const GLOBAL_PROVIDER_SCOPE = "global";
-
-function binaryInspectionError(
-  provider: ConfigurableBinaryProvider,
-  inspection: HarnessBinaryInspection,
-): string | null {
-  if (inspection.error) return inspection.error;
-  if (
-    provider === "codex" &&
-    !/^codex-cli\s+\d+\.\d+\.\d+/.test(inspection.version ?? "")
-  ) {
-    return "Codex CLI returned an invalid version.";
-  }
-  if (provider === "opencode") {
-    const version = parseOpenCodeVersion(inspection.version ?? "");
-    if (!version) return "OpenCode CLI returned an invalid version.";
-    if (compareSemver(version, MINIMUM_OPENCODE_VERSION) < 0) {
-      return `OpenCode v${version} is too old. Upgrade to v${MINIMUM_OPENCODE_VERSION} or newer.`;
-    }
-  }
-  return null;
-}
-
-function ProviderBinaryControl({
-  provider,
-}: {
-  provider: ConfigurableBinaryProvider;
-}) {
-  const root = useRef<HTMLSpanElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const editInput = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(
-    () => loadProviderBinaryPath(provider) ?? "",
-  );
-  const [overridden, setOverridden] = useState(() =>
-    Boolean(loadProviderBinaryPath(provider)),
-  );
-  const [inspection, setInspection] = useState<
-    HarnessBinaryInspection & { overridden: boolean }
-  >();
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [revealError, setRevealError] = useState<string | null>(null);
-
-  const inspect = useCallback(
-    async (binaryPath?: string | null) => {
-      setWorking(true);
-      setInspection(undefined);
-      setError(null);
-      setRevealError(null);
-      try {
-        const next = await inspectHarnessBinary(provider, binaryPath);
-        setInspection({
-          ...next,
-          overridden: Boolean(binaryPath?.trim()),
-        });
-        setError(binaryInspectionError(provider, next));
-        return next;
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        setError(message);
-        return null;
-      } finally {
-        setWorking(false);
-      }
-    },
-    [provider],
-  );
-
-  useEffect(() => {
-    if (editing) editInput.current?.focus();
-  }, [editing]);
-
-  const dismiss = (restoreFocus = false) => {
-    setOpen(false);
-    setEditing(false);
-    if (restoreFocus) queueMicrotask(() => trigger.current?.focus());
-  };
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (working) return;
-    const value = draft.trim();
-    if (!value) {
-      await useAuto();
-      return;
-    }
-    const next = await inspect(value);
-    if (!next) return;
-    const validationError = binaryInspectionError(provider, next);
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-    if (!saveProviderBinaryPath(provider, value)) {
-      setInspection(undefined);
-      setError("Could not save the binary path.");
-      return;
-    }
-    setOverridden(true);
-    dismiss(true);
-  };
-
-  const useAuto = async () => {
-    if (working) return;
-    const next = await inspect(null);
-    if (!next || binaryInspectionError(provider, next)) return;
-    if (!saveProviderBinaryPath(provider, null)) {
-      setInspection(undefined);
-      setError("Could not save the binary path.");
-      return;
-    }
-    setDraft("");
-    setOverridden(false);
-    dismiss(true);
-  };
-
-  const title = HARNESS_TITLE[provider];
-  const restartRequired = providerBinaryPathChangePending(provider);
-
-  return (
-    <span ref={root} className="inline-flex align-middle">
-      <button
-        ref={trigger}
-        type="button"
-        aria-label={
-          restartRequired
-            ? `Show ${title} CLI details, restart required`
-            : `Show ${title} CLI details`
-        }
-        aria-expanded={open}
-        aria-controls={`${provider}-binary-popover`}
-        aria-haspopup="dialog"
-        title={`${title} CLI path${restartRequired ? " — restart required" : ""}`}
-        onClick={() => {
-          if (!open && !inspection && !working && !error) {
-            void inspect(loadProviderBinaryPath(provider));
-          }
-          setOpen((value) => !value);
-          setEditing(false);
-        }}
-        className={`grid size-6 place-items-center rounded hover:bg-content/10 focus-visible:outline-2 focus-visible:outline-accent ${
-          restartRequired
-            ? "text-amber-300"
-            : "text-content/35 hover:text-content"
-        }`}
-      >
-        <FolderOpen className="size-3.5" strokeWidth={1.75} />
-      </button>
-      {open ? (
-        <Popover
-          id={`${provider}-binary-popover`}
-          role="dialog"
-          aria-label={`${title} CLI details`}
-          aria-busy={working}
-          tabIndex={-1}
-          anchor={root}
-          side="bottom"
-          align="start"
-          width={440}
-          className="p-3"
-          autoFocus
-          onKeyDown={(event) => {
-            if (event.key !== "Tab") return;
-            const focusable = Array.from(
-              event.currentTarget.querySelectorAll<HTMLElement>(
-                'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
-              ),
-            );
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (!first || !last) return;
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first.focus();
-            }
-          }}
-          onDismiss={(reason) => dismiss(reason === "escape")}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[12px] font-medium text-content">
-              {title} CLI
-            </span>
-            <div className="flex items-center gap-1.5">
-              <span className="rounded-full bg-content/10 px-1.5 py-0.5 text-[10px] text-content/50">
-                Global path
-              </span>
-              <span className="rounded-full bg-content/10 px-1.5 py-0.5 text-[10px] text-content/50">
-                {error
-                  ? "Needs attention"
-                  : restartRequired
-                    ? "Restart required"
-                    : overridden
-                      ? "Configured"
-                      : "Auto-detected"}
-              </span>
-            </div>
-          </div>
-          {editing ? (
-            <form className="mt-2" onSubmit={submit}>
-              <label
-                htmlFor={`${provider}-binary-path`}
-                className="text-[11px] text-content/50"
-              >
-                CLI path
-              </label>
-              <input
-                id={`${provider}-binary-path`}
-                ref={editInput}
-                type="text"
-                value={draft}
-                placeholder={inspection?.path ?? "Auto-detected path"}
-                disabled={working}
-                autoFocus
-                onChange={(event) => setDraft(event.target.value)}
-                className="mt-1.5 h-8 w-full rounded-md border border-content/10 bg-content/[0.04] px-2 font-mono text-[11px] text-content outline-none placeholder:font-sans placeholder:text-content/35 focus:border-accent/45 disabled:opacity-50"
-              />
-              <p className="mt-1.5 text-[10px] text-content/40">
-                Enter the absolute path to the CLI executable. Changes apply
-                after restarting MonoCode.
-              </p>
-              {error ? (
-                <span
-                  role="alert"
-                  className="mt-1.5 block text-[11px] text-red-400"
-                >
-                  {error}
-                </span>
-              ) : null}
-              <div className="mt-3 flex justify-end gap-2">
-                <SecondaryButton
-                  disabled={working}
-                  onClick={() => {
-                    setDraft(loadProviderBinaryPath(provider) ?? "");
-                    setEditing(false);
-                    queueMicrotask(() => trigger.current?.focus());
-                  }}
-                >
-                  Cancel
-                </SecondaryButton>
-                {overridden ? (
-                  <SecondaryButton
-                    disabled={working}
-                    onClick={() => void useAuto()}
-                  >
-                    Use auto-detected path
-                  </SecondaryButton>
-                ) : null}
-                <SecondaryButton type="submit" disabled={working}>
-                  Save path
-                </SecondaryButton>
-              </div>
-            </form>
-          ) : (
-            <>
-              <div className="mt-2 rounded-md border border-content/10 bg-content/[0.03] px-2.5 py-2">
-                <span className="block max-h-12 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[10px] text-content/65">
-                  {inspection?.path ??
-                    (error
-                      ? "CLI could not be resolved"
-                      : "Checking the selected CLI…")}
-                </span>
-                <span className="mt-1 block max-h-10 overflow-y-auto whitespace-pre-wrap break-words text-[10px] text-content/40">
-                  {inspection?.version ??
-                    (error ? "Retry to check this CLI" : "Checking version…")}
-                </span>
-              </div>
-              {error ? (
-                <span
-                  role="alert"
-                  title={error}
-                  className="mt-1.5 block max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-[10px] leading-4 text-red-400"
-                >
-                  {error}
-                </span>
-              ) : null}
-              {revealError ? (
-                <span
-                  role="alert"
-                  className="mt-1.5 block max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-[10px] leading-4 text-red-400"
-                >
-                  Could not open the CLI location: {revealError}
-                </span>
-              ) : null}
-              <div className="mt-3 flex justify-end gap-2">
-                {error ? (
-                  <SecondaryButton
-                    disabled={working}
-                    aria-label={`Retry ${title} ${
-                      overridden ? "configured path" : "auto-detect"
-                    }`}
-                    onClick={() =>
-                      void inspect(overridden ? draft.trim() || null : null)
-                    }
-                  >
-                    <RefreshCw className="size-3.5" strokeWidth={1.75} />
-                    {overridden ? "Retry configured path" : "Retry auto-detect"}
-                  </SecondaryButton>
-                ) : null}
-                <SecondaryButton
-                  aria-label={`Open ${title} CLI location`}
-                  disabled={!inspection}
-                  onClick={() => {
-                    if (inspection) {
-                      void revealPath(inspection.path).catch((cause) => {
-                        setRevealError(
-                          cause instanceof Error
-                            ? cause.message
-                            : String(cause),
-                        );
-                      });
-                    }
-                  }}
-                >
-                  <ExternalLink className="size-3.5" strokeWidth={1.75} />
-                  Open location
-                </SecondaryButton>
-                <SecondaryButton
-                  aria-label={`Edit ${title} CLI path`}
-                  disabled={working}
-                  onClick={() => setEditing(true)}
-                >
-                  <Pencil className="size-3.5" strokeWidth={1.75} />
-                  Edit path
-                </SecondaryButton>
-              </div>
-            </>
-          )}
-        </Popover>
-      ) : null}
-    </span>
-  );
-}
-
-const NEW_CHAT_MODEL_SETTING = {
-  id: "new-chat-last-used-model",
-  label: "Start new chats with the last used model",
-} as const;
-
 function ProvidersPage({
-  cwd,
-  recents,
-  scope,
-  setScope,
   onOpenSettings,
 }: {
-  cwd?: string;
-  recents?: RecentProject[];
-  scope: string;
-  setScope: (scope: string) => void;
   onOpenSettings: (section: HealthSection) => void;
 }) {
-  useSyncExternalStore(subscribeModels, getModelSnapshot, getModelSnapshot);
-  useSyncExternalStore(
-    subscribeHarnessAvailability,
-    getHarnessAvailabilitySnapshot,
-    getHarnessAvailabilitySnapshot,
-  );
-  const providersRevision = useSyncExternalStore(
-    subscribeProjectProviders,
-    projectProvidersRevision,
-    projectProvidersRevision,
-  );
-  void providersRevision;
-  const [choice, setChoice] = useState(loadLastModelChoice);
-  const [newChatMode, setNewChatMode] = useState(loadNewChatModelMode);
-  const [defaultModels, setDefaultModels] = useState(loadDefaultModels);
   const [claudeHooks, setClaudeHooks] = useState(loadClaudeHooks);
   const [idleAgentLimit, setIdleAgentLimit] =
     useState<IdleAgentLimit>(loadIdleAgentLimit);
-  const [hiddenGlobally, setHiddenGlobally] = useState(
-    loadHiddenPickerProviders,
-  );
-
-  const scopeOptions = useMemo(() => {
-    const options: { value: string; label: string; icon?: ReactNode }[] = [
-      {
-        value: GLOBAL_PROVIDER_SCOPE,
-        label: "Global",
-        icon: (
-          <Globe
-            className="size-3.5 shrink-0 text-content/60"
-            strokeWidth={1.75}
-          />
-        ),
-      },
-    ];
-    const seen = new Set<string>();
-    for (const path of [cwd, ...(recents ?? []).map((entry) => entry.path)]) {
-      if (!path || !looksLikeProject(path)) continue;
-      const key = pathKey(path);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      options.push({
-        value: path,
-        label: projectName(path),
-        icon: <ProjectScopeIcon path={path} />,
-      });
-    }
-    return options;
-  }, [cwd, recents]);
-
-  const project = scope === GLOBAL_PROVIDER_SCOPE ? null : scope;
-  const projectSettings = project ? loadProjectProviderSettings(project) : {};
-  // A project with no default of its own follows the last pick when that is
-  // on, so it inherits no provider and any can be pinned to it.
-  const effectiveDefaultHarness = project
-    ? projectSettings.defaultHarness == null && newChatMode === "last-used"
-      ? null
-      : firstEnabledHarness(
-          project,
-          projectSettings.defaultHarness ?? choice?.harness ?? "cursor",
-        )
-    : (choice?.harness ?? null);
-
-  useEffect(() => {
-    void probeHarnessAvailability();
-  }, []);
-
-  useEffect(() => {
-    if (!scopeOptions.some((option) => option.value === scope)) {
-      setScope(GLOBAL_PROVIDER_SCOPE);
-    }
-  }, [scope, scopeOptions, setScope]);
 
   const onClaudeHooks = (next: boolean) => {
     saveClaudeHooks(next);
@@ -3720,147 +3241,21 @@ function ProvidersPage({
     enforceHarnessIdleLimit();
   };
 
-  const onNewChatMode = (on: boolean) => {
-    const mode = on ? "last-used" : "default";
-    saveNewChatModelMode(mode);
-    setNewChatMode(mode);
-  };
-
-  const onModelChange = (harness: HarnessId, model: string) => {
-    if (project) {
-      setProjectDefaultModel(project, harness, model);
-      return;
-    }
-    saveDefaultModel(harness, model);
-    setDefaultModels((prev) => ({ ...prev, [harness]: model }));
-    if (choice?.harness === harness) {
-      saveLastModelChoice(harness, model);
-      saveLastUsedModel(harness, model);
-      setChoice({ harness, model });
-    }
-  };
-
-  const onDefault = (harness: HarnessId, model: string) => {
-    if (project) {
-      setProjectDefaultProvider(project, harness, model);
-      return;
-    }
-    saveLastModelChoice(harness, model);
-    saveLastUsedModel(harness, model);
-    setDefaultModels((prev) => ({ ...prev, [harness]: model }));
-    setChoice({ harness, model });
-  };
-
-  const onPickerVisible = (harness: HarnessId, visible: boolean) => {
-    if (project) {
-      setProjectProviderHidden(project, harness, !visible);
-      return;
-    }
-    savePickerProviderVisible(harness, visible);
-    setHiddenGlobally((prev) =>
-      visible
-        ? prev.filter((id) => id !== harness)
-        : [...new Set([...prev, harness])],
-    );
-  };
-
   return (
     <>
-      <AccountHealthSettings {...accountHealthControls} onOpenSettings={onOpenSettings} />
       <ProviderAccountsSettings />
-
+      <AccountHealthSettings
+        {...accountHealthControls}
+        onOpenSettings={onOpenSettings}
+      />
+      <AgentList />
       <UsageDisplaySettings />
-
-      <Group
-        id="agent-clis"
-        title="Agent CLIs"
-        action={
-          <Select
-            label="Provider defaults scope"
-            value={scope}
-            options={scopeOptions}
-            onChange={setScope}
-          />
-        }
-        description={
-          project
-            ? `These defaults apply to ${projectName(project)} only. A provider with Show in picker off is also kept out of new conversations started in this project. CLI paths remain global for MonoCode.`
-            : "A provider is listed as installed once its CLI is found on your PATH. Uninstalled CLIs stay listed but are left out of the model picker, as are installed ones with Show in picker off. The model beside a provider is what its new conversations start with; Use by default picks the provider itself. CLI paths are global for MonoCode and apply to every project."
-        }
-      >
-        {HARNESSES.filter((harness) => isHarnessFeatureEnabled(harness)).map(
-          (harness) => {
-          const inPicker = project
-            ? !(projectSettings.hidden ?? []).includes(harness) &&
-              !hiddenGlobally.includes(harness)
-            : !hiddenGlobally.includes(harness);
-          // A globally hidden provider stays out of every project's picker, so
-          // the project toggle is shown locked rather than appearing to work.
-          const pickerLocked =
-            project != null && hiddenGlobally.includes(harness);
-          const selectedModel = project
-            ? (projectSettings.models?.[harness] ??
-              (projectSettings.defaultHarness === harness
-                ? projectSettings.defaultModel
-                : undefined) ??
-              defaultModels[harness] ??
-              (choice?.harness === harness
-                ? choice.model
-                : defaultModelId(harness)))
-            : (defaultModels[harness] ??
-              (choice?.harness === harness
-                ? choice.model
-                : defaultModelId(harness)));
-          const isDefault = project
-            ? effectiveDefaultHarness === harness
-            : choice?.harness === harness;
-          return (
-            <ProviderRow
-              key={harness}
-              harness={harness}
-              selectedModel={selectedModel}
-              isDefault={isDefault}
-              inPicker={inPicker}
-              pickerLocked={pickerLocked}
-              onDefault={onDefault}
-              onModelChange={onModelChange}
-              onPickerVisible={(visible) => onPickerVisible(harness, visible)}
-            />
-          );
-        })}
-        {!project ? (
-          <Row
-            id={NEW_CHAT_MODEL_SETTING.id}
-            label={NEW_CHAT_MODEL_SETTING.label}
-            description="New chats open with the provider and model you last picked. Turn this off to always start with the default above. A project's own default still wins."
-          >
-            <Toggle
-              label={NEW_CHAT_MODEL_SETTING.label}
-              on={newChatMode === "last-used"}
-              onChange={onNewChatMode}
-            />
-          </Row>
-        ) : null}
-        {project ? (
-          <Row
-            id="project-full-access"
-            label="Full access for new chats"
-            description={`New chats in ${projectName(project)} run commands and change files without asking. Turn this off to approve each action yourself.`}
-          >
-            <Toggle
-              label="Full access for new chats"
-              on={!projectSettings.askForApprovals}
-              onChange={(on) => setProjectFullAccess(project, on)}
-            />
-          </Row>
-        ) : null}
-      </Group>
 
       <Group title="Advanced">
         <Row
           id="idle-agents"
           label="Keep idle agents ready"
-          description="A finished conversation keeps its agent CLI running for a few minutes, so a follow-up starts instantly. Each one can hold a few hundred MB of memory. Past this many, the one idle longest stops early; it resumes on your next message after a short restart. Choose None on a machine short on memory."
+          description="Finished chats stay warm for a few minutes, so a follow-up starts at once. Each one uses a few hundred MB of memory. Pick None if your computer is short on it."
         >
           <Segmented
             label="Keep idle agents ready"
@@ -3875,7 +3270,7 @@ function ProvidersPage({
         <Row
           id="claude-hooks"
           label="Claude Code hooks"
-          description="Run the hooks configured in your settings.json files — PreToolUse command rewrites, blocks, notifications, and the rest — just as the Claude Code CLI would. Turn this off if a hook is misbehaving and you need the session back. Takes effect on the next turn."
+          description="Run the hooks from your Claude settings.json files, as the Claude Code CLI does. Turn off if a hook is getting in the way. Applies from the next turn."
         >
           <Toggle
             label="Claude Code hooks"
@@ -3888,6 +3283,36 @@ function ProvidersPage({
   );
 }
 
+/** Automatic account choice for new chats, per agent that supports it. */
+function AutoAccountRow() {
+  const claude = useAutoAccount("claude");
+  const codex = useAutoAccount("codex");
+  return (
+    <Row
+      id="auto-account"
+      label="Pick the best account for me"
+      description="New chats start on the account with the best plan that still has room."
+    >
+      {([
+        ["claude", claude],
+        ["codex", codex],
+      ] as const).map(([provider, on]) => (
+        <span
+          key={provider}
+          className="flex items-center gap-2 text-[12px] text-content/60"
+        >
+          {HARNESS_TITLE[provider]}
+          <Toggle
+            label={`Pick the best ${HARNESS_TITLE[provider]} account for me`}
+            on={on}
+            onChange={(next) => setAutoAccount(provider, next)}
+          />
+        </span>
+      ))}
+    </Row>
+  );
+}
+
 function UsageDisplaySettings() {
   const showRemainingUsage = useShowRemainingUsage();
   const maskEmails = useMaskEmails();
@@ -3896,7 +3321,7 @@ function UsageDisplaySettings() {
       <Row
         id="show-remaining-usage"
         label="Show remaining usage"
-        description="Fill usage meters with what is left in each limit instead of what has been used."
+        description="Usage meters show what is left instead of what is used."
       >
         <Toggle
           label="Show remaining usage"
@@ -3907,7 +3332,7 @@ function UsageDisplaySettings() {
       <Row
         id="mask-emails"
         label="Mask account emails"
-        description="Blur account emails in Settings and the usage popover until you click one, so they stay out of screenshots."
+        description="Blur account emails until you click one, so they stay out of screenshots."
       >
         <Toggle
           label="Mask account emails"
@@ -4029,7 +3454,7 @@ function ProviderAccountsSettings() {
     <Group
       id="provider-accounts"
       title="Accounts"
-      description="Create isolated sign-ins for providers that support account profiles. Account switching stays available from the usage control in the footer."
+      description="Each sign-in keeps its own login and usage. Switch between them from the usage meter at the bottom of the window."
       action={<AccountUsageRefresh usage={usage} />}
     >
       {PROVIDER_ACCOUNT_PROVIDERS.map((provider) => {
@@ -4176,6 +3601,7 @@ function ProviderAccountsSettings() {
           </div>
         );
       })}
+      <AutoAccountRow />
       {error ? (
         <p
           className="border-t border-content/5 px-4 py-2.5 text-[11px] leading-4 text-red-400"
@@ -4263,126 +3689,6 @@ function ProviderAccountEditor({
   );
 }
 
-/** The icon the project rail shows: custom logo, else the project mascot. */
-function ProjectScopeIcon({ path }: { path: string }) {
-  const logos = useTabGroupLogos();
-  const [colors] = useState(loadTabGroupColors);
-  const [customColors] = useState(loadTabGroupCustomColors);
-  const [mascots] = useState(loadTabGroupMascots);
-  const key = projectKey(path);
-  const name = projectName(path);
-  const logoPath = resolveTabGroupLogo(key, logos);
-  if (logoPath) {
-    return (
-      <ProjectLogoIcon
-        path={logoPath}
-        className="size-4 rounded-sm"
-        imageClassName="size-4"
-      />
-    );
-  }
-  return (
-    <ProjectMascot
-      project={name}
-      color={resolveTabGroupColor(key, colors, customColors, name)}
-      name={resolveTabGroupMascot(key, mascots)}
-      className="size-3.5"
-    />
-  );
-}
-
-function ProviderRow({
-  harness,
-  selectedModel,
-  isDefault,
-  inPicker,
-  pickerLocked = false,
-  onDefault,
-  onModelChange,
-  onPickerVisible,
-}: {
-  harness: HarnessId;
-  selectedModel: string;
-  isDefault: boolean;
-  inPicker: boolean;
-  /** Globally hidden providers cannot be turned on per project. */
-  pickerLocked?: boolean;
-  onDefault: (harness: HarnessId, model: string) => void;
-  onModelChange: (harness: HarnessId, model: string) => void;
-  onPickerVisible: (visible: boolean) => void;
-}) {
-  const models = modelsFor(harness);
-  const available = isHarnessAvailable(harness);
-  const current =
-    models.length > 0 ? resolveModel(harness, selectedModel) : null;
-
-  useEffect(() => {
-    if (!available || hasLiveCatalog(harness)) return;
-    void refreshHarnessCatalogs([harness]);
-  }, [available, harness]);
-
-  return (
-    <Row
-      label={
-        <span className="flex items-center gap-2">
-          <HarnessIcon harness={harness} className="size-4 shrink-0" />
-          {HARNESS_TITLE[harness]}
-          <ProviderBinaryControl provider={harness} />
-          {isDefault ? (
-            <span className="rounded-full bg-content/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-content/60">
-              Default
-            </span>
-          ) : null}
-        </span>
-      }
-      description={
-        available
-          ? `${models.length} ${models.length === 1 ? "model" : "models"} available.`
-          : harnessUnavailableHint(harness)
-      }
-    >
-      {current ? (
-        <Select
-          label={`${HARNESS_TITLE[harness]} model`}
-          value={current.id}
-          onChange={(next) => onModelChange(harness, next)}
-          onOpen={() => {
-            // Opening the dropdown is an explicit refresh: fallbacks keep
-            // `models` non-empty, and routine refreshes skip once a live
-            // catalog exists, so force this one past that skip.
-            if (available) {
-              void refreshHarnessCatalogs([harness], { force: true });
-            }
-          }}
-          options={models.map((item) => ({
-            value: item.id,
-            label: item.name,
-          }))}
-        />
-      ) : null}
-      <SecondaryButton
-        onClick={() => current && onDefault(harness, current.id)}
-        disabled={isDefault || !current}
-      >
-        {isDefault ? "Default" : "Use by default"}
-      </SecondaryButton>
-      {available ? (
-        <div className="flex items-center gap-2">
-          <span className="text-[12px] text-content/50">
-            {pickerLocked ? "Hidden globally" : "Show in picker"}
-          </span>
-          <Toggle
-            label={`Show ${HARNESS_TITLE[harness]} in the model picker`}
-            on={inPicker}
-            onChange={onPickerVisible}
-            disabled={pickerLocked}
-          />
-        </div>
-      ) : null}
-    </Row>
-  );
-}
-
 function useArchivedProjects(): ArchivedProject[] {
   const [items, setItems] = useState(loadArchivedProjects);
   useEffect(
@@ -4392,7 +3698,7 @@ function useArchivedProjects(): ArchivedProject[] {
   return items;
 }
 
-function archivedProjectLabel(path: string): string {
+function projectLabel(path: string): string {
   return resolveTabGroupLabel(
     projectKey(path),
     loadTabGroupLabels(),
@@ -4452,7 +3758,7 @@ function ArchivePage({
             >
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px]">
-                  {archivedProjectLabel(project.path)}
+                  {projectLabel(project.path)}
                 </div>
                 <div className="truncate text-[11px] text-content/40">
                   {prettyCwd(project.path)}
@@ -4537,7 +3843,7 @@ function ArchivePage({
 
       {deleting ? (
         <RemoveProjectDialog
-          name={archivedProjectLabel(deleting.path)}
+          name={projectLabel(deleting.path)}
           path={deleting.path}
           onCancel={() => setDeleting(null)}
           onConfirm={() => {
@@ -4695,24 +4001,6 @@ export type LearnSettingsControls = typeof learnSettingsControls;
 export const accountHealthControls = { Group, Row, Toggle, Select };
 export type AccountHealthControls = typeof accountHealthControls;
 
-/** Slot 11b: at a usage limit, move to another harness without asking. */
-function ContinueElsewhereRow() {
-  const on = useContinueElsewhereAuto();
-  return (
-    <Row
-      id="continue-elsewhere"
-      label="Continue in another harness at a limit"
-      description="When a chat hits its usage limit and no other account of the same harness has room, start a fresh session on another harness (for example Claude to Codex) from a written brief, in the same working copy. Client projects only use Claude and Codex."
-    >
-      <Toggle
-        label="Continue in another harness at a limit"
-        on={on}
-        onChange={setContinueElsewhereAuto}
-      />
-    </Row>
-  );
-}
-
 /** Power saving: Follow system, Always or Never, and whether it is on now. */
 function PowerSavingRow() {
   const power = usePowerState();
@@ -4729,7 +4017,7 @@ function PowerSavingRow() {
     <Row
       id="power-saving"
       label="Power saving"
-      description={`Does less in the background: no looping animations, text shows as it arrives, slower polling and meters. Chats stay as fast. Follow system uses macOS Low Power Mode. ${now}`}
+      description={`Does less in the background, so the battery lasts longer. Chats stay as fast. Follow system uses macOS Low Power Mode. ${now}`}
     >
       <Segmented<PowerMode>
         label="Power saving"
@@ -4825,25 +4113,5 @@ function AccentColorPicker({
         </Popover>
       ) : null}
     </div>
-  );
-}
-
-/** macOS keeps the decision after the first prompt; only System Settings can flip it. Windows toasts are governed by Settings > Notifications. */
-function NotificationsBlocked() {
-  return (
-    <span className="flex items-center gap-2 text-[12px] text-content/45">
-      Permission needed
-      {IS_MAC || IS_WIN ? (
-        <button
-          type="button"
-          onClick={() => {
-            void openNotificationSettings().catch(() => {});
-          }}
-          className="rounded-md border border-content/10 px-2 py-1 text-content/70 hover:bg-content/10 hover:text-content"
-        >
-          Open System Settings
-        </button>
-      ) : null}
-    </span>
   );
 }

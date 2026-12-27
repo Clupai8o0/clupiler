@@ -25,7 +25,7 @@ export function SyncSettings({ Row, Toggle, Select }: Controls) {
     <>
       <Row label="Hub machine" description={machines.length
         ? "Choose the same always-on machine on each desktop."
-        : loaded ? "Pair a machine in Connections first." : "Looking for paired machines…"}>
+        : loaded ? "Add a machine in Devices first." : "Looking for paired machines…"}>
         {machines.length > 0 && (
           <Select label="Hub machine" value={paired?.id ?? ""} options={options}
             onChange={id => { if (id !== machineId) configureSync(id, false); }} />

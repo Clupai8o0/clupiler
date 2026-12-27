@@ -34,7 +34,7 @@
     },
     {
       "do": "waitFor",
-      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Worktree per chat\"]",
+      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Own copy of the code per chat\"]",
       "timeout": 5000
     },
     {
@@ -43,7 +43,7 @@
     },
     {
       "do": "click",
-      "text": "Worktree per chat"
+      "text": "Own copy of the code per chat"
     },
     {
       "do": "wait",
@@ -51,7 +51,7 @@
     },
     {
       "do": "waitFor",
-      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Worktree per chat\"][aria-checked=\"false\"]",
+      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Own copy of the code per chat\"][aria-checked=\"false\"]",
       "timeout": 3000
     },
     {
@@ -141,12 +141,12 @@
     },
     {
       "do": "waitFor",
-      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Worktree per chat\"]",
+      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Own copy of the code per chat\"]",
       "timeout": 5000
     },
     {
       "do": "click",
-      "text": "Worktree per chat"
+      "text": "Own copy of the code per chat"
     },
     {
       "do": "wait",

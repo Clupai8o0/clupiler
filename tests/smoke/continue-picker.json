@@ -239,7 +239,7 @@
     },
     {
       "do": "click",
-      "text": "Client project"
+      "text": "Private project"
     },
     {
       "do": "wait",
@@ -291,7 +291,7 @@
     {
       "do": "waitFor",
       "in": "[data-picker-walls]",
-      "text": "client project",
+      "text": "private project",
       "timeout": 3000
     },
     {

@@ -576,6 +576,7 @@ import {
   buildFreshHandoffBrief,
   carriedFollowUps,
   dismissHandoffOffer,
+  CONTEXT_MARK_KEY,
   freshHandoffIntent,
   freshHandoffTitle,
   handoffContextMark,
@@ -1012,6 +1013,8 @@ import { lazySurface } from "../shared/ui/lazySurface";
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
 import { requestTranscriptJump } from "../features/sessions/model/transcriptJump";
 import type { SettingsAnchor } from "../features/settings/ui/SettingsView";
+import { usePreferenceValue } from "../features/settings/hooks/usePreferenceValue";
+import { OPEN_PROJECT_SETTINGS_EVENT } from "../features/projects/model/projectSettingsOpen";
 import {
   OPEN_CONNECTIONS_EVENT,
   OPEN_REMOTE_PROJECT_EVENT,
@@ -1965,6 +1968,10 @@ function Workspace({
   const [settingsAnchor, setSettingsAnchor] = useState<SettingsAnchor | null>(
     null,
   );
+  /** A project page to open in Settings, or its list with a null path. */
+  const [settingsProject, setSettingsProject] = useState<{
+    path: string | null;
+  } | null>(null);
   const [notificationProjectPath, setNotificationProjectPath] = useState<
     string | null
   >(null);
@@ -8686,7 +8693,7 @@ function Workspace({
       if (operatorCommand.matched && !mono && !projectOperatorOn) {
         enqueueHarnessEvent(sessionId, {
           type: "status",
-          text: `Operator is off in ${projectName(current.cwd)}. Turn it on from the project's menu.`,
+          text: `Operator is off in ${projectName(current.cwd)}. Turn on "Let chats run other chats" in the project's settings.`,
         });
         flushHarnessEvents();
         return false;
@@ -12329,9 +12336,10 @@ function Workspace({
     },
     [ensureOpenSession, setSidebarTab, onSelectHistorySession],
   );
+  const contextMark = usePreferenceValue(CONTEXT_MARK_KEY, handoffContextMark);
   const freshHandoffControls = useMemo<FreshHandoffControls>(
     () => ({
-      contextMark: handoffContextMark(),
+      contextMark,
       preparingId: handoffPreparingId,
       targetFor: freshHandoffTarget,
       elsewhereFor: (session, offer) => {
@@ -12343,6 +12351,7 @@ function Workspace({
       onOpen: (id) => void onOpenHandoffSession(id),
     }),
     [
+      contextMark,
       handoffPreparingId,
       freshHandoffTarget,
       freshHandoffElsewhere,
@@ -16037,6 +16046,7 @@ function Workspace({
           saveSettingsSection(section);
         }
         setSettingsAnchor(anchor ?? null);
+        setSettingsProject(null);
         setNotificationProjectPath(null);
         setSettingsOpen(true);
       });
@@ -16059,6 +16069,16 @@ function Workspace({
   }, []);
 
   useEffect(() => {
+    const onOpenProject = (event: Event) => {
+      openSettings("projects");
+      setSettingsProject({ path: (event as CustomEvent<string>).detail });
+    };
+    window.addEventListener(OPEN_PROJECT_SETTINGS_EVENT, onOpenProject);
+    return () =>
+      window.removeEventListener(OPEN_PROJECT_SETTINGS_EVENT, onOpenProject);
+  }, [openSettings]);
+
+  useEffect(() => {
     const onOpenMcp = () => openSettings("mcp");
     window.addEventListener("monocode:open-mcp-settings", onOpenMcp);
     return () =>
@@ -16067,7 +16087,7 @@ function Workspace({
 
   const onOpenNotificationSettings = useCallback(
     (path?: string) => {
-      openSettings("inbox", "project-notifications");
+      openSettings("notifications", "project-notifications");
       setNotificationProjectPath(path ?? null);
       setNotificationSettingsRequest((request) => request + 1);
     },
@@ -16095,6 +16115,13 @@ function Workspace({
     setSettingsSection(section);
     saveSettingsSection(section);
   }, []);
+
+  // The page name in the sidebar always leads to the page itself, so it also
+  // leaves an open project.
+  const onPickSettingsPage = useCallback((section: SettingsSectionId) => {
+    setSettingsProject({ path: null });
+    onSelectSettingsSection(section);
+  }, [onSelectSettingsSection]);
 
   const onOpenArchivedSession = useCallback(
     (sessionId: string) => {
@@ -17909,7 +17936,7 @@ function Workspace({
       settingsSection={settingsSection}
       onOpenSettings={onOpenSettings}
       onOpenNotificationSettings={onOpenNotificationSettings}
-      onSelectSettingsSection={onSelectSettingsSection}
+      onSelectSettingsSection={onPickSettingsPage}
       onCloseSettings={onCloseSettings}
       updateNotice={updateNotice}
       onOpenWhatsNew={onOpenWhatsNew}
@@ -18512,6 +18539,7 @@ function Workspace({
                       anchor={settingsAnchor}
                       notificationProjectPath={notificationProjectPath}
                       notificationSettingsRequest={notificationSettingsRequest}
+                      projectRequest={settingsProject}
                       recents={recents}
                       cwd={sidebarCwd}
                       sessions={sidebarHistory}
@@ -18528,6 +18556,9 @@ function Workspace({
                       onArchiveSession={onArchiveHistorySession}
                       onDeleteSession={onDeleteHistorySession}
                       onRestoreProject={onRestoreProject}
+                      onArchiveProject={(path) =>
+                        onRemoveProject(path, { purgeData: false })
+                      }
                       onDeleteProject={(path) =>
                         onRemoveProject(path, { purgeData: true })
                       }
@@ -18649,7 +18680,7 @@ function Workspace({
           <AccountHealthNotice
             bottomOffset={42 + (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)}
             onOpenSettings={(section) => openSettings(
-              section === "agents" ? "operator" : section,
+              section === "agents" ? "projects" : section,
               section === "providers" ? "provider-accounts" : undefined,
             )}
           />
@@ -18691,7 +18722,7 @@ function Workspace({
               onSnooze={sessionReminders.schedule}
               onDismiss={sessionReminders.cancel}
               onRetry={sessionReminders.refresh}
-              onOpenSettings={() => openSettings("general", "notifications")}
+              onOpenSettings={() => openSettings("notifications", "notifications")}
               onHeightChange={setReminderNoticesHeight}
             />
           ) : null}

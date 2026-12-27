@@ -1,5 +1,5 @@
 /**
- * Slot 8b: per-project model availability rows for "Models for this project".
+ * Slot 8b: per-project model availability rows for "What can run here".
  *
  * Pure: imports no React, Tauri or DOM.
  */

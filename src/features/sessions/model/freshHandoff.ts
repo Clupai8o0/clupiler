@@ -6,6 +6,7 @@
  * account) starts in the same working copy from a short written brief; the old
  * chat says where the work went. Pure: the app glue creates the session.
  */
+import { writePreference } from "../../settings/model/storageFlags";
 import { resumeIntentFor } from "./effortAsk";
 import { buildDeterministicHandoff } from "./handoff";
 import {
@@ -24,17 +25,39 @@ export const HANDOFF_OFFER_AGAIN_TOKENS = 50_000;
 /** An agent-written recap shorter than this is ignored (use the app's own). */
 export const MIN_AGENT_RECAP = 40;
 
-const CONTEXT_MARK_KEY = "monocode.handoff.contextMark";
+export const CONTEXT_MARK_KEY = "monocode.handoff.contextMark";
+const NEVER = "never";
 
-/** The context mark in use: a positive whole number in localStorage, or the default. */
+/** Marks Settings offers; Infinity never offers for length. */
+export const CONTEXT_MARK_CHOICES: readonly number[] = [
+  100_000,
+  DEFAULT_CONTEXT_MARK,
+  250_000,
+  Infinity,
+];
+
+/** The context mark in use: a positive whole number, Infinity for never, or the default. */
 export function handoffContextMark(): number {
   try {
-    const value = Number(localStorage.getItem(CONTEXT_MARK_KEY));
+    const raw = localStorage.getItem(CONTEXT_MARK_KEY);
+    if (raw === NEVER) return Infinity;
+    const value = Number(raw);
     return Number.isFinite(value) && value > 0
       ? Math.round(value)
       : DEFAULT_CONTEXT_MARK;
   } catch {
     return DEFAULT_CONTEXT_MARK;
+  }
+}
+
+export function saveHandoffContextMark(mark: number) {
+  try {
+    writePreference(
+      CONTEXT_MARK_KEY,
+      Number.isFinite(mark) ? String(mark) : NEVER,
+    );
+  } catch {
+    // private mode / quota
   }
 }
 
