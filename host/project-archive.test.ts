@@ -137,7 +137,8 @@ it.each(["window", "rail", "remote"])("waits for the right %s to archive once, t
   const requests = Promise.all([archive(id), archive(id), archive(id, "other-tap")])
     .then(results => { answered = true; return results; });
   const { commands } = await pending;
-  expect(commands).toEqual([{ commandId: expect.any(String), type: "archiveProject", projectId: encodeURIComponent(alias) }]);
+  expect(commands).toEqual([{ commandId: expect.any(String), type: "archiveProject",
+    projectId: encodeURIComponent(alias), expiresAfterPollMs: expect.any(Number) }]);
   expect((await poll("other")).commands).toEqual([]);
   await setImmediate();
   expect(answered).toBe(false);
@@ -167,6 +168,23 @@ it("propagates a live window refusal, and leaves an offline rail unchanged acros
   await expect(archive(project.id, "offline")).rejects.toThrow(`Open MonoCode on ${project.machine.name} to archive this project`);
   expect(await call("projects.list")).toHaveLength(1);
   expect((await poll()).commands).toEqual([]);
+});
+
+it("measures a delivered archive's deadline from the start of the window's long poll", async () => {
+  const { cwd, call, archive, window, poll, ack } = setup();
+  await window("node.publish", { ...shared(cwd), here: false });
+  const [project] = await call("projects.list");
+  vi.useFakeTimers();
+  const waiting = poll("mac", 25_000);
+  await vi.advanceTimersByTimeAsync(10_000);
+  vi.setSystemTime(Date.now() + 20_000);
+  const refusal = expect(archive(project.id)).rejects.toThrow("Open MonoCode on Laptop");
+  const [command] = (await waiting).commands;
+  await vi.advanceTimersByTimeAsync(15_000);
+  await refusal;
+  expect(command.expiresAfterPollMs).toBe(25_000);
+  await expect(ack(command.commandId)).rejects.toThrow("Unknown node command");
+  expect(await call("projects.list")).toHaveLength(1);
 });
 
 it("does not queue an archive for a missing window or let a late poll claim it", async () => {

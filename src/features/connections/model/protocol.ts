@@ -367,7 +367,11 @@ export function applySessionSync(
   };
 }
 /** Only carried by node.commands. The window resolves its own published id. */
-export type ArchiveProjectCommand = { type: "archiveProject"; commandId: string; projectId: string };
+export type ArchiveProjectCommand = {
+  type: "archiveProject"; commandId: string; projectId: string;
+  /** Relative to the start of node.commands on each machine, so transit time counts even with clock skew. */
+  expiresAfterPollMs: number;
+};
 export type WindowCommand = HostCommand | ArchiveProjectCommand;
 
 export type HostCommand =

@@ -2035,6 +2035,20 @@ function Workspace({
   dirtyFilesRef.current = dirtyFiles;
   const projectTerminalsRef = useRef(projectTerminals);
   projectTerminalsRef.current = projectTerminals;
+  // A phone archive may race a render or a close dialog restoring older tabs.
+  // Keep the latest editor and PTY reports until their files actually close.
+  const fileActivity = useRef(new Map<string, boolean>());
+  useLayoutEffect(() => {
+    const reports = fileActivity.current;
+    if (!reports.size) return;
+    const open = new Set(filesInWorkspaceTabs(tabs).map(file => file.id));
+    for (const dock of projectTerminals) {
+      for (const file of dock.pane.files) open.add(file.id);
+    }
+    for (const id of reports.keys()) {
+      if (!open.has(id)) reports.delete(id);
+    }
+  }, [tabs, projectTerminals]);
   const projectTerminalFocusedRef = useRef(projectTerminalFocused);
   projectTerminalFocusedRef.current = projectTerminalFocused;
   const activeTabIdRef = useRef(activeTabId);
@@ -4278,6 +4292,9 @@ function Workspace({
 
   const onTerminalMetaChange = useCallback(
     (fileId: string, patch: TerminalMetaPatch) => {
+      if (patch.foreground !== undefined) {
+        fileActivity.current.set(fileId, !!patch.foreground?.trim());
+      }
       setProjectTerminals((prev) => patchProjectTerminals(prev, fileId, patch));
       setTabs((prev) =>
         prev.map((tab) => updateTerminalTab(tab, fileId, patch)),
@@ -8094,6 +8111,7 @@ function Workspace({
 
   const onFileDirtyChange = useCallback(
     (fileId: string, dirty: boolean) => {
+      fileActivity.current.set(fileId, dirty);
       // An edited preview must not be replaced by the next click.
       if (dirty) onPinFile(fileId);
       setDirtyFiles((prev) => {
@@ -11762,7 +11780,15 @@ function Workspace({
     [sessionState, onMoveQueuedMessage, onSteerQueuedMessage],
   );
   const archivePhoneProject = useCallback(
-    (path: string) => archiveFromPhone(path, [...sessionState.snapshot(), ...windowRuns.values()], onRemoveProject),
+    (path: string) => {
+      const files = filesInWorkspaceTabs(filterTabsForProject(tabsRef.current, sessionsRef.current, path));
+      for (const dock of projectTerminalsRef.current) {
+        if (sameProjectPath(dock.projectPath, path)) files.push(...dock.pane.files);
+      }
+      return archiveFromPhone(path, [...sessionState.snapshot(), ...windowRuns.values()], onRemoveProject, {
+        files, dirtyFiles: dirtyFilesRef.current, reports: fileActivity.current,
+      });
+    },
     [sessionState, windowRuns, onRemoveProject],
   );
   const phoneRail = useMemo(

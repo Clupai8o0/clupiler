@@ -85,7 +85,7 @@ type Pending = {
   answer: Promise<CommandReceipt>;
   finish: (error?: string) => void;
 };
-type Poll = { authenticated: () => boolean; deliver: (commands: WindowCommand[]) => void; stop: () => void };
+type Poll = { startedAt: number; authenticated: () => boolean; deliver: (commands: WindowCommand[]) => void; stop: () => void };
 
 function identifier(value: unknown, label: string, max = 128): string {
   if (typeof value !== "string" || !value.trim() || value.length > max || value.includes("\0")) {
@@ -766,7 +766,7 @@ export class NodeMirror {
   // A poll can finish after its publisher stopped. Allow one more delivery
   // while the receipt is outstanding. The Mac deduplicates by command id.
   private takeCommands(nodeId: string): WindowCommand[] {
-    const commands: WindowCommand[] = this.archives.take(nodeId);
+    const commands: WindowCommand[] = this.archives.take(nodeId, this.polls.get(nodeId)?.startedAt);
     for (const pending of this.pending.values()) {
       if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2 || pending.inFlight) continue;
       const { command, receipt } = pending;
@@ -851,6 +851,7 @@ export class NodeMirror {
         reject(signal.reason);
       };
       const poll: Poll = {
+        startedAt: performance.now(),
         authenticated,
         deliver: (commands) => {
           cleanup();

@@ -184,8 +184,10 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };
     }
   }
-  async function archive(cwd: string, clients: boolean, signal: AbortSignal) {
-    if (await pathCheck(clients)({ cwd }) && !signal.aborted) return workspace().archiveProject?.(cwd);
+  async function archive(cwd: string, clients: boolean, signal: AbortSignal, expired: () => boolean) {
+    if (!await pathCheck(clients)({ cwd }) || signal.aborted) return;
+    if (expired()) return { accepted: false, error: "Archive request expired" };
+    return workspace().archiveProject?.(cwd);
   }
   return { read, load, runtime, onPublished, archive };
 }

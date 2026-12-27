@@ -60,7 +60,8 @@ export async function archivePhoneProject(
 
 type Pending = {
   nodeId: string;
-  command: ArchiveProjectCommand;
+  projectId: string;
+  expiresAt: number;
   check: () => string | undefined;
   delivered: boolean;
   finish: (error?: string) => void;
@@ -72,30 +73,34 @@ export class WindowArchives {
   private pending = new Map<string, Pending>();
 
   request(target: ArchiveTarget, open: string, check: Pending["check"], timeout: number) {
-    const command: ArchiveProjectCommand = {
-      type: "archiveProject", commandId: randomUUID(), projectId: target.projectId,
-    };
+    const commandId = randomUUID();
     return new Promise<void>((resolve, reject) => {
       const finish = (error?: string) => {
         clearTimeout(timer);
-        this.pending.delete(command.commandId);
+        this.pending.delete(commandId);
         if (error) reject(new Error(error));
         else resolve();
       };
+      const expiresAt = performance.now() + timeout;
       const timer = setTimeout(() => finish(open), timeout);
-      this.pending.set(command.commandId, { nodeId: target.nodeId, command, check, delivered: false, finish });
+      this.pending.set(commandId, {
+        nodeId: target.nodeId, projectId: target.projectId, expiresAt, check, delivered: false, finish,
+      });
     });
   }
 
-  take(nodeId: string) {
+  take(nodeId: string, pollStartedAt = performance.now()) {
     const commands: ArchiveProjectCommand[] = [];
-    for (const pending of this.pending.values()) {
+    for (const [commandId, pending] of this.pending) {
       if (pending.nodeId !== nodeId || pending.delivered) continue;
       const error = pending.check();
       if (error) pending.finish(error);
       else {
         pending.delivered = true;
-        commands.push(pending.command);
+        commands.push({
+          type: "archiveProject", commandId, projectId: pending.projectId,
+          expiresAfterPollMs: pending.expiresAt - pollStartedAt,
+        });
       }
     }
     return commands;

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HostCommand } from "../../connections/model/protocol";
+import type { HostCommand, WindowCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import type { HubChat, HubEntry } from "./phoneHub";
 import * as looks from "./looks";
@@ -29,7 +29,7 @@ afterEach(() => {
 
 function setup(publisher = startPublisher) {
   const publish = vi.fn(async (_params: { sessions: HubEntry[]; icons?: Record<string, string> }) => ({ need: [] as string[] }));
-  const commands = vi.fn(() => new Promise<{ commands: HostCommand[] }>(() => undefined));
+  const commands = vi.fn(() => new Promise<{ commands: WindowCommand[] }>(() => undefined));
   const ack = vi.fn(async (_params: unknown) => ({ ok: true }));
   const request = vi.fn(async (_machine: string, method: string, params: unknown) => {
     if (method === "node.publish") return publish(params as { sessions: HubEntry[] });
@@ -562,6 +562,35 @@ it("records a send before dispatch and acknowledges redelivery after a window re
   expect(storedAtDispatch).toContain(send.commandId);
   expect(storedAtDispatch).not.toContain(send.text);
   current.stop();
+});
+
+it("acknowledges an applied archive and replaces a stale snapshot even when the receipt store is full", async () => {
+  const { start, commands, publish, read, ack } = setup(options => startPublisher({
+    ...options, archive: async () => ({ accepted: true }),
+  }));
+  let deliver!: () => void;
+  commands.mockImplementationOnce(() => new Promise(resolve => {
+    deliver = () => resolve({ commands: [{ type: "archiveProject", projectId: encodeURIComponent(row.cwd),
+      commandId: "archive", expiresAfterPollMs: 15_000 }] });
+  }));
+  const hub = start();
+  await tick();
+  let finish!: () => void;
+  read.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ name: "Mac", chats: [{ row, session }] });
+  })).mockResolvedValue({ name: "Mac", chats: [] });
+  hub.changed();
+  await tick(1000);
+  const setItem = vi.fn(() => { throw new Error("Storage full"); });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+  deliver();
+  await tick();
+  finish();
+  await tick();
+  hub.stop();
+  expect(setItem).toHaveBeenCalled();
+  expect(ack).toHaveBeenCalledExactlyOnceWith({ nodeId: "mac", commandId: "archive", receipt: { accepted: true } });
+  expect(publish.mock.calls.map(([params]) => params.sessions.length)).toEqual([1, 0]);
 });
 
 it("won't run a command when its id cannot be persisted", async () => {
