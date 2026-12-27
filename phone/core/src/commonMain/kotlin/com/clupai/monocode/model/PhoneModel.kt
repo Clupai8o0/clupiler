@@ -99,6 +99,7 @@ interface PhoneModel
     fun takeUnsent(sessionId: String): String?
 
     fun send(text: String)
+    fun attachments(sessionId: String): AttachmentDraft
     /** Waiting messages in the open chat with a send or move still on its way. */
     val pendingQueued: StateFlow<Set<String>>
     fun sendQueued(messageId: String)

@@ -123,6 +123,8 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
     val feed by model.feed.collectAsState()
     val haptics = LocalHapticFeedback.current
     var text by rememberSaveable(state.draftKey) { mutableStateOf(model.draft(state.draftKey)) }
+    val draft = model.attachments(state.draftKey)
+    val files by draft.state.collectAsState()
     var pickingModel by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -138,7 +140,7 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
     ) {
         SheetBar(
-            ready = text.isNotBlank() && state.pick != null && !state.starting,
+            ready = (text.isNotBlank() || files.files.isNotEmpty()) && !files.busy && state.pick != null && !state.starting,
             starting = state.starting,
             close = model::closeNewSession,
         ) {
@@ -158,7 +160,7 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                         model.saveDraft(state.draftKey, it)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("new-chat-message")
+                modifier = Modifier.fillMaxWidth().imagePaste(draft).focusRequester(focus).testTag("new-chat-message")
                     .semantics { contentDescription = "Message" },
                 readOnly = state.starting,
                 textStyle = Type.Title2.copy(color = Mono.Text),
@@ -181,6 +183,10 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilePicker(draft, enabled = !state.starting && !files.busy)
+                    FileStrip(draft, files, enabled = !state.starting)
+                }
                 Problems(state, model::openNewSession)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

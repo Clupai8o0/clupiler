@@ -81,6 +81,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "workspace.run": "never",
   "node.publish": "never",
   "node.ack": "never",
+  "node.attachment": "never",
   "node.commands": "never",
   "phones.get": "never",
   "phones.setup": "never",

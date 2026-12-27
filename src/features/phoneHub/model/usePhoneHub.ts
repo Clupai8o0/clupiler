@@ -178,8 +178,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       session.cwd !== published.cwd || session.worktreeCwd !== published.worktreeCwd ||
       workspace().history.some(row => row.id === id && row.archived)) return undefined;
     if (usesSessionRuntime(session, false)) return runtimeFor(id);
-    // Other harnesses still use the window's own queue. Only expose those
-    // controls, after the same path and archive checks as a runtime chat.
+    // Other harnesses use the window's composer and queue after the same checks.
     const { dispatchQueue } = workspace();
     if (dispatchQueue && !session.pendingSwitch && !session.worktreeRemoved && !runtimeFor(id)) {
       return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };

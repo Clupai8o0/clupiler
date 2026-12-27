@@ -53,6 +53,7 @@ internal fun restored(refused: String, draft: String): String = if (draft.isBlan
 internal class ChatDraft(private val model: PhoneModel, private val chat: Screen.Chat, field: MutableState<String>)
 {
     val picks = model.picks(chat.sessionId)
+    val files = model.attachments(chat.sessionId)
     var text by field
         private set
     val current: Boolean get() = model.shows(chat) && model.picks(chat.sessionId) === picks
@@ -96,7 +97,15 @@ internal fun Composer(
     var focused by remember { mutableStateOf(false) }
     val working = session?.status == "running" || session?.meta?.busy == true
     val run = session?.runId
-    val ready = text.isNotBlank()
+    val files by draft.files.state.collectAsState()
+    val ready = text.isNotBlank() || files.files.isNotEmpty()
+    var sentFiles by remember(draft) { mutableStateOf(files.sent) }
+    LaunchedEffect(draft, files.sent) {
+        if (sentFiles != files.sent) {
+            sentFiles = files.sent
+            if (model.draft(chat.sessionId).isEmpty()) draft.change("")
+        }
+    }
 
     // Taking it and saving the merged draft happen together on the main thread, so nothing typed in between is lost.
     val refused = unsent[chat.sessionId]
@@ -108,7 +117,7 @@ internal fun Composer(
     }
 
     // Being offline for a moment must not take the keyboard away.
-    if (closed != null && !ready && !focused) {
+    if (closed != null && !ready && !focused && !files.busy && files.error == null) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
                 .testTag("composer-closed").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
@@ -127,14 +136,14 @@ internal fun Composer(
         if (closed != null) {
             Hint(closed, Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite }, Mono.NeedsYou)
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
+        FileStrip(draft.files, files)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom) {
+            FilePicker(draft.files, enabled = !files.busy)
             BasicTextField(
                 value = text,
                 onValueChange = draft::change,
-                modifier = Modifier.weight(1f).testTag("composer").onFocusChanged { focused = it.isFocused }
+                readOnly = files.uploading || files.dispatching,
+                modifier = Modifier.weight(1f).imagePaste(draft.files).testTag("composer").onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = "Message" },
                 textStyle = Type.Body.copy(color = Mono.Text),
                 cursorBrush = SolidColor(Mono.Accent),
@@ -168,10 +177,10 @@ internal fun Composer(
                     model.stop(run)
                 }
             }
-            Action(ready || !working, "Send", "send", R.drawable.ic_send, main = true, enabled = ready) {
+            Action(ready || !working, "Send", "send", R.drawable.ic_send, main = true, enabled = ready && !files.busy) {
                 val message = draft.text.trim()
-                if (message.isNotEmpty() && draft.current) {
-                    draft.change("")
+                if (ready && draft.current && !draft.files.state.value.busy) {
+                    if (files.files.isEmpty()) draft.change("")
                     model.send(message)
                     sent()
                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)

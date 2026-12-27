@@ -53,14 +53,16 @@ class DiskCache(directory: String)
 
     fun session(sessionId: String): HostSession? = synchronized(lock) {
         val key = cacheKey(sessionId)
-        // Older phones discarded the queue. Keep the transcript offline, but don't offer that revision for sync.
-        read<HostSession>("session-queue-$key.json") ?: read<HostSession>("session-$key.json")?.copy(revision = -1)
+        // Older phones discarded attachments or the queue. Keep their transcript offline and force a full sync.
+        read<HostSession>("session-files-$key.json")
+            ?: (read<HostSession>("session-queue-$key.json") ?: read<HostSession>("session-$key.json"))?.copy(revision = -1)
     }
 
     @Throws(IOException::class)
     fun putSession(value: HostSession): Unit = synchronized(lock) {
         val key = cacheKey(value.meta.id)
-        write("session-queue-$key.json", HostJson.encodeToString(value.withoutRunning()))
+        write("session-files-$key.json", HostJson.encodeToString(value.withoutRunning()))
+        deleteIfPossible(Path(dir, "session-queue-$key.json"))
         deleteIfPossible(Path(dir, "session-$key.json"))
     }
 

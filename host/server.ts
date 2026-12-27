@@ -521,6 +521,7 @@ export function createHostRpc(
             "git.patch",
             "git.action",
             "attachments.upload",
+            "attachments.phone",
             "attachments.read",
             "sessions.draft",
             "sessions.plan",
@@ -549,6 +550,9 @@ export function createHostRpc(
         break;
       case "node.ack":
         result = engine.mirror.ack(params);
+        break;
+      case "node.attachment":
+        result = engine.mirror.attachment(params);
         break;
       case "projects.list":
         result = await projectRows(device);
@@ -823,9 +827,12 @@ export function createHostRpc(
         );
         break;
       }
-      case "node.commands":
-        result = await engine.mirror.commands(params, signal, () => !!caller.device());
+      case "node.commands": {
+        const batch = await engine.mirror.commands(params, signal, () => !!caller.device());
+        const images = engine.mirror.images.take(String(params.nodeId));
+        result = images.length ? { ...batch, images } : batch;
         break;
+      }
       case "sessions.watch":
         result = await engine.watch(params as SessionWatchParams, signal);
         break;
@@ -880,12 +887,19 @@ export function createHostRpc(
           );
         result = engine.command(params);
         break;
-      case "attachments.upload":
-        result = writeAttachmentChunk(engine.store, params);
+      case "attachments.upload": {
+        const part = writeAttachmentChunk(engine.store, params);
+        engine.mirror.images.uploaded(params.id, part.offset);
+        result = part;
         break;
-      case "attachments.read":
-        result = readAttachmentChunk(engine.store, params);
+      }
+      case "attachments.read": {
+        const session = typeof params.sessionId === "string" && params.sessionId.startsWith("node:")
+          ? await engine.mirror.imageSession(params.sessionId, params.id) : undefined;
+        if (session) current()?.check("attachments.read", params);
+        result = readAttachmentChunk(engine.store, params, session);
         break;
+      }
       case "devices.revokeSelf":
         // Only the caller's own credential. Sessions and other devices
         // are unaffected; the host keeps running. A phone that leaves this

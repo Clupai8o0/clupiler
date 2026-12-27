@@ -116,6 +116,23 @@ class DiskCacheTest
         assertEquals(3, dir.list()!!.size)
     }
 
+    @Test fun preAttachmentTranscriptsRemainReadableButRequireAFullSync()
+    {
+        for (prefix in listOf("session-", "session-queue-")) {
+            val dir = folder.newFolder()
+            val cache = DiskCache(dir)
+            val value = session().copy(revision = 42)
+            cache.putSession(value)
+            val current = dir.listFiles()!!.single()
+            val old = File(dir, current.name.replace("session-files-", prefix))
+            assertTrue(current.renameTo(old))
+            assertEquals(value.copy(revision = -1), cache.session(value.meta.id))
+            cache.putSession(value)
+            assertFalse(old.exists())
+            assertEquals(value, cache.session(value.meta.id))
+        }
+    }
+
     @Test fun corruptFilesAreDeletedAndMissingFilesReturnNull()
     {
         val dir = folder.newFolder()

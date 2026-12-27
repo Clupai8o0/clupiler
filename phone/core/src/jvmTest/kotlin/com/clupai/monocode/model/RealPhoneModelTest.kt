@@ -446,6 +446,54 @@ class RealPhoneModelTest
         assertNotEquals(model.name, modelDisplayName(null, harness, model.id))
     }
 
+    @Test fun firstMessageCanBeJustAPhotoAndRetryKeepsItInTheCreatedChat() = withChat { phone, server ->
+        val modern = DESCRIPTOR.replace("sessions", "attachments.phone")
+        fun answer(body: String) = server.enqueue(MockResponse().setBody(result(body)))
+        answer(modern)
+        answer(MODEL_CATALOG)
+        phone.openProject(HostProject("p", "/p", "Project"))
+        phone.openNewSession()
+        awaitIo { phone.newSession.value?.loading == false }
+        val sheet = phone.attachments("new-session:p")
+        assertTrue(sheet.begin(1))
+        val image = File(requireNotNull(sheet.destination()))
+        image.writeText("abc")
+        sheet.added("picture.png", "image/png")
+        sheet.finishImport()
+        server.enqueue(receipt())
+        answer(modern)
+        answer("""{"offset":0}""")
+        answer("""{"offset":3}""")
+        server.enqueue(MockResponse().setBody("""{"error":"The Mac couldn't save all the files."}"""))
+        phone.startNewSession("")
+        awaitIo { phone.attachments("s").state.value.error != null }
+        assertTrue(phone.screen.value is Screen.Chat)
+        assertTrue(sheet.state.value.files.isEmpty())
+        assertEquals(image.name, restart().attachments("s").state.value.files.single().id)
+        repeat(7) { server.takeRequest() }
+        val message = parseObject(server.takeRequest().body.readUtf8()).params()
+        assertEquals(json("\"\""), message["text"])
+        assertTrue(message["attachments"].toString().contains(image.name))
+        answer(modern)
+        answer("""{"offset":3}""")
+        server.enqueue(MockResponse().setBody("""{"error":"The Mac is offline."}"""))
+        phone.send("revised")
+        awaitIo { phone.attachments("s").state.value.error == "The Mac is offline." }
+        assertEquals("revised", phone.draft("s"))
+        pauseAndWait(phone)
+        val restored = restart()
+        assertEquals("revised", restored.draft("s"))
+        assertEquals(image.name, restored.attachments("s").state.value.files.single().id)
+        answer(modern)
+        answer("""{"offset":3}""")
+        server.enqueue(receipt())
+        phone.send("revised")
+        awaitIo { phone.attachments("s").state.value.sent == 1 }
+        assertEquals(14, server.requestCount)
+        assertTrue(phone.attachments("s").state.value.files.isEmpty())
+        assertEquals("", phone.draft("s"))
+    }
+
     @Test fun firstMessageMovesFromSheetToNewChatBeforeSend() = withChat { phone, server ->
         server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
         server.enqueue(MockResponse().setBody(result(MODEL_CATALOG)))

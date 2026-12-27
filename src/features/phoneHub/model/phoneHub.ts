@@ -5,7 +5,7 @@ import type {
 import { isLocalProject } from "../../projects/model/recents";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { persistableAttachment } from "../../sessions/model/attachments";
-import { sessionNeedsInput, type Session } from "../../sessions/model/session";
+import { sessionNeedsInput, type Attachment, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
 import { pendingApproval, RECENT_BLOCKS } from "./limits";
@@ -153,7 +153,7 @@ export function lookPaths(rail: string[], projects: HostProject[]) {
   return [...paths.values()];
 }
 
-export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
+export function phoneCommand(command: HostCommand, files: Attachment[] = []): RuntimeCommand | undefined {
   switch (command.type) {
     case "sendQueued":
       return { type: "queue.sendNow", id: command.messageId };
@@ -167,13 +167,13 @@ export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
     case "cancel":
       return { type: "stop" };
     case "send":
-      // The phone sends text. A host attachment id isn't a file on this Mac.
-      if (command.attachments?.length || !command.text.trim()) return undefined;
+      if ((!files.length && !command.text.trim()) || files.length !== (command.attachments?.length ?? 0) ||
+          files.some((file, i) => file.id !== command.attachments?.[i].id || !file.path)) return undefined;
       return {
         type: "send",
         message: {
           id: `phone-${command.commandId}`, text: command.text,
-          attachments: [], intent: command.intent ?? "default",
+          attachments: files, intent: command.intent ?? "default",
         },
       };
     default:

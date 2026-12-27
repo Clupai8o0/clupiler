@@ -7,10 +7,14 @@ struct NewChatSheet: View {
     @StateObject private var message: FirstMessage
     @LocalState private var state: NewSessionState
     @LocalState private var pickingModel = false
+    private let files: AttachmentDraft
+    @LocalState private var attachments: AttachmentState
 
     init(initial: NewSessionState, model: any PhoneModel)
     {
         _state = LocalState(initialValue: initial)
+        files = model.attachments(sessionId: initial.draftKey)
+        _attachments = LocalState(initialValue: files.state.value)
         _message = StateObject(wrappedValue: FirstMessage(key: initial.draftKey, model: model))
     }
 
@@ -19,7 +23,7 @@ struct NewChatSheet: View {
             bar
             MessageField(delegate: message, text: message.text, identifier: "new-chat-message", label: "Message",
                          editable: !state.starting, style: .title2, insets: UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20),
-                         fills: true, focuses: true) { message.field = $0 }
+                         fills: true, focuses: true, files: files) { message.field = $0 }
                 .overlay(alignment: .topLeading) {
                     if message.text.isEmpty {
                         MessagePlaceholder(text: "What should it do?", font: .title2)
@@ -28,6 +32,10 @@ struct NewChatSheet: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    AttachmentPicker(draft: files).disabled(attachments.busy)
+                    AttachmentStrip(draft: files, state: attachments)
+                }.disabled(state.starting)
                 problems
                 ChipFlow(spacing: 8) { chips }
                     .disabled(state.starting)
@@ -44,6 +52,7 @@ struct NewChatSheet: View {
         .interactiveDismissDisabled(state.starting)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("new-chat-sheet")
+        .task { for await value in files.state { attachments = value } }
         .sheet(isPresented: $pickingModel) {
             if let catalog = state.catalog, let pick = state.pick {
                 ModelSheet(model: app.model, catalog: catalog, harnesses: state.harnesses, pick: pick)
@@ -55,7 +64,9 @@ struct NewChatSheet: View {
         }
     }
 
-    private var ready: Bool { message.text.nonBlank != nil && state.pick != nil && !state.starting }
+    private var ready: Bool {
+        (message.text.nonBlank != nil || !attachments.files.isEmpty) && !attachments.busy && state.pick != nil && !state.starting
+    }
 
     private var bar: some View {
         ZStack {

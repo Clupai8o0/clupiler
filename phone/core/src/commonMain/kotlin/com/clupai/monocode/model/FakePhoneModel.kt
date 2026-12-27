@@ -712,7 +712,9 @@ class FakePhoneModel(
         val state = _newSession.value ?: return
         val project = state.project?.project ?: (_screen.value as? Screen.Sessions)?.project ?: return
         val pick = state.pick ?: return
-        if (state.starting) {
+        val draft = attachments(state.draftKey)
+        val files = draft.state.value.files
+        if (state.starting || draft.state.value.busy) {
             return
         }
         _newSession.value = state.copy(starting = true, error = null)
@@ -732,6 +734,9 @@ class FakePhoneModel(
         val currentList = _sessions.value.orEmpty()
         _sessions.value = listOf(summary) + currentList
         drafts.remove(state.draftKey)
+        if (files.isNotEmpty()) {
+            draft.complete()
+        }
         _newSession.value = null
         under = _screen.value
         _screen.value = Screen.Chat(
@@ -747,12 +752,13 @@ class FakePhoneModel(
                 model = pick.model,
                 cwd = folder(summary.projectId),
             ),
-            blocks = if (firstMessage.isNotBlank()) {
+            blocks = if (firstMessage.isNotBlank() || files.isNotEmpty()) {
                 listOf(
                     Block(
                         id = "b-user-1",
                         role = "user",
                         text = firstMessage,
+                        attachments = files,
                     ),
                 )
             } else {
@@ -774,6 +780,10 @@ class FakePhoneModel(
 
     private val picks = mutableMapOf<String, DraftPicks>()
     private val drafts = mutableMapOf<String, String>()
+    private val fileDrafts = mutableMapOf<String, AttachmentDraft>()
+    override fun attachments(sessionId: String) = fileDrafts.getOrPut(sessionId) {
+        AttachmentDraft(kotlinx.io.files.Path(kotlinx.io.files.SystemTemporaryDirectory, "demo-$now"), sessionId) { null }
+    }
 
     override fun picks(sessionId: String): DraftPicks = picks.getOrPut(sessionId, ::DraftPicks)
 
@@ -787,8 +797,15 @@ class FakePhoneModel(
     override fun send(text: String)
     {
         val current = _session.value ?: return
+        val draft = attachments(current.meta.id)
+        val files = draft.state.value.files
+        if (files.isNotEmpty()) {
+            draft.complete()
+            drafts.remove(current.meta.id)
+        }
         if (current.meta.busy || current.status == "running") {
-            val messages = current.meta.queuedMessages + QueuedMessage("q-${current.revision}", text)
+            val messages = current.meta.queuedMessages + QueuedMessage("q-${current.revision}", text,
+                files.map { com.clupai.monocode.core.QueuedAttachment(it.name) })
             _session.value = current.copy(meta = current.meta.copy(queuedMessages = messages), revision = current.revision + 1)
             return
         }
@@ -796,6 +813,7 @@ class FakePhoneModel(
             id = "b-user-${current.blocks.size + 1}",
             role = "user",
             text = text,
+            attachments = files,
         )
         _session.value = current.copy(blocks = current.blocks + nextBlock)
     }

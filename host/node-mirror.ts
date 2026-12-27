@@ -20,6 +20,9 @@ import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECE
 import { chatLine, chatRequest } from "./chat-line";
 import { publishedWork } from "../src/features/phoneHub/model/running";
 import { WindowArchives, type ArchiveTarget } from "./project-archive";
+import { keepUploads, protectSession, readUpload, resolveAttachments } from "./attachments";
+import type { HostStore } from "./store";
+import { WindowImages } from "./window-images";
 
 const ONLINE_MS = 45_000;
 const ACK_MS = 15_000;
@@ -42,6 +45,7 @@ type NodeState = {
   name: string;
   /** The window on this computer, which only phones need to hear of. */
   here?: boolean;
+  phoneAttachments?: boolean;
   lastSeenAt: number;
   projects: NodeProject[];
   looks: NodeLook[];
@@ -225,6 +229,7 @@ function staleTarget(command: HostCommand, row: Row | undefined): string | undef
 
 /** Node data never goes into the host's local project or provider registries. */
 export class NodeMirror {
+  readonly images = new WindowImages();
   private readonly path?: string;
   private revision = 0;
   private nodes = new Map<string, NodeState>();
@@ -243,6 +248,7 @@ export class NodeMirror {
     directory: string | undefined,
     private readonly changed: () => void,
     private readonly parseCommand: (raw: unknown) => HostCommand,
+    private readonly store?: HostStore,
   ) {
     if (!directory) return;
     this.path = join(directory, "node-mirror.json");
@@ -431,6 +437,7 @@ export class NodeMirror {
       !isDeepStrictEqual(previous.places, places) ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
     const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, places, lastSeenAt: now };
+    node.phoneAttachments = params.phoneAttachments === true;
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
     const withdrawn: Pending[] = [];
@@ -675,6 +682,54 @@ export class NodeMirror {
     return this.row(id)?.revision;
   }
 
+  async imageSession(id: string, fileId: unknown) {
+    const key = splitId(id);
+    const node = key && this.nodes.get(key.nodeId);
+    const session = this.row(id)?.content?.session;
+    const file = session?.blocks.flatMap(block => block.attachments ?? []).find(item => item.id === fileId);
+    if (!key || !node || !session || file?.kind !== "image") throw new Error("Image attachment not found");
+    if (this.store && node.phoneAttachments && this.online(node)) {
+      await this.images.ensure(this.store, key.nodeId, { sessionId: key.local, id: file.id }, file.size, () => {
+        const poll = this.polls.get(key.nodeId);
+        if (poll?.authenticated()) poll.deliver([]);
+      });
+      if (this.row(id)?.content?.session !== session) {
+        const latest = this.row(id)?.content?.session;
+        if (!latest) throw new Error("Image attachment not found");
+        return latest;
+      }
+    }
+    return session;
+  }
+
+  protectUploads(expired: Set<string>) {
+    for (const node of this.nodes.values()) {
+      for (const row of node.sessions.values()) {
+        if (row.content) protectSession(row.content.session, expired);
+      }
+    }
+    for (const { command } of this.pending.values()) {
+      if (command.type === "send") {
+        for (const file of command.attachments ?? []) expired.delete(file.id.toLowerCase());
+      }
+    }
+  }
+
+  attachment(params: Params) {
+    const nodeId = nodeIdOf(params.nodeId);
+    const pending = this.pending.get(identifier(params.commandId, "command ID"));
+    const command = pending?.command;
+    const file = command?.type === "send" && command.attachments?.find(item => item.id === params.id);
+    if (!this.store || !file || pending?.receipt.nodeId !== nodeId || !pending.deliveries || !pending.wanted()) {
+      throw new Error("This file is unavailable for this message.");
+    }
+    if (this.nodes.get(nodeId)?.here) {
+      const [local] = resolveAttachments(this.store, [file]);
+      return { path: local.path, size: file.size };
+    }
+    return readUpload(this.store, file, params.offset);
+  }
+
   sync(id: string, known?: number): SessionSync {
     const key = splitId(id);
     const row = this.row(id);
@@ -745,7 +800,7 @@ export class NodeMirror {
     }
     this.polls.get(nodeId)?.deliver([]);
     const commands = this.takeCommands(nodeId);
-    if (commands.length || timeout <= 0) return { commands };
+    if (commands.length || timeout <= 0 || this.images.has(nodeId)) return { commands };
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer);
@@ -783,6 +838,11 @@ export class NodeMirror {
     const command = this.parseCommand({ ...params, sessionId: local });
     const { commandId } = command;
     const signature = createHash("sha256").update(JSON.stringify([nodeId, command])).digest("hex");
+    const files = command.type === "send" ? command.attachments : undefined;
+    // A phone may restore a draft after the mirror's short retry window.
+    // Acknowledged file sends have the same durable receipts as engine chats.
+    const accepted = files?.length && this.store?.receipt(commandId, signature);
+    if (accepted) return accepted;
     this.pruneReceipts();
     const recorded = this.receipts.get(commandId);
     if (recorded) {
@@ -798,6 +858,12 @@ export class NodeMirror {
     if (!this.online(node)) throw new Error(offlineMessage(node));
     const stale = staleTarget(command, row);
     if (stale) throw new Error(stale);
+    if (files?.length) {
+      if (!node.phoneAttachments || !this.store) {
+        throw new Error(`Update MonoCode on ${node.name} to send files from the phone`);
+      }
+      resolveAttachments(this.store, files);
+    }
 
     // Record the uncertain outcome before delivery. A crash after a Mac has
     // acted must not cause an automatic retry to send the command twice.
@@ -814,7 +880,7 @@ export class NodeMirror {
     }
     let finish!: Pending["finish"];
     const answer = new Promise<CommandReceipt>((resolve, reject) => {
-      const timer = setTimeout(() => finish(NO_ANSWER), ACK_MS);
+      const timer = setTimeout(() => finish(NO_ANSWER), files?.length ? 5 * 60_000 : ACK_MS);
       finish = (error) => {
         clearTimeout(timer);
         this.pending.delete(commandId);
@@ -852,6 +918,10 @@ export class NodeMirror {
       record.expires = Date.now() + RECEIPT_MS;
       record.result = { ...record.result, revision: this.revisionOf(record.result.sessionId) ?? record.result.revision };
       try {
+        if (receipt.accepted && this.store && pending.command.type === "send" && pending.command.attachments?.length) {
+          keepUploads(this.store, pending.command.attachments);
+          if (!this.store.receipt(commandId, record.signature)) this.store.recordReceipt(record.signature, record.result);
+        }
         this.save();
       } catch (error) {
         Object.assign(record, previous);
@@ -863,6 +933,7 @@ export class NodeMirror {
   }
 
   close(): void {
+    this.images.close();
     this.closed = true;
     this.archives.close();
     for (const timer of this.expiry.values()) {

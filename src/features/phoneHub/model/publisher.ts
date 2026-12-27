@@ -5,6 +5,8 @@ import type { Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
 import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
 import { createLooks } from "./looks";
+import { phoneAttachments } from "./phoneAttachments";
+import { uploadRemoteAttachments } from "../../connections/model/remoteAttachments";
 import {
   buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable,
   type HubChat, type HubEntry, type PublishedEntry,
@@ -17,7 +19,7 @@ type Runtime = {
   dispatch(command: RuntimeCommand): RuntimeReceipt;
   snapshot(): { phase: RuntimePhase; turn?: { seq: number } };
 };
-export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" }>;
+export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" | "send" }>;
 export type QueueReceipt = Receipt | Promise<Receipt>;
 type Target = Runtime | { dispatchQueue(command: QueueCommand): QueueReceipt };
 type Options = {
@@ -142,7 +144,20 @@ export function startPublisher(options: Options) {
       }
       return result;
     }
-    const mapped = phoneCommand(command);
+    let mapped: RuntimeCommand | undefined;
+    if (command.type === "send" && command.attachments?.length && commandTargets?.has(command.sessionId)) {
+      try {
+        const files = await phoneAttachments(command, !!here, (id, offset) => {
+          if (signal.aborted || !commandTargets?.has(command.sessionId)) throw new Error("Chat closed");
+          return request(machineId, "node.attachment", { nodeId, commandId: command.commandId, id, offset });
+        });
+        mapped = phoneCommand(command, files);
+      } catch {
+        return { accepted: false, error: "The Mac couldn't save all the files. Try sending again." };
+      }
+    } else {
+      mapped = phoneCommand(command);
+    }
     if (!mapped || !("sessionId" in command)) {
       return { accepted: false, error: "Open it on the Mac" };
     }
@@ -161,14 +176,15 @@ export function startPublisher(options: Options) {
     }
     // The window may die after the runtime acts but before node.ack. Reserve
     // the id synchronously first. A failed write must prevent dispatch.
-    const windowSend = "dispatchQueue" in runtime && mapped.type === "queue.sendNow";
+    const windowSend = "dispatchQueue" in runtime && mapped.type !== "queue.move";
     recordReceipt(key, windowSend
       ? { accepted: false, error: "The Mac hasn't confirmed delivery. Check the chat before trying again." }
       : { accepted: true });
     try {
       if ("dispatchQueue" in runtime) {
-        if (mapped.type !== "queue.move" && mapped.type !== "queue.sendNow")
+        if (mapped.type !== "queue.move" && mapped.type !== "queue.sendNow" && mapped.type !== "send") {
           return { accepted: false, error: "Open it on the Mac to answer this chat" };
+        }
         const receipt = await runtime.dispatchQueue(mapped);
         if (windowSend && receipt.accepted) {
           try {
@@ -186,7 +202,8 @@ export function startPublisher(options: Options) {
         return { accepted: false, error: "This message was already sent or removed" };
       if (result.reason === "held")
         return { accepted: false, error: "Wait until this chat finishes moving before sending the message" };
-      return { accepted: false, error: result.reason };
+      return { accepted: false, error: mapped.type === "send" && mapped.message.attachments.length
+        ? "The Mac couldn't send this message. Try again." : result.reason };
     } catch (error) {
       console.warn("[phoneHub] Runtime failed to handle phone command", error);
       return { accepted: false, error: "Could not run this command on the Mac" };
@@ -211,6 +228,18 @@ export function startPublisher(options: Options) {
 
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
+  async function sharePicture({ sessionId, id }: { sessionId: string; id: string }) {
+    if (!commandTargets?.has(sessionId)) return;
+    const { chats } = await options.read(clients);
+    const chat = chats.find(item => item.row.id === sessionId);
+    if (!chat) return;
+    const session = chat.session ?? await options.load(sessionId, clients);
+    if (!session || !shareable(session, clients) || signal.aborted || !commandTargets?.has(sessionId)) return;
+    // Resolve only a picture already attached to this chat. A request cannot name a path.
+    const picture = session.blocks.flatMap(block => block.attachments ?? [])
+      .find(file => file.id === id && file.kind === "image");
+    if (picture) await uploadRemoteAttachments(machineId, [picture]);
+  }
   // A completed long poll starts the next one, even in a hidden webview.
   // Keep unacknowledged receipts across transport failures, never redo a send.
   async function poll() {
@@ -224,10 +253,13 @@ export function startPublisher(options: Options) {
         if (!pending.length) {
           const result = await request(machineId, method, {
             nodeId, timeoutMs: 25_000,
-          }) as { commands: WindowCommand[] };
+          }) as { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] };
           if (signal.aborted) return;
           if (!Array.isArray(result.commands)) throw new Error("Invalid command list");
           pending = [...result.commands];
+          for (const image of result.images ?? []) {
+            void sharePicture(image).catch(() => console.warn("[phoneHub] Could not share this picture"));
+          }
         }
         method = "node.ack";
         while (pending.length && !signal.aborted) {
@@ -364,7 +396,7 @@ export function startPublisher(options: Options) {
         if (!listed.has(projectKey(look.cwd))) look.offRail = true;
       }
       const params = {
-        nodeId, name, here, projects, sessions, looks,
+        nodeId, name, here, projects, sessions, looks, phoneAttachments: true,
         seen: here && seen?.(paths.slice(MAX_LOOKS).filter(path => listed.has(projectKey(path)))).slice(0, MAX_SEEN),
       };
       const budget = MAX_PUBLISH_BODY - RPC_OVERHEAD - bytes(params);

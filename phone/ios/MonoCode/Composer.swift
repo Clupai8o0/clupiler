@@ -46,6 +46,8 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     @Published private(set) var modelName = ""
     weak var field: UITextView?
     let picks: DraftPicks
+    let files: AttachmentDraft
+    @Published private(set) var attachments: AttachmentState
     let queue = QueueState()
     let background = RunningState()
     private let model: any PhoneModel
@@ -59,6 +61,8 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         self.model = model
         self.chat = chat
         self.feed = feed
+        files = model.attachments(sessionId: chat.sessionId)
+        attachments = files.state.value
         picks = model.picks(sessionId: chat.sessionId)
         text = model.draft(sessionId: chat.sessionId)
         super.init()
@@ -134,8 +138,9 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     func send()
     {
         let message = ComposerText.message(field?.text ?? text)
-        guard current, !message.isEmpty else { return }
-        replace("")
+        let pending = files.state.value
+        guard current, !pending.busy, !message.isEmpty || !pending.files.isEmpty else { return }
+        if pending.files.isEmpty { replace("") }
         model.send(text: message)
         feed.followEnd()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -146,6 +151,15 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         for await pending in model.pendingQueued {
             guard !Task.isCancelled, current else { continue }
             if queue.pending != pending { queue.pending = pending }
+        }
+    }
+
+    func watchAttachments() async
+    {
+        for await next in files.state {
+            guard !Task.isCancelled, current else { continue }
+            if attachments.sent != next.sent && model.draft(sessionId: chat.sessionId).isEmpty { replace("") }
+            attachments = next
         }
     }
 
@@ -176,10 +190,10 @@ struct Composer: View {
     let closed: String?
 
     var body: some View {
-        let ready = state.text.nonBlank != nil
+        let ready = state.text.nonBlank != nil || !state.attachments.files.isEmpty
         Group {
             // Being offline for a moment must not take the keyboard away.
-            if let closed, !ready, state.field?.isFirstResponder != true {
+            if let closed, !ready, !state.attachments.busy, state.attachments.error == nil, state.field?.isFirstResponder != true {
                 HStack(alignment: .firstTextBaseline, spacing: 11) {
                     Circle().fill(Mono.textFaint).frame(width: 9, height: 9)
                     Text(verbatim: closed)
@@ -203,6 +217,7 @@ struct Composer: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 20)
                     }
+                    AttachmentStrip(draft: state.files, state: state.attachments).padding(.horizontal, 16)
                     field(ready: ready)
                 }
             }
@@ -211,14 +226,17 @@ struct Composer: View {
         .padding(.bottom, 6)
         .background(Mono.background)
         .task { await state.restore() }
+        .task { await state.watchAttachments() }
     }
 
     private func field(ready: Bool) -> some View
     {
         let run = state.runID
         return HStack(alignment: .bottom, spacing: 8) {
+            AttachmentPicker(draft: state.files).disabled(state.attachments.busy)
             MessageField(delegate: state, text: state.text, identifier: "composer", label: "Message",
-                         lines: 6) { state.field = $0 }
+                         lines: 6, editable: !state.attachments.uploading && !state.attachments.dispatching,
+                         files: state.files) { state.field = $0 }
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .leading) {
                     if state.text.isEmpty {
@@ -235,7 +253,7 @@ struct Composer: View {
                 action(send: false) { state.stop(run) }
             }
             if ready || !state.working {
-                action(send: true, ready: ready, perform: state.send)
+                action(send: true, ready: ready && !state.attachments.busy, perform: state.send)
             }
         }
         .padding(.horizontal, 12)
@@ -313,12 +331,14 @@ struct MessageField: UIViewRepresentable {
     var fills = false
     /// Opens the keyboard as soon as it is on screen.
     var focuses = false
+    var files: AttachmentDraft?
     let attach: (UITextView) -> Void
 
     func makeUIView(context: Context) -> UITextView
     {
         let field = FocusingTextView()
         field.focuses = focuses
+        field.files = files
         ComposerText.configure(field)
         field.backgroundColor = .clear
         field.textColor = UIColor(Mono.text)
@@ -356,6 +376,25 @@ struct MessageField: UIViewRepresentable {
 
 private final class FocusingTextView: UITextView {
     var focuses = false
+    var files: AttachmentDraft?
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool
+    {
+        if action == #selector(paste(_:)), files != nil, isEditable, UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?)
+    {
+        if let files, isEditable, UIPasteboard.general.hasImages {
+            let providers = UIPasteboard.general.itemProviders.filter { $0.hasItemConformingToTypeIdentifier("public.image") }
+            if !providers.isEmpty {
+                files.importPictures(providers)
+                return
+            }
+        }
+        super.paste(sender)
+    }
 
     override func didMoveToWindow()
     {

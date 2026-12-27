@@ -214,6 +214,7 @@ data class Block(
     val internal: Boolean = false,
     /** Saved but not sent yet. */
     val draft: Boolean = false,
+    val attachments: List<RemoteAttachment> = emptyList(),
 )
 
 @Serializable
