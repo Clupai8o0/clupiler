@@ -11,10 +11,12 @@ type FileReference = NonNullable<
   ReturnType<typeof resolveWorkspaceFileReference>
 >;
 
-/** A full path written as plain text, after a space, bracket or quote. */
-const BARE_PATH = /(^|[\s([{"'“‘])((?:~\/|\/[^\s/]+\/)[^\s"'<>“”‘’`]+)/g;
-/** Where one path in brackets ends and the next begins: `(a.html),(b.html)`. */
-const NEXT_PATH = /[)\]}][,;]?[([{]/;
+/**
+ * A full path written as plain text, after a space, bracket, quote or comma.
+ * It stops where a second path follows: `(/a/b.html),(/a/c.html)`.
+ */
+const BARE_PATH =
+  /(^|[\s([{"'“‘,;])((?:~\/|\/[^\s/]+\/)(?:(?![)\]}][,;]?[([{]|[,;]~?\/)[^\s"'<>“”‘’`])+)/g;
 const TRAILING_PUNCTUATION = ".,;:!?)]}…";
 const FILE_ENDING =
   /[^/]\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)?$/;
@@ -60,16 +62,11 @@ function bareFile(path: string, cwd?: string): FileReference | undefined {
 function linkBarePaths(text: string, cwd?: string): MarkdownNode[] | undefined {
   const out: MarkdownNode[] = [];
   let end = 0;
-  BARE_PATH.lastIndex = 0;
-  for (let match = BARE_PATH.exec(text); match; match = BARE_PATH.exec(text)) {
-    const start = match.index + match[1].length;
-    const next = match[2].search(NEXT_PATH);
-    if (next >= 0) BARE_PATH.lastIndex = start + next + 1;
-    const path = trimPunctuation(
-      next >= 0 ? match[2].slice(0, next) : match[2],
-    );
+  for (const match of text.matchAll(BARE_PATH)) {
+    const path = trimPunctuation(match[2]);
     const file = bareFile(path, cwd);
     if (!file) continue;
+    const start = match.index + match[1].length;
     if (start > end) out.push({ type: "text", value: text.slice(end, start) });
     out.push({
       type: "link",

@@ -234,8 +234,13 @@ describe("markdown file navigation", () => {
     expect(container.querySelector("a")).toBeNull();
   });
 
-  it("links two paths in brackets side by side", async () => {
-    await render("(/tmp/a.html),(/tmp/b.html)");
+  it.each([
+    "(/tmp/a.html),(/tmp/b.html)",
+    "/tmp/a.html,/tmp/b.html",
+    "[/tmp/a.html][/tmp/b.html]",
+  ])("links two paths side by side: %s", async (text) => {
+    await render(text);
+    expect(container.textContent).toContain(text);
     const links = [...container.querySelectorAll("a")];
     expect(links.map((link) => link.textContent)).toEqual([
       "/tmp/a.html",
@@ -257,8 +262,12 @@ describe("markdown file navigation", () => {
     },
   );
 
-  it("stays quick on a long run of dots", () => {
-    const text = `/tmp/${".".repeat(200_000)}x`;
+  it.each([
+    ["dots", `/tmp/${".".repeat(200_000)}x`],
+    ["paths in brackets", "(/tmp/a.html),".repeat(15_000)],
+    ["slashes", "/".repeat(200_000)],
+    ["brackets", "(/a".repeat(70_000)],
+  ])("stays quick on a long run of %s", (_name, text) => {
     const started = performance.now();
     remarkWorkspaceFileLinks({ cwd: "/repo", barePaths: true })({
       type: "root",

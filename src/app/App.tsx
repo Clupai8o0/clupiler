@@ -14039,6 +14039,18 @@ function Workspace({
         composeNoteMessage(message.noteCard, message.text),
         { harness: session.harness, sessionId, cwd },
       );
+      // Kept for its own turn, which shows why this login can't be used here.
+      if (
+        supportsProviderAccounts(session.harness) &&
+        accountStartError(
+          session.harness,
+          session.providerAccountId ??
+            selectedProviderAccountId(session.harness, session.cwd),
+          session.cwd,
+        )
+      ) {
+        throw new TurnNotReadyError("This login can't be used in this folder");
+      }
       await steerHarnessTurn({
         harness: session.harness,
         sessionId,
