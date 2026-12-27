@@ -156,7 +156,9 @@ export function parseKeyChord(chord: string): KeyboardEventInit {
 export function pressKey(el: Element | null, key: string): void {
   const target =
     el instanceof HTMLElement ? el : (document.activeElement ?? document.body);
-  const init = parseKeyChord(key);
+  const chord = parseKeyChord(key);
+  // The terminal reads the old key code, which no made-up event has by itself.
+  const init = chord.key === "Enter" ? { ...chord, keyCode: 13 } : chord;
   target.dispatchEvent(new KeyboardEvent("keydown", init));
   target.dispatchEvent(new KeyboardEvent("keypress", init));
   target.dispatchEvent(new KeyboardEvent("keyup", init));

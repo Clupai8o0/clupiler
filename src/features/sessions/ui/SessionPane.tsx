@@ -15,6 +15,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Composer } from "./Composer";
+import {
+  AddToTerminalContext,
+  type AddToTerminal,
+} from "../../terminal/ui/AddToTerminalButton";
 import type { Worktree } from "../../source-control/model/worktrees";
 import {
   orchestrationCheckoutCwd,
@@ -321,6 +325,8 @@ export type SessionPaneProps = {
     modelSettings: Record<string, string>,
   ) => void;
   onNewTerminal: (sessionId: string) => void;
+  /** Type a command from this chat into the project's terminal. */
+  onAddToTerminal?: (sessionId: string, command: string) => Promise<boolean>;
 
   onPaneDragStart?: (event: ReactPointerEvent<HTMLElement>) => void;
   /** Keeps this transcript mounted after the pane closes. */
@@ -446,6 +452,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onBtwStop,
   onBtwModelChange,
   onNewTerminal,
+  onAddToTerminal,
   onPaneDragStart,
   transcriptPool,
 }: Props) {
@@ -509,6 +516,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
         ? (blockId: string) => onRewindCode(session.id, blockId)
         : undefined,
     [onRewindCode, session.id],
+  );
+  // A Mono and an Inbox chat cover the terminal, so nobody would see it land.
+  const canAddToTerminal =
+    !remote && !agent && !session.worktreeRemoved && !session.inboxAsk;
+  const addToTerminal = useMemo<AddToTerminal | null>(
+    () =>
+      onAddToTerminal && canAddToTerminal
+        ? (command) => onAddToTerminal(session.id, command)
+        : null,
+    [onAddToTerminal, canAddToTerminal, session.id],
   );
   const turnTools = useMemo<TurnTools | null>(
     () =>
@@ -1125,6 +1142,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   sessionId={session.id}
                   onMouseDown={focusPane}
                 >
+                  <AddToTerminalContext.Provider value={addToTerminal}>
                   <TurnToolsContext.Provider value={turnTools}>
                     <AgentTranscript
                       blocks={
@@ -1293,6 +1311,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       }
                     />
                   </TurnToolsContext.Provider>
+                  </AddToTerminalContext.Provider>
                 </PooledTranscript>
                 {!session.inboxAsk ? (
                   <TranscriptFind

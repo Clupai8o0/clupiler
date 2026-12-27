@@ -6,6 +6,7 @@ import {
   clampDockSize,
   closeTerminalInDock,
   createProjectTerminal,
+  dockTerminalIds,
   dockGridStyle,
   findProjectTerminal,
   focusedDockTerminalId,
@@ -247,5 +248,19 @@ describe("splitProjectTerminalsForMove", () => {
     const allA = splitProjectTerminalsForMove(docks, [a1, a2], [b1], sessions);
     expect(allA.moving.map((dock) => dock.projectPath)).toEqual(["/tmp/a"]);
     expect(allA.remaining.map((dock) => dock.projectPath)).toEqual(["/tmp/b"]);
+  });
+});
+
+describe("dockTerminalIds", () => {
+  it("lists the terminal on show first", () => {
+    const [first, second, shown] = ["a", "b", "c"].map((name) =>
+      newTerminalFile(`/tmp/${name}`),
+    );
+    const dock = [second, shown].reduce(
+      addTerminalToDock,
+      createProjectTerminal("/tmp/app", first),
+    );
+    expect(dockTerminalIds(dock)).toEqual([shown.id, first.id, second.id]);
+    expect(dockTerminalIds(undefined)).toEqual([]);
   });
 });

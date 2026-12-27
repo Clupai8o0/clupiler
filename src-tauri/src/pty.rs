@@ -223,6 +223,97 @@ pub fn pty_status(host: State<'_, PtyHost>, id: String) -> Result<PtyStatus, Str
     }
 }
 
+/// Whether the terminal's own shell is reading a command in `dir` right now:
+/// "ready", "elsewhere" (another folder) or "busy". None when this platform
+/// cannot tell.
+#[tauri::command(async)]
+pub fn pty_shell_in_dir(
+    host: State<'_, PtyHost>,
+    id: String,
+    dir: String,
+) -> Result<Option<&'static str>, String> {
+    let live = host
+        .get(&id)
+        .ok_or_else(|| "Terminal is not running".to_string())?;
+    #[cfg(unix)]
+    {
+        let pid = live.pid as i32;
+        let mut pgrp: libc::pid_t = 0;
+        let asked = unsafe { libc::ioctl(live.master_fd, libc::TIOCGPGRP, &mut pgrp) } == 0;
+        // Another shell in front may be a script that is running ssh.
+        if !asked || pgrp != pid || !reads_keys(live.master_fd) {
+            return Ok(Some("busy"));
+        }
+        // `exec ssh host` keeps the shell's pid and folder, but not its prompt.
+        let shell =
+            process_label(pid).is_some_and(|label| is_shell_name(label.trim_start_matches('-')));
+        if !shell {
+            return Ok(Some("busy"));
+        }
+        Ok(process_cwd(pid).map(|cwd| {
+            if same_dir(&cwd, &expand_home(&dir)) {
+                "ready"
+            } else {
+                "elsewhere"
+            }
+        }))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = live;
+        // `working_dir` opened the home folder instead of a missing one.
+        Ok((!expand_home(&dir).is_dir()).then_some("elsewhere"))
+    }
+}
+
+/// A shell's line editor takes keys one by one. Some setups draw the prompt
+/// before that, while the shell is still loading.
+#[cfg(unix)]
+fn reads_keys(fd: i32) -> bool {
+    let mut mode: libc::termios = unsafe { std::mem::zeroed() };
+    unsafe { libc::tcgetattr(fd, &mut mode) == 0 && mode.c_lflag & libc::ICANON == 0 }
+}
+
+#[cfg(unix)]
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: i32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&mut info as *mut libc::proc_vnodepathinfo).cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let path = unsafe { std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
+    let path = std::ffi::OsStr::from_bytes(path.to_bytes());
+    (!path.is_empty()).then(|| path.into())
+}
+
+#[cfg(target_os = "linux")]
+fn process_cwd(pid: i32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn process_cwd(_pid: i32) -> Option<std::path::PathBuf> {
+    None
+}
+
 #[tauri::command]
 pub fn pty_kill(host: State<PtyHost>, id: String) -> Result<(), String> {
     if let Some(live) = host.remove(&id) {
@@ -836,6 +927,40 @@ mod tests {
         assert!(!pty_should_flush(1, Duration::from_millis(1)));
         assert!(pty_should_flush(READ_CHUNK, Duration::from_millis(1)));
         assert!(pty_should_flush(1, PTY_COALESCE));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn process_cwd_follows_the_process_not_where_it_was_opened() {
+        let dir = std::env::temp_dir();
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let cwd = process_cwd(child.id() as i32);
+        let _ = child.kill();
+        let _ = child.wait();
+        let cwd = cwd.expect("a running process has a folder");
+        assert!(same_dir(&cwd, &dir));
+        assert!(!same_dir(&cwd, std::path::Path::new("/")));
+        assert!(!same_dir(&cwd, &dir.join("monocode-no-such-folder")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_keys_only_once_line_mode_is_off() {
+        let (master, slave) = open_pty(80, 24).unwrap();
+        assert!(!reads_keys(master));
+        unsafe {
+            let mut mode: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(slave, &mut mode), 0);
+            mode.c_lflag &= !libc::ICANON;
+            assert_eq!(libc::tcsetattr(slave, libc::TCSANOW, &mode), 0);
+        }
+        assert!(reads_keys(master));
+        close_fd(slave);
+        close_fd(master);
     }
 
     #[test]
