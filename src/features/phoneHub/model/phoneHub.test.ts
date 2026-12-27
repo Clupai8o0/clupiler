@@ -125,6 +125,16 @@ describe("Mac mirror", () => {
 
 describe("phone commands", () => {
   const ids = { commandId: "abc", sessionId: "chat", requestId: 9, runId: "other" };
+  it("moves up from the runtime's current position after earlier messages leave", () => {
+    const h = setup();
+    h.send("turn");
+    for (const id of ["a", "b", "c", "d", "e", "f"]) h.send(id);
+    const move = phoneCommand({ ...ids, type: "moveQueued", messageId: "e" })!;
+    for (const id of ["a", "b"]) h.runtime.dispatch({ type: "queue.remove", id });
+    h.runtime.dispatch(move);
+    expect(h.ids()).toEqual(["c", "e", "d", "f"]);
+  });
+
   it("moves and sends the original queue id through the runtime", async () => {
     const h = setup();
     h.send("first");
@@ -132,7 +142,7 @@ describe("phone commands", () => {
     h.send("a");
     h.send("b");
     const target = { sessionId: "chat", messageId: "b" };
-    h.runtime.dispatch(phoneCommand({ ...target, commandId: "move", type: "moveQueued", index: 0 })!);
+    h.runtime.dispatch(phoneCommand({ ...target, commandId: "move", type: "moveQueued" })!);
     expect(h.ids()).toEqual(["b", "a"]);
     h.runtime.dispatch(phoneCommand({ ...target, commandId: "now", type: "sendQueued" })!);
     expect(h.ids()).toEqual(["a"]);

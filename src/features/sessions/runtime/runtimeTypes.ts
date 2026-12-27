@@ -206,8 +206,8 @@ export type RuntimeCommand =
   | { type: "stop" }
   | { type: "queue.edit"; id: string; text: string; attachments?: QueuedMessage["attachments"] }
   | { type: "queue.remove"; id: string }
-  /** Move one queued message to `index` (clamped). */
-  | { type: "queue.move"; id: string; index: number }
+  /** Move to a clamped index, or up one place in the live queue. */
+  | { type: "queue.move"; id: string; index: number | "up" }
   /** Mark (or clear with `id: undefined`) the message being edited. */
   | { type: "queue.editing"; id?: string }
   /** The user's pause: holds every queued message and any queued later. */

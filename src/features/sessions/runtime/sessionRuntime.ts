@@ -1,5 +1,5 @@
 import type { QueuedMessage } from "../model/session";
-import { STEER_GRACE_MS, UNCONFIRMED } from "../model/messageQueue";
+import { moveQueuedMessage, STEER_GRACE_MS, UNCONFIRMED } from "../model/messageQueue";
 import {
   canSendNow,
   coversNew,
@@ -908,8 +908,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           };
           change({ queue }, "queue message edited");
         } else if (command.type === "queue.move") {
-          const visibleQueue = (state.visibleQueue ?? queue).filter(m => m.id !== command.id);
-          visibleQueue.splice(Math.max(0, Math.min(visibleQueue.length, command.index)), 0, message);
+          const visibleQueue = moveQueuedMessage(state.visibleQueue ?? queue, message, command.index);
           const waiting = new Set(queue.map(m => m.id));
           frontOrder.clear();
           change({ queue: visibleQueue.filter(m => waiting.has(m.id)), visibleQueue }, "queue message moved");

@@ -1024,7 +1024,7 @@ class RealPhoneModel(
             queued = action,
         ) { host ->
             val receipt = if (move) {
-                host.moveQueued(id, messageId, change.index - 1)
+                host.moveQueued(id, messageId)
             } else {
                 host.sendQueued(id, messageId)
             }

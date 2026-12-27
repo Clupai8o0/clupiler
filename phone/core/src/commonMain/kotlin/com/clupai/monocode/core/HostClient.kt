@@ -296,14 +296,13 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     }
 
     @Throws(Exception::class)
-    suspend fun moveQueued(sessionId: String, messageId: String, index: Int, commandId: String = newCommandId()): CommandReceipt
+    suspend fun moveQueued(sessionId: String, messageId: String, commandId: String = newCommandId()): CommandReceipt
     {
         return dispatch(buildJsonObject {
             put("type", "moveQueued")
             put("commandId", commandId)
             put("sessionId", sessionId)
             put("messageId", messageId)
-            put("index", index)
         })
     }
 

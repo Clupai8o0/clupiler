@@ -159,7 +159,7 @@ class RealPhoneModelTest
         val move = parseObject(server.takeRequest().body.readUtf8()).params()
         assertEquals(json("\"moveQueued\""), move["type"])
         assertEquals(json("\"b\""), move["messageId"])
-        assertEquals(json("0"), move["index"])
+        assertNull(move["index"])
         assertEquals(json("\"sessions.sync\""), parseObject(server.takeRequest().body.readUtf8())["method"])
         assertEquals(setOf("b"), phone.pendingQueued.value)
         server.enqueue(MockResponse().setBody(result("""{"kind":"unchanged","revision":1}""")))

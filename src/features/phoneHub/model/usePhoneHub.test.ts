@@ -168,12 +168,12 @@ it("routes only queue actions to a Grok window once and rechecks its folder befo
   await render();
   await click();
   const now: HostCommand = { type: "sendQueued", commandId: "now", sessionId: chat.id, messageId: "q" };
-  const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: chat.id, messageId: "q", index: 0 };
+  const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: chat.id, messageId: "q" };
   await act(async () => {
     deliver({ commands: [move, now, now, { type: "send", commandId: "new", sessionId: chat.id, text: "Hello" }] });
   });
   expect(dispatchQueue).toHaveBeenCalledTimes(2);
-  expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: 0 });
+  expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: "up" });
   expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q" });
   aliases.add(chat.cwd);
   await act(async () => {

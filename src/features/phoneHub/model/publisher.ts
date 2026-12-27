@@ -18,7 +18,8 @@ type Runtime = {
   snapshot(): { phase: RuntimePhase; turn?: { seq: number } };
 };
 export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" }>;
-type Target = Runtime | { dispatchQueue(command: QueueCommand): Receipt };
+export type QueueReceipt = Receipt | Promise<Receipt>;
+type Target = Runtime | { dispatchQueue(command: QueueCommand): QueueReceipt };
 type Options = {
   machineId: string;
   nodeId: string;
@@ -143,11 +144,24 @@ export function startPublisher(options: Options) {
     }
     // The window may die after the runtime acts but before node.ack. Reserve
     // the id synchronously first. A failed write must prevent dispatch.
-    recordReceipt(key, { accepted: true });
+    const windowSend = "dispatchQueue" in runtime && mapped.type === "queue.sendNow";
+    recordReceipt(key, windowSend
+      ? { accepted: false, error: "The Mac hasn't confirmed delivery. Check the chat before trying again." }
+      : { accepted: true });
     try {
       if ("dispatchQueue" in runtime) {
-        if (mapped.type === "queue.move" || mapped.type === "queue.sendNow") return runtime.dispatchQueue(mapped);
-        return { accepted: false, error: "Open it on the Mac to answer this chat" };
+        if (mapped.type !== "queue.move" && mapped.type !== "queue.sendNow")
+          return { accepted: false, error: "Open it on the Mac to answer this chat" };
+        const receipt = await runtime.dispatchQueue(mapped);
+        if (windowSend && receipt.accepted) {
+          try {
+            recordReceipt(key, receipt);
+          } catch (error) {
+            // Already sent. Keep the reservation so a retry cannot send it again.
+            console.warn("[phoneHub] Could not save the Mac's confirmation", error);
+          }
+        }
+        return receipt;
       }
       const result = runtime.dispatch(mapped);
       if (result.accepted) return { accepted: true };

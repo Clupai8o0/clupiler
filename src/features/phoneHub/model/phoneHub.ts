@@ -141,7 +141,7 @@ export function phoneCommand(command: HostCommand): RuntimeCommand | undefined {
     case "sendQueued":
       return { type: "queue.sendNow", id: command.messageId };
     case "moveQueued":
-      return { type: "queue.move", id: command.messageId, index: command.index };
+      return { type: "queue.move", id: command.messageId, index: "up" };
     case "approve":
       // Codex converts allow/deny to accept/decline at the provider boundary.
       return { type: "approve", requestId: command.requestId, decision: command.decision };

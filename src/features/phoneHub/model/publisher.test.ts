@@ -79,7 +79,7 @@ it("publishes queue-only changes without inline bytes, preserving the local atta
 it("explains queue refusals and replays the first reply after a lost acknowledgement", async () => {
   const { start, commands, dispatch, ack } = setup();
   const now: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
-  const move: HostCommand = { type: "moveQueued", sessionId: "chat", commandId: "move", messageId: "y", index: 0 };
+  const move: HostCommand = { type: "moveQueued", sessionId: "chat", commandId: "move", messageId: "y" };
   dispatch.mockReturnValueOnce({ accepted: false, reason: "held" })
     .mockReturnValueOnce({ accepted: false, reason: "unknown-message" });
   commands.mockResolvedValueOnce({ commands: [now, move, now] });
@@ -415,6 +415,50 @@ it("deduplicates a delivery across sharing toggles while the first ack is in fli
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(ack).toHaveBeenCalledTimes(2);
   current.stop();
+});
+
+it("never replays a window send as successful while project sync is pending", async () => {
+  const first = setup();
+  const command: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
+  const pending = Promise.withResolvers<{ accepted: boolean; error?: string }>();
+  const dispatchQueue = vi.fn(() => pending.promise);
+  first.commands.mockResolvedValueOnce({ commands: [command] });
+  const old = startPublisher({
+    ...first, machineId: "hub", nodeId: "mac", load: async () => session, runtime: () => ({ dispatchQueue }),
+  });
+  await tick();
+  expect(dispatchQueue).toHaveBeenCalledOnce();
+  expect(first.ack).not.toHaveBeenCalled();
+  old.stop();
+
+  const reloaded = setup();
+  reloaded.commands.mockResolvedValueOnce({ commands: [command] });
+  const current = reloaded.start();
+  await tick();
+  expect(reloaded.dispatch).not.toHaveBeenCalled();
+  expect(reloaded.ack).toHaveBeenCalledWith(expect.objectContaining({
+    receipt: { accepted: false, error: expect.any(String) },
+  }));
+  pending.resolve({ accepted: false, error: "Folder unavailable" });
+  await tick();
+  current.stop();
+});
+
+it("keeps a confirmed window send accepted even if its receipt cannot replace the reservation", async () => {
+  const first = setup();
+  const command: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };
+  const dispatchQueue = vi.fn(async () => {
+    vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => { throw new Error("Storage full"); });
+    return { accepted: true };
+  });
+  first.commands.mockResolvedValueOnce({ commands: [command, command] });
+  const hub = startPublisher({
+    ...first, machineId: "hub", nodeId: "mac", load: async () => session, runtime: () => ({ dispatchQueue }),
+  });
+  await tick();
+  expect(dispatchQueue).toHaveBeenCalledOnce();
+  expect(first.ack.mock.calls[0][0]).toMatchObject({ receipt: { accepted: true } });
+  hub.stop();
 });
 
 it("records a send before dispatch and acknowledges redelivery after a window reload", async () => {
