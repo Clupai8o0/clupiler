@@ -219,8 +219,8 @@ it("surfaces idle agent sessions in the footer and closes them on click", async 
       pid: 201,
       identity: "201:100:0",
       account: "main",
-      name: "panoptic-a1",
-      cwd: "/Users/clupa/Documents/projects/upwork/panoptic",
+      name: "acme-a1",
+      cwd: "/Users/test/Documents/projects/upwork/acme",
       idleMs: 8 * 3_600_000,
       memoryBytes: 600 * 1024 * 1024,
       sessionCount: 1,
@@ -232,7 +232,7 @@ it("surfaces idle agent sessions in the footer and closes them on click", async 
       identity: "202:100:0",
       account: "cx",
       name: "monocode-b2",
-      cwd: "/Users/clupa/Documents/projects/monocode",
+      cwd: "/Users/test/Documents/projects/monocode",
       idleMs: 7 * 3_600_000,
       memoryBytes: 500 * 1024 * 1024,
       sessionCount: 1,
@@ -244,7 +244,7 @@ it("surfaces idle agent sessions in the footer and closes them on click", async 
       identity: "203:100:0",
       account: "agy",
       name: "brain-c3",
-      cwd: "/Users/clupa/Documents/Obsidian/brain",
+      cwd: "/Users/test/Documents/Obsidian/brain",
       idleMs: 6 * 3_600_000,
       memoryBytes: 400 * 1024 * 1024,
       sessionCount: 1,
@@ -326,7 +326,7 @@ it("surfaces idle agent sessions in the footer and closes them on click", async 
     expect(document.querySelectorAll("[data-idle-session]")).toHaveLength(3);
 
     const closeOne = document.querySelector<HTMLButtonElement>(
-      '[aria-label="Close idle session panoptic-a1 (PID 201)"]',
+      '[aria-label="Close idle session acme-a1 (PID 201)"]',
     )!;
     await act(async () => closeOne.click());
     expect(invoke).toHaveBeenCalledWith("resource_close_idle_sessions", {
@@ -367,8 +367,8 @@ it("shows idle refresh errors and disables close controls until refresh succeeds
     pid: 301,
     identity: "301:100:0",
     account: "main",
-    name: "panoptic-z9",
-    cwd: "/Users/clupa/Documents/projects/upwork/panoptic",
+    name: "acme-z9",
+    cwd: "/Users/test/Documents/projects/upwork/acme",
     idleMs: 7 * 3_600_000,
     memoryBytes: 700 * 1024 * 1024,
     sessionCount: 1,
@@ -424,7 +424,7 @@ it("shows idle refresh errors and disables close controls until refresh succeeds
       '[aria-label="Close all idle sessions (6h+)"]',
     )!;
     const closeRow = document.querySelector<HTMLButtonElement>(
-      '[aria-label="Close idle session panoptic-z9 (PID 301)"]',
+      '[aria-label="Close idle session acme-z9 (PID 301)"]',
     )!;
     expect(closeAll.disabled).toBe(false);
     expect(closeRow.disabled).toBe(false);

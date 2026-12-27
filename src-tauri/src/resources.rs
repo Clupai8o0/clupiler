@@ -1385,9 +1385,9 @@ mod tests {
         assert_eq!(parse_proc_start("not a date"), None);
         assert_eq!(parse_proc_start("Mon Feb 29 00:00:00 2026"), None);
         assert!(is_agent_command("/opt/homebrew/bin/claude --resume abc"));
-        assert!(is_agent_command("node /Users/clupa/.npm/bin/dsh --profile headless"));
-        assert!(is_agent_command("/Users/clupa/.local/bin/grok-macos-aarch64"));
-        assert!(is_agent_command("/Users/clupa/.local/bin/agy acp"));
+        assert!(is_agent_command("node /Users/test/.npm/bin/dsh --profile headless"));
+        assert!(is_agent_command("/Users/test/.local/bin/grok-macos-aarch64"));
+        assert!(is_agent_command("/Users/test/.local/bin/agy acp"));
         assert!(!is_agent_command("sh -c python3 agent_hook.py --agent agy pretool"));
         assert!(!is_agent_command("/bin/sleep 30"));
     }

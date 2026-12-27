@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { remarkWorkspaceFileLinks } from "../../files/model/markdownFileLinks";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 describe("markdown file navigation", () => {
@@ -23,12 +24,12 @@ describe("markdown file navigation", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(text: string) {
+  async function render(text: string, cwd = "/repo") {
     await act(async () =>
       root.render(
         createElement(AgentMarkdown, {
           text,
-          cwd: "/repo",
+          cwd,
           onOpenFile,
         }),
       ),
@@ -196,5 +197,97 @@ describe("markdown file navigation", () => {
       "https://example.com/docs",
     ]);
     expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["- **1. Walk:** /Users/me/site/docs/1-walk.html", "/Users/me/site/docs/1-walk.html", undefined],
+    ["See (/repo/src/main.ts:12:3).", "/repo/src/main.ts", { line: 12, column: 3 }],
+    ["Saved to /tmp/report.html, done", "/tmp/report.html", undefined],
+    ["Log: /tmp/build#1.log", "/tmp/build#1.log", undefined],
+    ["Log: /tmp/50%25.log:3", "/tmp/50%25.log", { line: 3 }],
+    ["Open **/Users/me/a-b_c/page.html**", "/Users/me/a-b_c/page.html", undefined],
+  ] as const)(
+    "opens a full path written as plain text: %s",
+    async (text, path, navigation) => {
+      await render(text);
+      const links = container.querySelectorAll<HTMLAnchorElement>("a");
+      expect(links).toHaveLength(1);
+      expect(links[0].textContent).toBe(
+        text.match(/\/[^\s*),]+[a-z0-9]/)![0],
+      );
+      await act(async () => links[0].click());
+      expect(onOpenFile).toHaveBeenCalledWith(path, navigation);
+    },
+  );
+
+  it("links every plain path in a line and keeps the words between them", async () => {
+    await render("Compare /tmp/a.html and /tmp/b.html now");
+    expect(container.querySelectorAll("a")).toHaveLength(2);
+    expect(container.textContent).toContain(
+      "Compare /tmp/a.html and /tmp/b.html now",
+    );
+  });
+
+  it.each([
+    "The route /blog/feed.xml is live",
+    "Use and/or, 1/2, /clear and /Users/me/projects",
+    "Look in /usr/lib/python3.12 for it",
+    "```\n/tmp/a.html\n```",
+  ])("leaves this text unlinked: %s", async (text) => {
+    await render(text);
+    expect(container.querySelector("a")).toBeNull();
+  });
+
+  it.each([
+    "(/tmp/a.html),(/tmp/b.html)",
+    "/tmp/a.html,/tmp/b.html",
+    "[/tmp/a.html][/tmp/b.html]",
+  ])("links two paths side by side: %s", async (text) => {
+    await render(text);
+    expect(container.textContent).toContain(text);
+    const links = [...container.querySelectorAll("a")];
+    expect(links.map((link) => link.textContent)).toEqual([
+      "/tmp/a.html",
+      "/tmp/b.html",
+    ]);
+  });
+
+  it.each(["/home/me/repo/main.ts:4", "[Source](/home/me/repo/main.ts:4)"])(
+    "opens a path on the project's own machine: %s",
+    async (text) => {
+      await render(text, "remote://box/home/me/repo");
+      await act(async () =>
+        container.querySelector<HTMLAnchorElement>("a")!.click(),
+      );
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "remote://box/home/me/repo/main.ts",
+        { line: 4 },
+      );
+    },
+  );
+
+  it.each([
+    ["dots", `/tmp/${".".repeat(200_000)}x`],
+    ["paths in brackets", "(/tmp/a.html),".repeat(15_000)],
+    ["slashes", "/".repeat(200_000)],
+    ["brackets", "(/a".repeat(70_000)],
+  ])("stays quick on a long run of %s", (_name, text) => {
+    const started = performance.now();
+    remarkWorkspaceFileLinks({ cwd: "/repo", barePaths: true })({
+      type: "root",
+      children: [{ type: "text", value: text }],
+    });
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it.each([
+    "[/tmp/a.html](/tmp/b.html)",
+    "[**/tmp/a.html**](/tmp/b.html)",
+  ])("keeps a link pointing where it says: %s", async (text) => {
+    await render(text);
+    const links = container.querySelectorAll<HTMLAnchorElement>("a");
+    expect(links).toHaveLength(1);
+    await act(async () => links[0].click());
+    expect(onOpenFile).toHaveBeenCalledWith("/tmp/b.html", undefined);
   });
 });
