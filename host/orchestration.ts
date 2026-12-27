@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
 import { HARNESSES, type HarnessId } from "../src/features/sessions/model/session";
@@ -22,10 +22,28 @@ import { buildRunModelRoles } from "../src/features/orchestration/model/runModel
 import { CLIENT_HARNESSES } from "../src/features/orchestration/model/modelRoles";
 import { freshReading, meterCandidate, parseRoutingSettings } from "../src/features/orchestration/model/routingPolicy";
 import { pickAccount } from "../src/features/providers/model/accountPick";
-import { headroomReset, parseQuotaSnapshot, snapshotQuotaUntil, snapshotRouting, type MeterRouting, type RoutingAccounts } from "../src/features/providers/model/harnessQuotaSnapshot";
+import {
+  CLIENT_SEAT_ERROR, headroomReset, inClientSeatFolder, meterOnlyAccount, parseClientSeatFolder,
+  parseQuotaSnapshot, snapshotQuotaUntil, snapshotRouting, type MeterRouting, type RoutingAccounts,
+} from "../src/features/providers/model/harnessQuotaSnapshot";
+
+function clientSeatAllowed(policyPath: string | undefined, directory?: string, cwd?: string): boolean {
+  const base = policyPath ? dirname(policyPath) : directory;
+  if (!base || !cwd) return false;
+  try {
+    const path = join(base, "client-seat.json");
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return false; // Same limit as read_text_file.
+    const bytes = readFileSync(path);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return inClientSeatFolder(cwd, parseClientSeatFolder(text));
+  } catch {
+    return false;
+  }
+}
 
 /** Keep the lead's login. Only Auto account may move it: off a login that is out, or onto a plan to use up. */
-function roleAccount(routing: MeterRouting, harness: HarnessId, inherited?: string) {
+function roleAccount(routing: MeterRouting, harness: HarnessId, inherited?: string, replaceInherited = false) {
   if (harness !== "claude" && harness !== "codex") return inherited;
   if (!routing.auto[harness]) return inherited;
   const { meters, settings, now } = routing;
@@ -35,6 +53,7 @@ function roleAccount(routing: MeterRouting, harness: HarnessId, inherited?: stri
   const current = candidates.find((c) => c.id === (inherited ?? "default"));
   const unavailable = current?.blocked || current?.headroom === 0;
   const pick = pickAccount({ provider: harness, candidates, role: "worker", now });
+  if (replaceInherited) return pick?.id ?? "default";
   if (!unavailable && !candidates.find((c) => c.id === pick?.id)?.burnUntil) return inherited;
   return pick?.id ?? inherited;
 }
@@ -51,20 +70,35 @@ export function engineModelUsage(
     // No window has written a snapshot yet.
   }
   const now = Date.now();
+  const folderAllowed = clientSeatAllowed(policyPath, directory, cwd);
+  const clientTable = folderAllowed && !!snapshot?.clientSeatUntil;
   // Window profiles are not necessarily registered on this host.
-  if (directory && snapshot?.meters) {
-    const accounts = listAccounts(directory);
+  const registered = directory && snapshot?.meters ? listAccounts(directory) : undefined;
+  if (registered && snapshot?.meters) {
     for (const h of ["claude", "codex"] as const) {
       const rows = snapshot.meters[h];
       if (rows) snapshot.meters[h] = rows.filter((m) =>
-        m.id === "default" || accounts.some((a) => a.provider === h && a.id === m.id),
+        m.id === "default" || registered.some((a) => a.provider === h && a.id === m.id &&
+          (!meterOnlyAccount(h, a) || meterOnlyAccount(h, m))),
       );
     }
   }
-  const routing = snapshotRouting(snapshot, now, cwd, parseRoutingSettings(policy), accounts);
+  const routing = snapshotRouting(snapshot, now, folderAllowed, parseRoutingSettings(policy), accounts);
+  function isClientSeat(id: string) {
+    // The host knows the current label even if the window omitted a login or it was renamed.
+    const account = directory
+      ? (registered ?? listAccounts(directory)).find((a) => a.provider === "codex" && a.id === id)
+      : routing.meters.codex?.find((m) => m.id === id);
+    return meterOnlyAccount("codex", account ?? { id });
+  }
+  const selected = accounts?.pinned ?? accounts?.inherited?.codex;
+  // Exhaustion of the other logins cannot rule out a role on an unmeasured seat.
+  const missingSeat = snapshot && folderAllowed && selected && selected !== "default" &&
+    !routing.meters.codex?.some((m) => m.id === selected) && isClientSeat(selected);
   const quotaUntil = snapshot
     ? (harness: HarnessId, model?: string) => {
-        const until = snapshotQuotaUntil(snapshot, harness, model, now, cwd);
+        if (harness === "codex" && missingSeat) return undefined;
+        const until = snapshotQuotaUntil(snapshot, harness, model, now, clientTable);
         if (until !== undefined || (harness !== "claude" && harness !== "codex")) return until;
         const accounts = routing.meters[harness];
         if (accounts?.length && accounts.every((m) => m.blocked || m.headroom === 0)) {
@@ -77,7 +111,14 @@ export function engineModelUsage(
         return undefined;
       }
     : undefined;
-  return { quotaUntil, routing, accountFor: (h: HarnessId, inherited?: string) => roleAccount(routing, h, inherited) };
+  function accountFor(harness: HarnessId, inherited?: string) {
+    if (!folderAllowed && harness === "codex" && inherited && inherited !== "default" && isClientSeat(inherited)) {
+      if (!routing.auto.codex) throw new Error(CLIENT_SEAT_ERROR);
+      return roleAccount(routing, harness, inherited, true);
+    }
+    return roleAccount(routing, harness, inherited);
+  }
+  return { quotaUntil, routing, accountFor };
 }
 
 export function engineQuotaUntil(policyPath: string | undefined, cwd?: string) {
@@ -212,6 +253,16 @@ export class EngineOrchestrationHost implements OrchestrationHost {
 }
 
 export class EngineControl {
+  /** Explicit and resumed logins can bypass Auto and its quota snapshot. */
+  checkClientSeat(harness: string, id: string | undefined, projectId: string) {
+    if (harness !== "codex" || !id || id === "default") return;
+    const account = listAccounts(this.engine.store.directory).find((a) => a.id === id);
+    if (account && meterOnlyAccount(harness, account) &&
+        !clientSeatAllowed(this.options.operatorPolicyPath, this.engine.store.directory, this.engine.store.project(projectId).cwd)) {
+      throw new Error(CLIENT_SEAT_ERROR);
+    }
+  }
+
   modelUsage(cwd: string, policy: OperatorPolicy, accounts?: RoutingAccounts) {
     return engineModelUsage(this.options.operatorPolicyPath, cwd, policy.routing, this.engine.store.directory, accounts);
   }
@@ -299,6 +350,7 @@ export class EngineControl {
       throw new Error("Host is stopping");
     }
     const value = this.engine.session(id)!;
+    this.checkClientSeat(value.session.harness, value.session.providerAccountId ?? value.accountId, value.projectId);
     const run = this.orchestrator.run(id);
     const client = (value.orchestrate || value.session.lead) &&
       clientWorkspace(this.policy.read(), this.engine.store.project(value.projectId).cwd, value.session.cwd);

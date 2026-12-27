@@ -1,0 +1,225 @@
+{
+  "name": "add-to-terminal",
+  "timeoutMs": 180000,
+  "project": {
+    "git": false,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Run these:\\n\\n```bash\\ntouch ran-one.txt\\ntouch ran-two.txt\\n```\\n\\n```ts\\nconst notShell = true;\\n```\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": ".markdown-code-shell:has([data-language=\"bash\"]) .markdown-code-terminal",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-button"
+    },
+    {
+      "do": "measure",
+      "name": "click-to-new-terminal",
+      "action": {
+        "do": "click",
+        "selector": ".markdown-code-shell:has([data-language=\"bash\"]) .markdown-code-terminal"
+      },
+      "text": "touch ran-two.txt",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows",
+      "timeout": 45000
+    },
+    {
+      "do": "wait",
+      "ms": 1000
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-one.txt",
+      "missing": true
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-two.txt",
+      "missing": true
+    },
+    {
+      "do": "expectNot",
+      "text": "[200~",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-typed-not-run"
+    },
+    {
+      "do": "press",
+      "selector": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-helper-textarea",
+      "key": "Enter"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-one.txt",
+      "equals": "",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-two.txt",
+      "equals": "",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Then:\\n\\n```sh\\ncd / # leaves\\n```\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": ".markdown-code-shell:has([data-language=\"sh\"]) .markdown-code-terminal",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "measure",
+      "name": "click-to-open-terminal",
+      "action": {
+        "do": "click",
+        "selector": ".markdown-code-shell:has([data-language=\"sh\"]) .markdown-code-terminal"
+      },
+      "text": "cd / # leaves",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "text": "touch ran-two.txt",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-same-terminal"
+    },
+    {
+      "do": "press",
+      "selector": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-helper-textarea",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Last:\\n\\n```zsh\\ntouch ran-three.txt\\n```\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": ".markdown-code-shell:has([data-language=\"zsh\"]) .markdown-code-terminal",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": ".markdown-code-shell:has([data-language=\"zsh\"]) .markdown-code-terminal"
+    },
+    {
+      "do": "waitFor",
+      "text": "touch ran-three.txt",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows",
+      "timeout": 45000
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-three.txt",
+      "missing": true
+    },
+    {
+      "do": "expectNot",
+      "text": "[200~",
+      "in": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-rows"
+    },
+    {
+      "do": "snapshot",
+      "name": "04-new-terminal-after-cd"
+    },
+    {
+      "do": "press",
+      "selector": "[data-dock-shown] div:not(.hidden) > .monocode-terminal .xterm-helper-textarea",
+      "key": "Enter"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ran-three.txt",
+      "equals": "",
+      "timeout": 5000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

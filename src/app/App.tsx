@@ -417,6 +417,7 @@ import {
   applyDockGridStyle,
   closeTerminalInDock,
   createProjectTerminal,
+  dockTerminalIds,
   findProjectTerminal,
   focusedDockTerminalId,
   isVerticalDock,
@@ -552,7 +553,7 @@ import {
 } from "../features/providers/model/autoAccount";
 import { pickAccount, planShortName } from "../features/providers/model/accountPick";
 import { getCursorUsage } from "../features/providers/model/cursorUsage";
-import { startQuotaSnapshotSync } from "../features/providers/model/harnessQuotaWriter";
+import { startQuotaSnapshotSync, watchClientSeatConfig } from "../features/providers/model/harnessQuotaWriter";
 import { recordHarnessLimit } from "../features/providers/model/harnessUsage";
 import {
   continueElsewhereAuto,
@@ -1008,6 +1009,11 @@ import {
 import { PaneTree } from "../features/workspace/ui/PaneTree";
 import { SessionPane } from "../features/sessions/ui/SessionPane";
 import { SessionSurface } from "../features/sessions/ui/SessionSurface";
+import {
+  insertIntoTerminal,
+  terminalAtPrompt,
+} from "../features/terminal/model/terminalInsert";
+import { getPtyStatus, ptyShellInDir } from "../platform/tauri/pty";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
 import { lazySurface } from "../shared/ui/lazySurface";
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
@@ -1480,6 +1486,7 @@ setDangerGuard(
 );
 
 type AppProps = {
+  clientSeatPath?: string;
   windowTransfer?: WindowTransferPayload | null;
   resumed?: ResumedWorkspace | null;
   installedUpdate?: InstalledUpdate | null;
@@ -1506,6 +1513,7 @@ export default function App(props: AppProps) {
 }
 
 function Workspace({
+  clientSeatPath,
   windowTransfer = null,
   resumed = null,
   installedUpdate = null,
@@ -2063,6 +2071,7 @@ function Workspace({
   activeTabIdRef.current = activeTabId;
   useLayoutEffect(() => commitTabSwitch(activeTabId), [activeTabId]);
   // Slot 11c: the engine's role picks read who is out from this snapshot.
+  useEffect(() => watchClientSeatConfig(clientSeatPath), [clientSeatPath]);
   useEffect(() => startQuotaSnapshotSync(), []);
   // Slot 11c: remember when each harness last hit a usage limit, for meters
   // that have no usage source ("last limit 5m ago").
@@ -4081,7 +4090,7 @@ function Workspace({
   }, []);
 
   const openProjectTerminal = useCallback(
-    (cwd: string) => {
+    (cwd: string, id?: string) => {
       const workdir = cwd || projectCwdRef.current;
       const projectPath = projectCwdRef.current;
       if (!isLocalProject(projectPath)) return false;
@@ -4092,6 +4101,7 @@ function Workspace({
           existing ? nextDockTerminalTitle(existing, workdir) : undefined,
           projectPath,
         );
+        if (id) file.id = id;
         if (!existing) {
           return [
             ...prev,
@@ -4200,6 +4210,49 @@ function Workspace({
     openProjectTerminal,
     projectCwd,
   ]);
+
+  // Types the command at an idle prompt in the chat's folder, opening a
+  // terminal when there is none. The user presses Return.
+  const onAddToTerminal = useCallback(
+    async (sessionId: string, command: string) => {
+      const session = sessionsRef.current.find(
+        (entry) => entry.id === sessionId,
+      );
+      const projectPath = projectCwdRef.current;
+      if (!session || session.worktreeRemoved) return false;
+      const cwd = sessionWorkCwd(session);
+      if (!isLocalProject(projectPath) || !isLocalProject(cwd)) return false;
+      const dockNow = () =>
+        findProjectTerminal(projectTerminalsRef.current, projectPath);
+      let id: string | undefined;
+      for (const candidate of dockTerminalIds(dockNow())) {
+        if (!terminalAtPrompt(candidate)) continue;
+        const [status, place] = await Promise.all([
+          getPtyStatus(candidate),
+          ptyShellInDir(candidate, cwd),
+        ]).catch(() => [null, null] as const);
+        if (place !== "ready" || !status || status.foreground?.trim()) continue;
+        id = candidate;
+        break;
+      }
+      // The project or the terminal may have gone while it was asked.
+      if (!sameProjectPath(projectCwdRef.current, projectPath)) return false;
+      if (id && dockTerminalIds(dockNow()).includes(id)) {
+        const target = id;
+        setProjectTerminals((prev) =>
+          mapProjectTerminal(prev, projectPath, (dock) =>
+            withDockOpen(selectDockTerminal(dock, target), true),
+          ),
+        );
+        focusProjectTerminal();
+      } else {
+        id = crypto.randomUUID();
+        if (!openProjectTerminal(cwd, id)) return false;
+      }
+      return insertIntoTerminal(id, command, cwd);
+    },
+    [focusProjectTerminal, openProjectTerminal],
+  );
 
   const onHideProjectTerminal = useCallback(() => {
     setProjectTerminals((prev) =>
@@ -12730,6 +12783,32 @@ function Workspace({
         return;
       }
 
+      const accountError =
+        supportsProviderAccounts(harness) && !remoteProjectFor(input.source.cwd)
+          ? accountStartError(
+              harness,
+              input.source.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID,
+              input.source.cwd,
+            )
+          : undefined;
+      if (accountError) {
+        updateBtwThread(
+          input.sessionId,
+          input.userBlockId,
+          input.thread.id,
+          (thread) =>
+            thread
+              ? {
+                  ...thread,
+                  status: "error",
+                  updatedAt: Date.now(),
+                  error: accountError,
+                }
+              : undefined,
+        );
+        return;
+      }
+
       let prompt: string;
       try {
         prompt = buildBtwPrompt({
@@ -13321,6 +13400,20 @@ function Workspace({
         return true;
       }
 
+      const providerAccountId = supportsProviderAccounts(current.harness)
+        ? (current.providerAccountId ??
+          selectedProviderAccountId(current.harness, current.cwd))
+        : undefined;
+      const accountError =
+        supportsProviderAccounts(current.harness) && providerAccountId
+          ? accountStartError(current.harness, providerAccountId, current.cwd)
+          : undefined;
+      if (accountError) {
+        enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
+        flushHarnessEvents();
+        return true;
+      }
+
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
       const workCwd = sessionWorkCwd(current);
@@ -13343,10 +13436,7 @@ function Workspace({
             cwd: workCwd,
             model: current.model,
             modelSettings: current.modelSettings,
-            providerAccountId: supportsProviderAccounts(current.harness)
-              ? (current.providerAccountId ??
-                selectedProviderAccountId(current.harness, current.cwd))
-              : undefined,
+            providerAccountId,
             runtimeMode: current.runtimeMode,
             ephemeral: current.ephemeral === true,
             codexStore:
@@ -14009,6 +14099,18 @@ function Workspace({
         composeNoteMessage(message.noteCard, message.text),
         { harness: session.harness, sessionId, cwd },
       );
+      // Kept for its own turn, which shows why this login can't be used here.
+      if (
+        supportsProviderAccounts(session.harness) &&
+        accountStartError(
+          session.harness,
+          session.providerAccountId ??
+            selectedProviderAccountId(session.harness, session.cwd),
+          session.cwd,
+        )
+      ) {
+        throw new TurnNotReadyError("This login can't be used in this folder");
+      }
       await steerHarnessTurn({
         harness: session.harness,
         sessionId,
@@ -17251,6 +17353,7 @@ function Workspace({
     onBtwStop,
     onBtwModelChange,
     onNewTerminal: onNewTerminalInSession,
+    onAddToTerminal,
   };
 
   // Renames, mascot picks and new projects show up on the rail.
@@ -17393,6 +17496,8 @@ function Workspace({
             // second opinion belongs in its own tab.
             onSecondOpinion={undefined}
             onHandoff={undefined}
+            // It may run in another project than the terminal on show.
+            onAddToTerminal={undefined}
             visible={monoCovers}
             focused={monoShownSessionActive && !projectTerminalFocused}
             inSplit={false}

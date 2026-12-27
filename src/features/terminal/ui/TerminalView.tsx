@@ -5,11 +5,17 @@ import { useEffect, useRef } from "react";
 import {
   getPtyStatus,
   killPty,
+  ptyShellInDir,
   resizePty,
   spawnPty,
   subscribePty,
   writePty,
 } from "../../../platform/tauri/pty";
+import {
+  registerTerminalInput,
+  trackTyping,
+  typeAtPrompt,
+} from "../model/terminalInsert";
 import { isOscColorQuery, oscColorReply } from "../model/terminalChrome";
 import {
   isMacTerminalClearShortcut,
@@ -27,7 +33,7 @@ import {
   resetGridStretch,
   type TerminalFitMode,
 } from "../model/terminalLayout";
-import { IS_MAC } from "../../../platform/tauri/platform";
+import { IS_MAC, IS_WIN } from "../../../platform/tauri/platform";
 import "@xterm/xterm/css/xterm.css";
 import { powerTimer } from "../../power/model/powerTimers";
 
@@ -239,6 +245,10 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
     });
 
     let oscBuffer = "";
+    let exited = false;
+    const typing = trackTyping();
+    const atPrompt = () => term.modes.bracketedPasteMode && !typing.typed();
+    let stopTakingInput = () => {};
 
     let unsubscribe = () => {};
     let didStart = false;
@@ -265,6 +275,8 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
         },
         (code) => {
           if (closed) return;
+          exited = true;
+          stopTakingInput();
           const status = code == null ? "" : ` (${code})`;
           term.writeln(`\r\n[process exited${status}]`);
         },
@@ -276,7 +288,26 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
     const starting = (stoppingPtys.get(id) ?? Promise.resolve())
       .then(start)
       .then(() => {
-        if (!closed) spawned.current = true;
+        if (closed) return;
+        spawned.current = true;
+        if (exited) return;
+        stopTakingInput = registerTerminalInput(id, {
+          atPrompt,
+          insert: (text, folder) =>
+            typeAtPrompt(term, text, {
+              // Someone who starts typing keeps the prompt to themselves.
+              closed: () => closed || exited || typing.typed(),
+              atPrompt,
+              // No Windows shell says when its prompt is ready.
+              blind: IS_WIN,
+              // The shell falls back to home when its folder has gone.
+              place: () =>
+                ptyShellInDir(id, folder).then(
+                  (place) => place ?? (IS_WIN ? "ready" : "elsewhere"),
+                  () => "elsewhere",
+                ),
+            }),
+        });
       })
       .catch((error) => {
         spawned.current = false;
@@ -289,7 +320,16 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
       });
     void starting.catch(() => undefined);
 
+    // Shells turn bracketed paste on again for each new prompt.
+    const promptSub = term.parser.registerCsiHandler(
+      { prefix: "?", final: "h" },
+      (params) => {
+        if (params.includes(2004)) typing.prompt();
+        return false;
+      },
+    );
     const dataSub = term.onData((data) => {
+      typing.data(data);
       void starting
         .then(() => (closed ? undefined : writePty(id, data)))
         .catch(() => undefined);
@@ -379,6 +419,7 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
 
     return () => {
       closed = true;
+      stopTakingInput();
       cancelAnimationFrame(frame);
       if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
@@ -388,6 +429,7 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
       host.removeEventListener("paste", onPaste);
       window.removeEventListener(SCHEME_CHANGE_EVENT, onSchemeChange);
       dataSub.dispose();
+      promptSub.dispose();
       oscFg.dispose();
       oscBg.dispose();
       oscCursor.dispose();

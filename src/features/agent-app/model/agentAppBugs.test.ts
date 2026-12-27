@@ -29,7 +29,10 @@ const APP = "/work/monocode";
 const NOW = new Date("2026-12-28T10:00:00Z");
 const BUG = { title: "Sidebar jumps", happened: "It scrolled to the top." };
 
+let policyFolders: string[] = [];
+
 beforeEach(() => {
+  policyFolders = ["/work/clients"];
   localStorage.clear();
   __resetReadyCache();
 });
@@ -44,7 +47,7 @@ function hostFor(over: Partial<AgentAppHost> = {}): AgentAppHost {
     now: () => NOW,
     policy: async () => ({
       version: 1,
-      clientFolders: ["/work/clients"],
+      clientFolders: policyFolders,
       projects: { "/work/off": { operator: false } },
     }),
     canonical: async (path: string) =>
@@ -128,11 +131,7 @@ describe("bugs.report", () => {
   });
 
   it.each([
-    ["a client project", session("c", "/work/clients/acme"), /client projects/],
-    ["a link to a client project", session("c", "/work/link"), /client projects/],
-    ["a client checkout", { ...session("c", "/work/tempo"), worktreeCwd: "/work/clients/acme" }, /client projects/],
     ["a project with Operator off", session("o", "/work/off"), /Operator is off/],
-    ["a client habit", { ...tempo, habitDelegation: { runtimeMode: "auto", clientOnly: true } }, /client projects/],
     ["an outside agent", session("mcp-claude", "/work/tempo"), /not available/],
   ] as [string, Session, RegExp][])("refuses %s", async (_name, source, error) => {
     await expect(call(source, "bugs.report", BUG)).rejects.toThrow(error);
@@ -140,14 +139,78 @@ describe("bugs.report", () => {
     expect(readyItems()).toHaveLength(0);
   });
 
-  it("refuses a Mono that also works for a client, and takes one that does not", async () => {
-    const mono = session("mono", "/monos/helper");
-    const withProjects = (projects: string[]) => hostFor({
-      isMono: () => true, monoOf: () => ({ id: "helper", projects }),
+  it.each([
+    ["a client project", session("c", "/work/clients/acme"), []],
+    ["a link to one", session("c", "/work/link"), []],
+    ["a client checkout", { ...session("c", "/work/tempo"), worktreeCwd: "/work/clients/acme" }, []],
+    ["a client habit", { ...session("c", "/work/clients/acme"), habitDelegation: { runtimeMode: "auto", clientOnly: true } }, []],
+    ["a Mono that also works for a client", session("c", "/monos/helper"), ["/work/tempo", "/work/clients/acme", APP]],
+  ] as [string, Session, string[]][])("takes a report from %s without naming the client", async (_name, chat, projects) => {
+    const source = { ...chat, title: "Acme payroll" };
+    const host = projects.length
+      ? hostFor({ isMono: () => true, monoOf: () => ({ id: "helper", projects }) } as Partial<AgentAppHost>)
+      : hostFor();
+    const result = await call(source, "bugs.report", {
+      title: "ACME tab jumps in monocode",
+      happened: "Opened /work/clients/acme/src/pay.ts for Acme, then acme-worktrees.",
+    }, host);
+    expect(result).toMatchObject({ status: "open", reportedFrom: "a client project" });
+    const [item] = readyItems(APP);
+    expect(JSON.stringify(item)).not.toMatch(/acme/i);
+    expect(item.title).toBe("[client project] tab jumps in monocode");
+    expect(item.launch.prompt).toContain("[client project]/src/pay.ts");
+    expect(item.launch.prompt).toContain("Keep anything about the client out");
+    // It still sees its own report only, and cannot take one.
+    await expect(call(source, "bugs.take", { id: item.id }, host)).rejects.toThrow(/sessions in monocode/);
+  });
+
+  it("keeps other people's reports from anyone who also does client work", async () => {
+    await call(tempo, "bugs.report", BUG);
+    const id = "ready-tempo-1-r1";
+    const monoHost = hostFor({
+      isMono: () => true, monoOf: () => ({ id: "helper", projects: [APP, "/work/clients/acme"] }),
+    } as Partial<AgentAppHost>);
+    const checkout = { ...session("c", APP), worktreeCwd: "/work/clients/acme" };
+    const habit = { ...session("h", APP), habitDelegation: { runtimeMode: "auto", clientOnly: true } } as Session;
+    const relayed = { ...session("r", APP), habitTurn: { runtimeMode: "auto", clientOnly: true } } as unknown as Session;
+    for (const [source, host] of [
+      [session("c", "/work/clients/acme"), hostFor()],
+      [session("mono", "/monos/helper"), monoHost],
+      [checkout, hostFor()],
+      [habit, hostFor()],
+      [relayed, hostFor()],
+    ] as [Session, AgentAppHost][])
+      expect(await call(source, "bugs.list", {}, host)).toMatchObject({ bugs: [] });
+    await expect(call(checkout, "bugs.take", { id })).rejects.toThrow(/sessions in monocode/);
+  });
+
+  it("masks short client names, leaves ordinary words, and still finds credentials", async () => {
+    await call(session("c", "/work/clients/IBM"), "bugs.report", {
+      title: "IBM tab jumps", happened: "token=IBM-private-value in ibm",
     });
-    await expect(call(mono, "bugs.report", BUG, withProjects(["/work/tempo", "/work/clients/acme"])))
-      .rejects.toThrow(/client project/);
-    await expect(call(mono, "bugs.report", BUG, withProjects(["/work/tempo"]))).resolves.toMatchObject({ status: "open" });
+    await call(session("t", "/work/clients/token"), "bugs.report", {
+      title: "Leak", happened: "token=abc123secret",
+    });
+    await call(session("a", "/work/clients/Big  Co"), "bugs.report", { ...BUG, title: "Big  Co tab jumps" });
+    await call(session("b", "/work/clients/acme"), "bugs.report", { ...BUG, title: "Header Bearer\nxyz789secretvalue" });
+    policyFolders.push("/Users/sam/clients");
+    await call(session("d", "/Users/sam/clients/Globex/src/web"), "bugs.report", {
+      title: "Globex preview blank", happened: "Opened ~/clients/Globex/src/web/index.html",
+    });
+    await call(session("n", "/work/clients/Initech/dashboard"), "bugs.report", {
+      title: "Initech preview jumps", happened: "Sent Bearer\nabc987happened", expected: "Bearer\r\nabc987expected", steps: "Bearer\n\nabc987steps",
+    });
+    await call(session("u", "/WORK/clients/Hooli Café/dashboard"), "bugs.report", {
+      title: "Link opens nothing", happened: "file:///work/clients/Hooli%20Caf%C3%A9/a and ?p=%2Fwork%2Fclients%2FHooli%20Caf%C3%A9%2Fb",
+    });
+    policyFolders.push("/work/Umbrella Cafe\u0301");
+    await call(session("r", "/work/Umbrella Cafe\u0301/dashboard"), "bugs.report", {
+      title: "Umbrella Café tab jumps", happened: "In Umbrella Cafe\u0301, ?p=%2Fwork%2FUmbrella+Caf%C3%A9%2Fsrc",
+    });
+    await call(session("w", "/work/clients/web"), "bugs.report", { ...BUG, title: "The web view jumps" });
+    const saved = JSON.stringify(readyItems(APP));
+    for (const part of [/ibm/i, /Big +Co/, /globex/i, /initech/i, /hooli/i, /umbrella/i, /abc987/, /xyz789/, /private-value/, /abc123secret/]) expect(saved).not.toMatch(part);
+    expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 
   it("says so when MonoCode's source is not open, off, or this is the engine", async () => {
@@ -156,6 +219,12 @@ describe("bugs.report", () => {
       .rejects.toThrow(/not open as a project/);
     await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => "/work/off" } })))
       .rejects.toThrow(/Operator is off in off/);
+    // The client's own way out does not open the target's switch.
+    const client = session("c", "/work/clients/acme");
+    await expect(call(client, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => "/work/off" } })))
+      .rejects.toThrow(/Operator is off in off/);
+    await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => "/work/clients/mc" } })))
+      .rejects.toThrow(/client project/);
     await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: undefined }))).rejects.toThrow(/not available/);
   });
 

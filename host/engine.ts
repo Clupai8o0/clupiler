@@ -958,6 +958,7 @@ export class HostEngine {
           throw new Error("Background orchestration requires serve --cli-path <path>");
         }
         accountEnv(this.store.directory, command.harness, command.accountId);
+        this.control.checkClientSeat(command.harness, command.accountId, project.id);
         this.store.adoptProject(project.id);
         const now = Date.now();
         value = {
@@ -1029,6 +1030,7 @@ export class HostEngine {
             throw new Error("Start a new chat to use another Codex account; this one would lose its history");
           }
           accountEnv(this.store.directory, value.session.harness, selectedAccount);
+          this.control.checkClientSeat(value.session.harness, selectedAccount, value.projectId);
           value = {
             ...value,
             accountId: selectedAccount,
@@ -1100,6 +1102,8 @@ export class HostEngine {
             // Choosing a message releases a held queue once this turn ends well.
             value = { ...value, session: active ? { ...session, queueStatus: "active" } : session };
           } else {
+            // This message joins the running turn, so it skips beforeTurn's check.
+            this.control.checkClientSeat(value.session.harness, value.session.providerAccountId ?? value.accountId, value.projectId);
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
             effect = saved => this.steer(active, saved, provider, message);
           }

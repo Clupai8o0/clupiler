@@ -53,6 +53,9 @@ void startPowerSystemWatch();
 const homeDirPrimed = homeDir()
   .then(setHomeDir)
   .catch(() => {});
+const clientSeatPrimed = import("./features/providers/model/harnessQuotaWriter")
+  .then(({ primeClientSeatConfig }) => primeClientSeatConfig())
+  .catch(() => undefined);
 const providerBinaryPathsPrimed = initializeProviderBinaryPaths().catch(
   () => undefined,
 );
@@ -114,12 +117,14 @@ void listen("quit_aborted", () => {
 
 void Promise.all([
   homeDirPrimed,
+  clientSeatPrimed,
   providerBinaryPathsPrimed,
   loadBootWorkspace(),
   appLoaded,
 ]).then(
   ([
     ,
+    clientSeatPath,
     ,
     { windowTransfer, resumed, history, historyCwd },
     { default: App },
@@ -131,6 +136,7 @@ void Promise.all([
         <BootGate>
           <ErrorBoundary>
             <App
+              clientSeatPath={clientSeatPath}
               windowTransfer={windowTransfer}
               resumed={resumed}
               installedUpdate={installedUpdate}

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WebLinksAddon } from "@xterm/addon-web-links";
 import type { ILink, ITerminalOptions } from "@xterm/xterm";
+import type { ShellPlace } from "../../../platform/tauri/pty";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -17,12 +18,17 @@ const pty = vi.hoisted(() => ({
   writePty: vi.fn(async () => {}),
   subscribePty: vi.fn(() => () => {}),
   getPtyStatus: vi.fn(async () => ({ foreground: null })),
+  ptyShellInDir: vi.fn(async () => "ready" as ShellPlace | null),
 }));
 vi.mock("../../../platform/tauri/pty", () => pty);
 const xterm = vi.hoisted(() => ({
   options: [] as ITerminalOptions[],
   loadAddon: vi.fn(),
+  modes: { bracketedPasteMode: false },
+  csi: (() => false) as (params: number[]) => boolean,
+  data: (() => {}) as (data: string) => void,
 }));
+type CsiHandler = (params: number[]) => boolean;
 vi.mock("../model/terminalLayout", () => ({
   fitTerminal: () => null,
   applyTerminalChrome: () => {},
@@ -36,7 +42,15 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     options = {};
-    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    modes = xterm.modes;
+    parser = {
+      registerOscHandler: () => ({ dispose() {} }),
+      registerCsiHandler: (_id: unknown, handler: CsiHandler) => {
+        xterm.csi = handler;
+        return { dispose() {} };
+      },
+    };
+    paste = (text: string) => xterm.data(text);
     buffer = {
       active: { type: "normal" },
       onBufferChange: () => ({ dispose() {} }),
@@ -47,7 +61,8 @@ vi.mock("@xterm/xterm", () => ({
     focus() {}
     dispose() {}
     writeln() {}
-    onData() {
+    onData(handler: (data: string) => void) {
+      xterm.data = handler;
       return { dispose() {} };
     }
     onRender() {
@@ -57,10 +72,12 @@ vi.mock("@xterm/xterm", () => ({
     attachCustomWheelEventHandler() {}
   },
 }));
+import { insertIntoTerminal, terminalAtPrompt } from "../model/terminalInsert";
 import { TerminalView } from "./TerminalView";
 
 afterEach(() => {
   xterm.options.length = 0;
+  xterm.modes.bracketedPasteMode = false;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -311,4 +328,49 @@ it("uses the terminal-specific font stack", async () => {
     host.remove();
     document.documentElement.style.removeProperty("--font-terminal");
   }
+});
+
+it("takes a command under StrictMode, and is free again at the next prompt", async () => {
+  const { host, root } = setup();
+  xterm.modes.bracketedPasteMode = true;
+  const inserted = insertIntoTerminal("add", "ls", "/tmp");
+  await act(async () => {
+    root.render(
+      createElement(
+        StrictMode,
+        null,
+        createElement(TerminalView, { id: "add", cwd: "/tmp", active: true }),
+      ),
+    );
+  });
+  expect(await inserted).toBe(true);
+  await act(async () => {});
+  expect(pty.ptyShellInDir).toHaveBeenCalledWith("add", "/tmp");
+  expect(pty.writePty.mock.calls).toEqual([["add", "ls"]]);
+  expect(terminalAtPrompt("add")).toBe(false);
+  xterm.csi([2004]);
+  expect(terminalAtPrompt("add")).toBe(false);
+  xterm.data("\r");
+  xterm.csi([2004]);
+  expect(terminalAtPrompt("add")).toBe(true);
+
+  // Two clicks before either has typed: the prompt takes one command.
+  const both = [
+    insertIntoTerminal("add", "one", "/tmp"),
+    insertIntoTerminal("add", "two", "/tmp"),
+  ];
+  expect(await both[0]).toBe(true);
+  expect(await both[1]).toBe(false);
+  await act(async () => {});
+  expect(pty.writePty.mock.calls.at(-1)).toEqual(["add", "one"]);
+  xterm.data("\r");
+  xterm.csi([2004]);
+
+  pty.ptyShellInDir.mockResolvedValueOnce("elsewhere");
+  expect(await insertIntoTerminal("add", "ls", "/gone")).toBe(false);
+  expect(pty.writePty).toHaveBeenCalledTimes(4);
+
+  await act(async () => root.unmount());
+  expect(terminalAtPrompt("add")).toBe(false);
+  host.remove();
 });

@@ -154,6 +154,17 @@ export async function getPtyStatus(
   return invoke<{ foreground: string | null }>("pty_status", { id });
 }
 
+/** "ready" is a shell reading a command in the folder asked about. */
+export type ShellPlace = "ready" | "busy" | "elsewhere";
+
+/** What a terminal's shell is doing; null when it can't be told. */
+export async function ptyShellInDir(
+  id: string,
+  dir: string,
+): Promise<ShellPlace | null> {
+  return invoke<ShellPlace | null>("pty_shell_in_dir", { id, dir });
+}
+
 export async function killPty(id: string): Promise<void> {
   dataHandlers.delete(id);
   exitHandlers.delete(id);

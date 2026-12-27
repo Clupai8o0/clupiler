@@ -666,6 +666,7 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_status,
+            pty::pty_shell_in_dir,
             pty::pty_kill,
             pty::pty_kill_all,
             move_in_commands::move_in_status,
