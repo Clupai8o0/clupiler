@@ -146,11 +146,11 @@ pre { background: var(--night); color: var(--paper); border-radius: 18px; paddin
             <div><strong>Week view drops the last day</strong><span>weather, on MacBook Pro</span></div>
           </div>
           <code>npm test -- week</code>
-          <div class="answers" id="answers"><button type="button" data-answer="deny">Deny</button><button type="button" class="yes" data-answer="allow">Allow</button></div>
+          <div class="answers" id="answers" hidden><button type="button" data-answer="deny">Deny</button><button type="button" class="yes" data-answer="allow">Allow</button></div>
           <div class="reply" id="reply" role="status" hidden></div>
           <button type="button" class="again" id="again" hidden>Ring me again</button>
         </div>
-        <p class="waiting" id="waiting">This one is waiting for you. Go on, answer it.</p>
+        <p class="waiting" id="waiting" hidden>This one is waiting for you. Go on, answer it.</p>
       </div>
     </div>
   </section>
@@ -261,6 +261,8 @@ npm run tauri dev</code></pre>
     }
   });
   again.addEventListener("click", ring);
+  answers.hidden = false;
+  waiting.hidden = false;
   document.title = "(1) " + title;
 })();
 </script>
