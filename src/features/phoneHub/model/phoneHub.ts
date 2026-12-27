@@ -16,7 +16,7 @@ export type HubChat = {
   session?: Session;
   /** A saved transcript can preserve pending input, but can't establish live work. */
   saved?: boolean;
-  runtime?: { revision: number; phase: RuntimePhase; turn?: { seq: number } };
+  runtime?: { revision: number; phase: RuntimePhase; turn?: { seq: number; origin?: string; startedAt?: number } };
 };
 
 export type HubEntry = {
@@ -57,7 +57,10 @@ function version(value: object) {
 
 function workFor({ session, runtime, saved }: HubChat) {
   if (!session || saved) return;
-  return runningWork(session, runtime ? BUSY_PHASES.has(runtime.phase) : !!session.busy);
+  const open = runtime ? BUSY_PHASES.has(runtime.phase) : !!session.busy;
+  const at = open && runtime?.turn?.origin ? runtime.turn.startedAt : undefined;
+  const start = at == null ? undefined : session.blocks.findIndex(b => b.startedAt != null && b.startedAt >= at);
+  return runningWork(session, open, session.jobs, start === -1 ? session.blocks.length : start);
 }
 
 function contentKey(chat: HubChat): string {

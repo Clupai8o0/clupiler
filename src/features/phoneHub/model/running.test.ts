@@ -16,6 +16,16 @@ const agent = (callId: string): Block => ({
 const session: Session = { ...row, modelSettings: {}, blocks: [{ id: "q", role: "user", text: "build" }] };
 
 describe("running work on a phone", () => {
+  it("includes only the current provider turn's calls after a finished prompt", () => {
+    const chat = {
+      row, session: { ...session, blocks: [
+        { ...session.blocks[0], durationMs: 10 }, agent("old"), { ...agent("new"), startedAt: 150 },
+      ] },
+      runtime: { revision: 2, phase: "running" as const, turn: { seq: 2, origin: "job" as const, startedAt: 140 } },
+    };
+    expect(buildEntry(chat, true).content!.session.running?.map(r => r.id)).toEqual(["new"]);
+  });
+
   it("merges only matching ids, ignores settled turns and keeps pending calls across steers", () => {
     const busy: Session = {
       ...session, jobs: [job, job], busy: true,

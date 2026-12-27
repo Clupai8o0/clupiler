@@ -33,6 +33,7 @@ export function runningWork(
   session: Session,
   open: boolean,
   jobs: readonly AgentJob[] = session.jobs ?? [],
+  providerStart?: number,
 ): RunningJob[] | undefined {
   const rows: RunningJob[] = [];
   const seen = new Set<string>();
@@ -44,15 +45,15 @@ export function runningWork(
     if (rows.length === 50) return rows;
   }
   if (open) {
-    // A steer joins the current turn. A draft or an undelivered queue row doesn't start one.
-    let start = session.blocks.length - 1;
-    for (; start >= 0; start--) {
-      const block = session.blocks[start];
+    // Provider turns have no prompt. Steers, drafts and queue rows don't start turns.
+    let prompt = providerStart == null ? session.blocks.length - 1 : -1;
+    for (; prompt >= 0; prompt--) {
+      const block = session.blocks[prompt];
       if (block.role === "user" && block.sentAt == null && !block.draft &&
         !session.queuedMessages?.some(message => message.blockId === block.id)) break;
     }
-    if (session.blocks[start]?.durationMs == null) {
-      for (let i = start + 1; i < session.blocks.length && rows.length < 50; i++) {
+    if (session.blocks[prompt]?.durationMs == null) {
+      for (let i = providerStart ?? prompt + 1; i < session.blocks.length && rows.length < 50; i++) {
         const block = session.blocks[i];
         if (!isSubagentBlock(block) || toolCallState(block) !== "pending") continue;
         const call = block.tool?.callId;

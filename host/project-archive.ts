@@ -34,13 +34,9 @@ export async function archivePhoneProject(
   const busy = () => (remote ? mirror.summaries(id) : [...store.summaries(id), ...mirror.windowSummaries(id)])
     .some(chat => chat.status === "running");
   if (busy()) throw new Error(RUNNING);
-  if (!target) {
-    if (remote || store.isWindowProject(id)) throw new Error(open);
-    mirror.markArchived(id);
-    return;
-  }
+  if (!target && (remote || store.isWindowProject(id))) throw new Error(open);
   const archive = async () => {
-    await mirror.requestArchive(target, open, () => {
+    if (target) await mirror.requestArchive(target, open, () => {
       const latest = mirror.archiveTarget(project, !remote && store.isWindowProject(id));
       if (!allowed() || !latest?.online || latest.nodeId !== target.nodeId ||
         latest.projectId !== target.projectId || latest.folder !== target.folder) return open;

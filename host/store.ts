@@ -278,11 +278,11 @@ export class HostStore {
     return result;
   }
 
-  sync(id: string, revision?: number, jobs?: AgentJob[]): SessionSync {
+  sync(id: string, revision?: number, jobs?: AgentJob[], providerStart?: number): SessionSync {
     const value = this.session(id);
     const { blockRevisions, ...snapshot } = value;
     if (revision === value.revision) return { kind: "unchanged", revision };
-    const running = jobs && runningWork(value.session, value.status === "running", jobs);
+    const running = jobs && runningWork(value.session, value.status === "running", jobs, providerStart);
     if (running || value.session.jobs || value.session.running) {
       const { jobs: _legacy, ...session } = value.session;
       snapshot.session = { ...session, running };

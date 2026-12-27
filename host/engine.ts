@@ -362,7 +362,10 @@ function queuedSend(sessionId: string, message: QueuedMessage, commandId: string
 
 type ActiveTurn = {
   runId: string;
-  providerStarted: boolean;
+  sendEnded?: boolean;
+  /** First transcript index for a turn that has no user prompt. */
+  providerStart?: number;
+  joined: ProviderTurn[];
   stopping?: Promise<void>;
   done: Promise<void>;
   cancelled: boolean;
@@ -492,7 +495,7 @@ export class HostEngine {
   }
 
   sync(id: string, revision?: number) {
-    return this.store.sync(id, revision, this.work.get(id));
+    return this.store.sync(id, revision, this.work.get(id), this.running.get(id)?.providerStart);
   }
 
   sessions(): HostSession[] {
@@ -667,7 +670,7 @@ export class HostEngine {
       (folder !== undefined && this.mirror.windowChats().some(running))
     )
       throw new Error(
-        "Wait for running host sessions before switching branches",
+        "Wait for running host sessions to finish",
       );
     const step = { projectId, folder };
     this.gitSteps.add(step);
@@ -1013,6 +1016,8 @@ export class HostEngine {
             throw new Error(
               "Wait for the current turn before changing settings",
             );
+          if (this.work.get(command.sessionId))
+            throw new Error("Wait for background work to finish before changing settings");
           const selectedAccount = command.accountId ?? value.accountId;
           // Claude history is copied to the new account's home; Codex history
           // is not, so a started Codex chat would resume empty (Codex review).
@@ -1090,7 +1095,7 @@ export class HostEngine {
           if (command.type === "moveQueued") {
             value = { ...value, session: moveQueued(value.session, message, "up") };
           } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message) ||
-            (active.providerStarted && !this.work.pendingTurn(sessionId))) {
+            (active.providerStart != null && !this.work.pendingTurn(sessionId))) {
             value = { ...value, session: moveQueued(value.session, { ...message, error: undefined }, 0) };
           } else {
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
@@ -1461,6 +1466,7 @@ export class HostEngine {
   }
 
   private async finishSteers(active: ActiveTurn): Promise<void> {
+    active.sendEnded = true;
     active.acceptingSteers = false;
     if (!active.steers.size) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1482,10 +1488,12 @@ export class HostEngine {
     }
     // Like the window runtime, join an accepted (even still starting) send.
     // Only the owner of the run can settle it or advance its queue.
-    let runId = this.running.get(id)?.runId;
-    if (!runId) {
+    const owner = this.running.get(id);
+    const runId = owner?.runId ?? randomUUID();
+    if (owner) {
+      owner.joined.push(turn);
+    } else {
       const current = this.store.session(id);
-      runId = randomUUID();
       const session = turn.origin === "job"
         ? applyHarnessEvent(current.session, { type: "status", text: "Woken by a finished background job" })
         : current.session;
@@ -1511,7 +1519,8 @@ export class HostEngine {
     const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
       runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
-      providerStarted, acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
+      providerStart: providerStarted ? session.blocks.length : undefined, joined: [],
+      acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
     this.running.set(session.id, active);
     this.live.set(session.id, { value, events: [] });
@@ -1520,10 +1529,11 @@ export class HostEngine {
         let error: string | undefined;
         let interrupted = false;
         const onTurnResult: NonNullable<SendTurnInput["onTurnResult"]> = result => {
+          active.sendEnded = true;
           active.acceptingSteers = false;
           if (result.status !== "completed") {
-            interrupted = result.status === "interrupted" || result.status === "cancelled";
-            error = result.error || active.error || `Provider turn ${result.status}.`;
+            interrupted ||= result.status === "interrupted" || result.status === "cancelled";
+            error ??= result.error || active.error || `Provider turn ${result.status}.`;
           }
         };
         try {
@@ -1548,7 +1558,7 @@ export class HostEngine {
               providerAccountId: session.providerAccountId,
               controlsAgents: this.control.orchestrator.run(session.id)?.status === "active",
               intent,
-              onEvent: this.work.start(session.id, runId!, provider, event => this.event(session.id, runId!, event)),
+              onEvent: this.work.start(session.id, active, provider, event => this.event(session.id, runId!, event)),
             };
             if (prompt === null) await provider.compact!(input);
             else {
@@ -1567,12 +1577,11 @@ export class HostEngine {
         // Stay running (also for stop, retire and delete) until no answer can
         // change the queue. Only the end of a turn starts the grace period.
         await this.finishSteers(active);
-        // A wake can arrive between the provider's result and our settlement,
-        // including while a steer is awaiting confirmation.
-        while (!active.cancelled && !this.closing && !active.persistenceFailed) {
-          const joined = this.work.pendingTurn(session.id);
-          if (!joined) break;
-          await joined.done;
+        // Keep even wakes that ended before the send. Iteration also picks
+        // up turns that join while an earlier one is still settling.
+        for (const joined of active.joined) {
+          if (active.cancelled || this.closing || active.persistenceFailed) break;
+          onTurnResult(await joined.done);
         }
         error ??= active.error;
         if (active.persistenceFailed) {
@@ -1638,7 +1647,7 @@ export class HostEngine {
   }
 
   private notifyCompletion(id: string, active: ActiveTurn | undefined, status: "completed" | "failed" | "cancelled", error?: string): void {
-    if (active?.providerStarted) {
+    if (active?.providerStart != null) {
       // A failed wake still pauses its lead. A pending submission callback
       // belongs to the queued send, and the worker already handed back.
       if (!this.control.completions.has(id)) this.control.settled(id, { status, text: "", error });
@@ -1687,7 +1696,7 @@ export class HostEngine {
     // A provider turn has no prompt block. Count its usage without overwriting
     // the previous prompt's metrics or assigning it a new provider turn id.
     const current = live.value.session;
-    const session = this.running.get(id)?.providerStarted && (event.type === "turn.metrics" || event.type === "turn.started")
+    const session = this.running.get(id)?.providerStart != null && (event.type === "turn.metrics" || event.type === "turn.started")
       ? { ...applyHarnessEvent({ ...current, blocks: [] }, event), blocks: current.blocks }
       : applyHarnessEvent(current, event);
     if (session === live.value.session) {

@@ -7,6 +7,7 @@ import { TurnNotReadyError, type ProviderSessionWatcher, type SendTurnInput } fr
 import type { HostProvider } from "./providers";
 import { PhoneAccess } from "./access";
 import { HostEngine, parseCommand } from "./engine";
+import { archivePhoneProject } from "./project-archive";
 import { EngineOrchestrationHost } from "./orchestration";
 import { HostStore } from "./store";
 import { readAttachmentChunk, writeAttachmentChunk } from "./attachments";
@@ -89,13 +90,15 @@ describe("phone background jobs", () => {
     }, { timeout: 4_000 });
   });
 
-  async function parked(orchestrate = false) {
+  async function parked(orchestrate = false, fullAccess = false) {
     const h = setup("claude", orchestrate);
     const { engine, provider, turns, store, id } = h;
     const unwatch = vi.fn();
     let watcher!: ProviderSessionWatcher;
     provider.watchSession = (_, watch) => { watcher = watch; return unwatch; };
     const send = (commandId: string) => engine.command({ type: "send", commandId, sessionId: id, text: commandId });
+    if (fullAccess) engine.command({ type: "configure", commandId: "full", sessionId: id,
+      model: "claude:test", modelSettings: {}, runtimeMode: "full-access" });
     send("first");
     await vi.waitFor(() => expect(turns).toHaveLength(1));
     watcher.jobs([job]);
@@ -106,6 +109,88 @@ describe("phone background jobs", () => {
     expect(store.session(id).status).toBe("idle");
     return { ...h, watcher, unwatch, send };
   }
+
+  it("refuses to tighten permissions until the parked full-access process is gone", async () => {
+    const { engine, id, watcher, turns } = await parked(false, true);
+    const change = { type: "configure", commandId: "tighten", sessionId: id,
+      model: "claude:test", modelSettings: {}, runtimeMode: "supervised" };
+    expect(turns[0].input.runtimeMode).toBe("full-access");
+    expect(() => engine.command(change)).toThrow(/background/);
+    watcher.jobs([]);
+    expect(() => engine.command(change)).toThrow(/background/);
+    expect(engine.session(id)?.session.runtimeMode).toBe("full-access");
+    await engine.stopSession(id);
+    engine.command(change);
+    expect(engine.session(id)?.session.runtimeMode).toBe("supervised");
+  });
+
+  it("blocks an engine-only project archive while an idle chat has a parked job", async () => {
+    const { engine, project } = await parked();
+    await expect(archivePhoneProject(engine, { ...project, machine: { name: "Mac" } }, () => ["chat"], new Map()))
+      .rejects.toThrow(/running/);
+    expect(engine.mirror.removalTime(project.id)).toBeUndefined();
+  });
+
+  it("routes idle subagent requests to a live run until the last response", async () => {
+    const { engine, store, id, turns, project, provider } = await parked();
+    const emit = turns[0].input.onEvent;
+    const prior = store.session(id).runId;
+    emit({ type: "approval.requested", requestId: 7, title: "Run" });
+    const { runId } = store.session(id);
+    expect(runId).not.toBe(prior);
+    const summary = () => store.summaries(project.id)[0];
+    expect(summary()).toMatchObject({ status: "running", request: { kind: "approval", requestId: 7, runId } });
+    emit({ type: "question.asked", requestId: 8, questions: [
+      { id: "q", prompt: "Ready?", options: [], multiSelect: false, allowCustom: true },
+    ] });
+    engine.command({ type: "approve", sessionId: id, commandId: "allow", runId, requestId: 7, decision: "allow" });
+    expect(provider.approve).toHaveBeenCalledWith(id, 7, "allow");
+    emit({ type: "approval.resolved", requestId: 7, decision: "allow" });
+    await setImmediate();
+    expect(summary()).toMatchObject({ status: "running", request: { kind: "question", requestId: 8, runId } });
+    engine.command({ type: "answer", sessionId: id, commandId: "skip", runId, requestId: 8, reply: { kind: "skipped" } });
+    expect(provider.answer).toHaveBeenCalledWith(id, 8, { kind: "skipped" });
+    emit({ type: "question.resolved", requestId: 8, decision: "skipped" });
+    await setImmediate();
+    expect(summary()).toMatchObject({ status: "idle", needsInput: false });
+    expect(provider.send).toHaveBeenCalledOnce();
+    expect(provider.stop).not.toHaveBeenCalled();
+  });
+
+  it("shows a new subagent in a promptless wake after the previous prompt was timed", async () => {
+    const { engine, id, watcher } = await parked();
+    watcher.jobs([]);
+    const emit = watcher.turnStarted("follow-up");
+    emit({ type: "tool.started", title: "Explore", kind: "agent", callId: "new" });
+    expect(engine.sync(id)).toMatchObject({ value: { session: { running: [{ id: "new" }] } } });
+    watcher.turnEnded({ status: "completed" });
+    await setImmediate();
+    expect(engine.sync(id)).not.toHaveProperty("value.session.running");
+  });
+
+  it("keeps an idle question arriving in the same batch as the send result through a wake", async () => {
+    const { engine, store, id, send, turns, watcher } = await parked();
+    send("second");
+    await setImmediate();
+    const { input, finish } = turns[1];
+    input.onTurnResult?.({ status: "completed" });
+    finish();
+    input.onEvent({ type: "question.asked", requestId: 9, questions: [
+      { id: "q", prompt: "Ready?", options: [], multiSelect: false, allowCustom: true },
+    ] });
+    await setImmediate();
+    const { runId, status, session } = store.session(id);
+    expect(status).toBe("running");
+    expect(session.pendingQuestion?.requestId).toBe(9);
+    const wake = watcher.turnStarted("job");
+    engine.command({ type: "answer", sessionId: id, commandId: "skip", runId, requestId: 9, reply: { kind: "skipped" } });
+    wake({ type: "question.resolved", requestId: 9, decision: "skipped" });
+    await setImmediate();
+    expect(store.session(id).status).toBe("running");
+    watcher.turnEnded({ status: "completed" });
+    await setImmediate();
+    expect(store.session(id).status).toBe("idle");
+  });
 
   it("publishes a job wake with its own run, ordered blocks and actionable phone requests", async () => {
     const { engine, store, id, watcher, provider, project, unwatch } = await parked();
@@ -216,6 +301,23 @@ describe("phone background jobs", () => {
     expect(store.session(id).session.blocks.slice(2).map(b => b.text)).toEqual([
       "second", ...(phase === "running" ? ["Before"] : []), "Joined reply", "After",
     ]);
+  });
+
+  it.each(["failed", "interrupted"] as const)("holds the queue when a joined turn %s", async status => {
+    const { id, store, turns, send, watcher } = await parked();
+    send("second");
+    await setImmediate();
+    watcher.turnStarted("job");
+    send("later");
+    if (status === "failed") watcher.turnEnded({ status, error: "Bad job" });
+    turns[1].input.onTurnResult?.({ status: "completed" });
+    turns[1].finish();
+    await setImmediate();
+    if (status === "interrupted") watcher.turnEnded({ status });
+    await setImmediate();
+    expect(turns).toHaveLength(2);
+    expect(store.session(id).session).toMatchObject({ queueStatus: "paused", queuedMessages: [{ id: "later" }] });
+    expect(store.session(id).session.blocks.at(-1)?.text).toContain(status === "failed" ? "Bad job" : "interrupted");
   });
 
   it("keeps a wake alive past a sent result and does not let a nested end settle it", async () => {

@@ -17,6 +17,7 @@ type Process = {
   runId: string;
   jobs: AgentJob[];
   turns: Turn[];
+  input?: { ids: Set<number>; sink: Sink; end: Turn["end"] };
   stream?: { sink: Sink; end: "message.completed" | "reasoning.completed" };
   awaitingWake?: boolean;
   timer?: ReturnType<typeof setTimeout>;
@@ -67,7 +68,8 @@ export class BackgroundWork {
     return true;
   }
 
-  start(id: string, runId: string, provider: HostProvider, deliver: Sink) {
+  start(id: string, run: { runId: string; sendEnded?: boolean }, provider: HostProvider, deliver: Sink) {
+    const { runId } = run;
     const previous = this.processes.get(id);
     const process: Process = previous ?? { provider, runId, jobs: [], turns: [] };
     process.runId = runId;
@@ -89,6 +91,17 @@ export class BackgroundWork {
         this.forget(id);
         this.changed(id);
       }
+      // A background request can resolve on a real wake's stream. It has
+      // no turnEnded of its own, so keep it off the provider's turn stack.
+      const input = process.input;
+      if (input && (event.type === "approval.resolved" || event.type === "question.resolved") &&
+          input.ids.delete(event.requestId)) {
+        sink = input.sink;
+        if (!input.ids.size) {
+          process.input = undefined;
+          input.end({ status: "completed" });
+        }
+      }
       // Joined turns share a run, never a streaming text block.
       if (event.type === process.stream?.end) process.stream = undefined;
       if (provider.watchSession && (event.type === "message.delta" || event.type === "reasoning.delta")) {
@@ -97,34 +110,50 @@ export class BackgroundWork {
       }
       sink(event);
     };
+    const begin = (origin: ProviderTurnOrigin, requestId?: number): Sink => {
+      if (this.processes.get(id) !== process) return () => {};
+      if (requestId != null && process.input) {
+        process.input.ids.add(requestId);
+        return process.input.sink;
+      }
+      clearTimeout(process.timer);
+      let end!: Turn["end"];
+      const done = new Promise<ProviderTurnResult>(resolve => { end = resolve; });
+      const turn = { origin, done, end };
+      try {
+        const sink = this.begin(id, turn);
+        if (requestId != null) {
+          process.input = { ids: new Set([requestId]), sink, end };
+          return sink;
+        }
+        process.awaitingWake = false;
+        process.turns.push(turn);
+        return event => {
+          if (process.turns.includes(turn)) route(event, sink);
+        };
+      } catch (error) {
+        // Never leave an unrecorded turn running with the chat's rights.
+        console.error("Could not start provider turn:", error);
+        this.release(id);
+        return () => {};
+      }
+    };
     if (!previous) {
       process.unwatch = provider.watchSession?.(id, {
         jobs: update,
-        turnStarted: origin => {
-          if (this.processes.get(id) !== process) return () => {};
-          clearTimeout(process.timer);
-          process.awaitingWake = false;
-          let end!: Turn["end"];
-          const done = new Promise<ProviderTurnResult>(resolve => { end = resolve; });
-          const turn = { origin, done, end };
-          process.turns.push(turn);
-          try {
-            const sink = this.begin(id, turn);
-            return event => {
-              if (process.turns.includes(turn)) route(event, sink);
-            };
-          } catch (error) {
-            // Never leave an unrecorded turn running with the chat's rights.
-            console.error("Could not start provider turn:", error);
-            this.release(id);
-            return () => {};
-          }
-        },
+        turnStarted: begin,
         turnEnded: result => process.turns.pop()?.end(result),
       });
     }
     return (event: HarnessEvent) => {
-      if (this.processes.get(id) === process && process.runId === runId) route(event, deliver);
+      if (this.processes.get(id) !== process || process.runId !== runId) return;
+      // Claude sends idle control requests to the last send's callback.
+      if (provider.watchSession && run.sendEnded &&
+          (event.type === "approval.requested" || event.type === "question.asked")) {
+        begin("follow-up", event.requestId)(event);
+        return;
+      }
+      route(event, deliver);
     };
   }
 
@@ -133,6 +162,7 @@ export class BackgroundWork {
     this.processes.delete(id);
     if (!process) return;
     clearTimeout(process.timer);
+    process.input?.end({ status: "interrupted" });
     for (const turn of process.turns.splice(0)) turn.end({ status: "interrupted" });
     process.unwatch?.();
   }
