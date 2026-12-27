@@ -1,98 +1,61 @@
-<h1 align="center">Monocode</h1>
+<h1 align="center">Ringdown</h1>
 
 <p align="center">
-  <strong>A GUI for your coding agents.</strong>
+  <strong>Your coding agents ring when they need you.</strong>
 </p>
 
 <p align="center">
-  <img width="1680" height="1050" alt="MonoCode with agent sessions open side by side" src="https://github.com/user-attachments/assets/89e04066-69de-473d-9aab-88b9ca3e3b7b" />
+  <img width="1360" alt="The Mac app with two chats side by side. Claude has fixed a bug and waits for permission to run the tests. Codex has reviewed the same branch." src="site/desktop.webp" />
 </p>
+
+Ringdown runs Claude Code, Codex and your other coding agents side by side on your Mac. When one stops to ask you something, you answer it there or from your phone. It uses the plans you already pay for and sells no tokens.
 
 > [!NOTE]
-> **Try the new [Monocode Native preview](https://github.com/hardbeat920/monocode/releases)**, our experimental Rust + GPUI app for macOS, Linux and Windows. Read the [preview details](#monocode-native-preview) before installing.
+> Ringdown is a personal fork of [MonoCode](https://github.com/hardbeat920/monocode) by Nick. MonoCode's own work has moved on to a new version 2; this fork carries on from version 1. "Ringdown" is the name of the fork. Inside, the app still calls itself MonoCode.
 
-Works with your subscriptions on Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx, Hermes Agent, and Devin. If they’re installed and logged in, MonoCode can run them. Tabs are sessions. The composer is the input. MonoCode does not sell tokens.
+## What this fork adds
 
-## Install
+| | |
+| --- | --- |
+| **Phone apps** | Native apps for iPhone and Android. Answer questions, start chats, read changes, commit, push, open pull requests and use a terminal. |
+| **All your computers** | One list on the phone for every machine. Add one over SSH, or rent a Hetzner server from the app. |
+| **A relay you host** | A small Cloudflare Worker that passes sealed messages between your phone and your machines, and can't read them. See [relay/](relay/README.md). |
+| **Messages** | One chat can message another, even in a different project. A feed shows what they said. |
+| **Models and roles** | Pick who builds and who reviews. A plan that is about to reset gets used up first. |
+| **Cost** | An estimate for each project at API prices, from the tokens your agents used. |
+| **Checklists** | When part of a job is yours, the agent lists the steps beside the chat. |
+| **Learn and games** | Work through a course, or play chess, poker or solitaire while an agent works. |
 
-Install and sign in to at least one supported agent first. See [provider setup](docs/providers.md) for instructions.
+Chats in tabs and split panes, worktrees, the editor, Monos and remote sessions come from MonoCode.
 
-| Platform | Native | Tauri |
-| --- | --- | --- |
-| macOS, Apple Silicon | [MonocodeNative_aarch64.dmg](https://github.com/hardbeat920/monocode/releases/download/native-v0.16.0-preview.14/MonocodeNative_0.16.0-preview.14_aarch64.dmg) | [MonoCode.dmg](https://dl.usemono.dev/MonoCode.dmg) |
-| macOS, Intel | [MonocodeNative_x64.dmg](https://github.com/hardbeat920/monocode/releases/download/native-v0.16.0-preview.14/MonocodeNative_0.16.0-preview.14_x64.dmg) | [MonoCode_x64.dmg](https://dl.usemono.dev/MonoCode_x64.dmg) |
-| Linux, x86_64 | [.deb, .rpm, or AppImage](https://github.com/hardbeat920/monocode/releases/tag/native-v0.16.0-preview.14) | [.deb, .rpm, or AppImage](https://github.com/hardbeat920/monocode/releases/latest) |
-| Windows, x86_64 | [Installer](https://github.com/hardbeat920/monocode/releases/download/native-v0.16.0-preview.14/MonocodeNative_0.16.0-preview.14_x64-setup.exe) | [Installer](https://github.com/hardbeat920/monocode/releases/latest) |
+## Build it
 
-On macOS, open the DMG and drag MonoCode to Applications. On Windows, run the installer. See [Linux setup](docs/install.md) for dependencies and package instructions.
+There is no download yet. The links on MonoCode's page install Nick's app, not this one.
 
-## Get started
-
-Open a project folder, choose an agent, and send a message. Each tab is a session. Split panes to work with sessions side by side.
-
-- Keep conversations organized by project.
-- Use separate Git worktrees for parallel tasks.
-- Edit files and review changes in the app.
-- Use `/operator` to give a chat app access, including `monos.list` and `monos.configure` for this project's Monos and habits.
-
-Monos are experimental agents that work across your projects. They keep a memory and can run scheduled tasks you set up with them.
-
-MonoCode is still early. If something breaks, [report a bug](https://github.com/hardbeat920/monocode/issues).
-
-## Guides
-
-- [Provider setup](docs/providers.md)
-- [Linux installation](docs/install.md)
-- [Agent access with /operator](docs/agent-access.md)
-- [Remote sessions, experimental](docs/remote-access.md)
-
-## Build from source
-
-You’ll need Node.js 20+ and a stable Rust toolchain. See [build setup](docs/building.md) for platform dependencies and packaging.
-
-The mobile app is a separate Expo project in [`mobile/`](mobile/README.md). Run it with `cd mobile && npm install && npm start`.
+You need Node.js 20 or newer, a stable Rust toolchain, and at least one coding agent installed and signed in ([provider setup](docs/providers.md)).
 
 ```bash
+git clone https://github.com/Clupai8o0/monocode.git
+cd monocode
 npm install
 npm run tauri dev
 ```
 
-Small, focused contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+[docs/building.md](docs/building.md) covers packages and what each platform needs. This fork is used and tested on a Mac. Linux and Windows builds come from MonoCode and may have broken here.
 
-## Monocode Native preview
+The phone apps are in [`phone/`](phone). `phone/dev.sh` runs the Android app and `phone/ios/run-on-iphone.sh` builds the iPhone app. Each script lists its commands at the top.
 
-The Rust + GPUI app is an experimental preview. React/Tauri remains the
-production app.
+## Guides
 
-Download a packaged preview for macOS, Linux or Windows from the
-[releases page](https://github.com/hardbeat920/monocode/releases). See
-[known limitations](docs/native/parity.md) before testing.
+- [Provider setup](docs/providers.md)
+- [Remote sessions](docs/remote-access.md)
+- [Agent access with /operator](docs/agent-access.md)
+- [Linux installation](docs/install.md)
 
-You can install it alongside MonoCode, but **the preview uses your existing
-MonoCode database and saves changes there**. Back up your data with the app
-closed before testing, and avoid editing the same conversations in both apps
-at once.
+## Credit and licence
 
-To try GPUI from this checkout with Node.js 22+, Rust and Xcode on macOS:
+MonoCode is by Nick and its contributors. It is open source under the [MIT licence](LICENSE), and so is this fork. [NOTICE](NOTICE) lists the other code it includes.
 
-```sh
-npm run native:dev     # launch with a separate development database
-npm run native:build   # create an optimized app using installed MonoCode data
-```
+If something breaks in this fork, please don't report it to MonoCode. It is this fork's problem.
 
-Type `r` then Enter in the development terminal to rebuild and restart; there is
-no hot reload. The release app saves changes to your installed MonoCode data.
-See the [native guide](docs/native/README.md) for prerequisites, build output,
-checks and preview limitations.
-
-## Contributors
-
-Thanks to everyone who contributes to MonoCode!
-
-[![MonoCode contributors](https://contrib.rocks/image?repo=hardbeat920/monocode)](https://github.com/hardbeat920/monocode/graphs/contributors)
-
-Contributor image by [contrib.rocks](https://contrib.rocks).
-
-## License
-
-[MIT](LICENSE). Provider names and logos are trademarks of their owners. See [NOTICE](NOTICE).
+Claude Code, Codex, Cursor and the other names belong to their owners. Ringdown isn't affiliated with them, or with MonoCode.
