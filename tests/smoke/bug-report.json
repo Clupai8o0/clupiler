@@ -56,12 +56,17 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:app action=bugs.report json='{\"title\":\"Client secret\",\"happened\":\"x\"}']] from a client"
+      "text": "[[fake:app action=bugs.report json='{\"title\":\"Client tab jumps\",\"happened\":\"x\"}']] from a client"
     },
     { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
-    { "do": "waitFor", "in": "[data-transcript-content]", "text": "client project", "timeout": 30000 },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "\"reportedFrom\":\"a client project\"", "timeout": 30000 },
     { "do": "wait", "ms": 500 },
-    { "do": "snapshot", "name": "03-client-refused" },
+    { "do": "snapshot", "name": "03-client-reported" },
+    { "do": "press", "selector": "[data-project-path$=\"-app\"]", "key": "Shift+F10" },
+    { "do": "wait", "ms": 600 },
+    { "do": "click", "text": "Project home" },
+    { "do": "waitFor", "in": "[data-project-home]", "text": "Bug report from a client project", "timeout": 5000 },
+    { "do": "snapshot", "name": "04-client-report-on-list" },
     { "do": "quit" }
   ]
 }

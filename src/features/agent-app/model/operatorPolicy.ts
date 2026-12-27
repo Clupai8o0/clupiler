@@ -253,11 +253,15 @@ export function operatorModelRoles(
   return { global: policy.models, project: ruleFor(policy, path).models };
 }
 
-/** null when a session in `sourcePath` may reach a session in `targetPath`. */
+/**
+ * null when a session in `sourcePath` may reach a session in `targetPath`.
+ * `fromClient` lets a client project send out; only bug reports use it.
+ */
 export function operatorReach(
   policy: OperatorPolicy,
   sourcePath: string,
   targetPath: string,
+  fromClient = false,
 ): OperatorDenial | null {
   if (pathKey(sourcePath) === pathKey(targetPath)) {
     return null;
@@ -270,7 +274,7 @@ export function operatorReach(
       message: `Operator is off in ${source.name}.`,
     };
   }
-  if (source.client) {
+  if (source.client && !fromClient) {
     return {
       code: "source-client",
       message: `${source.name} is a client project, so this session can only reach sessions in ${source.name}.`,

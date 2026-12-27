@@ -31,10 +31,13 @@ describe("operatorNote", () => {
     expect(note).not.toContain('pass `"project"`');
   });
 
-  it("tells sessions outside client projects how to report a MonoCode bug", () => {
+  it("tells every session how to report a MonoCode bug, and client ones what to leave out", () => {
     expect(operatorNote({ cli, reason: "default" })).toContain("`bugs.report`");
     expect(operatorNote({ cli, reason: "mono" })).toContain("`bugs.report`");
-    expect(operatorNote({ cli, reason: "default", client: true })).not.toContain("bugs.report");
+    const client = operatorNote({ cli, reason: "default", client: true });
+    expect(client).toContain("`bugs.report`");
+    expect(client).toContain("no client names");
+    expect(operatorNote({ cli, reason: "default" })).not.toContain("no client names");
   });
 
   it("tells every agent to give each decision its own clickable choices", () => {
