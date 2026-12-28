@@ -9,6 +9,7 @@ import {
   featureDef,
   featuresByGroup,
   isFeatureOn,
+  resetFeature,
   setFeatureOn,
   usePendingFeature,
   type FeatureGroup,
@@ -33,6 +34,15 @@ const GROUPS: Record<FeatureGroup, { title: string; description: string }> = {
 // The parts people look for most come first.
 const ORDER: FeatureGroup[] = ["Workspace", "Providers", "Integrations"];
 
+/** Back at its usual setting, a feature follows that one again. */
+function choose(id: FeatureId, on: boolean) {
+  if (on === featureDef(id).defaultOn) {
+    resetFeature(id);
+  } else {
+    setFeatureOn(id, on);
+  }
+}
+
 /**
  * Notes has two saved switches: the feature itself, and an older preference
  * that hides it straight away. The row shows both as one.
@@ -45,13 +55,13 @@ function useFeatureRow(id: FeatureId) {
     loadNotesPreference,
   );
   if (id !== "notes") {
-    return { on: pending, set: (on: boolean) => setFeatureOn(id, on) };
+    return { on: pending, set: (on: boolean) => choose(id, on) };
   }
   return {
     on: pending && notes,
     set: (on: boolean) => {
       if (on && !pending) {
-        setFeatureOn(id, true);
+        choose(id, true);
       }
       saveNotesEnabled(on);
     },

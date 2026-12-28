@@ -120,6 +120,10 @@ it("drops the policy when a change finds the file unreadable", async () => {
 });
 
 it("takes the saved policy and clears the error", async () => {
+  vi.mocked(saveOperatorPolicy).mockImplementationOnce(async (next) => {
+    store.policy = next;
+    return true;
+  });
   await act(async () => state.update(() => SECOND));
   expect(state.policy).toBe(SECOND);
   expect(state.error).toBeNull();

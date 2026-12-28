@@ -112,6 +112,9 @@ function read(): Promise<OperatorPolicy> {
   });
 }
 
+const sameRules = (a: OperatorPolicy, b: OperatorPolicy) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
 function notify(): void {
   for (const listener of listeners) {
     listener();
@@ -133,13 +136,13 @@ function readNow(fresh: boolean): Promise<OperatorPolicy> {
   return read().then(
     (policy) => {
       if (overtaken()) return loadOperatorPolicy();
+      // Someone may still show what it said before, or that it couldn't be
+      // read. A plain read only runs when they have all been told to ask.
+      const news = unreadable || (fresh && !!lastPolicy && !sameRules(policy, lastPolicy));
+      unreadable = false;
       cache = Promise.resolve(policy);
       rememberRouting(policy);
-      if (unreadable) {
-        // Tell everyone who was told it couldn't be read.
-        unreadable = false;
-        notify();
-      }
+      if (news) notify();
       return policy;
     },
     (error) => {
@@ -204,11 +207,15 @@ export async function saveOperatorPolicy(
 ): Promise<boolean> {
   const checked = parseOperatorPolicy(policy);
   const text = JSON.stringify(checked);
+  const seen = generation;
   const saved = await invoke<boolean>("operator_policy_save", {
     text,
     expected: texts.get(from) ?? null,
   });
   if (saved === false) return false;
+  // Every window hears about every save, this one too. If word came before
+  // this answer, the file may already hold something newer: go by the file.
+  if (generation !== seen) return true;
   texts.set(checked, text);
   generation += 1;
   unreadable = false;

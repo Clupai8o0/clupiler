@@ -282,6 +282,36 @@ describe("operator policy store", () => {
     expect(answers).toHaveLength(2);
   });
 
+  it("tells listeners when a fresh read finds other rules", async () => {
+    const client = JSON.stringify({ version: 1, clientFolders: ["/client"] });
+    vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValue(client);
+    const { loadOperatorPolicy, subscribeOperatorPolicy } = await import("./operatorPolicyStore");
+    await loadOperatorPolicy();
+    const listener = vi.fn();
+    subscribeOperatorPolicy(listener);
+    await loadOperatorPolicy({ fresh: true });
+    await loadOperatorPolicy({ fresh: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes by the file when another window saved before this save was confirmed", async () => {
+    const newer = JSON.stringify({ version: 1, clientFolders: ["/client", "/b"] });
+    let confirm!: (saved: boolean) => void;
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "operator_policy_save" ? new Promise((resolve) => { confirm = resolve; }) : newer,
+    );
+    const { loadOperatorPolicy, saveOperatorPolicy, subscribeOperatorPolicy, OPERATOR_POLICY_CHANGED } =
+      await import("./operatorPolicyStore");
+    subscribeOperatorPolicy(vi.fn());
+    await vi.waitFor(() => expect(events.handlers.has(OPERATOR_POLICY_CHANGED)).toBe(true));
+    const saving = saveOperatorPolicy({ version: 1, clientFolders: ["/client"], projects: {} }, EMPTY_OPERATOR_POLICY);
+    events.handlers.get(OPERATOR_POLICY_CHANGED)!();
+    await loadOperatorPolicy();
+    confirm(true);
+    expect(await saving).toBe(true);
+    expect((await loadOperatorPolicy()).clientFolders).toEqual(["/client", "/b"]);
+  });
+
   it("tells listeners when a file that failed from the start can be read", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("unreadable")).mockResolvedValue(null);
     const { loadOperatorPolicy, subscribeOperatorPolicy } = await import("./operatorPolicyStore");

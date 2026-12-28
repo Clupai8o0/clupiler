@@ -269,6 +269,30 @@ describe("withCanonicalPaths", () => {
   });
 });
 
+describe("links to one folder", () => {
+  const disk = async (path: string) => (/^\/(a|z)$/.test(path) ? "/real" : path === "/REAL" ? "/real" : path);
+
+  it("makes the folder private when any of them is, whatever their order", async () => {
+    const checks = { verifyCommand: "make" };
+    for (const projects of [
+      { "/z": { client: true }, "/a": checks },
+      { "/a": checks, "/z": { client: true } },
+    ]) {
+      const followed = await withCanonicalPaths({ version: 1, clientFolders: [], projects }, disk);
+      expect(operatorProject(followed, "/real").client).toBe(true);
+    }
+  });
+
+  it("opens a private folder only by the folder's own rule, in any letter case", async () => {
+    const at = async (key: string) =>
+      operatorProject(
+        await withCanonicalPaths({ version: 1, clientFolders: ["/real"], projects: { [key]: { client: false } } }, disk),
+        "/real",
+      ).client;
+    expect([await at("/a"), await at("/REAL"), await at("/real")]).toEqual([true, false, false]);
+  });
+});
+
 describe("operatorVerifyCommand", () => {
   const real = (path: string) => path.replace(/^\/alias(?=\/|$)/, "/real");
 
@@ -350,6 +374,23 @@ describe("making a project private", () => {
     expect(await operatorProjectClient(off, "/tmp/acme", linked)).toBe(false);
     expect(await operatorProjectClient(off, "/work/clients/acme", linked)).toBe(false);
     expect(await withProjectAccess(off, "/tmp/acme", { private: true }, linked)).toEqual(policy);
+  });
+
+  it("opens up a project inside a private folder that is itself a link", async () => {
+    const linked = async (path: string) => path.replace(/^\/link/, "/real");
+    const inside = { ...policy, clientFolders: ["/link"] };
+    const off = await withProjectAccess(inside, "/link/acme", { private: false }, linked);
+    expect(await operatorProjectClient(off, "/link/acme", linked)).toBe(false);
+    expect(await operatorProjectClient(off, "/real/acme", linked)).toBe(false);
+  });
+
+  it("opens up a project kept under another letter case than its folder has", async () => {
+    const disk = async (path: string) => (path.toLowerCase() === "/work/clients/acme" ? "/work/clients/Acme" : path);
+    for (const projects of [{}, { "/work/clients/acme": { verifyCommand: "make" } }]) {
+      const off = await withProjectAccess({ ...policy, projects }, "/work/clients/acme", { private: false }, disk);
+      expect(await operatorProjectClient(off, "/work/clients/acme", disk)).toBe(false);
+      expect(await operatorProjectClient(off, "/work/clients/Acme", disk)).toBe(false);
+    }
   });
 
   it("says so when the linked folder's own rule would keep the project private", async () => {

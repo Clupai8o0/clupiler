@@ -56,14 +56,27 @@ impl Policy {
         if self.version.unwrap_or(1) != 1 || projects.iter().any(|p| self.is_client(p)) {
             return true;
         }
-        // Keep literal rules ahead of aliases, as withCanonicalPaths does. An
-        // alias marked "not private" does not open the folder behind it.
+        // As withCanonicalPaths does: a folder's own rule wins, also when only
+        // its letter case differs. A link marked private makes the folder behind
+        // it private, and one marked "not private" does not open it.
+        let mut links = Vec::new();
         for (path, rule) in self.projects.clone() {
-            self.projects
-                .entry(key(&operator_path_canonical(path)))
-                .or_insert(Rule {
-                    client: rule.client.filter(|private| *private),
-                });
+            let real = key(&operator_path_canonical(path.clone()));
+            if real.to_lowercase() == path.to_lowercase() {
+                self.projects.entry(real).or_insert(rule);
+            } else {
+                links.push((real, rule));
+            }
+        }
+        let own: Vec<String> = self.projects.keys().cloned().collect();
+        for (real, rule) in links {
+            if own.contains(&real) {
+                continue;
+            }
+            let twin = self.projects.entry(real).or_insert(Rule { client: None });
+            if rule.client == Some(true) {
+                twin.client = rule.client;
+            }
         }
         for folder in self.client_folders.clone() {
             self.client_folders.push(operator_path_canonical(folder));

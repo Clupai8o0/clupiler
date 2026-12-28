@@ -809,6 +809,21 @@ mod tests {
             .unwrap();
             assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], learn);
         }
+
+        // One private link is enough, whatever the other links say.
+        for name in ["a", "z"] {
+            std::os::unix::fs::symlink(clients.join("demo"), dir.0.join(name)).unwrap();
+        }
+        let link = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+        for private in ["a", "z"] {
+            std::fs::write(
+                dir.0.join("operator-policy.json"),
+                json!({"projects": {link("a"): {"client": private == "a"}, link("z"): {"client": private == "z"}}})
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], "off");
+        }
     }
 
     #[test]

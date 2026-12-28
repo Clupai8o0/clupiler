@@ -12,7 +12,9 @@ import {
   INSET_LAYOUT_HIDDEN_SETTINGS,
   SETTINGS_SECTIONS,
   SOLID_HIDDEN_SETTINGS,
+  loadFormatOnSave,
   loadNotesPreference,
+  saveFormatOnSave,
   searchSettings,
   type SettingsSectionId,
 } from "../model/settings";
@@ -28,7 +30,11 @@ import {
 } from "../../providers/model/rateLimitsCache";
 import { loadProjectProviderSettings } from "../../sessions/model/projectProviders";
 import { loadOperatorPolicy } from "../../agent-app/data/operatorPolicyStore";
-import { forceAllFeaturesOn } from "../../switches/model/featureSwitches";
+import {
+  clearFeatureSwitchTestOverride,
+  forceAllFeaturesOn,
+  readStoredOverrides,
+} from "../../switches/model/featureSwitches";
 import { handoffContextMark } from "../../sessions/model/freshHandoff";
 import {
   HARNESSES,
@@ -1439,6 +1445,38 @@ describe("alert switches", () => {
       }
     });
     expect([on("Sounds"), on("Banners")]).toEqual(["false", "true"]);
+  });
+});
+
+describe("a switch on the General page", () => {
+  it("follows a change saved in another window", async () => {
+    await render("general");
+    const on = () =>
+      container.querySelector('[role="switch"][aria-label="Format on save"]')?.getAttribute("aria-checked");
+    const before = loadFormatOnSave();
+    expect(on()).toBe(String(before));
+    act(() => {
+      saveFormatOnSave(!before);
+      window.dispatchEvent(new StorageEvent("storage", { key: "monocode.formatOnSave" }));
+    });
+    expect(on()).toBe(String(!before));
+  });
+});
+
+describe("a feature switched off and on again", () => {
+  it("follows its usual setting again", async () => {
+    clearFeatureSwitchTestOverride();
+    try {
+      await render("features");
+      const cost = () => container.querySelector<HTMLElement>('[role="switch"][aria-label="Cost"]')!;
+      act(() => cost().click());
+      expect(readStoredOverrides()).toEqual({ cost: false });
+      act(() => cost().click());
+      expect(cost().getAttribute("aria-checked")).toBe("true");
+      expect(readStoredOverrides()).toEqual({});
+    } finally {
+      forceAllFeaturesOn(true);
+    }
   });
 });
 

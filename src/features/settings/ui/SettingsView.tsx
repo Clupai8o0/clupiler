@@ -969,8 +969,13 @@ function SettingsSearch({
 
 function useSyncedPreferences(reload: () => void) {
   useEffect(() => {
+    // Sync says so itself; another window changing one is a storage event.
     window.addEventListener(PREFERENCES_APPLIED, reload);
-    return () => window.removeEventListener(PREFERENCES_APPLIED, reload);
+    window.addEventListener("storage", reload);
+    return () => {
+      window.removeEventListener(PREFERENCES_APPLIED, reload);
+      window.removeEventListener("storage", reload);
+    };
   }, [reload]);
 }
 

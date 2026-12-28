@@ -36,7 +36,7 @@ export function updateOperatorPolicy(
       const next = await change(current);
       if (next === current) return current;
       // Not saved when another window got there first: start again from its file.
-      if (await saveOperatorPolicy(next, current)) return next;
+      if (await saveOperatorPolicy(next, current)) return await loadOperatorPolicy();
     }
   });
   turn = edit.catch(() => undefined);
