@@ -163,13 +163,14 @@ struct RoundIcon: View {
     let symbol: String
     var size: CGFloat = 46
     var main = false
+    var plain = Mono.surfaceRaised
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: size * 0.38, weight: .semibold))
             .foregroundStyle(main ? Mono.onPrimary : Mono.text)
             .frame(width: size, height: size)
-            .background(main ? Mono.primary : Mono.surfaceRaised, in: Circle())
+            .background(main ? Mono.primary : plain, in: Circle())
             .contentShape(Circle())
     }
 }

@@ -33,8 +33,14 @@ class MessageQueueTest
 
     @Test fun aSixLineDraftDoesNotConsumeTheTranscript()
     {
-        val height = queuePageHeight(180.dp, question = false, fontScale = 1f)
-        assertTrue(height - 180.dp - 88.dp - 164.dp - 52.dp >= 80.dp)
-        assertTrue(queuePageHeight(180.dp, question = true, fontScale = 1.4f) > height)
+        val height = queuePageHeight(180.dp, question = false, fontScale = 1f, hasRows = true)
+        assertEquals(88.dp + 80.dp + 8.dp + 48.dp + 164.dp + 6.dp + 180.dp + 6.dp, height)
+        assertTrue(queuePageHeight(180.dp, question = true, fontScale = 1.4f, hasRows = true) > height)
+    }
+
+    @Test fun runningAloneReservesOneStatusLineWithoutAList()
+    {
+        val height = queuePageHeight(48.dp, question = false, fontScale = 1f, hasRows = false)
+        assertEquals(88.dp + 80.dp + 8.dp + 48.dp + 48.dp + 6.dp, height)
     }
 }

@@ -27,98 +27,110 @@ final class QueueState: ObservableObject {
     }
 }
 
-struct QueueSlot: View {
-    @ObservedObject var state: QueueState
+/// What runs and what waits, on one line, with the waiting messages under it.
+struct WaitingTray: View {
+    @ObservedObject var queue: QueueState
+    @ObservedObject var background: RunningState
     let online: Bool
     let available: CGFloat
     let act: (String, Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if !state.rows.isEmpty {
-                QueueTray(state: state, online: online, available: available, act: act)
-                    .padding(.top, 8)
-            }
-        }
-        .padding(.horizontal, 12)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state.rows.isEmpty)
-    }
-}
-
-// Emptying the queue removes the tray, so the next batch opens unfolded.
-private struct QueueTray: View {
-    @ObservedObject var state: QueueState
-    let online: Bool
-    let available: CGFloat
-    let act: (String, Bool) -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
     /// What the person chose. Until then it folds while a question is open.
     @LocalState private var choice: Bool?
-    @LocalState private var contentHeight: CGFloat = 132
 
     /// One message has nothing to fold, and a refused one must stay in sight.
-    private var folds: Bool { state.rows.count > 1 && refused == nil }
-    private var refused: String? { state.rows.first { $0.error != nil }?.id }
-
-    private var folded: Bool { choice ?? state.asking }
+    private var folds: Bool { queue.rows.count > 1 && refused == nil }
+    private var refused: String? { queue.rows.first { $0.error != nil }?.id }
+    private var folded: Bool { folds && (choice ?? queue.asking) }
+    private var running: Bool { online && !background.jobs.isEmpty }
+    /// The largest text has no room for both on one line.
+    private var stacked: Bool { textSize.isAccessibilitySize }
 
     var body: some View {
         VStack(spacing: 0) {
-            if folds {
-                Button { choice = !folded } label: { heading }
-                    .buttonStyle(ChatButtonStyle())
-                    .accessibilityValue(folded ? "Hidden" : "Shown")
-                    .accessibilityIdentifier("queue-fold")
-            } else {
-                heading
-            }
-            if !folds || !folded {
-                ScrollViewReader { list in
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
-                                WaitingMessage(place: index + 1, row: row, pending: state.pending.contains(row.id),
-                                               online: online, act: act)
-                            }
-                        }
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+            if running || !queue.rows.isEmpty {
+                let line = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                line {
+                    if running {
+                        RunningButton(state: background)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .onChange(of: refused, initial: true) { _, id in
-                        if let id { list.scrollTo(id) }
+                    if queue.rows.isEmpty {
+                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                    } else if folds {
+                        Button { choice = !folded } label: { heading }
+                            .buttonStyle(ChatButtonStyle())
+                            .accessibilityValue(folded ? "Hidden" : "Shown")
+                            .accessibilityIdentifier("queue-fold")
+                    } else {
+                        heading
                     }
                 }
-                // A fourth row peeks out, so it is clear that the list scrolls.
-                .frame(height: min(contentHeight, 150, max(44, min(available * 0.35, available - 204))))
-                .padding(.bottom, 4)
+            }
+            if !queue.rows.isEmpty && !folded {
+                WaitingList(state: queue, refused: refused, online: online, available: available, act: act)
             }
         }
-        .background(Mono.surface, in: .mono(Mono.radiusField))
-        .clipShape(.mono(Mono.radiusField))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: queue.rows.isEmpty)
+        // The next batch opens unfolded.
+        .onChange(of: queue.rows.isEmpty) { _, empty in
+            if empty { choice = nil }
+        }
     }
 
     private var heading: some View {
         HStack(spacing: 6) {
-            if state.paused {
+            if queue.paused {
                 Image(systemName: "pause.fill").font(.caption2).accessibilityHidden(true)
             }
-            Text(verbatim: state.heading).font(.footnote.weight(.medium))
+            Text(verbatim: queue.heading).font(.footnote.weight(.medium))
             Spacer(minLength: 8)
             if folds {
                 Image(systemName: "chevron.down")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Mono.textMuted)
                     .rotationEffect(.degrees(folded ? 180 : 0))
-                    .frame(width: 30)
+                    .frame(width: 44)
                     .accessibilityHidden(true)
             }
         }
-        .foregroundStyle(state.paused ? Mono.needsYou : Mono.textMuted)
-        .padding(.horizontal, 14)
-        .frame(minHeight: 40)
+        .foregroundStyle(queue.paused ? Mono.needsYou : Mono.textMuted)
+        .padding(.leading, running && !stacked ? 8 : 19)
+        .padding(.trailing, 1)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct WaitingList: View {
+    @ObservedObject var state: QueueState
+    let refused: String?
+    let online: Bool
+    let available: CGFloat
+    let act: (String, Bool) -> Void
+    @LocalState private var contentHeight: CGFloat = 132
+
+    var body: some View {
+        ScrollViewReader { list in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
+                        WaitingMessage(place: index + 1, row: row, pending: state.pending.contains(row.id),
+                                       online: online, act: act)
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: refused, initial: true) { _, id in
+                if let id { list.scrollTo(id) }
+            }
+        }
+        // A fourth row peeks out, so it is clear that the list scrolls.
+        .frame(height: min(contentHeight, 150, max(44, min(available * 0.35, available - 204))))
+        .padding(.bottom, 6)
     }
 }
 
@@ -158,7 +170,10 @@ private struct WaitingMessage: View {
                     .accessibilityLabel("Sending…: \(row.label)")
             } else if row.send {
                 Button { act(row.id, false) } label: {
-                    RoundIcon(symbol: symbol, size: 30)
+                    // Bare, so that the field's own button stays the main one.
+                    Image(systemName: symbol)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Mono.textMuted)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -169,14 +184,16 @@ private struct WaitingMessage: View {
                 .accessibilityIdentifier("queued-send")
             }
         }
-        .padding(.trailing, 5)
+        .padding(.trailing, 1)
     }
 
     private var message: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(verbatim: "\(place)")
                 .font(.footnote.weight(.medium).monospacedDigit())
                 .foregroundStyle(Mono.textFaint)
+                // Under the plus, with the text on the field's own edge.
+                .frame(width: 46)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: row.label)
@@ -191,7 +208,6 @@ private struct WaitingMessage: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, 14)
         .padding(.trailing, 4)
         .padding(.vertical, 5)
         .frame(minHeight: 44)

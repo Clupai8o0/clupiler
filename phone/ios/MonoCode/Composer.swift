@@ -202,29 +202,28 @@ struct Composer: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 18)
                 .padding(.vertical, 15)
-                .background(Mono.surface, in: .mono(20))
-                .padding(.horizontal, 16)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("composer-closed")
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
                     if let closed {
                         Text(verbatim: closed)
                             .font(.footnote)
                             .foregroundStyle(Mono.needsYou)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 12)
                     }
-                    AttachmentStrip(draft: state.files, state: state.attachments).padding(.horizontal, 16)
+                    AttachmentStrip(draft: state.files, state: state.attachments)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
                     field(ready: ready)
                 }
             }
         }
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(Mono.background)
+        .background(Mono.surfaceRaised, in: .mono(Mono.radiusComposer))
         .task { await state.restore() }
         .task { await state.watchAttachments() }
     }
@@ -232,10 +231,11 @@ struct Composer: View {
     private func field(ready: Bool) -> some View
     {
         let run = state.runID
-        return HStack(alignment: .bottom, spacing: 8) {
+        return HStack(alignment: .bottom, spacing: 0) {
             AttachmentPicker(draft: state.files).disabled(state.attachments.busy)
             MessageField(delegate: state, text: state.text, identifier: "composer", label: "Message",
                          lines: 6, editable: !state.attachments.uploading && !state.attachments.dispatching,
+                         insets: UIEdgeInsets(top: 12, left: 2, bottom: 12, right: 8),
                          files: state.files) { state.field = $0 }
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .leading) {
@@ -245,10 +245,10 @@ struct Composer: View {
                             Spacer(minLength: 0)
                             RunsOn(meta: state.meta, name: state.modelName)
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.leading, 2)
+                        .padding(.trailing, 8)
                     }
                 }
-                .background(Mono.surface, in: .mono(Mono.radiusComposer))
             if state.working {
                 action(send: false) { state.stop(run) }
             }
@@ -256,14 +256,16 @@ struct Composer: View {
                 action(send: true, ready: ready && !state.attachments.busy, perform: state.send)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.trailing, 1)
     }
 
     private func action(send: Bool, ready: Bool = true, perform: @escaping () -> Void) -> some View
     {
         Button(action: perform) {
-            RoundIcon(symbol: send ? "arrow.up" : "stop.fill", main: send && ready)
+            RoundIcon(symbol: send ? "arrow.up" : "stop.fill", size: 34, main: send && ready, plain: Mono.selected)
                 .opacity(ready ? 1 : 0.5)
+                .frame(width: 44, height: 46)
+                .contentShape(Rectangle())
         }
         .buttonStyle(ChatButtonStyle())
         .disabled(!ready)

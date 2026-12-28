@@ -223,17 +223,22 @@ private struct ChatComposer: View {
 
     var body: some View {
         let closed = away.map { "\($0) can't be reached. You can read this chat, but not write in it." }
-        QueueSlot(state: state.queue, online: closed == nil && app.link is LinkOnline,
-                  available: available, act: state.actOnQueue)
-            .task { await state.watchQueue() }
-        if closed == nil && app.link is LinkOnline {
-            RunningLine(state: state.background)
+        // One box: what runs and what waits sit behind the field, on the same edges as its buttons.
+        VStack(spacing: 0) {
+            WaitingTray(queue: state.queue, background: state.background,
+                        online: closed == nil && app.link is LinkOnline, available: available, act: state.actOnQueue)
+                .task { await state.watchQueue() }
+            Composer(state: state, closed: closed)
+                .onChange(of: closed, initial: true) { _, text in
+                    if replies.away != (text != nil) { replies.away = text != nil }
+                    if let text { AccessibilityNotification.Announcement(text).post() }
+                }
         }
-        Composer(state: state, closed: closed)
-            .onChange(of: closed, initial: true) { _, text in
-                if replies.away != (text != nil) { replies.away = text != nil }
-                if let text { AccessibilityNotification.Announcement(text).post() }
-            }
+        .background(Mono.surface, in: .mono(Mono.radiusComposer))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(Mono.background)
     }
 }
 

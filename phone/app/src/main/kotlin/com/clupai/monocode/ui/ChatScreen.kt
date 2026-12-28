@@ -124,7 +124,8 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
     val working = session?.status == "running" || session?.meta?.busy == true
     val meta = session?.meta
-    val jobs = if (link == Link.Online && away == null) meta?.running.orEmpty() else emptyList()
+    val online = link == Link.Online && away == null
+    val jobs = if (online) meta?.running.orEmpty() else emptyList()
     val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, meta?.pendingQuestion, working) {
         MessageQueue(meta, working)
     }
@@ -156,7 +157,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             model.projectChat(it, summary)
         }
     }
-    ChatPage(model, chat, place, queue.rows.isNotEmpty() || jobs.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
+    ChatPage(model, chat, place, queue, jobs.isNotEmpty()) { composer ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
@@ -229,21 +230,24 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val limit = queueHeight(maxHeight, meta?.pendingQuestion != null)
-            QueueSlot(queue, model, draft, link == Link.Online && away == null, limit)
-        }
-        Column(composer) {
-            if (jobs.isNotEmpty()) {
-                key(chat.sessionId) { RunningLine(jobs) }
+            val limit = queueHeight(maxHeight, queue.asking)
+            Column(
+                Modifier.fillMaxWidth().padding(start = 12.dp, top = ComposerTop, end = 12.dp, bottom = ComposerBottom)
+                    .panel(Mono.ComposerShape),
+            ) {
+                key(chat.sessionId) {
+                    WaitingTray(queue, jobs, model, draft, online, limit)
+                }
+                Composer(
+                    model = model,
+                    chat = chat,
+                    session = session,
+                    closed = away?.let { "$it can't be reached. You can read this chat, but not write in it." },
+                    draft = draft,
+                    modifier = composer,
+                    sent = { follow = true },
+                )
             }
-            Composer(
-                model = model,
-                chat = chat,
-                session = session,
-                closed = away?.let { "$it can't be reached. You can read this chat, but not write in it." },
-                draft = draft,
-                sent = { follow = true },
-            )
         }
     }
 }
@@ -253,8 +257,8 @@ private fun ChatPage(
     model: PhoneModel,
     chat: Screen.Chat,
     place: WorkPlace?,
-    waiting: Boolean,
-    question: Boolean,
+    queue: MessageQueue,
+    running: Boolean,
     content: @Composable ColumnScope.(Modifier) -> Unit,
 )
 {
@@ -278,7 +282,7 @@ private fun ChatPage(
     val file = files?.state?.collectAsState()?.value?.file
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalOpenFile provides open) {
-            ChatLayout(waiting, question, if (file == null) Modifier else Modifier.clearAndSetSemantics {}, content)
+            ChatLayout(queue, running, if (file == null) Modifier else Modifier.clearAndSetSemantics {}, content)
         }
         FileOverlay(files, file)
     }
@@ -287,16 +291,17 @@ private fun ChatPage(
 /** With a very tall keyboard the controls alone can exceed the window. Keep the field in view and let
  * the whole page scroll back to the question, with a finite viewport for each list. */
 @Composable
-private fun ChatLayout(waiting: Boolean, question: Boolean, modifier: Modifier, content: @Composable ColumnScope.(Modifier) -> Unit)
+private fun ChatLayout(queue: MessageQueue, running: Boolean, modifier: Modifier, content: @Composable ColumnScope.(Modifier) -> Unit)
 {
-    var composerHeight by remember { mutableStateOf(60.dp) }
+    var composerHeight by remember { mutableStateOf(48.dp) }
     val density = LocalDensity.current
     BoxWithConstraints(
         modifier.fillMaxSize().background(Mono.Background)
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
-        val height = queuePageHeight(composerHeight, question, density.fontScale)
-        val page = if (waiting && maxHeight < height) {
+        val waiting = queue.rows.isNotEmpty()
+        val height = queuePageHeight(composerHeight, queue.asking, density.fontScale, waiting)
+        val page = if ((waiting || running) && maxHeight < height) {
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true).height(height)
         } else {
             Modifier.fillMaxSize()

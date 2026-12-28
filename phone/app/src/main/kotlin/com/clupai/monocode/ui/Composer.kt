@@ -10,10 +10,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,6 +90,7 @@ internal fun Composer(
     session: HostSession?,
     closed: String?,
     draft: ChatDraft,
+    modifier: Modifier = Modifier,
     sent: () -> Unit,
 )
 {
@@ -103,7 +106,9 @@ internal fun Composer(
     LaunchedEffect(draft, files.sent) {
         if (sentFiles != files.sent) {
             sentFiles = files.sent
-            if (model.draft(chat.sessionId).isEmpty()) draft.change("")
+            if (model.draft(chat.sessionId).isEmpty()) {
+                draft.change("")
+            }
         }
     }
 
@@ -116,28 +121,26 @@ internal fun Composer(
         }
     }
 
-    // Being offline for a moment must not take the keyboard away.
-    if (closed != null && !ready && !focused && !files.busy && files.error == null) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
-                .testTag("composer-closed").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
-                .background(Mono.Surface, Mono.GroupShape).padding(horizontal = 16.dp, vertical = 15.dp),
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            Dot(Mono.TextFaint, modifier = Modifier.padding(top = 6.dp))
-            Hint(closed, style = Type.Subheadline)
+    Column(modifier.fillMaxWidth().background(Mono.SurfaceRaised, Mono.ComposerShape)) {
+        // Being offline for a moment must not take the keyboard away.
+        if (closed != null && !ready && !focused && !files.busy && files.error == null) {
+            Row(
+                Modifier.fillMaxWidth().testTag("composer-closed")
+                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                Dot(Mono.TextFaint, modifier = Modifier.padding(top = 6.dp))
+                Hint(closed, style = Type.Subheadline)
+            }
+            return@Column
         }
-        return
-    }
-    Column(
-        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
         if (closed != null) {
-            Hint(closed, Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite }, Mono.NeedsYou)
+            Hint(closed, Modifier.padding(start = 18.dp, top = 12.dp, end = 18.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }, Mono.NeedsYou)
         }
-        FileStrip(draft.files, files)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom) {
+        FileStrip(draft.files, files, padding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             FilePicker(draft.files, enabled = !files.busy)
             BasicTextField(
                 value = text,
@@ -150,8 +153,7 @@ internal fun Composer(
                 maxLines = 6,
             ) { field ->
                 Box(
-                    Modifier.background(Mono.Surface, Mono.ComposerShape).heightIn(min = 46.dp)
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    Modifier.heightIn(min = 48.dp).padding(start = 2.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (text.isEmpty()) {
@@ -180,7 +182,9 @@ internal fun Composer(
             Action(ready || !working, "Send", "send", R.drawable.ic_send, main = true, enabled = ready && !files.busy) {
                 val message = draft.text.trim()
                 if (ready && draft.current && !draft.files.state.value.busy) {
-                    if (files.files.isEmpty()) draft.change("")
+                    if (files.files.isEmpty()) {
+                        draft.change("")
+                    }
                     model.send(message)
                     sent()
                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -207,10 +211,11 @@ private fun Action(
         exit = fadeOut(tween(100)) + scaleOut(tween(100), 0.9f),
     ) {
         Box(
-            Modifier.padding(start = 8.dp).testTag(tag).tap(enabled = enabled && visible, onClick = onClick)
+            Modifier.size(48.dp).testTag(tag).tap(enabled = enabled && visible, onClick = onClick)
                 .semantics { contentDescription = name }.alpha(if (enabled) 1f else 0.5f),
+            contentAlignment = Alignment.Center,
         ) {
-            RoundIcon(icon, main = main && enabled)
+            RoundIcon(icon, main = main && enabled, size = 34.dp, plain = Mono.Selected)
         }
     }
 }

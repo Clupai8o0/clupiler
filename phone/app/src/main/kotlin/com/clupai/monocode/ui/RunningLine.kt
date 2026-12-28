@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.core.RunningJob
 import com.clupai.monocode.core.runningLabel
+import com.clupai.monocode.ui.Type.medium
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -40,12 +41,12 @@ internal fun RunningLine(jobs: List<RunningJob>)
     Row(
         Modifier.testTag("running-jobs").tap { open = true }
             .semantics { contentDescription = runningLabel(jobs.size) }
-            .heightIn(min = 48.dp).padding(horizontal = 20.dp),
+            .heightIn(min = 48.dp).padding(start = 21.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         RunningDot(6.dp)
-        Text("${jobs.size} running", Modifier.clearAndSetSemantics {}, style = Type.Footnote, color = Mono.TextMuted)
+        Text("${jobs.size} running", Modifier.clearAndSetSemantics {}, style = Type.Footnote.medium, color = Mono.TextMuted)
     }
     if (open) {
         ModalBottomSheet(onDismissRequest = { open = false }, containerColor = Mono.Surface, contentColor = Mono.Text) {

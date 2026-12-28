@@ -10,18 +10,8 @@ final class RunningState: ObservableObject {
     }
 }
 
-struct RunningLine: View {
-    @ObservedObject var state: RunningState
-
-    var body: some View {
-        if !state.jobs.isEmpty {
-            RunningButton(state: state)
-        }
-    }
-}
-
 // Removing the last job removes the presentation and resets the button for the next batch.
-private struct RunningButton: View {
+struct RunningButton: View {
     @ObservedObject var state: RunningState
     @LocalState private var open = false
 
@@ -30,17 +20,18 @@ private struct RunningButton: View {
             HStack(spacing: 7) {
                 RunningDot(size: 6)
                 Text("\(state.jobs.count) running")
-                    .font(.footnote)
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(Mono.textMuted)
             }
-            .padding(.horizontal, 20)
+            .fixedSize()
+            .padding(.leading, 19)
+            .padding(.trailing, 8)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(ChatButtonStyle())
         .accessibilityLabel(RunningJobKt.runningLabel(count: Int32(state.jobs.count)))
         .accessibilityIdentifier("running-jobs")
-        .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $open) { RunningSheet(state: state) }
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -251,14 +252,21 @@ internal fun FilePicker(draft: AttachmentDraft, enabled: Boolean)
 }
 
 @Composable
-internal fun FileStrip(draft: AttachmentDraft, state: AttachmentState, enabled: Boolean = true)
+internal fun FileStrip(
+    draft: AttachmentDraft,
+    state: AttachmentState,
+    enabled: Boolean = true,
+    padding: PaddingValues = PaddingValues(horizontal = 16.dp),
+)
 {
-    if (state.files.isEmpty() && !state.busy && state.error == null) return
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (state.files.isEmpty() && !state.busy && state.error == null) {
+        return
+    }
+    Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (state.files.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (file in state.files) {
-                    Row(Modifier.testTag("attachment-chip").background(Mono.SurfaceRaised, Mono.GroupShape)
+                    Row(Modifier.testTag("attachment-chip").background(Mono.FillStrong, Mono.GroupShape)
                         .padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(file.name, Modifier.widthIn(max = 164.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = Type.Subheadline, color = Mono.Text)

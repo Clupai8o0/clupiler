@@ -275,10 +275,16 @@ fun FirstThatFits(modifier: Modifier = Modifier, content: @Composable () -> Unit
 }
 
 @Composable
-fun RoundIcon(@DrawableRes id: Int, main: Boolean = false, size: Dp = 46.dp, modifier: Modifier = Modifier)
+fun RoundIcon(
+    @DrawableRes id: Int,
+    main: Boolean = false,
+    size: Dp = 46.dp,
+    modifier: Modifier = Modifier,
+    plain: Color = Mono.SurfaceRaised,
+)
 {
     Box(
-        modifier.size(size).background(if (main) Mono.Primary else Mono.SurfaceRaised, CircleShape),
+        modifier.size(size).background(if (main) Mono.Primary else plain, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         MonoIcon(id, size * 0.48f, tint = if (main) Mono.OnPrimary else Mono.Text)

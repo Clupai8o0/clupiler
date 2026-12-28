@@ -120,7 +120,7 @@ struct AttachmentStrip: View {
                                     .accessibilityIdentifier("remove-file")
                                     .disabled(state.busy)
                                 }
-                                .background(Mono.surfaceRaised, in: .mono(16))
+                                .background(Mono.fillStrong, in: .mono(16))
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("attachment-chip")
                             }

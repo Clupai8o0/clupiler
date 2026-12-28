@@ -22,6 +22,7 @@ import com.clupai.monocode.core.SettingChoice
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
 import com.clupai.monocode.core.QuestionPrompt
+import com.clupai.monocode.core.RunningJob
 import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
@@ -132,6 +133,10 @@ class FakePhoneModel(
             harness = "claude",
             model = "opus-5.5",
             busy = true,
+            running = listOf(
+                RunningJob("job-tests", "Run the phone tests", "shell", now - 134_000L),
+                RunningJob("job-review", "Review the narrow layout", "agent", now - 48_000L),
+            ),
             pendingQuestion = QuestionPrompt(
                 requestId = 42,
                 title = "Quick check before finishing",
@@ -510,7 +515,7 @@ class FakePhoneModel(
             }
         }
         return sampleSession.copy(
-            meta = sampleSession.meta.copy(id = summary.id, title = summary.title, pendingQuestion = null),
+            meta = sampleSession.meta.copy(id = summary.id, title = summary.title, pendingQuestion = null, running = emptyList()),
             blocks = blocks, runId = "demo-run", revision = summary.revision,
         )
     }

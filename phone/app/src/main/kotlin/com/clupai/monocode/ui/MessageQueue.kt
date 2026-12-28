@@ -1,10 +1,5 @@
 package com.clupai.monocode.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -40,10 +37,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.RunningJob
 import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.QueuedRow
@@ -60,60 +59,87 @@ internal class MessageQueue(meta: SessionMeta?, working: Boolean)
     val heading = queueTitle(rows.size, meta?.queueStatus)
 }
 
+internal val ComposerTop = 8.dp
+internal val ComposerBottom = 6.dp
+private val StatusHeight = 48.dp
+private val ListLimit = 164.dp
+private val ListBottom = 6.dp
+
 /** The tallest the list of rows may be. A fourth row peeks out, so it is clear that the list scrolls. */
 internal fun queueHeight(available: Dp, question: Boolean = false): Dp
 {
     val limit = if (question) available - 364.dp else available * 0.4f
-    return limit.coerceIn(48.dp, 164.dp)
+    return limit.coerceIn(48.dp, ListLimit)
 }
 
-internal fun queuePageHeight(composer: Dp, question: Boolean, fontScale: Float): Dp
+internal fun queuePageHeight(composer: Dp, question: Boolean, fontScale: Float, hasRows: Boolean): Dp
 {
-    // Allow for the bar, the list and its heading, and at least 80 dp of transcript.
-    val minimum = 88.dp + 164.dp + 52.dp + 80.dp + if (question) 96.dp else 0.dp
-    return composer + minimum * fontScale.coerceAtLeast(1f)
+    // Only the raised field is measured. Reserve one status line and at least 80 dp of transcript.
+    val minimum = 88.dp + StatusHeight + 80.dp + if (question) 96.dp else 0.dp
+    val list = if (hasRows) ListLimit + ListBottom else 0.dp
+    return ComposerTop + composer + ComposerBottom + list + minimum * fontScale.coerceAtLeast(1f)
 }
 
 @Composable
-internal fun QueueSlot(queue: MessageQueue, model: PhoneModel, draft: ChatDraft, online: Boolean, limit: Dp)
+internal fun WaitingTray(
+    queue: MessageQueue,
+    jobs: List<RunningJob>,
+    model: PhoneModel,
+    draft: ChatDraft,
+    online: Boolean,
+    limit: Dp,
+)
+{
+    val running = jobs.isNotEmpty()
+    val waiting = queue.rows.isNotEmpty()
+    if (!running && !waiting) {
+        return
+    }
+    // A new batch starts with the question's default, even if jobs kept the tray open.
+    var choice by rememberSaveable(waiting) { mutableStateOf<Boolean?>(null) }
+    val refused = queue.rows.indexOfFirst { it.error != null }
+    val folds = queue.rows.size > 1 && refused < 0
+    val folded = folds && (choice ?: queue.asking)
+    // The largest text has no room for both on one line. Not decided by what is shown, which would close the sheet.
+    val stacked = LocalDensity.current.fontScale > 1.6f
+    val status = @Composable {
+        if (running) {
+            RunningLine(jobs)
+        }
+        if (waiting) {
+            QueueHeading(queue, running && !stacked, folded, if (folds) ({ choice = !folded }) else null)
+        }
+    }
+    if (stacked) {
+        Column(Modifier.fillMaxWidth()) { status() }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { status() }
+    }
+    if (waiting && !folded) {
+        WaitingList(queue, refused, model, draft, online, limit)
+    }
+}
+
+@Composable
+private fun WaitingList(queue: MessageQueue, refused: Int, model: PhoneModel, draft: ChatDraft, online: Boolean, limit: Dp)
 {
     val pending by model.pendingQueued.collectAsState()
     val haptics = LocalHapticFeedback.current
-    AnimatedContent(
-        queue,
-        contentKey = { it.rows.isEmpty() },
-        transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(null) },
-        label = "waiting messages",
-    ) { shown ->
-        if (shown.rows.isNotEmpty()) {
-            // What the person chose. Until then it folds while a question is open.
-            var choice by rememberSaveable { mutableStateOf<Boolean?>(null) }
-            val folded = choice ?: shown.asking
-            // One message has nothing to fold, and a refused one must stay in sight.
-            val folds = shown.rows.size > 1 && shown.rows.none { it.error != null }
-            Column(Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp).panel(Mono.FieldShape)) {
-                QueueHeading(shown, folded, if (folds) ({ choice = !folded }) else null)
-                if (!folds || !folded) {
-                    val list = rememberLazyListState()
-                    val refused = shown.rows.indexOfFirst { it.error != null }
-                    LaunchedEffect(shown.rows.getOrNull(refused)?.id) {
-                        if (refused >= 0) {
-                            list.animateScrollToItem(refused)
-                        }
-                    }
-                    LazyColumn(Modifier.fillMaxWidth().padding(bottom = 4.dp).heightIn(max = limit), list) {
-                        itemsIndexed(shown.rows, key = { _, row -> row.id }) { index, row ->
-                            WaitingMessage(index + 1, row, row.id in pending, online && shown === queue) { up ->
-                                if (draft.current && row.id !in model.pendingQueued.value) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                    if (up) {
-                                        model.moveQueuedUp(row.id)
-                                    } else {
-                                        model.sendQueued(row.id)
-                                    }
-                                }
-                            }
-                        }
+    val list = rememberLazyListState()
+    LaunchedEffect(queue.rows.getOrNull(refused)?.id) {
+        if (refused >= 0) {
+            list.animateScrollToItem(refused)
+        }
+    }
+    LazyColumn(Modifier.fillMaxWidth().padding(bottom = ListBottom).heightIn(max = limit), list) {
+        itemsIndexed(queue.rows, key = { _, row -> row.id }) { index, row ->
+            WaitingMessage(index + 1, row, row.id in pending, online) { up ->
+                if (draft.current && row.id !in model.pendingQueued.value) {
+                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    if (up) {
+                        model.moveQueuedUp(row.id)
+                    } else {
+                        model.sendQueued(row.id)
                     }
                 }
             }
@@ -122,7 +148,7 @@ internal fun QueueSlot(queue: MessageQueue, model: PhoneModel, draft: ChatDraft,
 }
 
 @Composable
-private fun QueueHeading(queue: MessageQueue, folded: Boolean, fold: (() -> Unit)?)
+private fun QueueHeading(queue: MessageQueue, beside: Boolean, folded: Boolean, fold: (() -> Unit)?)
 {
     val color = if (queue.paused) Mono.NeedsYou else Mono.TextMuted
     val button = if (fold == null) Modifier else {
@@ -130,7 +156,7 @@ private fun QueueHeading(queue: MessageQueue, folded: Boolean, fold: (() -> Unit
             .semantics { stateDescription = if (folded) "Hidden" else "Shown" }
     }
     Row(
-        Modifier.fillMaxWidth().then(button).heightIn(min = 40.dp).padding(horizontal = 14.dp),
+        Modifier.fillMaxWidth().then(button).heightIn(min = StatusHeight).padding(start = if (beside) 8.dp else 21.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -139,7 +165,7 @@ private fun QueueHeading(queue: MessageQueue, folded: Boolean, fold: (() -> Unit
         }
         Text(queue.heading, Modifier.weight(1f).semantics { heading() }, style = Type.Footnote.medium, color = color)
         if (fold != null) {
-            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 MonoIcon(R.drawable.ic_down, 18.dp, Modifier.rotate(if (folded) 180f else 0f), Mono.TextMuted)
             }
         }
@@ -153,7 +179,7 @@ private fun WaitingMessage(place: Int, row: QueuedRow, pending: Boolean, online:
     val options = enabled && (row.send || row.moveUp)
     // Going offline closes the menu, and it stays closed after that.
     var menu by remember(options) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             val spoken = listOfNotNull(row.label, row.error).joinToString(". ")
             val button = if (!row.moveUp && !row.send) Modifier else {
@@ -161,11 +187,12 @@ private fun WaitingMessage(place: Int, row: QueuedRow, pending: Boolean, online:
             }
             Box(
                 Modifier.fillMaxWidth().testTag("queued-row").then(button).semantics { contentDescription = spoken }
-                    .heightIn(min = 48.dp).padding(start = 14.dp, top = 5.dp, end = 4.dp, bottom = 5.dp),
+                    .heightIn(min = 48.dp).padding(top = 5.dp, end = 4.dp, bottom = 5.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("$place", Modifier.alignByBaseline(), style = Type.Footnote.medium, color = Mono.TextFaint)
+                Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("$place", Modifier.width(48.dp).alignByBaseline(), textAlign = TextAlign.Center,
+                        style = Type.Footnote.medium, color = Mono.TextFaint)
                     Column(Modifier.weight(1f).alignByBaseline()) {
                         Text(row.label, style = Type.Subheadline, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         row.error?.let { Text(it, style = Type.Footnote, color = Mono.Error) }
@@ -185,7 +212,7 @@ private fun WaitingMessage(place: Int, row: QueuedRow, pending: Boolean, online:
                     .semantics { contentDescription = "${row.sendLabel}: ${row.label}" }.alpha(if (enabled) 1f else 0.45f),
                 contentAlignment = Alignment.Center,
             ) {
-                RoundIcon(if (row.sendNext) R.drawable.ic_send_next else R.drawable.ic_send, size = 32.dp)
+                MonoIcon(if (row.sendNext) R.drawable.ic_send_next else R.drawable.ic_send, 18.dp, tint = Mono.TextMuted)
             }
         }
     }
