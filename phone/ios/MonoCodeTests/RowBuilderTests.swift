@@ -105,6 +105,24 @@ nonisolated final class RowBuilderTests: XCTestCase {
                                                 runId: run, status: "running", updatedAt: 0, archived: false, movedTo: nil))
     }
 
+    @MainActor func testUserMessageFilesHaveLinksAndPlainPromptsKeepTheirMarkers() async throws
+    {
+        let prompt = block("u", "user", "**Keep** [Read](guide.md) ![Plot](plot.png) `main.kt:2` and _this_")
+        let plain = block("p", "user", "Try `npm test` and **wait**")
+        let update = await builder.build(input([prompt, plain]), fonts: fonts, tailOnly: false)
+        guard case .user(let text, _, _) = update.rows["u"]?.content else {
+            return XCTFail("Missing user message")
+        }
+        let links = text.runs.compactMap(\.link).compactMap(ChatFileURL.link)
+        XCTAssertEqual(String(text.characters), "**Keep** Read Plot  main.kt:2  and _this_")
+        XCTAssertEqual(links.map(\.path), ["guide.md", "plot.png", "main.kt"])
+        XCTAssertEqual(links.last?.line?.intValue, 2)
+        XCTAssertEqual(update.rows["p"]?.content, .user("Try `npm test` and **wait**", draft: false))
+        let titled = MarkdownPiece.userText(#"Keep ]( earlier. [Plot](<plot (2).png> "chart (new)")"#, fonts: fonts)
+        XCTAssertEqual(String(titled.characters), "Keep ]( earlier. Plot")
+        XCTAssertEqual(titled.runs.compactMap(\.link).compactMap(ChatFileURL.link).first?.path, "plot (2).png")
+    }
+
     @MainActor func testStableIDsAndReuseByIdentityAndValue() async
     {
         let user = block("u", "user", "plain **text**")

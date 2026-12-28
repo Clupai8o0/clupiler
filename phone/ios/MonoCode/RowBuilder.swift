@@ -55,7 +55,7 @@ nonisolated struct ToolRow: Equatable, Sendable {
 
 nonisolated struct ChatRow: Equatable, Sendable {
     enum Content: Equatable, Sendable {
-        case user(String, draft: Bool, files: [MessageFile] = [])
+        case user(AttributedString, draft: Bool, files: [MessageFile] = [])
         case markdown(MarkdownPiece)
         case reasoning(String?)
         case approval(ApprovalRow)
@@ -129,7 +129,7 @@ actor RowBuilder {
             let old = cache[id]
             let approvalRun = block.approval != nil && block.approval?.decided == nil ? runID : nil
             let entry: Entry
-            let sameFont = previousFonts == fonts || block.role != "assistant"
+            let sameFont = previousFonts == fonts || (block.role != "assistant" && block.role != "user")
             if let old, old.runID == approvalRun, sameFont, old.block === block || old.block == block {
                 entry = old
                 reused += 1
@@ -216,7 +216,8 @@ actor RowBuilder {
         let content: ChatRow.Content?
         switch block.role {
         case "user":
-            content = .user(block.text, draft: block.draft, files: block.attachments.map(MessageFile.init))
+            content = .user(MarkdownPiece.userText(block.text, fonts: fonts), draft: block.draft,
+                            files: block.attachments.map(MessageFile.init))
         case "system":
             content = .system(block.text, error: block.notice == "error")
         case "reasoning":

@@ -27,6 +27,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -49,9 +51,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -60,6 +64,8 @@ import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.model.FileLink
+import com.clupai.monocode.model.FilesModel
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.ReplyKey
@@ -136,15 +142,15 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId, follow)
     SideEffect { guard.seen(standing) }
 
-    ChatPage(queue.rows.isNotEmpty() || jobs.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
+    val folder = session?.let { open -> project?.let(open.meta::folder) }
+    val place = workPlace(feed.projects, machine?.id, chat.projectId, folder)
+    ChatPage(model, chat, place, queue.rows.isNotEmpty() || jobs.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
             subtitle = listOfNotNull(project?.displayName, project?.machine?.name ?: hostName).joinToString(" · "),
             running = working && away == null,
         ) {
-            val folder = session?.let { open -> project?.let(open.meta::folder) }
-            val place = workPlace(feed.projects, machine?.id, chat.projectId, folder)
             if (place != null) {
                 FolderMenu(place.rights, terminal = {
                     if (model.shows(chat)) {
@@ -224,15 +230,51 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
 }
 
+@Composable
+private fun ChatPage(
+    model: PhoneModel,
+    chat: Screen.Chat,
+    place: WorkPlace?,
+    waiting: Boolean,
+    question: Boolean,
+    content: @Composable ColumnScope.(Modifier) -> Unit,
+)
+{
+    val here = place?.takeIf { it.rights.files }
+    var files by remember(model, chat.sessionId, here?.machineId, here?.projectId, here?.cwd) {
+        mutableStateOf<FilesModel?>(null)
+    }
+    DisposableEffect(model, chat.sessionId, here?.machineId, here?.projectId, here?.cwd) {
+        onDispose { files?.close() }
+    }
+    val focus = LocalFocusManager.current
+    val open: ((FileLink) -> Unit)? = if (here == null) null else { link ->
+        if (model.shows(chat)) {
+            focus.clearFocus()
+            if (files == null) {
+                files = model.files(here.machineId, here.projectId, here.cwd, chat.sessionId)
+            }
+            files?.openLink(link)
+        }
+    }
+    val file = files?.state?.collectAsState()?.value?.file
+    Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalOpenFile provides open) {
+            ChatLayout(waiting, question, if (file == null) Modifier else Modifier.clearAndSetSemantics {}, content)
+        }
+        FileOverlay(files, file)
+    }
+}
+
 /** With a very tall keyboard the controls alone can exceed the window. Keep the field in view and let
  * the whole page scroll back to the question, with a finite viewport for each list. */
 @Composable
-private fun ChatPage(waiting: Boolean, question: Boolean, content: @Composable ColumnScope.(Modifier) -> Unit)
+private fun ChatLayout(waiting: Boolean, question: Boolean, modifier: Modifier, content: @Composable ColumnScope.(Modifier) -> Unit)
 {
     var composerHeight by remember { mutableStateOf(60.dp) }
     val density = LocalDensity.current
     BoxWithConstraints(
-        Modifier.fillMaxSize().background(Mono.Background)
+        modifier.fillMaxSize().background(Mono.Background)
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         val height = queuePageHeight(composerHeight, question, density.fontScale)

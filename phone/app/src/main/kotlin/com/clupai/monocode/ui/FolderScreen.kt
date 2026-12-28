@@ -210,7 +210,6 @@ internal fun FolderPage(
     val file = files?.file
     // Back closes what is open before it leaves the page.
     BackHandler(part == FolderPart.Files && files?.folder?.isNotEmpty() == true) { work.files?.up() }
-    BackHandler(file != null) { work.files?.closeFile() }
 
     val focus = LocalFocusManager.current
     val drags = remember(focus) { KeyboardAway(focus) }
@@ -239,7 +238,7 @@ internal fun FolderPage(
                 floating()
             }
         }
-        Over(file != null, Mono.Surface) { FileSheet(file) { work.files?.closeFile() } }
+        FileOverlay(work.files, file)
     }
 }
 

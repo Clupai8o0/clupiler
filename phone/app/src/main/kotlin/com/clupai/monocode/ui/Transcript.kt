@@ -42,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.model.MdSpan
+import com.clupai.monocode.model.fileInCode
+import com.clupai.monocode.model.parseInline
 import com.clupai.monocode.model.parseMarkdown
 import com.clupai.monocode.ui.Type.medium
 import com.clupai.monocode.ui.Type.mono
@@ -131,6 +134,17 @@ internal fun TranscriptRow(block: Block, draft: ChatDraft, canReply: (Int) -> Bo
     }
 }
 
+/** Keep literal Markdown in a prompt unless there's a link to show. */
+internal fun userSpans(text: String): List<MdSpan>
+{
+    val spans = parseInline(text)
+    return if (spans.any { it is MdSpan.Link || it is MdSpan.Code && fileInCode(it.text) != null }) {
+        spans
+    } else {
+        listOf(MdSpan.Plain(text))
+    }
+}
+
 @Composable
 private fun UserRow(block: Block, draft: ChatDraft)
 {
@@ -140,7 +154,7 @@ private fun UserRow(block: Block, draft: ChatDraft)
                 if (block.attachments.isNotEmpty()) MessageFiles(block.attachments, draft.files)
                 if (block.text.isNotEmpty()) {
                     Text(
-                        block.text,
+                        spanText(remember(block.text) { userSpans(block.text) }),
                         Modifier.background(Mono.SurfaceRaised, bubble).padding(horizontal = 16.dp, vertical = 11.dp),
                     )
                 }

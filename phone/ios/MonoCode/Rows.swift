@@ -25,8 +25,9 @@ struct TranscriptRow: View {
                     if !items.isEmpty, let files {
                         MessageFiles(items: items, draft: files)
                     }
-                    if !text.isEmpty {
-                        Text(verbatim: text)
+                    if !text.characters.isEmpty {
+                        Text(text)
+                        .tint(Mono.link)
                         .font(.body).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16)

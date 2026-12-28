@@ -76,7 +76,7 @@ struct FilesRows: View {
     }
 }
 
-/// The text of one file. The model closes it, so the last one stays on screen while the sheet slides away.
+/// Keep the last file on screen while the sheet slides away.
 struct FileSheet: View {
     @EnvironmentObject private var state: AppState
     @ObservedObject var files: Held<FilesModel, FilesState>
@@ -100,28 +100,24 @@ struct FileSheet: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                if let asset = shown?.asset {
+                    ShareLink(item: URL(filePath: asset.path)) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(Mono.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Share")
+                    .accessibilityIdentifier("file-share")
+                }
                 CloseButton { files.model?.closeFile() }
             }
             .padding(.leading, 20)
             .padding(.trailing, 14)
             .padding(.top, 14)
             .padding(.bottom, 8)
-            ScrollView {
-                if let lines = shown?.lines {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { place, line in
-                            CodeLine(number: String(place + 1), text: line, color: Mono.text)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(line.isEmpty ? "Empty line" : line)
-                        }
-                    }
-                    .padding(.vertical, 8)
-                } else if let problem = shown?.problem {
-                    PageNote(text: problem)
-                } else {
-                    PageSpinner()
-                }
-            }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .presentationBackground(Mono.surface)
         .presentationDetents([.large])
@@ -133,5 +129,70 @@ struct FileSheet: View {
         .onAppear { state.reading = true }
         .onDisappear { state.reading = false }
         .modifier(PhoneMessages(visible: true, coversChat: true))
+    }
+
+    @ViewBuilder private var content: some View {
+        if let lines = shown?.lines {
+            FileText(lines: lines, line: shown?.line?.intValue)
+        } else if let problem = shown?.problem {
+            PageNote(text: problem)
+        } else if let shown, let asset = shown.asset, let model = files.model {
+            FileViewer(asset: asset, model: model, path: shown.path).id(asset.path)
+        } else if let waiting = shown?.waiting {
+            let size = waiting.int64Value.formatted(.byteCount(style: .file, spellsOutZero: false))
+            VStack(spacing: 10) {
+                Text(verbatim: shown?.name ?? "").font(.headline).foregroundStyle(Mono.text)
+                Text(size).font(.subheadline).foregroundStyle(Mono.textMuted)
+                Button("Get file (\(size))") { files.model?.fetch() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .accessibilityIdentifier("file-get")
+                    .padding(.top, 12)
+            }
+            .multilineTextAlignment(.center)
+            .padding(32)
+        } else if let progress = shown?.progress?.floatValue {
+            ProgressView(value: progress) {
+                Text(progress, format: .percent.precision(.fractionLength(0)))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Mono.textMuted)
+            }
+            .tint(Mono.accent)
+            .padding(32)
+            .accessibilityIdentifier("file-progress")
+        } else {
+            PageSpinner().accessibilityIdentifier("file-progress")
+        }
+    }
+}
+
+private struct FileText: View
+{
+    let lines: [String]
+    let line: Int?
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lines.indices, id: \.self) { index in
+                        let text = lines[index]
+                        let marked = line == index + 1
+                        CodeLine(number: String(index + 1), text: text, color: Mono.text)
+                            .background(marked ? Mono.accent.opacity(0.14) : .clear)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(text.isEmpty ? "Empty line" : text)
+                            .accessibilityAddTraits(marked ? .isSelected : [])
+                            .id(index)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            .task {
+                await Task.yield()
+                if !Task.isCancelled, let line, lines.indices.contains(line - 1) {
+                    reader.scrollTo(line - 1, anchor: .center)
+                }
+            }
+        }
     }
 }
