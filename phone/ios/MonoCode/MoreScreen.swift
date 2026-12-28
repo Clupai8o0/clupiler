@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MoreScreen: View {
     @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var alerts: Alerts
+    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var board: FeedState
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -28,6 +30,9 @@ struct MoreScreen: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
+                alertsRow
+                    .padding(.horizontal, 20)
+                    .padding(.top, 24)
                 learn
                     .padding(.horizontal, 16)
                     .padding(.top, 24)
@@ -37,6 +42,56 @@ struct MoreScreen: View {
         .scrollIndicators(.hidden)
         .refreshable { [state] in await state.refresh() }
         .accessibilityIdentifier("more-list")
+    }
+
+    private var alertsRow: some View {
+        Group {
+            if alerts.denied {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                } label: {
+                    HStack {
+                        alertsLabel
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(Mono.textMuted)
+                    }
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(ChatButtonStyle())
+            } else {
+                HStack {
+                    alertsLabel
+                    Spacer(minLength: 0)
+                    Toggle("Alerts", isOn: Binding(get: { alerts.enabled }, set: alerts.setEnabled))
+                        .labelsHidden()
+                        .disabled(!alerts.canSend)
+                        .accessibilityIdentifier("alerts-switch")
+                }
+                .frame(minHeight: 52)
+                .accessibilityElement(children: .contain)
+            }
+        }
+        .accessibilityIdentifier("alerts-row")
+    }
+
+    private var alertsLabel: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "bell")
+                .font(.system(size: 21))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Alerts").font(.headline)
+                if alerts.denied || !alerts.canSend {
+                    Text(alerts.denied ? "Off in iPhone Settings" : "Set up on your computer first")
+                        .font(.subheadline)
+                        .foregroundStyle(Mono.textMuted)
+                }
+            }
+        }
+        .foregroundStyle(Mono.text)
+        .accessibilityElement(children: .combine)
     }
 
     private func activity(_ machine: FeedMachine) -> String

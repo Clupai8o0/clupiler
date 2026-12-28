@@ -59,7 +59,7 @@ private const val MAX_CODES = 32
 
 /** [id] is also the name of its cache folder. */
 @Serializable
-private data class SavedMachine(val id: String, val pairing: Pairing, val host: HostDescriptor? = null)
+internal data class SavedMachine(val id: String, val pairing: Pairing, val host: HostDescriptor? = null)
 {
     /** What a hub calls itself beats the name this phone gave the pairing. */
     val label: String get() = host?.name?.ifBlank { null } ?: pairing.name.ifBlank { "Machine" }
@@ -120,6 +120,7 @@ class RealPhoneModel(
         cache = DiskCache(cachePath(id))
     }
 
+    private val alerts = AlertRegistration(store, scope)
     private val board = if (chatsFirst) {
         ChatBoard(
             scope,
@@ -141,12 +142,52 @@ class RealPhoneModel(
             refused = { id -> clients.keys.filter { it != id }.forEach(::takeMachines) },
             listed = { machine, rows, reconnected ->
                 projectIcons.listed(machine.id, rows, machine.client, reconnected)
+                if (reconnected) {
+                    alerts.connected(machine, savedMachines().find { it.id == machine.id }?.environment)
+                }
             },
         )
     } else {
         null
     }
     override val feed: StateFlow<Feed> = board?.state ?: MutableStateFlow(Feed())
+    val canSendAlerts = alerts.canSend
+    val alertsEnabled: Boolean get() = alerts.enabled
+    fun watchAlerts() = alerts.watch()
+    fun setAlerts(token: String, environment: String): Boolean = alerts.set(token, environment)
+    fun alertsOff(): Boolean = alerts.off(clients.keys.toSet())
+
+    private fun savedMachines() = others + listOfNotNull(current())
+    private fun machineId(environment: String) = savedMachines().singleOrNull { it.environment == environment }?.id
+
+    fun showingAlert(machine: String, chatId: String): Boolean =
+        cacheId == machineId(machine) && openSessionId() == chatId
+
+    fun refreshAlerts(machine: String, check: (List<ChatRow>) -> Unit)
+    {
+        machineId(machine)?.let { board?.whenFresh(it, check) }
+    }
+
+    private var openingAlert: Job? = null
+
+    fun cancelAlert()
+    {
+        openingAlert?.cancel()
+        openingAlert = null
+    }
+
+    fun openAlert(machine: String, chatId: String)
+    {
+        cancelAlert()
+        openTab(Screen.Chats)
+        val id = machineId(machine) ?: return
+        openingAlert = scope.launch {
+            val chat = awaitAlert(id, chatId) ?: return@launch
+            if (machineId(machine) == id) {
+                openChat(chat)
+            }
+        }
+    }
     override val search: StateFlow<ChatSearch> = board?.search ?: MutableStateFlow(ChatSearch())
     private val home: Screen = if (chatsFirst) Screen.Chats else Screen.Projects
     /** Where back leads from an open chat or Recall. */
@@ -297,6 +338,7 @@ class RealPhoneModel(
         if (board != null) {
             scope.launch {
                 board.state.collect {
+                    alerts.keep(it.machines)
                     val first = projects.value == null
                     projects.value = board.projects(cacheId)
                     if (first && projects.value != null) {
@@ -444,6 +486,7 @@ class RealPhoneModel(
         recallModel?.pause()
         stopLoops(leaving = false)
         board?.stop()
+        alerts.keep(emptyList())
         clients.values.forEach { it.rest() }
         if (newChatDraft.isInitialized()) {
             newChatDraft.value.flush()
@@ -1018,6 +1061,11 @@ class RealPhoneModel(
     override fun openProject(project: HostProject)
     {
         dropNewSession()
+        showProject(project)
+    }
+
+    private fun showProject(project: HostProject)
+    {
         stopLoops()
         val edits = listEdits["$cacheId/list/${project.id}"].orEmpty()
         sessions.value = cache.sessions(project.id)?.let { cached ->
@@ -1080,7 +1128,8 @@ class RealPhoneModel(
             screen.value = if (from is Screen.Sessions) Screen.Projects else from
             startLoops()
         } else {
-            openProject(project)
+            // A new chat may be starting on top of this one.
+            showProject(project)
         }
         session.value = null
     }
@@ -1815,7 +1864,7 @@ class RealPhoneModel(
                     launch {
                         // Archived or deleted there, or no longer shared, such as an old chat that was unpinned.
                         live.gone.first { it }
-                        if (board?.changing(id, now.sessionId) != true) {
+                        if (board?.archiving(id, now.sessionId) != true) {
                             showNotice("This chat is no longer shared with your phone")
                         }
                         leaveChat(now)

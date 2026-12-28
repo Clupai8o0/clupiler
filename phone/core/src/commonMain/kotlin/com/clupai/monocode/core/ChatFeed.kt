@@ -45,10 +45,13 @@ class ChatFeed(
     private var job: Job? = null
     private var archiveVersion = 0
     private var listedBoot: String? = null
+    private var afterList: ((List<ChatRow>) -> Unit)? = null
     internal var listedRevision: Long? = null
         private set
     private val archiving = mutableSetOf<String>()
     private val changing = mutableMapOf<String, ChatRow>()
+    internal var archivingChat: String? = null
+        private set
     /** The chat on screen: whatever happens in it is seen. */
     private var open: String? = null
 
@@ -80,6 +83,7 @@ class ChatFeed(
                 try {
                     if (needsList) {
                         val version = archiveVersion
+                        val check = afterList
                         val answer = client.chats(current.value?.chats.orEmpty().associate { it.id to it.revision })
                         if (version != archiveVersion) {
                             continue // An older reply must not undo a confirmed change.
@@ -88,6 +92,10 @@ class ChatFeed(
                         listedBoot = answer.bootId
                         listedRevision = answer.listRevision
                         current.value = next
+                        if (check != null && check === afterList) {
+                            afterList = null
+                            check(next.chats)
+                        }
                         listed(next.projects, connection.value != Link.Online || answer.bootId != bootId)
                         bootId = answer.bootId
                         listRevision = answer.listRevision
@@ -146,8 +154,16 @@ class ChatFeed(
 
     fun stop()
     {
+        afterList = null
         job?.cancel()
         job = null
+    }
+
+    /** Only a list requested after seeing the delivered notifications can dismiss any of them. */
+    internal fun whenFresh(check: (List<ChatRow>) -> Unit)
+    {
+        afterList = check
+        refresh()
     }
 
     /** Never replay from the cache. A positive receipt updates the list only,
@@ -174,8 +190,6 @@ class ChatFeed(
         }
     }
 
-    internal fun changing(chatId: String): Boolean = chatId in changing
-
     /** A project or a search can also supply a chat outside the newest hundred. */
     internal suspend fun change(row: ChatRow, change: ChatChange): Boolean
     {
@@ -183,6 +197,9 @@ class ChatFeed(
             return false
         }
         changing[row.id] = row
+        if (change == ChatChange.Archive) {
+            archivingChat = row.id
+        }
         try {
             // Before phone receipts, sessions.update was the desktop method. It could archive and
             // stop a running chat. A relay may have supplied an environment id without a description.
@@ -211,6 +228,9 @@ class ChatFeed(
             return true
         } finally {
             changing.remove(row.id)
+            if (archivingChat == row.id) {
+                archivingChat = null
+            }
             refresh()
         }
     }

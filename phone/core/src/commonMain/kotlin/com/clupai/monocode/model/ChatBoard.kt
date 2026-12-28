@@ -274,6 +274,11 @@ internal class ChatBoard(
 
     suspend fun flush() = saves.flush()
 
+    fun whenFresh(id: String, check: (List<ChatRow>) -> Unit)
+    {
+        entries.firstOrNull { it.machine.id == id }?.feed?.whenFresh(check)
+    }
+
     fun refresh()
     {
         entries.forEach { it.feed.refresh() }
@@ -516,9 +521,9 @@ internal class ChatBoard(
         }
     }
 
-    /** Between a tap on Rename, Pin or Archive and the machine's answer. */
-    fun changing(machineId: String, chatId: String): Boolean =
-        entries.find { it.machine.id == machineId }?.feed?.changing(chatId) == true
+    /** Between a tap on Archive and the machine's answer. */
+    fun archiving(machineId: String, chatId: String): Boolean =
+        entries.find { it.machine.id == machineId }?.feed?.archivingChat == chatId
 
     fun canChange(machineId: String): Boolean =
         PhoneRight.CHAT in entries.find { it.machine.id == machineId }?.feed?.state?.value?.rights.orEmpty()

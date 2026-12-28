@@ -776,6 +776,20 @@ class ChatsFirstTest
         assertEquals("This chat is no longer shared with your phone", phone.notice.value)
     }
 
+    @Test fun aChatThatGoesKeepsTheNewChatOnTopOfIt() = withTwo { phone, first, _ ->
+        first.syncAnswer = result(snapshot())
+        phone.openTab(Screen.Projects)
+        phone.openProject(phone.feed.value.projects.single { it.project.id == "p-anvil" })
+        phone.openSession(SessionSummary("a3", "p-anvil", "Chat a3"))
+        awaitIo { phone.session.value != null }
+        phone.openNewChat(null)
+        assertTrue(phone.newSession.value != null)
+        first.syncAnswer = """{"error":"Session not found on this machine"}"""
+        phone.refresh()
+        awaitIo { phone.screen.value is Screen.Sessions }
+        assertTrue(phone.newSession.value != null)
+    }
+
     @Test fun aSearchHitThatIsGoneDoesNotLoadForever() = withTwo { phone, first, _ ->
         first.syncAnswer = """{"error":"Session not found on this machine"}"""
         phone.openChat(chat(phone, "a3")!!)

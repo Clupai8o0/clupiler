@@ -6,6 +6,7 @@ typealias LocalState<Value> = SwiftUI.State<Value>
 
 @main
 struct MonoCodeApp: App {
+    @UIApplicationDelegateAdaptor(Alerts.self) private var alerts
     @Environment(\.scenePhase) private var phase
     @LocalState private var state: AppState?
 
@@ -22,6 +23,7 @@ struct MonoCodeApp: App {
                 if let state {
                     RootView(state: state)
                         .environmentObject(state)
+                        .environmentObject(alerts)
                 } else {
                     Text("Couldn't read the pairing. Unlock this iPhone and try again.")
                         .padding(16)
@@ -35,6 +37,7 @@ struct MonoCodeApp: App {
                     state = AppState.load()
                 }
                 state?.update(phase: phase)
+                alerts.update(state, phase: phase)
             }
             .onOpenURL { url in
                 if state == nil {

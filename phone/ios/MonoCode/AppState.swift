@@ -59,9 +59,13 @@ final class AppState: ObservableObject {
     @Published private(set) var hostName: String
     @Published private(set) var machines: [PhoneMachine]
     /// The sheet that connects one more machine is up.
-    @Published var addingMachine = false
+    @Published var addingMachine = false {
+        didSet { if addingMachine { (model as? RealPhoneModel)?.cancelAlert() } }
+    }
     /// The sheet that adds a project is up.
-    @Published var addingProject = false
+    @Published var addingProject = false {
+        didSet { if addingProject { (model as? RealPhoneModel)?.cancelAlert() } }
+    }
     /// A file's text covers the page.
     @Published var reading = false
     /// Every project on this phone, with what it may do there.
@@ -261,12 +265,26 @@ final class AppState: ObservableObject {
 
     func select(_ tab: HomeTab)
     {
+        (model as? RealPhoneModel)?.cancelAlert()
         self.tab = tab
         switch tab {
         case .chats: model.openTab(tab: ScreenChats.shared)
         case .projects: model.openTab(tab: ScreenProjects.shared)
         case .more: break
         }
+    }
+
+    func prepareForAlert()
+    {
+        addingMachine = false
+        addingProject = false
+        newProject = nil
+        closeSheet()
+        extra = []
+        poppingFrom = nil
+        chatFromProject = false
+        openedRow = nil
+        tab = .chats
     }
 
     func openMachines()
@@ -278,6 +296,7 @@ final class AppState: ObservableObject {
     func open(_ page: Route)
     {
         guard poppingFrom == nil, path == path(for: model.screen.value), path.last != page else { return }
+        (model as? RealPhoneModel)?.cancelAlert()
         extra.append(page)
     }
 

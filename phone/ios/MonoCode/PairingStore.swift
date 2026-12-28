@@ -40,8 +40,13 @@ nonisolated final class PairingStore: PhoneStore {
         saved[key]
     }
 
+    var alertsEnabled: Bool { saved["alertToken"] != nil }
+
     func put(values: [String: Any]) throws
     {
+        #if PUSH_SERVICE
+        throw StoreError.unavailable
+        #else
         var next = saved
         // Kotlin's nullable map entries cross NSDictionary as NSNull.
         for (key, value) in values {
@@ -55,7 +60,9 @@ nonisolated final class PairingStore: PhoneStore {
         }
         let attributes: [String: Any] = [
             kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            // Change protection and the saved wish atomically. Never delete and re-add to switch.
+            kSecAttrAccessible as String: next["alertToken"] == nil
+                ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: try JSONEncoder().encode(next)
         ]
         // The spike used the URL as the account. Replace its item in place on the first pairing.
@@ -68,14 +75,19 @@ nonisolated final class PairingStore: PhoneStore {
             throw StoreError.unavailable
         }
         saved = next
+        #endif
     }
 
     func clear() throws
     {
+        #if PUSH_SERVICE
+        throw StoreError.unavailable
+        #else
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw StoreError.unavailable
         }
         saved.removeAll()
+        #endif
     }
 }

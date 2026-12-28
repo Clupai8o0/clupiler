@@ -14,13 +14,17 @@ targets:
     platform: iOS
     sources:
       - MonoCode
+      - Shared/AlertPayload.swift
     dependencies:
+      - target: PushService
+        embed: true
       - framework: Frameworks/MonoCore.xcframework
         embed: false
       - package: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.clupai.monocode.next
+        CODE_SIGN_ENTITLEMENTS: MonoCode.entitlements
         SWIFT_VERSION: "6.0"
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         SWIFT_APPROACHABLE_CONCURRENCY: YES
@@ -35,6 +39,7 @@ targets:
         CFBundleDisplayName: Clupiler
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIBackgroundModes: [remote-notification]
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:
@@ -52,6 +57,45 @@ targets:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+  PushService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - PushService/PushService.swift
+      - Shared/AlertPayload.swift
+      - MonoCode/PairingStore.swift
+      - MonoCode/PhoneSeal.swift
+    dependencies:
+      - framework: Frameworks/MonoCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.clupai.monocode.next.push
+        CODE_SIGN_ENTITLEMENTS: PushService.entitlements
+        SWIFT_VERSION: "6.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PUSH_SERVICE"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        DEAD_CODE_STRIPPING: YES
+        ENABLE_DEBUG_DYLIB: NO
+        # Omit local and debug symbols from the small service executable.
+        OTHER_LDFLAGS: "$(inherited) -Wl,-S,-x"
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        SUPPORTS_MACCATALYST: NO
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: 1
+    info:
+      path: PushService/Info.plist
+      properties:
+        CFBundleDisplayName: Clupiler Alerts
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PushService
   MonoCodeTests:
     type: bundle.unit-test
     platform: iOS
