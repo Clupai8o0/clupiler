@@ -20,15 +20,21 @@ export type EngineChat = Pick<LiveAgent, "id" | "cwd" | "title" | "harness"> & {
   said?: { at: number; line: string };
 };
 
-export type EngineAsk = { kind: "approval" | "question"; requestId: number; line: string };
+export type EngineAsk = {
+  kind: "approval" | "question";
+  requestId: number;
+  /** The turn that asks: request ids start over in a later one. */
+  runId: string;
+  line: string;
+};
 
 export const NO_ENGINE_CHATS: readonly EngineChat[] = Object.freeze([]);
 
-function askOf(request: HostChat["request"]): EngineAsk {
+function askOf({ request, updatedAt }: HostChat): EngineAsk {
   // Left over from a run that ended: the chat still waits, without a request.
-  if (!request) return { kind: "question", requestId: -1, line: "" };
-  const { kind, requestId } = request;
-  return { kind, requestId, line: (kind === "approval" ? request.title : request.question?.prompt) ?? "" };
+  if (!request) return { kind: "question", requestId: -1, runId: `${updatedAt}`, line: "" };
+  const { kind, requestId, runId } = request;
+  return { kind, requestId, runId, line: (kind === "approval" ? request.title : request.question?.prompt) ?? "" };
 }
 
 /** The rows of a `chats.list` answer that are this engine's own. Chats of other
@@ -55,7 +61,7 @@ export function engineChatsFrom(
       title: sessionDisplayTitle(row.title, row.harness),
       harness: row.harness,
       state: row.needsInput ? "needs" : row.status,
-      ...(row.needsInput ? { asks: askOf(row.request) } : {}),
+      ...(row.needsInput ? { asks: askOf(row) } : {}),
       ...(!row.needsInput && row.status === "idle" ? { said: { at: row.updatedAt, line: row.line ?? "" } } : {}),
     });
   }
@@ -86,7 +92,7 @@ export function sameEngineChats(a: readonly EngineChat[], b: readonly EngineChat
     return chat.id === other.id && chat.cwd === other.cwd && chat.title === other.title &&
       chat.harness === other.harness && chat.state === other.state && chat.project === other.project &&
       chat.asks?.kind === other.asks?.kind && chat.asks?.requestId === other.asks?.requestId &&
-      chat.asks?.line === other.asks?.line &&
+      chat.asks?.runId === other.asks?.runId && chat.asks?.line === other.asks?.line &&
       chat.said?.at === other.said?.at && chat.said?.line === other.said?.line;
   });
 }
@@ -113,6 +119,8 @@ export type EngineChatWork = {
   doneIds: ReadonlySet<string>;
   /** Chats waiting for the user. */
   waiting: readonly Session[];
+  /** The turn each of those chats asks in. */
+  runs: ReadonlyMap<string, string>;
   /** Tabs that show one of the chats: tab session id to chat id. */
   tabs: ReadonlyMap<string, string>;
 };
@@ -184,10 +192,13 @@ export function useEngineChatWork(
 ): EngineChatWork {
   const tabs = useEngineTabs(chats, sessions);
   const finished = useFinishedChats(chats, activeSessionId && tabs.get(activeSessionId), clearToken);
-  const waiting = useMemo(
-    () => chats.filter(({ state }) => state === "needs").map(engineChatSession),
-    [chats],
-  );
+  const { waiting, runs } = useMemo(() => {
+    const asking = chats.filter(({ state }) => state === "needs");
+    return {
+      waiting: asking.map(engineChatSession),
+      runs: new Map(asking.map(({ id, asks }) => [id, asks?.runId ?? ""])),
+    };
+  }, [chats]);
   return useMemo(() => {
     const agents: LiveAgent[] = [];
     const doneIds = new Set<string>();
@@ -202,6 +213,6 @@ export function useEngineChatWork(
         done,
       });
     }
-    return { agents, doneIds, waiting, tabs };
-  }, [chats, finished, waiting, tabs]);
+    return { agents, doneIds, waiting, runs, tabs };
+  }, [chats, finished, waiting, runs, tabs]);
 }

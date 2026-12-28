@@ -6,6 +6,7 @@ import { newSession, type Session } from "../../sessions/model/session";
 import { applyHarnessEvent } from "../../../integrations/harness/core/apply";
 import type { RuntimeView } from "../model/needsYou";
 import { resetClearedNeedsForTest } from "../model/clearedNeeds";
+import { claimSharedAlert } from "../../notifications/model/sharedAlerts";
 import { syncDockBadge } from "../../notifications/model/dockBadge";
 import { useNeedsYou, type EngineNeeds, type NeedsYouState } from "./useNeedsYou";
 
@@ -19,7 +20,13 @@ vi.mock("../../notifications/model/notifications", () => ({
   subscribeWindowFocused: () => () => {},
 }));
 vi.mock("../../notifications/model/dockBadge", () => ({ syncDockBadge: vi.fn() }));
-vi.mock("../../power/model/powerTimers", () => ({ powerTimer: () => () => {} }));
+const tick = vi.hoisted(() => ({ run: () => {} }));
+vi.mock("../../power/model/powerTimers", () => ({
+  powerTimer: (run: () => void) => {
+    tick.run = run;
+    return () => {};
+  },
+}));
 vi.mock("./runtimeViews", () => ({
   runtimeViews: () => views,
   subscribeRuntimeViews: () => () => {},
@@ -51,6 +58,8 @@ afterEach(async () => {
   alerts.here = true;
   announce.mockClear();
   resetClearedNeedsForTest();
+  localStorage.clear();
+  tick.run = () => {};
 });
 
 it("announces a live OpenCode quota error once without a session runtime", async () => {
@@ -121,8 +130,10 @@ function EngineProbe({ sessions, active, engine }: { sessions: Session[]; active
   state = useNeedsYou(sessions, active, undefined, engine);
   return null;
 }
-const showEngine = (sessions: Session[], engine: EngineNeeds, active?: string) =>
-  act(async () => root.render(createElement(EngineProbe, { sessions, engine, active })));
+const showEngine = (sessions: Session[], engine: Omit<EngineNeeds, "runs">, active?: string, run = "r") =>
+  act(async () => root.render(createElement(EngineProbe, {
+    sessions, active, engine: { ...engine, runs: new Map([["phone", run]]) },
+  })));
 
 it("alerts once per request of a phone chat and counts it on the bell, the Dock and its project", async () => {
   const phone = asks("phone", 1);
@@ -162,11 +173,35 @@ it("leaves the banner and the Dock count of a phone chat to the window that aler
   await showEngine([], { ...engine });
   expect(state.count).toBe(1);
   expect(syncDockBadge).toHaveBeenLastCalledWith(0);
-  // Taking over adds it to the Dock, and does not repeat the banner.
+  // The window that alerted closes: this one takes over its Dock count.
+  claimSharedAlert("phone|question|1|r");
   alerts.here = true;
   await showEngine([], { ...engine });
   expect(announce).not.toHaveBeenCalled();
   expect(syncDockBadge).toHaveBeenLastCalledWith(1);
-  await showEngine([], { ...engine, waiting: [asks("phone", 2)] });
+  // The same request number in a later turn is another request.
+  await showEngine([], { ...engine, waiting: [] });
+  await showEngine([], engine, undefined, "r2");
   expect(announce).toHaveBeenCalledTimes(1);
+});
+
+it("sends a request no window alerted for once it takes over, and reminds once", async () => {
+  vi.useFakeTimers();
+  try {
+    const engine = { waiting: [asks("phone", 1)], tabs: new Map<string, string>() };
+    alerts.here = false;
+    await showEngine([], engine);
+    vi.advanceTimersByTime(3_600_000);
+    tick.run();
+    expect(announce).not.toHaveBeenCalled();
+    alerts.here = true;
+    await showEngine([], { ...engine });
+    expect(announce).toHaveBeenCalledTimes(1);
+    tick.run();
+    tick.run();
+    expect(announce).toHaveBeenCalledTimes(2);
+    expect(announce).toHaveBeenLastCalledWith(engine.waiting[0], { kind: "question", requestId: 1 }, false, true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

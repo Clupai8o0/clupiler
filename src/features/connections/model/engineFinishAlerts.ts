@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { announceSessionFinished } from "../../notifications/model/notifications";
+import { claimSharedAlert } from "../../notifications/model/sharedAlerts";
 import { engineChatSession, NO_ENGINE_CHATS, type EngineChat } from "./engineChats";
 
 /** The banner (or its sound) for a turn that ended in a chat this computer's
@@ -21,6 +22,7 @@ export function useEngineFinishAlerts(
       const was = before.get(chat.id);
       // Cut off is not finished, as in the window's own chats.
       if (chat.state !== "idle" || (was !== "running" && was !== "needs")) continue;
+      if (!claimSharedAlert(`${chat.id}|finished|${chat.said?.at}`)) continue;
       void announceSessionFinished(engineChatSession(chat), chat.id === now.current.openId);
     }
   }, [chats]);

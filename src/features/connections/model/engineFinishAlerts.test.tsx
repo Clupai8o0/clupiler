@@ -27,6 +27,7 @@ const announced = () => announce.mock.calls.map(([session, visible]) => [session
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   announce.mockClear();
+  localStorage.clear();
   root = createRoot(document.createElement("div"));
 });
 afterEach(() => {

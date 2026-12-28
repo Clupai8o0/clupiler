@@ -3863,6 +3863,12 @@ function Workspace({
       setSessions((prev) => [...prev, session]);
       appendTab(tab, project);
       setActiveTabId(tab.id);
+      // The bell and search open chats of other projects: the tab strip follows.
+      const normalized = normalizeProjectPath(project);
+      if (!sameProjectPath(normalized, projectCwdRef.current)) {
+        setProjectCwd(normalized);
+        setRecents(rememberRailProject(normalized));
+      }
     },
     [activateTab, appendTab, sessionDefaults?.runtimeMode],
   );

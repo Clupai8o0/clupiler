@@ -13,6 +13,7 @@ import {
   isWindowFocused,
   subscribeWindowFocused,
 } from "../../notifications/model/notifications";
+import { claimSharedAlert } from "../../notifications/model/sharedAlerts";
 import { useAlertWindow } from "../../notifications/hooks/useAlertWindow";
 import { runtimeFor } from "../../sessions/runtime/appRuntimes";
 import { BUSY_PHASES } from "../../sessions/runtime/runtimeTypes";
@@ -52,12 +53,14 @@ import { runtimeViews, subscribeRuntimeViews } from "./runtimeViews";
 /** A failed turn or limit older than this at launch is not news: no banner. */
 const FRESH_ENDING_MS = 60_000;
 const AGAIN_TICK_MS = 15_000;
-const NO_ENGINE: EngineNeeds = { waiting: [], tabs: new Map() };
+const NO_ENGINE: EngineNeeds = { waiting: [], runs: new Map(), tabs: new Map() };
 
 /** What this computer's engine adds: the chats it runs that wait for the user,
- * and the tabs that show one of its chats (tab session id to chat id). */
+ * the turn each asks in, and the tabs that show one of its chats (tab session
+ * id to chat id). */
 export type EngineNeeds = {
   waiting: readonly Session[];
+  runs: ReadonlyMap<string, string>;
   tabs: ReadonlyMap<string, string>;
 };
 
@@ -251,10 +254,13 @@ export function useNeedsYou(
     !!activeSessionId && (id === activeSessionId || id === engine.tabs.get(activeSessionId));
   const onScreenRef = useRef(onScreen);
   onScreenRef.current = onScreen;
-  const sharedRef = useRef(sharedIds);
-  sharedRef.current = sharedIds;
-  const alertsRef = useRef(alerts);
-  alertsRef.current = alerts;
+  const elsewhere = (item: NeedsItem) => !alerts && sharedIds.has(item.sessionId);
+  /** False when another window sent this alert before. */
+  const claim = (item: NeedsItem, again = false) =>
+    !sharedIds.has(item.sessionId) ||
+    claimSharedAlert(`${item.key}|${engine.runs.get(item.sessionId)}${again ? "|again" : ""}`);
+  const sharedRef = useRef({ elsewhere, claim });
+  sharedRef.current = { elsewhere, claim };
 
   // One banner per case. A session shows one at a time: a second case
   // waits until the first clears, then gets its own banner.
@@ -277,17 +283,16 @@ export function useNeedsYou(
       cleared,
       announcedRef.current,
       (item) => {
-        if (sharedRef.current.has(item.sessionId) && alerts === undefined) return undefined;
+        // Left open: this window decides it if it takes over.
+        if (sharedRef.current.elsewhere(item)) return undefined;
         return item.kind === "approval" || item.kind === "question"
           ? item.requestId !== undefined
           : freshEnding(item, now);
       },
     );
     for (const item of due) {
-      // Decided all the same, so taking over later does not repeat it.
-      if (!alerts && sharedRef.current.has(item.sessionId)) continue;
       const session = sessionsRef.current.find((s) => s.id === item.sessionId);
-      if (!session) continue;
+      if (!session || !sharedRef.current.claim(item)) continue;
       const visible = onScreenRef.current(item.sessionId);
       if (item.kind === "approval" || item.kind === "question") {
         if (item.requestId === undefined) continue;
@@ -316,9 +321,10 @@ export function useNeedsYou(
   useEffect(() => {
     const tick = () => {
       const skip = new Set<string>();
-      if (isWindowFocused()) {
-        for (const item of liveRef.current) {
-          if (onScreenRef.current(item.sessionId)) skip.add(item.key);
+      const looking = isWindowFocused();
+      for (const item of liveRef.current) {
+        if ((looking && onScreenRef.current(item.sessionId)) || sharedRef.current.elsewhere(item)) {
+          skip.add(item.key);
         }
       }
       const due = dueAgain(
@@ -334,11 +340,10 @@ export function useNeedsYou(
         if (bannered.has(item.sessionId) || item.requestId === undefined)
           continue;
         if (item.kind !== "approval" && item.kind !== "question") continue;
-        if (!alertsRef.current && sharedRef.current.has(item.sessionId)) continue;
         const session = sessionsRef.current.find(
           (s) => s.id === item.sessionId,
         );
-        if (!session) continue;
+        if (!session || !sharedRef.current.claim(item, true)) continue;
         bannered.add(item.sessionId);
         void announceSessionNeeds(
           session,

@@ -60,14 +60,15 @@ it("clears the check when the open tab moves to the finished chat", () => {
 
 it("lists chats that wait for the user, with what they ask", () => {
   show({ chats: [
-    chat("a", "needs", { asks: { kind: "approval", requestId: 4, line: "Run ls?" } }),
-    chat("b", "needs", { asks: { kind: "question", requestId: 2, line: "" }, cwd: "/other" }),
+    chat("a", "needs", { asks: { kind: "approval", requestId: 4, runId: "r1", line: "Run ls?" } }),
+    chat("b", "needs", { asks: { kind: "question", requestId: 2, runId: "r2", line: "" }, cwd: "/other" }),
     chat("c", "running"),
   ] });
   expect(work.waiting).toMatchObject([
     { id: "a", cwd: "/repo", blocks: [{ text: "Run ls?", approval: { requestId: 4 } }] },
     { id: "b", cwd: "/other", pendingQuestion: { requestId: 2 } },
   ]);
+  expect([...work.runs]).toEqual([["a", "r1"], ["b", "r2"]]);
   expect(work.agents[1]).toMatchObject({ needsApproval: true, activity: "Waiting for you" });
   expect(work.agents[0]).toMatchObject({ needsApproval: true, done: false, activity: "Run ls?" });
   // Answering it is not finishing it.
