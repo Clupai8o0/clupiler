@@ -1,8 +1,8 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LiveAgent } from "../../sessions/model/liveAgents";
 import { sessionDisplayTitle } from "../../sessions/model/session";
 import { nextUnseenFinishedSessions } from "../../sessions/model/sessionDone";
-import { remoteRequest, remoteSessionFor } from "./connections";
+import { REMOTE_HISTORY_CHANGE, remoteRequest, remoteSessionFor } from "./connections";
 import { localFolderFor } from "./localEngineProjects";
 import type { HostChat, HostChats } from "./protocol";
 import { remoteProjectKey } from "./remoteProjects";
@@ -86,6 +86,23 @@ export type EngineChatWork = {
   needs: ReadonlyMap<string, number>;
 };
 
+/** The engine chat a tab shows. The tab can move to another chat and keep its own id. */
+function useOpenChat(tabId: string | undefined): string | undefined {
+  const [moves, setMoves] = useState(0);
+  const openId = useMemo(() => (tabId ? remoteSessionFor(tabId) : undefined), [tabId, moves]);
+  useEffect(() => {
+    if (!tabId) return;
+    const check = () => {
+      if (remoteSessionFor(tabId) !== openId) setMoves((count) => count + 1);
+    };
+    // It may have moved between the render and this effect.
+    check();
+    window.addEventListener(REMOTE_HISTORY_CHANGE, check);
+    return () => window.removeEventListener(REMOTE_HISTORY_CHANGE, check);
+  }, [tabId, openId]);
+  return openId;
+}
+
 function useFinishedChats(
   chats: readonly EngineChat[],
   openId: string | undefined,
@@ -120,11 +137,7 @@ export function useEngineChatWork(
   activeSessionId: string | undefined,
   clearToken: number,
 ): EngineChatWork {
-  // A new chat gets its id after its tab opens; the list changes with it.
-  const openId = useMemo(
-    () => (activeSessionId ? remoteSessionFor(activeSessionId) : undefined),
-    [activeSessionId, chats],
-  );
+  const openId = useOpenChat(activeSessionId);
   const finished = useFinishedChats(chats, openId, clearToken);
   return useMemo(() => {
     const agents: LiveAgent[] = [];

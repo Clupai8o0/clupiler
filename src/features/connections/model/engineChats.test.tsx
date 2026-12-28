@@ -47,6 +47,15 @@ it("marks a phone chat as working, then done until its tab is looked at", () => 
   expect(work.agents).toEqual([]);
 });
 
+it("clears the check when the open tab moves to the finished chat", () => {
+  rememberRemoteSession("tab", "a");
+  show({ active: "tab", chats: [chat("a", "idle"), chat("b", "running")] });
+  show({ chats: [chat("a", "idle"), chat("b", "idle")] });
+  expect([...work.doneIds]).toEqual(["b"]);
+  act(() => rememberRemoteSession("tab", "b"));
+  expect(work.doneIds.size).toBe(0);
+});
+
 it("counts chats that wait for the user per folder", () => {
   show({ chats: [
     chat("a", "needs", { asks: "Run ls?" }), chat("b", "needs"), chat("c", "needs", { cwd: "/other" }),
