@@ -3112,11 +3112,15 @@ function Workspace({
     unseenFinishedRef.current = nextUnseenFinishedIds;
   }
   const unseenFinishedIds = unseenFinishedRef.current;
+  // A phone chat in a tab is listed once, under the chat's own id.
   const listedFinishedIds = useMemo(
     () => engineWork.doneIds.size
-      ? new Set([...unseenFinishedIds, ...engineWork.doneIds])
+      ? new Set([
+          ...[...unseenFinishedIds].filter((id) => !engineWork.doneIds.has(engineWork.tabs.get(id) ?? "")),
+          ...engineWork.doneIds,
+        ])
       : unseenFinishedIds,
-    [unseenFinishedIds, engineWork.doneIds],
+    [unseenFinishedIds, engineWork.doneIds, engineWork.tabs],
   );
   const monoSessionIds = useMemo(
     () =>
