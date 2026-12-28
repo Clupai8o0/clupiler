@@ -1,4 +1,5 @@
 # Debug demo only. Search and change the sample chat, then archive it from the open chat.
+# No hideKeyboard: on Android it presses Back, which leaves the app. Enter ends the typing.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp:
@@ -11,7 +12,7 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - tapOn:
     id: "chat-search"
 - inputText: "Checklist"
-- hideKeyboard
+- pressKey: Enter
 - longPressOn:
     id: "chat-row-sess-3"
 - tapOn:
@@ -39,7 +40,7 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - tapOn:
     id: "chat-search"
 - inputText: "Flight"
-- hideKeyboard
+- pressKey: Enter
 - tapOn:
     id: "chat-row-sess-3"
 - assertVisible: "Flight notes"
