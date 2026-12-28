@@ -219,6 +219,17 @@ class FakePhoneModel(
 
                     > Separate sections with space and type rather than lines.
 
+                    | Screen | State | Time |
+                    |---|:---:|---:|
+                    | Pairing | **Done** | 12 min |
+                    | Projects and sessions, with search and pinned chats | In progress | 1 h 5 min |
+                    | `Theme.kt` | Done | 4 min |
+
+                    | Phone | System | Screen | Chat opens in | Notes |
+                    |---|---|---|---|---|
+                    | iPhone 17 Pro | iOS 27.3 | 6.3 inch | 80 ms | Smooth while a long answer is still being written |
+                    | Nothing Phone | Android 17 | 6.7 inch | 95 ms | See [the notes](https://monocode.dev/docs) |
+
                     ```kotlin
                     fun greet(host: String): String
                     {

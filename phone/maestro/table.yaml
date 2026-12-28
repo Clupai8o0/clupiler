@@ -1,0 +1,33 @@
+# The debug demo: a table in a reply wraps to the screen, and a wide one scrolls sideways by itself.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- tapOn:
+    id: "chat-row-sess-2"
+- extendedWaitUntil:
+    visible:
+      id: "transcript"
+    timeout: 5000
+# The question card would cover the tables.
+- tapOn: "Skip"
+- scrollUntilVisible:
+    element:
+      text: "(Phone: )?Nothing Phone"
+    direction: UP
+    centerElement: true
+- assertVisible: "(Time: )?1 h 5 min"
+- takeScreenshot: table-01
+- assertNotVisible: "(Notes: )?See the notes"
+- swipe:
+    from:
+      text: "(Chat opens in: )?95 ms"
+    direction: LEFT
+- assertVisible: "(Notes: )?See the notes"
+- waitForAnimationToEnd
+- takeScreenshot: table-02-scrolled

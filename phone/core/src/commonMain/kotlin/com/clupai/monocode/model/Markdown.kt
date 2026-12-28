@@ -10,6 +10,8 @@ sealed interface MdSpan
     data class Link(val label: String, val url: String) : MdSpan
 }
 
+enum class MdAlign { Start, Center, End }
+
 sealed interface MdBlock
 {
     data class Paragraph(val spans: List<MdSpan>) : MdBlock
@@ -19,12 +21,42 @@ sealed interface MdBlock
     data class Numbered(val n: Int, val spans: List<MdSpan>) : MdBlock
     data class Task(val depth: Int, val spans: List<MdSpan>, val checked: Boolean, val pick: String) : MdBlock
     data class Quote(val spans: List<MdSpan>) : MdBlock
+    data class Table(
+        val aligns: List<MdAlign>,
+        val header: List<List<MdSpan>>,
+        val rows: List<List<List<MdSpan>>>,
+    ) : MdBlock
+}
+
+/** Widths that fit [room] when they can: only columns wider than a common limit shrink, and none below [least]. */
+fun tableColumns(natural: List<Double>, room: Double, least: Double, most: Double): List<Double>
+{
+    val widths = natural.map { minOf(it, most).coerceAtLeast(0.0) }
+    if (widths.sum() <= room) {
+        return widths
+    }
+    var remaining = room
+    for ((i, width) in widths.sorted().withIndex()) {
+        val share = remaining / (widths.size - i)
+        if (width >= share) {
+            val limit = maxOf(0.0, least, share)
+            return widths.map { minOf(it, limit) }
+        }
+        remaining -= width
+    }
+    return widths
 }
 
 private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
 private val HEADING_LINE = Regex("""^ {0,3}(#{1,6})(?:\s+(.*))?$""")
 private val TRAILING_HASHES = Regex("""\s+#+\s*$""")
 private val QUOTE_LINE = Regex("""^ {0,3}>\s?(.*)$""")
+private val INDENTED_CODE = Regex("""^(?: {4}| {0,3}\t)""")
+private val TABLE_DELIMITER = Regex(""":?-+:?""")
+private val TABLE_BREAK = Regex("""<br(?: ?/)?>""", RegexOption.IGNORE_CASE)
+private val RULE_LINE = Regex("""^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$""")
+// The phones draw every cell of a table at once.
+private const val MOST_CELLS = 2_000
 private val LIST_LINE = Regex("""^( *)(?:[-*+]|(\d+)\.) +(.*)$""")
 private val TASK = Regex("""^\[([ xX])\]\s+(\S.*)$""")
 private val SPACE = Regex("""\s+""")
@@ -86,7 +118,9 @@ fun parseMarkdown(text: String): List<MdBlock>
         val fence = matchFenceOpen(line, parents.isNotEmpty())
         val heading = HEADING_LINE.matchEntire(line)
         val quote = QUOTE_LINE.matchEntire(line)
-        if (item != null || fence != null || heading != null || quote != null || !open || lines[i - 1].isBlank()) {
+        val otherBlock = item != null || fence != null || heading != null || quote != null
+        val table = if (otherBlock) null else matchTableStart(lines, i, parents.firstOrNull()?.indent)
+        if (otherBlock || table != null || !open || lines[i - 1].isBlank()) {
             val indent = line.indexOfFirst { !it.isWhitespace() }
             while (parents.isNotEmpty() && parents.last().indent >= indent) {
                 parents.removeLast()
@@ -146,11 +180,34 @@ fun parseMarkdown(text: String): List<MdBlock>
             continue
         }
 
+        if (table != null) {
+            val columns = table.header.size
+            // A row that stands further out than the item's own text is no longer in the list.
+            val least = parents.lastOrNull()?.let { minOf(it.indent + 2, line.indexOfFirst { c -> !c.isWhitespace() }) } ?: 0
+            val start = i
+            i += 2
+            while (i < lines.size && lines[i].isNotBlank() && !isBlockStart(lines[i], parents.isNotEmpty()) &&
+                !isRule(lines[i], parents.isNotEmpty()) && lines[i].indexOfFirst { !it.isWhitespace() } >= least) {
+                i++
+            }
+            if ((i - start).toLong() * columns > MOST_CELLS) {
+                blocks.add(MdBlock.Code(lang = null, text = lines.subList(start, i).joinToString("\n")))
+                continue
+            }
+            val rows = lines.subList((start + 2).coerceAtMost(i), i).map { row ->
+                val cells = tableCells(row, columns).map(::parseCell)
+                List(columns) { cells.getOrNull(it).orEmpty() }
+            }
+            blocks.add(MdBlock.Table(table.aligns, table.header.map(::parseCell), rows))
+            continue
+        }
+
         val paraLines = mutableListOf(line)
         i++
         while (i < lines.size) {
             val next = lines[i]
-            if (next.isBlank() || isBlockStart(next, parents.isNotEmpty())) {
+            if (next.isBlank() || isBlockStart(next, parents.isNotEmpty()) ||
+                matchTableStart(lines, i, parents.firstOrNull()?.indent) != null) {
                 break
             }
             paraLines.add(next)
@@ -220,6 +277,91 @@ private fun isFenceClose(line: String, fenceChar: Char, fenceLen: Int, indent: I
     }
     return true
 }
+
+private data class TableStart(val header: List<String>, val aligns: List<MdAlign>)
+
+private fun matchTableStart(lines: List<String>, i: Int, listIndent: Int?): TableStart?
+{
+    val line = lines[i]
+    val delimiter = lines.getOrNull(i + 1) ?: return null
+    // A lone "---" is a rule, and "Name" over "|---|" is a table of one column.
+    if (delimiter.any { it !in "|:- \t" } || ('|' !in delimiter && ':' !in delimiter)) {
+        return null
+    }
+    val unfinished = i + 1 == lines.lastIndex && '|' in line && delimiter.trimStart().startsWith('|')
+    if (!unfinished && '-' !in delimiter) {
+        return null
+    }
+    val inList = listIndent != null && line.indexOfFirst { !it.isWhitespace() } > listIndent
+    if (!inList && (INDENTED_CODE.containsMatchIn(line) || INDENTED_CODE.containsMatchIn(delimiter))) {
+        return null
+    }
+    val cells = tableCells(delimiter)
+    if (!unfinished && cells.any { !TABLE_DELIMITER.matches(it) }) {
+        return null
+    }
+    if (isRule(line, inList)) {
+        return null
+    }
+    val header = tableCells(line)
+    val count = if (unfinished) cells.count { it.isNotEmpty() } else cells.size
+    if (header.isEmpty() || count > header.size || (!unfinished && count != header.size)) {
+        return null
+    }
+    val aligns = List(header.size) { column ->
+        val marker = cells.getOrNull(column).orEmpty()
+        when {
+            marker.length < 2 || !marker.endsWith(':') -> MdAlign.Start
+            marker.startsWith(':') -> MdAlign.Center
+            else -> MdAlign.End
+        }
+    }
+    return TableStart(header, aligns)
+}
+
+private fun tableCells(line: String, limit: Int = Int.MAX_VALUE): List<String>
+{
+    val text = line.trim()
+    val cells = mutableListOf<String>()
+    var start = if (text.startsWith('|')) 1 else 0
+    var i = start
+    while (i < text.length) {
+        if (text[i] == '\\' && i + 1 < text.length && text[i + 1] in "\\|") {
+            i += 2
+            continue
+        }
+        if (text[i] == '|') {
+            cells.add(text.substring(start, i).trim())
+            if (cells.size == limit) {
+                return cells
+            }
+            start = i + 1
+        }
+        i++
+    }
+    if (start < text.length) {
+        cells.add(text.substring(start).trim())
+    }
+    return cells
+}
+
+private fun parseCell(cell: String): List<MdSpan>
+{
+    val spans = parseInline(cell.replace("\\|", "|"))
+    if ('<' !in cell) {
+        return spans
+    }
+    return spans.map {
+        when (it) {
+            is MdSpan.Plain -> MdSpan.Plain(it.text.replace(TABLE_BREAK, "\n"))
+            is MdSpan.Bold -> MdSpan.Bold(it.text.replace(TABLE_BREAK, "\n"))
+            is MdSpan.Italic -> MdSpan.Italic(it.text.replace(TABLE_BREAK, "\n"))
+            is MdSpan.Code, is MdSpan.Link -> it
+        }
+    }
+}
+
+private fun isRule(line: String, inList: Boolean): Boolean = RULE_LINE.matches(if (inList) line.trimStart() else line)
 
 private fun isBlockStart(line: String, inList: Boolean): Boolean
 {

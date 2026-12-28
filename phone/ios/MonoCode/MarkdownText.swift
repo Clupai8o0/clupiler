@@ -28,18 +28,32 @@ nonisolated enum ChatFileURL
 // sizes that SwiftUI's relative system fonts don't support until iOS 26.
 nonisolated struct RowFonts: Equatable, Sendable {
     let body: CGFloat
+    let table: CGFloat
     let headings: [CGFloat]
 
     @MainActor init(category: UIContentSizeCategory)
     {
         let traits = UITraitCollection(preferredContentSizeCategory: category)
         body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+        table = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
         headings = [
             UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traits).pointSize,
             UIFontMetrics(forTextStyle: .title3).scaledValue(for: 18, compatibleWith: traits),
             UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
         ]
     }
+}
+
+nonisolated struct MarkdownTable: Equatable, Sendable {
+    struct Cell: Equatable, Sendable {
+        var text: AttributedString
+        let label: String
+        let isHeader: Bool
+        let align: HorizontalAlignment
+    }
+
+    let columns: Int
+    var cells: [Cell]
 }
 
 nonisolated struct MarkdownPiece: Equatable, Sendable {
@@ -50,6 +64,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
         case task(depth: Int, checked: Bool, pick: String, key: String)
         case quote
         case code(language: String?)
+        case table
         case cursor
     }
 
@@ -59,6 +74,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
     var taskStreaming = false
     var separateCursor = false
     var code: [String] = []
+    var table: MarkdownTable?
 
     static func parse(_ source: String, fonts: RowFonts, blockID: String = "") -> [Self]
     {
@@ -81,8 +97,30 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
             case .code(let c):
                 Self(kind: .code(language: c.lang?.nonBlank), text: AttributedString(c.text), label: c.text,
                      code: codeChunks(c.text))
+            case .table(let t):
+                tabled(t, fonts)
             }
         }
+    }
+
+    private static func tabled(_ source: MdBlockTable, _ fonts: RowFonts) -> Self
+    {
+        let header = source.header.map { formatted(.table, $0, fonts, header: true) }
+        var cells: [MarkdownTable.Cell] = []
+        for (index, piece) in (header + source.rows.joined().map { formatted(.table, $0, fonts) }).enumerated() {
+            let column = index % header.count
+            let isHeader = index < header.count
+            // VoiceOver reads one cell at a time, so each one says its column.
+            let name = isHeader || header[column].label.isEmpty ? "" : "\(header[column].label): "
+            let align: HorizontalAlignment = switch source.aligns[column] {
+            case .start: .leading
+            case .center: .center
+            case .end: .trailing
+            }
+            cells.append(.init(text: piece.text, label: piece.label.isEmpty ? "" : name + piece.label,
+                               isHeader: isHeader, align: align))
+        }
+        return Self(kind: .table, text: "", label: "", table: MarkdownTable(columns: header.count, cells: cells))
     }
 
     // Only replace file spans. Everything around them is the prompt as it was typed.
@@ -152,19 +190,26 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
     {
         if case .code = kind {
             separateCursor = true
+        } else if let last = table?.cells.lastIndex(where: { !$0.label.isEmpty }) {
+            // The row being written has its later cells still empty.
+            table?.cells[last].text += Self.cursor
         } else if label.isEmpty {
             separateCursor = true
         } else {
-            var cursor = AttributedString(" ▍")
-            cursor.foregroundColor = Mono.textFaint
-            text += cursor
+            text += Self.cursor
         }
     }
 
-    private static func formatted(_ kind: Kind, _ spans: [any MdSpan], _ fonts: RowFonts) -> Self
+    private static var cursor: AttributedString {
+        var cursor = AttributedString(" ▍")
+        cursor.foregroundColor = Mono.textFaint
+        return cursor
+    }
+
+    private static func formatted(_ kind: Kind, _ spans: [any MdSpan], _ fonts: RowFonts, header: Bool = false) -> Self
     {
-        var size = fonts.body
-        var weight: Font.Weight = .regular
+        var size = kind == .table ? fonts.table : fonts.body
+        var weight: Font.Weight = header ? .medium : .regular
         if case .heading(let level) = kind {
             weight = .semibold
             if fonts.headings.indices.contains(level - 1) {
@@ -260,6 +305,10 @@ struct MarkdownText: View {
                 .padding(12)
                 .background(Mono.surface, in: .mono(Mono.radiusRow))
                 .overlay { RoundedRectangle(cornerRadius: Mono.radiusRow).strokeBorder(Mono.stroke) }
+            case .table:
+                if let table = piece.table {
+                    TableBox(table: table)
+                }
             case .cursor:
                 EmptyView()
             }
@@ -276,6 +325,109 @@ struct MarkdownText: View {
         Text(piece.text)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text(verbatim: piece.label))
+    }
+}
+
+private struct TableBox: View {
+    let table: MarkdownTable
+
+    var body: some View {
+        // The grid's ideal width is its narrowest, so it only scrolls when even that is too wide.
+        ViewThatFits(in: .horizontal) {
+            grid(least: 140)
+            ScrollView(.horizontal) { grid(least: 220) }
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Mono.surface, in: .mono(Mono.radiusRow))
+        .clipShape(.mono(Mono.radiusRow))
+        .overlay { RoundedRectangle(cornerRadius: Mono.radiusRow).strokeBorder(Mono.stroke) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("table")
+    }
+
+    private func grid(least: Double) -> some View
+    {
+        TableLayout(columns: table.columns, aligns: table.cells.prefix(table.columns).map(\.align), least: least) {
+            ForEach(table.cells.indices, id: \.self) { index in
+                let cell = table.cells[index]
+                Text(cell.text)
+                    .foregroundStyle(cell.isHeader ? Mono.textMuted : Mono.text)
+                    .multilineTextAlignment(cell.align == .leading ? .leading : cell.align == .center ? .center : .trailing)
+                    .accessibilityLabel(Text(verbatim: cell.label))
+                    .accessibilityAddTraits(cell.isHeader ? .isHeader : [])
+                    .accessibilityHidden(cell.label.isEmpty)
+            }
+        }
+        .lineSpacing(2)
+        .padding(12)
+    }
+}
+
+struct TableLayout: Layout {
+    static let gap: CGFloat = 16
+    static let rowGap: CGFloat = 14
+    let columns: Int
+    let aligns: [HorizontalAlignment]
+    let least: Double
+
+    struct Cache {
+        var natural: [KotlinDouble] = []
+        var width: CGFloat?
+        var widths: [CGFloat] = []
+        var heights: [CGFloat] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache
+    {
+        var natural = [CGFloat](repeating: 0, count: columns)
+        for (index, cell) in subviews.enumerated() {
+            natural[index % columns] = max(natural[index % columns], cell.sizeThatFits(.unspecified).width.rounded(.up))
+        }
+        return Cache(natural: natural.map { KotlinDouble(value: $0) })
+    }
+
+    private func measure(_ width: CGFloat, _ subviews: Subviews, _ cache: inout Cache)
+    {
+        guard cache.width != width else { return }
+        let room = max(0, width - Self.gap * CGFloat(columns - 1))
+        let widths = MarkdownKt.tableColumns(natural: cache.natural, room: room, least: least, most: 320)
+            .map { CGFloat(truncating: $0) }
+        var heights = [CGFloat](repeating: 0, count: subviews.count / columns)
+        for (index, cell) in subviews.enumerated() {
+            let size = cell.sizeThatFits(ProposedViewSize(width: widths[index % columns], height: nil))
+            heights[index / columns] = max(heights[index / columns], size.height)
+        }
+        cache.width = width
+        cache.widths = widths
+        cache.heights = heights
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize
+    {
+        measure(proposal.width ?? 0, subviews, &cache)
+        return CGSize(width: cache.widths.reduce(0, +) + Self.gap * CGFloat(columns - 1),
+                      height: cache.heights.reduce(0, +) + Self.rowGap * CGFloat(cache.heights.count - 1))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache)
+    {
+        measure(proposal.width ?? 0, subviews, &cache)
+        var y = bounds.minY
+        for (row, height) in cache.heights.enumerated() {
+            var x = bounds.minX
+            for (column, width) in cache.widths.enumerated() {
+                let (part, anchor): (CGFloat, UnitPoint) = switch aligns[column] {
+                case .center: (0.5, .top)
+                case .trailing: (1, .topTrailing)
+                default: (0, .topLeading)
+                }
+                subviews[row * columns + column].place(at: CGPoint(x: x + width * part, y: y), anchor: anchor,
+                                                       proposal: ProposedViewSize(width: width, height: height))
+                x += width + Self.gap
+            }
+            y += height + Self.rowGap
+        }
     }
 }
 

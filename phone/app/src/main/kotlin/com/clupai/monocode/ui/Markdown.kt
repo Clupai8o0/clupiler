@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,11 +25,16 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -42,19 +48,25 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.clupai.monocode.R
 import com.clupai.monocode.model.DraftPicks
 import com.clupai.monocode.model.FileLink
+import com.clupai.monocode.model.MdAlign
 import com.clupai.monocode.model.MdBlock
 import com.clupai.monocode.model.MdSpan
 import com.clupai.monocode.model.fileInCode
 import com.clupai.monocode.model.fileLink
 import com.clupai.monocode.model.pickKey
+import com.clupai.monocode.model.tableColumns
+import com.clupai.monocode.ui.Type.medium
 
 internal val LocalOpenFile = compositionLocalOf<((FileLink) -> Unit)?> { null }
 
@@ -100,6 +112,8 @@ fun MarkdownText(
                 is MdBlock.Code -> {
                     CodeBlockView(lang = block.lang, code = block.text)
                 }
+
+                is MdBlock.Table -> TableView(block, showInlineCursor)
 
                 is MdBlock.Bullet -> {
                     val indent = (block.depth * 14).dp
@@ -264,6 +278,82 @@ private fun CodeBlockView(lang: String?, code: String)
     }
 }
 
+private val tableGap = 16.dp
+private val tableRowGap = 14.dp
+private val tableLeast = 140.dp
+private val tableScrolled = 220.dp
+private val tableMost = 320.dp
+
+@Composable
+private fun TableView(table: MdBlock.Table, cursor: Boolean)
+{
+    val columns = table.header.size
+    val cells = remember(table) { table.header + table.rows.flatten() }
+    // The row being written has its later cells still empty.
+    val last = if (cursor) cells.indexOfLast { it.isNotEmpty() } else -1
+    Layout(
+        content = {
+            cells.forEachIndexed { index, spans ->
+                val head = index < columns
+                val column = index % columns
+                Text(
+                    text = spanText(spans, index == last, if (head) Mono.TextMuted else Mono.Text),
+                    style = if (head) Type.Subheadline.medium else Type.Subheadline,
+                    textAlign = when (table.aligns[column]) {
+                        MdAlign.Start -> TextAlign.Start
+                        MdAlign.Center -> TextAlign.Center
+                        MdAlign.End -> TextAlign.End
+                    },
+                    modifier = Modifier.semantics {
+                        collectionItemInfo = CollectionItemInfo(index / columns, 1, column, 1)
+                        if (head) {
+                            heading()
+                        }
+                    },
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth().clip(Mono.RowShape).background(Mono.Surface).testTag("table")
+            .semantics { collectionInfo = CollectionInfo(cells.size / columns, columns) }
+            .horizontalScroll(rememberScrollState()).padding(12.dp),
+    ) { measurables, constraints ->
+        val natural = DoubleArray(columns)
+        measurables.forEachIndexed { index, cell ->
+            val width = cell.maxIntrinsicWidth(Constraints.Infinity).toDouble()
+            natural[index % columns] = maxOf(natural[index % columns], width)
+        }
+        // A sideways scroller lets its content grow without end, but still asks for its own width.
+        val gap = tableGap.roundToPx()
+        val room = (constraints.minWidth - gap * (columns - 1)).coerceAtLeast(0)
+        val most = tableMost.toPx().toDouble()
+        val fitted = tableColumns(natural.asList(), room.toDouble(), tableLeast.toPx().toDouble(), most)
+        val widths = if (fitted.sum() <= room + 0.5) {
+            fitted
+        } else {
+            tableColumns(natural.asList(), 0.0, tableScrolled.toPx().toDouble(), most)
+        }.map { it.toInt() }
+        val placed = measurables.mapIndexed { index, cell ->
+            cell.measure(Constraints.fixedWidth(widths[index % columns]))
+        }
+        val heights = placed.chunked(columns) { row -> row.maxOf { it.height } }
+        val rowGap = tableRowGap.roundToPx()
+        layout(
+            maxOf(constraints.minWidth, widths.sum() + gap * (columns - 1)),
+            heights.sum() + rowGap * (heights.size - 1),
+        ) {
+            var y = 0
+            heights.forEachIndexed { row, height ->
+                var x = 0
+                for (column in 0 until columns) {
+                    placed[row * columns + column].placeRelative(x, y)
+                    x += widths[column] + gap
+                }
+                y += height + rowGap
+            }
+        }
+    }
+}
+
 @Composable
 internal fun spanText(spans: List<MdSpan>, cursor: Boolean = false, color: Color = Mono.Text): AnnotatedString =
     buildSpanText(spans, LocalUriHandler.current, LocalOpenFile.current, cursor, color)
@@ -314,7 +404,7 @@ internal fun buildSpanText(
                             color = if (file == null) Mono.Text else Mono.Link,
                             background = Mono.SurfaceRaised,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
+                            fontSize = 0.88.em,
                         ),
                     ) {
                         if (file != null && openFile != null) {

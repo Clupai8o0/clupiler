@@ -8,6 +8,142 @@ import org.junit.Test
 class MarkdownTest
 {
     @Test
+    fun tablesAlignColumnsAndParseInlineStylesWithoutOuterPipes()
+    {
+        val text = "**A** | B | C | D\n:- | :--: | --: | -\nx | *y* | `z` | [docs](a.md)"
+        val table = parseMarkdown(text).single() as MdBlock.Table
+        assertEquals(listOf(MdAlign.Start, MdAlign.Center, MdAlign.End, MdAlign.Start), table.aligns)
+        assertEquals(listOf(MdSpan.Bold("A"), MdSpan.Plain("B"), MdSpan.Plain("C"), MdSpan.Plain("D")),
+            table.header.map { it.single() })
+        assertEquals(listOf(MdSpan.Plain("x"), MdSpan.Italic("y"), MdSpan.Code("z"), MdSpan.Link("docs", "a.md")),
+            table.rows.single().map { it.single() })
+    }
+
+    @Test
+    fun onlyUnescapedPipesSplitCellsEvenInCode()
+    {
+        val table = parseMarkdown("| A\\|B | C |\n|-|-|\n| `a\\|b` | c\\|\n`x|y`").single() as MdBlock.Table
+        assertEquals(listOf(MdSpan.Plain("A|B")), table.header.first())
+        assertEquals(listOf(listOf(MdSpan.Code("a|b")), listOf(MdSpan.Plain("c|"))), table.rows.first())
+        assertEquals(listOf(listOf(MdSpan.Plain("`x")), listOf(MdSpan.Plain("y`"))), table.rows.last())
+    }
+
+    @Test
+    fun tableRowsArePaddedOrTrimmedToTheHeader()
+    {
+        val table = parseMarkdown("A|B|C\n-|-|-\nsolo\n| x | y |\n1||3|4").single() as MdBlock.Table
+        assertEquals(listOf(
+            listOf(parseInline("solo"), emptyList(), emptyList()),
+            listOf(parseInline("x"), parseInline("y"), emptyList()),
+            listOf(parseInline("1"), emptyList(), parseInline("3")),
+        ), table.rows)
+    }
+
+    @Test
+    fun tableBreaksApplyOnlyToTextSpans()
+    {
+        val text = "|a<BR>b|**c<br/>d**|\n|-|-|\n_e<Br />f_ | `g<br>h` [i<br>j](url)"
+        val table = parseMarkdown(text).single() as MdBlock.Table
+        assertEquals(listOf(listOf(MdSpan.Plain("a\nb")), listOf(MdSpan.Bold("c\nd"))), table.header)
+        assertEquals(listOf(listOf(MdSpan.Italic("e\nf")),
+            listOf(MdSpan.Code("g<br>h"), MdSpan.Plain(" "), MdSpan.Link("i<br>j", "url"))), table.rows.single())
+    }
+
+    @Test
+    fun proseRulesAndInvalidDelimitersStayParagraphs()
+    {
+        for (text in listOf("a - b | c", "A|B\nx|y", "A|B\n---", "|A|\n---", "A|B\n-|-|-",
+            "A|B\n|-|\n", "A|B\n|--|:\n", "A|B\n|--|x", "A|B\n|--|-|-", "A|B\n|--|-|:",
+            "    A|B\n-|-", "A|B\n    -|-", "\tA|B\n-|-", "A|B\n \t-|-")) {
+            assertEquals(text, listOf(MdBlock.Paragraph(parseInline(text.trimEnd()))), parseMarkdown(text))
+        }
+        assertTrue(parseMarkdown("   A|B\n   -|-").single() is MdBlock.Table)
+    }
+
+    @Test
+    fun blockOpenersAndFencedPipesCannotStartTables()
+    {
+        for (line in listOf("- A|B", "1. A|B", "> A|B", "# A|B", "~~~A|B")) {
+            assertTrue(parseMarkdown("$line\n-|-").none { it is MdBlock.Table })
+        }
+        val code = "| A | B |\n| - | - |\n| x | y |"
+        assertEquals(MdBlock.Code("md", code), parseMarkdown("```md\n$code\n```").single())
+    }
+
+    @Test
+    fun tablesKeepOnlyLessIndentedListParentsAndLeaveTaskLabelsAlone()
+    {
+        val blocks = parseMarkdown("- Pick?\n  - [ ] Ship\n    A|B\n    -|-\n    a|b\n  - [ ] Wait")
+        assertEquals(MdBlock.Task(1, parseInline("Ship"), false, "Pick? Ship"), blocks[1])
+        assertTrue(blocks[2] is MdBlock.Table)
+        assertEquals("Pick? Wait", (blocks.last() as MdBlock.Task).pick)
+        val after = parseMarkdown("- [ ] Old\nA|B\n-|-\n  - [ ] New")
+        assertEquals(listOf("Old", "New"), after.filterIsInstance<MdBlock.Task>().map { it.pick })
+        assertTrue(after[1] is MdBlock.Table)
+        assertTrue(parseMarkdown("- Old\nA|B\n    -|-\n").none { it is MdBlock.Table })
+    }
+
+    @Test
+    fun streamingTableKeepsPipesOutOfParagraphsFromTheFirstDelimiterCharacter()
+    {
+        val text = "| A | B | C |\n| :-: | --: | - |\n| x | y | z |\n| `a\\|b` |"
+        for (end in 0..text.length) {
+            val blocks = parseMarkdown(text.take(end))
+            if (end > text.indexOf('\n') + 1) {
+                assertTrue("prefix $end", blocks.single() is MdBlock.Table)
+            }
+        }
+        val partial = parseMarkdown("A|B|C\n|:-:|-:").single() as MdBlock.Table
+        assertEquals(listOf(MdAlign.Center, MdAlign.End, MdAlign.Start), partial.aligns)
+        assertTrue(partial.rows.isEmpty())
+        val empty = parseMarkdown("A|B\n| |").single() as MdBlock.Table
+        assertEquals(listOf(MdAlign.Start, MdAlign.Start), empty.aligns)
+        val second = parseMarkdown("A|B\n| |-:").single() as MdBlock.Table
+        assertEquals(listOf(MdAlign.Start, MdAlign.End), second.aligns)
+        assertTrue(parseMarkdown("A|B\n| |-:\n").single() is MdBlock.Paragraph)
+    }
+
+    @Test
+    fun longTablesAndPipeParagraphsStayLinear()
+    {
+        val rows = "| a | b |\n".repeat(2_000)
+        val pipes = "|||||\n".repeat(2_000)
+        val start = System.nanoTime()
+        assertEquals(900, (parseMarkdown("A|B\n-|-\n${rows.take(900 * 10)}").single() as MdBlock.Table).rows.size)
+        // Too many cells to draw at once: every line stays, as text.
+        assertEquals("A|B\n-|-\n${rows.trimEnd()}", (parseMarkdown("A|B\n-|-\n$rows").single() as MdBlock.Code).text)
+        val wide = "|a".repeat(1_000)
+        assertTrue(parseMarkdown("$wide\n${"|-".repeat(1_000)}\n${"x\n".repeat(1_000)}").single() is MdBlock.Code)
+        assertTrue(parseMarkdown(pipes).single() is MdBlock.Paragraph)
+        assertTrue(System.nanoTime() - start < 500_000_000L)
+    }
+
+    @Test
+    fun tableColumnsCapThenShrinkOnlyWideColumnsUnlessScrolling()
+    {
+        val widths = listOf(20.0, 90.0, 50.0)
+        assertEquals(widths, tableColumns(widths, 160.0, 30.0, 100.0))
+        assertEquals(listOf(20.0, 60.0, 50.0), tableColumns(widths, 130.0, 30.0, 100.0))
+        assertEquals(listOf(20.0, 40.0, 40.0), tableColumns(widths, 100.0, 30.0, 100.0))
+        assertEquals(listOf(20.0, 30.0, 30.0), tableColumns(widths, 60.0, 30.0, 100.0))
+        assertEquals(listOf(20.0, 45.0, 45.0), tableColumns(widths, 120.0, 30.0, 45.0))
+        assertEquals(listOf(0.0), tableColumns(listOf(-1.0), 10.0, 0.0, 100.0))
+        assertTrue(tableColumns(emptyList(), 0.0, 30.0, 100.0).isEmpty())
+    }
+
+    @Test
+    fun tableStartsOnTheHeaderLineAndStopsAtTheNextBlock()
+    {
+        val intro = MdBlock.Paragraph(listOf(MdSpan.Plain("First\nSecond")))
+        for (end in listOf("# Next", "- Next", "\nNext", "> Next", "~~~\nNext\n~~~")) {
+            val blocks = parseMarkdown("First\nSecond\nA | B\n---|---\nx | y\n$end")
+            assertEquals(intro, blocks.first())
+            assertEquals(3, blocks.size)
+            assertEquals(parseMarkdown(end).single(), blocks.last())
+        }
+    }
+
+    @Test
     fun picturesAndAngleDestinationsAreLinks()
     {
         assertEquals(listOf(
@@ -364,5 +500,37 @@ class MarkdownTest
             ),
             blocks,
         )
+    }
+
+    @Test
+    fun aRuleOrTheEndOfTheListItemEndsATable()
+    {
+        for (rule in listOf("---", "***", " _ _ _ ")) {
+            val blocks = parseMarkdown("A|B\n-|-\nx|y\n$rule\nKeep | all | this")
+            assertEquals(1, (blocks.first() as MdBlock.Table).rows.size)
+            assertEquals(listOf(MdSpan.Plain("$rule\nKeep | all | this")), (blocks.last() as MdBlock.Paragraph).spans)
+        }
+        for (outside in listOf("Outside | text | retained", " Outside | text | retained")) {
+            val list = parseMarkdown("- Item\n  A|B\n  -|-\n  1|2\n$outside")
+            assertEquals(1, (list[1] as MdBlock.Table).rows.size)
+            assertEquals(MdBlock.Paragraph(parseInline(outside)), list.last())
+        }
+        val nested = parseMarkdown("- Item\n    A|B\n    -|-\n    x|y\n    ---\n    keep|all|three")
+        assertEquals(1, (nested[1] as MdBlock.Table).rows.size)
+        assertTrue((nested.last() as MdBlock.Paragraph).spans.toString().contains("three"))
+        assertTrue(parseMarkdown("---\n|---|\nkeep|this").none { it is MdBlock.Table })
+    }
+
+    @Test
+    fun aTableOfOneColumnNeedsNoPipeInItsHeader()
+    {
+        for (text in listOf("Name\n|---|\nAlice", "| Name |\n---:\n| Alice |", "Name\n:--\nAlice")) {
+            val table = parseMarkdown(text).single() as MdBlock.Table
+            assertEquals(listOf(listOf(MdSpan.Plain("Name"))), table.header)
+            assertEquals(listOf(listOf(listOf(MdSpan.Plain("Alice")))), table.rows)
+        }
+        for (text in listOf("Name\n---\nAlice", "Name\n|", "Name\n:", "Two words\n|---|---|\nx")) {
+            assertTrue(text, parseMarkdown(text).none { it is MdBlock.Table })
+        }
     }
 }

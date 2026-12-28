@@ -67,4 +67,50 @@ nonisolated final class MarkdownTests: XCTestCase {
         let literal = "Compute 2 * 3 * 4 and keep foo_bar_baz intact."
         XCTAssertEqual(parse(literal).first?.label, literal)
     }
+
+    @MainActor func testTableCellsNameTheirColumnAndTheCursorSitsInTheLastFilledOne() throws
+    {
+        var piece = try XCTUnwrap(parse("| Name | Time |\n|---|--:|\n| **Ship** `it` | 4 min |\n| [Docs](https://example.com) |").first)
+        XCTAssertEqual(piece.kind, .table)
+        let table = try XCTUnwrap(piece.table)
+        XCTAssertEqual(table.columns, 2)
+        XCTAssertEqual(table.cells.map(\.label), ["Name", "Time", "Name: Ship  it ", "Time: 4 min", "Name: Docs", ""])
+        XCTAssertEqual(table.cells.map(\.isHeader), [true, true, false, false, false, false])
+        XCTAssertEqual(table.cells.prefix(2).map(\.align), [.leading, .trailing])
+        XCTAssertEqual(table.cells[4].text.runs.compactMap(\.link).map(\.absoluteString), ["https://example.com"])
+        piece.addCursor()
+        XCTAssertFalse(piece.separateCursor)
+        XCTAssertEqual(piece.table?.cells.map { String($0.text.characters).hasSuffix("▍") },
+                       [false, false, false, false, true, false])
+    }
+
+    @MainActor func testATableWrapsToTheRoomAndOnlyAWideOneScrolls() throws
+    {
+        let long = String(repeating: "several words ", count: 20)
+        func size(_ source: String) throws -> CGSize
+        {
+            let piece = try XCTUnwrap(parse(source).first)
+            let host = UIHostingController(rootView: MarkdownText(piece: piece) { _, _, _ in })
+            return host.sizeThatFits(in: CGSize(width: 361, height: CGFloat.greatestFiniteMagnitude))
+        }
+        let short = try size("| a | b |\n|---|---|\n| one | two |")
+        let wrapped = try size("| a | b |\n|---|---|\n| \(long) | two |")
+        let wide = try size("| a | b | c | d |\n|---|---|---|---|\n| \(long) | \(long) | \(long) | \(long) |")
+        XCTAssertLessThan(short.height, 90)
+        XCTAssertGreaterThan(wrapped.height, short.height + 60)
+        XCTAssertGreaterThan(wide.height, wrapped.height)
+        for size in [short, wrapped, wide] { XCTAssertEqual(size.width, 361, accuracy: 0.5) }
+    }
+
+    @MainActor func testALongTableIsQuickToLayOut() throws
+    {
+        let rows = (1...100).map { "| Row \($0) | Done | \($0) min | Some words that go on past one line of the phone |" }
+        let piece = try XCTUnwrap(parse((["| Name | State | Time | Notes |", "|---|---|--:|---|"] + rows).joined(separator: "\n")).first)
+        let began = CACurrentMediaTime()
+        let host = UIHostingController(rootView: MarkdownText(piece: piece) { _, _, _ in })
+        let size = host.sizeThatFits(in: CGSize(width: 361, height: CGFloat.greatestFiniteMagnitude))
+        let took = CACurrentMediaTime() - began
+        print("SPEED table100 \(Int(took * 1000)) ms, height \(size.height)")
+        XCTAssertLessThan(took, 1)
+    }
 }
