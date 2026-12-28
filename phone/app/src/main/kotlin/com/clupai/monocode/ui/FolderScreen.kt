@@ -129,7 +129,7 @@ internal class FolderWork(val changes: ChangesModel?, val files: FilesModel?)
 internal fun rememberFolderWork(model: PhoneModel, machineId: String, projectId: String, cwd: String?): FolderWork
 {
     val work = remember(model, machineId, projectId, cwd) {
-        FolderWork(model.changes(machineId, projectId, cwd), model.files(machineId, projectId, cwd))
+        FolderWork(model.changes(machineId, projectId, cwd), model.files(machineId, projectId, cwd, null))
     }
     DisposableEffect(work) {
         onDispose { work.close() }

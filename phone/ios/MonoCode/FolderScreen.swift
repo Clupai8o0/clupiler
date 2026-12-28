@@ -73,7 +73,7 @@ struct FolderScreen: View {
         self.place = place
         _part = LocalState(initialValue: part)
         _changes = StateObject(wrappedValue: Held(model.changes(machineId: place.machineId, projectId: place.projectId, cwd: place.cwd)))
-        _files = StateObject(wrappedValue: Held(model.files(machineId: place.machineId, projectId: place.projectId, cwd: place.cwd)))
+        _files = StateObject(wrappedValue: Held(model.files(machineId: place.machineId, projectId: place.projectId, cwd: place.cwd, sessionId: nil)))
     }
 
     var body: some View {

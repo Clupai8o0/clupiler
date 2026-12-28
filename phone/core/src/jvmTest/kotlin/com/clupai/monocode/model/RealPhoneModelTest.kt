@@ -3,6 +3,7 @@ package com.clupai.monocode.model
 import com.clupai.monocode.core.DESCRIPTOR
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.DiskCache
+import com.clupai.monocode.core.HostFile
 import com.clupai.monocode.core.MODEL_CATALOG
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.HostJson
@@ -310,7 +311,60 @@ class RealPhoneModelTest
 
     private fun restart() = RealPhoneModel(store, folder.root.path)
 
+    @Test fun aRestoredMachineOpensAssetsAndRemovesOnlyAbandonedCopies() = withChat { _, server ->
+        val id = store.get("cacheId")!!
+        val old = File(folder.root, "$id/files/leftover/key/a.pdf")
+        old.parentFile.mkdirs()
+        old.writeText("old")
+        val modern = DESCRIPTOR.replace("sessions", "files.asset")
+        // The phone paired before the machine gained files.asset.
+        assertFalse("files.asset" in store.get("host")!!)
+        server.enqueue(MockResponse().setBody(result(modern)))
+        server.enqueue(MockResponse().setBody(result("""
+            {"path":"a.pdf","name":"a.pdf","kind":"pdf","mime":"application/pdf",
+             "size":0,"offset":0,"data":"","stamp":"1"}
+        """)))
+        val phone = restart()
+        val files = phone.files(id, "p", null, null)!!
+        files.open(HostFile("a.pdf", "a.pdf"))
+        awaitIo { files.state.value.file?.asset != null && !old.exists() }
+        val asset = files.state.value.file!!.asset!!
+        assertEquals(AssetKind.Pdf, asset.kind)
+        val copy = File(asset.path)
+        assertTrue(copy.isFile && copy.length() == 0L)
+        assertEquals(File(folder.root, "$id/files"), copy.parentFile.parentFile.parentFile)
+        server.takeRequest()
+        server.takeRequest()
+        val request = parseObject(server.takeRequest().body.readUtf8())
+        assertEquals("files.asset", request.text("method"))
+        assertFalse("sessionId" in request.params())
+        files.close()
+    }
+
     private fun draftFile() = File(folder.root, store.get("cacheId")!! + "/drafts.json")
+
+    @Test fun unpairCancelsAnOpenFileBeforeForgettingItsCache() = withChat { phone, server ->
+        val id = store.get("cacheId")!!
+        server.enqueue(MockResponse().setBody(result(DESCRIPTOR.replace("sessions", "files.asset"))))
+        server.enqueue(MockResponse().setBody(result("""
+            {"path":"a.pdf","name":"a.pdf","kind":"pdf","mime":"application/pdf",
+             "size":6,"offset":3,"data":"YWJj","stamp":"1"}
+        """)))
+        server.enqueue(MockResponse().setBody(result("""
+            {"path":"a.pdf","name":"a.pdf","kind":"pdf","mime":"application/pdf",
+             "size":6,"offset":6,"data":"YWJj","stamp":"1"}
+        """)).setBodyDelay(400, TimeUnit.MILLISECONDS))
+        val files = phone.files(id, "p", null, "s")!!
+        files.openLink(FileLink("a.pdf"))
+        awaitIo { server.requestCount == 4 }
+        phone.unpair()
+        awaitIo { phone.screen.value == Screen.Pair && !File(folder.root, id).exists() }
+        delay(500)
+        drain()
+        assertNull(files.state.value.file?.asset)
+        assertNull(files.state.value.file?.problem)
+        assertFalse(File(folder.root, id).exists())
+    }
 
     private suspend fun pauseAndWait(phone: RealPhoneModel)
     {

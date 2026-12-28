@@ -1,20 +1,40 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.AssetPart
+import com.clupai.monocode.core.AssetRequest
+import com.clupai.monocode.core.FileCache
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostFile
+import com.clupai.monocode.core.MAX_FILE_BYTES
 import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.files
+import com.clupai.monocode.core.readCacheFile
 import com.clupai.monocode.core.readFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.io.IOException
+import kotlinx.io.files.Path
 
 data class FilesState(
     /** The folder on screen, from the project's own. That one is "". */
@@ -26,17 +46,52 @@ data class FilesState(
     val file: FileView? = null,
 )
 
-/** A file on screen. Without [lines] and [problem] it is on its way. */
-data class FileView(val path: String, val lines: List<String>? = null, val problem: String? = null)
+enum class AssetKind
+{
+    Image, Pdf, Html, Video, Audio, Other
+}
+
+/** [path] is the phone's copy, with the file's own name and extension. */
+data class FileAsset(val path: String, val kind: AssetKind, val mime: String, val size: Long)
+
+data class FileView(
+    val path: String,
+    val lines: List<String>? = null,
+    val problem: String? = null,
+    val asset: FileAsset? = null,
+    /** 0..1 while it is on its way, null before the first part. */
+    val progress: Float? = null,
+    /** Size of a file waiting for [FilesModel.fetch]. */
+    val waiting: Long? = null,
+    /** 1-based line a link pointed at. */
+    val line: Int? = null,
+)
 {
     val name: String get() = path.substringAfterLast('/')
 }
 
-/** The files of a project's folder or of a chat's own copy of it, one folder at a time. Main thread only. */
+private fun AssetPart.asset(copy: Path): FileAsset
+{
+    val type = when (kind) {
+        "image" -> AssetKind.Image
+        "pdf" -> AssetKind.Pdf
+        "html" -> AssetKind.Html
+        "video" -> AssetKind.Video
+        "audio" -> AssetKind.Audio
+        else -> AssetKind.Other
+    }
+    return FileAsset(copy.toString(), type, mime, size)
+}
+
+private fun lines(text: String) = text.removeSuffix("\n").split('\n').map { shownLine(it.removeSuffix("\r")) }
+
+/** The project's folder or a chat's own copy. Main thread except for [sibling]. */
 class FilesModel internal constructor(
     private val host: HostClient,
     parent: CoroutineScope,
     private val folder: WorkFolder,
+    private val sessionId: String? = null,
+    private val cache: FileCache? = null,
 )
 {
     private val job = Job(parent.coroutineContext[Job])
@@ -46,32 +101,141 @@ class FilesModel internal constructor(
     /** Folders seen before are there at once, then read again. */
     private val seen = mutableMapOf<String, List<HostFile>>()
     private var listing: Job? = null
-    private var reading: Job? = null
+    private var reading: CoroutineScope? = null
+    private var waiting: CompletableDeferred<Unit>? = null
+    private var supportsAssets: Boolean? = null
+    // Bound the number of first parts a page with many images can hold at once.
+    private val resources = Semaphore(4)
+
+    init {
+        // Wait for in-flight writers to leave their temporary files before removing the folder.
+        if (cache != null) {
+            parent.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    job.join()
+                    cache.close()
+                }
+            }
+        }
+    }
 
     fun load() = show(current.value.folder)
 
     fun open(entry: HostFile)
     {
         if (entry.isDir) {
+            closeFile()
             show(entry.path)
             return
         }
+        read(FileView(entry.path), fromChat = false)
+    }
+
+    fun openLink(link: FileLink) = read(FileView(link.path, line = link.line), fromChat = true)
+
+    // Pairings can predate an upgrade. Ask once when this screen first opens a file.
+    private suspend fun hasAssets(): Boolean = supportsAssets
+        ?: ("files.asset" in host.describe().capabilities).also { supportsAssets = it }
+
+    private fun read(view: FileView, fromChat: Boolean)
+    {
         reading?.cancel()
-        current.update { it.copy(file = FileView(entry.path)) }
-        reading = scope.launch {
-            val view = try {
-                val text = host.readFile(folder, entry.path)
-                FileView(entry.path, text.removeSuffix("\n").split('\n').map { shownLine(it.removeSuffix("\r")) })
+        waiting = null
+        current.update { it.copy(file = view) }
+        val page = scope + Job(job)
+        reading = page
+        page.launch {
+            val result = try {
+                when {
+                    cache != null && hasAssets() -> readAsset(view, cache)
+                    fromChat -> view.copy(problem = "Update MonoCode on your computer to open this")
+                    else -> view.copy(lines = lines(host.readFile(folder, view.path)))
+                }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: HostError) {
-                FileView(entry.path, problem = inWords(error))
+                view.copy(problem = inWords(error))
+            } catch (_: IOException) {
+                view.copy(problem = "Couldn't open this file. Check the space on your phone and try again.")
+            } catch (_: Exception) {
+                view.copy(problem = "Couldn't open this file. Try again.")
             }
-            current.update { it.copy(file = view) }
+            ensureActive()
+            current.update { it.copy(file = result) }
+        }
+    }
+
+    private suspend fun readAsset(view: FileView, cache: FileCache): FileView
+    {
+        val request = AssetRequest(host, folder, view.path, sessionId)
+        val first = withContext(Dispatchers.IO) { request.part() }
+        val file = view.copy(path = first.path)
+        if (first.kind == "text" && first.size > 1024 * 1024) {
+            return file.copy(problem = "This file is too long to show here")
+        }
+        if (first.kind == "other") {
+            val gate = CompletableDeferred<Unit>()
+            waiting = gate
+            current.update { it.copy(file = file.copy(waiting = first.size)) }
+            gate.await()
+            waiting = null
+        }
+        current.update { it.copy(file = file.copy(progress = first.progress)) }
+        return withContext(Dispatchers.IO) {
+            val copy = cache.copy(request, first) { progress ->
+                current.update { if (isActive) it.copy(file = file.copy(progress = progress)) else it }
+            }
+            if (first.kind == "text") {
+                file.copy(lines = lines(checkNotNull(readCacheFile(copy))))
+            } else {
+                file.copy(asset = first.asset(copy))
+            }
+        }
+    }
+
+    fun fetch()
+    {
+        waiting?.complete(Unit)
+    }
+
+    /** The web view may ask on any thread. Both the caller and the page can cancel a request. */
+    suspend fun sibling(reference: String): FileAsset? = withContext(scope.coroutineContext.minusKey(Job)) {
+        val page = reading ?: return@withContext null
+        val view = current.value.file ?: return@withContext null
+        val asset = view.asset ?: return@withContext null
+        if (asset.kind != AssetKind.Html || cache == null) {
+            return@withContext null
+        }
+        val path = siblingPath(view.path, reference) ?: return@withContext null
+        resources.withPermit {
+            val task = page.async(Dispatchers.IO) {
+                try {
+                    val request = AssetRequest(host, folder, path, sessionId)
+                    val first = request.part()
+                    if (first.size > MAX_FILE_BYTES) {
+                        return@async null
+                    }
+                    first.asset(cache.copy(request, first, keep = asset.path))
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            try {
+                task.await()?.takeIf { reading === page }
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                null
+            } finally {
+                task.cancel()
+            }
         }
     }
 
     fun closeFile()
     {
         reading?.cancel()
+        reading = null
+        waiting = null
         current.update { it.copy(file = null) }
     }
 
@@ -86,6 +250,7 @@ class FilesModel internal constructor(
 
     fun close()
     {
+        closeFile()
         job.cancel()
     }
 

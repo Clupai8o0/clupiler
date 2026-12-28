@@ -2,6 +2,7 @@ package com.clupai.monocode.model
 
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.DiskCache
+import com.clupai.monocode.core.FileCache
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostError
@@ -40,7 +41,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
 import kotlinx.serialization.Serializable
@@ -86,6 +89,7 @@ class RealPhoneModel(
      * a folder only appears through a write, so a prune can never race a write or delete the current folder.
      */
     private val cacheThread = Dispatchers.IO.limitedParallelism(1)
+    private val oldFilesRemoved: Job
     private val saves = LatestSaves(scope)
     internal val projectIcons = ProjectIcons(scope, cacheThread, IconCache(Path(this.cacheRoot, ICONS)))
     override val icons = projectIcons.icons
@@ -142,6 +146,7 @@ class RealPhoneModel(
     private var under = home
     /** One per machine, so its list and its open chat share a connection. */
     private val clients = mutableMapOf<String, HostClient>()
+    private val fileJobs = mutableMapOf<String, Job>()
 
     /** The machines that aren't on screen. The one that is lives in [pairing], [host] and [cacheId]. */
     private var others = emptyList<SavedMachine>()
@@ -276,6 +281,12 @@ class RealPhoneModel(
             screen.value = home
         }
         showMachines()
+        val savedIds = kept
+        oldFilesRemoved = scope.launch(cacheThread) {
+            for (id in savedIds) {
+                runCatching { deleteContents(Path(this@RealPhoneModel.cacheRoot, id, "files")) }
+            }
+        }
         if (board != null) {
             scope.launch {
                 board.state.collect {
@@ -379,7 +390,10 @@ class RealPhoneModel(
     /** Deletes every cache folder (and any file from older builds) that belongs to no machine. */
     private fun pruneCaches()
     {
+        val forgotten = (fileJobs.keys - kept).mapNotNull { fileJobs.remove(it) }
+        forgotten.forEach { it.cancel() }
         scope.launch {
+            forgotten.joinAll()
             withContext(cacheThread) {
                 runCatching {
                     val folders = kept + NEW_CHAT
@@ -1539,8 +1553,13 @@ class RealPhoneModel(
         }
     }
 
-    override fun files(machineId: String, projectId: String, cwd: String?): FilesModel? =
-        clients[machineId]?.let { FilesModel(it, scope, WorkFolder(projectId, cwd)) }
+    override fun files(machineId: String, projectId: String, cwd: String?, sessionId: String?): FilesModel?
+    {
+        val client = clients[machineId] ?: return null
+        val files = FileCache(Path(cacheRoot, machineId), oldFilesRemoved)
+        val job = fileJobs.getOrPut(machineId) { SupervisorJob(scope.coroutineContext[Job]) }
+        return FilesModel(client, scope + job, WorkFolder(projectId, cwd), sessionId, files)
+    }
 
     override fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel? =
         clients[machineId]?.let { TerminalModel(it, scope, WorkFolder(projectId, cwd), awake) { said -> notice.value = said } }

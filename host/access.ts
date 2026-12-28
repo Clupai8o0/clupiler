@@ -37,6 +37,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "sync.put": "chat",
 
   "files.read": "files",
+  "files.asset": "files",
   "files.list": "files",
   "files.index": "files",
   "files.search": "files",

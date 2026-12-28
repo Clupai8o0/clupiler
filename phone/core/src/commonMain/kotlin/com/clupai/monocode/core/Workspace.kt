@@ -130,7 +130,7 @@ internal data class TerminalOutput(
     val skipped: Boolean = false,
 )
 
-private suspend fun <T> HostClient.ask(
+internal suspend fun <T> HostClient.ask(
     method: String,
     answer: KSerializer<T>,
     folder: WorkFolder? = null,

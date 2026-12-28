@@ -25,7 +25,7 @@ data class RemoteAttachment(val id: String, val name: String, val mimeType: Stri
 @Serializable
 internal data class AttachmentPart(val offset: Long, val size: Long? = null, val data: String? = null)
 
-private val HostClient.partBytes: Int get() = if (pairing.relay == null) 512 * 1024 else 128 * 1024
+internal val HostClient.partBytes: Int get() = if (pairing.relay == null) 512 * 1024 else 128 * 1024
 
 internal suspend fun HostClient.upload(
     directory: Path,

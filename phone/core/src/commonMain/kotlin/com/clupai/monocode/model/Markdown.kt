@@ -265,14 +265,19 @@ fun parseInline(text: String): List<MdSpan>
             }
         }
 
-        if (c == '[') {
+        val image = c == '!' && text.getOrNull(i + 1) == '['
+        if (c == '[' || image) {
             if (links == null) {
                 links = LinkMatcher(text)
             }
-            val link = links.matchLink(i)
+            val link = links.matchLink(if (image) i + 1 else i, allowEmpty = image)
             if (link != null) {
                 flushPlain()
-                spans.add(MdSpan.Link(label = link.label, url = link.url))
+                val label = link.label.ifEmpty {
+                    val path = fileLink(link.url)?.path ?: link.url.substringBefore('?').substringBefore('#')
+                    path.trimEnd('/').substringAfterLast('/').ifBlank { link.url }
+                }
+                spans.add(MdSpan.Link(label = label, url = link.url))
                 i = link.endIndex
                 continue
             }
@@ -316,11 +321,48 @@ internal data class LinkMatch(val label: String, val url: String, val endIndex: 
 internal class LinkMatcher(private val text: String)
 {
     private val closing = IntArray(text.length)
+    private val titles = mutableMapOf<Int, Int>()
 
     init {
         val opens = ArrayDeque<Int>()
+        var literalEnd = -1
         for (i in text.indices) {
+            if (i <= literalEnd) {
+                continue
+            }
             when (text[i]) {
+                // In ](<...>) even unmatched parentheses belong to the name.
+                '<' -> {
+                    var before = i - 1
+                    while (before >= 0 && text[before] in " \t") {
+                        before--
+                    }
+                    if (before < 1 || text[before] != '(' || text[before - 1] != ']') {
+                        continue
+                    }
+                    var end = i + 1
+                    while (end < text.length && text[end] !in "<>\n") {
+                        end++
+                    }
+                    if (text.getOrNull(end) == '>') {
+                        literalEnd = end
+                    }
+                }
+                '"', '\'' -> if (opens.isNotEmpty() && text.getOrNull(opens.last() - 1) == ']' &&
+                    text[i - 1].isWhitespace()) {
+                    var end = i + 1
+                    while (end < text.length && text[end] != text[i] && text[end] != '\n') {
+                        end += if (text[end] == '\\' && text.getOrNull(end + 1) != '\n') 2 else 1
+                    }
+                    var after = end + 1
+                    while (after < text.length && text[after] in " \t") {
+                        after++
+                    }
+                    if (text.getOrNull(end) == text[i] && text.getOrNull(after) == ')') {
+                        titles[after] = i
+                        literalEnd = end
+                    }
+                }
                 '\n' -> opens.clear()
                 '(' -> opens.addLast(i)
                 ')' -> if (opens.isNotEmpty()) {
@@ -330,7 +372,7 @@ internal class LinkMatcher(private val text: String)
         }
     }
 
-    fun matchLink(start: Int): LinkMatch?
+    fun matchLink(start: Int, allowEmpty: Boolean = false): LinkMatch?
     {
         // Label scans never overlap because another '[' stops the scan.
         var closeBracket = -1
@@ -344,7 +386,7 @@ internal class LinkMatcher(private val text: String)
                 break
             }
         }
-        if (closeBracket <= start + 1) {
+        if (closeBracket < 0 || (!allowEmpty && closeBracket == start + 1)) {
             return null
         }
         if (closeBracket + 1 >= text.length || text[closeBracket + 1] != '(') {
@@ -355,7 +397,8 @@ internal class LinkMatcher(private val text: String)
             return null
         }
         val label = text.substring(start + 1, closeBracket)
-        val url = text.substring(closeBracket + 2, closeParen).trim()
+        val destination = text.substring(closeBracket + 2, titles[closeParen] ?: closeParen).trim()
+        val url = destination.removeSurrounding("<", ">").trim()
         if (url.isEmpty()) {
             return null
         }
