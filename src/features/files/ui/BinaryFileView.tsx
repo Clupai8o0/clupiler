@@ -485,7 +485,13 @@ function ImageView({
     >
       <div
         ref={scrollerRef}
-        className="grid min-h-0 flex-1 place-items-center overflow-auto overscroll-contain p-4"
+        // A row as tall as the pane lets "fit" shrink a tall picture. Zoomed in,
+        // the row has to grow with the picture so all of it can be scrolled to.
+        className={`grid min-h-0 flex-1 place-items-center overflow-auto overscroll-contain p-4 ${
+          zoom === "fit"
+            ? "grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
+            : ""
+        }`}
         style={{
           // A checkerboard so transparent PNGs read as transparent rather than
           // as whatever the theme background happens to be.

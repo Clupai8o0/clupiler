@@ -1633,7 +1633,7 @@ function SvgPreview({
       full={full}
       onClose={onClose}
     >
-      <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-6">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-auto p-6">
         <img
           src={url}
           alt=""
