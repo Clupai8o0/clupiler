@@ -180,15 +180,15 @@ class RealPhoneModel(
     fun openAlert(machine: String, chatId: String)
     {
         cancelAlert()
-        val starting = newSession.value?.starting == true
-        if (!starting) {
+        val starting = startJob?.takeIf { newSession.value?.starting == true }
+        if (starting == null) {
             openTab(Screen.Chats)
         }
         val id = machineId(machine) ?: return
         openingAlert = scope.launch {
-            if (starting) {
-                // Leaving now would cut the new chat off before its first message.
-                newSession.first { it?.starting != true }
+            if (starting != null) {
+                // Leaving now would cut the new chat off before its first message, and its page would cover the alert's.
+                starting.join()
                 openTab(Screen.Chats)
             }
             val chat = awaitAlert(id, chatId) ?: return@launch

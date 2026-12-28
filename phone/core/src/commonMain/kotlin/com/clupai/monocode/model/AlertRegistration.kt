@@ -101,10 +101,14 @@ internal class AlertRegistration(
         online.remove(id)
         publish()
         val told = id !in holders
+        val rest = holders - id
+        val tell = if (told) leaving else leaving + pairing
         try {
-            remember(holders - id, if (told) leaving else leaving + pairing)
+            remember(rest, tell)
         } catch (_: Exception) {
-            // It is still asked once, now.
+            // Not saved, but it is still asked now and at each resume until the app closes.
+            holders = rest
+            leaving = tell
         }
         if (told) {
             return

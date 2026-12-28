@@ -31,10 +31,14 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -241,9 +245,22 @@ class ChatsFirstTest
 
     private fun chat(phone: RealPhoneModel, id: String) = all(phone.feed.value).firstOrNull { it.row.id == id }
 
+    /** Resumes what is already on its thread at once, as a phone's main thread does. */
+    private inner class PhoneMain(private val now: Boolean = false) : MainCoroutineDispatcher()
+    {
+        private val thread = Thread.currentThread()
+        override val immediate: MainCoroutineDispatcher get() = if (now) this else PhoneMain(true)
+        override fun isDispatchNeeded(context: CoroutineContext) = !now || Thread.currentThread() !== thread
+        override fun dispatch(context: CoroutineContext, block: Runnable) = main.dispatch(context, block)
+    }
+
     /** anvil: a1 waiting, a2 working, a3 idle. birch: b1 working, b2 idle. birch is on screen. */
-    private fun withTwo(oldFirst: Boolean = false, check: suspend (RealPhoneModel, Machine, Machine) -> Unit) = runBlocking {
-        Dispatchers.setMain(main)
+    private fun withTwo(
+        oldFirst: Boolean = false,
+        dispatcher: CoroutineDispatcher = main,
+        check: suspend (RealPhoneModel, Machine, Machine) -> Unit,
+    ) = runBlocking {
+        Dispatchers.setMain(dispatcher)
         try {
             Machine("anvil").use { first ->
                 Machine("birch").use { second ->
@@ -1090,6 +1107,21 @@ class ChatsFirstTest
         assertNull(phone.newSession.value)
         assertTrue(phone.back())
         assertEquals(Screen.Chats, phone.screen.value)
+    }
+
+    @Test fun anAlertTappedWhileAChatStartsOpensAfterItsFirstMessage() = withTwo(dispatcher = PhoneMain()) { phone, first, second ->
+        openSheet(phone, project(phone, "birch"))
+        val gate = CountDownLatch(1)
+        second.hold = gate
+        phone.startNewSession("hello")
+        awaitIo { second.commands().size == 1 }
+        phone.openAlert("env-anvil", "a3")
+        assertNotNull(phone.newSession.value)
+        gate.countDown()
+        awaitIo { second.commands().size == 2 && phone.newSession.value == null }
+        awaitIo { phone.showingAlert("env-anvil", "a3") }
+        assertEquals("hello", second.commands().last().getValue("text").jsonPrimitive.content)
+        assertTrue(first.commands().isEmpty())
     }
 
     @Test fun backFromAChatStartedOnItsProjectsPageLeadsThere() = withTwo { phone, _, _ ->
