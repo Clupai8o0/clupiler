@@ -44,7 +44,10 @@ nonisolated enum PhotoImport {
     static func save(_ url: URL, to output: URL, photo: Bool, name: String? = nil) throws -> (String, String) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let info = try url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey, .contentTypeKey])
+        // A URL remembers the size it saw first, and the file may have grown since.
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        let info = try fresh.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey, .contentTypeKey])
         guard info.isDirectory != true, let size = info.fileSize else { throw Failure.unreadable }
         guard size <= maximum else { throw Failure.tooLarge }
         let name = name ?? url.lastPathComponent
