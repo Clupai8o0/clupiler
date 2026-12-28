@@ -6,7 +6,7 @@ import {
 } from "../../features/inbox/model/githubTasks";
 import { Loader, Star, X } from "../../shared/ui/icons";
 
-const MONOCODE_GITHUB_URL = "https://github.com/Clupai8o0/monocode";
+const MONOCODE_GITHUB_URL = "https://github.com/Clupai8o0/clupiler";
 const DISMISSED_STORAGE_KEY = "monocode.githubStarPrompt.dismissed.v1";
 
 type PromptSnapshot = "loading" | "visible" | "starring" | "hidden";

@@ -123,16 +123,16 @@ pub fn dispatch(app: &AppHandle, id: &str) {
             let _ = open::that("https://clupiler.clupai.com");
         }
         "help_github" => {
-            let _ = open::that("https://github.com/Clupai8o0/monocode");
+            let _ = open::that("https://github.com/Clupai8o0/clupiler");
         }
         "help_report_bug" => {
             let _ = open::that(
-                "https://github.com/Clupai8o0/monocode/issues/new?template=bug_report.yml",
+                "https://github.com/Clupai8o0/clupiler/issues/new?template=bug_report.yml",
             );
         }
         "help_request_feature" => {
             let _ = open::that(
-                "https://github.com/Clupai8o0/monocode/issues/new?template=feature_request.yml",
+                "https://github.com/Clupai8o0/clupiler/issues/new?template=feature_request.yml",
             );
         }
         "new_window" => {

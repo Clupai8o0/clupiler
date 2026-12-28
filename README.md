@@ -39,8 +39,8 @@ There is no download yet. The links on MonoCode's page install Nick's app, not t
 You need Node.js 20 or newer, a stable Rust toolchain, and at least one coding agent installed and signed in ([provider setup](docs/providers.md)).
 
 ```bash
-git clone https://github.com/Clupai8o0/monocode.git
-cd monocode
+git clone https://github.com/Clupai8o0/clupiler.git
+cd clupiler
 npm install
 npm run tauri dev
 ```

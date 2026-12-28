@@ -1313,7 +1313,7 @@ pub enum GitHubStarStatus {
     Unavailable,
 }
 
-const MONOCODE_STAR_ENDPOINT: &str = "/user/starred/Clupai8o0/monocode";
+const MONOCODE_STAR_ENDPOINT: &str = "/user/starred/Clupai8o0/clupiler";
 
 /// Whether the GitHub CLI is installed and has an active authenticated account.
 #[tauri::command]

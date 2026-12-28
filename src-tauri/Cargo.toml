@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 description = "Clupiler — one UI for every agent harness"
 authors = ["Nick"]
-repository = "https://github.com/Clupai8o0/monocode"
-homepage = "https://github.com/Clupai8o0/monocode"
+repository = "https://github.com/Clupai8o0/clupiler"
+homepage = "https://github.com/Clupai8o0/clupiler"
 license.workspace = true
 
 [lib]

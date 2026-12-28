@@ -88,7 +88,7 @@ it("falls back to GitHub when the authenticated API action fails", async () => {
   );
 
   expect(mocks.openUrl).toHaveBeenCalledWith(
-    "https://github.com/Clupai8o0/monocode",
+    "https://github.com/Clupai8o0/clupiler",
   );
   expect(container.querySelector("[data-github-star-prompt]")).not.toBeNull();
 });
