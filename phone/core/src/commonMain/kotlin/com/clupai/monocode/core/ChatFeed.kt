@@ -174,6 +174,8 @@ class ChatFeed(
         }
     }
 
+    internal fun changing(chatId: String): Boolean = chatId in changing
+
     /** A project or a search can also supply a chat outside the newest hundred. */
     internal suspend fun change(row: ChatRow, change: ChatChange): Boolean
     {
@@ -188,8 +190,6 @@ class ChatFeed(
             if ("sessions.update" !in host.capabilities && "chats.search" !in host.capabilities) {
                 throw HostError.Remote("Unsupported host method")
             }
-    internal fun changing(chatId: String): Boolean = chatId in changing
-
             if (job?.isActive != true || link.value != Link.Online) {
                 throw HostError.Network("Can't reach the host")
             }

@@ -392,26 +392,26 @@ internal class ChatBoard(
         debounce = null
         requests.values.forEach { it.cancel() }
         requests.clear()
+        again.clear()
         searchedAt.clear()
     }
 
     private fun ask(entry: Entry)
     {
-        again.clear()
         val feed = entry.feed
         if (feed.link.value != Link.Online || feed.outdated.value) {
             return
         }
         searchedAt[feed] = feed.listedRevision
+        if (feed in requests) {
+            again.add(feed)
+            return
+        }
         val query = search.value.query.trim()
         val known = changed.filterKeys { it.startsWith("${entry.machine.id}/") }
         val request = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val answer = entry.machine.client.searchChats(query)
-        if (feed in requests) {
-            again.add(feed)
-            return
-        }
                 if (isActive) {
                     // The machine can rename or unpin again after our receipt. Protect only
                     // changes made since this request began, and keep archives out of the query.
@@ -429,14 +429,14 @@ internal class ChatBoard(
             } finally {
                 if (isActive) {
                     requests.remove(feed)
+                    if (again.remove(feed)) {
+                        ask(entry)
+                    }
                     showResults()
                 }
             }
         }
         requests[feed] = request
-                    if (again.remove(feed)) {
-                        ask(entry)
-                    }
         request.start()
     }
 
@@ -516,15 +516,15 @@ internal class ChatBoard(
         }
     }
 
+    /** Between a tap on Rename, Pin or Archive and the machine's answer. */
+    fun changing(machineId: String, chatId: String): Boolean =
+        entries.find { it.machine.id == machineId }?.feed?.changing(chatId) == true
+
     fun canChange(machineId: String): Boolean =
         PhoneRight.CHAT in entries.find { it.machine.id == machineId }?.feed?.state?.value?.rights.orEmpty()
 
     private fun Entry.chat(list: MachineChats, project: HostProject?, row: ChatRow, match: String? = null) =
         FeedChat(
-    /** Between a tap on Rename, Pin or Archive and the machine's answer. */
-    fun changing(machineId: String, chatId: String): Boolean =
-        entries.find { it.machine.id == machineId }?.feed?.changing(chatId) == true
-
             machineId = machine.id,
             machine = project?.machine?.name ?: machine.name,
             project = project,

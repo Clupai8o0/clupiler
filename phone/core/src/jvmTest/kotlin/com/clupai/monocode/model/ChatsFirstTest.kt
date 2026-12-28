@@ -732,8 +732,7 @@ class ChatsFirstTest
         first.searchAnswer = { result("""{"chats":[$older]}""") }
         first.rows = first.rows.filterNot { it.id == "a3" }
         phone.refresh()
-        awaitIo { first.count("chats.search") == 2 && !phone.search.value.searching }
-        assertEquals(listOf("node:mac:old"), ids(phone.search.value.chats))
+        awaitIo { first.count("chats.search") == 2 && ids(phone.search.value.chats) == listOf("node:mac:old") }
         first.searchAnswer = { result("""{"chats":[]}""") }
         first.revision++
         phone.refresh()
@@ -792,8 +791,7 @@ class ChatsFirstTest
         awaitIo { !phone.search.value.searching }
         first.searchAnswer = { result("""{"chats":[]}""") }
         phone.renameChat(phone.search.value.chats.single(), "Kitchen")
-        awaitIo { first.count("chats.search") == 2 && !phone.search.value.searching }
-        assertTrue(phone.search.value.chats.isEmpty())
+        awaitIo { first.count("chats.search") == 2 && phone.search.value.chats.isEmpty() }
     }
 
     @Test fun cancelledSearchAndAResponseAfterArchivingCannotRestoreRows() = withTwo { phone, first, second ->

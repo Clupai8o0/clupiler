@@ -42,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
@@ -1067,6 +1068,23 @@ class RealPhoneModel(
         }
     }
 
+    private fun leaveChat(current: Screen.Chat)
+    {
+        val from = under
+        val project = when {
+            board == null -> projects.value?.firstOrNull { it.id == current.projectId }
+            else -> (from as? Screen.Sessions)?.project
+        }
+        if (project == null) {
+            stopLoops()
+            screen.value = if (from is Screen.Sessions) Screen.Projects else from
+            startLoops()
+        } else {
+            openProject(project)
+        }
+        session.value = null
+    }
+
     override fun refresh()
     {
         when (screen.value) {
@@ -1110,23 +1128,6 @@ class RealPhoneModel(
                     liveChat?.refresh()
                 }
             }
-    private fun leaveChat(current: Screen.Chat)
-    {
-        val from = under
-        val project = when {
-            board == null -> projects.value?.firstOrNull { it.id == current.projectId }
-            else -> (from as? Screen.Sessions)?.project
-        }
-        if (project == null) {
-            stopLoops()
-            screen.value = if (from is Screen.Sessions) Screen.Projects else from
-            startLoops()
-        } else {
-            openProject(project)
-        }
-        session.value = null
-    }
-
             return
         }
         if (text.isBlank()) {
@@ -1812,6 +1813,14 @@ class RealPhoneModel(
                 mirror = scope.launch {
                     launch { live.link.collect(::showLink) }
                     launch {
+                        // Archived or deleted there, or no longer shared, such as an old chat that was unpinned.
+                        live.gone.first { it }
+                        if (board?.changing(id, now.sessionId) != true) {
+                            showNotice("This chat is no longer shared with your phone")
+                        }
+                        leaveChat(now)
+                    }
+                    launch {
                         live.state.collect { chat ->
                             if (chat != null && chat !== session.value) {
                                 val key = "$id/chat/${now.sessionId}"
@@ -1854,14 +1863,6 @@ class RealPhoneModel(
     }
 
     private companion object
-                    launch {
-                        // Archived or deleted there, or no longer shared, such as an old chat that was unpinned.
-                        live.gone.first { it }
-                        if (board?.changing(id, now.sessionId) != true) {
-                            showNotice("This chat is no longer shared with your phone")
-                        }
-                        leaveChat(now)
-                    }
     {
         /** Folder name used while unpaired; nothing is written there. */
         const val NO_CACHE = "none"
