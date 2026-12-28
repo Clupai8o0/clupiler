@@ -404,7 +404,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
 
       {loaded && !waiting && tooOld && capable.length === 0 && (
         <p className="text-[12px] leading-relaxed text-content/45">
-          Update MonoCode on your computers to connect a phone.
+          Update Clupiler on your computers to connect a phone.
         </p>
       )}
 
@@ -528,7 +528,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
             Connect phones to my other computers too
             <span className="mt-1 block text-[12px] leading-relaxed text-content/45">
               One code is enough for all of them. One that is off connects when it's back.
-              {connectsAll && outdated.length ? ` Update MonoCode on ${listed(outdated)} first.` : null}
+              {connectsAll && outdated.length ? ` Update Clupiler on ${listed(outdated)} first.` : null}
               {connectsAll && keyless.length ? ` Give ${listed(keyless)} your server's join key first, under Server.` : null}
             </span>
           </span>
@@ -558,7 +558,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
             <p>
               {DEFAULT_RELAY
                 ? "Change it only if you run your own server."
-                : "The address of your MonoCode server."}
+                : "The address of your Clupiler server."}
             </p>
             {needAddress ? <p>Add your server's address first.</p> : null}
             <input

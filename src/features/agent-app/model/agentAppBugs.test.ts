@@ -73,7 +73,7 @@ const call = (
 describe("bugs.report", () => {
   const tempo = session("tempo-1", "/work/tempo");
 
-  it("puts the bug on MonoCode's Ready list with that project's own model and mode", async () => {
+  it("puts the bug on Clupiler's Ready list with that project's own model and mode", async () => {
     setProjectDefaultProvider(APP, "claude", "claude:opus-5-5");
     setProjectFullAccess(APP, false);
     const result = await call(tempo, "bugs.report", {
@@ -213,7 +213,7 @@ describe("bugs.report", () => {
     expect(readyItems(APP).map((item) => item.title)).toContain("The web view jumps");
   });
 
-  it("says so when MonoCode's source is not open, off, or this is the engine", async () => {
+  it("says so when Clupiler's source is not open, off, or this is the engine", async () => {
     const bugs = hostFor().bugs!;
     await expect(call(tempo, "bugs.report", BUG, hostFor({ bugs: { ...bugs, source: async () => undefined } })))
       .rejects.toThrow(/not open as a project/);
@@ -282,7 +282,7 @@ describe("bugs.list and bugs.take", () => {
     setReadyStarter(null);
   });
 
-  it("lets a MonoCode session read and take a report once", async () => {
+  it("lets a Clupiler session read and take a report once", async () => {
     const tempo = session("tempo-1", "/work/tempo");
     await call(tempo, "bugs.report", BUG);
     addReadyItem({ ...readyItems(APP)[0], id: "ready-x", reason: "suggested" } as ReadyItem);

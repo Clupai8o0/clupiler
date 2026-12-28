@@ -74,11 +74,11 @@ fn ensure_engine(app_data: &Path, human_stderr: &Cell<bool>) -> Result<(String, 
     }
     if std::env::var("MONOCODE_CLI_NO_START").ok().as_deref() == Some("1") {
         return Err(CliError::engine(
-            "The MonoCode background engine is not running. Open MonoCode or unset MONOCODE_CLI_NO_START=1.",
+            "The Clupiler background engine is not running. Open Clupiler or unset MONOCODE_CLI_NO_START=1.",
         ));
     }
     if human_stderr.get() {
-        eprintln!("Starting the MonoCode engine...");
+        eprintln!("Starting the Clupiler engine...");
     }
     let port = crate::local_engine::boot_for_cli(app_data, !human_stderr.get()).map_err(CliError::engine)?;
     let cred = read_credential(&engine_dir).ok_or_else(|| {
@@ -125,7 +125,7 @@ fn resolve_app_data_dir() -> Result<PathBuf, CliError> {
         return Ok(PathBuf::from(raw));
     }
     let identifier = bundle_identifier().ok_or_else(|| {
-        CliError::engine("Could not resolve MonoCode application data directory.")
+        CliError::engine("Could not resolve Clupiler application data directory.")
     })?;
     let base = platform_data_dir()
         .ok_or_else(|| CliError::engine("Could not resolve platform data directory."))?;
@@ -282,13 +282,13 @@ mod os_tests {
 
     #[test]
     fn resources_are_looked_up_per_os() {
-        let mac = resource_dir_candidates(Os::Mac, Path::new("/A.app/Contents/MacOS"), "MonoCode Next");
+        let mac = resource_dir_candidates(Os::Mac, Path::new("/A.app/Contents/MacOS"), "Clupiler");
         assert_eq!(mac, [PathBuf::from("/A.app/Contents/MacOS/../Resources")]);
-        let linux = resource_dir_candidates(Os::Linux, Path::new("/usr/bin"), "MonoCode Next");
-        assert_eq!(linux[0], PathBuf::from("/usr/bin/../lib/MonoCode Next"));
+        let linux = resource_dir_candidates(Os::Linux, Path::new("/usr/bin"), "Clupiler");
+        assert_eq!(linux[0], PathBuf::from("/usr/bin/../lib/Clupiler"));
         assert!(linux.iter().all(|dir| !dir.to_string_lossy().contains("Resources")));
-        let windows = resource_dir_candidates(Os::Windows, Path::new("C:/Apps/MonoCode"), "MonoCode Next");
-        assert_eq!(windows[0], PathBuf::from("C:/Apps/MonoCode"));
+        let windows = resource_dir_candidates(Os::Windows, Path::new("C:/Apps/Clupiler"), "Clupiler");
+        assert_eq!(windows[0], PathBuf::from("C:/Apps/Clupiler"));
         assert!(windows.iter().all(|dir| !dir.to_string_lossy().contains("Resources")));
     }
 }

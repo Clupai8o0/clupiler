@@ -173,9 +173,9 @@ class ProjectArchiveTest
     @Test
     fun `keeps the row on errors and names the Mac when either kind of old engine refuses the method`()
     {
-        val update = "Update MonoCode on Laptop to archive from the phone"
+        val update = "Update Clupiler on Laptop to archive from the phone"
         val busy = "A chat is still running in this project"
-        val open = "Open MonoCode on Laptop to archive this project"
+        val open = "Open Clupiler on Laptop to archive this project"
         val denied = "This phone is not allowed to send messages"
         for ((sentence, expected) in listOf(busy to busy, open to open, denied to denied,
             "Unsupported host method" to update, "This can only be done on the computer" to update)) {
@@ -202,7 +202,7 @@ class ProjectArchiveTest
                     board.state.first { it.machines.single().link is Link.Offline }
                 }
                 board.archive(board.state.value.projects.single())
-                assertEquals("Open MonoCode on Laptop to archive this project", failures.receive())
+                assertEquals("Open Clupiler on Laptop to archive this project", failures.receive())
                 host.disconnected = false
                 board.refresh()
                 board.state.first { it.machines.single().link == Link.Online }

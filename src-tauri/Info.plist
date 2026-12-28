@@ -5,14 +5,14 @@
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>MonoCode opens project folders you choose, including Desktop.</string>
+	<string>Clupiler opens project folders you choose, including Desktop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>MonoCode opens project folders you choose, including Documents.</string>
+	<string>Clupiler opens project folders you choose, including Documents.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>MonoCode opens project folders you choose, including Downloads.</string>
+	<string>Clupiler opens project folders you choose, including Downloads.</string>
 	<key>NSLocationUsageDescription</key>
-	<string>MonoCode rings for alerts only at places you save, like home. Elsewhere alerts stay silent.</string>
+	<string>Clupiler rings for alerts only at places you save, like home. Elsewhere alerts stay silent.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>MonoCode rings for alerts only at places you save, like home. Elsewhere alerts stay silent.</string>
+	<string>Clupiler rings for alerts only at places you save, like home. Elsewhere alerts stay silent.</string>
 </dict>
 </plist>

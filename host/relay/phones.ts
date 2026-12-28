@@ -1,4 +1,4 @@
-/** The `phones.*` methods: how a MonoCode window manages the phones of the
+/** The `phones.*` methods: how a Clupiler window manages the phones of the
  * machine this engine runs on. Never for phones themselves (access.ts). */
 import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";

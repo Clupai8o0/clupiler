@@ -6,12 +6,21 @@ import { stopStreaming } from "../../../integrations/harness/core/apply";
 import type { ProjectReturnMemory } from "../../projects/model/projectReturn";
 
 export const INTERRUPT_MESSAGE =
-  "Turn interrupted when MonoCode quit.";
+  "Turn interrupted when Clupiler quit.";
 
 /** Opens the note on a chat whose reply was done but whose background work
  * (shells, agents, outside models) died with the app. */
 export const BACKGROUND_STOPPED =
-  "Background work stopped when MonoCode quit";
+  "Background work stopped when Clupiler quit";
+
+/** Chats saved before the app was renamed hold these texts with its old name. */
+function withCurrentName(text: string): string {
+  return text.replace("MonoCode quit", "Clupiler quit");
+}
+
+export function isInterruptMessage(text: string): boolean {
+  return withCurrentName(text) === INTERRUPT_MESSAGE;
+}
 
 export const CONTINUE_PROMPT = "Continue from where you left off.";
 
@@ -74,9 +83,9 @@ export function inFlightRefs(
 
 export function quitWhileBusyMessage(count: number): string {
   if (count === 1) {
-    return "1 chat is still running, counting background work. Quit anyway? Its work stops now, and the chat resumes when you reopen MonoCode.";
+    return "1 chat is still running, counting background work. Quit anyway? Its work stops now, and the chat resumes when you reopen Clupiler.";
   }
-  return `${count} chats are still running, counting background work. Quit anyway? Their work stops now, and the chats resume when you reopen MonoCode.`;
+  return `${count} chats are still running, counting background work. Quit anyway? Their work stops now, and the chats resume when you reopen Clupiler.`;
 }
 
 /**
@@ -127,7 +136,7 @@ export function markTurnInterrupted(session: Session): Session {
 
 /** Fixed text: job names come from the agent, so they stay in the note. */
 export const BACKGROUND_CONTINUE_PROMPT =
-  "MonoCode quit and stopped this chat's background work. Check what it finished, then start again only what is still needed.";
+  "Clupiler quit and stopped this chat's background work. Check what it finished, then start again only what is still needed.";
 
 const NAMED_JOBS = 4;
 
@@ -136,7 +145,7 @@ function isBackgroundNote(block: Session["blocks"][number] | undefined) {
   return (
     block?.role === "system" &&
     block.notice === "interrupt" &&
-    block.text.startsWith(BACKGROUND_STOPPED)
+    withCurrentName(block.text).startsWith(BACKGROUND_STOPPED)
   );
 }
 
@@ -179,7 +188,7 @@ export function continuePrompt(session: Session): string {
 
 /** The app's own nudge after a quit, not something the user asked for. */
 export function isContinuePrompt(text: string): boolean {
-  const trimmed = text.trim();
+  const trimmed = withCurrentName(text.trim());
   return trimmed === CONTINUE_PROMPT || trimmed === BACKGROUND_CONTINUE_PROMPT;
 }
 
@@ -218,7 +227,7 @@ export function canAutoContinue(session: Session): boolean {
 export function lastBlockIsInterrupt(session: Session): boolean {
   const last = session.blocks[session.blocks.length - 1];
   return (
-    (last?.role === "system" && last.text === INTERRUPT_MESSAGE) ||
+    (last?.role === "system" && isInterruptMessage(last.text)) ||
     isBackgroundNote(last)
   );
 }

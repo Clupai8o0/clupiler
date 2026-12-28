@@ -285,7 +285,7 @@ function errorMessage(error: unknown): string
       return "Notion token is not valid. Connect again in Settings.";
     }
     if (error.status === 403 || error.status === 404) {
-      return "Share the Learn progress database with the MonoCode connection in Notion.";
+      return "Share the Learn progress database with the Clupiler connection in Notion.";
     }
     if (error.status === 400) {
       return "Check the Learn progress database and its properties in Notion.";

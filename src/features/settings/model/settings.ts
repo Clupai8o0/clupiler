@@ -93,7 +93,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     id: "notifications",
     group: "basics",
     label: "Notifications",
-    description: "When MonoCode plays a sound or sends you an alert.",
+    description: "When Clupiler plays a sound or sends you an alert.",
     keywords: "sounds alerts mute ring banner reminder",
   },
   {
@@ -130,7 +130,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     id: "features",
     group: "basics",
     label: "Features",
-    description: "Turn whole parts of MonoCode on or off.",
+    description: "Turn whole parts of Clupiler on or off.",
     keywords:
       "toggle switch provider integration inbox notes automations reminders devin",
   },
@@ -189,7 +189,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     group: "agents",
     label: "Tools (MCP)",
     description:
-      "Extra tools for your agents, and outside agents that can use MonoCode.",
+      "Extra tools for your agents, and outside agents that can use Clupiler.",
     keywords:
       "tools servers connections oauth authenticate login claude codex cursor opencode",
   },

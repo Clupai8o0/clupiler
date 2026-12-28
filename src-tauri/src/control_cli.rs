@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-const USAGE: &str = r#"MonoCode local control — supervise this orchestration run from the lead agent.
+const USAGE: &str = r#"Clupiler local control — supervise this orchestration run from the lead agent.
 
 Usage: {exe} control ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -56,7 +56,7 @@ for corrections -> review each task -> finish.
 
 When paused, list, get and wait still return the reason and recovery steps.
 Do not keep polling or retry mutations. Explain the pause and ask the user to
-click Resume in MonoCode. Resume continues interrupted workers in their
+click Resume in Clupiler. Resume continues interrupted workers in their
 retained checkouts. A policy-blocked worker remains stopped until message,
 retry or cancel explicitly resolves it.
 
@@ -71,10 +71,10 @@ failed response reports the ID it used whenever the outcome is unknown — a
 timeout, say. Retry that exact call with --request-id ID; retrying a delegate
 under a fresh ID instead would queue a second worker.
 
-Tasks run inside the MonoCode app, not in this process. Exiting this CLI, or a
+Tasks run inside the Clupiler app, not in this process. Exiting this CLI, or a
 failure here, never cancels a task that was already accepted.
 
-MonoCode sets MONOCODE_CONTROL_ENDPOINT and MONOCODE_CONTROL_TOKEN for the lead
+Clupiler sets MONOCODE_CONTROL_ENDPOINT and MONOCODE_CONTROL_TOKEN for the lead
 agent's process only. They are already in your environment; never print them.
 "#;
 
@@ -134,7 +134,7 @@ const APP_ACTIONS: [&str; 50] = [
     "habits.remove",
     "chat.card",
 ];
-const APP_USAGE: &str = r#"MonoCode app access — on in every project session unless the project's
+const APP_USAGE: &str = r#"Clupiler app access — on in every project session unless the project's
 Operator switch is off. Only runs.report also works with Operator off or between turns.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
@@ -182,7 +182,7 @@ Actions:
                   New habits need name, instructions and schedule (see habits.add)
                   and start paused unless enabled:true. Use enabled:false to pause.
                   Habits cannot exceed your permissions or loosen a saved limit.
-                  Scheduled work uses provider allowance while MonoCode is open.
+                  Scheduled work uses provider allowance while Clupiler is open.
   monos.all      {}  The Coach's chat only. Every Mono (name, job,
                   mascot, color, projects, habit count) and choices: mascots, colors
                   and the projects on the rail. {"id":"..."} returns one Mono
@@ -213,7 +213,7 @@ Actions:
   projects.create {"name":"my-app","parent":"~/Documents/projects"}
                   A Mono's own chat only. Make a new, empty project folder
                   (parent defaults to ~/Documents/projects; an existing folder
-                  is refused), add it to MonoCode and to the Mono's projects,
+                  is refused), add it to Clupiler and to the Mono's projects,
                   and return its path to pass as "project".
   chats.recent   {"days":7,"limit":100,"project":"path or name"}
                   Coach only. Recent local chats including archived
@@ -235,7 +235,7 @@ Actions:
                   in the calling Mono's chat. It waits until that Mono is idle.
   sessions.draft {"sessionId":"...","prompt":"..."}
                   Save an unsent draft in an idle session. Existing
-                  drafts are preserved; send or remove one in MonoCode first.
+                  drafts are preserved; send or remove one in Clupiler first.
                   Reuse --request-id on retries.
   sessions.start {"prompt":"...","title":"0.1 Setup","harness":"codex","model":"codex:...",
                   "effort":"high","account":"cx","role":"worker","reveal":false,
@@ -307,8 +307,8 @@ Actions:
                   build or ask (default). ttlSec is 30-14400 (default 1800).
   bugs.report    {"title":"Sidebar jumps when a chat ends","happened":"...",
                   "expected":"...","steps":"..."}
-                  Report a bug in MonoCode itself, from any project. It goes on
-                  the MonoCode project's Ready to start list; the user starts
+                  Report a bug in Clupiler itself, from any project. It goes on
+                  the Clupiler project's Ready to start list; the user starts
                   the fix there. title is up to 120 characters; expected and
                   steps are optional. Put exact error text in happened, and
                   leave out secrets and private content. An open report with
@@ -317,9 +317,9 @@ Actions:
                   client names, code, data or file contents. The project's
                   name and folder are taken out for you.
   bugs.list      {}  Reported bugs, open and taken. {"id":"..."} returns one
-                  with its full report. Outside the MonoCode project you see
+                  with its full report. Outside the Clupiler project you see
                   only the ones you reported.
-  bugs.take      {"id":"..."}  Only in the MonoCode project. Mark a report as
+  bugs.take      {"id":"..."}  Only in the Clupiler project. Mark a report as
                   being fixed by this session, so no one else starts it.
   sessions.stop {"sessionId":"..."}
                   Stop a session's current turn and pause its queued messages.
@@ -327,7 +327,7 @@ Actions:
                   unchanged. Reuse --request-id on retries.
   sessions.archive {"sessionId":"..."}
                   Stop the session if running, save its conversation, and
-                  archive it. It can be restored from MonoCode's archive.
+                  archive it. It can be restored from Clupiler's archive.
                   Open files, terminals and worktrees are kept.
                   Reuse --request-id on retries.
   sessions.delete {"sessionId":"..."}
@@ -410,7 +410,7 @@ Actions:
                   the user must start it before it is scheduled.
 
 The output is one JSON line: {"ok":true,"result":...} or {"ok":false,"error":"..."}.
-Use --input - to pass JSON on stdin. Never print MonoCode credentials.
+Use --input - to pass JSON on stdin. Never print Clupiler credentials.
 Keep the same --request-id when retrying a call after an uncertain result.
 "#;
 
@@ -550,23 +550,23 @@ fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result
     };
     let endpoint = std::env::var(endpoint_key).map_err(|_| {
         unsent(if app_mode {
-            "No MonoCode app connection. Start this agent turn in MonoCode."
+            "No Clupiler app connection. Start this agent turn in Clupiler."
         } else {
-            "No MonoCode connection. Confirm the Orchestrator proposal in MonoCode first."
+            "No Clupiler connection. Confirm the Orchestrator proposal in Clupiler first."
         })
     })?;
     let token = std::env::var(token_key)
-        .map_err(|_| unsent("No MonoCode session credential. Start the agent from MonoCode."))?;
+        .map_err(|_| unsent("No Clupiler session credential. Start the agent from Clupiler."))?;
     let address: SocketAddr = endpoint
         .parse()
-        .map_err(|_| unsent("Invalid MonoCode endpoint"))?;
+        .map_err(|_| unsent("Invalid Clupiler endpoint"))?;
     if !address.ip().is_loopback() {
-        return Err(unsent("MonoCode control only connects to localhost"));
+        return Err(unsent("Clupiler control only connects to localhost"));
     }
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
         .map_err(|error| {
             unsent(format!(
-                "Cannot connect to MonoCode at {address}: {error}. The app may have restarted, or this agent's sandbox may be blocking localhost."
+                "Cannot connect to Clupiler at {address}: {error}. The app may have restarted, or this agent's sandbox may be blocking localhost."
             ))
         })?;
     stream
@@ -586,11 +586,11 @@ fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result
     BufReader::new(stream)
         .take(max_response + 1)
         .read_line(&mut line)
-        .map_err(|e| sent(format!("No reply from MonoCode: {e}")))?;
+        .map_err(|e| sent(format!("No reply from Clupiler: {e}")))?;
     if line.len() > max_response as usize {
-        return Err(sent("MonoCode response is too large"));
+        return Err(sent("Clupiler response is too large"));
     }
-    serde_json::from_str(&line).map_err(|_| sent("MonoCode returned an invalid response"))
+    serde_json::from_str(&line).map_err(|_| sent("Clupiler returned an invalid response"))
 }
 
 fn read_capped(mut source: impl Read) -> Result<String, String> {
@@ -766,18 +766,18 @@ mod tests {
     #[test]
     fn quotes_the_control_path_only_when_the_shell_needs_it() {
         assert_eq!(
-            quoted("/Applications/MonoCode.app/Contents/MacOS/monocode"),
-            "/Applications/MonoCode.app/Contents/MacOS/monocode"
+            quoted("/Applications/Clupiler.app/Contents/MacOS/monocode"),
+            "/Applications/Clupiler.app/Contents/MacOS/monocode"
         );
-        assert_eq!(quoted("/Users/a b/MonoCode"), "'/Users/a b/MonoCode'");
+        assert_eq!(quoted("/Users/a b/Clupiler"), "'/Users/a b/Clupiler'");
         assert_eq!(quoted("C:\\Tools\\monocode.exe"), "C:\\Tools\\monocode.exe");
         assert_eq!(
-            quoted("C:\\Program Files\\MonoCode\\monocode.exe"),
-            "\"C:\\Program Files\\MonoCode\\monocode.exe\""
+            quoted("C:\\Program Files\\Clupiler\\monocode.exe"),
+            "\"C:\\Program Files\\Clupiler\\monocode.exe\""
         );
         // A backslash escapes in a POSIX shell, so bare would rewrite the path.
-        assert_eq!(quoted("/Users/a\\b/MonoCode"), "'/Users/a\\b/MonoCode'");
-        assert_eq!(quoted("/Users/it's/MonoCode"), r"'/Users/it'\''s/MonoCode'");
+        assert_eq!(quoted("/Users/a\\b/Clupiler"), "'/Users/a\\b/Clupiler'");
+        assert_eq!(quoted("/Users/it's/Clupiler"), r"'/Users/it'\''s/Clupiler'");
     }
     #[test]
     fn app_mode_exposes_only_app_actions_and_safe_request_ids() {

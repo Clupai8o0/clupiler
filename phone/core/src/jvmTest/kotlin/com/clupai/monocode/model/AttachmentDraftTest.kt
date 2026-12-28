@@ -216,7 +216,7 @@ class AttachmentDraftTest {
         val path = files.pick()
         files.send(scope, engine.client, "text") {}
         until { !files.state.value.busy }
-        assertEquals("Update MonoCode on Mac.local to send files from the phone", files.state.value.error)
+        assertEquals("Update Clupiler on Mac.local to send files from the phone", files.state.value.error)
         assertTrue(path.exists())
         assertTrue(engine.chunks.isEmpty())
         assertTrue(engine.sends.isEmpty())

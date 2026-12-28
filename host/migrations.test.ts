@@ -214,7 +214,7 @@ it("refuses a newer database without even switching its journal mode", () => {
   future.close();
   const before = readFileSync(path);
   expect(() => new HostStore(path).close()).toThrow(new Error(
-    `This database was written by a newer MonoCode engine (schema ${newer}, this engine knows up to ${LATEST_SCHEMA_VERSION}). Update this engine instead of downgrading.`,
+    `This database was written by a newer Clupiler engine (schema ${newer}, this engine knows up to ${LATEST_SCHEMA_VERSION}). Update this engine instead of downgrading.`,
   ));
   expect(readFileSync(path)).toEqual(before);
   expect(existsSync(backups)).toBe(false);

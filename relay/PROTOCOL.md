@@ -158,7 +158,7 @@ Every phone can read chats. The rest are rights, set when the code is made and c
 
 Client projects are those under `~/Documents/projects/upwork`. Without `clients` they are not there for the phone, whatever it asks.
 `phones.allow {id, clients}` switches it, and `phones.allow {id, allow}` leaves it as it is. Switching it off also closes the phone's connection (4408), so an answer still on its way stops; the phone connects again. A folder hidden by hand stays hidden with it too. Each machine has its own switch: a code passed on (section 8) never has it, and a
-MonoCode window shares client chats only with the engine on its own computer.
+Clupiler window shares client chats only with the engine on its own computer.
 
 Taking `full` away, or removing the phone, ends its terminals and running copies.
 
@@ -179,7 +179,7 @@ between, nothing is committed.
 ## 8. One scan for several machines
 
 A phone that is connected to one machine can get codes of the person's other machines through it, sealed like everything else.
-The relay has no part in this. A MonoCode window that manages the machines carries the codes:
+The relay has no part in this. A Clupiler window that manages the machines carries the codes:
 
 1. It asks the other machine for a code with the rights the phone has, without `clients` (`phones.code`), and gives the link to the first machine
    (`phones.offer`). That keeps the link in memory until the code runs out or the window found the phone

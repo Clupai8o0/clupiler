@@ -28,7 +28,7 @@ function fakeHost() {
   });
   spawn.mockImplementationOnce(() => {
     queueMicrotask(() => {
-      host.stdout.write("MonoCode Host test listening on ");
+      host.stdout.write("Clupiler Host test listening on ");
       host.stdout.write("127.0.0.1:4567\n");
     });
     return host;

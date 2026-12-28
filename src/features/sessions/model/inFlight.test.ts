@@ -322,7 +322,7 @@ describe("background work at quit", () => {
       }),
     );
     const note =
-      "Background work stopped when MonoCode quit: Builder A; Builder B; Builder C; Builder D; and 2 more.";
+      "Background work stopped when Clupiler quit: Builder A; Builder B; Builder C; Builder D; and 2 more.";
     expect(marked.blocks[marked.blocks.length - 1]).toMatchObject({
       role: "system",
       notice: "interrupt",
@@ -344,7 +344,7 @@ describe("background work at quit", () => {
         {
           id: "s1",
           role: "system",
-          text: "Background work stopped when MonoCode quit: x.",
+          text: "Background work stopped when Clupiler quit: x.",
         },
       ],
     });
@@ -352,7 +352,7 @@ describe("background work at quit", () => {
     expect(continuePrompt(status)).toBe(CONTINUE_PROMPT);
     expect(
       isContinuePrompt(
-        "Background work stopped when MonoCode quit: x. Why do I see this?",
+        "Background work stopped when Clupiler quit: x. Why do I see this?",
       ),
     ).toBe(false);
   });
@@ -371,7 +371,7 @@ describe("background work at quit", () => {
       );
     const finished = after(5);
     expect(finished.blocks[finished.blocks.length - 1]?.text).toBe(
-      "Background work stopped when MonoCode quit.",
+      "Background work stopped when Clupiler quit.",
     );
     expect(canAutoContinue(finished)).toBe(true);
     expect(continuePrompt(finished)).toBe(BACKGROUND_CONTINUE_PROMPT);
@@ -385,7 +385,7 @@ describe("background work at quit", () => {
       }),
     );
     expect(marked.blocks[marked.blocks.length - 1]?.text).toBe(
-      "Background work stopped when MonoCode quit: GPT-6.1 Sol.",
+      "Background work stopped when Clupiler quit: GPT-6.1 Sol.",
     );
   });
 
@@ -395,5 +395,31 @@ describe("background work at quit", () => {
     );
     expect(marked.blocks[marked.blocks.length - 1]?.text).toBe(INTERRUPT_MESSAGE);
     expect(continuePrompt(marked)).toBe(CONTINUE_PROMPT);
+  });
+});
+
+describe("chats saved under the app's old name", () => {
+  const noted = (text: string) =>
+    chat("/tmp/a", {
+      providerSessionId: "p1",
+      blocks: [
+        { id: "u1", role: "user", text: "hello" },
+        { id: "n1", role: "system", text, notice: "interrupt" },
+      ],
+    });
+
+  it("still picks up a turn the quit cut off", () => {
+    const session = noted("Turn interrupted when MonoCode quit.");
+    expect(canAutoContinue(session)).toBe(true);
+    expect(continuePrompt(session)).toBe(CONTINUE_PROMPT);
+  });
+
+  it("still knows stopped background work and its nudge", () => {
+    const session = noted("Background work stopped when MonoCode quit: npm test.");
+    expect(canAutoContinue(session)).toBe(true);
+    expect(continuePrompt(session)).toBe(BACKGROUND_CONTINUE_PROMPT);
+    expect(
+      isContinuePrompt(BACKGROUND_CONTINUE_PROMPT.replace("Clupiler", "MonoCode")),
+    ).toBe(true);
   });
 });

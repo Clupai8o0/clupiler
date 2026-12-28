@@ -181,10 +181,10 @@ export function ringSentence(s: RingStatus): string {
     case "denied":
       return s.permission === "off"
         ? "Ringing: Location Services are off on this Mac."
-        : "Ringing: location is off for MonoCode.";
+        : "Ringing: location is off for Clupiler.";
     case "noFix":
       return s.permission === "prompt"
-        ? "Ringing until you allow location for MonoCode."
+        ? "Ringing until you allow location for Clupiler."
         : "Ringing: finding where you are…";
   }
 }

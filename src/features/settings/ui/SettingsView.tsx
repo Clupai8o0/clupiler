@@ -1059,7 +1059,7 @@ function GeneralPage({
 
   return (
     <>
-      <Group title="MonoCode">
+      <Group title="Clupiler">
         <UpdateRow onOpenWhatsNew={onOpenWhatsNew} />
       </Group>
 
@@ -1131,7 +1131,7 @@ function GeneralPage({
           <Row
             id="quick-composer"
             label="Quick composer"
-            description={`Press ${quickComposerShortcutLabel(loadQuickComposerShortcut())} in any app to start a chat without switching to MonoCode. Return starts it in the background, ⌘Return brings it forward. Change the keys in Shortcuts.`}
+            description={`Press ${quickComposerShortcutLabel(loadQuickComposerShortcut())} in any app to start a chat without switching to Clupiler. Return starts it in the background, ⌘Return brings it forward. Change the keys in Shortcuts.`}
           >
             {quickComposerError ? (
               <span className="text-[12px] text-content/45">
@@ -1363,7 +1363,7 @@ function HandoffMarkRow() {
     <Row
       id="handoff-mark"
       label="Offer a fresh chat"
-      description="Long chats get slower and cost more. Past this size, MonoCode offers to carry on in a new chat with a written summary."
+      description="Long chats get slower and cost more. Past this size, Clupiler offers to carry on in a new chat with a written summary."
     >
       <Select
         label="Offer a fresh chat"
@@ -1519,7 +1519,7 @@ function GithubSettings() {
   }, [checkStatus]);
 
   const description = status?.connected
-    ? "GitHub CLI is installed and authenticated. MonoCode uses it for GitHub inbox items."
+    ? "GitHub CLI is installed and authenticated. Clupiler uses it for GitHub inbox items."
     : status?.installed
       ? "Run gh auth login in a terminal, complete the sign-in flow, then check again."
       : "Install GitHub CLI from cli.github.com, run gh auth login in a terminal, then check again.";
@@ -2018,7 +2018,7 @@ function UpdateRow({
               ? (snapshot.error ?? "Update check failed.")
               : snapshot.packageManaged
                 ? packageManagerHint(snapshot.packageManaged)
-                : "MonoCode updates itself from the release feed.";
+                : "Clupiler updates itself from the release feed.";
 
   return (
     <Row
@@ -2630,7 +2630,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             description={
               glassDisabled
                 ? "Light mode always uses an opaque window, so these are off. Your dark-mode values are preserved."
-                : "How much of the desktop shows through MonoCode. Blur costs more to composite the higher it goes."
+                : "How much of the desktop shows through Clupiler. Blur costs more to composite the higher it goes."
             }
           >
             <Row

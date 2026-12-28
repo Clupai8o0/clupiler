@@ -739,7 +739,7 @@ unix(
     const events = log();
     const result = run(payload("legacy"), true);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("not a MonoCode Next host");
+    expect(result.stderr).toContain("not a Clupiler host");
     expect(active()).toBe(previous);
     expect(log()).toEqual(events);
   },

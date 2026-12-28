@@ -1,17 +1,21 @@
-<h1 align="center">Ringdown</h1>
+<h1 align="center">Clupiler</h1>
 
 <p align="center">
-  <strong>Your coding agents ring when they need you.</strong>
+  <strong>Your coding agents, working as one team.</strong>
+</p>
+
+<p align="center">
+  <a href="https://clupiler.clupai.com">clupiler.clupai.com</a>
 </p>
 
 <p align="center">
   <img width="1360" alt="The Mac app with two chats side by side. Claude has fixed a bug and waits for permission to run the tests. Codex has reviewed the same branch." src="site/desktop.webp" />
 </p>
 
-Ringdown runs Claude Code, Codex and your other coding agents side by side on your Mac. When one stops to ask you something, you answer it there or from your phone. It uses the plans you already pay for and sells no tokens.
+Clupiler runs Claude Code, Codex and your other coding agents side by side on your Mac. When one stops to ask you something, you answer it there or from your phone. It uses the plans you already pay for and sells no tokens.
 
 > [!NOTE]
-> Ringdown is a personal fork of [MonoCode](https://github.com/hardbeat920/monocode) by Nick. MonoCode's own work has moved on to a new version 2; this fork carries on from version 1. "Ringdown" is the name of the fork. Inside, the app still calls itself MonoCode.
+> Clupiler is a personal fork of [MonoCode](https://github.com/hardbeat920/monocode) by Nick. MonoCode's own work has moved on to a new version 2; this fork carries on from version 1.
 
 ## What this fork adds
 
@@ -58,4 +62,4 @@ MonoCode is by Nick and its contributors. It is open source under the [MIT licen
 
 If something breaks in this fork, please don't report it to MonoCode. It is this fork's problem.
 
-Claude Code, Codex, Cursor and the other names belong to their owners. Ringdown isn't affiliated with them, or with MonoCode.
+Claude Code, Codex, Cursor and the other names belong to their owners. Clupiler isn't affiliated with them, or with MonoCode.

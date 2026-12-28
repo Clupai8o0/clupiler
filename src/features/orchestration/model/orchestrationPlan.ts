@@ -17,7 +17,7 @@ export type ProposedTask = {
   prompt: string;
   harness: HarnessId;
   model: string;
-  /** Slot 8b: the lead's label; MonoCode filled harness/model from the role table. */
+  /** Slot 8b: the lead's label; Clupiler filled harness/model from the role table. */
   role?: WorkerRole;
   /** Slot 8b: rows skipped when filling, e.g. "Codex skipped: out of quota until 14:00". */
   pickNote?: string;
@@ -273,13 +273,13 @@ export function orchestrationPlanningPrompt(
   cwd: string,
 ): string {
   return [
-    "Prepare an orchestration proposal for the user to review in MonoCode. Investigate and plan only: do not edit files, start workers, or invoke the MonoCode control CLI. No execution is authorized until the user confirms the assignment card.",
+    "Prepare an orchestration proposal for the user to review in Clupiler. Investigate and plan only: do not edit files, start workers, or invoke the Clupiler control CLI. No execution is authorized until the user confirms the assignment card.",
     "You are the orchestrator: the user selected you in the composer model picker. Decide the task breakdown and choose each worker's harness and model from the available catalog below. Do not ask the user to assemble a team. They can change your choices in the card before confirming.",
     "Keep planning efficient: inspect only what is needed to understand the request and relevant project conventions. Use the fewest useful tasks, with clear deliverables and acceptance checks. Do not create agents for trivial steps or duplicate investigation. Prefer a fast, economical model for straightforward work and a more capable model when complexity warrants it; do not invent model capabilities or prices. Reuse a suitable harness/model across tasks when that is sufficient. Explain your overall division of work briefly in the summary.",
     'Use only exact harness/model pairs from the catalog. Give each task self-contained instructions and project-relative write scopes; directories own their descendants. Parallelize independent work with disjoint files. Serialize shared-file edits with dependencies and avoid concurrent repository-wide commands. Assign project-wide generation or final combined validation to a task with files ["."]. Workers must not commit, push, switch branches, or write outside the selected checkout. If the user requested Git or cross-checkout finalization, do not create a worker for it: the lead performs only those explicitly authorized final operations after every worker is reviewed, integrated, and the orchestration run is finished. All workers use app-managed isolated checkouts; do not ask them to create or switch worktrees.',
     `The exact checkout root is ${JSON.stringify(cwd)}. Every files entry must be "." or a path relative to this root. For example, a discovered absolute path beneath this root must be returned without the root prefix. Never use an absolute path or '..'.`,
     "Return your final proposal as one JSON object inside <monocode_proposal>...</monocode_proposal>. The app renders it as an editable card, so do not ask for approval in prose. No Markdown inside the JSON fields. Tasks may reference any task ID; the graph must be acyclic.",
-    'Label every task with a role: "frontend" (components, pages, styling), "backend" (APIs, data, services, scripts) or "tests" (tests, bulk edits, migrations). Leave harness and model out and MonoCode fills them from the user\'s Settings → Models and roles; set them only when a task truly needs one specific model.',
+    'Label every task with a role: "frontend" (components, pages, styling), "backend" (APIs, data, services, scripts) or "tests" (tests, bulk edits, migrations). Leave harness and model out and Clupiler fills them from the user\'s Settings → Models and roles; set them only when a task truly needs one specific model.',
     'Schema: {"title":"Short project title","summary":"What you will do and how the work fits together","tasks":[{"id":"task-1","title":"Short task title","prompt":"Self-contained instructions, constraints and checks","role":"frontend | backend | tests","files":["src/feature"],"dependsOn":[]}]}',
     `Parallel worker limit: ${settings.maxWorkers}`,
     `<available_models>\n${JSON.stringify(settings.choices)}\n</available_models>`,

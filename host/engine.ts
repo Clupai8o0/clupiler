@@ -576,7 +576,7 @@ export class HostEngine {
     this.watches.notify();
   }
 
-  /** Takes in what a MonoCode window has open. The projects of the window on
+  /** Takes in what a Clupiler window has open. The projects of the window on
    * this computer are folders here, so a phone can go on in them by itself. */
   async publish(params: Record<string, unknown>): Promise<PublishReceipt> {
     if (params.here !== true || !Array.isArray(params.projects)) return this.mirror.publish(params);

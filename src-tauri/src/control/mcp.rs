@@ -65,7 +65,7 @@ fn executor(host: &Inner, input: &Value, windows: &[&str]) -> Result<String, Str
         .find(|&&label| label == "main")
         .or_else(|| windows.first())
         .map(|label| label.to_string())
-        .ok_or_else(|| "MonoCode has no open window. Open MonoCode and retry.".into())
+        .ok_or_else(|| "Clupiler has no open window. Open Clupiler and retry.".into())
 }
 
 // Other windows' stored sessions look idle to the listing window. Only
@@ -126,7 +126,7 @@ pub(super) fn serve(
                 .emit_to(window.as_str(), "monocode-control-request", event)
                 .is_err()
             {
-                Err("MonoCode executor is unavailable".into())
+                Err("Clupiler executor is unavailable".into())
             } else {
                 rx.recv_timeout(Duration::from_secs(35))
                     .map_err(|_| mcp_access::REQUEST_TIMEOUT.into())

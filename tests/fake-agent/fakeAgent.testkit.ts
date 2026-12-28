@@ -169,7 +169,7 @@ export async function launch(
       ).session_id;
     } else {
       await rpc("initialize", {
-        clientInfo: { name: "monocode", title: "MonoCode", version: "0.1.0" },
+        clientInfo: { name: "monocode", title: "Clupiler", version: "0.1.0" },
         capabilities: { experimentalApi: true },
       });
       send({ method: "initialized" });

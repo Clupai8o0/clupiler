@@ -89,7 +89,7 @@ fun PhoneModel.receive(text: String)
     dismissNotice()
     val link = Uri.parse(text.trim())
     if (link.scheme != "monocode" || link.host != "connect" && link.host != "pair") {
-        showNotice("That isn't a MonoCode code.")
+        showNotice("That isn't a Clupiler code.")
         return
     }
     (this as? RealPhoneModel)?.receive(link)

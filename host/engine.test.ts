@@ -42,7 +42,7 @@ function setup(harness: "codex" | "claude" | "grok" = "codex", orchestrate = fal
   };
   const policyPath = join(directory, "operator-policy.json");
   const engine = new HostEngine(store, { codex: provider, claude: provider, grok: provider, antigravity: provider }, undefined, {
-    operatorPolicyPath: policyPath, cliPath: "/test/MonoCode",
+    operatorPolicyPath: policyPath, cliPath: "/test/Clupiler",
   });
   const created = engine.command({
     type: "create",

@@ -63,7 +63,7 @@ export type HarnessAdapter = {
   canSteer?: boolean;
   commands?: NativeCommandProvider;
   sendTurn(input: SendTurnInput): Promise<void>;
-  /** Trigger provider-owned compaction outside MonoCode's normal user-turn path. */
+  /** Trigger provider-owned compaction outside Clupiler's normal user-turn path. */
   compactContext?(input: CompactContextInput): Promise<void>;
   /** Rewind provider state so the last user turn can be replaced. */
   rewindLastTurn?(input: RewindLastTurnInput): Promise<RewindLastTurnResult>;
@@ -96,7 +96,7 @@ export type HarnessAdapter = {
   applySettings?(input: HarnessSessionInput): Promise<ApplySettingsResult>;
   /** Drop resume state and kill the child (delete, harness switch, idle detach). */
   forgetSession(sessionId: string): Promise<void>;
-  /** Seed resume state from a restored MonoCode session. */
+  /** Seed resume state from a restored Clupiler session. */
   bindSession(
     threadId: string,
     providerSessionId: string,

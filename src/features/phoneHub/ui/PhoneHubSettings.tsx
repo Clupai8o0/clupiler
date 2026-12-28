@@ -6,7 +6,7 @@ import type { RemoteMachine } from "../../connections/model/protocol";
 import { configurePhoneHub, useHubStatus, usePhoneHubConfig } from "../model/settings";
 
 const label = "Show this Mac's chats on the phone";
-const here = "Your phone sees recent chats from this window while MonoCode is open. It sees private projects only if you switch that on under Your phone.";
+const here = "Your phone sees recent chats from this window while Clupiler is open. It sees private projects only if you switch that on under Your phone.";
 const remote = "Share recent chats through the machine paired with your phone. Private projects stay on this Mac.";
 
 function hubName(machine: RemoteMachine) {

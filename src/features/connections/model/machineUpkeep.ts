@@ -432,7 +432,7 @@ export function upkeepLine(note: UpkeepNote | undefined): string | undefined {
     case "unsure":
       return "Can't tell if work is running on it · press Update when it is free";
     case "starting":
-      return "Not answering · starting MonoCode on it again…";
+      return "Not answering · starting Clupiler on it again…";
     case "stuck":
       return `Could not update by itself: ${note.error}`;
     default:

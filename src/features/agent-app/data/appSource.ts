@@ -16,7 +16,7 @@ function isAppConfig(text: string): boolean {
 }
 
 /**
- * The open project that holds MonoCode's own source, where bug reports go.
+ * The open project that holds Clupiler's own source, where bug reports go.
  * The main checkout wins over a linked worktree opened as its own project.
  */
 export async function findAppSource(

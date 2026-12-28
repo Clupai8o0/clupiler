@@ -57,7 +57,7 @@ it.each([
   await act(async () => root.render(<OpenInAppCard path={path} />));
   expect(host.textContent).toContain(file);
   expect(host.textContent).toContain(
-    "MonoCode doesn't preview this kind of file.",
+    "Clupiler doesn't preview this kind of file.",
   );
   expect(openButton().textContent).toBe(label);
   await act(async () => openButton().click());
@@ -185,7 +185,7 @@ it("edits a text .key file and shows the card only for a Keynote file", async ()
   );
   await render("/repo/Talk.key");
   expect(host.textContent).toContain(
-    "MonoCode doesn't preview this kind of file.",
+    "Clupiler doesn't preview this kind of file.",
   );
   expect(openButton().textContent).toBe("Open in app");
 });

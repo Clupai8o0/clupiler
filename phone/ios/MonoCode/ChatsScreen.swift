@@ -98,7 +98,7 @@ enum MachineNote {
     static func notes(for machines: [FeedMachine]) -> [String]
     {
         var notes = machines.filter(\.outdated).map {
-            "MonoCode on \($0.name) needs an update before its chats show here."
+            "Clupiler on \($0.name) needs an update before its chats show here."
         }
         notes += machines.filter { $0.link is LinkUnauthorized }.map {
             "\($0.name) no longer lets this phone in. Connect it again with a new code."

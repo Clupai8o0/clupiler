@@ -379,7 +379,7 @@ export function ConnectionsSettings() {
                   [machine.id]: {
                     online: false,
                     label:
-                      "Added by an older MonoCode · move it to the new engine to use it",
+                      "Added by an older Clupiler · move it to the new engine to use it",
                   },
                 }));
               return;
@@ -648,7 +648,7 @@ export function ConnectionsSettings() {
           </h2>
           <p className="mt-1 text-[12px] leading-relaxed text-content/45">
             Run agents on another computer and return to them from your laptop.
-            The host keeps working when you close MonoCode here.
+            The host keeps working when you close Clupiler here.
           </p>
         </div>
         {!adding && (
@@ -992,7 +992,7 @@ export function ConnectionsSettings() {
             </label>
           </details>
           <p className="text-[12px] leading-relaxed text-content/45">
-            MonoCode installs and starts its background host, then connects
+            Clupiler installs and starts its background host, then connects
             securely. Your SSH keys and config are used automatically. Enable
             SSH on the host and sign in to Codex or Claude Code there. On
             Windows and Mac, keep the host’s desktop account signed in and the

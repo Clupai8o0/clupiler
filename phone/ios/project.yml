@@ -32,7 +32,7 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: MonoCode
+        CFBundleDisplayName: Clupiler
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:

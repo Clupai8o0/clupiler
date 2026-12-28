@@ -88,7 +88,7 @@ it.each([
   await press("project-archive");
   expect(ask).toHaveBeenCalledExactlyOnceWith(
     "Archive this project with unsaved files?",
-    { title: "MonoCode", kind: "warning" },
+    { title: "Clupiler", kind: "warning" },
   );
   expect(archived()).toEqual(after);
 }, 30_000);
@@ -105,7 +105,7 @@ it.each([false, true])("asks before deleting a project with unsaved files (%s)",
   await act(async () => confirm.click());
   expect(ask).toHaveBeenCalledExactlyOnceWith(
     "Delete this project with unsaved files?",
-    { title: "MonoCode", kind: "warning" },
+    { title: "Clupiler", kind: "warning" },
   );
   expect(removeProjectData).toHaveBeenCalledTimes(answer ? 1 : 0);
   // Its place in the project list goes with it, and only then.

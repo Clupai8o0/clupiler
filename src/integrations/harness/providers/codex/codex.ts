@@ -620,7 +620,7 @@ async function ensureLive(
     await rpc.request("initialize", {
       clientInfo: {
         name: "monocode",
-        title: "MonoCode",
+        title: "Clupiler",
         version: "0.1.0",
       },
       capabilities: {

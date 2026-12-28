@@ -117,7 +117,7 @@ function replyStartIndex(
   return start;
 }
 
-/** What MonoCode sends to carry on a turn the model stopped for a raise. */
+/** What Clupiler sends to carry on a turn the model stopped for a raise. */
 export function resumeText(value: string): string {
   return `Continue at ${value} effort.`;
 }
@@ -265,7 +265,7 @@ const EFFORT_NOTE = /^Effort (raised|lowered) to [\w-]+ \(model asked\)$/;
 
 /**
  * The send-on may land before the banner is decided: the last message is then
- * MonoCode's "Continue at <level> effort." with no reply to it yet.
+ * Clupiler's "Continue at <level> effort." with no reply to it yet.
  */
 function justSentOn(session: Pick<Session, "blocks">): boolean {
   for (let i = session.blocks.length - 1; i >= 0; i--) {
@@ -282,7 +282,7 @@ function justSentOn(session: Pick<Session, "blocks">): boolean {
 
 /**
  * True when a turn that just ended is only the model stopping on its effort
- * line for MonoCode to raise the effort and send the turn on. Nothing finished,
+ * line for Clupiler to raise the effort and send the turn on. Nothing finished,
  * so it should not announce "Finished". Robust to the change note already being
  * in the transcript. False when nothing will be sent on: a send that was
  * itself a send-on and asked again without a change is a real stop.

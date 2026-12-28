@@ -135,7 +135,7 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
     issues.push({
       id: "setup:policy", severity: 2, kind: "setup", fix: { type: "settings", section: "agents" },
       title: "The agent rules file can't be read",
-      detail: `MonoCode is using the built-in rules. Fix or delete ${policyError.path}. ${policyError.message.slice(0, 120)}`,
+      detail: `Clupiler is using the built-in rules. Fix or delete ${policyError.path}. ${policyError.message.slice(0, 120)}`,
     });
   }
   for (const harness of inputs.missingHarnesses) {
@@ -148,7 +148,7 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
   if (snapshotError) {
     issues.push({
       id: "setup:snapshot", severity: 1, kind: "setup", fix: { type: "none" },
-      title: "MonoCode can't save usage for agents",
+      title: "Clupiler can't save usage for agents",
       detail: `Model picks outside the window use old numbers. ${snapshotError}`,
     });
   }

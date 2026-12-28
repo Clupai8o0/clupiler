@@ -963,7 +963,7 @@ fn write_dev_bundle_icons(
 
 /// Must match `CFBundleIdentifier` in the generated dev bundle plist and tauri.conf.json.
 #[cfg(debug_assertions)]
-const DEV_BUNDLE_DEFAULT_NAME: &str = "MonoCode Next Dev";
+const DEV_BUNDLE_DEFAULT_NAME: &str = "Clupiler Dev";
 #[cfg(debug_assertions)]
 const DEV_BUNDLE_NAME_ENV: &str = "MONOCODE_DEV_APP_NAME";
 #[cfg(debug_assertions)]
@@ -1149,8 +1149,8 @@ mod tests {
     #[test]
     fn sanitized_dev_bundle_name_accepts_single_component() {
         assert_eq!(
-            sanitized_dev_bundle_name("  MonoCode Dev  "),
-            Some("MonoCode Dev".into())
+            sanitized_dev_bundle_name("  Clupiler Dev  "),
+            Some("Clupiler Dev".into())
         );
     }
 
@@ -1164,8 +1164,8 @@ mod tests {
     #[test]
     fn bundle_name_from_app_path_reads_existing_bundle_name() {
         assert_eq!(
-            bundle_name_from_app_path(Path::new("/tmp/MonoCode Dev.app")),
-            Some("MonoCode Dev".into())
+            bundle_name_from_app_path(Path::new("/tmp/Clupiler Dev.app")),
+            Some("Clupiler Dev".into())
         );
     }
 
@@ -1178,14 +1178,14 @@ mod tests {
 
     #[test]
     fn dev_bundle_plist_uses_the_provided_app_name() {
-        let plist = String::from_utf8(dev_bundle_plist("MonoCode Dev", "1.2.3", "1.2.3")).unwrap();
-        assert!(plist.contains("<string>MonoCode Dev</string>"));
-        assert!(!plist.contains("<string>MonoCode</string>"));
+        let plist = String::from_utf8(dev_bundle_plist("Clupiler Dev", "1.2.3", "1.2.3")).unwrap();
+        assert!(plist.contains("<string>Clupiler Dev</string>"));
+        assert!(!plist.contains("<string>Clupiler</string>"));
     }
 
     #[test]
     fn dev_bundle_keeps_its_own_identity_apart_from_the_installed_app() {
-        let plist = String::from_utf8(dev_bundle_plist("MonoCode Next Dev", "1.2.3", "1.2.3")).unwrap();
+        let plist = String::from_utf8(dev_bundle_plist("Clupiler Dev", "1.2.3", "1.2.3")).unwrap();
         assert!(plist.contains("<string>com.monocode.next.dev</string>"));
         assert!(!plist.contains("com.monocode.desktop"));
         let config: serde_json::Value =

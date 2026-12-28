@@ -988,7 +988,7 @@ fn wait_for_upkeep(job: &Job, upkeep: &[Arc<Job>], limit: std::time::Duration) {
     {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    job.message("Connecting to SSH and setting up MonoCode Host…");
+    job.message("Connecting to SSH and setting up Clupiler Host…");
 }
 
 /// Runs on the setup thread and returns the SSH target to connect to.
@@ -1079,7 +1079,7 @@ fn start_ssh_job(
                     // the old engine, and this credential is from its database. Install Next
                     // beside it (forcing any older Next install up to this build) and pair again.
                     let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
-                    job.message("Installing the new MonoCode engine beside the old one…");
+                    job.message("Installing the new Clupiler engine beside the old one…");
                     target.remote_port = remote_ssh::DEFAULT_PORT;
                     let script = remote_ssh::upgrade_script(
                         platform,
@@ -1094,7 +1094,7 @@ fn start_ssh_job(
                     existing.ssh = Some(target.clone());
                 } else if upgrade {
                     let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
-                    job.message("Updating MonoCode Host on the machine…");
+                    job.message("Updating Clupiler Host on the machine…");
                     let output = remote_ssh::run_script(
                         &target,
                         platform,
@@ -1116,7 +1116,7 @@ fn start_ssh_job(
                 existing
             } else {
                 let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
-                job.message("Installing or starting MonoCode Host…");
+                job.message("Installing or starting Clupiler Host…");
                 let script = remote_ssh::bootstrap_script(
                     platform,
                     app.path().resource_dir().ok().as_deref(),
@@ -1152,7 +1152,7 @@ fn start_ssh_job(
                 Err(failure) if restartable && failure.status.is_none() => {
                     drop(tunnel);
                     let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
-                    job.message("Starting MonoCode Host on the machine…");
+                    job.message("Starting Clupiler Host on the machine…");
                     let output = remote_ssh::run_script(
                         &target,
                         platform,
@@ -1191,7 +1191,7 @@ fn start_ssh_job(
                     || !supports("files.create")
                     || !supports("files.searchContent")
                 {
-                    return Err("The installed host package still lacks Explorer and Changes. Install a newer MonoCode release with updated host packages.".into());
+                    return Err("The installed host package still lacks Explorer and Changes. Install a newer Clupiler release with updated host packages.".into());
                 }
             }
             if machine.name.trim().is_empty() {

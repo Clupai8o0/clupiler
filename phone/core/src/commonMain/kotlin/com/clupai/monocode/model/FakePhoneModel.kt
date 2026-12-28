@@ -605,7 +605,7 @@ class FakePhoneModel(
         val before = feed.value
         fun belongs(chat: FeedChat) = chat.machineId == project.machineId && chat.row.projectId == project.project.id
         when {
-            project.offline -> showNotice("Open MonoCode on ${project.machine} to archive this project")
+            project.offline -> showNotice("Open Clupiler on ${project.machine} to archive this project")
             (before.working + before.needsYou).any { belongs(it) && it.row.running } ->
                 showNotice("A chat is still running in this project")
             else -> feed.value = before.copy(

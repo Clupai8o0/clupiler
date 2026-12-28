@@ -127,7 +127,7 @@
     {
       "do": "waitFor",
       "in": "[data-ring-panel]",
-      "text": "Ringing: location is off for MonoCode.",
+      "text": "Ringing: location is off for Clupiler.",
       "timeout": 5000
     },
     {

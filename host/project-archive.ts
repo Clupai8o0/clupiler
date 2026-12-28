@@ -29,7 +29,7 @@ export async function archivePhoneProject(
   // Two phones can confirm the same row before the first receipt arrives.
   const inFlight = pending.get(id);
   if (inFlight) return inFlight;
-  const open = `Open MonoCode on ${project.machine.name} to archive this project`;
+  const open = `Open Clupiler on ${project.machine.name} to archive this project`;
   if (target && !target.online) throw new Error(open);
   const busy = () => (remote ? mirror.summaries(id) : [...store.summaries(id), ...mirror.windowSummaries(id)])
     .some(chat => chat.status === "running");

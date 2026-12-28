@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 
 pub(crate) const HELLO: &str = "mcp-verify ";
-const INVALID: &str = "Could not authenticate MonoCode's MCP endpoint. Reopen MonoCode.";
+const INVALID: &str = "Could not authenticate Clupiler's MCP endpoint. Reopen Clupiler.";
 
 pub(crate) fn identity(address: &str) -> Result<(Ed25519KeyPair, String), String> {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
@@ -24,9 +24,9 @@ pub(super) fn parse(record: &str) -> Result<(SocketAddr, Vec<u8>), String> {
         .unwrap_or_default()
         .trim()
         .parse()
-        .map_err(|_| "Invalid MonoCode MCP endpoint")?;
+        .map_err(|_| "Invalid Clupiler MCP endpoint")?;
     if !address.ip().is_loopback() {
-        return Err("MonoCode MCP endpoint must be a loopback address".into());
+        return Err("Clupiler MCP endpoint must be a loopback address".into());
     }
     let key = STANDARD
         .decode(lines.next().ok_or(INVALID)?)
@@ -38,7 +38,7 @@ pub(super) fn parse(record: &str) -> Result<(SocketAddr, Vec<u8>), String> {
 }
 
 // Bind the signature to the caller's socket too, so a second connection
-// cannot relay the challenge to a live MonoCode instance.
+// cannot relay the challenge to a live Clupiler instance.
 pub(crate) fn proof(
     key: &Ed25519KeyPair,
     peer: SocketAddr,

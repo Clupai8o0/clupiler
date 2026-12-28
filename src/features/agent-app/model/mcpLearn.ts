@@ -85,14 +85,14 @@ export function outsideLearnResult(action: string, result: unknown): unknown
       hub: !!row.hub,
       problems: problems.map(problem => ({
         file: inside(row.folder, problem?.file),
-        message: "This pack could not be read. Open Learn in MonoCode to see why.",
+        message: "This pack could not be read. Open Learn in Clupiler to see why.",
       })),
     };
   }
   return result;
 }
 
-const HIDDEN_ERROR = "MonoCode could not finish this Learn call. Open Learn in MonoCode to see why.";
+const HIDDEN_ERROR = "Clupiler could not finish this Learn call. Open Learn in Clupiler to see why.";
 
 /**
  * An error as an outside agent may see it. A message that names a place on

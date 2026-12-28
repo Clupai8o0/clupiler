@@ -162,7 +162,7 @@ function RemoteControlPanel({
       </div>
       <span className="text-content/55">
         Drive this session from the Claude app on your phone, or claude.ai/code.
-        It stays awake while MonoCode is open.
+        It stays awake while Clupiler is open.
       </span>
       <StateLine state={state} />
       {state.status === "on" && state.url ? (

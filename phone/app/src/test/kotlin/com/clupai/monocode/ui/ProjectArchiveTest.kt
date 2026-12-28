@@ -18,7 +18,7 @@ class ProjectArchiveTest
         model.archiveProject(busy)
         assertEquals("A chat is still running in this project", model.notice.value)
         model.archiveProject(offline)
-        assertEquals("Open MonoCode on ${offline.machine} to archive this project", model.notice.value)
+        assertEquals("Open Clupiler on ${offline.machine} to archive this project", model.notice.value)
         assertEquals(rows, model.feed.value.projects)
         model.archiveProject(quiet)
         model.archiveProject(quiet)

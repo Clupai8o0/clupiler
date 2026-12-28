@@ -14,7 +14,7 @@ use crate::fs::{expand_home, path_to_js};
 use crate::session_store::resolve_prefix;
 use crate::worktree_tidy::check_stale_record;
 
-const FALLBACK_NAME: &str = "MonoCode";
+const FALLBACK_NAME: &str = "Clupiler";
 const FALLBACK_EMAIL: &str = "merge@monocode.local";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

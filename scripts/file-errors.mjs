@@ -177,7 +177,7 @@ function gh(args) {
 function body(fingerprint, group) {
   const metadata = privateText(
     [
-      "Automatically captured by MonoCode.",
+      "Automatically captured by Clupiler.",
       `Fingerprint: ${fingerprint}`,
       `Where: ${group.latest.where}`,
       `Count: ${group.count}`,

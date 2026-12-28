@@ -154,7 +154,7 @@ struct PairScreen: View {
     }
 
     @ViewBuilder private var codeForm: some View {
-        Text("On your Mac, open MonoCode's settings, choose Connections, then Connect a phone. On a server, run \(code("monocode-host connect")).")
+        Text("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run \(code("monocode-host connect")).")
             .lineSpacing(2)
             .foregroundStyle(Mono.textMuted)
         if CodeScanner.isSupported {

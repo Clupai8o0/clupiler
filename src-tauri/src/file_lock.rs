@@ -42,7 +42,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(120);
 fn busy_error(path: &Path) -> String
 {
     format!(
-        "Another MonoCode process is holding {}; try again shortly.",
+        "Another Clupiler process is holding {}; try again shortly.",
         path.display()
     )
 }
@@ -131,7 +131,7 @@ mod tests {
         let error = FileLock::acquire_within(&path, Duration::from_millis(300))
             .err()
             .expect("second lock must time out");
-        assert!(error.contains("Another MonoCode process is holding"), "{error}");
+        assert!(error.contains("Another Clupiler process is holding"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 
 /**
- * Logins MonoCode only meters and never runs sessions on, such as a client's
+ * Logins Clupiler only meters and never runs sessions on, such as a client's
  * Codex seat. Each is a folder named `meter-<name>` under
  * `provider-accounts/<provider>/`. It is never added to `providerAccounts`, so
  * Auto, account pickers, and session creation skip it; only the All usage panel

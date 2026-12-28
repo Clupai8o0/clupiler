@@ -16,7 +16,7 @@ mod macos;
 mod tests;
 
 const BROKEN: &str = "places.json can't be read. Fix or delete it, then try again.";
-const OFF: &str = "Location is off for MonoCode. Allow it in System Settings.";
+const OFF: &str = "Location is off for Clupiler. Allow it in System Settings.";
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]

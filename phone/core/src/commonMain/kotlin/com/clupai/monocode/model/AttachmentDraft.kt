@@ -220,7 +220,7 @@ class AttachmentDraft internal constructor(
             try {
                 val machine = host.describe()
                 if ("attachments.phone" !in machine.capabilities) {
-                    problem("Update MonoCode on ${machine.name.ifBlank { host.pairing.name }} to send files from the phone")
+                    problem("Update Clupiler on ${machine.name.ifBlank { host.pairing.name }} to send files from the phone")
                     return@launch
                 }
                 host.upload(directory, files) { offset, total ->

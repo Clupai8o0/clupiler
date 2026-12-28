@@ -28,7 +28,7 @@ class MachineTextTest
         val notes = machineNotes(listOf(machine("Pi", Link.Unauthorized), machine("Mac", outdated = true)))
         assertEquals(
             listOf(
-                "MonoCode on Mac needs an update before its chats show here.",
+                "Clupiler on Mac needs an update before its chats show here.",
                 "Pi no longer lets this phone in. Connect it again with a new code.",
             ),
             notes,

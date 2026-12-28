@@ -401,9 +401,9 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
         checked_output(
             git_command(root, args)
                 .env("GIT_INDEX_FILE", &index.0)
-                .env("GIT_AUTHOR_NAME", "MonoCode")
+                .env("GIT_AUTHOR_NAME", "Clupiler")
                 .env("GIT_AUTHOR_EMAIL", "checkpoint@monocode.local")
-                .env("GIT_COMMITTER_NAME", "MonoCode")
+                .env("GIT_COMMITTER_NAME", "Clupiler")
                 .env("GIT_COMMITTER_EMAIL", "checkpoint@monocode.local"),
         )
     };
@@ -439,7 +439,7 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
         "commit-tree",
         tree.trim(),
         "-m",
-        "MonoCode workspace checkpoint",
+        "Clupiler workspace checkpoint",
     ]);
     // Pin the real commit as well as the file tree, so rewinding a branch cannot
     // make the HEAD needed by a future undo eligible for Git garbage collection.

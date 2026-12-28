@@ -708,7 +708,7 @@ fn indent_block(text: &str, spaces: usize) -> String {
         .join("\n")
 }
 
-/// `#cloud-config` for a new MonoCode cloud server. Never embeds API tokens.
+/// `#cloud-config` for a new Clupiler cloud server. Never embeds API tokens.
 ///
 /// Setup runs as one `&&` chain so the ready marker only appears when every
 /// step worked; `wait_cloud_ready` reports a failure as soon as cloud-init
@@ -896,7 +896,7 @@ fn cleanup_server(
         let _ = client.delete_ssh_key(key);
     }
     forget_server(app, local_id, server_id).map_err(|error| {
-        format!("The server is deleted on Hetzner and no longer bills, but MonoCode couldn't finish removing it here ({error}). Delete it again to finish.")
+        format!("The server is deleted on Hetzner and no longer bills, but Clupiler couldn't finish removing it here ({error}). Delete it again to finish.")
     })
 }
 
@@ -1051,7 +1051,7 @@ fn parse_remote_ssh_hosts(home: &Path, config_path: &Path) -> Result<Vec<String>
 }
 
 /// Git hosting services: an alias pointing at one of these is a git remote
-/// shortcut (e.g. `github-work`), not a machine MonoCode can run on.
+/// shortcut (e.g. `github-work`), not a machine Clupiler can run on.
 const GIT_HOSTS: &[&str] = &[
     "github.com",
     "ssh.github.com",
@@ -1307,7 +1307,7 @@ pub async fn cloud_save_tokens(
                     return Err("A server is being created. Remove the Hetzner token once it has finished.".into());
                 }
                 if !store.servers.is_empty() {
-                    return Err("Delete your cloud servers first. Without the token MonoCode can't delete them or check they are gone.".into());
+                    return Err("Delete your cloud servers first. Without the token Clupiler can't delete them or check they are gone.".into());
                 }
             }
             if let TokenAction::Set(token) = &hetzner_action {
@@ -1606,14 +1606,14 @@ pub async fn cloud_create(
                         let _ = client.delete_ssh_key(key);
                     }
                     forget_server(&app_for_failure, Some(&local_id), id).map_err(|error| {
-                        format!("The server was deleted, but MonoCode couldn't remove it from the list ({error}). Use Remove from list.")
+                        format!("The server was deleted, but Clupiler couldn't remove it from the list ({error}). Use Remove from list.")
                     })
                 }
                 Err(error) if listed => Err(format!(
-                    "MonoCode couldn't confirm the new server (Hetzner id {id}) was deleted, so it may still be billing ({error}). It stays in the list; delete it there."
+                    "Clupiler couldn't confirm the new server (Hetzner id {id}) was deleted, so it may still be billing ({error}). It stays in the list; delete it there."
                 )),
                 Err(error) => Err(format!(
-                    "MonoCode couldn't confirm the new server (Hetzner id {id}) was deleted or add it to the list, so it may still be billing ({error}). Check the Hetzner console."
+                    "Clupiler couldn't confirm the new server (Hetzner id {id}) was deleted or add it to the list, so it may still be billing ({error}). Check the Hetzner console."
                 )),
             }
         }),
@@ -1652,7 +1652,7 @@ fn cloud_delete_sync(app: &AppHandle, server_id: i64) -> Result<(), String> {
             .and_then(|l| l.get("monocode"))
             .and_then(Value::as_str);
         if label != Some("cloud") {
-            return Err("That server was not created by MonoCode.".into());
+            return Err("That server was not created by Clupiler.".into());
         }
     }
     cleanup_server(

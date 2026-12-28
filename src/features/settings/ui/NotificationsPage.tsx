@@ -167,7 +167,7 @@ function RingPlaces() {
     <Group
       id="ring-places"
       title="When sounds play"
-      description="Let sounds play only at places you save, like home. Everywhere else MonoCode stays quiet."
+      description="Let sounds play only at places you save, like home. Everywhere else Clupiler stays quiet."
     >
       <div className="px-4 py-3.5 text-[12px] text-content">
         {status ? (

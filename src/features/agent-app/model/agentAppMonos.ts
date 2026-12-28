@@ -278,7 +278,7 @@ export async function handleAgentMonos(
       // Restricted sessions can configure scoped habits, but cannot replace SOUL.
       if (instructions !== undefined && source.runtimeMode !== "full-access") {
         throw new Error(
-          "Standing instructions require Full access. Use habit.instructions for recurring work with this session's permissions, or change the session permissions in MonoCode.",
+          "Standing instructions require Full access. Use habit.instructions for recurring work with this session's permissions, or change the session permissions in Clupiler.",
         );
       }
       const expectedSoulHash =
@@ -360,7 +360,7 @@ export async function handleAgentMonos(
       return {
         mono: await view(monoId),
         created: !existing,
-        note: "Configured without starting a turn. Enabled habits run on schedule while MonoCode is open, using their saved permissions and your provider allowance.",
+        note: "Configured without starting a turn. Enabled habits run on schedule while Clupiler is open, using their saved permissions and your provider allowance.",
       };
     },
     { requireShared: true },

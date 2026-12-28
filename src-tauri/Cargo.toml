@@ -2,10 +2,10 @@
 name = "monocode"
 version.workspace = true
 edition.workspace = true
-description = "MonoCode — one UI for every agent harness"
+description = "Clupiler — one UI for every agent harness"
 authors = ["Nick"]
-repository = "https://github.com/hardbeat920/monocode"
-homepage = "https://usemono.dev"
+repository = "https://github.com/Clupai8o0/monocode"
+homepage = "https://github.com/Clupai8o0/monocode"
 license.workspace = true
 
 [lib]

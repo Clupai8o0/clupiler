@@ -5,7 +5,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "Background work stopped when MonoCode quit",
+      "text": "Background work stopped when Clupiler quit",
       "timeout": 15000
     },
     {

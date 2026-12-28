@@ -1494,7 +1494,7 @@ class RealPhoneModel(
                 }
                 notice.value = if (queued != null &&
                     (error.message == "Unsupported command" || error.message == "Open it on the Mac")) {
-                    "Update MonoCode on ${queued.machineName} to do this from the phone"
+                    "Update Clupiler on ${queued.machineName} to do this from the phone"
                 } else {
                     "$failure: ${error.message}"
                 }

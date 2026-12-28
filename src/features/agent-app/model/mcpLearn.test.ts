@@ -44,8 +44,8 @@ describe("outsideLearnResult", () => {
     expect(view).toEqual({
       folder: "courses", hub: true, notion: true, xp: 40, packs: [{ slug: "demo", steps: 3 }],
       problems: [
-        { file: "bad/pack.json", message: "This pack could not be read. Open Learn in MonoCode to see why." },
-        { file: ".", message: "This pack could not be read. Open Learn in MonoCode to see why." },
+        { file: "bad/pack.json", message: "This pack could not be read. Open Learn in Clupiler to see why." },
+        { file: ".", message: "This pack could not be read. Open Learn in Clupiler to see why." },
       ],
     });
     expect(JSON.stringify(view)).not.toMatch(/Users|Vault|Vivobook|strict/);
@@ -268,7 +268,7 @@ describe("runMcpLearnCall", () => {
       for (const action of ["learn.pack.read", "learn.roadmap.save"]) {
         const input = action === "learn.pack.read" ? { pack: "demo" } : save;
         const failure = await runMcpLearnCall(caller(), { action, input, requestId: "e1" }, all).catch(e => e);
-        expect(failure.message).toBe("MonoCode could not finish this Learn call. Open Learn in MonoCode to see why.");
+        expect(failure.message).toBe("Clupiler could not finish this Learn call. Open Learn in Clupiler to see why.");
       }
     }
     const policy = vi.fn<McpLearnDeps["policy"]>().mockRejectedValue(new Error(`cannot read ${home}`));

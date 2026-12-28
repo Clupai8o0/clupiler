@@ -23,7 +23,7 @@ const GROUPS: Record<FeatureGroup, { title: string; description: string }> = {
   },
   Providers: {
     title: "More agents",
-    description: "Extra agents you can install and run in MonoCode.",
+    description: "Extra agents you can install and run in Clupiler.",
   },
   Integrations: {
     title: "More services",

@@ -165,7 +165,7 @@ it("propagates a live window refusal, and leaves an offline rail unchanged acros
   await ack((await request).commands[0].commandId, "A chat is still running in this project");
   await expect(result).rejects.toThrow("A chat is still running in this project");
   await restart();
-  await expect(archive(project.id, "offline")).rejects.toThrow(`Open MonoCode on ${project.machine.name} to archive this project`);
+  await expect(archive(project.id, "offline")).rejects.toThrow(`Open Clupiler on ${project.machine.name} to archive this project`);
   expect(await call("projects.list")).toHaveLength(1);
   expect((await poll()).commands).toEqual([]);
 });
@@ -178,7 +178,7 @@ it("measures a delivered archive's deadline from the start of the window's long 
   const waiting = poll("mac", 25_000);
   await vi.advanceTimersByTimeAsync(10_000);
   vi.setSystemTime(Date.now() + 20_000);
-  const refusal = expect(archive(project.id)).rejects.toThrow("Open MonoCode on Laptop");
+  const refusal = expect(archive(project.id)).rejects.toThrow("Open Clupiler on Laptop");
   const [command] = (await waiting).commands;
   await vi.advanceTimersByTimeAsync(15_000);
   await refusal;
@@ -192,7 +192,7 @@ it("does not queue an archive for a missing window or let a late poll claim it",
   await window("node.publish", { ...shared(cwd), here: false });
   const [project] = await call("projects.list");
   vi.useFakeTimers();
-  const refusal = expect(archive(project.id)).rejects.toThrow("Open MonoCode on Laptop to archive this project");
+  const refusal = expect(archive(project.id)).rejects.toThrow("Open Clupiler on Laptop to archive this project");
   await vi.advanceTimersByTimeAsync(16_000);
   await refusal;
   expect((await poll()).commands).toEqual([]);

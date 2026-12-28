@@ -173,8 +173,8 @@ class RealPhoneModelTest
         pauseAndWait(phone)
         for ((error, notice) in listOf(
             "try again" to "Couldn't send it now: try again",
-            "Unsupported command" to "Update MonoCode on Mac.local to do this from the phone",
-            "Open it on the Mac" to "Update MonoCode on Studio to do this from the phone",
+            "Unsupported command" to "Update Clupiler on Mac.local to do this from the phone",
+            "Open it on the Mac" to "Update Clupiler on Studio to do this from the phone",
         )) {
             if (error == "Open it on the Mac") {
                 phone.projects.value = listOf(HostProject("p", "/p", "Project", ProjectMachine("mac", "Studio")))

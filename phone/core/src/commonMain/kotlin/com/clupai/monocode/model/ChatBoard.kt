@@ -34,7 +34,7 @@ data class FeedMachine(
     val id: String,
     val name: String,
     val link: Link,
-    /** Its MonoCode has to be updated before its chats show here. */
+    /** Its Clupiler has to be updated before its chats show here. */
     val outdated: Boolean,
     /** False until its chats were read once, now or on an earlier day. */
     val loaded: Boolean,
@@ -245,7 +245,7 @@ internal class ChatBoard(
         val entry = entries.firstOrNull { it.machine.id == project.machineId } ?: return
         val row = entry.feed.state.value?.projects?.find { it.id == project.project.id } ?: return
         if (!running || entry.feed.link.value != Link.Online || row.machine?.online == false) {
-            failed("Open MonoCode on ${project.machine} to archive this project")
+            failed("Open Clupiler on ${project.machine} to archive this project")
             return
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -254,7 +254,7 @@ internal class ChatBoard(
             } catch (error: HostError) {
                 if (entries.any { it.feed === entry.feed }) {
                     failed(if (error is HostError.Remote && error.message in ChatFeed.UNKNOWN_METHOD) {
-                        "Update MonoCode on ${project.machine} to archive from the phone"
+                        "Update Clupiler on ${project.machine} to archive from the phone"
                     } else {
                         error.message ?: "Could not archive this project"
                     })

@@ -411,7 +411,7 @@ it("keeps local answers after a failed put and reports only unsent ids until ret
     expect(hubSyncStatus()).toMatchObject({ lastSynced, unsent: 1, error: "Hub offline. Answers will sync later." });
     remote.mockRejectedValueOnce(new Error("Unsupported host method"));
     await syncLearnHubNow();
-    expect(hubSyncStatus().error).toBe("Update MonoCode on the hub to sync Learn.");
+    expect(hubSyncStatus().error).toBe("Update Clupiler on the hub to sync Learn.");
     await syncLearnHubNow();
     expect(hubSyncStatus().error).toBeUndefined();
     expect(hubSyncStatus().unsent).toBe(0);

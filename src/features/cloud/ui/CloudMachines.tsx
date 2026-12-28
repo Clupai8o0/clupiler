@@ -398,7 +398,7 @@ export function CloudMachines() {
     <div className="min-w-0 flex-1">
       <h3 className="text-[14px] font-medium">Rent a Hetzner server</h3>
       <p className="mt-1 text-[12px] leading-relaxed text-content/45">
-        MonoCode creates the server, connects over SSH, and installs Claude
+        Clupiler creates the server, connects over SSH, and installs Claude
         Code. Billing is on your Hetzner account.
       </p>
     </div>

@@ -41,7 +41,7 @@ NODE_VERSION=24.21.0
 case "$(uname -s)" in
   Darwin) OS=darwin; DECODE=-D ;;
   Linux) OS=linux; DECODE=-d ;;
-  *) fail 'MonoCode Host supports Linux and macOS.' ;;
+  *) fail 'Clupiler Host supports Linux and macOS.' ;;
 esac
 case "$(uname -m)" in
   arm64|aarch64) ARCH=arm64 ;;
@@ -113,7 +113,7 @@ check_host() {
   help_text=$("$1" --help) || fail 'Could not identify the host bundle.'
   case "$help_text" in
     *"~/@@HOST_DIR_NAME@@"*) ;;
-    *) fail 'This bundle is not a MonoCode Next host. Rebuild the desktop host.' ;;
+    *) fail 'This bundle is not a Clupiler host. Rebuild the desktop host.' ;;
   esac
   if [ -z "$PREVIOUS" ] && [ -f "$BASE/running.json" ] && "$1" connection-info >/dev/null 2>&1; then
     fail 'A Next host is already running outside this installer. Stop it before installing the service.'
@@ -473,7 +473,7 @@ fi
 base64 "$DECODE" > "$TMP/host.tar.gz" <<'PAYLOAD'
 @@PAYLOAD@@
 PAYLOAD
-verify "$TMP/host.tar.gz" "$PAYLOAD_SHA256" 'MonoCode Host'
+verify "$TMP/host.tar.gz" "$PAYLOAD_SHA256" 'Clupiler Host'
 STAGE="$TMP/unpacked"
 mkdir "$STAGE"
 tar -xzf "$TMP/host.tar.gz" -C "$STAGE"

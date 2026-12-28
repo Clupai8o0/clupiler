@@ -12,7 +12,7 @@ vi.mock("../../../platform/tauri/fs", () => ({
 
 import { findAppSource } from "./appSource";
 
-it("finds MonoCode's source by its identifier, main checkout first", async () => {
+it("finds Clupiler's source by its identifier, main checkout first", async () => {
   files.set("/w/other/src-tauri/tauri.conf.json", '{"identifier": "com.example.app"}');
   files.set("/w/tempo/src-tauri/tauri.conf.json", '{"identifier": "com.monocode.helper"}');
   expect(await findAppSource(["/w/other", "/w/tempo"])).toBeUndefined();

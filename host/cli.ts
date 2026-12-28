@@ -109,7 +109,7 @@ async function main() {
     return;
   }
   if (command === "help" || command === "--help") {
-    console.log(`MonoCode Next Host (experimental; Node 24+; Windows/Linux/macOS)
+    console.log(`Clupiler Host (experimental; Node 24+; Windows/Linux/macOS)
   serve                 Run in foreground on 127.0.0.1
   start                 Run detached from this terminal
   service install       Install/start the persistent user service (--no-wait skips readiness checks)
@@ -556,7 +556,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     ready = true;
     link.reload();
     console.log(
-      `MonoCode Host ${store.environmentId} listening on 127.0.0.1:${port}`,
+      `Clupiler Host ${store.environmentId} listening on 127.0.0.1:${port}`,
     );
     console.log(
       `Providers: ${available.join(", ") || "none found; install and authenticate a supported provider on this host"}`,

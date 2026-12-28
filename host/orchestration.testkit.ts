@@ -55,7 +55,7 @@ import(${JSON.stringify(pathToFileURL(resolve("tests/fake-agent/fake-codex.mjs")
       claude: { ...hostProviders.claude, generateTitle: undefined, generateBranchName: undefined },
       ...(withCodex ? { codex: { ...hostProviders.codex, generateTitle: undefined, generateBranchName: undefined } } : {}),
     }, undefined, {
-      cliPath: "/test/MonoCode", operatorPolicyPath: policyPath,
+      cliPath: "/test/Clupiler", operatorPolicyPath: policyPath,
     });
     backend = new HostChildBackend({ claude: binary, codex: codexBinary }, directory, (id) => engine.control.childEnv(id));
     configureChildBackend(backend);

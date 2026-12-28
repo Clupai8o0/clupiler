@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { operatorNote } from "./operatorNote";
 
 describe("operatorNote", () => {
-  const cli = "'/Applications/MonoCode.app/Contents/MacOS/monocode' app";
+  const cli = "'/Applications/Clupiler.app/Contents/MacOS/monocode' app";
 
   it("advertises project Mono setup only in ordinary sessions", () => {
     for (const reason of ["default", "command"] as const) {
@@ -31,7 +31,7 @@ describe("operatorNote", () => {
     expect(note).not.toContain('pass `"project"`');
   });
 
-  it("tells every session how to report a MonoCode bug, and client ones what to leave out", () => {
+  it("tells every session how to report a Clupiler bug, and client ones what to leave out", () => {
     expect(operatorNote({ cli, reason: "default" })).toContain("`bugs.report`");
     expect(operatorNote({ cli, reason: "mono" })).toContain("`bugs.report`");
     const client = operatorNote({ cli, reason: "default", client: true });

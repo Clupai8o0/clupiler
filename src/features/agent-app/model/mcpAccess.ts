@@ -1,5 +1,5 @@
 /**
- * Outside agents (Codex CLI, Claude Code) reaching MonoCode through
+ * Outside agents (Codex CLI, Claude Code) reaching Clupiler through
  * `monocode mcp`. Rust checks the switch, the token and the level before the
  * app sees a call (`mcp_access.rs`); this side checks permissions again.
  * Learning has no project. Each session call is pinned to an allowed project,

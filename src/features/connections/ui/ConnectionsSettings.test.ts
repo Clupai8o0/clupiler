@@ -194,7 +194,7 @@ it("labels a machine with its own SSH identity as a cloud server on the Next eng
   expect(container.textContent).toContain("Cloud server");
   expect(container.textContent).not.toContain("SSH · monocode@203.0.113.7");
   expect(container.textContent).toContain("SSH · me@home");
-  expect(container.textContent).not.toContain("Added by an older MonoCode");
+  expect(container.textContent).not.toContain("Added by an older Clupiler");
 });
 
 it("hides Secrets without the capability or a Next SSH connection", async () => {
@@ -730,7 +730,7 @@ it("offers to move a machine saved before Next had its own engine", async () => 
   machines = [{ ...machine, ssh: { target: "me@home", remotePort: 3774 } }];
   await render();
   expect(container.textContent).toContain(
-    "Added by an older MonoCode · move it to the new engine to use it",
+    "Added by an older Clupiler · move it to the new engine to use it",
   );
   expect(container.textContent).toContain("The old engine keeps running");
   expect(button("Reconnect")).toBeUndefined();

@@ -952,7 +952,7 @@ describe("sanitizeSessionForPersist", () => {
       {
         id: "i1",
         role: "system",
-        text: "Turn interrupted when MonoCode quit.",
+        text: "Turn interrupted when Clupiler quit.",
         notice: "interrupt",
       },
       {

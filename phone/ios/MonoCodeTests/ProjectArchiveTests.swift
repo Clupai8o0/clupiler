@@ -13,7 +13,7 @@ nonisolated final class ProjectArchiveTests: XCTestCase {
         model.archiveProject(project: busy)
         XCTAssertEqual(model.notice.value as String?, "A chat is still running in this project")
         model.archiveProject(project: offline)
-        XCTAssertEqual(model.notice.value as String?, "Open MonoCode on \(offline.machine) to archive this project")
+        XCTAssertEqual(model.notice.value as String?, "Open Clupiler on \(offline.machine) to archive this project")
         XCTAssertEqual(model.feed.value.projects, projects)
         model.archiveProject(project: quiet)
         model.archiveProject(project: quiet)

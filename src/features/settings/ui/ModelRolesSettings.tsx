@@ -178,7 +178,7 @@ function Usage({
       </Row>
       <Row
         label="Keep some in reserve"
-        description="MonoCode stops picking an agent once only this much is left."
+        description="Clupiler stops picking an agent once only this much is left."
       >
         <select
           aria-label="Add to reserve" className={selectClass} value="" disabled={!addable.length}

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fail if a MonoCode AppImage still ships bundled shared libraries or the
+# Fail if a Clupiler AppImage still ships bundled shared libraries or the
 # linuxdeploy GTK hook. Used by CI and the release linux job after
 # scripts/repack-appimage.sh has rewritten the Tauri bundle.
 #
-# Usage: scripts/assert-appimage-host-libs.sh [path/to/MonoCode_x.y.z_amd64.AppImage]
+# Usage: scripts/assert-appimage-host-libs.sh [path/to/Clupiler_x.y.z_amd64.AppImage]
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -37,7 +37,7 @@ root="$work/squashfs-root"
 
 hosts=("$root"/usr/lib/*/host)
 if (( ${#hosts[@]} != 1 )) || [[ ! -s "${hosts[0]}/monocode-host.mjs" || ! -s "${hosts[0]}/provider-guard.mjs" ]]; then
-  echo "AppImage is missing the MonoCode Next host or provider guard" >&2
+  echo "AppImage is missing the Clupiler host or provider guard" >&2
   exit 1
 fi
 

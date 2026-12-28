@@ -78,7 +78,7 @@ pub fn help_text(topic: Option<&str>) -> Option<String> {
 fn top_help() -> String {
     let product = super::engine::product_name();
     format!(
-        r#"MonoCode command-line interface
+        r#"Clupiler command-line interface
 
 Usage: monocode <command> [options]
        monocode help [group [action]]

@@ -711,7 +711,7 @@ function ManageProject({
         <Row
           id="project-delete"
           label="Delete"
-          description="Removes the project and its saved chats from MonoCode. Your files stay on disk."
+          description="Removes the project and its saved chats from Clupiler. Your files stay on disk."
         >
           <SecondaryButton ref={trigger} danger onClick={() => setRemoving(true)}>
             Delete…

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MonoCode Next Dev",
+  "productName": "Clupiler Dev",
   "version": "0.16.0",
   "identifier": "com.monocode.next.dev",
   "build": {
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "MonoCode Next",
+        "title": "Clupiler",
         "width": 1280,
         "height": 800,
         "minWidth": 800,

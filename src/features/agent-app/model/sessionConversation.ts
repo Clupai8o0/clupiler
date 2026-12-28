@@ -70,8 +70,8 @@ export function sessionConversationPage(
       user: capped(
         user.monoSessionCompletion
           ? user.monoSessionCompletion.sessionCount
-            ? `MonoCode: results from ${user.monoSessionCompletion.sessionCount} sessions`
-            : `MonoCode: session ${user.monoSessionCompletion.status}: ${user.monoSessionCompletion.title}`
+            ? `Clupiler: results from ${user.monoSessionCompletion.sessionCount} sessions`
+            : `Clupiler: session ${user.monoSessionCompletion.status}: ${user.monoSessionCompletion.title}`
           : operatorUserPrompt(user),
         maxChars,
       ),

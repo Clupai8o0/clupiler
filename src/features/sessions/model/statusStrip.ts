@@ -1,5 +1,5 @@
 /**
- * The JSON Claude Code pipes into a status line, rebuilt from what MonoCode
+ * The JSON Claude Code pipes into a status line, rebuilt from what Clupiler
  * knows about a session, plus the artifact links it produced and the hook that
  * polls the user's status script for Claude sessions.
  */

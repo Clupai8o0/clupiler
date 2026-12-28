@@ -185,7 +185,7 @@ export const FEATURES: readonly FeatureDef[] = [
   {
     id: "elsewhere",
     label: "Elsewhere",
-    description: "Chats on a project that were started outside MonoCode. You can read them, not reply.",
+    description: "Chats on a project that were started outside Clupiler. You can read them, not reply.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,

@@ -16,7 +16,7 @@ set -euo pipefail
 # ever enabled, the .AppImage.sig Tauri writes is for the pre-repack file and
 # must be regenerated after this script, or the updater will reject the image.
 #
-# Usage: scripts/repack-appimage.sh [path/to/MonoCode_x.y.z_amd64.AppImage]
+# Usage: scripts/repack-appimage.sh [path/to/Clupiler_x.y.z_amd64.AppImage]
 
 APPIMAGETOOL_VERSION="1.9.1"
 APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
@@ -84,7 +84,7 @@ fi
 # Tauri puts the SSH engine under usr/lib/<product name> with the libraries.
 hosts=("$appdir"/usr/lib/*/host)
 if (( ${#hosts[@]} != 1 )) || [[ ! -d "${hosts[0]}" ]]; then
-  echo "Unexpected AppImage layout: missing MonoCode Next host resources" >&2
+  echo "Unexpected AppImage layout: missing Clupiler host resources" >&2
   exit 1
 fi
 host="${hosts[0]}"
@@ -100,7 +100,7 @@ mv "$work/host" "$host"
 
 cat > "$appdir/AppRun" <<'APPRUN'
 #!/bin/sh
-# MonoCode AppImage entry point. The AppImage uses the host's WebKitGTK stack.
+# Clupiler AppImage entry point. The AppImage uses the host's WebKitGTK stack.
 HERE="$(dirname "$(readlink -f "$0")")"
 
 webkit_ok=
@@ -119,7 +119,7 @@ if [ -z "$webkit_ok" ]; then
   # WebKit lives in the Nix store instead of /usr/lib. The dynamic linker
   # still finds it when the package is installed.
   cat >&2 <<'EOF'
-MonoCode needs WebKitGTK 4.1 on the host. If startup fails, install it:
+Clupiler needs WebKitGTK 4.1 on the host. If startup fails, install it:
   Debian/Ubuntu: sudo apt install libwebkit2gtk-4.1-0
   Fedora:        sudo dnf install webkit2gtk4.1
   Arch:          sudo pacman -S webkit2gtk-4.1

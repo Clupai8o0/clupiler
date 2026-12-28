@@ -28,13 +28,13 @@ pub struct SshTarget {
     /// port have none: they point at the old engine and must be moved before use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
-    /// Machines MonoCode created itself (cloud servers) carry their own
+    /// Machines Clupiler created itself (cloud servers) carry their own
     /// key and pinned host key, and ignore the user's SSH config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<SshIdentity>,
 }
 
-/// A private key and a known_hosts file owned by MonoCode.
+/// A private key and a known_hosts file owned by Clupiler.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SshIdentity {
@@ -113,7 +113,7 @@ impl Job {
             inner: Mutex::new(JobData {
                 view: JobView {
                     id: uuid::Uuid::new_v4().to_string(),
-                    message: "Connecting to SSH and setting up MonoCode Host…".into(),
+                    message: "Connecting to SSH and setting up Clupiler Host…".into(),
                     prompt: None,
                     done: false,
                     error: None,
@@ -574,7 +574,7 @@ fn host_payload(script: &Path) -> Result<Vec<u8>, String> {
         .and_then(GzEncoder::finish)
         .map_err(|e| format!("Could not compress the bundled host: {e}"))?;
     if payload.len() > MAX_PAYLOAD_BYTES {
-        return Err("The compressed MonoCode Next host exceeds the 2 MB SSH payload limit.".into());
+        return Err("The compressed Clupiler host exceeds the 2 MB SSH payload limit.".into());
     }
     Ok(payload)
 }
@@ -693,7 +693,7 @@ pub fn start_script(platform: HostPlatform, port: u16, quiet: bool) -> String {
         HostPlatform::Unix => {
             let wait = if quiet { 0 } else { 90 };
             let lock = lock_block();
-            format!("set -eu\nBASE=\"$HOME/{HOST_DIR_NAME}\"\nENTRY=\"$BASE/bin/monocode-host\"\nif [ ! -x \"$ENTRY\" ]; then echo 'MonoCode Host is not installed on this machine.' >&2; exit 1; fi\nLOCK_WAIT={wait}\n{lock}trap drop_lock EXIT\ntrap 'exit 130' HUP INT TERM\n\"$ENTRY\" service install --port {port} >/dev/null\n\"$ENTRY\" connection-info\n")
+            format!("set -eu\nBASE=\"$HOME/{HOST_DIR_NAME}\"\nENTRY=\"$BASE/bin/monocode-host\"\nif [ ! -x \"$ENTRY\" ]; then echo 'Clupiler Host is not installed on this machine.' >&2; exit 1; fi\nLOCK_WAIT={wait}\n{lock}trap drop_lock EXIT\ntrap 'exit 130' HUP INT TERM\n\"$ENTRY\" service install --port {port} >/dev/null\n\"$ENTRY\" connection-info\n")
         }
         HostPlatform::Windows => format!("$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '{HOST_DIR_NAME}'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n$node = Join-Path $runtime 'node.exe'\n$entry = Join-Path $runtime 'host.mjs'\n& $node $entry service install --port {port} | Out-Null\nif ($LASTEXITCODE -ne 0) {{ throw 'The host could not be started.' }}\n& $node $entry connection-info\nif ($LASTEXITCODE -ne 0) {{ throw 'The host did not start.' }}\n"),
     }
@@ -924,9 +924,9 @@ pub fn device_name() -> String {
         .take(80)
         .collect();
     if name.is_empty() {
-        "MonoCode desktop".into()
+        "Clupiler desktop".into()
     } else {
-        format!("MonoCode on {name}")
+        format!("Clupiler on {name}")
     }
 }
 
@@ -1970,7 +1970,7 @@ esac
     #[test]
     fn device_names_are_bounded_single_lines() {
         let name = device_name();
-        assert!(name.starts_with("MonoCode"));
+        assert!(name.starts_with("Clupiler"));
         assert!(name.chars().count() <= 100);
         assert!(!name.chars().any(char::is_control));
     }

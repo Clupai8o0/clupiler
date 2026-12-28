@@ -1,6 +1,6 @@
 # Remote access (experimental)
 
-MonoCode can run Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, OMP, fx, Hermes Agent, Antigravity, and Devin sessions on a separate Windows, Linux, or macOS host. The host owns the provider processes and session database. Closing the desktop, closing a session tab, or losing the SSH tunnel does not stop a host session.
+Clupiler can run Claude Code, Codex, Cursor, Grok Build, OpenCode, Pi, OMP, fx, Hermes Agent, Antigravity, and Devin sessions on a separate Windows, Linux, or macOS host. The host owns the provider processes and session database. Closing the desktop, closing a session tab, or losing the SSH tunnel does not stop a host session.
 
 A folder on a connected machine is a project in the rail, marked with a globe. Every session in it runs on that machine, in the same session view and composer as a local session. The Sessions sidebar lists that machine's sessions for the project.
 
@@ -8,11 +8,11 @@ A folder on a connected machine is a project in the rail, marked with a globe. E
 
 In **Settings → Devices → Add machine**, enter an SSH address (`user@my-mac-mini`) or an alias from your SSH config and click **Connect**. The machine picker also links to this Settings page. An optional name and SSH port are available.
 
-On Linux and macOS, MonoCode Next sends its bundled engine over SSH. The machine checks the archive, reuses a matching Node runtime or downloads it from nodejs.org, and verifies the download against a pinned checksum. Windows setup requires a matching Next release archive. Setup starts a background service, pairs this desktop, and opens a private SSH forward. Connecting to a running host leaves its agents alone.
+On Linux and macOS, Clupiler sends its bundled engine over SSH. The machine checks the archive, reuses a matching Node runtime or downloads it from nodejs.org, and verifies the download against a pinned checksum. Windows setup requires a matching Next release archive. Setup starts a background service, pairs this desktop, and opens a private SSH forward. Connecting to a running host leaves its agents alone.
 
 Prerequisites:
 
-- SSH must already be enabled and reachable on the host. MonoCode uses the desktop's OpenSSH client and normal SSH config, keys, and agent. Windows clients need the OpenSSH Client feature installed.
+- SSH must already be enabled and reachable on the host. Clupiler uses the desktop's OpenSSH client and normal SSH config, keys, and agent. Windows clients need the OpenSSH Client feature installed.
 - Hosts can run Windows 10/11 or Server 2019+, Linux, or macOS on x64 or arm64. Mac/Linux need `curl` or `wget`, `base64`, `tar`, and `shasum` or `sha256sum`. Windows needs Windows PowerShell 5.1, OpenSSH Server, and Task Scheduler. Setup detects the remote platform through SSH.
 - Install and authenticate each provider you want to use on the host under the connecting OS account. The host must be able to find its CLI on PATH or in its standard install directory. Antigravity's ACP server is available only on macOS and Linux.
 - On Linux with systemd, setup installs a systemd user service and runs `loginctl enable-linger` for the SSH account so the host survives logout. Lingering applies to all of that account's user services, and `service uninstall` leaves it enabled. If enabling it requires administrator access, Settings displays the recovery command. On Linux without systemd (many containers and microVMs, such as Firecracker), setup starts the host as a detached background process instead. It survives SSH disconnects, but nothing restarts it if it exits or the machine reboots; the next connect starts it again. macOS needs an active desktop login; keep that Mac signed in and awake.
@@ -49,7 +49,7 @@ Features that read or run on this computer are not available in these projects: 
 
 Use Node.js 24 or newer on the host. Install and sign in to the providers you want under the same OS account that runs the host. The host uses that account's default provider credentials and searches its PATH and common per-user and system installation directories.
 
-From a checkout of this version of MonoCode on the host:
+From a checkout of this version of Clupiler on the host:
 
 ```sh
 npm ci

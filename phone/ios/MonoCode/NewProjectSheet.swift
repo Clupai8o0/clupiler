@@ -30,7 +30,7 @@ struct NewProjectSheet: View {
                 NewProjectPage(machine: machine, machines: machines, wanted: $wanted, model: state.model) { picked = $0 }
                     .id(machine.id)
             } else {
-                PageNote(text: "This phone may not add projects. Turn on full control for it in MonoCode on your computer.")
+                PageNote(text: "This phone may not add projects. Turn on full control for it in Clupiler on your computer.")
                 Spacer(minLength: 0)
             }
         }

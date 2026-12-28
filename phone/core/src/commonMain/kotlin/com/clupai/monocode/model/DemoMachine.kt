@@ -161,7 +161,7 @@ private class DemoMachine : HubTransport
 
     private companion object
     {
-        const val SAMPLE = "# MonoCode\n\nAll your coding agents in one window.\n\n## Start\n\n    npm install\n    npm run dev\n"
+        const val SAMPLE = "# Clupiler\n\nAll your coding agents in one window.\n\n## Start\n\n    npm install\n    npm run dev\n"
         const val SOURCES = """{"folder":"/Users/sam/projects","github":"ready","repos":[
             {"name":"sam/weather","description":"The week's weather on one page","private":false},
             {"name":"sam/recall","description":"Flash cards","private":true},

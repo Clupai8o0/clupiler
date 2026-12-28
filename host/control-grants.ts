@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 export type ControlNamespace = "control" | "app";
-export const APP_TURN_INACTIVE = "MonoCode app access is inactive. The CLI works only during an active agent turn, in a project whose Operator switch is on; a sandboxed Codex thread needs /operator once. Retrying this request now will not enable access.";
+export const APP_TURN_INACTIVE = "Clupiler app access is inactive. The CLI works only during an active agent turn, in a project whose Operator switch is on; a sandboxed Codex thread needs /operator once. Retrying this request now will not enable access.";
 export const CONTROL_ENV = [
   "MONOCODE_CONTROL_ENDPOINT", "MONOCODE_CONTROL_TOKEN",
   "MONOCODE_APP_ENDPOINT", "MONOCODE_APP_TOKEN",

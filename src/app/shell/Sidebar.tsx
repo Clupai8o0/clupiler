@@ -1593,7 +1593,7 @@ function SidebarComponent({
               {
                 kind: "item" as const,
                 id: "copy-monocode-session-id",
-                label: "MonoCode session ID",
+                label: "Clupiler session ID",
               },
             ],
           },
@@ -3154,7 +3154,7 @@ function SidebarComponent({
                   ) : null}
                 </ul>
               )}
-              {/* Agent sessions on this project that MonoCode did not start. */}
+              {/* Agent sessions on this project that Clupiler did not start. */}
               <ElsewhereGroup
                 cwd={cwd}
                 ownSessionIds={projectSessions.flatMap((s) => (s.providerSessionId ? [s.providerSessionId] : []))}
