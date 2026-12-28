@@ -194,6 +194,28 @@ final class FileHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKU
         return touched.map { $0.duration(to: .now) < .seconds(1) } ?? false
     }
 
+    /// A script can hide an address behind any button, with what it read from the page inside. Show it first.
+    static func question(_ url: URL, open: @escaping () -> Void) -> UIAlertController
+    {
+        let address = url.absoluteString
+        let shown = address.count > 300 ? "\(address.prefix(300))… (\(address.count) characters)" : address
+        let alert = UIAlertController(title: "Open \(url.host() ?? "this link")?", message: shown, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Open", style: .default) { _ in open() })
+        return alert
+    }
+
+    private func askToOpen(_ url: URL, over view: UIView)
+    {
+        guard var screen = view.window?.rootViewController else { return }
+        while let next = screen.presentedViewController {
+            screen = next
+        }
+        if !(screen is UIAlertController) {
+            screen.present(Self.question(url) { UIApplication.shared.open(url) }, animated: true)
+        }
+    }
+
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask)
     {
         guard task.request.httpMethod == "GET", let url = task.request.url, let resource = paths.resource(url) else {
@@ -258,7 +280,7 @@ final class FileHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKU
     {
         guard let url = action.request.url, !action.shouldPerformDownload else { return .cancel }
         if action.navigationType == .linkActivated, ["http", "https"].contains(url.scheme?.lowercased()), takeTap() {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            askToOpen(url, over: webView)
         }
         guard action.targetFrame?.isMainFrame == true, paths.resource(url) == .page,
               url.query == nil, action.request.httpMethod == "GET" else {

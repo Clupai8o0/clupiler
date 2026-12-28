@@ -276,12 +276,22 @@ internal fun buildSpanText(
     baseColor: Color = Mono.Text,
 ): AnnotatedString
 {
+    // Without its own style a link takes the theme's colour, which is white here.
+    val styles = TextLinkStyles(SpanStyle(color = Mono.Link, textDecoration = TextDecoration.Underline))
     return buildAnnotatedString {
         for (span in spans) {
             when (span) {
                 is MdSpan.Plain -> {
-                    withStyle(SpanStyle(color = baseColor)) {
-                        append(span.text)
+                    // A line that is nothing but a path opens too, without the code marks.
+                    val file = if (openFile != null && spans.size == 1) fileInCode(span.text) else null
+                    if (file != null && openFile != null) {
+                        withLink(LinkAnnotation.Clickable(span.text, styles) { openFile(file) }) {
+                            append(span.text)
+                        }
+                    } else {
+                        withStyle(SpanStyle(color = baseColor)) {
+                            append(span.text)
+                        }
                     }
                 }
 
@@ -308,7 +318,7 @@ internal fun buildSpanText(
                         ),
                     ) {
                         if (file != null && openFile != null) {
-                            withLink(LinkAnnotation.Clickable(span.text) { openFile(file) }) {
+                            withLink(LinkAnnotation.Clickable(span.text, styles) { openFile(file) }) {
                                 append(" ${span.text} ")
                             }
                         } else {
@@ -319,7 +329,6 @@ internal fun buildSpanText(
 
                 is MdSpan.Link -> {
                     val file = fileLink(span.url)
-                    val styles = TextLinkStyles(SpanStyle(color = Mono.Link, textDecoration = TextDecoration.Underline))
                     val annotation = when {
                         file == null -> LinkAnnotation.Url(span.url, styles) {
                             runCatching { uriHandler.openUri(span.url) }

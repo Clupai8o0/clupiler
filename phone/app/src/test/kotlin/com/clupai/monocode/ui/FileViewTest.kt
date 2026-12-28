@@ -50,6 +50,21 @@ class FileViewTest
     }
 
     @Test
+    fun aPathOnItsOwnOpensButOneInASentenceDoesNot()
+    {
+        opened.clear()
+        val alone = buildSpanText(parseInline("Sources/Preview.swift:15"), browser, { opened.add(it) }, false)
+        val (link) = alone.getLinkAnnotations(0, alone.length).single()
+        link.linkInteractionListener!!.onClick(link)
+        assertEquals("Sources/Preview.swift:15", alone.text)
+        assertEquals(listOf(FileLink("Sources/Preview.swift", 15)), opened)
+        for (text in listOf("See Sources/Preview.swift", "Done.")) {
+            val other = buildSpanText(parseInline(text), browser, { opened.add(it) }, false)
+            assertEquals(0, other.getLinkAnnotations(0, other.length).size)
+        }
+    }
+
+    @Test
     fun promptsWithNoLinksStayLiteral()
     {
         val prompt = "Try **this** and `run()`"

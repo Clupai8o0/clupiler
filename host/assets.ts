@@ -130,16 +130,24 @@ async function otherWorktree(cwd: string, folder: string, path: string) {
   }
 }
 
+// Read a reference the way the phone does (fileLink in FileLinks.kt): without a heading, query or line number.
 function samePath(reference: string, path: string) {
-  const raw = reference.replace(/^file:\/\//i, "").replace(/(?:#L\d+|:\d+)$/, "");
-  if (raw === path) {
-    return true;
-  }
-  if (raw.includes("%")) {
-    try {
-      return decodeURIComponent(raw) === path;
-    } catch {
-      // A literal percent sign can be part of a file name.
+  const raw = reference.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
+  const [bare, heading = ""] = raw.split(/#(.*)/s);
+  const anchor = /^L\d+(?:-L\d+)?$/.test(heading) ? "#" + heading : "";
+  const file = (bare.split("?")[0] + anchor).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
+  for (const name of [raw, file]) {
+    if (name === path) {
+      return true;
+    }
+    if (name.includes("%")) {
+      try {
+        if (decodeURIComponent(name) === path) {
+          return true;
+        }
+      } catch {
+        // A literal percent sign can be part of a file name.
+      }
     }
   }
   return false;
@@ -152,7 +160,7 @@ function inProse(text: string, path: string) {
       return true;
     }
     // With spaces in an unquoted name, another word could be part of the name.
-    const at = match.index + (/^file:\/\//i.test(word) ? 7 : 0);
+    const at = match.index + (/^file:\/\/(?:localhost(?=\/))?/i.exec(word)?.[0].length ?? 0);
     if (path.includes(" ") && text.startsWith(path, at) &&
         /^(?:$|[\r\n]|[.,;:!?](?:\s|$))/.test(text.slice(at + path.length))) {
       return true;
@@ -244,7 +252,7 @@ async function outsidePath(projectId: string, path: string, sent: string, id: un
 }
 
 function fileStamp(info: BigIntStats) {
-  return createHash("sha256").update([info.mtimeNs, info.size, info.ino].join(":")).digest("base64url").slice(0, 16);
+  return createHash("sha256").update([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":")).digest("base64url").slice(0, 16);
 }
 
 async function bytesAt(file: FileHandle, offset: number, count: number) {
@@ -345,7 +353,8 @@ export async function readHostAsset(
   // A pipe mustn't block the host before fstat can reject it.
   const file = await open(actual, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(missing);
   try {
-    const displayPath = selected ? relative(selected, path) : path;
+    // The phone resolves a page's pictures and styles against this path, always with forward slashes.
+    const displayPath = (selected ? relative(selected, path) : path).split(sep).join("/");
     return await readPart(file, displayPath, actual, !root, params);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code) {

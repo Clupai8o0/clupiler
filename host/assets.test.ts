@@ -216,6 +216,21 @@ it("requires an assistant mention of the whole outside path in this project", as
   await expect(linked(path)).rejects.toThrow(missing);
 });
 
+it("reads headings, queries, line numbers and localhost in a link like the phone does", async () => {
+  const { directory, linked } = setup();
+  const path = join(directory, "shot.png");
+  writeFileSync(path, png);
+  for (const end of ["#page=2", "?v=2", "?v=2#top", ":15", ":15:2", "#L4", "#L4-L9"]) {
+    for (const start of ["", "file://", "file://localhost"]) {
+      expect((await linked(path, `[view](${start}${path}${end})`)).path).toBe(path);
+      expect((await linked(path, `See ${start}${path}${end}.`)).path).toBe(path);
+    }
+  }
+  for (const text of [`[a](file://elsewhere${path})`, `[a](${path}.old#page=2)`, `[a](/x?file=${path})`]) {
+    await expect(linked(path, text)).rejects.toThrow(missing);
+  }
+});
+
 it("recognizes raw and encoded links, and authorizes the spelling that was sent", async () => {
   const { directory, linked } = setup();
   const path = join(directory, "two words.png");

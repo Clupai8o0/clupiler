@@ -87,6 +87,18 @@ nonisolated final class FileViewerTests: XCTestCase
         }
     }
 
+    @MainActor func testOpeningALinkShowsItsWholeSiteAndAddressFirst() throws
+    {
+        let short = FileHandler.question(try XCTUnwrap(URL(string: "https://example.com/a?b=1"))) {}
+        XCTAssertEqual(short.title, "Open example.com?")
+        XCTAssertEqual(short.message, "https://example.com/a?b=1")
+        XCTAssertEqual(short.actions.map(\.title), ["Cancel", "Open"])
+        let long = "https://example.com/?" + String(repeating: "x", count: 5000)
+        let message = try XCTUnwrap(FileHandler.question(try XCTUnwrap(URL(string: long))) {}.message)
+        XCTAssertTrue(message.hasSuffix("(5021 characters)"))
+        XCTAssertLessThan(message.count, 330)
+    }
+
     @MainActor func testWebKitLoadsPageAndItsSiblingFromTheDemo() async throws
     {
         let phone = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
