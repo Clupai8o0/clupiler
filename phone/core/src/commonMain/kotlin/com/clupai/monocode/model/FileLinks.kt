@@ -6,7 +6,7 @@ private val lineAnchor = Regex("""L\d+(?:-L\d+)?""")
 private val location = Regex("""(?::(\d+)(?::\d+)?|#L(\d+)(?:-L\d+)?)$""")
 private val scheme = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
 private val drive = Regex("""^[a-zA-Z]:[/\\]""")
-private val extension = Regex("""\.[a-zA-Z][a-zA-Z0-9+]{0,11}$""")
+private val extension = Regex("""\.(?:[a-zA-Z][a-zA-Z0-9+]{0,11}|3g[p2])$""")
 private val extensionless = setOf("dockerfile", "makefile", "gemfile", "license")
 
 /** Only relative resources of the page on screen. The machine still checks access to the result. */

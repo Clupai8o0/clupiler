@@ -136,7 +136,8 @@ function samePath(reference: string, path: string) {
   const [bare, heading = ""] = raw.split(/#(.*)/s);
   const anchor = /^L\d+(?:-L\d+)?$/.test(heading) ? "#" + heading : "";
   const file = (bare.split("?")[0] + anchor).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
-  return [raw, file].some((name) => spelled(name) === path || spelled(decoded(name)) === path);
+  const wanted = spelled(path);
+  return [raw, file].some((name) => spelled(name) === wanted || spelled(decoded(name)) === wanted);
 }
 
 function decoded(name: string) {
@@ -148,9 +149,9 @@ function decoded(name: string) {
   }
 }
 
-/** The phone writes C:\a and /C:/a as C:/a. */
+/** The phone writes C:\a and /C:/a as C:/a. A page linked as ~/a asks for its pictures by their full path. */
 function spelled(name: string) {
-  return /^\/?[a-z]:[/\\]/i.test(name) ? name.replace(/^\//, "").replaceAll("\\", "/") : name;
+  return /^\/?[a-z]:[/\\]/i.test(name) ? name.replace(/^\//, "").replaceAll("\\", "/") : fromHome(name);
 }
 
 function inProse(text: string, path: string) {
@@ -173,7 +174,7 @@ function inProse(text: string, path: string) {
 function parentheses(text: string) {
   const starts: number[] = [];
   const ends = new Map<number, number>();
-  for (const { 0: token, index } of text.matchAll(/<[^<>\r\n]*>|(?<=\s)"(?:\\.|(?!\]\()[^"\\\r\n])*"(?=\s*\))|[()\r\n]/g)) {
+  for (const { 0: token, index } of text.matchAll(/<[^<>\r\n]*>|(?<=\s)(["'])(?:\\.|(?!\]\(|\1)[^\\\r\n])*\1(?=\s*\))|[()\r\n]/g)) {
     if (token === "(") {
       starts.push(index);
     } else if (token === ")" && starts.length) {
@@ -187,7 +188,7 @@ function parentheses(text: string) {
 
 // Spaces in a link or code span belong to the name. Compare the entire destination.
 function inMessage(text: string, path: string, quoted = false): boolean {
-  if (!text.includes(path) && !/%|\b[a-z]:\\/i.test(text)) {
+  if (!text.includes(path) && !/%|~\/|\b[a-z]:\\/i.test(text)) {
     return false;
   }
   const spans = /(?<![\w./~-])!?\[[^[\]\r\n]*\]\(|(?<!\S)\((?=file:\/\/|[/~.%])|\x60[^\x60\r\n]*\x60|<[^<>\r\n]*>|(?<!\w)(?:"[^"\r\n]*"|'[^'\r\n]*')/gi;
@@ -206,7 +207,7 @@ function inMessage(text: string, path: string, quoted = false): boolean {
         from = spans.lastIndex;
         continue;
       }
-      ref = text.slice(spans.lastIndex, end).trim().replace(/\s+(?:"(?:\\.|[^"\\])*"|'[^']*')$/, "").replace(/^<(.*)>$/, "$1");
+      ref = text.slice(spans.lastIndex, end).trim().replace(/\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$/, "").replace(/^<(.*)>$/, "$1");
       spans.lastIndex = end + 1;
     } else if (!quoted && (span[0] === '"' || span[0] === "'") &&
         (ref.includes("](") || !/^(?:file:\/\/|[/~.%])/i.test(ref))) {

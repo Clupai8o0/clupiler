@@ -47,6 +47,7 @@ class FileLinksTest
             "src/file.custom", "../x.pdf", "index.html", "a.svg", "song.mp3", "movie.mov")) {
             assertEquals(path, FileLink(path), fileInCode(path))
         }
+        assertEquals(FileLink("clip.3gp"), fileLink("clip.3gp"))
         assertEquals(FileLink("src/main.kt", 23), fileInCode("src/main.kt:23:2"))
         for (value in listOf(
             "a.b()", "foo/bar", "foo/.cache/", "1.2.3", "example.com", "example.org", "site.xyz", "file.unknown",

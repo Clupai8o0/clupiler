@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Block } from "../src/features/sessions/model/session";
 import { readHostAsset } from "./assets";
 
@@ -231,6 +231,23 @@ it("reads headings, queries, line numbers and localhost in a link like the phone
   }
 });
 
+it.skipIf(process.platform === "win32")("knows a file in the home folder by both its names", async () => {
+  const { directory, linked } = setup();
+  const path = join(directory, "shot.png");
+  writeFileSync(path, png);
+  vi.stubEnv("HOME", directory);
+  try {
+    for (const text of ["[view](~/shot.png)", "Saved `~/shot.png`", "See ~/shot.png."]) {
+      expect((await linked(path, text)).path).toBe(path);
+      expect((await linked("~/shot.png", text)).path).toBe(path);
+    }
+    expect((await linked("~/shot.png", path)).path).toBe(path);
+    await expect(linked(path, "~/other/shot.png")).rejects.toThrow(missing);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("recognizes raw and encoded links, and authorizes the spelling that was sent", async () => {
   const { directory, linked } = setup();
   const path = join(directory, "two words.png");
@@ -268,7 +285,7 @@ it("recognizes raw and encoded links, and authorizes the spelling that was sent"
   for (const text of [
     brackets, `"See [plot](${brackets}) for details"`, `"See ${brackets} for details"`, `"See ${brackets}"`,
     `"/tmp/other.png and [plot](${brackets})"`,
-    `[plot](${brackets} "Today's chart")`, `![plot](${brackets} "Smile :)")`, `[plot](${brackets} "A \\"b)\\" c")`,
+    `[plot](${brackets} "Today's chart")`, `![plot](${brackets} "Smile :)")`, `[plot](${brackets} 'Smile :)')`, `[plot](${brackets} "A \\"b)\\" c")`,
     `(see "[plot](${brackets})")`,
   ]) {
     expect((await linked(brackets, text)).path).toBe(brackets);
