@@ -41,6 +41,21 @@ afterEach(() => {
 });
 
 describe("session persistence concurrency", () => {
+  it("checks a phone archive's deadline after waiting for its chat's pending write", async () => {
+    const first = deferred<unknown>();
+    mocks.invoke.mockReturnValueOnce(first.promise);
+    const { flushSessionWrites, setSessionArchived, upsertSession } = await loadStore();
+    const saved = upsertSession(session("a"));
+    const check = vi.fn(() => { throw new Error("Chat request expired"); });
+    const archived = setSessionArchived("a", true, check);
+    await flushSessionWrites("b");
+    expect(check).not.toHaveBeenCalled();
+    first.resolve(undefined);
+    await saved;
+    await expect(archived).rejects.toThrow("Chat request expired");
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("drains worker writes before deleting a lead and strips ownership from later snapshots", async () => {
     const firstWrite = deferred<unknown>();
     const commands: string[] = [];

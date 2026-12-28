@@ -14,7 +14,7 @@ import type {
 import type { AgentJob, LinkedWorkItem } from "../src/features/sessions/model/session";
 import { runningWork } from "../src/features/phoneHub/model/running";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
-import { chatLine, chatRequest } from "./chat-line";
+import { chatLine, chatRequest, chatText } from "./chat-line";
 import { openHostDatabase } from "./migrations";
 
 const CACHED_SESSIONS = 32;
@@ -68,6 +68,9 @@ export class HostStore {
     this.directory = dirname(path);
     this.attachmentDir = join(dirname(path), "attachments");
     this.db = openHostDatabase(path);
+    // Built during the engine's existing startup read. Searches never have to
+    // deserialize transcripts or scan tool output, even on an older database.
+    this.db.exec("CREATE TEMP TABLE chat_text (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
     this.db
       .prepare("INSERT OR IGNORE INTO metadata VALUES ('environmentId', ?)")
       .run(randomUUID());
@@ -258,8 +261,15 @@ export class HostStore {
     return new Map(rows.map(row => [String(row.project_id), Number(row.latest)]));
   }
 
-  /** The chats of every project that aren't archived, those that need the person
-   * first, then the newest. Only the ones returned are parsed. */
+  indexChat({ session }: HostSession) {
+    this.db.prepare("INSERT OR REPLACE INTO chat_text VALUES (?, ?)").run(session.id, chatText(session));
+  }
+
+  chatText(id: string) {
+    return String(this.db.prepare("SELECT body FROM chat_text WHERE id=?").get(id)?.body ?? "");
+  }
+
+  /** Unarchived chats, in input, pin and recency order. Only the ones returned are parsed. */
   recentSummaries(limit: number, sees: (id: string, projectId: string) => boolean = () => true): HostSessionSummary[] {
     // Summaries from before this list are written again, once.
     for (const { id } of this.db
@@ -269,7 +279,8 @@ export class HostStore {
     }
     const rows = this.db.prepare(`SELECT id, project_id, summary FROM sessions
       WHERE json_extract(summary, '$.archived') IS NOT 1
-      ORDER BY json_extract(summary, '$.needsInput') DESC, json_extract(summary, '$.updatedAt') DESC`).all();
+      ORDER BY COALESCE(json_extract(summary, '$.needsInput'), 0) DESC,
+        COALESCE(json_extract(summary, '$.pinned'), 0) DESC, json_extract(summary, '$.updatedAt') DESC`).all();
     const result: HostSessionSummary[] = [];
     for (const row of rows) {
       if (result.length === limit) break;
@@ -345,6 +356,7 @@ export class HostStore {
     this.db
       .prepare("DELETE FROM events WHERE session_id=? AND revision<?")
       .run(value.session.id, value.revision - 2_000);
+    this.indexChat(value);
     return this.remember(value);
   }
 
@@ -383,6 +395,7 @@ export class HostStore {
         throw new Error("Stop this session before deleting it");
       this.db.prepare("DELETE FROM events WHERE session_id=?").run(id);
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
+      this.db.prepare("DELETE FROM chat_text WHERE id=?").run(id);
       this.cache.delete(id);
     });
   }

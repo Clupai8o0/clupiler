@@ -47,8 +47,9 @@ let deliver: (result: { commands: WindowCommand[]; images?: { sessionId: string;
 const dispatchQueue = vi.fn(() => ({ accepted: true }));
 const remove = vi.fn((path: string, _options: { purgeData: false }) => archiveProject(path));
 const archive = (path: string) => archiveFromPhone(path, store.snapshot(), remove);
+const updateSession = vi.fn(async () => ({ accepted: true }));
 function Workspace() {
-  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive);
+  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive, updateSession);
   return createElement(PhoneHubSettings, { machines, loaded: true });
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
@@ -271,6 +272,38 @@ it.each(["suspend", "clock rollback"])("refuses an archive that expires during p
       nodeId: publications[0].nodeId, commandId: "late", receipt: { accepted: false, error: "Archive request expired" },
     },
   });
+});
+
+it("keeps a chat edit valid across a heartbeat during its path check", async () => {
+  await render();
+  await click();
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve(row.cwd);
+  }));
+  await act(async () => {
+    deliver({ commands: [{ type: "updateSession", sessionId: row.id, patch: { pinned: true },
+      commandId: "pin", expiresAfterPollMs: 30_000 }] });
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(publications.length).toBeGreaterThan(1);
+    finish();
+  });
+  expect(updateSession).toHaveBeenCalledExactlyOnceWith(row.id, { pinned: true }, expect.any(Function));
+});
+
+it("rechecks paths on a chat edit and refreshes an unvisited project's saved rows", async () => {
+  await render();
+  await click();
+  aliases.add(row.cwd);
+  vi.mocked(listSessionsByProject).mockResolvedValue([{ ...saved, archived: true }]);
+  await act(async () => {
+    deliver({ commands: [row.id, saved.id].map(sessionId => ({
+      type: "updateSession", sessionId, patch: { archived: true }, commandId: sessionId, expiresAfterPollMs: 15_000,
+    })) });
+    await vi.advanceTimersByTimeAsync(1100);
+  });
+  expect(updateSession).toHaveBeenCalledExactlyOnceWith(saved.id, { archived: true }, expect.any(Function));
+  expect(publications.at(-1)?.sessions).toEqual([]);
 });
 
 it("does not archive while a stopped chat's process may still be working", () => {

@@ -38,11 +38,13 @@ export function shareable(chat: Pick<Session, "cwd" | "worktreeCwd">, clients = 
 
 export function pickSessions(chats: HubChat[], now: number, clients = false): HubChat[] {
   const cutoff = now - 14 * 86_400_000;
+  const asking = new Set(chats.filter(chat => chat.session && sessionNeedsInput(chat.session)));
   return chats
     .filter(({ row, session }) =>
-      !row.archived && row.updatedAt >= cutoff && shareable(row, clients) &&
+      !row.archived && (row.pinned || row.updatedAt >= cutoff) && shareable(row, clients) &&
       (!session || (shareable(session, clients) && !session.ephemeral && !session.inboxAsk)))
-    .sort((a, b) => b.row.updatedAt - a.row.updatedAt || a.row.id.localeCompare(b.row.id))
+    .sort((a, b) => Number(asking.has(b)) - Number(asking.has(a)) || Number(!!b.row.pinned) - Number(!!a.row.pinned) ||
+      b.row.updatedAt - a.row.updatedAt || a.row.id.localeCompare(b.row.id))
     .slice(0, 200);
 }
 

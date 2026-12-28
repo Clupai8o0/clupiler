@@ -4,12 +4,13 @@ import { createRoot } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { expect, it, vi } from "vitest";
-import { newSession, type Session } from "../features/sessions/model/session";
+import { formatSessionTitle, newSession, type Session } from "../features/sessions/model/session";
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { createProjectTerminal } from "../features/projects/model/projectTerminal";
-import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab } from "../features/workspace/model/layout";
+import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab,
+  openEditorTab, openTerminalTab } from "../features/workspace/model/layout";
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
 import { createMono, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
 import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
@@ -95,6 +96,104 @@ it("refuses an idle window's phone send when project sync fails", async () => {
     });
   } finally {
     sync.mockRestore();
+    hub.mockRestore();
+  }
+}, 30_000);
+
+it("only acknowledges phone changes after the sidebar saves them", async () => {
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const session = newSession("codex", "/phone");
+  session.blocks.push({ id: "q", role: "user", text: "Hello" });
+  const closed = { ...session, id: "closed" };
+  const row = { ...session, createdAt: 1, updatedAt: 2, pinned: false };
+  let failing = "session_upsert";
+  try {
+    await withWorkspace([session], async () => {
+      const update = hub.mock.lastCall![7]!;
+      await act(async () => {
+        expect(await update(session.id, { title: "Title" })).toMatchObject({ accepted: false });
+        failing = "session_set_pinned";
+        expect(await update(session.id, { pinned: true })).toMatchObject({ accepted: false });
+        failing = "session_set_archived";
+        expect(await update(closed.id, { archived: true })).toMatchObject({ accepted: false });
+        failing = "";
+        expect(await update(session.id, { title: "Title" })).toEqual({ accepted: true });
+        expect(await update(session.id, { pinned: true })).toEqual({ accepted: true });
+        expect(await update(closed.id, { archived: true })).toMatchObject({ accepted: false });
+      });
+      expect(row.title).toBe(formatSessionTitle(session.harness, "Title"));
+      expect(row.pinned).toBe(true);
+    }, [], (cmd, args) => {
+      if (cmd === failing) throw new Error("Disk full");
+      if (cmd === "session_get") return closed;
+      if (cmd === "session_upsert") {
+        row.title = (args as { session: Session }).session.title;
+        return { ...row };
+      }
+      if (cmd === "session_list_by_project") return [row];
+      if (cmd === "session_set_pinned") row.pinned = true;
+      if (cmd === "session_set_pinned" || cmd === "session_set_archived") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    hub.mockRestore();
+  }
+}, 30_000);
+
+it("quietly refuses phone archives of working chats and saved chats with unmerged work", async () => {
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const live = { ...newSession("codex", "/phone"), runtimeBusy: true };
+  const closed = { ...live, id: "closed", branch: "mc/x", worktreeCwd: "/phone-x",
+    worktreeMeta: { mergeTarget: "main" }, runtimeBusy: false };
+  let unmerged = true;
+  let expired = false;
+  try {
+    await withWorkspace([live], async () => {
+      const update = hub.mock.lastCall![7]!;
+      expect(await update(live.id, { archived: true })).toEqual({
+        accepted: false, error: "This chat is still running. Stop it first",
+      });
+      expect(await update(closed.id, { archived: true })).toMatchObject({
+        accepted: false, error: expect.stringContaining("unmerged work"),
+      });
+      unmerged = false;
+      expect(await update(closed.id, { archived: true }, () => {
+        if (expired) throw new Error("Chat request expired");
+      })).toEqual({ accepted: false, error: "Chat request expired" });
+    }, [], cmd => {
+      if (cmd === "session_get") return closed;
+      if (cmd === "git_worktree_merge_status") {
+        expired = !unmerged;
+        return { branch: "mc/x", target: "main", ahead: unmerged ? 1 : 0, dirty: false };
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    hub.mockRestore();
+  }
+}, 30_000);
+
+it("sends quiet archive refusals for unsaved files and open terminals back to the phone", async () => {
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const session = newSession("codex", "/phone");
+  const file = newFileTab("/phone/note", session.cwd);
+  const tab = openTerminalTab(openEditorTab(newTab(session.id), file, { pin: true }), newTerminalFile(session.cwd));
+  try {
+    await withWorkspace([session], async () => {
+      const update = hub.mock.lastCall![7]!;
+      const { onFileDirtyChange } = pane.mock.lastCall![0];
+      await act(async () => {
+        onFileDirtyChange(file.id, true);
+        expect(await update(session.id, { archived: true })).toMatchObject({
+          accepted: false, error: expect.stringContaining("unsaved files"),
+        });
+      });
+      await act(async () => { onFileDirtyChange(file.id, false); });
+      expect(await update(session.id, { archived: true })).toMatchObject({
+        accepted: false, error: expect.stringContaining("open terminals"),
+      });
+    }, [], undefined, { tabs: [tab] });
+  } finally {
     hub.mockRestore();
   }
 }, 30_000);

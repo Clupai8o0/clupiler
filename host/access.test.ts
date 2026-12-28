@@ -943,6 +943,110 @@ it("doesn't let hidden chats push a visible one out of the list", async () => {
   expect((await phone().call("chats.list")).result.ids).toEqual([shown]);
 });
 
+it("searches human and agent text across engine and window chats, with title hits first", async () => {
+  const { engine, store, folder, phone, chat } = setup();
+  const project = await engine.openProject(folder("garden"));
+  const id = await chat(project.id);
+  const value = store.session(id);
+  store.save({ ...value, revision: value.revision + 1, updatedAt: 20, session: {
+    ...value.session, title: "Planting", blocks: [
+      { id: "q", role: "user", text: "first line\nWhere are the Seeds?\nlast line" },
+      { id: "r", role: "assistant", text: "b".repeat(200) + " basil " + "a".repeat(200) },
+      { id: "x", role: "tool", text: "secretToolOutput", tool: { title: "secretCall" } },
+      { id: "y", role: "reasoning", text: "secretThought" },
+      { id: "z", role: "assistant", internal: true, text: "secretInternal" },
+    ],
+  } }, {});
+  const cwd = folder("remote");
+  const summary = { id: "a", projectId: "p", title: "Basil", cwd, harness: "claude", status: "idle", updatedAt: 1 };
+  const session = { ...summary, blocks: [{ id: "q", role: "user", text: "Lemon thyme" },
+    { id: "t", role: "tool", text: "secretWindow" }] };
+  await engine.publish({ nodeId: "mac", projects: [{ id: "p", cwd, name: "Herbs" }],
+    sessions: [{ summary, contentKey: "a", content: { projectId: "p", session } }] });
+  const { call } = phone([]);
+  expect((await call("environment.describe")).result.capabilities).toEqual(expect.arrayContaining(["chats.search", "sessions.update"]));
+  const search = async (query: string, limit?: number) => (await call("chats.search", { query, limit })).result.chats;
+  expect(await search(" gaRden   planting  SEEDS ")).toMatchObject([{ id, match: "Where are the Seeds?" }]);
+  expect(await search("herbs thyme")).toMatchObject([{ id: "node:mac:a", match: "Lemon thyme" }]);
+  const basil = await search("basil");
+  expect(basil).toMatchObject([{ id: "node:mac:a" }, { id, match: expect.stringContaining("basil") }]);
+  expect(basil[0]).not.toHaveProperty("match");
+  expect(basil[1].match.length).toBeLessThanOrEqual(140);
+  expect(await search("basil", 1)).toEqual([basil[0]]);
+  expect(await search("secret")).toEqual([]);
+  expect(await search("garden herbs")).toEqual([]);
+  const hidden = call("chats.search", { query: "basil", limit: 1 });
+  store.setHiddenFolders([cwd]);
+  expect((await hidden).result).toEqual({ chats: [basil[1]] });
+  const access = new PhoneAccess(store, engine.mirror, []);
+  expect(access.trim("chats.search", { projects: [project, ...engine.mirror.projects(true)], chats: basil }))
+    .toEqual({ chats: [basil[1]] });
+  expect(await search("basil", 1)).toEqual([basil[1]]);
+  engine.updateSession(id, { archived: true });
+  expect(await search("seeds")).toEqual([]);
+  for (const params of [{ query: "  " }, { query: "z".repeat(201) }, { query: 9 },
+    ...[0, 51, 1.1, "1", null].map(limit => ({ query: "ok", limit }))]) {
+    expect((await call("chats.search", params)).status).toBe(400);
+  }
+});
+
+it("rechecks earlier hits when a chat is renamed during a search", async () => {
+  const { engine, store, folder, phone, chat } = setup();
+  const { id } = await engine.openProject(folder("project"));
+  const first = await chat(id);
+  await chat(id);
+  engine.updateSession(first, { title: "Garden" });
+  const textOf = store.chatText.bind(store);
+  vi.spyOn(store, "chatText").mockImplementationOnce(sessionId => {
+    engine.updateSession(first, { title: "Workshop" });
+    return textOf(sessionId);
+  });
+  expect((await phone().call("chats.search", { query: "garden" })).result).toEqual({ chats: [] });
+});
+
+it("won't interrupt orchestration workers by archiving their idle lead from the phone", async () => {
+  const { engine, folder, phone, chat } = setup();
+  const { id: projectId } = await engine.openProject(folder("busy"));
+  const sessionId = await chat(projectId);
+  const run = vi.spyOn(engine.control.orchestrator, "forSession").mockReturnValue({
+    leadId: sessionId, status: "active", tasks: [{ status: "running" }],
+  } as ReturnType<typeof engine.control.orchestrator.forSession>);
+  try {
+    expect(await phone().call("sessions.update", { sessionId, projectId, commandId: "busy", archived: true }))
+      .toMatchObject({ error: "This chat is still running. Stop it first" });
+  } finally {
+    run.mockRestore();
+  }
+});
+
+it("keeps old pins after requests for input and searches beyond 100 without fetching transcripts", async () => {
+  const { engine, store, folder, phone, chat } = setup();
+  const { id } = await engine.openProject(folder("animals"));
+  const template = store.session(await chat(id));
+  store.transaction(() => {
+    for (let i = 0; i < 500; i++) {
+      store.save({ ...template, pinned: i === 0, updatedAt: i, session: { ...template.session,
+        id: String(i), title: "Chat " + i, blocks: [{ id: "m", role: "user", text: i === 1 ? "Armadillo" : "Newt" }],
+      } }, {});
+    }
+  });
+  waiting(store, template.session.id, 1);
+  const { call } = phone([]);
+  const { ids } = (await call("chats.list")).result;
+  expect(ids).toHaveLength(100);
+  expect(ids.slice(0, 3)).toEqual([template.session.id, "0", "499"]);
+  expect(ids).not.toContain("1");
+  const spy = vi.spyOn(store, "session");
+  const start = performance.now();
+  const found = await call("chats.search", { query: "armadillo" });
+  expect(performance.now() - start).toBeLessThan(200);
+  expect(found.result.chats).toMatchObject([{ id: "1", match: "Armadillo" }]);
+  const newest = (await call("chats.search", { query: "newt" })).result.chats;
+  expect(newest).toHaveLength(50);
+  expect(newest[0].id).toBe("499");
+  expect(spy).not.toHaveBeenCalled();
+});
+
 it("leaves out what the phone already has, until it changes", async () => {
   const { store, engine, folder, phone, chat } = setup();
   const project = await engine.openProject(folder("a"));

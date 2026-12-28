@@ -13,7 +13,6 @@ import {
   HOST_PROTOCOL_VERSION,
   isRemoteProvider,
   SESSION_WATCH_MAX_MS,
-  type HostChat,
   type HostChats,
   type HostDescriptor,
   type HostModelCatalog,
@@ -26,6 +25,7 @@ import type { RelayLink } from "./relay/link";
 import { answerPhones } from "./relay/phones";
 import { HostEngine } from "./engine";
 import { archivePhoneProject } from "./project-archive";
+import { chatRow, phonePatch, searchChats } from "./chat-actions";
 import { PHONE_RIGHTS, type HostDevice } from "./store";
 import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
@@ -496,6 +496,8 @@ export function createHostRpc(
             "secrets",
             "sessions.watch",
             "chats.list",
+            "chats.search",
+            "sessions.update",
             "projects.browse",
             "projects.origin",
             "projects.archive",
@@ -581,6 +583,7 @@ export function createHostRpc(
         result = device.rights ? answer : { data: answer.data };
         break;
       }
+      case "chats.search":
       case "chats.list": {
         const known = (params.known === undefined ? {} : params.known) as Record<string, number>;
         if (!known || typeof known !== "object" || Array.isArray(known) || Object.keys(known).length > 500 ||
@@ -590,37 +593,50 @@ export function createHostRpc(
         }
         // Read before the rows, so a change in between is seen by the next watch.
         const position = engine.listPosition();
-        const projects = await projectRows(device);
-        const shown = new Set(projects.map(project => project.id));
-        // Before the cut, so hidden chats don't take the place of others.
-        const sees = (id: string, projectId: string) => !access || (shown.has(projectId) && access.sees(id));
-        const rows = [
-          ...engine.store.recentSummaries(100, sees),
-          ...engine.mirror.recentSummaries(!!device.rights).filter(({ id, projectId }) => sees(id, projectId)),
-        ].sort((a, b) => Number(!!b.needsInput) - Number(!!a.needsInput) || b.updatedAt - a.updatedAt)
-          .slice(0, 100);
+        const all = await projectRows(device);
+        const visibleRows = (access: PhoneAccess | undefined, limit: number) => {
+          const projects = access ? access.projects(all) : all;
+          const shown = new Set(projects.map(project => project.id));
+          // Before the cut, so hidden chats don't take the place of others.
+          const sees = (id: string, projectId: string) => !access || (shown.has(projectId) && access.sees(id));
+          const rows = [
+            ...engine.store.recentSummaries(limit, sees),
+            ...engine.mirror.recentSummaries(!!device.rights).filter(({ id, projectId }) => sees(id, projectId)),
+          ];
+          return { projects, rows };
+        };
+        if (method === "chats.search") {
+          // A long search can yield while someone changes which folders are shared.
+          let reader = current();
+          for (;;) {
+            const { listRevision } = engine.listPosition();
+            const { projects, rows } = visibleRows(reader, Infinity);
+            const chats = await searchChats(params, rows, projects, id =>
+              id.startsWith("node:") ? engine.mirror.chatText(id) : engine.store.chatText(id));
+            const latest = current();
+            // Check the hits again if the list changed during the scan. A
+            // streaming chat outside this page shouldn't restart the search.
+            const revisions = listRevision === engine.listPosition().listRevision ? undefined :
+              new Map(visibleRows(latest, Infinity).rows.map(row => [row.id, row.revision]));
+            if (latest === reader && (!revisions || chats.every(chat => revisions.get(chat.id) === chat.revision))) {
+              result = reader ? { projects, chats } : { chats };
+              break;
+            }
+            signal.throwIfAborted();
+            reader = latest;
+          }
+          break;
+        }
+        const { rows } = visibleRows(current(), 100);
+        rows.sort((a, b) => Number(!!b.needsInput) - Number(!!a.needsInput) ||
+          Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt);
+        rows.splice(100);
         result = {
           ...position,
-          projects: projects.map(({ id, name, cwd, machine }) =>
+          projects: all.map(({ id, name, cwd, machine }) =>
             ({ id, name, cwd, machine: { id: machine.id, name: machine.name, online: machine.online } })),
           ids: rows.map(({ id }) => id),
-          chats: rows.filter(({ id, revision }) => known[id] !== revision).map((row): HostChat => ({
-            id: row.id,
-            projectId: row.projectId,
-            title: row.title,
-            harness: row.harness,
-            model: row.model,
-            status: row.status,
-            revision: row.revision,
-            runId: row.runId,
-            updatedAt: row.updatedAt,
-            pinned: row.pinned,
-            needsInput: row.needsInput,
-            draft: row.draft,
-            runtimeMode: row.runtimeMode,
-            line: row.line,
-            request: row.request,
-          })),
+          chats: rows.filter(({ id, revision }) => known[id] !== revision).map(chatRow),
           ...(device.rights && options.phones?.()?.offers.links(device.id).length ? { offers: true as const } : {}),
           rights: [...device.rights ?? PHONE_RIGHTS],
         } satisfies HostChats;
@@ -773,6 +789,32 @@ export function createHostRpc(
       }
       case "sessions.update": {
         const sessionId = String(params.sessionId ?? "");
+        if (access) {
+          const patch = phonePatch(params);
+          const projectId = String(params.projectId);
+          const signature = JSON.stringify([sessionId, projectId, patch]);
+          const saved = await once(device, [method], params.commandId, async () => {
+            const project = (await projectRows(device)).find(item => item.id === projectId);
+            const allowed = () => {
+              const rights = caller.device()?.rights;
+              if (!project || !rights?.includes("chat")) return false;
+              const now = new PhoneAccess(engine.store, engine.mirror, rights);
+              return !now.hides(project.cwd) && now.sees(sessionId);
+            };
+            if (sessionId.startsWith("node:")) {
+              await engine.mirror.updateSession(sessionId, projectId, patch, allowed);
+            } else {
+              if (!allowed() || engine.store.session(sessionId).projectId !== projectId) {
+                throw new Error("Session not found on this machine");
+              }
+              engine.updateSession(sessionId, patch, true);
+            }
+            return signature;
+          });
+          if (saved !== signature) throw new Error("Command ID already used for another command");
+          result = { ok: true };
+          break;
+        }
         const current = engine.store.session(sessionId);
         if (current.projectId !== params.projectId)
           throw new Error("Session does not belong to this project");

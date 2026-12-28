@@ -564,6 +564,35 @@ it("records a send before dispatch and acknowledges redelivery after a window re
   current.stop();
 });
 
+it("only passes live updates for a published chat, and replays the actual save receipt", async () => {
+  const updateSession = vi.fn().mockResolvedValueOnce({ accepted: false, error: "Save failed" })
+    .mockResolvedValue({ accepted: true });
+  const { start, commands, ack, dispatch } = setup(options => startPublisher({ ...options, updateSession }));
+  let deliver!: (batch: WindowCommand[]) => void;
+  commands.mockImplementationOnce(() => new Promise(resolve => {
+    deliver = commands => resolve({ commands });
+  }));
+  const hub = start();
+  await tick();
+  const change = { type: "updateSession", commandId: "rename", sessionId: row.id,
+    patch: { title: "New" }, expiresAfterPollMs: 15_000 } as const;
+  const pin = { ...change, commandId: "pin", patch: { pinned: false } };
+  deliver([{ ...change, commandId: "other", sessionId: "other" }, { ...change, commandId: "late", expiresAfterPollMs: 0 },
+    { ...change, commandId: "invalid", patch: {} } as WindowCommand, change, change, pin, pin]);
+  await tick();
+  hub.stop();
+  expect(updateSession).toHaveBeenCalledTimes(2);
+  expect(updateSession.mock.calls[0][0]).toEqual(change);
+  expect(updateSession.mock.calls[1][0]).toEqual(pin);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(ack.mock.calls.map(([params]) => params)).toMatchObject([
+    { receipt: { accepted: false } }, { receipt: { accepted: false } },
+    { receipt: { accepted: false, error: "Invalid chat change" } },
+    { receipt: { accepted: false, error: "Save failed" } }, { receipt: { accepted: false, error: "Save failed" } },
+    { receipt: { accepted: true } }, { receipt: { accepted: true } },
+  ]);
+});
+
 it("acknowledges an applied archive and replaces a stale snapshot even when the receipt store is full", async () => {
   const { start, commands, publish, read, ack } = setup(options => startPublisher({
     ...options, archive: async () => ({ accepted: true }),

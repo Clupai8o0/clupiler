@@ -29,15 +29,18 @@ describe("Mac mirror", () => {
     expect(lookPaths([row.cwd + "/"], projects)).toEqual([row.cwd]);
   });
 
-  it("filters before taking the most recent 200, without privileging pins", () => {
+  it("keeps old pins before the age and 200 chat cuts", () => {
     const chats = Array.from({ length: 201 }, (_, i) => ({
       row: { ...row, id: String(i), updatedAt: cutoff + i, pinned: i === 0 },
     }));
     const selected = pickSessions([...chats, { row: { ...row, archived: true } }], now);
     expect(selected).toHaveLength(200);
-    expect(selected[0].row.id).toBe("200");
-    expect(selected.at(-1)?.row.id).toBe("1");
-    expect(pickSessions(chats.slice(0, 2), now + 1).map(c => c.row.id)).toEqual(["1"]);
+    expect(selected[0].row.id).toBe("0");
+    expect(selected.at(-1)?.row.id).toBe("2");
+    expect(pickSessions(chats.slice(0, 2), now + 1).map(c => c.row.id)).toEqual(["0", "1"]);
+    const question = { row, session: { ...session, pendingQuestion: { requestId: 1, questions: [] } } };
+    const pinned = chats.map(({ row }) => ({ row: { ...row, pinned: true } }));
+    expect(pickSessions([...pinned, question], now)[0]).toBe(question);
   });
 
   it("takes client paths when a phone may see them, but never a remote shell", () => {

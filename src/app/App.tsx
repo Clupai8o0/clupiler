@@ -13,7 +13,7 @@ import { isChatAction, type ChatSummary } from "../features/agent-app/model/agen
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
-import { archiveFromPhone } from "../features/phoneHub/model/projectArchive";
+import { archiveFromPhone, runningOnMac } from "../features/phoneHub/model/projectArchive";
 import type { QueueCommand } from "../features/phoneHub/model/publisher";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
 import { useMachineUpkeep } from "../features/connections/model/machineUpkeep";
@@ -869,6 +869,7 @@ import {
 } from "../features/needsYou/ui/NeedsSmokeLedger";
 import {
   type ArchiveMode,
+  archiveSelected,
   NEEDS_ANSWER,
   noteArchiveRefusal,
   noteArchiveRefusalIfNone,
@@ -1050,7 +1051,7 @@ import {
   remoteProjectFor,
   remoteSessionGitCwd,
 } from "../features/connections/model/remoteProjects";
-import type { HostSession } from "../features/connections/model/protocol";
+import type { HostSession, UpdateSessionCommand } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import { loadRemoteWorker } from "../features/connections/ui/RemoteSession";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
@@ -6542,41 +6543,48 @@ function Workspace({
   );
 
   const onRenameHistorySession = useCallback(
-    async (sessionId: string, displayTitle: string) => {
+    async (sessionId: string, displayTitle: string, check?: () => void) => {
       const trimmed = displayTitle.trim();
-      if (!trimmed) return;
+      if (!trimmed || isQuitSaving() || removingSessionIds.current.has(sessionId) ||
+        switchingWorktrees.current.has(sessionId)) return false;
       invalidateLoadedSession(sessionId);
 
-      const open = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
+      if (!sessionState.session(sessionId)) await flushSessionWrites(sessionId);
+      const loaded = sessionState.session(sessionId) ?? await getSession(sessionId).catch(() => null);
+      const open = sessionState.session(sessionId);
+      const source = open ?? loaded;
+      if (!source) {
+        void refreshHistory(sidebarCwd);
+        return false;
+      }
+      const title = formatSessionTitle(source.harness, trimmed);
+      const updated = { ...source, title };
+      check?.();
       if (open) {
-        const title = formatSessionTitle(open.harness, trimmed);
-        const updated = { ...open, title };
+        // Replacing the live title before queueing the save means a streaming
+        // update can't enqueue the old title behind this write.
+        pendingPersist.current.delete(sessionId);
         setSessions((prev) =>
           prev.map((session) => (session.id === sessionId ? updated : session)),
         );
         loadedSessionCache.current.delete(sessionId);
-        persistSession(updated);
-      } else {
-        const restored = await getSession(sessionId).catch(() => null);
-        if (!restored) {
-          void refreshHistory(sidebarCwd);
-          return;
-        }
-        const updated = {
-          ...restored,
-          title: formatSessionTitle(restored.harness, trimmed),
-        };
-        const saved = await upsertSession(updated).catch(() => null);
-        if (saved) {
-          rememberLoadedSession(loadedSessionCache.current, updated);
-          lastPersisted.current.set(sessionId, persistFingerprint(updated));
-        }
       }
+      const saved = await upsertSession(updated).catch(() => null);
+      if (!saved) {
+        if (open && shouldPersistSession(open) && sessionState.session(sessionId)?.title === title) {
+          pendingPersist.current.delete(sessionId);
+          setSessions((prev) => prev.map(session => session.id === sessionId ? { ...session, title: open.title } : session));
+        }
+        return false;
+      }
+      if (!open) rememberLoadedSession(loadedSessionCache.current, updated);
+      lastPersisted.current.set(sessionId, persistFingerprint(updated));
+      keepSavedBranch(updated, saved.branch);
+      setHistory((current) => mergeProjectHistorySummary(current, saved));
       void refreshHistory(sidebarCwd);
+      return true;
     },
-    [invalidateLoadedSession, persistSession, refreshHistory, sidebarCwd],
+    [invalidateLoadedSession, keepSavedBranch, refreshHistory, sessionState, sidebarCwd],
   );
 
   const checkOpenWorktreeFiles = useCallback((path: string) => {
@@ -7007,7 +7015,7 @@ function Workspace({
             const files = filesInWorkspaceTabs(closedTabs);
             const unsaved = files.some(
               (file) =>
-                isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
+                isFilesystemTab(file) && (dirtyFilesRef.current.has(file.id) || fileActivity.current.get(file.id)),
             );
             if (quiet && (unsaved || files.some((file) => file.terminal))) {
               noteArchiveRefusal(sessionId, NEEDS_ANSWER + (unsaved ? "unsaved files" : "open terminals"));
@@ -7032,7 +7040,18 @@ function Workspace({
             }
             return true;
           },
-          stop: stopSessionForRemoval,
+          checkArchive: quiet?.check,
+          stop: async (id) => {
+            quiet?.check?.();
+            if (quiet) {
+              const run = orchestrator.forSession(id);
+              if (run?.status === "active" || run?.tasks.some(task => task.status === "running" || task.status === "cancelling") ||
+                [sessionState.session(id), windowRuns.get(id), quiet.saved].some(chat => chat && runningOnMac(chat))) {
+                throw new Error("This chat is still running. Stop it first");
+              }
+            }
+            return stopSessionForRemoval(id);
+          },
         });
         const removed = await remover.remove(sessionId);
         if (!removed) {
@@ -7076,6 +7095,8 @@ function Workspace({
       removeRunSource,
       sidebarCwd,
       stopSessionForRemoval,
+      sessionState,
+      windowRuns,
       tabCloseScope,
       onRemoveWorktree,
     ],
@@ -7146,14 +7167,17 @@ function Workspace({
   );
 
   const onPinHistorySession = useCallback(
-    async (sessionId: string, pinned: boolean) => {
+    async (sessionId: string, pinned: boolean, check?: () => void) => {
       const open = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      if (open && shouldPersistSession(open)) {
-        await upsertSession(open).catch(() => undefined);
+      try {
+        if (open && shouldPersistSession(open) && !await upsertSession(open)) return false;
+        check?.();
+        await setSessionPinned(sessionId, pinned);
+      } catch {
+        return false;
       }
-      await setSessionPinned(sessionId, pinned).catch(() => undefined);
       setHistory((current) => {
         const existing = current.find((entry) => entry.id === sessionId);
         if (existing) {
@@ -7165,6 +7189,7 @@ function Workspace({
           pinned,
         });
       });
+      return true;
     },
     [],
   );
@@ -11916,11 +11941,36 @@ function Workspace({
     },
     [sessionState, windowRuns, onRemoveProject],
   );
+  const updatePhoneSession = useCallback(
+    async (id: string, patch: UpdateSessionCommand["patch"], check?: () => void) => {
+      const failed = { accepted: false, error: "Could not save the change on the Mac" };
+      if ("title" in patch) {
+        return await onRenameHistorySession(id, patch.title, check) ? { accepted: true } : failed;
+      }
+      const session = sessionState.session(id) ?? await peekSession(id).catch(() => null);
+      if (!session || session.id !== id) return failed;
+      check?.();
+      if ("pinned" in patch) {
+        if (!await onPinHistorySession(id, patch.pinned, check)) return failed;
+      } else {
+        if ([session, windowRuns.get(id)].some(chat => chat && runningOnMac(chat))) {
+          return { accepted: false, error: "This chat is still running. Stop it first" };
+        }
+        const result = await archiveSelected([id], () => onArchiveHistorySession(id, true, { quiet: true, saved: session, check }));
+        if (result.kept) return { accepted: false, error: result.reasons[id] };
+      }
+      // The native flag setters also return success when the record disappeared.
+      const rows = await listSessionsByProject(session.cwd).catch(() => []);
+      const row = rows.find(item => item.id === id);
+      return row && ("pinned" in patch ? !!row.pinned === patch.pinned : row.archived) ? { accepted: true } : failed;
+    },
+    [sessionState, windowRuns, onRenameHistorySession, onPinHistorySession, onArchiveHistorySession],
+  );
   const phoneRail = useMemo(
     () => [...collectRailProjects(recents, localFolderFor(projectCwd), []).values()],
     [recents, projectCwd],
   );
-  usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject);
+  usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject, updatePhoneSession);
 
   const onResumeQueue = useCallback(
     (sessionId: string) => {

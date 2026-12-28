@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ArchiveProjectCommand, HostProject } from "../src/features/connections/model/protocol";
+import type { ArchiveProjectCommand, HostProject, UpdateSessionCommand } from "../src/features/connections/model/protocol";
 import { PhoneAccess } from "./access";
 import type { HostEngine } from "./engine";
 import type { HostDevice } from "./store";
@@ -36,7 +36,7 @@ export async function archivePhoneProject(
   if (busy()) throw new Error(RUNNING);
   if (!target && (remote || store.isWindowProject(id))) throw new Error(open);
   const archive = async () => {
-    if (target) await mirror.requestArchive(target, open, () => {
+    if (target) await mirror.requestChange(target.nodeId, { type: "archiveProject", projectId: target.projectId }, open, () => {
       const latest = mirror.archiveTarget(project, !remote && store.isWindowProject(id));
       if (!allowed() || !latest?.online || latest.nodeId !== target.nodeId ||
         latest.projectId !== target.projectId || latest.folder !== target.folder) return open;
@@ -54,21 +54,24 @@ export async function archivePhoneProject(
   }
 }
 
+export type WindowChange = Omit<ArchiveProjectCommand, "commandId" | "expiresAfterPollMs"> |
+  Omit<UpdateSessionCommand, "commandId" | "expiresAfterPollMs">;
+
 type Pending = {
   nodeId: string;
-  projectId: string;
+  change: WindowChange;
   expiresAt: number;
   check: () => string | undefined;
   delivered: boolean;
   finish: (error?: string) => void;
 };
 
-/** Only the live long poll can take an archive. The RPC's durable once() receipt
+/** Only the live long poll can take a change. The RPC's durable once() receipt
  * handles retries. Never leave a request for a window to pick up after restart. */
-export class WindowArchives {
+export class WindowRequests {
   private pending = new Map<string, Pending>();
 
-  request(target: ArchiveTarget, open: string, check: Pending["check"], timeout: number) {
+  request(nodeId: string, change: WindowChange, open: string, check: Pending["check"], timeout: number) {
     const commandId = randomUUID();
     return new Promise<void>((resolve, reject) => {
       const finish = (error?: string) => {
@@ -80,13 +83,13 @@ export class WindowArchives {
       const expiresAt = performance.now() + timeout;
       const timer = setTimeout(() => finish(open), timeout);
       this.pending.set(commandId, {
-        nodeId: target.nodeId, projectId: target.projectId, expiresAt, check, delivered: false, finish,
+        nodeId, change, expiresAt, check: () => performance.now() >= expiresAt ? open : check(), delivered: false, finish,
       });
     });
   }
 
   take(nodeId: string, pollStartedAt = performance.now()) {
-    const commands: ArchiveProjectCommand[] = [];
+    const commands: (ArchiveProjectCommand | UpdateSessionCommand)[] = [];
     for (const [commandId, pending] of this.pending) {
       if (pending.nodeId !== nodeId || pending.delivered) continue;
       const error = pending.check();
@@ -94,7 +97,7 @@ export class WindowArchives {
       else {
         pending.delivered = true;
         commands.push({
-          type: "archiveProject", commandId, projectId: pending.projectId,
+          ...pending.change, commandId,
           expiresAfterPollMs: pending.expiresAt - pollStartedAt,
         });
       }

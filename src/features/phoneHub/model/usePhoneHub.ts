@@ -5,7 +5,7 @@ import { projectKey } from "../../../shared/lib/paths";
 import { seenCliProjects } from "../../connections/model/cliProjects";
 import { remoteRequest, useRemoteMachines } from "../../connections/model/connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
-import type { HostSessionSummary } from "../../connections/model/protocol";
+import type { HostSessionSummary, UpdateSessionCommand } from "../../connections/model/protocol";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
 import { loadArchivedProjects, loadPinnedProjects, subscribeProjectPathsChanged, type RecentProject } from "../../projects/model/recents";
 import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
@@ -26,6 +26,7 @@ type Workspace = {
   loadedProjects: ReadonlySet<string>;
   dispatchQueue?: (session: Session, command: QueueCommand) => QueueReceipt;
   archiveProject?: (path: string) => ArchiveReceipt;
+  updateSession?: (id: string, patch: UpdateSessionCommand["patch"], check?: () => void) => Promise<ArchiveReceipt>;
 };
 
 function lastMessageAt(session: Session) {
@@ -189,7 +190,36 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     if (expired()) return { accepted: false, error: "Archive request expired" };
     return workspace().archiveProject?.(cwd);
   }
-  return { read, load, runtime, onPublished, archive };
+  async function updateSession(
+    { sessionId: id, patch }: UpdateSessionCommand, target: PublishedChat, clients: boolean,
+    signal: AbortSignal, expired: () => boolean,
+  ) {
+    const current = store.session(id) ?? await peekSession(id);
+    if (!current || current.id !== id || !await pathCheck(clients)(current) || signal.aborted) return;
+    const { paths } = target;
+    const same = (chat: PublishedChat["paths"]) => chat.cwd === paths.cwd && chat.worktreeCwd === paths.worktreeCwd;
+    if (!same(current)) return;
+    const check = () => {
+      if (signal.aborted || expired()) throw new Error("Chat request expired");
+      const session = store.session(id) ?? current;
+      const latest = published.get(id);
+      if (!latest || latest.summary.projectId !== target.summary.projectId || !same(latest.paths) ||
+        !same(session) || session.ephemeral || session.inboxAsk ||
+        workspace().history.some(row => row.id === id && row.archived) ||
+        loadArchivedProjects().some(item => projectKey(item.path) === projectKey(session.cwd))) {
+        throw new Error("Open it on the Mac");
+      }
+    };
+    try {
+      check();
+      const result = await workspace().updateSession?.(id, patch, check);
+      if (result?.accepted) saved.delete(current.cwd);
+      return result;
+    } catch (error) {
+      return { accepted: false, error: error instanceof Error ? error.message : "Could not save the change on the Mac" };
+    }
+  }
+  return { read, load, runtime, onPublished, archive, updateSession };
 }
 
 export function usePhoneHub(
@@ -200,6 +230,7 @@ export function usePhoneHub(
   mainWindow: boolean,
   dispatchQueue?: Workspace["dispatchQueue"],
   archiveProject?: Workspace["archiveProject"],
+  updateSession?: Workspace["updateSession"],
 ) {
   const config = usePhoneHubConfig();
   const enabled = mainWindow && IS_MAC && config.enabled;
@@ -207,12 +238,12 @@ export function usePhoneHub(
   const machine = machines.find(machine => machine.id === config.machineId);
   const paired = loaded && !!machine;
   const localEnvironment = machine?.id === LOCAL_ENGINE_MACHINE_ID ? machine.environmentId : undefined;
-  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue, archiveProject });
+  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession });
   const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
   useEffect(() => {
-    workspace.current = { history, recents, loadedProjects, dispatchQueue, archiveProject };
+    workspace.current = { history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession };
     publisher.current?.changed();
-  }, [history, recents, loadedProjects, dispatchQueue, archiveProject]);
+  }, [history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession]);
 
   useEffect(() => {
     if (!enabled || !paired) return;

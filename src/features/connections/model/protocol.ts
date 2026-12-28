@@ -372,7 +372,12 @@ export type ArchiveProjectCommand = {
   /** Relative to the start of node.commands on each machine, so transit time counts even with clock skew. */
   expiresAfterPollMs: number;
 };
-export type WindowCommand = HostCommand | ArchiveProjectCommand;
+export type UpdateSessionCommand = {
+  type: "updateSession"; commandId: string; sessionId: string;
+  patch: { title: string } | { pinned: boolean } | { archived: true };
+  expiresAfterPollMs: number;
+};
+export type WindowCommand = HostCommand | ArchiveProjectCommand | UpdateSessionCommand;
 
 export type HostCommand =
   | {

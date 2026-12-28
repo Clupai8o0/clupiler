@@ -68,6 +68,7 @@ type SessionRemovalOptions = {
   };
   confirm(tabs: WorkspaceTab[], mode: SessionRemovalMode): Promise<boolean>;
   stop(sessionId: string): Promise<unknown>;
+  checkArchive?: () => void;
 };
 
 /**
@@ -168,7 +169,7 @@ async function removeSession(
       if (!saved) throw new Error("The conversation could not be saved.");
       savedSummary = saved;
     }
-    await setSessionArchived(sessionId, true);
+    await setSessionArchived(sessionId, true, options.checkArchive);
   }
 
   const current = options.workspace.snapshot();

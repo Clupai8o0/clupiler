@@ -1075,10 +1075,12 @@ export async function discardDraftSessionRecord(
 export async function setSessionArchived(
   sessionId: string,
   archived: boolean,
+  check?: () => void,
 ): Promise<void> {
-  await enqueueSessionWrite(sessionId, () =>
-    invoke<void>("session_set_archived", { sessionId, archived }),
-  );
+  await enqueueSessionWrite(sessionId, () => {
+    check?.();
+    return invoke<void>("session_set_archived", { sessionId, archived });
+  });
 }
 
 export async function setSessionPinned(
@@ -1101,9 +1103,10 @@ export async function setSessionLinkedWorkItem(
   );
 }
 
-/** Drain pending saves before a worktree removal changes stored session context. */
-export async function flushSessionWrites(): Promise<void> {
-  await Promise.all([...sessionWriteQueues.values()]);
+/** Drain a detached chat's saves before reading it, or all writes before a worktree removal. */
+export async function flushSessionWrites(sessionId?: string): Promise<void> {
+  if (sessionId) await sessionWriteQueues.get(sessionId);
+  else await Promise.all([...sessionWriteQueues.values()]);
 }
 
 /**

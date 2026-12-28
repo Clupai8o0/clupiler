@@ -237,3 +237,149 @@ it.each(["engine", "window", "remote"])("leaves a running %s chat alone", async 
   expect((await call("chats.list")).chats[0].status).toBe("running");
   expect(stop).not.toHaveBeenCalled();
 });
+
+it("updates an engine chat once per phone command and keeps desktop multi-field updates", async () => {
+  const { cwd, call, window, store, chat, restart } = setup();
+  const { id: projectId } = await window("projects.open", { cwd });
+  const { sessionId } = await chat(projectId);
+  const target = { sessionId, projectId };
+  const rename = { ...target, commandId: "name", title: "  Garden  " };
+  expect(await call("sessions.update", rename)).toEqual({ ok: true });
+  const revision = store.session(sessionId).revision;
+  expect(store.session(sessionId).session.title).toBe("Garden");
+  await restart();
+  expect(await call("sessions.update", rename)).toEqual({ ok: true });
+  expect(store.session(sessionId).revision).toBe(revision);
+  await expect(call("sessions.update", { ...rename, title: "Other" })).rejects.toThrow("Command ID already used");
+  expect(await call("sessions.update", { ...target, commandId: "pin", pinned: true })).toEqual({ ok: true });
+  expect((await call("chats.list")).chats).toMatchObject([{ title: "Garden", pinned: true }]);
+  expect(await call("sessions.update", { ...target, commandId: "away", archived: true })).toEqual({ ok: true });
+  expect((await call("chats.list")).ids).toEqual([]);
+  await call("sessions.update", { ...target, commandId: "back", archived: false });
+  expect(await window("sessions.update", { ...target, title: "Desk", pinned: false, linkedWorkItem: null }))
+    .toMatchObject({ id: sessionId, title: "Desk", archived: false, pinned: false, revision: revision + 4 });
+  await expect(window("sessions.update", { ...target, projectId: "bad", title: "Desk" }))
+    .rejects.toThrow("Session does not belong to this project");
+});
+
+it("accepts just one phone change with a command id", async () => {
+  const { cwd, store, call, window, phone, chat } = setup();
+  const { id: projectId } = await window("projects.open", { cwd });
+  const { sessionId } = await chat(projectId);
+  const target = { projectId, sessionId, commandId: "bad" };
+  for (const patch of [{}, { title: "" }, { title: "  " }, { title: "x".repeat(201) }, { title: "ok", pinned: true },
+    { pinned: 1 }, { archived: "yes" }, { linkedWorkItem: null }, { pinned: true, commandId: undefined },
+    { title: "hi", cwd }]) {
+    await expect(call("sessions.update", { ...target, ...patch })).rejects.toMatchObject({ status: 400 });
+  }
+  store.setPhoneRights(phone.id, []);
+  await expect(call("sessions.update", { ...target, title: "hi" })).rejects.toMatchObject({ status: 403 });
+});
+
+it.each([true, false])("changes a published chat on its own window and resists old snapshots (here=%s)", async here => {
+  const { cwd, call, window, poll, ack, restart } = setup();
+  const own = here && await window("projects.open", { cwd });
+  const publication = { ...shared(cwd), here };
+  publication.sessions[0].summary.updatedAt = 100;
+  await window("node.publish", publication);
+  const [chat] = (await call("chats.list")).chats;
+  const { id: sessionId, projectId } = chat;
+  expect(projectId).toBe(here ? own.id : "node:mac:" + encodeURIComponent(cwd));
+  const target = { sessionId, projectId };
+  await expect(call("sessions.update", { ...target, commandId: "no", archived: false })).rejects.toThrow();
+  const change = async (commandId: string, patch: object) => {
+    const params = { ...target, commandId, ...patch };
+    const pending = poll("mac", 1000);
+    const requests = Promise.all([call("sessions.update", params), call("sessions.update", params)]);
+    const { commands } = await pending;
+    expect(commands).toEqual([{ type: "updateSession", sessionId: "chat", patch,
+      commandId: expect.any(String), expiresAfterPollMs: expect.any(Number) }]);
+    expect((await poll()).commands).toEqual([]);
+    await ack(commands[0].commandId);
+    expect(await requests).toEqual([{ ok: true }, { ok: true }]);
+    expect(await call("sessions.update", params)).toEqual({ ok: true });
+  };
+  await change("title", { title: "Herbs" });
+  expect((await call("chats.list")).chats).toMatchObject([{ title: "Herbs" }]);
+  await change("pin", { pinned: true });
+  for (const updatedAt of [80, 90, 100]) {
+    publication.sessions[0].summary.updatedAt = updatedAt;
+    const [row] = publication.sessions;
+    await window("node.publish", updatedAt === 80 ? { ...publication, sessions: [
+      { ...row, summary: { ...row.summary, pinned: true, title: "Herbs" } },
+    ] } : publication);
+  }
+  const [after] = (await call("chats.list")).chats;
+  expect(after).toMatchObject({ id: sessionId, projectId, title: "Herbs", pinned: true });
+  expect(after.revision).toBeGreaterThan(chat.revision);
+  expect((await call("sessions.sync", { sessionId })).value).toMatchObject({ session: { title: "Herbs" }, pinned: true });
+  const [row] = publication.sessions;
+  await window("node.publish", { ...publication, sessions: [
+    { ...row, summary: { ...row.summary, title: "claude · Herbs", pinned: true } },
+  ] });
+  expect((await call("chats.list")).chats[0].title).toBe("claude · Herbs");
+  await window("node.publish", { ...publication, sessions: [
+    { ...row, summary: { ...row.summary, updatedAt: 90 } },
+  ] });
+  expect((await call("chats.list")).chats).toMatchObject([{ title: "claude · Herbs", pinned: true }]);
+  await change("archive", { archived: true });
+  expect((await call("chats.list")).ids).toEqual([]);
+  await restart();
+  await window("node.publish", publication);
+  expect((await call("chats.list")).ids).toEqual([]);
+  expect((await call("chats.search", { query: "old" })).chats).toEqual([]);
+  expect(await call("sessions.list", { projectId })).toEqual([]);
+  expect(await call("sessions.update", { ...target, commandId: "archive", archived: true })).toEqual({ ok: true });
+  await window("node.publish", { ...publication, sessions: [] });
+  await window("node.publish", publication);
+  expect((await call("chats.list")).ids).toEqual([sessionId]);
+});
+
+it.each(["engine", "window"])("refuses wrong, hidden and running %s chats without stopping them", async mode => {
+  const { cwd, store, call, window, poll, chat, stop } = setup();
+  const { id } = await window("projects.open", { cwd });
+  if (mode === "engine") {
+    const { sessionId } = await chat(id);
+    await window("commands.dispatch", { type: "send", commandId: "send", sessionId, text: "wait" });
+  } else {
+    await window("node.publish", shared(cwd, "running"));
+  }
+  const target = { sessionId: (await call("chats.list")).ids[0], projectId: id, archived: true };
+  const missing = "Session not found on this machine";
+  await expect(call("sessions.update", { ...target, commandId: "wrong", projectId: "other" })).rejects.toThrow(missing);
+  await expect(call("sessions.update", { ...target, commandId: "gone", sessionId: "missing" })).rejects.toThrow(missing);
+  await expect(call("sessions.update", { ...target, commandId: "busy" })).rejects.toThrow("This chat is still running. Stop it first");
+  store.setHiddenFolders([cwd]);
+  await expect(call("sessions.update", { ...target, commandId: "hidden" })).rejects.toThrow(missing);
+  expect(stop).not.toHaveBeenCalled();
+  expect((await poll()).commands).toEqual([]);
+});
+
+it.each(["rights", "hidden", "started"])("checks again when the window takes a chat change (%s)", async reason => {
+  const { cwd, store, phone, call, window, poll } = setup();
+  await window("node.publish", { ...shared(cwd), here: false });
+  const [{ id: sessionId, projectId }] = (await call("chats.list")).chats;
+  const refusal = expect(call("sessions.update", { commandId: "archive", sessionId, projectId, archived: true })).rejects.toThrow();
+  await setImmediate();
+  if (reason === "rights") store.setPhoneRights(phone.id, []);
+  if (reason === "hidden") store.setHiddenFolders([cwd]);
+  if (reason === "started") await window("node.publish", { ...shared(cwd, "running"), here: false });
+  expect((await poll()).commands).toEqual([]);
+  await refusal;
+});
+
+it("returns the window's refusal and never saves an edit for an offline window", async () => {
+  const { cwd, call, window, poll, ack, restart } = setup();
+  await window("node.publish", { ...shared(cwd), here: false });
+  const [{ id: sessionId, projectId }] = (await call("chats.list")).chats;
+  const params = { sessionId, projectId, archived: true };
+  const waiting = poll("mac", 1000);
+  const refused = call("sessions.update", { ...params, commandId: "refused" });
+  await ack((await waiting).commands[0].commandId, "Needs your answer: unmerged work");
+  await expect(refused).rejects.toThrow("unmerged work");
+  await restart();
+  await expect(call("sessions.update", { ...params, commandId: "offline" }))
+    .rejects.toThrow("Open Clupiler on Laptop to change this chat");
+  expect((await poll()).commands).toEqual([]);
+  expect((await call("chats.list")).ids).toEqual([sessionId]);
+});

@@ -7,6 +7,13 @@ import { isFilesystemTab, type FilePaneTab } from "../../workspace/model/layout"
 
 export type ArchiveReceipt = { accepted: boolean; error?: string };
 
+export function runningOnMac(session: Session) {
+  const live = runtimeFor(session.id)?.snapshot();
+  // After an unanswered Stop the chat looks idle while its process still works.
+  return isInFlightSession(session) || session.runtimeBusy ||
+    (live && (BUSY_PHASES.has(live.phase) || live.stopUnconfirmed || live.jobs.length > 0));
+}
+
 /** Recheck the window's live turns, including ones outside the published chat limit.
  * No await between this check and the normal rail action. */
 export function archiveFromPhone(
@@ -19,9 +26,7 @@ export function archiveFromPhone(
   if (loadArchivedProjects().some(matches)) return { accepted: true };
   for (const session of sessions) {
     if (!sameProjectPath(session.cwd, path)) continue;
-    const live = runtimeFor(session.id)?.snapshot();
-    // After an unanswered Stop the chat looks idle while its process still works.
-    if (isInFlightSession(session) || session.runtimeBusy || (live && (BUSY_PHASES.has(live.phase) || live.stopUnconfirmed))) {
+    if (runningOnMac(session)) {
       return { accepted: false, error: "A chat is still running in this project" };
     }
   }

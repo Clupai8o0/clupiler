@@ -1,6 +1,6 @@
 import { projectKey } from "../../../shared/lib/paths";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
-import type { WindowCommand, HostSession, HostSessionSummary, PublishReceipt } from "../../connections/model/protocol";
+import type { WindowCommand, HostSession, HostSessionSummary, PublishReceipt, UpdateSessionCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
 import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
@@ -32,6 +32,8 @@ type Options = {
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
   archive?: (cwd: string, clients: boolean, signal: AbortSignal, expired: () => boolean) => Promise<Receipt | undefined>;
+  updateSession?: (command: UpdateSessionCommand, chat: PublishedChat, clients: boolean, signal: AbortSignal,
+    expired: () => boolean) => Promise<Receipt | undefined>;
   load: (id: string, clients: boolean) => Promise<Session | null>;
   runtime: (id: string, published: HostSessionSummary, clients: boolean) => Target | undefined | Promise<Target | undefined>;
   saving: () => boolean;
@@ -105,7 +107,7 @@ export function startPublisher(options: Options) {
   let sent = new Map<string, PublishedChat>();
   let commandTargets: ReadonlyMap<string, PublishedChat> | undefined;
   let projectTargets: Map<string, string> | undefined;
-  let archiveVersion = 0;
+  let changeVersion = 0;
   let need = new Set<string>();
   let needIcons = new Set<string>();
   const buildLooks = createLooks(changed);
@@ -131,22 +133,35 @@ export function startPublisher(options: Options) {
   }
 
   async function dispatch(command: WindowCommand, key: string): Promise<Receipt | undefined> {
-    if (command.type === "archiveProject") {
-      // Resolve only an id we published. Never decode a caller's string as a path.
-      const cwd = projectTargets?.get(command.projectId);
+    if (command.type === "archiveProject" || command.type === "updateSession") {
       // The monotonic clock ignores clock corrections. The wall clock counts time asleep.
       const expired = () => !Number.isFinite(command.expiresAfterPollMs) ||
         Math.max(performance.now() - pollStartedAt, Date.now() - pollWallTime) >= command.expiresAfterPollMs;
-      const result = cwd && await options.archive?.(cwd, clients, signal, expired);
+      let result: Receipt | undefined;
+      if (command.type === "archiveProject") {
+        const cwd = projectTargets?.get(command.projectId);
+        if (cwd) result = await options.archive?.(cwd, clients, signal, expired);
+      } else {
+        const chat = sent.get(command.sessionId);
+        const { patch } = command;
+        if (!patch || typeof patch !== "object" || Object.keys(patch).length !== 1 ||
+          !("title" in patch && typeof patch.title === "string" && patch.title.trim() && patch.title.length <= 200 ||
+            "pinned" in patch && typeof patch.pinned === "boolean" || "archived" in patch && patch.archived === true)) {
+          return { accepted: false, error: "Invalid chat change" };
+        }
+        if (expired()) return { accepted: false, error: "Chat request expired" };
+        if (downloading.has(command.sessionId)) return { accepted: false, error: "Wait for the files to finish sending" };
+        if (chat) result = await options.updateSession?.(command, chat, clients, signal, expired);
+      }
       if (!result) return { accepted: false, error: "Open it on the Mac" };
       if (result.accepted) {
         try {
           recordReceipt(key, result);
         } catch (error) {
-          console.warn("[phoneHub] Could not store the receipt for an applied archive", error);
+          console.warn("[phoneHub] Could not store the receipt for an applied change", error);
         }
-        // No pre-archive snapshot may land after node.ack and look like a restore.
-        archiveVersion++;
+        // No older snapshot may land after node.ack and undo the change.
+        changeVersion++;
         changed();
         await sending?.catch(() => {});
       }
@@ -273,7 +288,7 @@ export function startPublisher(options: Options) {
   const downloading = new Map<string, Promise<Receipt | undefined>>();
   const inFlight = new Map<string, Promise<Receipt | undefined>>();
   function queueBehindFiles(command: WindowCommand) {
-    if (!("sessionId" in command)) return false;
+    if (!("sessionId" in command) || command.type === "updateSession") return false;
     const { sessionId, commandId } = command;
     const previous = downloading.get(sessionId);
     if (!previous && !(command.type === "send" && command.attachments?.length)) return false;
@@ -386,7 +401,7 @@ export function startPublisher(options: Options) {
       const leaving = retiring.get(machineId);
       if (leaving) await leaving;
       if (signal.aborted) return;
-      const version = archiveVersion;
+      const version = changeVersion;
       const { name, chats, rail = [], seen } = await options.read(clients);
       computer = name;
       const entries = new Map<string, HubEntry>();
@@ -483,7 +498,7 @@ export function startPublisher(options: Options) {
       }
       // A restarted Mac can receive commands for chats already on the hub
       // before its first receipt. After that only accepted publishes change targets.
-      if (version !== archiveVersion) return;
+      if (version !== changeVersion) return;
       const targets = new Map(looks.map(({ cwd }) => [encodeURIComponent(projectKey(cwd)), cwd]));
       for (const { id, cwd } of projects) targets.set(id, cwd);
       projectTargets ??= targets;

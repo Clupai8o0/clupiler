@@ -470,6 +470,7 @@ export class HostEngine {
     const sessions = store.sessions();
     for (const value of sessions) {
       this.revisions.set(value.session.id, value.revision);
+      store.indexChat(value);
     }
     for (const value of sessions) {
       if (value.status === "running") {
@@ -806,9 +807,16 @@ export class HostEngine {
     this.watches.notify();
   }
 
-  updateSession(id: string, patch: Parameters<HostStore["updateSession"]>[1]) {
+  updateSession(id: string, patch: Parameters<HostStore["updateSession"]>[1], fromPhone = false) {
     this.flush(id);
     const previous = this.store.session(id);
+    if (fromPhone && patch.archived) {
+      const run = this.control.orchestrator.forSession(id);
+      if (previous.status === "running" || this.work.get(id) || run?.status === "active" ||
+        run?.tasks.some(task => task.status === "running" || task.status === "cancelling")) {
+        throw new Error("This chat is still running. Stop it first");
+      }
+    }
     const summary = this.store.updateSession(id, patch);
     this.changed(this.store.session(id), previous);
     const live = this.live.get(id);

@@ -13,13 +13,15 @@ import {
   type PublishedLook,
   type PublishReceipt,
   type SessionSync,
+  type UpdateSessionCommand,
   type WindowCommand,
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
+import { sessionDisplayTitle } from "../src/features/sessions/model/session";
 import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
-import { chatLine, chatRequest } from "./chat-line";
+import { chatLine, chatRequest, chatText } from "./chat-line";
 import { publishedWork } from "../src/features/phoneHub/model/running";
-import { WindowArchives, type ArchiveTarget } from "./project-archive";
+import { WindowRequests, type ArchiveTarget, type WindowChange } from "./project-archive";
 import { keepUploads, protectSession, readUpload, releaseUploads, resolveAttachments, uploadKept } from "./attachments";
 import type { HostStore } from "./store";
 import { WindowImages } from "./window-images";
@@ -40,6 +42,7 @@ type Row = Entry & { revision: number; places?: string[] };
 type NodeProject = HostProject & { own?: string };
 /** A link on the rail can itself be in a hidden folder. */
 type NodeLook = PublishedLook & { source?: string };
+type Edit = Pick<HostSessionSummary, "id" | "projectId" | "updatedAt" | "pinned" | "archived"> & { title?: string };
 type NodeState = {
   nodeId: string;
   name: string;
@@ -54,6 +57,8 @@ type NodeState = {
   /** The path `looks` has for each engine project here, as two can be one folder. */
   places: Record<string, string>;
   sessions: Map<string, Row>;
+  /** Acknowledged changes the window's next snapshot hasn't caught up with yet. */
+  edits?: Edit[];
 };
 type LocalWindow = {
   own: ReadonlyMap<string, string>;
@@ -243,7 +248,7 @@ export class NodeMirror {
   private pending = new Map<string, Pending>();
   private downloading = new Map<string, string>();
   private polls = new Map<string, Poll>();
-  private archives = new WindowArchives();
+  private requests = new WindowRequests();
   private archived: Record<string, number> = {};
   private contentSizes = new WeakMap<HostSession, number>();
   private closed = false;
@@ -413,6 +418,7 @@ export class NodeMirror {
     }
     const previous = this.nodes.get(nodeId);
     const sessions = new Map<string, Row>();
+    const edits: Edit[] = [];
     for (const entry of params.sessions as Entry[]) {
       checkEntry(entry, ids, clients);
       const { summary, contentKey } = entry;
@@ -424,7 +430,30 @@ export class NodeMirror {
       const places = entry.content
         ? [entry.content.session.cwd, entry.content.session.worktreeCwd].filter((cwd): cwd is string => !!cwd)
         : old?.places;
-      sessions.set(id, { summary, contentKey, content, revision: 0, places });
+      const row = { summary, contentKey, content, revision: 0, places };
+      // Once the window has confirmed an edit, a delayed earlier publication
+      // can still carry its old title or pin. Always recheck the incoming paths.
+      if (old && old.summary.projectId === summary.projectId && summary.updatedAt < old.summary.updatedAt) {
+        const { updatedAt, title, pinned } = old.summary;
+        row.summary = { ...summary, updatedAt, title, pinned };
+      }
+      const edit = previous?.edits?.find(item => item.id === id && item.projectId === summary.projectId);
+      // A missing row confirms an archive. A later restore can have the same
+      // timestamp, since pinning and archiving don't touch the transcript.
+      if (edit && summary.updatedAt <= edit.updatedAt) {
+        if (edit.archived) {
+          edits.push(edit);
+          continue;
+        }
+        const pending: Edit = { id, projectId: summary.projectId, updatedAt: edit.updatedAt };
+        const older = summary.updatedAt < edit.updatedAt;
+        if (edit.title !== undefined && (older || (edit.title !== summary.title &&
+          edit.title !== sessionDisplayTitle(summary.title, summary.harness)))) pending.title = edit.title;
+        if (edit.pinned !== undefined && (older || edit.pinned !== !!summary.pinned)) pending.pinned = edit.pinned;
+        if (pending.title !== undefined || pending.pinned !== undefined) edits.push(pending);
+        row.summary = { ...row.summary, ...pending };
+      }
+      sessions.set(id, row);
     }
     const looks = local?.looks ?? readLooks(params.looks, false);
     const seen = local && Array.isArray(params.looks) ? readSeen(params.seen) : [];
@@ -441,6 +470,7 @@ export class NodeMirror {
       !isDeepStrictEqual(previous.places, places) ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
     const node: NodeState = { nodeId, name, here: own && true, projects, sessions, looks, seen, removedAt, places, lastSeenAt: now };
+    if (edits.length) node.edits = edits;
     node.phoneAttachments = params.phoneAttachments === true;
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
@@ -577,11 +607,57 @@ export class NodeMirror {
     return target;
   }
 
-  requestArchive(target: ArchiveTarget, open: string, check: () => string | undefined) {
-    const answer = this.archives.request(target, open, check, ACK_MS);
-    const poll = this.polls.get(target.nodeId);
-    if (poll?.authenticated()) poll.deliver(this.takeCommands(target.nodeId));
+  requestChange(nodeId: string, change: WindowChange, open: string, check: () => string | undefined) {
+    const answer = this.requests.request(nodeId, change, open, check, ACK_MS);
+    const poll = this.polls.get(nodeId);
+    if (poll?.authenticated()) poll.deliver(this.takeCommands(nodeId));
     return answer;
+  }
+
+  async updateSession(id: string, projectId: string, patch: UpdateSessionCommand["patch"] | { archived: false }, allowed: () => boolean) {
+    const missing = "Session not found on this machine";
+    const key = splitId(id);
+    const first = key && this.nodes.get(key.nodeId);
+    if (!first || !key) throw new Error(missing);
+    const { nodeId, local } = key;
+    const open = `Open Clupiler on ${first.name} to change this chat`;
+    const target = () => {
+      const node = this.nodes.get(nodeId);
+      const row = node?.sessions.get(local);
+      const project = node?.projects.find(item => item.id === row?.summary.projectId);
+      if (node && row && !row.summary.archived && project &&
+        (project.own ?? prefix(nodeId, project.id)) === projectId) return { node, row };
+    };
+    const check = () => {
+      const current = target();
+      if (!current || !allowed()) return missing;
+      if (!this.online(current.node)) return open;
+      if ("archived" in patch && patch.archived && current.row.summary.status === "running") {
+        return "This chat is still running. Stop it first";
+      }
+    };
+    const error = check();
+    if (error) throw new Error(error);
+    if ("archived" in patch && !patch.archived) throw new Error("Restore this chat on the Mac");
+    await this.requestChange(nodeId, { type: "updateSession", sessionId: local, patch }, open, check);
+    const current = target();
+    if (!current) return;
+    const { node, row } = current;
+    const { summary } = row;
+    const previous = node.edits ?? [];
+    const edit = { ...previous.find(item => item.id === local), id: local,
+      projectId: summary.projectId, updatedAt: summary.updatedAt, ...patch };
+    node.edits = [...previous.filter(item => item.id !== local), edit];
+    if ("archived" in patch) node.sessions.delete(local);
+    else node.sessions.set(local, { ...row, summary: { ...summary, ...patch }, revision: ++this.revision });
+    try {
+      this.save();
+    } catch (error) {
+      node.sessions.set(local, row);
+      node.edits = previous;
+      throw error;
+    }
+    this.changed();
   }
 
   lookFor(id: string, cwd?: string) {
@@ -686,6 +762,11 @@ export class NodeMirror {
     return this.row(id)?.revision;
   }
 
+  chatText(id: string) {
+    const session = this.row(id)?.content?.session;
+    return session ? chatText(session) : "";
+  }
+
   /** Use the same project id the phone got, including a window mapped to a local project. */
   assetSession(id: string) {
     const snapshot = this.sync(id);
@@ -765,7 +846,7 @@ export class NodeMirror {
       // Between need[] and the follow-up publish, never show a stale approval.
       // Filling the blocks assigns another revision and wakes this viewer.
       return { kind: "snapshot", value: {
-        projectId, revision, status: summary.status, updatedAt: summary.updatedAt, runId: summary.runId,
+        projectId, revision, status: summary.status, updatedAt: summary.updatedAt, runId: summary.runId, pinned: summary.pinned,
         session: {
           id, title: summary.title, harness: summary.harness, cwd: summary.cwd ?? "", blocks: [],
           model: summary.model ?? "", runtimeMode: summary.runtimeMode ?? "supervised", modelSettings: {},
@@ -774,15 +855,15 @@ export class NodeMirror {
     }
     const { jobs: _legacy, running, ...session } = content.session;
     return { kind: "snapshot", value: {
-      ...content, status: summary.status, runId: summary.runId, projectId, revision,
-      session: { ...session, id, running: publishedWork(running) },
+      ...content, status: summary.status, runId: summary.runId, projectId, revision, pinned: summary.pinned,
+      session: { ...session, id, title: summary.title, running: publishedWork(running) },
     } };
   }
 
   // A poll can finish after its publisher stopped. Allow one more delivery
   // while the receipt is outstanding. The Mac deduplicates by command id.
   private takeCommands(nodeId: string): WindowCommand[] {
-    const commands: WindowCommand[] = this.archives.take(nodeId, this.polls.get(nodeId)?.startedAt);
+    const commands: WindowCommand[] = this.requests.take(nodeId, this.polls.get(nodeId)?.startedAt);
     for (const pending of this.pending.values()) {
       if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2 || pending.inFlight) continue;
       const { command, receipt } = pending;
@@ -969,7 +1050,7 @@ export class NodeMirror {
       (receipt.error !== undefined && typeof receipt.error !== "string")) {
       throw new Error("Invalid command receipt");
     }
-    if (this.archives.ack(nodeId, commandId, receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC))) {
+    if (this.requests.ack(nodeId, commandId, receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC))) {
       return { ok: true };
     }
     this.pruneReceipts();
@@ -1006,7 +1087,7 @@ export class NodeMirror {
   close(): void {
     this.images.close();
     this.closed = true;
-    this.archives.close();
+    this.requests.close();
     for (const timer of this.expiry.values()) {
       if (timer) clearTimeout(timer);
     }

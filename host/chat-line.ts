@@ -7,6 +7,11 @@ const TITLE = 400;
 const DETAIL = 600;
 const QUESTION = 4000;
 
+export function chatText(session: Session): string {
+  return session.blocks.filter(block => !block.internal && (block.role === "user" || block.role === "assistant"))
+    .map(block => block.text).join("\n");
+}
+
 /** A line of prose without its Markdown marks, "" when it says nothing. */
 function plain(raw: string): string {
   // A card shows 140 characters, and a huge line makes the patterns slow.

@@ -23,6 +23,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "sessions.syncChunk": "read",
   "sessions.watch": "read",
   "chats.list": "read",
+  "chats.search": "read",
   "sessions.get": "read",
   "events.read": "read",
   "attachments.read": "read",
@@ -360,6 +361,12 @@ export class PhoneAccess {
     for (const value of [projectId, sessionId, params.cwd, params.worktreeCwd, params.path, params.folder]) {
       if (value != null && (typeof value !== "string" || value.length > MAX_PATH)) throw new Error("Invalid request");
     }
+    // Resolve the project from the chat. Looking up a guessed project first
+    // would distinguish a hidden chat from a missing one, and break archive retries.
+    if (method === "sessions.update" && params.commandId !== undefined) {
+      if (typeof sessionId !== "string" || !this.sees(sessionId)) throw new Error("Session not found on this machine");
+      return params;
+    }
     const readsFolder = /^(?:files|git)\./.test(String(method));
     // Only these use a folder. Looking at another one anyway would tell which ones are hidden.
     const { cwd: folder, worktreeCwd, ...rest } = params;
@@ -428,7 +435,7 @@ export class PhoneAccess {
       : message;
   }
 
-  private projects<T extends HostProject>(rows: T[]): T[] {
+  projects<T extends HostProject>(rows: T[]): T[] {
     return rows.filter(project => !this.hides(project.cwd)).map(project => {
       const item = this.nodes.lookFor(project.id, project.cwd);
       if (!item || this.hides(item.cwd) || (item.source && this.hides(item.source))) return project;
@@ -483,6 +490,11 @@ export class PhoneAccess {
           ...news,
           changed: news.changed.map((entry) => this.hidesSession(entry.id) ? { ...entry, revision: -1 } : entry),
         };
+      }
+      case "chats.search": {
+        const { projects, chats } = result as Pick<HostChats, "projects" | "chats">;
+        const shown = new Set(this.projects(projects).map(project => project.id));
+        return { chats: chats.filter(chat => shown.has(chat.projectId) && this.sees(chat.id)) };
       }
       case "chats.list": {
         const list = result as HostChats;

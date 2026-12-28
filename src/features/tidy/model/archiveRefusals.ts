@@ -1,7 +1,7 @@
 import type { Session } from "../../sessions/model/session";
 
 export type ArchiveMode =
-  | { quiet: true; saved: Session | null }
+  | { quiet: true; saved: Session | null; check?: () => void }
   | { quiet: false; keepFolder: () => void };
 
 /**
