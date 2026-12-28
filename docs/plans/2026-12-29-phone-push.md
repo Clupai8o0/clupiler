@@ -33,7 +33,7 @@ from the alert. Step 5 of [the phone plan](2026-12-25-iphone-phone-first.md).
   Taken away: `apns-push-type: background`, priority 5, `{ aps: { "content-available": 1 }, m, s, r, q, done: true }`.
 - 410 or `BadDeviceToken`: forget the token. 429 and 5xx: two more tries, spaced. Offline: up to 2 min, then drop it.
 - Watches both kinds of chats through what `chats.list` shows (`needsInput` and `request`). After a restart, chats that
-  were already waiting are not sent again. At most one alert per request per phone.
+  were already waiting are not sent again. At most one alert at a time per request per phone.
 
 ## Phone
 - iPhone only for now. Android needs a Firebase project, or a service that keeps a connection: not decided.

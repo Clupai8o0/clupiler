@@ -1046,6 +1046,16 @@ it("answers a search while a window chat streams, and leaves out what stopped be
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+it("leaves out a project that is put away while a search runs", async () => {
+  const { engine, store, folder, phone, chat } = setup();
+  const { id } = await engine.openProject(folder("a"));
+  await chat(id);
+  const list = engine.phoneProjects.bind(engine);
+  vi.spyOn(engine, "phoneProjects").mockImplementationOnce(list).mockResolvedValueOnce([]);
+  const name = store.project(id).name;
+  expect((await phone().call("chats.search", { query: name })).result).toEqual({ chats: [] });
+});
+
 it("cuts the snippet at the word, also after letters that grow in lowercase", async () => {
   const text = "\u0130".repeat(120) + " basil and more";
   const row = { id: "a", projectId: "p", title: "Chat", updatedAt: 1 } as Parameters<typeof searchChats>[1][number];

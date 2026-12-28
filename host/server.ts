@@ -16,6 +16,7 @@ import {
   type HostChats,
   type HostDescriptor,
   type HostModelCatalog,
+  type HostProject,
   type HostProjectClone,
   type RemoteProvider,
   type SessionWatchParams,
@@ -598,11 +599,12 @@ export function createHostRpc(
         // Read before the rows, so a change in between is seen by the next watch.
         const position = engine.listPosition();
         const all = await projectRows(device);
-        const visibleRows = (access: PhoneAccess | undefined, limit: number) => {
+        const visibleRows = (access: PhoneAccess | undefined, limit: number, all: HostProject[]) => {
           const projects = access ? access.projects(all) : all;
           const shown = new Set(projects.map(project => project.id));
           // Before the cut, so hidden chats don't take the place of others.
-          const sees = (id: string, projectId: string) => (only === undefined || id === only) && (!access || (shown.has(projectId) && access.sees(id)));
+          const sees = (id: string, projectId: string) => (only === undefined || id === only) &&
+            shown.has(projectId) && (!access || access.sees(id));
           const rows = [
             ...engine.store.recentSummaries(limit, sees),
             ...engine.mirror.recentSummaries(!!device.rights).filter(({ id, projectId }) => sees(id, projectId)),
@@ -610,14 +612,15 @@ export function createHostRpc(
           return { projects, rows };
         };
         if (method === "chats.search") {
-          const { rows, projects: names } = visibleRows(current(), Infinity);
+          const { rows, projects: names } = visibleRows(current(), Infinity, all);
           const found = await searchChats(params, rows, names, id =>
             id.startsWith("node:") ? engine.mirror.chatText(id) : engine.store.chatText(id));
           signal.throwIfAborted();
+          const left = await projectRows(device);
           // A long search can yield while a chat goes on, moves, or someone changes which folders are shared.
           // Only what may still be seen goes out, as it is now. A renamed chat may not match any more.
           const access = current();
-          const latest = visibleRows(access, Infinity);
+          const latest = visibleRows(access, Infinity, left);
           const now = new Map(latest.rows.map(row => [row.id, row]));
           const chats = found.flatMap(({ id, projectId, title, match }) => {
             const row = now.get(id);
@@ -626,14 +629,15 @@ export function createHostRpc(
           result = access ? { projects: latest.projects, chats } : { chats };
           break;
         }
-        const { rows } = visibleRows(current(), 100);
+        const { rows } = visibleRows(current(), 100, all);
         rows.sort((a, b) => Number(!!b.needsInput) - Number(!!a.needsInput) ||
           Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt);
         rows.splice(100);
         result = {
           ...position,
-          projects: all.filter(({ id }) => only === undefined || rows.some(row => row.projectId === id)).map(({ id, name, cwd, machine }) =>
-            ({ id, name, cwd, machine: { id: machine.id, name: machine.name, online: machine.online } })),
+          projects: all.filter(({ id }) => only === undefined || rows.some(row => row.projectId === id))
+            .map(({ id, name, cwd, machine }) =>
+              ({ id, name, cwd, machine: { id: machine.id, name: machine.name, online: machine.online } })),
           ids: rows.map(({ id }) => id),
           chats: rows.filter(({ id, revision }) => known[id] !== revision).map(chatRow),
           ...(device.rights && options.phones?.()?.offers.links(device.id).length ? { offers: true as const } : {}),

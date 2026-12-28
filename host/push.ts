@@ -140,7 +140,6 @@ export class PhonePush {
   private key?: Credentials;
   private bearer?: { value: string; iat: number };
   private waiting = new Map<string, Waiting>();
-  private seen = new Set<string>();
   private timers = new Set<NodeJS.Timeout>();
 
   constructor(private readonly engine: HostEngine, private readonly sender: PushSender = apnsSender()) {
@@ -163,7 +162,6 @@ export class PhonePush {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.waiting.clear();
-    this.seen.clear();
     this.sender.close();
   }
 
@@ -196,7 +194,6 @@ export class PhonePush {
     if (typeof runId !== "string" || !/^[\w.:-]{1,128}$/.test(runId) || !/^[\w.:-]{1,262}$/.test(id) ||
       !Number.isSafeInteger(requestId) || requestId < 0) return;
     const collapseId = hash([id, runId, requestId]);
-    if (this.seen.has(collapseId)) return;
     let targets: PushTarget[];
     try {
       targets = this.engine.store.pushTargets();
@@ -205,13 +202,9 @@ export class PhonePush {
     }
     const item: Waiting = { id, projectId: row.projectId, runId, requestId, collapseId, targets };
     this.waiting.set(id, item);
-    if (restored) {
-      this.seen.add(collapseId);
-      return;
-    }
+    if (restored) return;
     // Each request has its own deadline. Repeated publishes and other streams cannot postpone it.
     item.timer = this.later(5000, () => {
-      this.seen.add(collapseId);
       for (const phone of targets) void this.deliver(item, phone, false);
     });
   }
@@ -264,8 +257,10 @@ export class PhonePush {
         const current = this.destination(item, target, done);
         return current?.token === address.token && current.environment === address.environment;
       }).catch((): Response => ({ status: 0 }));
-      if (!response || this.key !== key) return;
-      const { status, reason } = response;
+      if (this.key !== key) return;
+      // Nothing was sent when the address changed meanwhile: the next try has the new one, or finds the question answered.
+      // Without an answer Apple may still have it. A second ring, which replaces the first alert, beats a missed one.
+      const { status, reason } = response ?? { status: 0, reason: undefined };
       if (status === 410 || reason === "BadDeviceToken") {
         store.unregisterPush(target.device, address);
       } else if (status === 200) {

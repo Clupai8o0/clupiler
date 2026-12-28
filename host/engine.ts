@@ -480,6 +480,9 @@ export class HostEngine {
     }
     for (const value of sessions) {
       if (value.status === "running") {
+        // A question that ended with a crash takes its alert along.
+        const row = summary(value);
+        if (row.needsInput) this.push.changed(row.id, row, true);
         this.save(
           this.settled(
             value,

@@ -270,7 +270,7 @@ it("keeps even a phone with client access from alerting on a client project", as
   expect(sender.send).not.toHaveBeenCalled();
 });
 
-it("uses one deadline for a streaming window and never repeats an accepted request", async () => {
+it("uses one deadline for a streaming window and has one alert at a time for a request", async () => {
   const { phone, call, engine, store, publish, sender, cwd } = setup();
   await call(phone, "push.register", registration);
   const targets = vi.spyOn(store, "pushTargets");
@@ -282,10 +282,40 @@ it("uses one deadline for a streaming window and never repeats an accepted reque
   expect(sender.send).toHaveBeenCalledOnce();
   expect(targets).toHaveBeenCalledOnce();
   for (const read of reads) expect(read).not.toHaveBeenCalled();
+  // A window that was out of reach for a while took its alert along. It gets it back with the request.
   publish();
   publish(9);
   await advance(5000);
-  expect(sender.send.mock.calls.filter(([, headers]) => headers["apns-push-type"] === "alert")).toHaveLength(1);
+  expect(sender.send.mock.calls.map(([, headers]) => headers["apns-push-type"])).toEqual(["alert", "background", "alert"]);
+});
+
+it("takes an engine approval's alert along when a crash ends its turn", async () => {
+  const { engine, phone, call, sender, local, start } = setup();
+  await call(phone, "push.register", registration);
+  const { sessionId, emit } = await local();
+  emit({ type: "approval.requested", requestId: 4, title });
+  await advance(5000);
+  expect(sender.send).toHaveBeenCalledOnce();
+  engine.push.close();
+  sender.send.mockClear();
+  start();
+  await advance(5000);
+  expect(sender.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(sender.send.mock.calls[0][2])).toMatchObject({ s: sessionId, q: 4, done: true });
+});
+
+it("sends to the new token when it changes while connecting to Apple", async () => {
+  const { phone, call, sender, publish } = setup();
+  await call(phone, "push.register", registration);
+  const token = "f".repeat(64);
+  sender.send.mockImplementationOnce(async (_origin, _headers, _body, allowed) => {
+    await call(phone, "push.register", { ...registration, token });
+    return allowed() ? { status: 200 } : undefined;
+  });
+  publish(9);
+  await advance(16_000);
+  expect(sender.send.mock.calls.map(([, headers]) => headers[":path"]))
+    .toEqual(["/3/device/" + registration.token, "/3/device/" + token]);
 });
 
 it("rechecks the live request, registration and rights even after waiting for a connection", async () => {

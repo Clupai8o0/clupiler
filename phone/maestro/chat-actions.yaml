@@ -1,4 +1,5 @@
 # Debug demo only. Search and change the sample chat, then archive it from the open chat.
+# The dialogs are matched by their text: an iPhone alert leaves its identifiers out.
 # No hideKeyboard: on Android it presses Back, which leaves the app. Enter ends the typing.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
@@ -28,11 +29,10 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - assertVisible: "Unpin"
 - tapOn:
     id: "chat-rename"
-- assertVisible:
-    id: "chat-rename-field"
+- assertVisible: "Rename chat"
+- eraseText: 60
 - inputText: "Flight notes"
-- tapOn:
-    id: "chat-rename-save"
+- tapOn: "Save"
 - scrollUntilVisible:
     element:
       id: "chat-search"
@@ -57,8 +57,7 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     id: "chat-more"
 - tapOn:
     id: "chat-archive"
-- tapOn:
-    id: "chat-archive-confirm"
+- tapOn: "Archive"
 - extendedWaitUntil:
     visible:
       id: "chat-search-empty"

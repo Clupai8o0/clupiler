@@ -7,7 +7,6 @@ import SwiftUI
     var renaming: FeedChat?
     var archiving: FeedChat?
     var title = ""
-    var selection: TextSelection?
 
     init(model: any PhoneModel)
     {
@@ -17,7 +16,6 @@ import SwiftUI
     func rename(_ chat: FeedChat)
     {
         title = chat.title
-        selection = TextSelection(range: title.startIndex..<title.endIndex)
         renaming = chat
     }
 
@@ -57,7 +55,7 @@ struct ChatActions: ViewModifier {
             .alert("Rename chat", isPresented: Binding(
                 get: { edits.renaming != nil }, set: { if !$0 { edits.renaming = nil } }
             ), presenting: edits.renaming) { chat in
-                TextField("Chat title", text: $edits.title, selection: $edits.selection)
+                TextField("Chat title", text: $edits.title)
                     .accessibilityLabel("Chat title")
                     .accessibilityIdentifier("chat-rename-field")
                 Button("Save") { edits.save(chat) }
