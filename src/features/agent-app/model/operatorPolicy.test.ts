@@ -10,7 +10,6 @@ import {
   reachableProjects,
   withCanonicalPaths,
   withProjectAccess,
-  withProjectPrivate,
   withProjectRule,
   type OperatorPolicy,
 } from "./operatorPolicy";
@@ -321,8 +320,7 @@ describe("operatorVerifyCommand", () => {
 });
 
 describe("making a project private", () => {
-  const isClient = async (policy: OperatorPolicy, path: string) =>
-    operatorProject(policy, path).client;
+  const asWritten = async (path: string) => path;
   const policy: OperatorPolicy = {
     version: 1,
     clientFolders: ["/work/clients"],
@@ -330,55 +328,56 @@ describe("making a project private", () => {
   };
 
   it("sets and clears a rule for a project outside every private folder", async () => {
-    const on = await withProjectPrivate(policy, "/code/site", true, isClient);
+    const on = await withProjectAccess(policy, "/code/site", { private: true }, asWritten);
     expect(on.projects["/code/site"]).toEqual({ client: true });
-    const off = await withProjectPrivate(on, "/code/site", false, isClient);
+    const off = await withProjectAccess(on, "/code/site", { private: false }, asWritten);
     expect(off.projects["/code/site"]).toBeUndefined();
   });
 
   it("opens up one project inside a private folder, then follows the folder again", async () => {
-    const off = await withProjectPrivate(policy, "/work/clients/acme", false, isClient);
+    const off = await withProjectAccess(policy, "/work/clients/acme", { private: false }, asWritten);
     expect(off.projects["/work/clients/acme"]).toEqual({ client: false });
-    const on = await withProjectPrivate(off, "/work/clients/acme", true, isClient);
+    const on = await withProjectAccess(off, "/work/clients/acme", { private: true }, asWritten);
     expect(on.projects["/work/clients/acme"]).toBeUndefined();
     expect(operatorProject(on, "/work/clients/acme").client).toBe(true);
   });
 
   it("writes an explicit rule when a linked folder still makes the project private", async () => {
-    const linked = async (next: OperatorPolicy, path: string) =>
-      next.projects[path]?.client ?? true;
-    const off = await withProjectPrivate(policy, "/tmp/acme", false, linked);
+    const linked = async (path: string) => path.replace("/tmp", "/work/clients");
+    const off = await withProjectAccess(policy, "/tmp/acme", { private: false }, linked);
     expect(off.projects["/tmp/acme"]).toEqual({ client: false });
   });
 
   it("says so when the linked folder's own rule would keep the project private", async () => {
+    const linked = async (path: string) => path.replace("/tmp", "/code");
+    const real = { ...policy, projects: { "/code/acme": { client: true } } };
     await expect(
-      withProjectPrivate(policy, "/tmp/acme", false, async () => true),
+      withProjectAccess(real, "/tmp/acme", { private: false }, linked),
     ).rejects.toThrow("the folder this project links to is private");
   });
 
   it("keeps the rest of a rule stored under another letter case", async () => {
-    const on = await withProjectPrivate(policy, "/code/app", true, isClient);
+    const on = await withProjectAccess(policy, "/code/app", { private: true }, asWritten);
     expect(operatorProject(on, "/code/app")).toMatchObject({
       client: true,
       verifyCommand: "npm test",
     });
-    const off = await withProjectPrivate(
+    const off = await withProjectAccess(
       { ...policy, projects: { "/code/App": { client: true } } },
       "/code/app",
-      false,
-      isClient,
+      { private: false },
+      asWritten,
     );
     expect(operatorProject(off, "/code/app").client).toBe(false);
   });
 
   it("changes a rule where it is kept, whatever the path's letter case", async () => {
-    const off = await withProjectPrivate(
+    const off = await withProjectAccess(
       { ...policy, projects: { "/code/App": { client: true, verifyCommand: "make" } } },
       "/code/app",
-      false,
+      { private: false },
       // The real folder is /code/App, however the path was typed.
-      async (next) => operatorProject(next, "/code/App").client,
+      async (path) => (path === "/code/app" ? "/code/App" : path),
     );
     expect(off.projects).toEqual({ "/code/App": { verifyCommand: "make" } });
   });
@@ -389,11 +388,11 @@ describe("making a project private", () => {
       projects: { "/code/App": { client: true }, "/code/app": { client: true } },
     };
     // One folder: its real spelling is /code/App.
-    const one = async (next: OperatorPolicy) =>
-      operatorProject(next, "/code/App").client || operatorProject(next, "/code/app").client;
-    expect(await one(await withProjectPrivate(twice, "/code/app", false, one))).toBe(false);
+    const disk = async (path: string) => (path === "/code/app" ? "/code/App" : path);
+    const one = await withProjectAccess(twice, "/code/app", { private: false }, disk);
+    expect(await operatorProjectClient(one, "/code/app", disk)).toBe(false);
     // Two folders, on a disk where letter case matters.
-    const off = await withProjectPrivate(twice, "/code/app", false, isClient);
+    const off = await withProjectAccess(twice, "/code/app", { private: false }, asWritten);
     expect(operatorProject(off, "/code/app").client).toBe(false);
     expect(operatorProject(off, "/code/App").client).toBe(true);
   });
@@ -495,5 +494,51 @@ describe("rules on the folder a project links to", () => {
       expect(cleared.projects).toMatchObject(shared.projects);
       expect(await operatorProjectClient(cleared, "/link", real)).toBe(true);
     }
+  });
+
+  it("changes one thing and nothing else, whatever rules the folder has", async () => {
+    // Every mix of these rules on the folder, two links to it, and a folder
+    // whose name differs only in letter case.
+    const choices: (OperatorPolicy["projects"][string] | undefined)[] = [
+      undefined,
+      { client: true },
+      { client: false },
+      { operator: false },
+      { verifyCommand: "make" },
+      { client: true, operator: false, verifyCommand: "lint" },
+    ];
+    const seen = async (policy: OperatorPolicy, path: string) => ({
+      private: await operatorProjectClient(policy, path, real),
+      operator: await operatorProjectOn(policy, path, real),
+      verifyCommand: (await operatorVerifyCommand(policy, path, real)) ?? "",
+    });
+    const changes = [
+      { private: true }, { private: false }, { operator: true }, { operator: false },
+      { verifyCommand: "test" }, { verifyCommand: "" },
+      { models: { plan: [{ harness: "claude" as const, model: "claude:sonnet-5" }] } },
+    ];
+    let refused = 0;
+    for (const link of choices) for (const other of choices) for (const own of choices) for (const twin of choices) {
+      const before = rules(Object.fromEntries(
+        Object.entries({ "/other": other, "/link": link, "/real": own, "/LINK": twin })
+          .filter((entry): entry is [string, NonNullable<typeof link>] => !!entry[1]),
+      ));
+      for (const path of ["/link", "/real"]) {
+        const was = await seen(before, path);
+        for (const change of changes) {
+          const after = await withProjectAccess(before, path, change, real).catch(() => null);
+          if (!after) {
+            // Only a private real folder can refuse, and only to be opened up.
+            expect([path, change, own?.client ?? other?.client]).toEqual(["/link", { private: false }, true]);
+            refused += 1;
+            continue;
+          }
+          const { models: _, ...asked } = { models: undefined, ...change };
+          expect(await seen(after, path), JSON.stringify([before.projects, path, change, after.projects]))
+            .toEqual({ ...was, ...asked });
+        }
+      }
+    }
+    expect(refused).toBeGreaterThan(0);
   });
 });

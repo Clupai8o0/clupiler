@@ -7,11 +7,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { newSession } from "../features/sessions/model/session";
 import { newFileTab, newTab } from "../features/workspace/model/layout";
 import { openProjectSettings } from "../features/projects/model/projectSettingsOpen";
+import { removeProjectData } from "../features/projects/model/projectData";
 import { loadArchivedProjects } from "../features/projects/model/recents";
 
 vi.mock("@tauri-apps/plugin-dialog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/plugin-dialog")>()),
   ask: vi.fn(),
+}));
+vi.mock("../features/projects/model/projectData", () => ({
+  projectSessionCount: async () => 0,
+  removeProjectData: vi.fn(async () => undefined),
 }));
 vi.mock("../features/workspace/ui/PaneTree", () => ({ PaneTree: () => null }));
 
@@ -36,12 +41,12 @@ async function open(unsaved: boolean) {
   })));
 }
 
-/** Presses Archive on the project's own page in Settings. */
-async function archive() {
+/** Presses a button on the project's own page in Settings. */
+async function press(row: "project-archive" | "project-delete") {
   await act(async () => openProjectSettings(project));
   const button = await vi.waitFor(() => {
     const found = document.querySelector<HTMLButtonElement>(
-      '[data-setting-id="project-archive"] button',
+      `[data-setting-id="${row}"] button`,
     );
     expect(found).not.toBeNull();
     return found!;
@@ -74,7 +79,7 @@ it.each([
 ])("asks before archiving a project with unsaved files ($answer)", async ({ answer, after }) => {
   vi.mocked(ask).mockResolvedValue(answer);
   await open(true);
-  await archive();
+  await press("project-archive");
   expect(ask).toHaveBeenCalledExactlyOnceWith(
     "Archive this project with unsaved files?",
     { title: "MonoCode", kind: "warning" },
@@ -82,9 +87,23 @@ it.each([
   expect(archived()).toEqual(after);
 }, 30_000);
 
+it.each([false, true])("asks before deleting a project with unsaved files (%s)", async (answer) => {
+  vi.mocked(ask).mockResolvedValue(answer);
+  await open(true);
+  await press("project-delete");
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+    .find((button) => button.textContent === "Delete")!;
+  await act(async () => confirm.click());
+  expect(ask).toHaveBeenCalledExactlyOnceWith(
+    "Delete this project with unsaved files?",
+    { title: "MonoCode", kind: "warning" },
+  );
+  expect(removeProjectData).toHaveBeenCalledTimes(answer ? 1 : 0);
+}, 30_000);
+
 it("archives without asking when everything is saved", async () => {
   await open(false);
-  await archive();
+  await press("project-archive");
   expect(ask).not.toHaveBeenCalled();
   expect(archived()).toEqual([project]);
 }, 30_000);

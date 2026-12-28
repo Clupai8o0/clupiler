@@ -256,6 +256,38 @@ describe("operator policy store", () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the newer of two fresh reads that answer out of order", async () => {
+    const answers: ((text: string) => void)[] = [];
+    vi.mocked(invoke).mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const { loadOperatorPolicy } = await import("./operatorPolicyStore");
+    const older = loadOperatorPolicy({ fresh: true });
+    const newer = loadOperatorPolicy({ fresh: true });
+    answers[1](JSON.stringify({ version: 1, clientFolders: ["/client"] }));
+    await newer;
+    answers[0](JSON.stringify({ version: 1, clientFolders: [] }));
+    await older;
+    expect((await loadOperatorPolicy()).clientFolders).toEqual(["/client"]);
+  });
+
+  it("tells listeners once when the file can't be read, and again when it can", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    const { loadOperatorPolicy, subscribeOperatorPolicy } = await import("./operatorPolicyStore");
+    await loadOperatorPolicy();
+    const listener = vi.fn(() => void loadOperatorPolicy().catch(() => undefined));
+    subscribeOperatorPolicy(listener);
+
+    vi.mocked(invoke).mockRejectedValue(new Error("unreadable"));
+    for (let again = 0; again < 2; again += 1) {
+      await expect(loadOperatorPolicy({ fresh: true })).rejects.toThrow("unreadable");
+      await expect(loadOperatorPolicy()).rejects.toThrow("unreadable");
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    vi.mocked(invoke).mockResolvedValue(null);
+    expect(await loadOperatorPolicy()).toEqual(EMPTY_OPERATOR_POLICY);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a save over a fresh read that started before it", async () => {
     let finish!: (value: string | null) => void;
     vi.mocked(invoke)

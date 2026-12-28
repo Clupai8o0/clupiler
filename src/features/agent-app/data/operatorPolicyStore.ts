@@ -92,6 +92,9 @@ function rememberRouting(policy: OperatorPolicy) {
 // Bumped by every save or outside change, so an older read never lands
 // in the cache after a newer policy.
 let generation = 0;
+let freshReads = 0;
+let answered = 0;
+let unreadable = false;
 const listeners = new Set<() => void>();
 let watching = false;
 
@@ -115,6 +118,14 @@ function notify(): void {
   }
 }
 
+/** The file can be read again: tell everyone who was told it couldn't. */
+function readable(): void {
+  if (unreadable) {
+    unreadable = false;
+    notify();
+  }
+}
+
 /**
  * The policy file's contents, cached for this window's UI. `fresh` reads
  * the file now; the app CLI does so on every request, because another
@@ -125,19 +136,31 @@ export function loadOperatorPolicy(
 ): Promise<OperatorPolicy> {
   if (options.fresh) {
     const seen = generation;
+    const turn = ++freshReads;
+    // Reads can answer out of order. One started later knows better.
+    const newest = () => {
+      if (generation !== seen || turn < answered) return false;
+      answered = turn;
+      return true;
+    };
     const pending = read();
     void pending.then(
       (policy) => {
-        if (generation === seen) {
+        if (newest()) {
           cache = Promise.resolve(policy);
           rememberRouting(policy);
+          readable();
         }
       },
       (error) => {
-        if (generation === seen) {
-          // Whatever was read before is no longer known to be true.
-          cache = undefined;
-          rememberError(error);
+        if (!newest()) return;
+        rememberError(error);
+        cache = undefined;
+        // What was read before is no longer known to be true, so whoever
+        // shows it has to ask again, now and once it can be read.
+        if (!unreadable) {
+          unreadable = true;
+          notify();
         }
       },
     );
@@ -147,7 +170,12 @@ export function loadOperatorPolicy(
     const pending = read();
     cache = pending;
     void pending.then(
-      (policy) => { if (cache === pending) rememberRouting(policy); },
+      (policy) => {
+        if (cache === pending) {
+          rememberRouting(policy);
+          readable();
+        }
+      },
       (error) => {
         if (cache === pending) {
           cache = undefined;
@@ -200,6 +228,7 @@ export async function saveOperatorPolicy(
   if (saved === false) return false;
   texts.set(checked, text);
   generation += 1;
+  unreadable = false;
   cache = Promise.resolve(checked);
   rememberRouting(checked);
   notify();

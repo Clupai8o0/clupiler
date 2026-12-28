@@ -28,6 +28,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useId,
   useMemo,
   useRef,
@@ -535,8 +536,9 @@ export function SettingsView({
     lastSection.current = section;
   }, [section]);
 
-  // Each page starts at its top. Before the effect below, which may scroll on.
-  useEffect(() => {
+  // Each page starts at its top. Before every effect that may scroll on, in
+  // here or on the page itself.
+  useLayoutEffect(() => {
     page.current?.parentElement?.scrollTo?.({ top: 0 });
   }, [section, project]);
 

@@ -623,6 +623,7 @@ describe("settings pages", () => {
   it("reopens, scrolls to, focuses and highlights the same project on a repeated notification settings request", async () => {
     vi.useFakeTimers();
     const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    const toTop = vi.spyOn(HTMLElement.prototype, "scrollTo");
     rememberNotificationProjects([
       {
         id: "repository:github.com/work/app",
@@ -649,6 +650,10 @@ describe("settings pages", () => {
     expect(highlight()).not.toBeNull();
     expect(project.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(card);
+    // The page starts at its top first, and only then scrolls to the card.
+    expect(Math.max(...toTop.mock.invocationCallOrder)).toBeLessThan(
+      Math.min(...scroll.mock.invocationCallOrder),
+    );
 
     await act(async () => vi.advanceTimersByTimeAsync(1800));
     expect(highlight()).toBeNull();
@@ -1434,6 +1439,31 @@ describe("alert switches", () => {
       }
     });
     expect([on("Sounds"), on("Banners")]).toEqual(["false", "true"]);
+  });
+});
+
+describe("the usual agent", () => {
+  it("follows a change saved in another window", async () => {
+    await render("providers");
+    const usual = () =>
+      [...container.querySelectorAll("[aria-label$=' CLI details']")]
+        .filter((details) =>
+          [...(details.closest(".settings-row")?.querySelectorAll("button:disabled") ?? [])].some(
+            (node) => node.textContent?.trim() === "Default",
+          ),
+        )
+        .map((details) => details.getAttribute("aria-label"));
+    const key = "monocode.lastModel";
+    for (const [harness, model, label] of [
+      ["claude", "claude:opus-5", "Show Claude Code CLI details"],
+      ["cursor", "composer-2.5", "Show Cursor CLI details"],
+    ]) {
+      act(() => {
+        localStorage.setItem(key, JSON.stringify({ harness, model }));
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      });
+      expect(usual()).toEqual([label]);
+    }
   });
 });
 

@@ -45,6 +45,7 @@ import {
   getPickerVisibilitySnapshot,
   hasLiveCatalog,
   loadDefaultModels,
+  MODEL_CHOICE_KEYS,
   loadHiddenPickerProviders,
   loadLastModelChoice,
   loadNewChatModelMode,
@@ -100,6 +101,18 @@ export function AgentList({ project = null }: { project?: string | null }) {
     getPickerVisibilitySnapshot,
   );
   const hiddenGlobally = loadHiddenPickerProviders();
+
+  // The usual agent and models can change in another window.
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key !== null && !MODEL_CHOICE_KEYS.has(event.key)) return;
+      setChoice(loadLastModelChoice());
+      setNewChatMode(loadNewChatModelMode());
+      setDefaultModels(loadDefaultModels());
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
 
   useEffect(() => {
     void probeHarnessAvailability();

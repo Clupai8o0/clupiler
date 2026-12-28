@@ -233,6 +233,12 @@ const LAST_USED_MODEL_KEY = "monocode.lastUsedModel";
 const NEW_CHAT_MODEL_KEY = "monocode.newChatModel";
 const LAST_MODEL_SETTINGS_KEY = "monocode.lastModelSettings";
 const DEFAULT_MODELS_KEY = "monocode.defaultModels";
+/** Where the usual agent, its model and each agent's model are kept. */
+export const MODEL_CHOICE_KEYS: ReadonlySet<string> = new Set([
+  LAST_MODEL_KEY,
+  NEW_CHAT_MODEL_KEY,
+  DEFAULT_MODELS_KEY,
+]);
 const RECENT_MODELS_KEY = "monocode.recentModels";
 const RECENT_MODEL_LIMIT = 6;
 

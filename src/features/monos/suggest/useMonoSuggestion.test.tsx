@@ -189,9 +189,10 @@ it("checks both real paths, fails closed and checks again before handing a proje
   );
   expect(api.signs).not.toHaveBeenCalled();
   expect(api.trees).not.toHaveBeenCalled();
-  api.policy.mockRejectedValueOnce(new Error("unavailable"));
+  api.policy.mockRejectedValue(new Error("unavailable"));
   await render(base);
   expect(container.textContent).toBe("");
+  api.policy.mockResolvedValue(JSON.stringify({ clientFolders: ["/private"] }));
   await focus();
   const button = container.querySelector("button")!;
   api.policy.mockResolvedValue(JSON.stringify({ clientFolders: ["/public"] }));

@@ -509,9 +509,11 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
         id="project-operator"
         label="Let chats run other chats"
         description={
-          isPrivate
-            ? "Agents here can see, message and start chats in this project only, because it is private."
-            : "Agents here can see, message and start your other chats. Private projects stay out of reach."
+          isPrivate === null
+            ? "Agents here can see, message and start other chats."
+            : isPrivate
+              ? "Agents here can see, message and start chats in this project only, because it is private."
+              : "Agents here can see, message and start your other chats. Private projects stay out of reach."
         }
       >
         <PolicySwitch

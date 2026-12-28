@@ -7936,7 +7936,7 @@ function Workspace({
     [activeTabId, invalidateLoadedSession, onSelectProject, persistSession, windowRuns],
   );
 
-  /** Archiving closes the project's tabs, so unsaved files are asked about first. */
+  /** Both ways of removing a project close its tabs, so ask about unsaved files first. */
   const onRemoveProjectAsked = useCallback(
     async (path: string, options: { purgeData: boolean }) => {
       const files = filesInWorkspaceTabs(
@@ -7948,11 +7948,13 @@ function Workspace({
       const unsaved = files.some(
         (file) => isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
       );
-      // Deleting has its own dialog.
       if (
         unsaved &&
-        !options.purgeData &&
-        !(await confirmDiscardUnsaved("Archive this project with unsaved files?"))
+        !(await confirmDiscardUnsaved(
+          options.purgeData
+            ? "Delete this project with unsaved files?"
+            : "Archive this project with unsaved files?",
+        ))
       ) {
         return;
       }
@@ -18690,7 +18692,7 @@ function Workspace({
                         void onRemoveProjectAsked(path, { purgeData: false })
                       }
                       onDeleteProject={(path) =>
-                        onRemoveProject(path, { purgeData: true })
+                        void onRemoveProjectAsked(path, { purgeData: true })
                       }
                       onOpenWhatsNew={onOpenWhatsNew}
                       collapsedProjectRailMode={collapsedProjectRailMode}
