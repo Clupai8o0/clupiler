@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { NeedsItem } from "./needsYou";
 import {
-  publishEngineNeeds,
   publishNeedsItems,
   publishProjectNeeds,
   useProjectNeeds,
@@ -61,28 +60,5 @@ it("matches project aliases in order and keeps unchanged snapshots across publis
     expect(rows).toBe(empty);
   } finally {
     act(() => root.unmount());
-  }
-});
-
-it("adds the engine's chats to a project's count", () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const root = createRoot(document.createElement("div"));
-  let count = 0;
-  function Probe() {
-    count = useProjectNeeds("/repo");
-    return null;
-  }
-  try {
-    act(() => root.render(createElement(Probe)));
-    act(() => publishProjectNeeds(new Map([["/repo", 1]])));
-    act(() => publishEngineNeeds(new Map([["/repo", 2], ["/other", 4]])));
-    expect(count).toBe(3);
-    // The window's own counts change without dropping the engine's.
-    act(() => publishProjectNeeds(new Map()));
-    expect(count).toBe(2);
-  } finally {
-    act(() => root.unmount());
-    publishProjectNeeds(new Map());
-    publishEngineNeeds(new Map());
   }
 });

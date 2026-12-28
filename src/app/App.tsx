@@ -1036,8 +1036,7 @@ import {
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
-import { useEngineChatWork } from "../features/connections/model/engineChats";
-import { publishEngineNeeds } from "../features/needsYou/model/projectNeeds";
+import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
@@ -1629,6 +1628,8 @@ function Workspace({
   // Slot 10: a project the `monocode` CLI made joins the rail once, heard on
   // the engine's existing watch.
   const engineChats = useCliEngineProjects(() => setRecents(loadRecents()));
+  const engineChatsRef = useRef(engineChats);
+  engineChatsRef.current = engineChats;
   useEffect(() => {
     const listening = listen<string>(
       ARTIFACT_DELETED_EVENT,
@@ -3053,8 +3054,12 @@ function Workspace({
     () => sessions.filter((session) => !session.ephemeral),
     [sessions],
   );
+  // The bell's Clear: bumping this drops every "done, not looked at" mark.
+  const [doneClearToken, setDoneClearToken] = useState(0);
+  // Chats started on a phone or with the CLI run in the engine, not here.
+  const engineWork = useEngineChatWork(engineChats, sessions, activeSessionId, doneClearToken);
   // Slot 5: the one needs-you state (rows, tabs, title, Dock, banners).
-  const needs = useNeedsYou(sessions, activeSessionId, inspectedWorkerId);
+  const needs = useNeedsYou(sessions, activeSessionId, inspectedWorkerId, engineWork);
   const [smokeLedgerOn] = useState(needsSmokeLedgerOn);
   const nextApprovalSessionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -3073,8 +3078,6 @@ function Workspace({
   useEffect(() => {
     if (loadNotificationsEnabled()) void probeNotificationPermission();
   }, []);
-  // The bell's Clear: bumping this drops every "done, not looked at" mark.
-  const [doneClearToken, setDoneClearToken] = useState(0);
   const clearNeedsYou = needs.clear;
   const onClearNeedsList = useCallback(() => {
     clearNeedsYou();
@@ -3103,9 +3106,6 @@ function Workspace({
     unseenFinishedRef.current = nextUnseenFinishedIds;
   }
   const unseenFinishedIds = unseenFinishedRef.current;
-  // Chats started on a phone or with the CLI run in the engine, not here.
-  const engineWork = useEngineChatWork(engineChats, activeSessionId, doneClearToken);
-  useEffect(() => publishEngineNeeds(engineWork.needs), [engineWork.needs]);
   const listedFinishedIds = useMemo(
     () => engineWork.doneIds.size
       ? new Set([...unseenFinishedIds, ...engineWork.doneIds])
@@ -14340,6 +14340,12 @@ function Workspace({
 
   const onOpenApprovalSession = useCallback(
     (sessionId: string) => {
+      const engineChat = engineChatsRef.current.find((chat) => chat.id === sessionId);
+      if (engineChat && !sessionsRef.current.some((session) => session.id === sessionId)) {
+        setSettingsOpen(false);
+        onSelectRemoteSession(engineChat.project, sessionId);
+        return;
+      }
       const parentId =
         sessionsRef.current.find((session) => session.id === sessionId)
           ?.orchestrationLeadId ?? orchestrator.forSession(sessionId)?.leadId;
@@ -14350,7 +14356,7 @@ function Workspace({
         void onSelectHistorySession(sessionId);
       }
     },
-    [focusOpenSession, onSelectHistorySession],
+    [focusOpenSession, onSelectHistorySession, onSelectRemoteSession],
   );
 
   useEffect(() => {
@@ -17082,11 +17088,13 @@ function Workspace({
       listen("open_model_picker", () => {
         window.dispatchEvent(new Event("open_model_picker"));
       }),
-      // Every window hears the click. App-wide notices need just one workspace.
+      // Every window hears the click. What belongs to no window needs just one workspace.
       listen<string>(NOTIFICATION_CLICK_EVENT, async ({ payload: sessionId }) => {
         const win = getCurrentWindow();
         const health = isHealthNotification(sessionId);
-        if (health) {
+        const own = sessionsRef.current.some((s) => s.id === sessionId);
+        // A chat the engine runs is known to every window too.
+        if (health || (!own && engineChatsRef.current.some((chat) => chat.id === sessionId))) {
           // If the window list can't be read, only the main window acts, so two never do.
           const windows = await getAllWindows().catch(() => (win.label === "main" ? [win] : []));
           const labels = windows.map((w) => w.label).sort();
@@ -17094,7 +17102,7 @@ function Workspace({
             ?? labels.find((id) => id.startsWith("quick-session-"));
           if (win.label !== target) return;
           await win.show().catch(() => {});
-        } else if (!sessionsRef.current.some((s) => s.id === sessionId)) return;
+        } else if (!own) return;
         // Windows leaves a minimized window minimized when it is only focused.
         void win
           .unminimize()
@@ -17884,8 +17892,12 @@ function Workspace({
   // Slot 5: the top strip's bell and Tidy. Kept stable through streaming so
   // they skip text-only batches.
   const lookupSession = useCallback(
-    (sessionId: string) =>
-      sessionsRef.current.find((session) => session.id === sessionId),
+    (sessionId: string) => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      if (session) return session;
+      const chat = engineChatsRef.current.find((entry) => entry.id === sessionId);
+      return chat && engineChatSession(chat);
+    },
     [],
   );
   // Slot 13b: project home's sections (under a new chat's composer and in
@@ -17901,7 +17913,7 @@ function Workspace({
   );
   useEffect(() => {
     notifyProjectHomeSessionsChanged();
-  }, [sessions]);
+  }, [sessions, engineChats]);
   const needsSessionIds = useMemo(
     () => new Set(needs.bySession.keys()),
     [needs.bySession],
@@ -17917,7 +17929,7 @@ function Workspace({
         <NeedsYouControl
           items={needs.items}
           count={needs.count}
-          doneIds={unseenFinishedIds}
+          doneIds={listedFinishedIds}
           lookup={lookupSession}
           onOpenSession={onOpenApprovalSession}
           onClear={onClearNeedsList}
@@ -17945,7 +17957,7 @@ function Workspace({
     [
       needs.items,
       needs.count,
-      unseenFinishedIds,
+      listedFinishedIds,
       lookupSession,
       onOpenApprovalSession,
       onClearNeedsList,

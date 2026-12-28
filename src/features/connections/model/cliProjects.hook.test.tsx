@@ -150,7 +150,7 @@ it("returns the engine's own chats, asks only for changed ones, and forgets them
     method === "chats.list" ? answer : [project]);
   await act(async () => root.render(createElement(Probe, { onAdd: vi.fn() })));
   expect(chats).toEqual([
-    { id: "c1", cwd: project.cwd, title: "From phone", harness: "codex", state: "running" },
+    { id: "c1", project: "remote://local-env/code/demo", cwd: project.cwd, title: "From phone", harness: "codex", state: "running" },
   ]);
 
   const before = chats;

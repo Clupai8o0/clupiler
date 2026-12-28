@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LiveAgent } from "../../sessions/model/liveAgents";
-import { sessionDisplayTitle } from "../../sessions/model/session";
+import { newSession, sessionDisplayTitle, type Session } from "../../sessions/model/session";
 import { nextUnseenFinishedSessions } from "../../sessions/model/sessionDone";
 import { REMOTE_HISTORY_CHANGE, remoteRequest, remoteSessionFor } from "./connections";
+import { isRemoteProjectPath } from "../../projects/model/recents";
 import { localFolderFor } from "./localEngineProjects";
 import type { HostChat, HostChats } from "./protocol";
 import { remoteProjectKey } from "./remoteProjects";
@@ -10,16 +11,22 @@ import { remoteProjectKey } from "./remoteProjects";
 /** A chat this computer's engine runs itself: one started on a phone or with
  * the `monocode` command. The window has no session for it. */
 export type EngineChat = Pick<LiveAgent, "id" | "cwd" | "title" | "harness"> & {
+  /** The engine's `remote://` address of the folder, for opening the chat. */
+  project: string;
   state: "running" | "needs" | "idle" | "interrupted";
   /** What waits for the user, when `state` is "needs". */
-  asks?: string;
+  asks?: EngineAsk;
 };
+
+export type EngineAsk = { kind: "approval" | "question"; requestId: number; line: string };
 
 export const NO_ENGINE_CHATS: readonly EngineChat[] = Object.freeze([]);
 
-function askLine(request: HostChat["request"]): string {
-  if (!request) return "Waiting for you";
-  return (request.kind === "approval" ? request.title : request.question?.prompt) || "Waiting for you";
+function askOf(request: HostChat["request"]): EngineAsk {
+  // Left over from a run that ended: the chat still waits, without a request.
+  if (!request) return { kind: "question", requestId: -1, line: "" };
+  const { kind, requestId } = request;
+  return { kind, requestId, line: (kind === "approval" ? request.title : request.question?.prompt) ?? "" };
 }
 
 /** The rows of a `chats.list` answer that are this engine's own. Chats of other
@@ -29,23 +36,24 @@ export function engineChatsFrom(
   { projects, ids }: Pick<HostChats, "projects" | "ids">,
   rows: ReadonlyMap<string, HostChat>,
 ): EngineChat[] {
-  const folders = new Map(
+  const keys = new Map(
     projects
       .filter((project) => project.machine.id === environmentId)
-      .map((project) => [project.id, localFolderFor(remoteProjectKey(environmentId, project.cwd))]),
+      .map((project) => [project.id, remoteProjectKey(environmentId, project.cwd)]),
   );
   const chats: EngineChat[] = [];
   for (const id of ids) {
     const row = rows.get(id);
-    const cwd = row && folders.get(row.projectId);
-    if (!row || !cwd) continue;
+    const project = row && keys.get(row.projectId);
+    if (!row || !project) continue;
     chats.push({
       id,
-      cwd,
+      project,
+      cwd: localFolderFor(project),
       title: sessionDisplayTitle(row.title, row.harness),
       harness: row.harness,
       state: row.needsInput ? "needs" : row.status,
-      ...(row.needsInput ? { asks: askLine(row.request) } : {}),
+      ...(row.needsInput ? { asks: askOf(row.request) } : {}),
     });
   }
   return chats;
@@ -73,8 +81,23 @@ export function sameEngineChats(a: readonly EngineChat[], b: readonly EngineChat
   return a.length === b.length && a.every((chat, index) => {
     const other = b[index];
     return chat.id === other.id && chat.cwd === other.cwd && chat.title === other.title &&
-      chat.harness === other.harness && chat.state === other.state && chat.asks === other.asks;
+      chat.harness === other.harness && chat.state === other.state && chat.project === other.project &&
+      chat.asks?.kind === other.asks?.kind && chat.asks?.requestId === other.asks?.requestId &&
+      chat.asks?.line === other.asks?.line;
   });
+}
+
+/** The chat as the window's own code reads one: its name, folder and open
+ * request. For the bell, the banners and the Dock count, never for a tab. */
+export function engineChatSession({ id, cwd, title, harness, asks }: EngineChat): Session {
+  const session: Session = { ...newSession(harness, cwd), id, title };
+  if (asks?.kind === "approval") {
+    const { requestId, line } = asks;
+    session.blocks = [{ id: `${id}|${requestId}`, role: "approval", text: line, approval: { requestId } }];
+  } else if (asks) {
+    session.pendingQuestion = { requestId: asks.requestId, title: asks.line, questions: [] };
+  }
+  return session;
 }
 
 export type EngineChatWork = {
@@ -82,25 +105,40 @@ export type EngineChatWork = {
   agents: LiveAgent[];
   /** Finished since this window opened, and not looked at yet. */
   doneIds: ReadonlySet<string>;
-  /** Chats waiting for the user, per project folder. */
-  needs: ReadonlyMap<string, number>;
+  /** Chats waiting for the user. */
+  waiting: readonly Session[];
+  /** Tabs that show one of the chats: tab session id to chat id. */
+  tabs: ReadonlyMap<string, string>;
 };
 
-/** The engine chat a tab shows. The tab can move to another chat and keep its own id. */
-function useOpenChat(tabId: string | undefined): string | undefined {
+const chatsInTabs = (tabIds: string) =>
+  tabIds.split("\n").map((id) => (id && remoteSessionFor(id)) || "").join("\n");
+
+/** The engine chat each tab shows. A tab can move to another chat and keep its own id. */
+function useEngineTabs(
+  chats: readonly EngineChat[],
+  sessions: readonly Pick<Session, "id" | "cwd">[],
+): ReadonlyMap<string, string> {
+  const tabIds = sessions.filter(({ cwd }) => isRemoteProjectPath(cwd)).map(({ id }) => id).join("\n");
   const [moves, setMoves] = useState(0);
-  const openId = useMemo(() => (tabId ? remoteSessionFor(tabId) : undefined), [tabId, moves]);
+  const shown = useMemo(() => chatsInTabs(tabIds), [tabIds, moves]);
   useEffect(() => {
-    if (!tabId) return;
+    if (!tabIds) return;
     const check = () => {
-      if (remoteSessionFor(tabId) !== openId) setMoves((count) => count + 1);
+      if (chatsInTabs(tabIds) !== shown) setMoves((count) => count + 1);
     };
-    // It may have moved between the render and this effect.
+    // One may have moved between the render and this effect.
     check();
     window.addEventListener(REMOTE_HISTORY_CHANGE, check);
     return () => window.removeEventListener(REMOTE_HISTORY_CHANGE, check);
-  }, [tabId, openId]);
-  return openId;
+  }, [tabIds, shown]);
+  return useMemo(() => {
+    // Chats of other machines are in tabs too.
+    const known = new Set(chats.map(({ id }) => id));
+    const chatIds = shown.split("\n");
+    return new Map(tabIds.split("\n").map((id, index) => [id, chatIds[index]] as const)
+      .filter(([, chatId]) => known.has(chatId)));
+  }, [chats, tabIds, shown]);
 }
 
 function useFinishedChats(
@@ -130,31 +168,34 @@ function useFinishedChats(
   return last.current.finished;
 }
 
-/** What the engine's chats add to the project rows. An opened one is a tab with
- * its own id, so `activeSessionId` is matched to the chat the tab shows. */
+/** What the engine's chats add to the project rows and the needs-you state. An
+ * opened one is a tab session with its own id, matched here to its chat. */
 export function useEngineChatWork(
   chats: readonly EngineChat[],
+  sessions: readonly Pick<Session, "id" | "cwd">[],
   activeSessionId: string | undefined,
   clearToken: number,
 ): EngineChatWork {
-  const openId = useOpenChat(activeSessionId);
-  const finished = useFinishedChats(chats, openId, clearToken);
+  const tabs = useEngineTabs(chats, sessions);
+  const finished = useFinishedChats(chats, activeSessionId && tabs.get(activeSessionId), clearToken);
+  const waiting = useMemo(
+    () => chats.filter(({ state }) => state === "needs").map(engineChatSession),
+    [chats],
+  );
   return useMemo(() => {
     const agents: LiveAgent[] = [];
     const doneIds = new Set<string>();
-    const needs = new Map<string, number>();
-    for (const { state, asks, ...chat } of chats) {
+    for (const { state, asks, project: _project, ...chat } of chats) {
       const done = finished.has(chat.id);
       if (!done && state !== "running" && state !== "needs") continue;
       if (done) doneIds.add(chat.id);
-      if (state === "needs") needs.set(chat.cwd, (needs.get(chat.cwd) ?? 0) + 1);
       agents.push({
         ...chat,
-        activity: done ? "Done" : asks ?? "Working",
+        activity: done ? "Done" : asks ? asks.line || "Waiting for you" : "Working",
         needsApproval: state === "needs",
         done,
       });
     }
-    return { agents, doneIds, needs };
-  }, [chats, finished]);
+    return { agents, doneIds, waiting, tabs };
+  }, [chats, finished, waiting, tabs]);
 }

@@ -47,7 +47,9 @@ export function sendCandidatesFrom(
     ),
     mono: facts.isMono(session.id),
     orchestration: facts.isOrchestration(session),
-    needsInput: waiting.has(session.id) || !!session.pendingQuestion,
+    needsInput: waiting.has(session.id) || !!session.pendingQuestion ||
+      // A tab on an engine chat: the case is listed under the chat's own id.
+      session.blocks.some(({ approval }) => approval && !approval.decided),
     draft: !!sessionDraftBlock(session) || !!getComposerDraft(session.id)?.trim(),
     started: session.blocks.some((block) => block.role === "user" && !block.draft),
   }));

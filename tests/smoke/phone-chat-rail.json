@@ -7,6 +7,12 @@
       "a.txt": "one\n"
     }
   },
+  "seed": {
+    "localStorage": {
+      "monocode.smoke.needsLedger": "1",
+      "monocode.needsYou.againMs": "3000"
+    }
+  },
   "steps": [
     {
       "do": "waitFor",
@@ -124,6 +130,67 @@
       "name": "03-needs"
     },
     {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-question-lit=\"1\"][data-question-live=\"1\"][data-banner-question=\"1\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-banner-question=\"1\"][data-banner-question-again=\"1\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-you-button]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-row=\"question\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-row=\"done\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Asks from phone",
+      "in": "[data-needs-you-list]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "03b-bell"
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-row=\"question\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Which color?",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tab-needs=\"question\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "03c-opened-from-bell"
+    },
+    {
       "do": "click",
       "selector": "[data-project-path$=\"/phone-one\"]"
     },
@@ -159,6 +226,51 @@
     {
       "do": "snapshot",
       "name": "05-opened"
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-you-button]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-row=\"question\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-row=\"question\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Which color?",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Red"
+    },
+    {
+      "do": "click",
+      "text": "Continue"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"0\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-question-lit=\"1\"][data-question-cleared=\"1\"][data-question-live=\"0\"][data-banner-question=\"1\"][data-banner-question-again=\"1\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-project-path$=\"/phone-one\"] [data-project-needs]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "06-answered"
     },
     {
       "do": "quit"

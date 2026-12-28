@@ -3,17 +3,19 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rememberRemoteSession } from "./connections";
-import { useEngineChatWork, type EngineChat, type EngineChatWork } from "./engineChats";
+import { engineChatSession, useEngineChatWork, type EngineChat, type EngineChatWork } from "./engineChats";
 
 const chat = (id: string, state: EngineChat["state"], patch: Partial<EngineChat> = {}): EngineChat =>
-  ({ id, cwd: "/repo", title: id, harness: "codex", state, ...patch });
+  ({ id, project: "remote://env/repo", cwd: "/repo", title: id, harness: "codex", state, ...patch });
+
+const TABS = [{ id: "tab", cwd: "remote://env/repo" }, { id: "local", cwd: "/repo" }];
 
 let root: Root;
 let work: EngineChatWork;
 let props: { chats: EngineChat[]; active?: string; clear: number };
 
 function Probe({ chats, active, clear }: typeof props) {
-  work = useEngineChatWork(chats, active, clear);
+  work = useEngineChatWork(chats, TABS, active, clear);
   return null;
 }
 const show = (next: Partial<typeof props>) => {
@@ -56,15 +58,21 @@ it("clears the check when the open tab moves to the finished chat", () => {
   expect(work.doneIds.size).toBe(0);
 });
 
-it("counts chats that wait for the user per folder", () => {
+it("lists chats that wait for the user, with what they ask", () => {
   show({ chats: [
-    chat("a", "needs", { asks: "Run ls?" }), chat("b", "needs"), chat("c", "needs", { cwd: "/other" }),
+    chat("a", "needs", { asks: { kind: "approval", requestId: 4, line: "Run ls?" } }),
+    chat("b", "needs", { asks: { kind: "question", requestId: 2, line: "" }, cwd: "/other" }),
+    chat("c", "running"),
   ] });
-  expect([...work.needs]).toEqual([["/repo", 2], ["/other", 1]]);
+  expect(work.waiting).toMatchObject([
+    { id: "a", cwd: "/repo", blocks: [{ text: "Run ls?", approval: { requestId: 4 } }] },
+    { id: "b", cwd: "/other", pendingQuestion: { requestId: 2 } },
+  ]);
+  expect(work.agents[1]).toMatchObject({ needsApproval: true, activity: "Waiting for you" });
   expect(work.agents[0]).toMatchObject({ needsApproval: true, done: false, activity: "Run ls?" });
   // Answering it is not finishing it.
   show({ chats: [chat("a", "running")] });
-  expect(work.needs.size).toBe(0);
+  expect(work.waiting).toEqual([]);
   expect(work.agents).toMatchObject([{ id: "a", needsApproval: false, done: false }]);
 });
 
@@ -78,4 +86,18 @@ it("gives no check to a chat that finished on screen, was cut off, deleted or cl
   expect([...work.doneIds]).toEqual(["d"]);
   show({ clear: 1 });
   expect(work.agents).toEqual([]);
+});
+
+it("matches a tab to the engine chat it shows, not to a chat of another machine", () => {
+  rememberRemoteSession("tab", "elsewhere");
+  show({ active: "tab", chats: [chat("a", "running")] });
+  expect(work.tabs.size).toBe(0);
+  act(() => rememberRemoteSession("tab", "a"));
+  expect([...work.tabs]).toEqual([["tab", "a"]]);
+});
+
+it("reads as a session without a request when nothing waits", () => {
+  const session = engineChatSession(chat("a", "idle"));
+  expect(session).toMatchObject({ id: "a", title: "a", harness: "codex", blocks: [] });
+  expect(session.pendingQuestion).toBeUndefined();
 });

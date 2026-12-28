@@ -13,6 +13,7 @@ import {
   isWindowFocused,
   subscribeWindowFocused,
 } from "../../notifications/model/notifications";
+import { useAlertWindow } from "../../notifications/hooks/useAlertWindow";
 import { runtimeFor } from "../../sessions/runtime/appRuntimes";
 import { BUSY_PHASES } from "../../sessions/runtime/runtimeTypes";
 import type { Session } from "../../sessions/model/session";
@@ -51,6 +52,14 @@ import { runtimeViews, subscribeRuntimeViews } from "./runtimeViews";
 /** A failed turn or limit older than this at launch is not news: no banner. */
 const FRESH_ENDING_MS = 60_000;
 const AGAIN_TICK_MS = 15_000;
+const NO_ENGINE: EngineNeeds = { waiting: [], tabs: new Map() };
+
+/** What this computer's engine adds: the chats it runs that wait for the user,
+ * and the tabs that show one of its chats (tab session id to chat id). */
+export type EngineNeeds = {
+  waiting: readonly Session[];
+  tabs: ReadonlyMap<string, string>;
+};
 
 export type NeedsYouState = {
   items: readonly NeedsItem[];
@@ -125,11 +134,29 @@ function failureMessage(sessionId: string): string | undefined {
  * (the model skips the hidden ones).
  */
 export function useNeedsYou(
-  sessions: readonly Session[],
+  windowSessions: readonly Session[],
   activeSessionId: string | undefined,
   /** The worker open in the active lead's agents panel, if any. */
   inspectedWorkerId?: string | null,
+  /** Every window lists these chats, so only one alerts for them. */
+  engine: EngineNeeds = NO_ENGINE,
 ): NeedsYouState {
+  const alerts = useAlertWindow();
+  const [sessions, sharedIds] = useMemo(() => {
+    const { waiting, tabs } = engine;
+    // A tab's copy of an engine chat asks the same thing, and stops following
+    // the chat while the tab is in the background: the engine's word counts.
+    const own = tabs.size
+      ? windowSessions.map((session) =>
+          tabs.has(session.id) ? { ...session, blocks: [], pendingQuestion: undefined } : session)
+      : windowSessions;
+    const ids = new Set(own.map((session) => session.id));
+    const shared = waiting.filter((session) => !ids.has(session.id));
+    return [
+      shared.length ? [...own, ...shared] : own,
+      new Set(shared.map((session) => session.id)),
+    ];
+  }, [windowSessions, engine]);
   const runtimes = useSyncExternalStore(subscribeRuntimeViews, runtimeViews);
   const seen = useSyncExternalStore(subscribeSeenFailures, seenFailures);
   const focused = useSyncExternalStore(subscribeWindowFocused, isWindowFocused);
@@ -218,8 +245,14 @@ export function useNeedsYou(
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const activeRef = useRef(activeSessionId);
-  activeRef.current = activeSessionId;
+  const onScreen = (id: string) =>
+    !!activeSessionId && (id === activeSessionId || id === engine.tabs.get(activeSessionId));
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
+  const sharedRef = useRef(sharedIds);
+  sharedRef.current = sharedIds;
+  const alertsRef = useRef(alerts);
+  alertsRef.current = alerts;
 
   // One banner per case. A session shows one at a time: a second case
   // waits until the first clears, then gets its own banner.
@@ -241,15 +274,19 @@ export function useNeedsYou(
       items,
       cleared,
       announcedRef.current,
-      (item) =>
-        item.kind === "approval" || item.kind === "question"
+      (item) => {
+        if (sharedRef.current.has(item.sessionId) && alerts === undefined) return undefined;
+        return item.kind === "approval" || item.kind === "question"
           ? item.requestId !== undefined
-          : freshEnding(item, now),
+          : freshEnding(item, now);
+      },
     );
     for (const item of due) {
+      // Decided all the same, so taking over later does not repeat it.
+      if (!alerts && sharedRef.current.has(item.sessionId)) continue;
       const session = sessionsRef.current.find((s) => s.id === item.sessionId);
       if (!session) continue;
-      const visible = item.sessionId === activeRef.current;
+      const visible = onScreenRef.current(item.sessionId);
       if (item.kind === "approval" || item.kind === "question") {
         if (item.requestId === undefined) continue;
         void announceSessionNeeds(
@@ -265,7 +302,7 @@ export function useNeedsYou(
         );
       }
     }
-  }, [items, ledger, runtimes]);
+  }, [items, ledger, runtimes, alerts]);
 
   // Once more when left unanswered (Settings, Notifications), unless the chat
   // is on screen.
@@ -279,7 +316,7 @@ export function useNeedsYou(
       const skip = new Set<string>();
       if (isWindowFocused()) {
         for (const item of liveRef.current) {
-          if (item.sessionId === activeRef.current) skip.add(item.key);
+          if (onScreenRef.current(item.sessionId)) skip.add(item.key);
         }
       }
       const due = dueAgain(
@@ -295,6 +332,7 @@ export function useNeedsYou(
         if (bannered.has(item.sessionId) || item.requestId === undefined)
           continue;
         if (item.kind !== "approval" && item.kind !== "question") continue;
+        if (!alertsRef.current && sharedRef.current.has(item.sessionId)) continue;
         const session = sessionsRef.current.find(
           (s) => s.id === item.sessionId,
         );
@@ -328,11 +366,16 @@ export function useNeedsYou(
   }, [items, delay]);
 
   const count = useMemo(() => needsCount(items), [items]);
+  // The Dock adds up the windows' counts, so one window counts a shared chat.
+  const dockCount = useMemo(
+    () => alerts ? count : needsCount(items.filter((item) => !sharedIds.has(item.sessionId))),
+    [alerts, count, items, sharedIds],
+  );
   useEffect(() => {
-    syncDockBadge(count);
-  }, [count]);
+    syncDockBadge(dockCount);
+  }, [dockCount]);
   useEffect(() => {
-    if (focused) syncDockBadge(count, true);
+    if (focused) syncDockBadge(dockCount, true);
     // Only on focus changes; the effect above follows the count.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused]);
@@ -349,8 +392,13 @@ export function useNeedsYou(
       const current = map.get(lead);
       if (!current || moreUrgent(kind, current)) map.set(lead, kind);
     }
+    for (const [tab, chat] of engine.tabs) {
+      const kind = own.get(chat);
+      const current = map.get(tab);
+      if (kind && (!current || moreUrgent(kind, current))) map.set(tab, kind);
+    }
     return map;
-  }, [items, sessions]);
+  }, [items, sessions, engine]);
   const bySessionRef = useRef(bySession);
   if (!sameKindMap(bySessionRef.current, bySession))
     bySessionRef.current = bySession;
