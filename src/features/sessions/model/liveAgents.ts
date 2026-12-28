@@ -96,7 +96,7 @@ function toLiveAgent(session: Session, done: boolean, now: number): LiveAgent {
   };
 }
 
-function compareLiveAgents(a: LiveAgent, b: LiveAgent): number {
+export function compareLiveAgents(a: LiveAgent, b: LiveAgent): number {
   if (a.needsApproval !== b.needsApproval) return a.needsApproval ? -1 : 1;
   if (a.done !== b.done) return a.done ? 1 : -1;
   return (

@@ -847,7 +847,7 @@ import { hiddenApprovalNotices } from "../features/notifications/model/approvalT
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
-import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
+import { compareLiveAgents, liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
 import {
   hiddenWorkPaths,
   publishProjectWork,
@@ -1036,6 +1036,8 @@ import {
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
+import { useEngineChatWork } from "../features/connections/model/engineChats";
+import { publishEngineNeeds } from "../features/needsYou/model/projectNeeds";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
@@ -1626,7 +1628,7 @@ function Workspace({
   }, []);
   // Slot 10: a project the `monocode` CLI made joins the rail once, heard on
   // the engine's existing watch.
-  useCliEngineProjects(() => setRecents(loadRecents()));
+  const engineChats = useCliEngineProjects(() => setRecents(loadRecents()));
   useEffect(() => {
     const listening = listen<string>(
       ARTIFACT_DELETED_EVENT,
@@ -3101,6 +3103,15 @@ function Workspace({
     unseenFinishedRef.current = nextUnseenFinishedIds;
   }
   const unseenFinishedIds = unseenFinishedRef.current;
+  // Chats started on a phone or with the CLI run in the engine, not here.
+  const engineWork = useEngineChatWork(engineChats, activeSessionId, doneClearToken);
+  useEffect(() => publishEngineNeeds(engineWork.needs), [engineWork.needs]);
+  const listedFinishedIds = useMemo(
+    () => engineWork.doneIds.size
+      ? new Set([...unseenFinishedIds, ...engineWork.doneIds])
+      : unseenFinishedIds,
+    [unseenFinishedIds, engineWork.doneIds],
+  );
   const monoSessionIds = useMemo(
     () =>
       new Set(
@@ -3121,10 +3132,12 @@ function Workspace({
   useEffect(
     () =>
       publishProjectWork(
-        projectWorkAgents,
+        engineWork.agents.length
+          ? [...projectWorkAgents, ...engineWork.agents].sort(compareLiveAgents)
+          : projectWorkAgents,
         hiddenWorkPaths(activitySessions, projectWorkAgents, Date.now()),
       ),
-    [projectWorkAgents, activitySessions],
+    [projectWorkAgents, activitySessions, engineWork.agents],
   );
 
   // How many replies each Mono has that the user has not read, for the rail.
@@ -18063,7 +18076,7 @@ function Workspace({
       titleBarAbove={insetLayout || compactTitleBar}
       inset={insetLayout}
       onToggleProjectRail={onToggleProjectRail}
-      unseenFinishedIds={unseenFinishedIds}
+      unseenFinishedIds={listedFinishedIds}
       inboxUnseen={inboxUnseen}
       linkedSessionUpdateIds={linkedSessionUpdateIds}
       settingsOpen={settingsOpen}

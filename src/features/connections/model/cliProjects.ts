@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { remoteRequest, useRemoteMachines } from "./connections";
+import { engineChatReader, NO_ENGINE_CHATS, sameEngineChats, type EngineChat } from "./engineChats";
 import { LOCAL_ENGINE_MACHINE_ID } from "./localEngine";
 import { loadArchivedProjects } from "../../projects/model/recents";
 import { holdMachineLink } from "./machineLink";
@@ -12,6 +13,8 @@ import { mergeLocalEngineProjects, setLocalEngineEnvironment } from "./localEngi
 export const canonicalFolder = (path: string) =>
   invoke<string>("operator_path_canonical", { path }).catch(() => path);
 
+const RETRY_MS = 2_000;
+const MAX_RETRY_MS = 60_000;
 const RECENTS_KEY = "monocode.recentProjects";
 export const CLI_PROJECTS_SEEN_KEY = "monocode.cli-projects-seen.v1";
 
@@ -63,8 +66,10 @@ export function takeNewCliProjects(environmentId: string, projects: readonly Hos
 }
 
 /** Keeps the rail at one entry per folder for the local engine's projects;
- * `onChange` runs after each pass so the caller reloads its recents. */
-export function useCliEngineProjects(onChange: () => void): void {
+ * `onChange` runs after each pass so the caller reloads its recents. Returns
+ * the chats the engine runs in those folders. */
+export function useCliEngineProjects(onChange: () => void): readonly EngineChat[] {
+  const [chats, setChats] = useState(NO_ENGINE_CHATS);
   const callback = useRef(onChange);
   callback.current = onChange;
   const { machines } = useRemoteMachines(true);
@@ -80,10 +85,16 @@ export function useCliEngineProjects(onChange: () => void): void {
     let loading = false;
     let again = false;
     const { link, release } = holdMachineLink(machineId);
+    const readChats = engineChatReader(machineId, environmentId);
+    // A read that failed on a working link is tried again: without it, a chat
+    // that finished meanwhile would stay marked as working.
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = RETRY_MS;
     const load = async () => {
       if (disposed) {
         return;
       }
+      clearTimeout(retry);
       if (loading) {
         again = true;
         return;
@@ -105,8 +116,20 @@ export function useCliEngineProjects(onChange: () => void): void {
             if (localStorage.getItem(RECENTS_KEY) !== before) {
               callback.current();
             }
+            // After the merge, which knows each folder's path on the rail.
+            const next = await readChats();
+            if (disposed) {
+              return;
+            }
+            setChats((current) => (sameEngineChats(current, next) ? current : next));
+            delay = RETRY_MS;
           } catch (reason) {
             console.debug("[monocode] cli projects", reason);
+            if (!disposed && link.state().online) {
+              clearTimeout(retry);
+              retry = setTimeout(() => void load(), delay);
+              delay = Math.min(delay * 2, MAX_RETRY_MS);
+            }
           }
         } while (again && !disposed);
       } finally {
@@ -124,9 +147,12 @@ export function useCliEngineProjects(onChange: () => void): void {
     void load();
     return () => {
       disposed = true;
+      clearTimeout(retry);
       unlist();
       unstate();
       release();
+      setChats(NO_ENGINE_CHATS);
     };
   }, [machineId, environmentId]);
+  return chats;
 }

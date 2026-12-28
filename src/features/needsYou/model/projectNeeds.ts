@@ -10,11 +10,20 @@ import type { NeedsItem } from "./needsYou";
  */
 
 let counts: ReadonlyMap<string, number> = new Map();
+/** The same for chats this computer's engine runs, which the window has no
+ * session for. */
+let engineCounts: ReadonlyMap<string, number> = new Map();
 const listeners = new Set<() => void>();
 
 export function publishProjectNeeds(next: ReadonlyMap<string, number>): void {
   if (next === counts) return;
   counts = next;
+  for (const listener of [...listeners]) listener();
+}
+
+export function publishEngineNeeds(next: ReadonlyMap<string, number>): void {
+  if (next === engineCounts) return;
+  engineCounts = next;
   for (const listener of [...listeners]) listener();
 }
 
@@ -38,7 +47,10 @@ export function projectNeedsCount(
 }
 
 export function useProjectNeeds(path: string): number {
-  const read = useCallback(() => projectNeedsCount(counts, path), [path]);
+  const read = useCallback(
+    () => projectNeedsCount(counts, path) + projectNeedsCount(engineCounts, path),
+    [path],
+  );
   return useSyncExternalStore(subscribe, read);
 }
 

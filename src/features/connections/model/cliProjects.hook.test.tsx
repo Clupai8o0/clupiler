@@ -32,10 +32,15 @@ const unlist = vi.fn();
 const unstate = vi.fn();
 const release = vi.fn();
 
+let chats: ReturnType<typeof useCliEngineProjects>;
+
 function Probe({ onAdd }: { onAdd: () => void }) {
-  useCliEngineProjects(onAdd);
+  chats = useCliEngineProjects(onAdd);
   return null;
 }
+
+const projectReads = () =>
+  vi.mocked(remoteRequest).mock.calls.filter(([, method]) => method === "projects.list").length;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -85,7 +90,7 @@ it("reads again when coming online, using the latest callback without resubscrib
   vi.mocked(remoteRequest).mockResolvedValue([project]);
   await act(async () => stateChanged({ online: true, legacy: false }));
   await act(async () => stateChanged({ online: true, legacy: false }));
-  expect(remoteRequest).toHaveBeenCalledTimes(2);
+  expect(projectReads()).toBe(2);
   expect(first).not.toHaveBeenCalled();
   expect(latest).toHaveBeenCalledTimes(1);
   expect(holdMachineLink).toHaveBeenCalledTimes(1);
@@ -97,10 +102,10 @@ it("coalesces changes during a read and retries even if that read fails", async 
   const onAdd = vi.fn();
   await act(async () => root.render(createElement(Probe, { onAdd })));
   await act(async () => { listChanged(); listChanged(); });
-  expect(remoteRequest).toHaveBeenCalledTimes(1);
+  expect(projectReads()).toBe(1);
   vi.mocked(remoteRequest).mockResolvedValue([project]);
   await act(async () => fail(new Error("offline")));
-  expect(remoteRequest).toHaveBeenCalledTimes(2);
+  expect(projectReads()).toBe(2);
   expect(onAdd).toHaveBeenCalledTimes(1);
 });
 
@@ -125,4 +130,65 @@ it("ignores other machines", async () => {
   await act(async () => root.render(createElement(Probe, { onAdd: vi.fn() })));
   expect(holdMachineLink).not.toHaveBeenCalled();
   expect(remoteRequest).not.toHaveBeenCalled();
+});
+
+it("returns the engine's own chats, asks only for changed ones, and forgets them on unmount", async () => {
+  const machineOf = (id: string) => ({ id, name: id, online: true });
+  const row = {
+    id: "c1", projectId: "p1", title: "From phone", harness: "codex", status: "running", revision: 1,
+    updatedAt: 1,
+  };
+  let answer = {
+    projects: [
+      { ...project, machine: machineOf("local-env") },
+      { id: "node:x:p1", name: "demo", cwd: project.cwd, machine: machineOf("other-mac") },
+    ],
+    ids: ["c1", "node:x:c9"],
+    chats: [row, { ...row, id: "node:x:c9", projectId: "node:x:p1" }],
+  };
+  vi.mocked(remoteRequest).mockImplementation(async (_machine, method) =>
+    method === "chats.list" ? answer : [project]);
+  await act(async () => root.render(createElement(Probe, { onAdd: vi.fn() })));
+  expect(chats).toEqual([
+    { id: "c1", cwd: project.cwd, title: "From phone", harness: "codex", state: "running" },
+  ]);
+
+  const before = chats;
+  answer = { ...answer, chats: [] };
+  await act(async () => listChanged());
+  expect(remoteRequest).toHaveBeenLastCalledWith(machine.id, "chats.list", { known: { c1: 1, "node:x:c9": 1 } });
+  expect(chats).toBe(before);
+
+  answer = { ...answer, chats: [{ ...row, revision: 2, status: "idle" }] };
+  await act(async () => listChanged());
+  expect(chats).toMatchObject([{ id: "c1", state: "idle" }]);
+  answer = { ...answer, ids: [], chats: [] };
+  await act(async () => listChanged());
+  expect(chats).toEqual([]);
+});
+
+it("tries a failed chat read again while the link works", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(holdMachineLink).mockReturnValue({
+      link: {
+        state: () => ({ online: true, legacy: false }), onListChange: () => unlist, onState: () => unstate,
+      } as unknown as ReturnType<typeof holdMachineLink>["link"],
+      release,
+    });
+    let reads = 0;
+    vi.mocked(remoteRequest).mockImplementation(async (_machine, method) => {
+      if (method !== "chats.list") return [project];
+      if (++reads === 1) throw new Error("lost");
+      return { projects: [], ids: [], chats: [] };
+    });
+    await act(async () => root.render(createElement(Probe, { onAdd: vi.fn() })));
+    expect(reads).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(reads).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(reads).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
