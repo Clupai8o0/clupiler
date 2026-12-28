@@ -18,14 +18,16 @@ export function useAlertWindow(): boolean | undefined {
     const left = new AbortController();
     let holding = false;
     let waiting = false;
+    let release = () => {};
     const hold = async (lock: Lock | null) => {
       if (!lock || left.signal.aborted) return;
       holding = true;
       setAlerts(true);
-      await new Promise((resolve) => left.signal.addEventListener("abort", resolve, { once: true }));
+      await new Promise<void>((resolve) => { release = resolve; });
     };
     // Rejects when another window takes the lock over.
     const lost = () => {
+      release();
       if (left.signal.aborted) return;
       holding = false;
       setAlerts(false);
@@ -53,6 +55,7 @@ export function useAlertWindow(): boolean | undefined {
     return () => {
       unsubscribe();
       left.abort();
+      release();
     };
   }, []);
   return alerts;

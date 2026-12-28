@@ -55,13 +55,13 @@ it("leaves it to the window that alerts, and does not repeat what that one sent"
   expect(announced()).toEqual([]);
 });
 
-it("sends what no window sent while the alerting one changed, but nothing old", () => {
+it("sends what no window sent while the alerting one changed, but nothing old or deleted", () => {
   vi.useFakeTimers();
   try {
-    show([chat("a", "running"), chat("b", "running")], undefined, false);
-    show([chat("a", "idle"), chat("b", "running")], undefined, false);
+    show([chat("a", "running"), chat("b", "running"), chat("gone", "running")], undefined, false);
+    show([chat("a", "idle"), chat("b", "running"), chat("gone", "running")], undefined, false);
     vi.advanceTimersByTime(11_000);
-    show([chat("a", "idle"), chat("b", "idle")], undefined, false);
+    show([chat("a", "idle"), chat("b", "idle"), chat("gone", "idle")], undefined, false);
     show([chat("a", "idle"), chat("b", "idle")]);
     expect(announced()).toEqual([["b", false]]);
   } finally {

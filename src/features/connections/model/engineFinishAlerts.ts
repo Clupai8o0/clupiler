@@ -28,8 +28,9 @@ export function useEngineFinishAlerts(
       if (chat.state !== "idle") ended.current.delete(chat.id);
       else if (was === "running" || was === "needs") ended.current.set(chat.id, { chat, at: Date.now() });
     }
+    const listed = new Set(chats.map(({ id }) => id));
     for (const [id, { at }] of ended.current) {
-      if (Date.now() - at > HANDOVER_MS) ended.current.delete(id);
+      if (!listed.has(id) || Date.now() - at > HANDOVER_MS) ended.current.delete(id);
     }
     if (!alerts) return;
     for (const { chat } of ended.current.values()) {
