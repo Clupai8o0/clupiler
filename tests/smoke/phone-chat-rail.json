@@ -95,6 +95,11 @@
       "timeout": 500
     },
     {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-banner-finished=\"1\"]",
+      "timeout": 2000
+    },
+    {
       "do": "snapshot",
       "name": "02-done"
     },
@@ -267,6 +272,11 @@
       "do": "expectNot",
       "selector": "[data-project-path$=\"/phone-one\"] [data-project-needs]",
       "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-banner-finished=\"2\"]",
+      "timeout": 10000
     },
     {
       "do": "snapshot",

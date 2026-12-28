@@ -16,6 +16,8 @@ export type EngineChat = Pick<LiveAgent, "id" | "cwd" | "title" | "harness"> & {
   state: "running" | "needs" | "idle" | "interrupted";
   /** What waits for the user, when `state` is "needs". */
   asks?: EngineAsk;
+  /** How the last turn ended, when `state` is "idle". */
+  said?: { at: number; line: string };
 };
 
 export type EngineAsk = { kind: "approval" | "question"; requestId: number; line: string };
@@ -54,6 +56,7 @@ export function engineChatsFrom(
       harness: row.harness,
       state: row.needsInput ? "needs" : row.status,
       ...(row.needsInput ? { asks: askOf(row.request) } : {}),
+      ...(!row.needsInput && row.status === "idle" ? { said: { at: row.updatedAt, line: row.line ?? "" } } : {}),
     });
   }
   return chats;
@@ -83,19 +86,22 @@ export function sameEngineChats(a: readonly EngineChat[], b: readonly EngineChat
     return chat.id === other.id && chat.cwd === other.cwd && chat.title === other.title &&
       chat.harness === other.harness && chat.state === other.state && chat.project === other.project &&
       chat.asks?.kind === other.asks?.kind && chat.asks?.requestId === other.asks?.requestId &&
-      chat.asks?.line === other.asks?.line;
+      chat.asks?.line === other.asks?.line &&
+      chat.said?.at === other.said?.at && chat.said?.line === other.said?.line;
   });
 }
 
-/** The chat as the window's own code reads one: its name, folder and open
- * request. For the bell, the banners and the Dock count, never for a tab. */
-export function engineChatSession({ id, cwd, title, harness, asks }: EngineChat): Session {
+/** The chat as the window's own code reads one: its name, folder, open request
+ * and last reply. For the bell, the banners and the Dock count, never for a tab. */
+export function engineChatSession({ id, cwd, title, harness, asks, said }: EngineChat): Session {
   const session: Session = { ...newSession(harness, cwd), id, title };
   if (asks?.kind === "approval") {
     const { requestId, line } = asks;
     session.blocks = [{ id: `${id}|${requestId}`, role: "approval", text: line, approval: { requestId } }];
   } else if (asks) {
     session.pendingQuestion = { requestId: asks.requestId, title: asks.line, questions: [] };
+  } else if (said) {
+    session.blocks = [{ id: `${id}|${said.at}`, role: "assistant", text: said.line }];
   }
   return session;
 }
@@ -185,7 +191,7 @@ export function useEngineChatWork(
   return useMemo(() => {
     const agents: LiveAgent[] = [];
     const doneIds = new Set<string>();
-    for (const { state, asks, project: _project, ...chat } of chats) {
+    for (const { state, asks, said: _said, project: _project, ...chat } of chats) {
       const done = finished.has(chat.id);
       if (!done && state !== "running" && state !== "needs") continue;
       if (done) doneIds.add(chat.id);

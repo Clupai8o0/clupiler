@@ -1037,6 +1037,7 @@ import {
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
 import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
+import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
@@ -3060,6 +3061,11 @@ function Workspace({
   const engineWork = useEngineChatWork(engineChats, sessions, activeSessionId, doneClearToken);
   // Slot 5: the one needs-you state (rows, tabs, title, Dock, banners).
   const needs = useNeedsYou(sessions, activeSessionId, inspectedWorkerId, engineWork);
+  useEngineFinishAlerts(
+    engineChats,
+    activeSessionId && engineWork.tabs.get(activeSessionId),
+    needs.alerts,
+  );
   const [smokeLedgerOn] = useState(needsSmokeLedgerOn);
   const nextApprovalSessionIds = useMemo(() => {
     const ids = new Set<string>();

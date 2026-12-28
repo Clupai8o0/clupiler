@@ -76,6 +76,8 @@ export type NeedsYouState = {
   /** Clears what can be cleared: failed, limit and paused-queue cases.
    * Approvals and questions stay, because an agent waits on them. */
   clear: () => void;
+  /** This window alerts for what every window sees (`useAlertWindow`). */
+  alerts: boolean | undefined;
 };
 
 function sameItems(a: readonly NeedsItem[], b: readonly NeedsItem[]): boolean {
@@ -420,6 +422,7 @@ export function useNeedsYou(
     ledger,
     ledgerVersion,
     clear,
+    alerts,
   };
 }
 
