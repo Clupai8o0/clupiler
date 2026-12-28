@@ -93,10 +93,8 @@ nonisolated final class FileViewerTests: XCTestCase
         XCTAssertEqual(short.title, "Open example.com?")
         XCTAssertEqual(short.message, "https://example.com/a?b=1")
         XCTAssertEqual(short.actions.map(\.title), ["Cancel", "Open"])
-        let long = "https://example.com/?" + String(repeating: "x", count: 5000)
-        let message = try XCTUnwrap(FileHandler.question(try XCTUnwrap(URL(string: long))) {}.message)
-        XCTAssertTrue(message.hasSuffix("(5021 characters)"))
-        XCTAssertLessThan(message.count, 330)
+        let long = "https://example.com/?" + String(repeating: "x", count: 900) + "secret"
+        XCTAssertEqual(FileHandler.question(try XCTUnwrap(URL(string: long))) {}.message, long)
     }
 
     @MainActor func testWebKitLoadsPageAndItsSiblingFromTheDemo() async throws

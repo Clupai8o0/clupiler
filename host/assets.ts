@@ -132,7 +132,10 @@ async function otherWorktree(cwd: string, folder: string, path: string) {
 
 // Read a reference the way the phone does (fileLink in FileLinks.kt): without a heading, query or line number.
 function samePath(reference: string, path: string) {
-  const raw = reference.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
+  let raw = reference.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
+  if (/^\/?[a-z]:[/\\]/i.test(raw)) {
+    raw = raw.replace(/^\//, "").replaceAll("\\", "/");
+  }
   const [bare, heading = ""] = raw.split(/#(.*)/s);
   const anchor = /^L\d+(?:-L\d+)?$/.test(heading) ? "#" + heading : "";
   const file = (bare.split("?")[0] + anchor).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
@@ -169,11 +172,11 @@ function inProse(text: string, path: string) {
   return false;
 }
 
-// Record complete pairs so an unfinished link doesn't swallow a later one.
+// Record complete pairs so an unfinished link doesn't swallow a later one. A bracket in a link's title isn't one.
 function parentheses(text: string) {
   const starts: number[] = [];
   const ends = new Map<number, number>();
-  for (const { 0: token, index } of text.matchAll(/<[^<>\r\n]*>|[()\r\n]/g)) {
+  for (const { 0: token, index } of text.matchAll(/<[^<>\r\n]*>|(?<=\s)"(?:\\.|(?!\]\()[^"\\\r\n])*"(?=\s*\))|[()\r\n]/g)) {
     if (token === "(") {
       starts.push(index);
     } else if (token === ")" && starts.length) {
@@ -187,7 +190,7 @@ function parentheses(text: string) {
 
 // Spaces in a link or code span belong to the name. Compare the entire destination.
 function inMessage(text: string, path: string, quoted = false): boolean {
-  if (!text.includes(path) && !text.includes("%")) {
+  if (!text.includes(path) && !/%|\b[a-z]:\\/i.test(text)) {
     return false;
   }
   const spans = /(?<![\w./~-])!?\[[^[\]\r\n]*\]\(|(?<!\S)\((?=file:\/\/|[/~.%])|\x60[^\x60\r\n]*\x60|<[^<>\r\n]*>|(?<!\w)(?:"[^"\r\n]*"|'[^'\r\n]*')/gi;
@@ -206,7 +209,7 @@ function inMessage(text: string, path: string, quoted = false): boolean {
         from = spans.lastIndex;
         continue;
       }
-      ref = text.slice(spans.lastIndex, end).trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, "").replace(/^<(.*)>$/, "$1");
+      ref = text.slice(spans.lastIndex, end).trim().replace(/\s+(?:"(?:\\.|[^"\\])*"|'[^']*')$/, "").replace(/^<(.*)>$/, "$1");
       spans.lastIndex = end + 1;
     } else if (!quoted && (span[0] === '"' || span[0] === "'") &&
         (ref.includes("](") || !/^(?:file:\/\/|[/~.%])/i.test(ref))) {

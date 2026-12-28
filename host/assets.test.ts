@@ -268,7 +268,8 @@ it("recognizes raw and encoded links, and authorizes the spelling that was sent"
   for (const text of [
     brackets, `"See [plot](${brackets}) for details"`, `"See ${brackets} for details"`, `"See ${brackets}"`,
     `"/tmp/other.png and [plot](${brackets})"`,
-    `[plot](${brackets} "Today's chart")`,
+    `[plot](${brackets} "Today's chart")`, `![plot](${brackets} "Smile :)")`, `[plot](${brackets} "A \\"b)\\" c")`,
+    `(see "[plot](${brackets})")`,
   ]) {
     expect((await linked(brackets, text)).path).toBe(brackets);
   }

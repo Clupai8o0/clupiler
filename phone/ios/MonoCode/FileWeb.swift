@@ -197,9 +197,9 @@ final class FileHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKU
     /// A script can hide an address behind any button, with what it read from the page inside. Show it first.
     static func question(_ url: URL, open: @escaping () -> Void) -> UIAlertController
     {
-        let address = url.absoluteString
-        let shown = address.count > 300 ? "\(address.prefix(300))… (\(address.count) characters)" : address
-        let alert = UIAlertController(title: "Open \(url.host() ?? "this link")?", message: shown, preferredStyle: .alert)
+        // The whole address, since the end can hold the page's words. A long message scrolls.
+        let alert = UIAlertController(title: "Open \(url.host() ?? "this link")?", message: url.absoluteString,
+                                      preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Open", style: .default) { _ in open() })
         return alert
@@ -207,7 +207,8 @@ final class FileHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKU
 
     private func askToOpen(_ url: URL, over view: UIView)
     {
-        guard var screen = view.window?.rootViewController else { return }
+        // Nobody reads an address this long, so it can't be agreed to.
+        guard url.absoluteString.count <= 2000, var screen = view.window?.rootViewController else { return }
         while let next = screen.presentedViewController {
             screen = next
         }
