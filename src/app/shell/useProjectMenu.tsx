@@ -755,7 +755,6 @@ export function useProjectMenu({
           name={removing.name}
           path={removing.path}
           onConfirm={() => {
-            setProjectGroupAssignment(removing.path, null);
             onRemoveProject?.(removing.path, { purgeData: true });
             setRemoving(null);
             restoreFocus();

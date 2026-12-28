@@ -797,6 +797,18 @@ mod tests {
         .unwrap();
         assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], "off");
         assert!(dir.call(&token, "learn.status").is_err());
+
+        // Only the real folder's own rule opens it, not one on the link.
+        for (path, learn) in [(link.join("demo"), "off"), (clients.join("demo"), "read")] {
+            let path = crate::operator_policy::operator_path_canonical(path.to_string_lossy().into())
+                .replace("clients", if learn == "off" { "link" } else { "clients" });
+            std::fs::write(
+                dir.0.join("operator-policy.json"),
+                json!({"clientFolders": [clients], "projects": {path: {"client": false}}}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], learn);
+        }
     }
 
     #[test]

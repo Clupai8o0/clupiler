@@ -27,7 +27,7 @@ import { Group, Row, Toggle } from "../../settings/ui/settingsControls";
 import { subscribeTabGroupAppearance, subscribeTabGroupLabels } from "../../workspace/model/tabGroups";
 import { usePrivateProject } from "../hooks/usePrivateProject";
 import { useProjectAccess } from "../hooks/useProjectAccess";
-import { setProjectGroupAssignment, subscribeProjectGroups } from "../model/projectGroups";
+import { subscribeProjectGroups } from "../model/projectGroups";
 import {
   collectRailProjects,
   isRemoteProjectPath,
@@ -726,7 +726,6 @@ function ManageProject({
               }}
               onConfirm={() => {
                 setRemoving(false);
-                setProjectGroupAssignment(path, null);
                 onDeleteProject(path);
                 onProjectChange(null);
               }}

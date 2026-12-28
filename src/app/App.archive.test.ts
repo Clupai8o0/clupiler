@@ -8,6 +8,12 @@ import { newSession } from "../features/sessions/model/session";
 import { newFileTab, newTab } from "../features/workspace/model/layout";
 import { openProjectSettings } from "../features/projects/model/projectSettingsOpen";
 import { removeProjectData } from "../features/projects/model/projectData";
+import {
+  createProjectGroup,
+  loadProjectGroupAssignments,
+  saveProjectGroups,
+  setProjectGroupAssignment,
+} from "../features/projects/model/projectGroups";
 import { loadArchivedProjects } from "../features/projects/model/recents";
 
 vi.mock("@tauri-apps/plugin-dialog", async (importOriginal) => ({
@@ -89,6 +95,9 @@ it.each([
 
 it.each([false, true])("asks before deleting a project with unsaved files (%s)", async (answer) => {
   vi.mocked(ask).mockResolvedValue(answer);
+  const group = createProjectGroup([]);
+  saveProjectGroups([group]);
+  setProjectGroupAssignment(project, group.id);
   await open(true);
   await press("project-delete");
   const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
@@ -99,6 +108,8 @@ it.each([false, true])("asks before deleting a project with unsaved files (%s)",
     { title: "MonoCode", kind: "warning" },
   );
   expect(removeProjectData).toHaveBeenCalledTimes(answer ? 1 : 0);
+  // Its place in the project list goes with it, and only then.
+  expect(loadProjectGroupAssignments()).toEqual(answer ? {} : { [project]: group.id });
 }, 30_000);
 
 it("archives without asking when everything is saved", async () => {

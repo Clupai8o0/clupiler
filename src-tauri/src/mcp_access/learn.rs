@@ -56,11 +56,14 @@ impl Policy {
         if self.version.unwrap_or(1) != 1 || projects.iter().any(|p| self.is_client(p)) {
             return true;
         }
-        // Keep literal rules ahead of aliases, as withCanonicalPaths does.
+        // Keep literal rules ahead of aliases, as withCanonicalPaths does. An
+        // alias marked "not private" does not open the folder behind it.
         for (path, rule) in self.projects.clone() {
             self.projects
                 .entry(key(&operator_path_canonical(path)))
-                .or_insert(rule);
+                .or_insert(Rule {
+                    client: rule.client.filter(|private| *private),
+                });
         }
         for folder in self.client_folders.clone() {
             self.client_folders.push(operator_path_canonical(folder));

@@ -3,6 +3,7 @@ import {
   EMPTY_OPERATOR_POLICY,
   operatorProject,
   operatorProjectClient,
+  operatorModelRoles,
   operatorProjectOn,
   operatorReach,
   operatorVerifyCommand,
@@ -342,10 +343,13 @@ describe("making a project private", () => {
     expect(operatorProject(on, "/work/clients/acme").client).toBe(true);
   });
 
-  it("writes an explicit rule when a linked folder still makes the project private", async () => {
+  it("opens up the folder behind a link too, so both pages say the same", async () => {
     const linked = async (path: string) => path.replace("/tmp", "/work/clients");
     const off = await withProjectAccess(policy, "/tmp/acme", { private: false }, linked);
-    expect(off.projects["/tmp/acme"]).toEqual({ client: false });
+    expect(off.projects).toEqual({ ...policy.projects, "/work/clients/acme": { client: false } });
+    expect(await operatorProjectClient(off, "/tmp/acme", linked)).toBe(false);
+    expect(await operatorProjectClient(off, "/work/clients/acme", linked)).toBe(false);
+    expect(await withProjectAccess(off, "/tmp/acme", { private: true }, linked)).toEqual(policy);
   });
 
   it("says so when the linked folder's own rule would keep the project private", async () => {
@@ -466,6 +470,29 @@ describe("rules on the folder a project links to", () => {
     const cleared = await withProjectAccess(checks, "/code/app", { verifyCommand: "" }, same);
     expect(await operatorVerifyCommand(cleared, "/code/app", same)).toBeUndefined();
     expect(await operatorVerifyCommand(cleared, "/code/App", same)).toBe("make");
+
+    const models = { plan: [{ harness: "claude" as const, model: "claude:sonnet-5" }] };
+    const lists = rules({ "/code/App": { models }, "/code/app": { models: { ...models, build: models.plan } } });
+    const usual = await withProjectAccess(lists, "/code/app", { models: undefined }, same);
+    expect(operatorModelRoles(usual, "/code/app").project).toBeUndefined();
+    expect(operatorModelRoles(usual, "/code/App").project).toEqual(models);
+
+    // A link to one of them says nothing about the other.
+    const toApp = async (path: string) => (path === "/link" ? "/code/app" : path);
+    const linked = await withProjectAccess(twins, "/link", { operator: true }, toApp);
+    expect(await operatorProjectOn(linked, "/link", toApp)).toBe(true);
+    expect(await operatorProjectOn(linked, "/code/App", toApp)).toBe(false);
+  });
+
+  it("keeps the real folder's other links private when its own rule goes", async () => {
+    const before = {
+      ...rules({ "/link": { client: false }, "/real": { verifyCommand: "make" } }),
+      clientFolders: ["/real"],
+    };
+    expect(await operatorProjectClient(before, "/link", real)).toBe(true);
+    const after = await withProjectAccess(before, "/real", { verifyCommand: "" }, real);
+    expect(await operatorProjectClient(after, "/link", real)).toBe(true);
+    expect(await operatorVerifyCommand(after, "/real", real)).toBeUndefined();
   });
 
   it("switches one folder on when it has a rule under two spellings", async () => {
@@ -517,14 +544,28 @@ describe("rules on the folder a project links to", () => {
       { verifyCommand: "test" }, { verifyCommand: "" },
       { models: { plan: [{ harness: "claude" as const, model: "claude:sonnet-5" }] } },
     ];
+    const paths = ["/link", "/real", "/other"];
+    // The walls read the rules with links followed, for both spellings of a path.
+    const walled = async (policy: OperatorPolicy, path: string) => {
+      const followed = await withCanonicalPaths(policy, real);
+      return operatorProject(followed, path).client || operatorProject(followed, await real(path)).client;
+    };
     let refused = 0;
-    for (const link of choices) for (const other of choices) for (const own of choices) for (const twin of choices) {
-      const before = rules(Object.fromEntries(
-        Object.entries({ "/other": other, "/link": link, "/real": own, "/LINK": twin })
-          .filter((entry): entry is [string, NonNullable<typeof link>] => !!entry[1]),
+    for (const inside of [[], ["/real"]])
+    for (const link of choices) for (const other of choices) for (const own of choices)
+    for (const twin of inside.length ? [undefined] : choices) {
+      const before = {
+        ...rules(Object.fromEntries(
+          Object.entries({ "/other": other, "/link": link, "/real": own, "/LINK": twin })
+            .filter((entry): entry is [string, NonNullable<typeof link>] => !!entry[1]),
+        )),
+        clientFolders: inside,
+      };
+      const all = new Map(await Promise.all(
+        paths.map(async (path) => [path, await seen(before, path)] as const),
       ));
       for (const path of ["/link", "/real"]) {
-        const was = await seen(before, path);
+        const was = all.get(path)!;
         for (const change of changes) {
           const after = await withProjectAccess(before, path, change, real).catch(() => null);
           if (!after) {
@@ -536,9 +577,20 @@ describe("rules on the folder a project links to", () => {
           const { models: _, ...asked } = { models: undefined, ...change };
           expect(await seen(after, path), JSON.stringify([before.projects, path, change, after.projects]))
             .toEqual({ ...was, ...asked });
+          const opened = "private" in change && !change.private;
+          for (const beside of paths) {
+            const now = await seen(after, beside);
+            const told = JSON.stringify([before, path, change, after.projects, beside]);
+            // No other path to the folder is opened up or switched on by accident,
+            // and a project opened here is not still shown as private there.
+            if (!opened && all.get(beside)!.private) expect(now.private, told).toBe(true);
+            if (!("operator" in change) && !all.get(beside)!.operator) expect(now.operator, told).toBe(false);
+            if (opened && beside === "/real") expect(now.private, told).toBe(false);
+            expect(await walled(after, beside), told).toBe(now.private);
+          }
         }
       }
     }
     expect(refused).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });

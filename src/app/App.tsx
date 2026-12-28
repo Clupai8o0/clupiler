@@ -705,6 +705,7 @@ import {
   replaceProjectPath,
   sameProjectPath,
 } from "../features/projects/model/recents";
+import { removeProjectGroupAssignment } from "../features/projects/model/projectGroups";
 import { useProjectUseTracking } from "../features/projects/model/projectUse";
 import {
   applyDetachPaneToTab,
@@ -7811,6 +7812,7 @@ function Workspace({
         : archiveProject(normalized);
       if (options.purgeData) {
         forgetProjectLocation(normalized);
+        removeProjectGroupAssignment(normalized);
         setSidebarTabSelection((current) =>
           sameProjectPath(current.project, normalized)
             ? { project: "~", tab: loadProjectSidebarTab("~") }

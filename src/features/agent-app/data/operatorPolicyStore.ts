@@ -92,7 +92,7 @@ function rememberRouting(policy: OperatorPolicy) {
 // Bumped by every save or outside change, so an older read never lands
 // in the cache after a newer policy.
 let generation = 0;
-let freshReads = 0;
+let reads = 0;
 let answered = 0;
 let unreadable = false;
 const listeners = new Set<() => void>();
@@ -118,12 +118,43 @@ function notify(): void {
   }
 }
 
-/** The file can be read again: tell everyone who was told it couldn't. */
-function readable(): void {
-  if (unreadable) {
-    unreadable = false;
-    notify();
-  }
+/**
+ * Reads the file now. Reads can answer out of order, so one that a later read,
+ * a save or another window has overtaken gives what is known since instead.
+ */
+function readNow(fresh: boolean): Promise<OperatorPolicy> {
+  const seen = generation;
+  const turn = ++reads;
+  const overtaken = () => {
+    if (generation !== seen || turn < answered) return true;
+    answered = turn;
+    return false;
+  };
+  return read().then(
+    (policy) => {
+      if (overtaken()) return loadOperatorPolicy();
+      cache = Promise.resolve(policy);
+      rememberRouting(policy);
+      if (unreadable) {
+        // Tell everyone who was told it couldn't be read.
+        unreadable = false;
+        notify();
+      }
+      return policy;
+    },
+    (error) => {
+      if (overtaken()) return loadOperatorPolicy();
+      cache = undefined;
+      rememberError(error);
+      // What was read before is no longer known to be true, so whoever shows
+      // it has to ask again. A plain read only runs when nothing is known, and
+      // everyone waiting for it hears about the failure from the read itself.
+      const tell = fresh && !unreadable;
+      unreadable = true;
+      if (tell) notify();
+      throw error;
+    },
+  );
 }
 
 /**
@@ -134,56 +165,8 @@ function readable(): void {
 export function loadOperatorPolicy(
   options: { fresh?: boolean } = {},
 ): Promise<OperatorPolicy> {
-  if (options.fresh) {
-    const seen = generation;
-    const turn = ++freshReads;
-    // Reads can answer out of order. One started later knows better.
-    const newest = () => {
-      if (generation !== seen || turn < answered) return false;
-      answered = turn;
-      return true;
-    };
-    const pending = read();
-    void pending.then(
-      (policy) => {
-        if (newest()) {
-          cache = Promise.resolve(policy);
-          rememberRouting(policy);
-          readable();
-        }
-      },
-      (error) => {
-        if (!newest()) return;
-        rememberError(error);
-        cache = undefined;
-        // What was read before is no longer known to be true, so whoever
-        // shows it has to ask again, now and once it can be read.
-        if (!unreadable) {
-          unreadable = true;
-          notify();
-        }
-      },
-    );
-    return pending;
-  }
-  if (!cache) {
-    const pending = read();
-    cache = pending;
-    void pending.then(
-      (policy) => {
-        if (cache === pending) {
-          rememberRouting(policy);
-          readable();
-        }
-      },
-      (error) => {
-        if (cache === pending) {
-          cache = undefined;
-          rememberError(error);
-        }
-      },
-    );
-  }
+  if (options.fresh) return readNow(true);
+  cache ??= readNow(false);
   return cache;
 }
 

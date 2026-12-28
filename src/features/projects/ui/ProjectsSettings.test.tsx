@@ -275,16 +275,17 @@ describe("Project policy", () => {
   it("checks the real path again after saving an exception for a linked folder", async () => {
     store.policy.clientFolders = [folder];
     vi.mocked(invoke).mockImplementation(async (_, args) =>
-      args && "path" in args && args.path === alpha ? client : folder,
+      args && "path" in args ? (args.path === alpha ? client : args.path) : folder,
     );
     await render(alpha);
     expect(checked("Private project")).toBe(true);
     expect(container.textContent).toContain("On because it is inside ~/clients.");
     await click("Private project");
-    expect(store.policy.projects[alpha]).toEqual({ client: false });
+    // The folder it links to is the one that was private.
+    expect(store.policy.projects).toEqual({ [client]: { client: false } });
     expect(checked("Private project")).toBe(false);
     await click("Private project");
-    expect(store.policy.projects[alpha]).toBeUndefined();
+    expect(store.policy.projects).toEqual({});
     expect(checked("Private project")).toBe(true);
   });
 

@@ -324,7 +324,9 @@ export function reachableProjects(
 /**
  * The policy with each client folder and project key also listed at its real
  * location (symlinks resolved), so `/tmp/x` and `/private/tmp/x` get the same
- * rule. Original entries are kept and win over a resolved twin.
+ * rule. Original entries are kept and win over a resolved twin. A link marked
+ * "not private" says nothing about the folder behind it: that one opens only
+ * through a rule of its own.
  */
 export async function withCanonicalPaths(
   policy: OperatorPolicy,
@@ -372,7 +374,8 @@ function expandedPolicy(
   resolvedKeys.forEach((path, index) => {
     const key = pathKey(path);
     if (!(key in projects)) {
-      projects[key] = policy.projects[keys[index]];
+      const { client, ...rule } = policy.projects[keys[index]];
+      projects[key] = client ? { ...rule, client } : rule;
     }
   });
   const result = { ...policy, clientFolders, projects };
@@ -473,15 +476,14 @@ async function linkedRuleKeys(
   path: string,
   canonical: Canonical,
 ): Promise<string[]> {
-  const real = (at: string) =>
-    canonical(at)
-      .catch(() => at)
-      .then((found) => pathKey(found).toLowerCase());
+  // A real location carries the disk's own letter case, so two that differ
+  // only there are two folders.
+  const real = (at: string) => canonical(at).catch(() => at).then(pathKey);
   const keys = Object.keys(policy.projects);
   const [target, ...targets] = await Promise.all([path, ...keys].map(real));
   const linked = keys.filter((_, index) => targets[index] === target);
   // The walls take the real folder's own rule before another link's.
-  const own = linked.filter((key) => key.toLowerCase() === target);
+  const own = linked.filter((key) => key.toLowerCase() === target.toLowerCase());
   return [...own, ...linked.filter((key) => !own.includes(key))];
 }
 
@@ -515,7 +517,9 @@ export type ProjectAccessChange =
 
 /** What the walls and the checks make of a project, whichever rule decides. */
 type ProjectAccess = Required<Pick<OperatorProjectRule, "client" | "operator">> &
-  Pick<OperatorProjectRule, "verifyCommand">;
+  Pick<OperatorProjectRule, "verifyCommand" | "models">;
+
+const sameAccess = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The policy with one rule replaced where it stands, or dropped when empty. */
 function withRuleAt(
@@ -541,7 +545,8 @@ function withRuleAt(
  * force. So this works out what the project should end up with, starts from
  * the shortest rule, and spells out only what would otherwise come out
  * different. A project therefore goes on following its folder where it can,
- * and never stops being private by accident.
+ * and neither it nor another path to the same folder stops being private by
+ * accident.
  *
  * Rejects when a rule on the linked folder would keep it private anyway.
  */
@@ -557,13 +562,38 @@ export async function withProjectAccess(
       operatorProjectOn(at, path, canonical),
       operatorVerifyCommand(at, path, canonical),
     ]);
-    return { client, operator, verifyCommand };
+    return { client, operator, verifyCommand, models: ruleFor(at, path).models };
   };
+  /** The key `ruleFor` reads: a rule kept only under another letter case is changed there. */
+  const keyFor = (at: OperatorPolicy, project: string) => {
+    const given = pathKey(project);
+    return at.projects[given] ? given : (spellings(at, project)[0] ?? given);
+  };
+  const isPrivate = (at: OperatorPolicy, project: string) =>
+    operatorProjectClient(at, project, canonical);
+
+  const real = await canonical(path).catch(() => path);
+  const opening = "private" in change && !change.private;
+  if ("private" in change && pathKey(real) !== pathKey(path)) {
+    // A link and the folder behind it are one folder, so that one's own page
+    // has to say the same. Two cases need it: the folder is private only
+    // because of where it is, or it was opened up by a rule of its own.
+    const said = ruleFor(policy, real).client;
+    if (opening ? said === undefined && operatorProject(policy, real).client : said === false) {
+      policy = await withProjectAccess(policy, real, change, canonical);
+    }
+  }
+
+  // Other paths to this folder that are private now, and have to stay so.
+  const besides: string[] = [];
+  if (!opening) {
+    for (const other of new Set([pathKey(real), ...(await linkedRuleKeys(policy, path, canonical))])) {
+      if (other !== pathKey(path) && (await isPrivate(policy, other))) besides.push(other);
+    }
+  }
+
   const wanted = await access(policy);
-  // The rule `ruleFor` reads: one kept only under another letter case is
-  // changed where it is.
-  const given = pathKey(path);
-  const key = policy.projects[given] ? given : (spellings(policy, path)[0] ?? given);
+  const key = keyFor(policy, path);
   const own: OperatorProjectRule = { ...policy.projects[key] };
   if ("private" in change) {
     wanted.client = change.private;
@@ -575,6 +605,7 @@ export async function withProjectAccess(
     wanted.verifyCommand = change.verifyCommand || undefined;
     delete own.verifyCommand;
   } else {
+    wanted.models = change.models;
     own.models = change.models;
   }
 
@@ -584,22 +615,22 @@ export async function withProjectAccess(
     for (;;) {
       const next = withRuleAt(at, key, rule);
       const now = await access(next);
+      if (sameAccess(now, wanted)) {
+        let kept = next;
+        for (const other of besides) {
+          if (await isPrivate(kept, other)) continue;
+          const at = keyFor(kept, other);
+          kept = withRuleAt(kept, at, { ...kept.projects[at], client: true });
+        }
+        return kept;
+      }
       const spelled = { ...rule };
       if (now.client !== wanted.client) spelled.client = wanted.client;
       if (now.operator !== wanted.operator) spelled.operator = wanted.operator;
-      if (now.verifyCommand !== wanted.verifyCommand) {
-        spelled.verifyCommand = wanted.verifyCommand;
-        // "No command" only holds in a rule that says something.
-        if (!wanted.verifyCommand) spelled.operator ??= wanted.operator;
-      }
-      if (
-        now.client === wanted.client &&
-        now.operator === wanted.operator &&
-        now.verifyCommand === wanted.verifyCommand
-      ) {
-        return next;
-      }
-      if (JSON.stringify(spelled) === JSON.stringify(rule)) return null;
+      if (now.verifyCommand !== wanted.verifyCommand) spelled.verifyCommand = wanted.verifyCommand;
+      // "No command" and "the usual models" only hold in a rule that says something.
+      if (!Object.values(spelled).some((value) => value !== undefined)) spelled.operator = wanted.operator;
+      if (sameAccess(spelled, rule)) return null;
       rule = spelled;
     }
   };
