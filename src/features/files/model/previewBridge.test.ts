@@ -41,13 +41,20 @@ function runBridge(opaque = true) {
   const postMessage = vi.fn();
   const remove = vi.fn();
   const listeners = new Map<string, (event: unknown) => void>();
-  const listen = vi.fn((name: string, handler: (event: unknown) => void) => {
-    listeners.set(name, handler);
-  });
+  const keys: [string, (event: unknown) => void, boolean?][] = [];
+  const listen = vi.fn(
+    (name: string, handler: (event: unknown) => void, capture?: boolean) => {
+      listeners.set(name, handler);
+      if (name === "keydown") {
+        keys.push([name, handler, capture]);
+      }
+    },
+  );
   const frame = {
     parent: { postMessage },
     location: { href: base + "pages/home.html", hash: "" },
     addEventListener: listen,
+    removeEventListener: vi.fn(),
     setTimeout: vi.fn(),
     innerWidth: 400,
     innerHeight: 300,
@@ -88,84 +95,88 @@ function runBridge(opaque = true) {
   new Function("window", "document", source)(frame, doc);
   expect(remove).toHaveBeenCalledOnce();
   const fire = (type: string, event: unknown) => listeners.get(type)!(event);
-  return { frame, doc, postMessage, fire, listen };
+  return { frame, doc, postMessage, fire, listen, keys };
 }
 
 describe("in the preview frame", () => {
+  function escapeBridge() {
+    const bridge = runBridge();
+    const page = document.createElement("div");
+    const target = page.appendChild(document.createElement("input"));
+    bridge.keys.forEach((args) => page.addEventListener(...args));
+    bridge.frame.addEventListener = page.addEventListener.bind(page) as never;
+    bridge.frame.removeEventListener = page.removeEventListener.bind(page);
+    const press = (init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+    return { ...bridge, page, target, press };
+  }
+
   it("leaves Escape to a native dialog or popover on the page", () => {
-    const { fire, frame, doc } = runBridge();
+    const { press, postMessage, doc } = escapeBridge();
     const dialog = document.createElement("dialog");
     Object.defineProperty(dialog, "closedBy", { value: "any" });
     doc.querySelectorAll.mockReturnValueOnce([dialog]);
-    fire("keydown", { key: "Escape" });
+    expect(press().defaultPrevented).toBe(false);
     doc.querySelector.mockReturnValueOnce(document.createElement("div"));
-    fire("keydown", { key: "Escape" });
+    expect(press().defaultPrevented).toBe(false);
     const host = document.createElement("div");
     const shadow = host.attachShadow({ mode: "open" });
     const menu = document.createElement("div");
     vi.spyOn(shadow, "querySelector").mockReturnValue(menu);
     doc.querySelectorAll.mockReturnValueOnce([]).mockReturnValueOnce([host]);
-    fire("keydown", { key: "Escape" });
-    expect(frame.setTimeout).not.toHaveBeenCalled();
+    expect(press().defaultPrevented).toBe(false);
+    expect(postMessage).not.toHaveBeenCalled();
   });
 
-  it("forwards Escape after the page has had a chance to handle it", () => {
-    const { fire, postMessage, listen, frame } = runBridge();
-    expect(listen).toHaveBeenCalledWith("keydown", expect.any(Function));
-    const handled = new KeyboardEvent("keydown", {
-      key: "Escape",
-      cancelable: true,
-    });
-    handled.preventDefault();
-    fire("keydown", handled);
-    fire("keydown", { key: "Escape", isComposing: true });
-    fire("keydown", { key: "Enter" });
-    expect(frame.setTimeout).not.toHaveBeenCalled();
+  it("leaves Escape to a search box with text, also inside a component", () => {
+    const { press, postMessage, page, target } = escapeBridge();
+    target.type = "search";
+    target.value = "typed";
+    expect(press().defaultPrevented).toBe(false);
+    const host = page.appendChild(document.createElement("div"));
+    host.attachShadow({ mode: "open" }).append(target);
+    expect(press({ composed: true }).defaultPrevented).toBe(false);
+    expect(postMessage).not.toHaveBeenCalled();
+    target.value = "";
+    press({ composed: true });
+    expect(postMessage).toHaveBeenCalledOnce();
+  });
 
-    const late = new KeyboardEvent("keydown", {
-      key: "Escape",
-      cancelable: true,
-    });
-    fire("keydown", late);
-    expect(late.defaultPrevented).toBe(false);
-    late.preventDefault();
-    expect(late.defaultPrevented).toBe(true);
-    frame.setTimeout.mock.calls[0][0]();
+  it("forwards Escape only when none of the page's handlers took it", () => {
+    const { press, postMessage, page } = escapeBridge();
+    press({ key: "Enter" });
+    press({ isComposing: true });
     expect(postMessage).not.toHaveBeenCalled();
 
-    const search = document.createElement("input");
-    search.type = "search";
-    search.value = "typed";
-    fire("keydown", { key: "Escape", target: search });
-    fire("keydown", {
-      key: "Escape",
-      target: document.createElement("div"),
-      composedPath: () => [search],
-    });
-    expect(frame.setTimeout).toHaveBeenCalledOnce();
-
-    const legacy = new KeyboardEvent("keydown", {
-      key: "Escape",
-      cancelable: true,
-    });
-    fire("keydown", legacy);
-    legacy.returnValue = false;
-    expect(legacy.defaultPrevented).toBe(true);
-    frame.setTimeout.mock.calls[1][0]();
-    expect(postMessage).not.toHaveBeenCalled();
-
-    const free = new KeyboardEvent("keydown", {
-      key: "Escape",
-      cancelable: true,
-    });
-    const prevented = vi.spyOn(free, "preventDefault");
-    fire("keydown", free);
     // Stops macOS from also taking the window out of full screen.
-    expect(prevented).toHaveBeenCalledOnce();
-    frame.setTimeout.mock.calls[2][0]();
+    expect(press().defaultPrevented).toBe(true);
     const message = { type: "monocode:preview-escape" };
-    expect(postMessage).toHaveBeenCalledWith(message, "*");
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith(message, "*");
     expect(parsePreviewMessage(message)).toEqual(message);
+    postMessage.mockClear();
+
+    // The page adds its handler later, on the same target as the bridge.
+    const seen: boolean[] = [];
+    const take = (event: Event) => {
+      seen.push(event.defaultPrevented);
+      event.preventDefault();
+    };
+    page.addEventListener("keydown", take);
+    press();
+    page.removeEventListener("keydown", take);
+    expect(seen).toEqual([false]);
+    expect(postMessage).not.toHaveBeenCalled();
+
+    press();
+    expect(postMessage).toHaveBeenCalledOnce();
   });
 
   it("provides isolated, enumerable storage and ignores cookies in an opaque origin", () => {

@@ -132,31 +132,23 @@ const bridge = String.raw`<script>try { (function (w, d) {
     const target = (e.composedPath && e.composedPath()[0]) || e.target;
     return target && target.type === "search" && target.value;
   }
-  w.addEventListener("keydown", safe(function (e) {
-    if (e.key === "Escape" && clearsSearch(e)) {
+  let pageOwnsEscape = false;
+  const forwardEscape = safe(function (e) {
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || pageOwnsEscape) {
       return;
     }
-    if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !nativeEscapeTarget()) {
-      /* Left alone, macOS also takes the app's window out of full screen. */
-      const prevent = e.preventDefault;
-      let claimed = false;
-      prevent.call(e);
-      /* The page still sees an untouched event, and can claim it. */
-      e.preventDefault = function () { claimed = true; };
-      Object.defineProperty(e, "defaultPrevented", { configurable: true, get: function () { return claimed; } });
-      Object.defineProperty(e, "returnValue", {
-        configurable: true,
-        get: function () { return !claimed; },
-        set: function (value) { claimed = claimed || value === false; },
-      });
-      /* Window handlers registered by the page run after this one. */
-      w.setTimeout(safe(function () {
-        if (!claimed) {
-          post({ type: "monocode:preview-escape" });
-        }
-      }), 0);
+    /* Left alone, macOS also takes the app's window out of full screen. */
+    e.preventDefault();
+    post({ type: "monocode:preview-escape" });
+  });
+  w.addEventListener("keydown", safe(function (e) {
+    if (e.key === "Escape") {
+      pageOwnsEscape = clearsSearch(e) || nativeEscapeTarget();
+      /* Added again on every press, so it runs after the page's own handlers. */
+      w.removeEventListener("keydown", forwardEscape);
+      w.addEventListener("keydown", forwardEscape);
     }
-  }));
+  }), true);
   w.addEventListener("click", safe(function (e) {
     const link = e.target.closest("a[href],area[href]");
     if (!link || e.defaultPrevented) {
