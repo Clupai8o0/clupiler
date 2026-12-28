@@ -188,6 +188,8 @@ class ChatFeed(
             if ("sessions.update" !in host.capabilities && "chats.search" !in host.capabilities) {
                 throw HostError.Remote("Unsupported host method")
             }
+    internal fun changing(chatId: String): Boolean = chatId in changing
+
             if (job?.isActive != true || link.value != Link.Online) {
                 throw HostError.Network("Can't reach the host")
             }

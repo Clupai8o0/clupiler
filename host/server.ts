@@ -606,25 +606,20 @@ export function createHostRpc(
           return { projects, rows };
         };
         if (method === "chats.search") {
-          // A long search can yield while someone changes which folders are shared.
-          let reader = current();
-          for (;;) {
-            const { listRevision } = engine.listPosition();
-            const { projects, rows } = visibleRows(reader, Infinity);
-            const chats = await searchChats(params, rows, projects, id =>
-              id.startsWith("node:") ? engine.mirror.chatText(id) : engine.store.chatText(id));
-            const latest = current();
-            // Check the hits again if the list changed during the scan. A
-            // streaming chat outside this page shouldn't restart the search.
-            const revisions = listRevision === engine.listPosition().listRevision ? undefined :
-              new Map(visibleRows(latest, Infinity).rows.map(row => [row.id, row.revision]));
-            if (latest === reader && (!revisions || chats.every(chat => revisions.get(chat.id) === chat.revision))) {
-              result = reader ? { projects, chats } : { chats };
-              break;
-            }
-            signal.throwIfAborted();
-            reader = latest;
-          }
+          const { rows, projects: names } = visibleRows(current(), Infinity);
+          const found = await searchChats(params, rows, names, id =>
+            id.startsWith("node:") ? engine.mirror.chatText(id) : engine.store.chatText(id));
+          signal.throwIfAborted();
+          // A long search can yield while a chat goes on, moves, or someone changes which folders are shared.
+          // Only what may still be seen goes out, as it is now. A renamed chat may not match any more.
+          const access = current();
+          const latest = visibleRows(access, Infinity);
+          const now = new Map(latest.rows.map(row => [row.id, row]));
+          const chats = found.flatMap(({ id, projectId, title, match }) => {
+            const row = now.get(id);
+            return row?.projectId === projectId && row.title === title ? [{ ...chatRow(row), ...(match !== undefined && { match }) }] : [];
+          });
+          result = access ? { projects: latest.projects, chats } : { chats };
           break;
         }
         const { rows } = visibleRows(current(), 100);

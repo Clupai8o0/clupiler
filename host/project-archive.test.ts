@@ -238,6 +238,31 @@ it.each(["engine", "window", "remote"])("leaves a running %s chat alone", async 
   expect(stop).not.toHaveBeenCalled();
 });
 
+it("lets the window undo a phone change that has had time to arrive", async () => {
+  const { cwd, call, window, poll, ack } = setup();
+  const publication = shared(cwd);
+  await window("node.publish", publication);
+  const [{ id: sessionId, projectId }] = (await call("chats.list")).chats;
+  const pending = poll("mac", 1000);
+  const request = call("sessions.update", { sessionId, projectId, commandId: "pin", pinned: true });
+  await ack((await pending).commands[0].commandId);
+  await request;
+  const pinned = async () => {
+    await window("node.publish", publication);
+    return !!(await call("chats.list")).chats[0].pinned;
+  };
+  // Sent before the window had the pin.
+  expect(await pinned()).toBe(true);
+  // Unpinned on the computer, which doesn't touch the chat's time.
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+  try {
+    expect(await pinned()).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("updates an engine chat once per phone command and keeps desktop multi-field updates", async () => {
   const { cwd, call, window, store, chat, restart } = setup();
   const { id: projectId } = await window("projects.open", { cwd });

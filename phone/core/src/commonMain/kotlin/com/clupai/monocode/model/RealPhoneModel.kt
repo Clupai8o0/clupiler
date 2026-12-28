@@ -937,7 +937,7 @@ class RealPhoneModel(
             val open = screen.value as? Screen.Chat
             if (open?.sessionId == chat.row.id && open.projectId == chat.row.projectId) {
                 when (change) {
-                    ChatChange.Archive -> back()
+                    ChatChange.Archive -> leaveChat(open)
                     is ChatChange.Rename -> {
                         screen.value = open.copy(title = change.title)
                         session.update { it?.copy(meta = it.meta.copy(title = change.title)) }
@@ -1053,19 +1053,7 @@ class RealPhoneModel(
         }
         when (val current = screen.value) {
             is Screen.Chat -> {
-                val from = under
-                val project = when {
-                    board == null -> projects.value?.firstOrNull { it.id == current.projectId }
-                    else -> (from as? Screen.Sessions)?.project
-                }
-                if (project == null) {
-                    stopLoops()
-                    screen.value = if (from is Screen.Sessions) Screen.Projects else from
-                    startLoops()
-                } else {
-                    openProject(project)
-                }
-                session.value = null
+                leaveChat(current)
                 return true
             }
             is Screen.Sessions, Screen.Recall -> {
@@ -1122,6 +1110,23 @@ class RealPhoneModel(
                     liveChat?.refresh()
                 }
             }
+    private fun leaveChat(current: Screen.Chat)
+    {
+        val from = under
+        val project = when {
+            board == null -> projects.value?.firstOrNull { it.id == current.projectId }
+            else -> (from as? Screen.Sessions)?.project
+        }
+        if (project == null) {
+            stopLoops()
+            screen.value = if (from is Screen.Sessions) Screen.Projects else from
+            startLoops()
+        } else {
+            openProject(project)
+        }
+        session.value = null
+    }
+
             return
         }
         if (text.isBlank()) {
@@ -1849,6 +1854,14 @@ class RealPhoneModel(
     }
 
     private companion object
+                    launch {
+                        // Archived or deleted there, or no longer shared, such as an old chat that was unpinned.
+                        live.gone.first { it }
+                        if (board?.changing(id, now.sessionId) != true) {
+                            showNotice("This chat is no longer shared with your phone")
+                        }
+                        leaveChat(now)
+                    }
     {
         /** Folder name used while unpaired; nothing is written there. */
         const val NO_CACHE = "none"

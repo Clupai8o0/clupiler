@@ -42,7 +42,9 @@ type Row = Entry & { revision: number; places?: string[] };
 type NodeProject = HostProject & { own?: string };
 /** A link on the rail can itself be in a hidden folder. */
 type NodeLook = PublishedLook & { source?: string };
-type Edit = Pick<HostSessionSummary, "id" | "projectId" | "updatedAt" | "pinned" | "archived"> & { title?: string };
+type Edit = Pick<HostSessionSummary, "id" | "projectId" | "updatedAt" | "pinned" | "archived"> & { title?: string; at?: number };
+/** Longer than a publication can be on its way. After this the window is right, also when it undid the change itself. */
+const EDIT_MS = 30_000;
 type NodeState = {
   nodeId: string;
   name: string;
@@ -437,7 +439,8 @@ export class NodeMirror {
         const { updatedAt, title, pinned } = old.summary;
         row.summary = { ...summary, updatedAt, title, pinned };
       }
-      const edit = previous?.edits?.find(item => item.id === id && item.projectId === summary.projectId);
+      const edit = previous?.edits?.find(item =>
+        item.id === id && item.projectId === summary.projectId && Date.now() - (item.at ?? 0) < EDIT_MS);
       // A missing row confirms an archive. A later restore can have the same
       // timestamp, since pinning and archiving don't touch the transcript.
       if (edit && summary.updatedAt <= edit.updatedAt) {
@@ -445,13 +448,15 @@ export class NodeMirror {
           edits.push(edit);
           continue;
         }
-        const pending: Edit = { id, projectId: summary.projectId, updatedAt: edit.updatedAt };
+        const pending: Edit = { id, projectId: summary.projectId, updatedAt: edit.updatedAt, at: edit.at };
         const older = summary.updatedAt < edit.updatedAt;
         if (edit.title !== undefined && (older || (edit.title !== summary.title &&
           edit.title !== sessionDisplayTitle(summary.title, summary.harness)))) pending.title = edit.title;
         if (edit.pinned !== undefined && (older || edit.pinned !== !!summary.pinned)) pending.pinned = edit.pinned;
         if (pending.title !== undefined || pending.pinned !== undefined) edits.push(pending);
-        row.summary = { ...row.summary, ...pending };
+        if (pending.title !== undefined) row.summary = { ...row.summary, title: pending.title };
+        if (pending.pinned !== undefined) row.summary = { ...row.summary, pinned: pending.pinned };
+        row.summary = { ...row.summary, updatedAt: edit.updatedAt };
       }
       sessions.set(id, row);
     }
@@ -646,7 +651,7 @@ export class NodeMirror {
     const { summary } = row;
     const previous = node.edits ?? [];
     const edit = { ...previous.find(item => item.id === local), id: local,
-      projectId: summary.projectId, updatedAt: summary.updatedAt, ...patch };
+      projectId: summary.projectId, updatedAt: summary.updatedAt, at: Date.now(), ...patch };
     node.edits = [...previous.filter(item => item.id !== local), edit];
     if ("archived" in patch) node.sessions.delete(local);
     else node.sessions.set(local, { ...row, summary: { ...summary, ...patch }, revision: ++this.revision });

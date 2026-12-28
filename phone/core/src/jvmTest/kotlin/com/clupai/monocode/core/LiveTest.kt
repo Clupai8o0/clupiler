@@ -299,7 +299,9 @@ class LiveTest
         server.enqueue(MockResponse().setBody("""{"error":"Session not found on this machine"}"""))
         val live = LiveSession(client, "s", scope.backgroundScope)
         live.start(session())
-        until { server.requestCount == 2 && live.state.value == null && live.link.value == Link.Online }
+        until { server.requestCount == 2 && live.gone.value }
+        assertNull(live.state.value)
+        assertEquals(Link.Online, live.link.value)
         scope.advanceTimeBy(60_000)
         scope.runCurrent()
         assertEquals(2, server.requestCount)
@@ -311,7 +313,9 @@ class LiveTest
         server.enqueue(MockResponse().setBody("""{"error":"Session not found on this machine"}"""))
         val live = LiveSession(client, "s", scope.backgroundScope)
         live.start()
-        until { server.requestCount == 4 && live.state.value == null && live.link.value == Link.Online }
+        until { server.requestCount == 4 && live.gone.value }
+        assertNull(live.state.value)
+        assertEquals(Link.Online, live.link.value)
         scope.advanceTimeBy(60_000)
         scope.runCurrent()
         assertEquals(4, server.requestCount)

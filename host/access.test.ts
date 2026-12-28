@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { PHONE_NEEDS, PhoneAccess } from "./access";
+import { searchChats } from "./chat-actions";
 import { HostEngine } from "./engine";
 import { parseRights } from "./relay/commands";
 import { createHostRpc } from "./server";
@@ -1002,6 +1003,34 @@ it("rechecks earlier hits when a chat is renamed during a search", async () => {
     return textOf(sessionId);
   });
   expect((await phone().call("chats.search", { query: "garden" })).result).toEqual({ chats: [] });
+});
+
+it("answers a search while a window chat streams, and leaves out what stopped being shared meanwhile", async () => {
+  const { engine, store, folder, phone, chat, directory } = setup();
+  const shown = await chat((await engine.openProject(folder("a"))).id);
+  const hidden = await chat((await engine.openProject(folder("b"))).id);
+  for (const id of [shown, hidden]) {
+    const value = store.session(id);
+    store.save({ ...value, revision: value.revision + 1, session: { ...value.session,
+      blocks: [{ id: "q", role: "user", text: "\u0130\u0130\u0130 basil" }] } }, {});
+  }
+  const textOf = store.chatText.bind(store);
+  const read = vi.spyOn(store, "chatText").mockImplementation(id => {
+    const value = store.session(shown);
+    store.save({ ...value, revision: value.revision + 1, updatedAt: value.updatedAt + 1 }, {});
+    if (id === hidden) store.setHiddenFolders([join(directory, "b")]);
+    return textOf(id);
+  });
+  const { chats } = (await phone().call("chats.search", { query: "basil" })).result;
+  expect(chats).toMatchObject([{ id: shown, match: "\u0130\u0130\u0130 basil", revision: store.session(shown).revision }]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("cuts the snippet at the word, also after letters that grow in lowercase", async () => {
+  const text = "\u0130".repeat(120) + " basil and more";
+  const row = { id: "a", projectId: "p", title: "Chat", updatedAt: 1 } as Parameters<typeof searchChats>[1][number];
+  const [{ match }] = await searchChats({ query: "basil" }, [row], [], () => text);
+  expect(match).toBe("\u0130".repeat(49) + " basil and more");
 });
 
 it("won't interrupt orchestration workers by archiving their idle lead from the phone", async () => {

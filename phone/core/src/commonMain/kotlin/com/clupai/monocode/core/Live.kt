@@ -32,7 +32,7 @@ sealed interface Link
  * - [start]: emits [initial] (from disk) at once if given, then `sync(id, null)` (or `sync(id, initial.revision)`),
  *   then loops `watch(known={id: revision}, listRevision=null on the first call then the last one, bootId=last)`;
  *   when the watch reports a change for this id (or a new bootId), `sync(id, revision)` and [applySync].
- *   On [SyncBaseMismatch], take a snapshot. `revision == -1` means deleted: emit null and stop.
+ *   On [SyncBaseMismatch], take a snapshot. `revision == -1` means deleted: emit null, set [gone] and stop.
  * - Network errors: [link] = Offline, retry after 1, 2, 4, 8, then every 15 s. Unauthorized: [link] = Unauthorized,
  *   stop. Success: Online.
  * - [stop] cancels the loop. [refresh] wakes the loop for an immediate sync (after a command).
@@ -46,6 +46,7 @@ class LiveSession(
 {
     private val current = MutableStateFlow<HostSession?>(null)
     private val connection = MutableStateFlow<Link>(Link.Connecting)
+    private val missing = MutableStateFlow(false)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
     private val afterSync = ArrayDeque<() -> Unit>()
     private var titleVersion = 0
@@ -53,6 +54,8 @@ class LiveSession(
 
     val state: StateFlow<HostSession?> = current.asStateFlow()
     val link: StateFlow<Link> = connection.asStateFlow()
+    /** The machine no longer has this chat for this phone. The loop has stopped. */
+    val gone: StateFlow<Boolean> = missing.asStateFlow()
 
     fun start(initial: HostSession? = null): Unit
     {
@@ -64,6 +67,7 @@ class LiveSession(
         }
         current.value = initial?.withoutRunning()
         connection.value = Link.Connecting
+        missing.value = false
         job = scope.launch {
             var listRevision: Long? = null
             var bootId: String? = null
@@ -106,6 +110,7 @@ class LiveSession(
                     failures = 0
                     if (change?.revision == -1L) {
                         current.value = null
+                        missing.value = true
                         return@launch
                     }
                     if (bootId != null && bootId != result.bootId) {
@@ -129,6 +134,7 @@ class LiveSession(
                     if (error is HostError.Remote && error.message == "Session not found on this machine") {
                         current.value = null
                         connection.value = Link.Online
+                        missing.value = true
                         return@launch
                     }
                     connection.value = Link.Offline(error.message ?: "Can't reach the host")

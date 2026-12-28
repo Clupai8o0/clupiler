@@ -20,6 +20,18 @@ export function chatRow(row: HostSessionSummary): HostChat {
     needsInput, draft, runtimeMode, line, request };
 }
 
+/** Where the lowercase text has `word`, counted in the text itself: "İ" is longer in lowercase. */
+function indexIn(text: string, lower: string, word: string) {
+  const at = lower.indexOf(word);
+  if (lower.length === text.length) return at;
+  let start = 0;
+  for (let passed = 0; start < text.length; start++) {
+    passed += text[start].toLowerCase().length;
+    if (passed > at) break;
+  }
+  return start;
+}
+
 function excerpt(text: string, at: number) {
   const start = Math.max(text.lastIndexOf("\n", at) + 1, at - 50);
   return text.slice(start, start + 140).split(/[\r\n]/, 1)[0].trim();
@@ -58,7 +70,7 @@ export async function searchChats(
       const text = textOf(row.id);
       const lower = text.toLowerCase();
       if (!needed.every(word => lower.includes(word))) continue;
-      chats.push({ ...chatRow(row), match: excerpt(text, lower.indexOf(needed[0])) });
+      chats.push({ ...chatRow(row), match: excerpt(text, indexIn(text, lower, needed[0])) });
     }
     if (chats.length === limit) break;
   }

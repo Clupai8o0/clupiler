@@ -26,6 +26,7 @@ import com.clupai.monocode.core.params
 import com.clupai.monocode.core.relay.RelayPairing
 import com.clupai.monocode.core.parseObject
 import com.clupai.monocode.core.result
+import com.clupai.monocode.core.snapshot
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
@@ -122,6 +123,7 @@ class ChatsFirstTest
         @Volatile var holdList: CountDownLatch? = null
         @Volatile var updateAnswer = result("""{"ok":true}""")
         @Volatile var summaries: List<SessionSummary>? = null
+        @Volatile var syncAnswer = """{"error":"not here"}"""
         @Volatile var searchAnswer: (String) -> String = { """{"error":"Unsupported host method"}""" }
 
         init {
@@ -151,6 +153,7 @@ class ChatsFirstTest
                             hold?.await(5, TimeUnit.SECONDS)
                             updateAnswer
                         }
+                        "sessions.sync" -> syncAnswer
                         "chats.search" -> searchAnswer(params.getValue("query").jsonPrimitive.content)
                         "sessions.list" -> summaries?.let { result(HostJson.encodeToString(it)) } ?: """{"error":"not here"}"""
                         "projects.icon" -> {
@@ -737,6 +740,48 @@ class ChatsFirstTest
         awaitIo { phone.search.value.chats.isEmpty() && !phone.search.value.searching }
         assertEquals(3, first.count("chats.search"))
         assertEquals(1, second.count("chats.search"))
+    }
+
+    @Test fun aBusyChatDoesNotCancelASearchOnItsWay() = withTwo { phone, first, _ ->
+        val answer = CountDownLatch(1)
+        first.searchAnswer = {
+            answer.await(5, TimeUnit.SECONDS)
+            result("""{"chats":[{"id":"old","projectId":"p-anvil","title":"Trip"}]}""")
+        }
+        phone.searchChats("trip")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { first.count("chats.search") == 1 }
+        repeat(3) { round ->
+            first.revision++
+            first.rows = first.rows.map { if (it.id == "a2") it.copy(title = "Round $round") else it }
+            phone.refresh()
+            awaitIo { chat(phone, "a2")?.row?.title == "Round $round" }
+        }
+        assertEquals(1, first.count("chats.search"))
+        assertTrue(phone.search.value.searching)
+        answer.countDown()
+        awaitIo { ids(phone.search.value.chats) == listOf("old") && !phone.search.value.searching }
+        // Asked once more for what changed meanwhile, however often it did.
+        awaitIo { first.count("chats.search") == 2 }
+        assertFalse(phone.search.value.searching)
+    }
+
+    @Test fun anOpenChatThatIsNoLongerSharedGoesBackAndSaysSo() = withTwo { phone, first, _ ->
+        first.syncAnswer = result(snapshot())
+        phone.openChat(chat(phone, "a3")!!)
+        awaitIo { phone.session.value != null }
+        first.syncAnswer = """{"error":"Session not found on this machine"}"""
+        phone.refresh()
+        awaitIo { phone.screen.value == Screen.Chats }
+        assertNull(phone.session.value)
+        assertEquals("This chat is no longer shared with your phone", phone.notice.value)
+    }
+
+    @Test fun aSearchHitThatIsGoneDoesNotLoadForever() = withTwo { phone, first, _ ->
+        first.syncAnswer = """{"error":"Session not found on this machine"}"""
+        phone.openChat(chat(phone, "a3")!!)
+        awaitIo { phone.screen.value == Screen.Chats }
+        assertEquals("This chat is no longer shared with your phone", phone.notice.value)
     }
 
     @Test fun aRenameCanRemoveOneOfTheWordsOfATranscriptHit() = withTwo { phone, first, _ ->

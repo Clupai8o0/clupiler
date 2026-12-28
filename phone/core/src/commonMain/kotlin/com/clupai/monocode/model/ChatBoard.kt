@@ -174,6 +174,8 @@ internal class ChatBoard(
     val search = results.asStateFlow()
     private var debounce: Job? = null
     private val requests = mutableMapOf<ChatFeed, Job>()
+    /** Changed while its search was on the way. A busy chat must not keep cancelling the answer. */
+    private val again = mutableSetOf<ChatFeed>()
     private val searchedAt = mutableMapOf<ChatFeed, Long?>()
     private val hits = mutableMapOf<ChatFeed, List<ChatHit>>()
     /** Only for the active search. A null row means an archive that won over an in-flight hit. */
@@ -201,6 +203,7 @@ internal class ChatBoard(
                 if (next.none { it.feed === left.feed }) {
                     ready.remove(left.feed)
                     requests.remove(left.feed)?.cancel()
+                    again.remove(left.feed)
                     searchedAt.remove(left.feed)
                     hits.remove(left.feed)
                     left.jobs.cancel()
@@ -394,17 +397,21 @@ internal class ChatBoard(
 
     private fun ask(entry: Entry)
     {
+        again.clear()
         val feed = entry.feed
         if (feed.link.value != Link.Online || feed.outdated.value) {
             return
         }
-        requests.remove(feed)?.cancel()
         searchedAt[feed] = feed.listedRevision
         val query = search.value.query.trim()
         val known = changed.filterKeys { it.startsWith("${entry.machine.id}/") }
         val request = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val answer = entry.machine.client.searchChats(query)
+        if (feed in requests) {
+            again.add(feed)
+            return
+        }
                 if (isActive) {
                     // The machine can rename or unpin again after our receipt. Protect only
                     // changes made since this request began, and keep archives out of the query.
@@ -427,6 +434,9 @@ internal class ChatBoard(
             }
         }
         requests[feed] = request
+                    if (again.remove(feed)) {
+                        ask(entry)
+                    }
         request.start()
     }
 
@@ -466,7 +476,7 @@ internal class ChatBoard(
             }
         }
         results.value = ChatSearch(query, matchingChats(query, state.value.chats, remote),
-            searching = debounce != null || requests.isNotEmpty())
+            searching = debounce != null || requests.keys.any { it !in hits })
     }
 
     fun approve(chat: FeedChat, decision: Decision)
@@ -511,6 +521,10 @@ internal class ChatBoard(
 
     private fun Entry.chat(list: MachineChats, project: HostProject?, row: ChatRow, match: String? = null) =
         FeedChat(
+    /** Between a tap on Rename, Pin or Archive and the machine's answer. */
+    fun changing(machineId: String, chatId: String): Boolean =
+        entries.find { it.machine.id == machineId }?.feed?.changing(chatId) == true
+
             machineId = machine.id,
             machine = project?.machine?.name ?: machine.name,
             project = project,
