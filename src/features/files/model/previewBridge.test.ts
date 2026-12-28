@@ -137,7 +137,22 @@ describe("in the preview frame", () => {
     search.type = "search";
     search.value = "typed";
     fire("keydown", { key: "Escape", target: search });
+    fire("keydown", {
+      key: "Escape",
+      target: document.createElement("div"),
+      composedPath: () => [search],
+    });
     expect(frame.setTimeout).toHaveBeenCalledOnce();
+
+    const legacy = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    fire("keydown", legacy);
+    legacy.returnValue = false;
+    expect(legacy.defaultPrevented).toBe(true);
+    frame.setTimeout.mock.calls[1][0]();
+    expect(postMessage).not.toHaveBeenCalled();
 
     const free = new KeyboardEvent("keydown", {
       key: "Escape",
@@ -147,7 +162,7 @@ describe("in the preview frame", () => {
     fire("keydown", free);
     // Stops macOS from also taking the window out of full screen.
     expect(prevented).toHaveBeenCalledOnce();
-    frame.setTimeout.mock.calls[1][0]();
+    frame.setTimeout.mock.calls[2][0]();
     const message = { type: "monocode:preview-escape" };
     expect(postMessage).toHaveBeenCalledWith(message, "*");
     expect(parsePreviewMessage(message)).toEqual(message);

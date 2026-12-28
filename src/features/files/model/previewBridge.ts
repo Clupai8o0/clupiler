@@ -127,11 +127,13 @@ const bridge = String.raw`<script>try { (function (w, d) {
     } catch (_) {}
     return false;
   }
-  function clearsSearch(target) {
+  function clearsSearch(e) {
+    /* A field in a web component hides behind its host in e.target. */
+    const target = (e.composedPath && e.composedPath()[0]) || e.target;
     return target && target.type === "search" && target.value;
   }
   w.addEventListener("keydown", safe(function (e) {
-    if (clearsSearch(e.target)) {
+    if (e.key === "Escape" && clearsSearch(e)) {
       return;
     }
     if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !nativeEscapeTarget()) {
@@ -142,6 +144,11 @@ const bridge = String.raw`<script>try { (function (w, d) {
       /* The page still sees an untouched event, and can claim it. */
       e.preventDefault = function () { claimed = true; };
       Object.defineProperty(e, "defaultPrevented", { configurable: true, get: function () { return claimed; } });
+      Object.defineProperty(e, "returnValue", {
+        configurable: true,
+        get: function () { return !claimed; },
+        set: function (value) { claimed = claimed || value === false; },
+      });
       /* Window handlers registered by the page run after this one. */
       w.setTimeout(safe(function () {
         if (!claimed) {
