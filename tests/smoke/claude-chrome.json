@@ -1,0 +1,57 @@
+{
+  "name": "claude-chrome",
+  "realAgentsOnly": true,
+  "timeoutMs": 240000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:haiku-4.5\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "Call the Claude in Chrome tool tabs_context_mcp once, without creating a tab or group (load it with ToolSearch first if needed). If you have that tool and it answered, whatever it said, reply with only the word chrome followed by the result of 1+1, no space. If you do not have it, reply with only the word missing followed by the result of 1+1, no space."
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "chrome2",
+      "timeout": 120000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-chrome-tools"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

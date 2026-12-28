@@ -286,6 +286,9 @@ export function buildClaudeSpawnArgs(input: {
     // Newer models send empty thinking blocks unless asked for summaries, and
     // without a terminal only this flag asks.
     args.push("--thinking-display", "summarized");
+    // Without a terminal, Claude leaves out the Chrome extension's tools unless
+    // asked, whatever the person's own setting says.
+    args.push("--chrome");
   }
   if (input.model) args.push("--model", input.model);
   if (input.effort) args.push("--effort", input.effort);
