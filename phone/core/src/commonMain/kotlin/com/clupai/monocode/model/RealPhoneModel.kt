@@ -1,5 +1,7 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.ChatChange
+import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.DiskCache
 import com.clupai.monocode.core.FileCache
@@ -19,6 +21,7 @@ import com.clupai.monocode.core.NewSessionPicker
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.WorkFolder
+import com.clupai.monocode.core.changed
 import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
@@ -91,6 +94,8 @@ class RealPhoneModel(
     private val cacheThread = Dispatchers.IO.limitedParallelism(1)
     private val oldFilesRemoved: Job
     private val saves = LatestSaves(scope)
+    private val listEdits = mutableMapOf<String, List<Pair<ChatRow, ChatChange>>>()
+    private val titleEdits = mutableMapOf<String, ChatChange.Rename>()
     internal val projectIcons = ProjectIcons(scope, cacheThread, IconCache(Path(this.cacheRoot, ICONS)))
     override val icons = projectIcons.icons
 
@@ -141,6 +146,7 @@ class RealPhoneModel(
         null
     }
     override val feed: StateFlow<Feed> = board?.state ?: MutableStateFlow(Feed())
+    override val search: StateFlow<ChatSearch> = board?.search ?: MutableStateFlow(ChatSearch())
     private val home: Screen = if (chatsFirst) Screen.Chats else Screen.Projects
     /** Where back leads from an open chat or Recall. */
     private var under = home
@@ -899,6 +905,93 @@ class RealPhoneModel(
         }
     }
 
+    override fun searchChats(query: String)
+    {
+        board?.searchChats(query)
+    }
+
+    internal fun canChange(machineId: String): Boolean = board?.canChange(machineId) == true
+
+    override fun renameChat(chat: FeedChat, title: String) = changeChat(chat, ChatChange.Rename(title.trim()))
+
+    override fun pinChat(chat: FeedChat, pinned: Boolean) = changeChat(chat, ChatChange.Pin(pinned))
+
+    override fun archiveChat(chat: FeedChat) = changeChat(chat, ChatChange.Archive)
+
+    private fun changeChat(chat: FeedChat, change: ChatChange)
+    {
+        if (change is ChatChange.Rename && change.title.length !in 1..200) {
+            showNotice("Use a title between 1 and 200 characters")
+            return
+        }
+        board?.change(chat, change) {
+            val id = chat.machineId
+            val projectId = chat.row.projectId
+            val currentRows = sessions.value?.takeIf { rows ->
+                id == cacheId && rows.any { it.projectId == projectId && it.id == chat.row.id }
+            }?.changed(chat.row, change)
+            cacheChange(id, chat.row, change, currentRows)
+            if (cacheId != chat.machineId) {
+                return@change
+            }
+            val open = screen.value as? Screen.Chat
+            if (open?.sessionId == chat.row.id && open.projectId == chat.row.projectId) {
+                when (change) {
+                    ChatChange.Archive -> back()
+                    is ChatChange.Rename -> {
+                        screen.value = open.copy(title = change.title)
+                        session.update { it?.copy(meta = it.meta.copy(title = change.title)) }
+                        liveChat?.renamed(change.title)
+                    }
+                    is ChatChange.Pin -> Unit
+                }
+            }
+            // The project also lists older chats, including ones outside the feed. Cancel a list
+            // already on the wire before it can replace the receipt with an older summary.
+            val project = (screen.value as? Screen.Sessions)?.project
+            if (project?.id == projectId) {
+                stopLoops()
+                sessions.update { currentRows ?: it?.changed(chat.row, change) }
+                startLoops()
+            } else if (currentRows != null) {
+                sessions.value = currentRows
+            }
+        }
+    }
+
+    /** Keep receipts visible if the project or transcript opens before its queued save reaches disk. */
+    private fun cacheChange(id: String, row: ChatRow, change: ChatChange, currentRows: List<SessionSummary>?)
+    {
+        val store = if (id == cacheId) cache else DiskCache(cachePath(id))
+        val listKey = "$id/list/${row.projectId}"
+        val edits = listEdits[listKey].orEmpty() + (row to change)
+        listEdits[listKey] = edits
+        saves.patch(listKey) {
+            saveQuietly(store, id) {
+                val rows = currentRows ?: it.sessions(row.projectId)?.changed(row, change)
+                if (rows != null) {
+                    it.putSessions(row.projectId, rows)
+                }
+            }
+            if (listEdits[listKey] === edits) {
+                listEdits.remove(listKey)
+            }
+        }
+        if (change is ChatChange.Rename) {
+            val chatKey = "$id/chat/${row.id}"
+            titleEdits[chatKey] = change
+            saves.patch(chatKey) {
+                saveQuietly(store, id) {
+                    val cached = it.session(row.id) ?: return@saveQuietly
+                    it.putSession(cached.copy(meta = cached.meta.copy(title = change.title)))
+                }
+                if (titleEdits[chatKey] === change) {
+                    titleEdits.remove(chatKey)
+                }
+            }
+        }
+    }
+
     override fun archiveProject(project: FeedProject)
     {
         board?.archive(project)
@@ -925,7 +1018,11 @@ class RealPhoneModel(
     {
         dropNewSession()
         stopLoops()
-        sessions.value = cache.sessions(project.id)
+        val edits = listEdits["$cacheId/list/${project.id}"].orEmpty()
+        sessions.value = cache.sessions(project.id)?.let { cached ->
+            val rows = edits.fold(cached) { list, (row, change) -> list.changed(row, change) }
+            board?.projectRows(cacheId, null, rows) ?: rows
+        }
         screen.value = Screen.Sessions(project)
         startLoops()
     }
@@ -939,7 +1036,10 @@ class RealPhoneModel(
         }
         dropNewSession()
         stopLoops()
-        session.value = cache.session(id)
+        val edit = titleEdits["$cacheId/chat/$id"]
+        session.value = cache.session(id)?.let {
+            if (edit == null) it else it.copy(meta = it.meta.copy(title = edit.title))
+        }
         screen.value = Screen.Chat(projectId, id, title)
         showPendingQueue()
         startLoops()
@@ -1677,10 +1777,16 @@ class RealPhoneModel(
                 mirror = scope.launch {
                     launch { live.link.collect(::showLink) }
                     launch {
-                        live.state.collect { rows ->
+                        live.state.collect { answer ->
+                            val rows = answer?.let { board?.projectRows(id, sessions.value, it) ?: it }
                             if (rows != null && rows != sessions.value) {
-                                saves.offer("$id/list/${now.project.id}") {
+                                val key = "$id/list/${now.project.id}"
+                                val edits = listEdits[key]
+                                saves.offer(key) {
                                     saveQuietly(store, id) { it.putSessions(now.project.id, rows) }
+                                    if (listEdits[key] === edits) {
+                                        listEdits.remove(key)
+                                    }
                                 }
                             }
                             sessions.value = rows
@@ -1703,8 +1809,13 @@ class RealPhoneModel(
                     launch {
                         live.state.collect { chat ->
                             if (chat != null && chat !== session.value) {
-                                saves.offer("$id/chat/${now.sessionId}") {
+                                val key = "$id/chat/${now.sessionId}"
+                                val edit = titleEdits[key]
+                                saves.offer(key) {
                                     saveQuietly(store, id) { it.putSession(chat) }
+                                    if (titleEdits[key] === edit) {
+                                        titleEdits.remove(key)
+                                    }
                                 }
                             }
                             if (chat !== session.value) {

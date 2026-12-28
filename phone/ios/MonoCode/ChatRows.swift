@@ -1,6 +1,37 @@
 import MonoCore
 import SwiftUI
 
+extension Feed {
+    var chatRows: [FeedChat] { needsYou + working + pinned + earlier }
+}
+
+extension Array where Element == FeedChat {
+    /// The core grants the chat right per machine. Project summaries don't carry it.
+    func canChangeChats(on machine: String) -> Bool?
+    {
+        first { $0.machineId == machine }?.canChange
+    }
+}
+
+extension FeedProject {
+    /// Project history extends past the feed's newest hundred.
+    func chat(_ summary: SessionSummary, canChange: Bool) -> FeedChat
+    {
+        let row = MonoCore.ChatRow(id: summary.id, projectId: summary.projectId, title: summary.title,
+                                   harness: summary.harness, model: summary.model, status: summary.status,
+                                   revision: summary.revision, runId: summary.runId, updatedAt: summary.updatedAt,
+                                   pinned: summary.pinned, needsInput: summary.needsInput, draft: summary.draft,
+                                   runtimeMode: summary.runtimeMode, line: "", request: nil)
+        return chat(row, canChange: canChange)
+    }
+
+    func chat(_ row: MonoCore.ChatRow, canChange: Bool) -> FeedChat
+    {
+        FeedChat(machineId: machineId, machine: machine, project: project, row: row, finished: false,
+                 offline: offline, answering: false, canChange: canChange, match: nil)
+    }
+}
+
 extension FeedChat {
     var title: String { DisplayNames.sessionTitle(row.title, harness: row.harness) }
 
@@ -43,13 +74,14 @@ struct ChatLine: View, Equatable {
     let line: String
     let mark: ChatMark
     let age: String?
+    let pinned: Bool
     let finished: Bool
     let picture: ProjectMascot?
 
     nonisolated static func ==(a: Self, b: Self) -> Bool
     {
         a.title == b.title && a.line == b.line && a.mark == b.mark && a.age == b.age
-            && a.finished == b.finished && a.picture == b.picture
+            && a.pinned == b.pinned && a.finished == b.finished && a.picture == b.picture
     }
 
     var body: some View {
@@ -68,20 +100,32 @@ struct ChatLine: View, Equatable {
                 icon(18).frame(width: 32)
             }
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 10) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
                     Text(verbatim: title)
                         .font(.headline)
                         .foregroundStyle(Mono.text)
-                    Spacer(minLength: 0)
-                    if let age {
-                        Text(verbatim: age)
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(Mono.textFaint)
-                            .fixedSize()
+                    if !typeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
                     }
-                    if finished {
-                        Circle().fill(Mono.accent).frame(width: 9, height: 9)
+                    HStack(spacing: 6) {
+                        if pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption)
+                                .foregroundStyle(Mono.textMuted)
+                        }
+                        if let age {
+                            Text(verbatim: age)
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(Mono.textFaint)
+                        }
+                        if finished {
+                            Circle().fill(Mono.accent).frame(width: 9, height: 9)
+                        }
                     }
+                    .fixedSize()
                 }
                 Text(verbatim: line)
                     .font(.subheadline)
@@ -91,7 +135,8 @@ struct ChatLine: View, Equatable {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue([state, line, age, finished ? "New" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([state, pinned ? "Pinned" : nil, line, age, finished ? "New" : nil]
+            .compactMap { $0 }.joined(separator: ", "))
     }
 
     private var state: String? {
@@ -122,6 +167,7 @@ struct FeedChatRow: View {
     let now: Date
     /// On a project's own page the project goes without saying.
     let showsProject: Bool
+    var modelName: String?
     let open: () -> Void
 
     var body: some View {
@@ -131,11 +177,12 @@ struct FeedChatRow: View {
             ChatLine(title: chat.title, line: line, mark: mark,
                      // A chat that works was always changed just now.
                      age: chat.working && !row.needsInput ? nil : ChatAge.text(row.updatedAt, now: now),
-                     finished: chat.finished, picture: showsProject ? ProjectMascot(project: chat.project) : nil)
+                     pinned: row.pinned, finished: chat.finished, picture: showsProject ? ProjectMascot(project: chat.project) : nil)
                 .equatable()
         }
         .buttonStyle(ChatRowStyle())
         .accessibilityIdentifier("chat-row-\(row.id)")
+        .modifier(ChatRowMenu(chat: chat))
     }
 
     /// In place of what a chat did last, when its machine went off in the middle of it.
@@ -145,6 +192,7 @@ struct FeedChatRow: View {
     }
 
     var line: String {
+        if let match = chat.match?.nonBlank { return match }
         let row = chat.row
         if row.needsInput {
             return row.request.flatMap { $0.question?.prompt.nonBlank ?? $0.title.nonBlank } ?? "Needs you"
@@ -153,7 +201,7 @@ struct FeedChatRow: View {
         if let line = row.line.nonBlank { return line }
         if row.draft { return "Draft" }
         if row.status == "interrupted" { return "Stopped" }
-        return showsProject ? chat.place : DisplayNames.agent(row.harness)
+        return showsProject ? chat.place : modelName?.nonBlank ?? DisplayNames.agent(row.harness)
     }
 }
 

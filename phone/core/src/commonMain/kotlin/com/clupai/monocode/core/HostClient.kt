@@ -57,6 +57,8 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     private val descriptionMutex = Mutex()
     // A machine reached through a relay said its id when it was connected, and its key proves it is still that one.
     @Volatile private var environmentId: String? = pairing.relay?.environment?.ifEmpty { null }
+    @Volatile internal var description: HostDescriptor? = null
+        private set
 
     /** The app isn't looking at this host any more. */
     fun rest() = transport.rest()
@@ -138,6 +140,17 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
             HostJson.decodeFromJsonElement(rpc("chats.list", buildJsonObject {
                 put("known", HostJson.encodeToJsonElement(known))
             }))
+        }
+    }
+
+    /** The snippet belongs to this search alone. It never enters the saved ChatRow. */
+    internal suspend fun searchChats(query: String): List<ChatHit>
+    {
+        return decoding {
+            val answer = rpc("chats.search", buildJsonObject { put("query", query) })
+            answer.jsonObject.required("chats").jsonArray.map { item ->
+                ChatHit(HostJson.decodeFromJsonElement(item), item.jsonObject["match"]?.jsonPrimitive?.contentOrNull)
+            }
         }
     }
 
@@ -413,6 +426,7 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
             null,
         ))
         environmentId = descriptor.environmentId
+        description = descriptor
         return descriptor
     }
 

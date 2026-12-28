@@ -59,6 +59,11 @@ interface PhoneModel
 
     /** Every machine's chats and projects. Stays empty on a phone that shows one machine at a time. */
     val feed: StateFlow<Feed>
+    val search: StateFlow<ChatSearch>
+    fun searchChats(query: String)
+    fun renameChat(chat: FeedChat, title: String)
+    fun pinChat(chat: FeedChat, pinned: Boolean)
+    fun archiveChat(chat: FeedChat)
     /** Screen.Chats or Screen.Projects. */
     fun openTab(tab: Screen)
     /** Opens it on its own machine. */

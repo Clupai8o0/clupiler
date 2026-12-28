@@ -29,10 +29,29 @@ final class FeedState: ObservableObject {
     }
 }
 
+/// Only the search field, results and open chat menu need to see each keystroke.
+@Observable final class ChatSearchState {
+    fileprivate(set) var value: ChatSearch
+
+    init(_ value: ChatSearch)
+    {
+        self.value = value
+    }
+}
+
+extension ScreenChat {
+    func matches(_ screen: any Screen) -> Bool
+    {
+        guard let other = screen as? ScreenChat else { return false }
+        return projectId == other.projectId && sessionId == other.sessionId
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     let model: any PhoneModel
     let board: FeedState
+    let search: ChatSearchState
     let projectImages = ProjectImages()
     @Published private(set) var screen: any Screen
     @Published private(set) var projects: [HostProject]?
@@ -66,6 +85,8 @@ final class AppState: ObservableObject {
     /// The project page that is open, also while a chat covers it.
     private(set) var project: FeedProject?
     private var chatFromProject = false
+    private var openedChat: ScreenChat?
+    private(set) var openedRow: FeedChat?
     private var newProject: FeedProject?
     private var poppingFrom: Int?
     private var visibleDepth = 0
@@ -110,6 +131,7 @@ final class AppState: ObservableObject {
     {
         self.model = model
         board = FeedState(model.feed.value)
+        search = ChatSearchState(model.search.value)
         screen = model.screen.value
         projects = model.projects.value
         hostName = model.host.value?.name.nonBlank ?? "Clupiler"
@@ -119,6 +141,7 @@ final class AppState: ObservableObject {
         pairingBusy = model.pairingBusy.value.boolValue
         recall = model.recall.value
         notice = model.notice.value
+        openedChat = screen as? ScreenChat
         self.launch = screen is ScreenChats ? launch : nil
         if self.launch == nil { launch.finish(drawn: false) }
         if screen is ScreenProjects { tab = .projects }
@@ -131,9 +154,15 @@ final class AppState: ObservableObject {
             }
         })
         observe(model.feed) { state, feed in
+            state.updateOpenedRow(in: feed.chatRows)
             state.board.feed = feed
             let places = feed.projects.map(WorkPlace.init)
             if state.places != places { state.places = places }
+        }
+        observe(model.search) { state, _ in
+            let result = model.search.value
+            state.updateOpenedRow(in: result.chats)
+            state.search.value = result
         }
         observe(model.projects) { $0.projects = $1 }
         observe(model.host) { $0.hostName = $1?.name.nonBlank ?? "Clupiler" }
@@ -141,9 +170,11 @@ final class AppState: ObservableObject {
         observe(model.link) { $0.link = $1 }
         observe(model.sessions) { state, rows in
             // The list and screen flows can arrive in either order on a project change.
-            if let rows, let current = model.screen.value as? ScreenSessions,
-               current.project.id == state.project?.project.id,
-               rows.first.map({ $0.projectId == current.project.id }) ?? true {
+            let current = model.screen.value
+            let projectID = (current as? ScreenSessions)?.project.id
+                ?? (state.chatFromProject ? (current as? ScreenChat)?.projectId : nil)
+            if let rows, let projectID, projectID == state.project?.project.id,
+               rows.first.map({ $0.projectId == projectID }) ?? true {
                 state.sessions = rows
             }
         }
@@ -185,9 +216,26 @@ final class AppState: ObservableObject {
         }
     }
 
+    func searchChats(_ query: String)
+    {
+        model.searchChats(query: query)
+        // A text binding must read back this edit before the flow's next delivery.
+        search.value = model.search.value
+    }
+
+    // Keep the last confirmed pin even when unpinning takes a chat out of the newest hundred.
+    private func updateOpenedRow(in rows: @autoclosure () -> [FeedChat])
+    {
+        guard let openedRow, let row = rows().first(where: { $0.id == openedRow.id }) else { return }
+        self.openedRow = row
+    }
+
     func open(_ chat: FeedChat)
     {
-        openChat { model.openChat(chat: chat) }
+        openChat {
+            model.openChat(chat: chat)
+            if model.screen.value is ScreenChat { openedRow = chat }
+        }
     }
 
     func open(_ summary: SessionSummary)
@@ -275,7 +323,12 @@ final class AppState: ObservableObject {
         // dismissal before asking the same navigation controller to push.
         if next is ScreenChat && sheetVisible { return }
         let before = page(for: screen)
+        // The title changes on rename. Keep the same navigation destination and draft.
+        if openedChat?.matches(next) != true {
+            openedChat = next as? ScreenChat
+        }
         if !(next is ScreenChat), screen is ScreenChat {
+            openedRow = nil
             chatTap?.finish(drawn: false)
             chatTap = nil
         }
@@ -339,10 +392,11 @@ final class AppState: ObservableObject {
         case .sessions(let list):
             return [.project(project ?? known(list.project))]
         case .chat(let chat):
+            let destination = openedChat.flatMap { $0.matches(chat) ? $0 : nil } ?? chat
             guard chatFromProject, let project else {
-                return [.chat(chat)]
+                return [.chat(destination)]
             }
-            return [.project(project), .chat(chat)]
+            return [.project(project), .chat(destination)]
         }
     }
 

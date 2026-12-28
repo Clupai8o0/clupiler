@@ -1,0 +1,68 @@
+# Debug demo only. Search and change the sample chat, then archive it from the open chat.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chat-search"
+    timeout: 15000
+- tapOn:
+    id: "chat-search"
+- inputText: "Checklist"
+- hideKeyboard
+- longPressOn:
+    id: "chat-row-sess-3"
+- tapOn:
+    id: "chat-pin"
+- tapOn:
+    id: "chat-search-clear"
+- scrollUntilVisible:
+    element:
+      text: "Pinned"
+    centerElement: true
+- longPressOn:
+    id: "chat-row-sess-3"
+- assertVisible: "Unpin"
+- tapOn:
+    id: "chat-rename"
+- assertVisible:
+    id: "chat-rename-field"
+- inputText: "Flight notes"
+- tapOn:
+    id: "chat-rename-save"
+- scrollUntilVisible:
+    element:
+      id: "chat-search"
+    direction: UP
+- tapOn:
+    id: "chat-search"
+- inputText: "Flight"
+- hideKeyboard
+- tapOn:
+    id: "chat-row-sess-3"
+- assertVisible: "Flight notes"
+- tapOn:
+    id: "chat-more"
+- tapOn:
+    id: "chat-archive"
+- assertVisible: 'Archive "Flight notes"\?'
+- assertVisible: "You can bring it back on the computer\\."
+- tapOn: "Cancel"
+- assertVisible:
+    id: "transcript"
+- tapOn:
+    id: "chat-more"
+- tapOn:
+    id: "chat-archive"
+- tapOn:
+    id: "chat-archive-confirm"
+- extendedWaitUntil:
+    visible:
+      id: "chat-search-empty"
+    timeout: 5000
+- assertVisible: 'No chats match "Flight"'
+- tapOn:
+    id: "chat-search-clear"
+- assertVisible: "Needs you"

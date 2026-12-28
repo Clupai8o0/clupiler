@@ -105,12 +105,16 @@ fun Modifier.tap(
 
 /** A tap on a row as wide as the page: the whole row lights up under the finger. */
 @Composable
-fun Modifier.rowTap(enabled: Boolean = true, onClick: () -> Unit): Modifier
+fun Modifier.rowTap(enabled: Boolean = true, onClick: () -> Unit, onLongClick: (() -> Unit)? = null): Modifier
 {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    return background(if (pressed) Mono.Fill else Color.Transparent)
-        .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+    val row = background(if (pressed) Mono.Fill else Color.Transparent)
+    if (onLongClick == null) {
+        return row.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+    }
+    return row.combinedClickable(source, indication = null, enabled = enabled, role = Role.Button,
+        onLongClick = onLongClick, onClick = onClick)
 }
 
 @Composable

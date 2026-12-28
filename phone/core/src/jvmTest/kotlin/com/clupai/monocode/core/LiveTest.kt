@@ -95,6 +95,21 @@ class LiveTest
         live.stop()
     }
 
+    @Test fun aSyncStartedBeforeTheRenameCannotReplaceTheConfirmedTitle() = runBlocking {
+        enqueue(snapshot(2))
+        holdWatch()
+        val live = LiveSession(client, "s", scope.backgroundScope)
+        live.start(session())
+        scope.runCurrent()
+        request()
+        assertEquals(json("\"sessions.sync\""), request()["method"])
+        live.renamed("Trip")
+        until { server.requestCount >= 3 }
+        assertEquals(json("\"sessions.sync\""), request()["method"])
+        assertEquals("Trip", live.state.value!!.meta.title)
+        live.stop()
+    }
+
     @Test fun diskStateIsImmediateAndBaseMismatchFallsBackToSnapshot() = runBlocking {
         enqueue(delta(base = 9))
         enqueue(snapshot(3))

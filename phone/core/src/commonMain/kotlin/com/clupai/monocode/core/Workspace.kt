@@ -17,6 +17,7 @@ import kotlinx.serialization.json.put
 /** What a phone may do on a machine besides reading. The names are the machine's own. */
 object PhoneRight
 {
+    internal const val CHAT = "chat"
     const val FILES = "files"
     const val EDIT = "edit"
     /** Also add projects and use the terminal. */

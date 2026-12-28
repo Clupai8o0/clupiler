@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FeedProject
+import com.clupai.monocode.model.projectChat
 import com.clupai.monocode.ui.Type.medium
 import com.clupai.monocode.ui.Type.semibold
 
@@ -217,6 +218,7 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
     val model = ui.model
     val feed by model.feed.collectAsState()
     val current by model.sessions.collectAsState()
+    val prompt = rememberChatPrompt(model)
     // The model drops the list the moment a chat opens over it. The page keeps it until it has slid away.
     var sessions by remember(opened.id) { mutableStateOf<List<SessionSummary>?>(null) }
     val fresh = current?.takeIf { rows -> rows.all { it.projectId == opened.project.id } }
@@ -225,7 +227,7 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
     }
     val now = rememberMinute()
     val project = feed.projects.firstOrNull { it.id == opened.id } ?: opened
-    val chats = (feed.needsYou + feed.working + feed.earlier).filter {
+    val chats = feed.rows().filter {
         it.machineId == opened.machineId && it.row.projectId == opened.project.id
     }
     // The feed only carries each machine's newest chats. Its older ones come from the project itself.
@@ -274,17 +276,10 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
         when (part) {
             FolderPart.Chats -> {
                 items(chats, key = { it.id }, contentType = { "chat" }) { chat ->
-                    FeedChatRow(chat, now, showsProject = false) { ui.openChat(chat) }
+                    FeedChatRow(chat, now, showsProject = false, ui, prompt)
                 }
                 items(older, key = { "older/${it.id}" }, contentType = { "chat" }) { summary ->
-                    OlderChatRow(
-                        summary,
-                        project.machine.takeIf { project.offline },
-                        { model.modelDisplayName(summary.projectId, summary.harness, summary.model) },
-                        now,
-                    ) {
-                        ui.openSession(summary)
-                    }
+                    FeedChatRow(model.projectChat(project, summary), now, showsProject = false, ui, prompt, older = true)
                 }
                 if (chats.isEmpty() && older.isEmpty()) {
                     item("nothing") { NoProjectChats(projectEmptyText(project.machine, project.offline, sessions != null)) }

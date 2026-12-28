@@ -236,6 +236,7 @@ struct ProjectScreen: View {
             }
         }
         .modifier(CommitKeeper(changes: changes, message: message))
+        .modifier(ChatActions(model: state.model))
         .onAppear { load(part) }
         .onChange(of: part) { _, part in load(part) }
         .onChange(of: project.rights.files) { _, _ in load(part) }
@@ -255,15 +256,23 @@ struct ProjectScreen: View {
 
     @ViewBuilder private func chatRows(_ feed: Feed, _ project: FeedProject, now: Date) -> some View
     {
-        let chats = (feed.needsYou + feed.working + feed.earlier).filter(isHere)
+        let all = feed.chatRows
+        let chats = all.filter(isHere)
+        let canChange = all.canChangeChats(on: project.machineId)
+            ?? state.search.value.chats.canChangeChats(on: project.machineId) ?? false
         let known = Set(chats.map(\.row.id))
         // The feed only carries each machine's newest chats. Its older ones come from the project itself.
-        let older = (state.sessions ?? []).filter { !known.contains($0.id) && !$0.archived }
+        let older = (state.sessions ?? []).filter {
+            $0.projectId == project.project.id && !known.contains($0.id) && !$0.archived
+        }
         ForEach(chats, id: \.id) { chat in
             FeedChatRow(chat: chat, now: now, showsProject: false) { state.open(chat) }
         }
         ForEach(older, id: \.id) { summary in
-            olderRow(summary, away: project.offline ? project.machine : nil, now: now)
+            let name = DisplayNames.modelName(model: state.model, projectId: summary.projectId,
+                                              harness: summary.harness, modelId: summary.model)
+            FeedChatRow(chat: project.chat(summary, canChange: canChange), now: now,
+                        showsProject: false, modelName: name) { state.open(summary) }
         }
         if chats.isEmpty && older.isEmpty {
             nothing(project)
@@ -295,25 +304,6 @@ struct ProjectScreen: View {
     }
 
     private var branch: String? { changes.value?.index?.branch }
-
-    private func olderRow(_ summary: SessionSummary, away: String?, now: Date) -> some View
-    {
-        let running = summary.status == "running"
-        let mark: ChatMark = summary.needsInput ? .needsYou
-            : running && away == nil ? .working : .agent(summary.harness)
-        let line = summary.needsInput ? "Needs you"
-            : running && away != nil ? FeedChatRow.away(away ?? "") : summary.draft ? "Draft"
-            : summary.status == "interrupted" ? "Stopped"
-            : DisplayNames.modelName(model: state.model, projectId: summary.projectId,
-                                     harness: summary.harness, modelId: summary.model)
-        return Button { state.open(summary) } label: {
-            ChatLine(title: DisplayNames.sessionTitle(summary.title, harness: summary.harness), line: line,
-                     mark: mark, age: ChatAge.text(summary.updatedAt, now: now), finished: false, picture: nil)
-                .equatable()
-        }
-        .buttonStyle(ChatRowStyle())
-        .accessibilityIdentifier("chat-row-\(summary.id)")
-    }
 
     @ViewBuilder private func nothing(_ project: FeedProject) -> some View
     {

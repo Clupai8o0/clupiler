@@ -2,6 +2,8 @@ package com.clupai.monocode.model
 
 import com.clupai.monocode.core.Approval
 import com.clupai.monocode.core.Block
+import com.clupai.monocode.core.ChatChange
+import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.FileCache
 import com.clupai.monocode.core.HostDescriptor
@@ -24,6 +26,7 @@ import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
 import com.clupai.monocode.core.WorkFolder
+import com.clupai.monocode.core.changed
 import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.Card
 import com.clupai.monocode.core.learn.CardResult
@@ -592,6 +595,55 @@ class FakePhoneModel(
     private var under: Screen? = null
 
     override val feed = MutableStateFlow(demoFeed(now))
+    private val _search = MutableStateFlow(ChatSearch())
+    override val search = _search.asStateFlow()
+
+    override fun searchChats(query: String)
+    {
+        val text = searchText(query)
+        _search.value = ChatSearch(text, matchingChats(text, feed.value.chats))
+    }
+
+    override fun renameChat(chat: FeedChat, title: String) = changeChat(chat, ChatChange.Rename(title.trim()))
+
+    override fun pinChat(chat: FeedChat, pinned: Boolean) = changeChat(chat, ChatChange.Pin(pinned))
+
+    override fun archiveChat(chat: FeedChat) = changeChat(chat, ChatChange.Archive)
+
+    private fun changeChat(chat: FeedChat, change: ChatChange)
+    {
+        val before = feed.value
+        val current = before.chats.firstOrNull { it.id == chat.id } ?: chat
+        when {
+            !current.canChange -> return showNotice("This phone is not allowed to change chats")
+            current.offline -> return showNotice("Open Clupiler on ${current.machine} to change this chat")
+            change == ChatChange.Archive && current.row.running ->
+                return showNotice("This chat is still running. Stop it first")
+            change is ChatChange.Rename && change.title.length !in 1..200 ->
+                return showNotice("Use a title between 1 and 200 characters")
+        }
+        fun edit(item: FeedChat): FeedChat? =
+            if (item.id == current.id) change.apply(item.row)?.let { item.copy(row = it) } else item
+        val (pinned, earlier) = (before.pinned + before.earlier).mapNotNull(::edit)
+            .sortedByDescending { it.row.updatedAt }.partition { it.row.pinned }
+        feed.value = before.copy(needsYou = before.needsYou.mapNotNull(::edit), working = before.working.mapNotNull(::edit),
+            pinned = pinned, earlier = earlier)
+        searchChats(search.value.query)
+        if (machines.value.none { it.current && it.id == current.machineId }) {
+            return
+        }
+        _sessions.value = _sessions.value?.changed(current.row, change)
+        val open = _screen.value as? Screen.Chat
+        if (open?.sessionId == current.row.id && open.projectId == current.row.projectId) {
+            if (change == ChatChange.Archive) {
+                back()
+                _session.value = null
+            } else if (change is ChatChange.Rename) {
+                _screen.value = open.copy(title = change.title)
+                _session.value = _session.value?.let { it.copy(meta = it.meta.copy(title = change.title)) }
+            }
+        }
+    }
 
     override fun openTab(tab: Screen)
     {
@@ -602,6 +654,10 @@ class FakePhoneModel(
     {
         reach(chat.machineId, chat.machine, chat.offline)
         openSession(SessionSummary(chat.row.id, chat.row.projectId, chat.row.title, chat.row.harness, chat.row.model))
+        _session.value = _session.value?.let {
+            it.copy(status = chat.row.status, meta = it.meta.copy(title = chat.row.title, busy = chat.row.running,
+                pendingQuestion = it.meta.pendingQuestion.takeIf { chat.row.running }))
+        }
     }
 
     override fun archiveProject(project: FeedProject)
@@ -615,15 +671,25 @@ class FakePhoneModel(
             else -> feed.value = before.copy(
                 projects = before.projects.filterNot { it.id == project.id },
                 needsYou = before.needsYou.filterNot(::belongs),
+                working = before.working.filterNot(::belongs),
+                pinned = before.pinned.filterNot(::belongs),
                 earlier = before.earlier.filterNot(::belongs),
             )
         }
+        searchChats(search.value.query)
     }
 
     override fun openProject(project: FeedProject)
     {
         reach(project.machineId, project.machine, project.offline)
-        openProject(project.project)
+        _sessions.value = listOfNotNull(bigChat?.takeIf { it.projectId == project.project.id }) +
+            feed.value.chats.filter { it.machineId == project.machineId && it.row.projectId == project.project.id }
+                .map { chat ->
+                    val row = chat.row
+                    SessionSummary(row.id, row.projectId, row.title, row.harness, row.model, row.status, row.revision,
+                        row.runId, row.updatedAt, pinned = row.pinned, needsInput = row.needsInput)
+                }
+        _screen.value = Screen.Sessions(project.project)
     }
 
     private fun reach(id: String, machine: String, offline: Boolean)
@@ -645,8 +711,14 @@ class FakePhoneModel(
             needsYou = now.needsYou.filter { it.id != chat.id },
             working = listOf(chat.copy(row = chat.row.copy(needsInput = false, request = null, line = "Going on")))
                 + now.working,
-        )
+        ).withActivity()
+        searchChats(search.value.query)
     }
+
+    private fun Feed.withActivity(): Feed = copy(projects = projects.map { place ->
+        fun here(chat: FeedChat) = chat.machineId == place.machineId && chat.row.projectId == place.project.id
+        place.copy(needsYou = needsYou.count(::here), working = working.count(::here))
+    })
 
     override fun back(): Boolean
     {
@@ -741,6 +813,15 @@ class FakePhoneModel(
             updatedAt = Clock.System.now().toEpochMilliseconds(),
         )
         val currentList = _sessions.value.orEmpty()
+        state.project?.let { place ->
+            reach(place.machineId, place.machine, place.offline)
+            val row = ChatRow(newId, project.id, title, pick.harness, pick.model, updatedAt = summary.updatedAt,
+                line = firstMessage)
+            val chat = FeedChat(place.machineId, place.machine, project, row, finished = false,
+                offline = place.offline, answering = false, canChange = true)
+            feed.value = feed.value.copy(earlier = listOf(chat) + feed.value.earlier)
+            searchChats(search.value.query)
+        }
         _sessions.value = listOf(summary) + currentList
         drafts.remove(state.draftKey)
         deleteContents(demoImages)
@@ -860,6 +941,19 @@ class FakePhoneModel(
             status = "interrupted",
             meta = current.meta.copy(busy = false),
         )
+        val before = feed.value
+        val machine = machines.value.firstOrNull { it.current } ?: return
+        val chat = (before.working + before.needsYou).find {
+            it.machineId == machine.id && it.row.id == current.meta.id && it.row.projectId == current.projectId
+        } ?: return
+        val stopped = chat.copy(row = chat.row.copy(status = "interrupted", needsInput = false, request = null))
+        feed.value = before.copy(
+            needsYou = before.needsYou - chat,
+            working = before.working - chat,
+            pinned = if (stopped.row.pinned) listOf(stopped) + before.pinned else before.pinned,
+            earlier = if (stopped.row.pinned) before.earlier else listOf(stopped) + before.earlier,
+        ).withActivity()
+        searchChats(search.value.query)
     }
 
     override fun approve(runId: String, requestId: Int, decision: Decision)

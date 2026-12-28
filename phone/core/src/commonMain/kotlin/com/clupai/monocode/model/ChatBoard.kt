@@ -1,6 +1,8 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.ChatChange
 import com.clupai.monocode.core.ChatFeed
+import com.clupai.monocode.core.ChatHit
 import com.clupai.monocode.core.ChatRequest
 import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.Decision
@@ -10,6 +12,8 @@ import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MachineChats
 import com.clupai.monocode.core.PhoneRight
+import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.pinsFirst
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Every machine's chats in one list. */
@@ -28,6 +33,7 @@ data class Feed(
     val earlier: List<FeedChat> = emptyList(),
     val projects: List<FeedProject> = emptyList(),
     val machines: List<FeedMachine> = emptyList(),
+    val pinned: List<FeedChat> = emptyList(),
 )
 
 data class FeedMachine(
@@ -54,8 +60,15 @@ data class FeedChat(
     val offline: Boolean,
     /** The answer to [ChatRow.request] is on its way. */
     val answering: Boolean,
+    val canChange: Boolean,
+    val match: String? = null,
 )
 {
+    // Keep the original initializer for Swift callers that only display a row.
+    constructor(machineId: String, machine: String, project: HostProject?, row: ChatRow, finished: Boolean,
+                offline: Boolean, answering: Boolean) :
+        this(machineId, machine, project, row, finished, offline, answering, canChange = false)
+
     val id: String get() = "$machineId/${row.id}"
     /** It writes now. A machine that went off in the middle of a turn never says that the turn ended. */
     val working: Boolean get() = row.running && !offline
@@ -116,6 +129,16 @@ internal class LatestSaves(private val scope: CoroutineScope)
         }
     }
 
+    /** A patch needs the pending snapshot and any earlier patches, even when they haven't reached disk. */
+    fun patch(key: String, apply: suspend () -> Unit)
+    {
+        val before = pending[key]
+        offer(key) {
+            before?.invoke()
+            apply()
+        }
+    }
+
     /** Writes what is still waiting, without the pause between saves: the app may be closed next. */
     suspend fun flush()
     {
@@ -147,6 +170,14 @@ internal class ChatBoard(
     private val current = MutableStateFlow(Feed())
     private val saves = LatestSaves(scope)
     val state: StateFlow<Feed> = current.asStateFlow()
+    private val results = MutableStateFlow(ChatSearch())
+    val search = results.asStateFlow()
+    private var debounce: Job? = null
+    private val requests = mutableMapOf<ChatFeed, Job>()
+    private val searchedAt = mutableMapOf<ChatFeed, Long?>()
+    private val hits = mutableMapOf<ChatFeed, List<ChatHit>>()
+    /** Only for the active search. A null row means an archive that won over an in-flight hit. */
+    private val changed = mutableMapOf<String, ChatRow?>()
 
     private var entries = emptyList<Entry>()
     /** Start each watch with its saved revisions, even if the app resumed during the read. */
@@ -169,10 +200,16 @@ internal class ChatBoard(
             for (left in entries) {
                 if (next.none { it.feed === left.feed }) {
                     ready.remove(left.feed)
+                    requests.remove(left.feed)?.cancel()
+                    searchedAt.remove(left.feed)
+                    hits.remove(left.feed)
                     left.jobs.cancel()
                     left.feed.stop()
                 }
             }
+        }
+        if (entries.isEmpty()) {
+            searchChats("")
         }
         join()
     }
@@ -181,6 +218,10 @@ internal class ChatBoard(
     {
         val feed = ChatFeed(machine.client, scope, saved, listed = { rows, reconnected ->
             listed(machine, rows, reconnected)
+            // A change outside the newest hundred can advance the revision with identical feed rows.
+            if (search.value.query.isNotEmpty()) {
+                join()
+            }
         }) { offered(machine.id) }
         val jobs = scope.launch {
             if (saved == null) {
@@ -215,11 +256,16 @@ internal class ChatBoard(
     {
         running = true
         ready.forEach { it.start() }
+        if (search.value.query.isNotEmpty()) {
+            searchChats(search.value.query)
+        }
     }
 
     fun stop()
     {
         running = false
+        cancelSearch()
+        results.value = search.value.copy(searching = false)
         entries.forEach { it.feed.stop() }
     }
 
@@ -239,6 +285,15 @@ internal class ChatBoard(
     /** Null until they were read once. */
     fun projects(machineId: String): List<HostProject>? =
         entries.firstOrNull { it.machine.id == machineId }?.feed?.state?.value?.projects
+
+    fun projectRows(machineId: String, before: List<SessionSummary>?, next: List<SessionSummary>): List<SessionSummary>
+    {
+        val feed = entries.firstOrNull { it.machine.id == machineId }?.feed ?: return next
+        val rows = feed.holdPending(before.orEmpty(), next, SessionSummary::id) { item, pending ->
+            item.copy(title = pending.title, pinned = pending.pinned)
+        }
+        return if (rows === next) rows else rows.pinsFirst()
+    }
 
     fun archive(project: FeedProject)
     {
@@ -261,6 +316,157 @@ internal class ChatBoard(
                 }
             }
         }
+    }
+
+    fun change(chat: FeedChat, change: ChatChange, confirmed: () -> Unit)
+    {
+        val entry = entries.firstOrNull { it.machine.id == chat.machineId } ?: return
+        val list = entry.feed.state.value ?: return
+        val project = list.projects.find { it.id == chat.row.projectId }
+        if (!running || entry.feed.link.value != Link.Online || project?.machine?.online == false) {
+            failed("Open Clupiler on ${chat.machine} to change this chat")
+            return
+        }
+        if (!chat.canChange || PhoneRight.CHAT !in list.rights) {
+            failed("This phone is not allowed to change chats")
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                if (!entry.feed.change(chat.row, change) || entries.none { it.feed === entry.feed }) {
+                    return@launch
+                }
+                if (search.value.query.isNotEmpty()) {
+                    changed[chat.id] = change.apply(changed[chat.id] ?: chat.row)
+                    if (change is ChatChange.Rename && running && debounce == null) {
+                        // Only the machine can tell whether the transcript still supplies all the
+                        // words that used to be in the title.
+                        hits[entry.feed] = hits[entry.feed].orEmpty().map {
+                            if (it.row.id == chat.row.id) it.copy(match = null) else it
+                        }
+                        ask(entry)
+                    }
+                }
+                join()
+                confirmed()
+            } catch (error: HostError) {
+                if (entries.any { it.feed === entry.feed }) {
+                    failed(if (error is HostError.Remote && error.message in ChatFeed.UNKNOWN_METHOD) {
+                        "Update Clupiler on ${chat.machine} to do this from the phone"
+                    } else {
+                        error.message ?: "Could not change this chat"
+                    })
+                }
+            }
+        }
+    }
+
+    fun searchChats(query: String)
+    {
+        cancelSearch()
+        hits.clear()
+        changed.clear()
+        val text = searchText(query)
+        if (text.isEmpty()) {
+            results.value = ChatSearch()
+            return
+        }
+        results.value = ChatSearch(text, matchingChats(text, state.value.chats), searching = running)
+        if (!running) {
+            return
+        }
+        debounce = scope.launch {
+            delay(250)
+            debounce = null
+            entries.forEach(::ask)
+            showResults()
+        }
+    }
+
+    private fun cancelSearch()
+    {
+        debounce?.cancel()
+        debounce = null
+        requests.values.forEach { it.cancel() }
+        requests.clear()
+        searchedAt.clear()
+    }
+
+    private fun ask(entry: Entry)
+    {
+        val feed = entry.feed
+        if (feed.link.value != Link.Online || feed.outdated.value) {
+            return
+        }
+        requests.remove(feed)?.cancel()
+        searchedAt[feed] = feed.listedRevision
+        val query = search.value.query.trim()
+        val known = changed.filterKeys { it.startsWith("${entry.machine.id}/") }
+        val request = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val answer = entry.machine.client.searchChats(query)
+                if (isActive) {
+                    // The machine can rename or unpin again after our receipt. Protect only
+                    // changes made since this request began, and keep archives out of the query.
+                    for ((key, row) in known) {
+                        if (row != null && changed[key] === row) {
+                            changed.remove(key)
+                        }
+                    }
+                    hits[feed] = feed.holdPending(hits[feed].orEmpty(), answer, { it.row.id }) { hit, pending ->
+                        hit.copy(row = pending)
+                    }
+                }
+            } catch (_: HostError) {
+                // Older machines and lost connections leave local matches intact.
+            } finally {
+                if (isActive) {
+                    requests.remove(feed)
+                    showResults()
+                }
+            }
+        }
+        requests[feed] = request
+        request.start()
+    }
+
+    private fun showResults(previous: Feed? = null)
+    {
+        val query = search.value.query
+        if (query.isEmpty()) {
+            return
+        }
+        // A disappeared row may be archived, or just outside the newest hundred. Recheck that
+        // machine only. A machine that came online after the debounce gets its own turn too.
+        if (previous != null && running && debounce == null) {
+            val live = state.value.chats.mapTo(mutableSetOf()) { it.id }
+            val lost = previous.chats.filter { it.id !in live && (it.id !in changed || changed[it.id] != null) }
+                .groupBy { it.machineId }
+            for (entry in entries) {
+                val id = entry.machine.id
+                val removed = lost[id].orEmpty()
+                if (removed.isNotEmpty()) {
+                    hits[entry.feed] = hits[entry.feed].orEmpty().filterNot { hit -> removed.any { it.row.id == hit.row.id } }
+                }
+                val revised = searchedAt[entry.feed] != entry.feed.listedRevision &&
+                    (entry.feed in requests || hits[entry.feed]?.isNotEmpty() == true)
+                if (removed.isNotEmpty() || revised || previous.machines.none { it.id == id && it.link == Link.Online }) {
+                    ask(entry)
+                }
+            }
+        }
+        val remote = entries.flatMap { entry ->
+            val list = entry.feed.state.value ?: return@flatMap emptyList()
+            val projects = list.projects.associateBy { it.id }
+            hits[entry.feed].orEmpty().mapNotNull { hit ->
+                val project = projects[hit.row.projectId] ?: return@mapNotNull null
+                val key = "${entry.machine.id}/${hit.row.id}"
+                val row = if (key in changed) changed[key] ?: return@mapNotNull null else hit.row
+                entry.chat(list, project, row, hit.match)
+            }
+        }
+        results.value = ChatSearch(query, matchingChats(query, state.value.chats, remote),
+            searching = debounce != null || requests.isNotEmpty())
     }
 
     fun approve(chat: FeedChat, decision: Decision)
@@ -300,37 +506,44 @@ internal class ChatBoard(
         }
     }
 
+    fun canChange(machineId: String): Boolean =
+        PhoneRight.CHAT in entries.find { it.machine.id == machineId }?.feed?.state?.value?.rights.orEmpty()
+
+    private fun Entry.chat(list: MachineChats, project: HostProject?, row: ChatRow, match: String? = null) =
+        FeedChat(
+            machineId = machine.id,
+            machine = project?.machine?.name ?: machine.name,
+            project = project,
+            row = row,
+            finished = row.id in list.finished,
+            offline = offline || project?.machine?.online == false,
+            answering = row.request?.let { Answer("${machine.id}/${row.id}", it.key) in answers } == true,
+            canChange = PhoneRight.CHAT in list.rights,
+            match = match,
+        )
+
     private fun join()
     {
         val chats = entries.flatMap { entry ->
             val list = entry.feed.state.value ?: return@flatMap emptyList()
-            val offline = entry.offline
             val projects = list.projects.associateBy { it.id }
-            list.chats.map { row ->
-                val project = projects[row.projectId]
-                FeedChat(
-                    machineId = entry.machine.id,
-                    machine = project?.machine?.name ?: entry.machine.name,
-                    project = project,
-                    row = row,
-                    finished = row.id in list.finished,
-                    offline = offline || project?.machine?.online == false,
-                    answering = row.request?.let { Answer("${entry.machine.id}/${row.id}", it.key) in answers } == true,
-                )
-            }
+            list.chats.map { row -> entry.chat(list, projects[row.projectId], row) }
         }
         answers.entries.removeAll { (answer, arrived) ->
             arrived && chats.none { it.id == answer.chat && it.row.request?.key == answer.key }
         }
         val (needsYou, others) = chats.sortedByDescending { it.row.updatedAt }.partition { it.row.needsInput }
-        val (working, earlier) = others.partition { it.working }
+        val (working, quiet) = others.partition { it.working }
+        val (pinned, earlier) = quiet.partition { it.row.pinned }
         val place = workingOrder.withIndex().associate { (at, id) -> id to at }
         val inPlace = working.sortedBy { place[it.id] ?: -1 }
         workingOrder = inPlace.map { it.id }
         val byProject = chats.groupBy { it.machineId to it.row.projectId }
+        val previous = current.value
         current.value = Feed(
             needsYou = needsYou,
             working = inPlace,
+            pinned = pinned,
             earlier = earlier,
             projects = entries.flatMap { entry ->
                 val rights = entry.feed.state.value?.rights.orEmpty()
@@ -352,6 +565,7 @@ internal class ChatBoard(
                     it.feed.state.value != null, PhoneRight.FULL in it.feed.state.value?.rights.orEmpty())
             },
         )
+        showResults(previous)
     }
 
     private val Entry.offline: Boolean get() = feed.link.value.let { it is Link.Offline || it is Link.Unauthorized }

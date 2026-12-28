@@ -48,6 +48,7 @@ class LiveSession(
     private val connection = MutableStateFlow<Link>(Link.Connecting)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
     private val afterSync = ArrayDeque<() -> Unit>()
+    private var titleVersion = 0
     private var job: Job? = null
 
     val state: StateFlow<HostSession?> = current.asStateFlow()
@@ -72,9 +73,10 @@ class LiveSession(
                 try {
                     if (needsSync) {
                         val known = current.value?.takeIf { it.revision >= 0 }
+                        val version = titleVersion
                         val waiting = afterSync.size
                         val sync = client.sync(sessionId, known?.revision)
-                        current.value = try {
+                        val next = try {
                             applySync(known, sync)
                         } catch (_: SyncBaseMismatch) {
                             try {
@@ -83,6 +85,10 @@ class LiveSession(
                                 throw HostError.Network("Invalid snapshot from the host", error)
                             }
                         }
+                        if (version != titleVersion) {
+                            continue // A confirmed rename overtook this snapshot or delta.
+                        }
+                        current.value = next
                         needsSync = false
                         connection.value = Link.Online
                         repeat(waiting) { afterSync.removeFirst().invoke() }
@@ -144,6 +150,13 @@ class LiveSession(
     internal fun afterNextSync(done: () -> Unit)
     {
         afterSync.addLast(done)
+    }
+
+    internal fun renamed(title: String)
+    {
+        titleVersion++
+        current.value = current.value?.let { it.copy(meta = it.meta.copy(title = title)) }
+        refresh()
     }
 
     fun refresh(): Unit
@@ -235,8 +248,7 @@ class LiveSessionList(
 
     private fun visibleSessions(rows: List<SessionSummary>): List<SessionSummary>
     {
-        return rows.filterNot { it.archived }
-            .sortedWith(compareByDescending<SessionSummary> { it.pinned }.thenByDescending { it.updatedAt })
+        return rows.filterNot { it.archived }.pinsFirst()
     }
 }
 

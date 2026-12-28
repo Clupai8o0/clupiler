@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,18 +57,19 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FileLink
 import com.clupai.monocode.model.FilesModel
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.ReplyKey
 import com.clupai.monocode.model.Screen
+import com.clupai.monocode.model.projectChat
 import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.ui.Type.semibold
 
@@ -105,6 +105,8 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val projects by model.projects.collectAsState()
     val machines by model.machines.collectAsState()
     val feed by model.feed.collectAsState()
+    val results by model.search.collectAsState()
+    val summaries by model.sessions.collectAsState()
     val pending by model.pendingReplies.collectAsState()
     val haptics = LocalHapticFeedback.current
     val machine = machines.firstOrNull { it.current }
@@ -144,6 +146,16 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
 
     val folder = session?.let { open -> project?.let(open.meta::folder) }
     val place = workPlace(feed.projects, machine?.id, chat.projectId, folder)
+    val row = remember(feed, results, summaries, machine, chat, meta?.title, meta?.harness) {
+        val here = feed.projects.find { it.machineId == machine?.id && it.project.id == chat.projectId }
+        (feed.rows() + results.chats).firstOrNull {
+            it.machineId == machine?.id && it.row.id == chat.sessionId && it.row.projectId == chat.projectId
+        } ?: here?.let {
+            val summary = summaries?.find { it.id == chat.sessionId && it.projectId == chat.projectId }
+                ?: SessionSummary(chat.sessionId, chat.projectId, meta?.title ?: chat.title, meta?.harness.orEmpty())
+            model.projectChat(it, summary)
+        }
+    }
     ChatPage(model, chat, place, queue.rows.isNotEmpty() || jobs.isNotEmpty(), meta?.pendingQuestion != null) { composer ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
@@ -151,12 +163,18 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             subtitle = listOfNotNull(project?.displayName, project?.machine?.name ?: hostName).joinToString(" · "),
             running = working && away == null,
         ) {
-            if (place != null) {
-                FolderMenu(place.rights, terminal = {
-                    if (model.shows(chat)) {
-                        ui.openTerminal(place)
+            if (place != null || row?.canChange == true) {
+                ChatMenu(model, row, folderItems = { dismiss ->
+                    if (place != null) {
+                        FolderItems(place.rights, dismiss, terminal = {
+                            if (model.shows(chat)) {
+                                ui.openTerminal(place)
+                            }
+                        }) { part -> ui.openFolder(chat, place, part) }
                     }
-                }) { part -> ui.openFolder(chat, place, part) }
+                }) { show, _ ->
+                    IconTap(R.drawable.ic_more, "More", "chat-more", checkNotNull(show))
+                }
             }
         }
         if (link == Link.Unauthorized) {
@@ -291,9 +309,8 @@ private fun ChatLayout(waiting: Boolean, question: Boolean, modifier: Modifier, 
 
 /** What the chat works on. */
 @Composable
-private fun FolderMenu(rights: ProjectRights, terminal: () -> Unit, open: (FolderPart) -> Unit)
+private fun FolderItems(rights: ProjectRights, dismiss: () -> Unit, terminal: () -> Unit, open: (FolderPart) -> Unit)
 {
-    var menu by remember { mutableStateOf(false) }
     val rows = buildList {
         if (rights.files) {
             add(Triple("Changes", R.drawable.ic_changes, { open(FolderPart.Changes) }))
@@ -303,26 +320,15 @@ private fun FolderMenu(rights: ProjectRights, terminal: () -> Unit, open: (Folde
             add(Triple("Terminal", R.drawable.ic_terminal, terminal))
         }
     }
-    Box {
-        IconTap(R.drawable.ic_more, "More", "chat-more", { menu = true })
-        DropdownMenu(
-            menu,
-            onDismissRequest = { menu = false },
-            Modifier.semantics { testTagsAsResourceId = true },
-            shape = Mono.FieldShape,
-            containerColor = Mono.SurfaceRaised,
-        ) {
-            for ((name, icon, go) in rows) {
-                DropdownMenuItem(
-                    text = { Text(name, style = Type.Subheadline) },
-                    onClick = {
-                        menu = false
-                        go()
-                    },
-                    leadingIcon = { MonoIcon(icon, 20.dp) },
-                )
-            }
-        }
+    for ((name, icon, go) in rows) {
+        DropdownMenuItem(
+            text = { Text(name, style = Type.Subheadline) },
+            onClick = {
+                dismiss()
+                go()
+            },
+            leadingIcon = { MonoIcon(icon, 20.dp) },
+        )
     }
 }
 

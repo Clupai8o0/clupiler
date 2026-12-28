@@ -44,7 +44,11 @@ class ChatFeed(
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
     private var job: Job? = null
     private var archiveVersion = 0
+    private var listedBoot: String? = null
+    internal var listedRevision: Long? = null
+        private set
     private val archiving = mutableSetOf<String>()
+    private val changing = mutableMapOf<String, ChatRow>()
     /** The chat on screen: whatever happens in it is seen. */
     private var open: String? = null
 
@@ -78,9 +82,11 @@ class ChatFeed(
                         val version = archiveVersion
                         val answer = client.chats(current.value?.chats.orEmpty().associate { it.id to it.revision })
                         if (version != archiveVersion) {
-                            continue // An older reply must not put a confirmed archive back in the cache.
+                            continue // An older reply must not undo a confirmed change.
                         }
                         val next = merge(current.value, answer)
+                        listedBoot = answer.bootId
+                        listedRevision = answer.listRevision
                         current.value = next
                         listed(next.projects, connection.value != Link.Online || answer.bootId != bootId)
                         bootId = answer.bootId
@@ -168,6 +174,45 @@ class ChatFeed(
         }
     }
 
+    /** A project or a search can also supply a chat outside the newest hundred. */
+    internal suspend fun change(row: ChatRow, change: ChatChange): Boolean
+    {
+        if (row.id in changing) {
+            return false
+        }
+        changing[row.id] = row
+        try {
+            // Before phone receipts, sessions.update was the desktop method. It could archive and
+            // stop a running chat. A relay may have supplied an environment id without a description.
+            val host = client.description?.takeIf { it.boot == null || it.boot.bootId == listedBoot } ?: client.describe()
+            if ("sessions.update" !in host.capabilities && "chats.search" !in host.capabilities) {
+                throw HostError.Remote("Unsupported host method")
+            }
+            if (job?.isActive != true || link.value != Link.Online) {
+                throw HostError.Network("Can't reach the host")
+            }
+            client.updateChat(row, change)
+            archiveVersion++
+            current.update { before ->
+                before ?: return@update null
+                val rows = before.chats.mapNotNullTo(mutableListOf()) { if (it.id == row.id) change.apply(it) else it }
+                // A pin can promote a search-only chat into the feed, even if the refresh fails.
+                if (change is ChatChange.Pin && change.pinned && rows.none { it.id == row.id } &&
+                    before.projects.any { it.id == row.projectId }) {
+                    rows.add(row.copy(pinned = true))
+                }
+                before.copy(
+                    chats = rows,
+                    finished = if (change == ChatChange.Archive) before.finished - row.id else before.finished,
+                )
+            }
+            return true
+        } finally {
+            changing.remove(row.id)
+            refresh()
+        }
+    }
+
     /** The chat on screen, or null when none of this machine's is. */
     fun show(chatId: String?)
     {
@@ -177,11 +222,37 @@ class ChatFeed(
         }
     }
 
+    /** A window can publish before the phone has its receipt. Hold that chat in place on
+     * every list, including a search or a project opened while the change is in flight. */
+    internal fun <T : Any> holdPending(
+        before: List<T>,
+        next: List<T>,
+        id: (T) -> String,
+        firstSeen: (T, ChatRow) -> T? = { _, _ -> null },
+    ): List<T>
+    {
+        if (changing.isEmpty()) {
+            return next
+        }
+        val held = before.withIndex().filter { id(it.value) in changing }
+        val rows = next.mapNotNullTo(mutableListOf()) { item ->
+            val pending = changing[id(item)] ?: return@mapNotNullTo item
+            if (held.any { id(it.value) == pending.id }) null else firstSeen(item, pending)
+        }
+        for ((index, item) in held) {
+            rows.add(minOf(index, rows.size), item)
+        }
+        return rows
+    }
+
     private fun merge(before: MachineChats?, answer: ChatsAnswer): MachineChats
     {
         val had = before?.chats.orEmpty().associateBy { it.id }
         val fresh = answer.chats.associateBy { it.id }
-        val chats = answer.ids.mapNotNull { fresh[it] ?: had[it] }
+        val previous = if (changing.isEmpty()) emptyList() else before?.chats.orEmpty().filter { row ->
+            answer.projects.any { it.id == row.projectId }
+        }
+        val chats = holdPending(previous, answer.ids.mapNotNull { fresh[it] ?: had[it] }, ChatRow::id)
         val finished = chats.filter {
             it.id != open && !it.running && (had[it.id]?.running == true || it.id in before?.finished.orEmpty())
         }

@@ -58,7 +58,8 @@ struct ChatScreen: View {
                 ChatFileSheet(files: files)
             }
         }
-        .modifier(ChatBar(header: state.header, projectID: state.chat.projectId, placeChanged: state.placeChanged))
+        .modifier(ChatBar(header: state.header, chat: state.chat, placeChanged: state.placeChanged))
+        .modifier(ChatActions(model: state.model))
         .task { await state.collect() }
         .task {
             for await ticked in state.composer.picks.ticked {
@@ -120,44 +121,90 @@ private final class ChatHeader: ObservableObject {
 private struct ChatBar: ViewModifier {
     @EnvironmentObject private var state: AppState
     @ObservedObject var header: ChatHeader
-    let projectID: String
+    let chat: ScreenChat
     let placeChanged: (WorkPlace?) -> Void
 
     func body(content: Content) -> some View
     {
-        let project = state.projects?.first { $0.id == projectID }
+        let project = state.projects?.first { $0.id == chat.projectId }
         let place = [project?.displayName, project?.machine?.name ?? state.hostName].compactMap { $0 }
-        let folder = header.place(in: state, projectID: projectID)
+        let folder = header.place(in: state, projectID: chat.projectId)
         // A machine that went off in the middle of a turn never says that the turn ended.
         let away = state.link is LinkOffline || project?.machine?.online == false
-        content.pageBar(title: header.title, subtitle: place.joined(separator: " · "), running: header.working && !away,
+        let title = header.session == nil ? (state.screen as? ScreenChat)?.title : nil
+        content.pageBar(title: title.map { DisplayNames.sessionTitle($0, harness: "") } ?? header.title,
+                        subtitle: place.joined(separator: " · "), running: header.working && !away,
                         depth: state.chatDepth) {
-            if let folder {
-                menu(folder)
-            }
+            ChatMore(chat: chat, session: header.session, place: folder)
         }
         .onChange(of: folder) { _, next in placeChanged(next) }
     }
+}
 
-    private func menu(_ place: WorkPlace) -> some View
+extension ScreenChat {
+    /// A rename can take an older chat out of the search that opened it.
+    func menuRow(in state: AppState, feed: Feed, session: SessionMeta?) -> FeedChat?
     {
-        Menu {
-            if place.rights.files {
-                Button("Changes", systemImage: "plusminus") { state.open(.folder(place, .changes)) }
-                Button("Files", systemImage: "folder") { state.open(.folder(place, .files)) }
-            }
-            if place.rights.terminal {
-                Button("Terminal", systemImage: "terminal") { state.open(.terminal(place)) }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(Mono.text)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+        guard let current = state.screen as? ScreenChat, matches(current),
+              let machine = state.machines.first(where: \.current)?.id else { return nil }
+        func here(_ item: FeedChat) -> Bool
+        {
+            item.machineId == machine && item.row.projectId == projectId && item.row.id == sessionId
         }
-        .accessibilityLabel("More")
-        .accessibilityIdentifier("chat-more")
+        let rows = feed.chatRows
+        if let row = rows.first(where: here) { return row }
+        let results = state.search.value.chats
+        if let hit = results.first(where: here) { return hit }
+        guard let project = feed.projects.first(where: { $0.machineId == machine && $0.project.id == projectId })
+        else { return nil }
+        let source = state.openedRow.flatMap { here($0) ? $0 : nil }
+        let allowed = rows.canChangeChats(on: machine) ?? results.canChangeChats(on: machine) ?? source?.canChange ?? false
+        if state.chatDepth == 2, let summary = state.sessions?.first(where: { $0.projectId == projectId && $0.id == sessionId }) {
+            return project.chat(summary, canChange: allowed)
+        }
+        guard allowed else { return nil }
+        let previous = source?.row
+        let row = MonoCore.ChatRow(id: sessionId, projectId: projectId, title: session?.title ?? current.title,
+                                   harness: session?.harness ?? previous?.harness ?? "", model: session?.model ?? previous?.model,
+                                   status: previous?.status ?? "idle", revision: previous?.revision ?? 0, runId: previous?.runId,
+                                   updatedAt: previous?.updatedAt ?? 0, pinned: previous?.pinned ?? false,
+                                   needsInput: false, draft: false, runtimeMode: session?.runtimeMode, line: "", request: nil)
+        return project.chat(row, canChange: allowed)
+    }
+}
+
+/// Keep feed and search updates out of the transcript and composer.
+private struct ChatMore: View {
+    @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var board: FeedState
+    @Environment(ChatEdits.self) private var edits
+    let chat: ScreenChat
+    let session: SessionMeta?
+    let place: WorkPlace?
+
+    var body: some View {
+        let row = chat.menuRow(in: state, feed: board.feed, session: session)
+        let items = ChatMenuItems(row, edits: edits)
+        if place != nil || items != nil {
+            Menu {
+                if let items { items }
+                if let place, place.rights.files {
+                    Button("Changes", systemImage: "plusminus") { state.open(.folder(place, .changes)) }
+                    Button("Files", systemImage: "folder") { state.open(.folder(place, .files)) }
+                }
+                if let place, place.rights.terminal {
+                    Button("Terminal", systemImage: "terminal") { state.open(.terminal(place)) }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Mono.text)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("chat-more")
+        }
     }
 }
 
@@ -201,7 +248,7 @@ private final class ChatState: ObservableObject {
     @Published private(set) var files: Held<FilesModel, FilesState>?
     private var filePlace: WorkPlace?
 
-    var isCurrent: Bool { model.screen.value as? ScreenChat == chat }
+    var isCurrent: Bool { chat.matches(model.screen.value) }
 
     init(chat: ScreenChat, model: any PhoneModel, tap: Speed?)
     {

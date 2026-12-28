@@ -5,11 +5,13 @@ import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.ChatsAnswer
 import com.clupai.monocode.core.DESCRIPTOR
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.DiskCache
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
+import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MODEL_CATALOG
 import com.clupai.monocode.core.MachineChats
@@ -18,6 +20,7 @@ import com.clupai.monocode.core.ProjectLook
 import com.clupai.monocode.core.TEST_PNG
 import com.clupai.monocode.core.sha256
 import com.clupai.monocode.core.RUNTIME_MODES
+import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.params
 import com.clupai.monocode.core.relay.RelayPairing
@@ -44,6 +47,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -113,6 +117,12 @@ class ChatsFirstTest
         @Volatile var look: ProjectLook? = null
         @Volatile var iconAnswer = result("""{"data":"$TEST_PNG"}""")
         @Volatile var holdIcon: CountDownLatch? = null
+        @Volatile var rights = setOf("chat")
+        @Volatile var capabilities = listOf("chats.list", "chats.search", "sessions.update")
+        @Volatile var holdList: CountDownLatch? = null
+        @Volatile var updateAnswer = result("""{"ok":true}""")
+        @Volatile var summaries: List<SessionSummary>? = null
+        @Volatile var searchAnswer: (String) -> String = { """{"error":"Unsupported host method"}""" }
 
         init {
             server.dispatcher = object : Dispatcher() {
@@ -130,12 +140,19 @@ class ChatsFirstTest
                     }
                     val answer = when (method) {
                         "environment.describe" ->
-                            result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name"))
+                            result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name")
+                                .replace("[\"sessions\"]", HostJson.encodeToString(capabilities)))
                         "chats.list" -> result(HostJson.encodeToString(ChatsAnswer(
                             "boot-1", revision,
                             if (empty) emptyList() else listOf(HostProject(project, "/$name", title, look = look)),
-                            rows.map { it.id }, rows, codes.isNotEmpty(),
-                        )))
+                            rows.map { it.id }, rows, codes.isNotEmpty(), rights,
+                        ))).also { holdList?.await(5, TimeUnit.SECONDS) }
+                        "sessions.update" -> {
+                            hold?.await(5, TimeUnit.SECONDS)
+                            updateAnswer
+                        }
+                        "chats.search" -> searchAnswer(params.getValue("query").jsonPrimitive.content)
+                        "sessions.list" -> summaries?.let { result(HostJson.encodeToString(it)) } ?: """{"error":"not here"}"""
                         "projects.icon" -> {
                             holdIcon?.await(5, TimeUnit.SECONDS)
                             iconAnswer
@@ -217,16 +234,19 @@ class ChatsFirstTest
 
     private fun model() = RealPhoneModel(store, folder.root.path, "Phone", chatsFirst = true)
 
-    private fun all(feed: Feed) = feed.needsYou + feed.working + feed.earlier
+    private fun all(feed: Feed) = feed.chats
 
     private fun chat(phone: RealPhoneModel, id: String) = all(phone.feed.value).firstOrNull { it.row.id == id }
 
     /** anvil: a1 waiting, a2 working, a3 idle. birch: b1 working, b2 idle. birch is on screen. */
-    private fun withTwo(check: suspend (RealPhoneModel, Machine, Machine) -> Unit) = runBlocking {
+    private fun withTwo(oldFirst: Boolean = false, check: suspend (RealPhoneModel, Machine, Machine) -> Unit) = runBlocking {
         Dispatchers.setMain(main)
         try {
             Machine("anvil").use { first ->
                 Machine("birch").use { second ->
+                    if (oldFirst) {
+                        first.capabilities = listOf("chats.list")
+                    }
                     first.rows = listOf(
                         first.row("a1", 10, request = ask),
                         first.row("a2", 30, "running"),
@@ -394,6 +414,18 @@ class ChatsFirstTest
         assertEquals(listOf(1, 3), saved)
     }
 
+    @Test fun twoChatReceiptsPatchTheLastPendingProjectSnapshotInOrder() = runTest {
+        val saves = LatestSaves(backgroundScope)
+        var saved = ""
+        saves.offer("list") { saved = "old" }
+        runCurrent()
+        saves.offer("list") { saved = "live" }
+        saves.patch("list") { saved += " rename" }
+        saves.patch("list") { saved += " pin" }
+        saves.flush()
+        assertEquals("live rename pin", saved)
+    }
+
     @Test fun continuousChangesSaveTheLatestListEverySecondAndOnceAfterTheyStop() = runTest {
         val ids = (1..11).map { it.toString() }
         val saved = mutableListOf<Pair<Long, Set<String>>>()
@@ -460,6 +492,297 @@ class ChatsFirstTest
         phone.refresh()
         awaitIo { chat(phone, "a4") != null }
         assertEquals(listOf("a4") + before, ids(phone.feed.value.working))
+    }
+
+    @Test fun updatesWaitForOneReceiptPerChatAndWinAgainstOldLists() = withTwo { phone, first, second ->
+        val commandIds = mutableSetOf<String>()
+        suspend fun change(field: String, value: JsonPrimitive, action: (FeedChat) -> Unit, expected: ChatRow?)
+        {
+            val before = chat(phone, "a3")!!
+            val stale = CountDownLatch(1)
+            val receipt = CountDownLatch(1)
+            val lists = first.count("chats.list")
+            first.holdList = stale
+            phone.refresh()
+            awaitIo { first.count("chats.list") > lists }
+            first.hold = receipt
+            action(before)
+            phone.renameChat(before, "Must wait")
+            awaitIo { first.count("sessions.update") > commandIds.size }
+            val request = first.asked.last { it.first == "sessions.update" }.second
+            assertEquals(setOf("commandId", "sessionId", "projectId", field), request.keys)
+            assertEquals(JsonPrimitive("a3"), request["sessionId"])
+            assertEquals(JsonPrimitive(first.project), request["projectId"])
+            assertEquals(value, request[field])
+            val id = request.getValue("commandId").jsonPrimitive.content
+            assertTrue(id.isNotBlank() && commandIds.add(id))
+            assertEquals(before, chat(phone, "a3"))
+            receipt.countDown()
+            awaitIo { chat(phone, "a3")?.row == expected }
+            // The fresh list is held too, so a regression to the stale row can't hide behind it.
+            val fresh = CountDownLatch(1)
+            first.holdList = fresh
+            first.rows = first.rows.filterNot { it.id == "a3" } + listOfNotNull(expected)
+            stale.countDown()
+            awaitIo { first.count("chats.list") >= lists + 2 }
+            assertEquals(expected, chat(phone, "a3")?.row)
+            val watches = first.count("sessions.watch")
+            first.holdList = null
+            fresh.countDown()
+            awaitIo { first.count("sessions.watch") > watches }
+            assertEquals(commandIds.size, first.count("sessions.update"))
+            assertEquals(0, second.count("sessions.update"))
+        }
+        val renamed = chat(phone, "a3")!!.row.copy(title = "Trip")
+        change("title", JsonPrimitive("Trip"), { phone.renameChat(it, "  Trip ") }, renamed)
+        change("pinned", JsonPrimitive(true), { phone.pinChat(it, true) }, renamed.copy(pinned = true))
+        assertEquals(listOf("a3"), ids(phone.feed.value.pinned))
+        assertEquals(listOf("b2"), ids(phone.feed.value.earlier))
+        change("pinned", JsonPrimitive(false), { phone.pinChat(it, false) }, renamed)
+        change("archived", JsonPrimitive(true), phone::archiveChat, null)
+        assertNull(phone.notice.value)
+    }
+
+    @Test fun aPinFromOutsideTheFeedWaitsForItsReceiptEvenIfTheWindowPublishesFirst() = withTwo { phone, first, _ ->
+        val old = first.row("old", 1)
+        first.searchAnswer = { result("""{"chats":[${HostJson.encodeToString(old)}]}""") }
+        phone.searchChats("old")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { !phone.search.value.searching }
+        val receipt = CountDownLatch(1)
+        first.hold = receipt
+        phone.pinChat(phone.search.value.chats.single(), true)
+        awaitIo { first.count("sessions.update") == 1 }
+        val pinned = old.copy(pinned = true)
+        first.searchAnswer = { result("""{"chats":[${HostJson.encodeToString(pinned)}]}""") }
+        first.rows = first.rows + pinned + first.row("marker", 60)
+        first.revision++
+        phone.refresh()
+        awaitIo { chat(phone, "marker") != null && first.count("chats.search") == 2 && !phone.search.value.searching }
+        assertNull(chat(phone, "old"))
+        assertFalse(phone.search.value.chats.single().row.pinned)
+        val cached = SessionSummary("old", first.project, old.title, updatedAt = 1, pinned = true)
+        val other = SessionSummary("other", first.project, "Other", updatedAt = 2)
+        val cache = DiskCache(File(folder.root, project(phone, first.name).machineId).path)
+        cache.putSessions(first.project, listOf(cached, other))
+        first.summaries = listOf(cached, other.copy(title = "Refreshed"))
+        phone.openProject(project(phone, first.name))
+        assertEquals(listOf(other, cached.copy(pinned = false)), phone.sessions.value)
+        awaitIo { phone.sessions.value?.firstOrNull()?.title == "Refreshed" }
+        assertEquals(cached.copy(pinned = false), phone.sessions.value!!.last())
+        first.down = true
+        receipt.countDown()
+        awaitIo { ids(phone.feed.value.pinned) == listOf("old") }
+        assertTrue(phone.search.value.chats.single().row.pinned)
+        assertEquals(cached, phone.sessions.value!!.first())
+        awaitIo { chat(phone, "old")?.offline == true }
+    }
+
+    @Test fun aReopenedProjectAndCachedTranscriptIncludeQueuedReceipts() = withTwo { phone, first, _ ->
+        val chat = chat(phone, "a3")!!
+        val cache = DiskCache(File(folder.root, chat.machineId).path)
+        cache.putSessions(first.project, listOf(SessionSummary("a3", first.project, chat.row.title)))
+        cache.putSession(HostSession(SessionMeta("a3", chat.row.title), emptyList(), first.project, 1, null, "idle", 1))
+        first.rows = first.rows.map { if (it.id == "a3") it.copy(title = "New") else it }
+        phone.renameChat(chat, "New")
+        awaitIo { cache.session("a3")?.meta?.title == "New" && cache.sessions(first.project)?.single()?.title == "New" }
+        val renamed = chat(phone, "a3")!!
+        phone.openChat(renamed)
+        assertEquals("New", phone.session.value?.meta?.title)
+        phone.back()
+        first.rows = first.rows.filterNot { it.id == "a3" }
+        phone.archiveChat(renamed)
+        awaitIo { chat(phone, "a3") == null }
+        // The previous list write still owns its one-second slot.
+        assertEquals(1, cache.sessions(first.project)?.size)
+        first.down = true
+        phone.openProject(project(phone, first.name))
+        assertEquals(emptyList<SessionSummary>(), phone.sessions.value)
+        main.scheduler.advanceTimeBy(1_001)
+        awaitIo { cache.sessions(first.project)?.isEmpty() == true }
+    }
+
+    @Test fun busyAndWaitingPinsStayInTheirOwnSectionsAndRightsFollowTheMachine() = withTwo { phone, first, second ->
+        first.rows = first.rows.map { it.copy(pinned = true) }
+        second.rights = emptySet()
+        phone.refresh()
+        awaitIo { phone.feed.value.pinned.isNotEmpty() && chat(phone, "b1")?.canChange == false }
+        val feed = phone.feed.value
+        assertEquals(listOf("a1"), ids(feed.needsYou))
+        assertEquals(setOf("a2", "b1"), ids(feed.working).toSet())
+        assertEquals(listOf("a3"), ids(feed.pinned))
+        assertEquals(listOf("b2"), ids(feed.earlier))
+        assertTrue(chat(phone, "a1")!!.canChange)
+        phone.archiveChat(chat(phone, "b2")!!)
+        assertEquals(0, second.count("sessions.update"))
+    }
+
+    @Test fun aLegacyDesktopUpdateIsNeverSentEvenForAnEngineChat() = withTwo(oldFirst = true) { phone, first, _ ->
+        val running = chat(phone, "a2")!!
+        phone.archiveChat(running)
+        awaitIo { phone.notice.value != null }
+        assertEquals("Update Clupiler on anvil to do this from the phone", phone.notice.value)
+        assertEquals(0, first.count("sessions.update"))
+        assertEquals(running, chat(phone, "a2"))
+    }
+
+    @Test fun oldMachineOfflineAndRefusedUpdatesKeepTheChat() = withTwo { phone, first, _ ->
+        val original = chat(phone, "a3")!!
+        val update = "Update Clupiler on anvil to do this from the phone"
+        val busy = "This chat is still running. Stop it first"
+        for (message in listOf("Unsupported host method", "This can only be done on the computer", busy, null)) {
+            first.updateAnswer = if (message == null) result("""{"ok":false}""") else """{"error":"$message"}"""
+            phone.dismissNotice()
+            phone.archiveChat(original)
+            awaitIo { phone.notice.value != null }
+            assertEquals(when (message) {
+                busy -> busy
+                null -> "Could not change this chat"
+                else -> update
+            }, phone.notice.value)
+            assertEquals(original, chat(phone, "a3"))
+        }
+        first.down = true
+        phone.refresh()
+        awaitIo { chat(phone, "a3")?.offline == true }
+        phone.pinChat(original, true)
+        assertEquals("Open Clupiler on anvil to change this chat", phone.notice.value)
+        phone.searchChats("anvil")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { !phone.search.value.searching }
+        assertEquals(0, first.count("chats.search"))
+        assertEquals(3, phone.search.value.chats.size)
+        first.down = false
+        phone.refresh()
+        awaitIo { chat(phone, "a3")?.offline == false }
+        assertEquals(4, first.count("sessions.update"))
+    }
+
+    @Test fun localWordsThenDebouncedMachinesWithLiveRowsAndNoDuplicates() = withTwo { phone, first, second ->
+        first.rows = first.rows.map { if (it.id == "a3") it.copy(line = "Planning a TRIP") else it }
+        phone.refresh()
+        awaitIo { chat(phone, "a3")?.row?.line != "" }
+        phone.searchChats("anvil trip")
+        assertEquals(listOf("a3"), ids(phone.search.value.chats))
+        main.scheduler.advanceTimeBy(249)
+        phone.searchChats(" Trip ")
+        assertTrue(phone.search.value.searching)
+        main.scheduler.advanceTimeBy(249)
+        main.scheduler.runCurrent()
+        assertEquals(0, first.count("chats.search") + second.count("chats.search"))
+        first.searchAnswer = {
+            result("""{"chats":[
+                {"id":"a3","projectId":"p-anvil","title":"stale","updatedAt":200,"match":"Trip in text"},
+                {"id":"old","projectId":"p-anvil","title":"Trip plan","updatedAt":1},
+                {"id":"old","projectId":"p-anvil","title":"Trip plan","updatedAt":1}
+            ]}""")
+        }
+        second.searchAnswer = {
+            result("""{"chats":[{"id":"old","projectId":"p-birch","title":"Notes","updatedAt":70,"match":"Trip"}]}""")
+        }
+        main.scheduler.advanceTimeBy(1)
+        awaitIo { !phone.search.value.searching }
+        for (machine in listOf(first, second)) {
+            val request = machine.asked.single { it.first == "chats.search" }.second
+            assertEquals(JsonPrimitive("Trip"), request["query"])
+        }
+        val rows = phone.search.value.chats
+        assertEquals(listOf("old", "old", "a3"), ids(rows))
+        assertEquals(3, rows.distinctBy { it.id }.size)
+        assertEquals("Trip in text", rows.last().match)
+        assertEquals("Chat a3", rows.last().row.title)
+        assertTrue(rows.first().canChange)
+        val earlierAnswer = first.searchAnswer
+        first.searchAnswer = { earlierAnswer(it).replace("Trip plan", "Trip abroad") }
+        phone.renameChat(rows.first(), "Trip abroad")
+        awaitIo { phone.search.value.chats.first().row.title == "Trip abroad" && !phone.search.value.searching }
+        first.searchAnswer = { earlierAnswer(it).replace("Trip plan", "Trip by train") }
+        first.revision++
+        first.rows = first.rows.map { if (it.id == "a3") it.copy(title = "Fresh") else it }
+        phone.refresh()
+        awaitIo { phone.search.value.chats.first().row.title == "Trip by train" }
+        assertEquals("Fresh", phone.search.value.chats.last().row.title)
+        val renamed = phone.search.value.chats.first()
+        phone.openChat(renamed)
+        phone.archiveChat(renamed)
+        awaitIo { phone.screen.value == Screen.Chats }
+        assertEquals(rows.drop(1).map { it.id }, phone.search.value.chats.map { it.id })
+        assertEquals(JsonPrimitive("old"), first.asked.last { it.first == "sessions.update" }.second["sessionId"])
+        phone.searchChats("   ")
+        assertEquals(ChatSearch(), phone.search.value)
+    }
+
+    @Test fun aReconnectedMachineJoinsASearchAndADesktopArchiveDropsTheHit() = withTwo { phone, first, second ->
+        first.down = true
+        phone.refresh()
+        awaitIo { chat(phone, "a3")?.offline == true }
+        val older = """{"id":"node:mac:old","projectId":"p-anvil","title":"Trip"}"""
+        val recent = """{"id":"a3","projectId":"p-anvil","match":"A trip"}"""
+        first.searchAnswer = { result("""{"chats":[$older,$recent]}""") }
+        phone.searchChats("trip")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { !phone.search.value.searching }
+        assertTrue(phone.search.value.chats.isEmpty())
+        first.down = false
+        phone.refresh()
+        awaitIo { phone.search.value.chats.size == 2 }
+        first.searchAnswer = { result("""{"chats":[$older]}""") }
+        first.rows = first.rows.filterNot { it.id == "a3" }
+        phone.refresh()
+        awaitIo { first.count("chats.search") == 2 && !phone.search.value.searching }
+        assertEquals(listOf("node:mac:old"), ids(phone.search.value.chats))
+        first.searchAnswer = { result("""{"chats":[]}""") }
+        first.revision++
+        phone.refresh()
+        awaitIo { phone.search.value.chats.isEmpty() && !phone.search.value.searching }
+        assertEquals(3, first.count("chats.search"))
+        assertEquals(1, second.count("chats.search"))
+    }
+
+    @Test fun aRenameCanRemoveOneOfTheWordsOfATranscriptHit() = withTwo { phone, first, _ ->
+        val hit = """{"id":"old","projectId":"p-anvil","title":"Garden","match":"Basil"}"""
+        first.searchAnswer = { result("""{"chats":[$hit]}""") }
+        phone.searchChats("garden basil")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { !phone.search.value.searching }
+        first.searchAnswer = { result("""{"chats":[]}""") }
+        phone.renameChat(phone.search.value.chats.single(), "Kitchen")
+        awaitIo { first.count("chats.search") == 2 && !phone.search.value.searching }
+        assertTrue(phone.search.value.chats.isEmpty())
+    }
+
+    @Test fun cancelledSearchAndAResponseAfterArchivingCannotRestoreRows() = withTwo { phone, first, second ->
+        val old = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        val next = CountDownLatch(1)
+        first.searchAnswer = { query ->
+            if (query == "old") {
+                old.await(5, TimeUnit.SECONDS)
+                result("""{"chats":[{"id":"wrong","projectId":"p-anvil","title":"old a3","match":"old a3"}]}""")
+                    .also { answered.countDown() }
+            } else {
+                next.await(5, TimeUnit.SECONDS)
+                result("""{"chats":[{"id":"a3","projectId":"p-anvil","title":"Chat a3"}]}""")
+            }
+        }
+        phone.searchChats("old")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { first.count("chats.search") == 1 }
+        phone.searchChats("a3")
+        main.scheduler.advanceTimeBy(250)
+        awaitIo { first.count("chats.search") == 2 }
+        assertEquals(listOf("a3"), ids(phone.search.value.chats))
+        val chat = chat(phone, "a3")!!
+        first.rows = first.rows.filterNot { it.id == "a3" }
+        phone.archiveChat(chat)
+        awaitIo { phone.search.value.chats.isEmpty() }
+        next.countDown()
+        awaitIo { !phone.search.value.searching }
+        old.countDown()
+        awaitIo { answered.count == 0L && second.count("chats.search") >= 1 }
+        main.scheduler.runCurrent()
+        assertEquals(ChatSearch("a3"), phone.search.value)
+        assertNull(phone.notice.value)
     }
 
     @Test fun anApprovalGoesToItsOwnMachineOnceAndCountsUntilTheChatStopsAsking() = withTwo { phone, first, second ->

@@ -70,7 +70,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     }
 
     private var current: Bool {
-        model.screen.value as? ScreenChat == chat && model.picks(sessionId: chat.sessionId) === picks
+        chat.matches(model.screen.value) && model.picks(sessionId: chat.sessionId) === picks
     }
 
     func update(session meta: SessionMeta?, modelName: String, working: Bool, runID: String?)

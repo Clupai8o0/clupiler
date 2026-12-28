@@ -36,7 +36,7 @@ internal fun demoFeed(now: Long): Feed
         row: ChatRow,
         finished: Boolean = false,
     ) = FeedChat(machine, NAMES.getValue(machine), project, row.copy(projectId = project.id), finished,
-        offline = machine == "pi", answering = false)
+        offline = machine == "pi", answering = false, canChange = true)
 
     val needsYou = listOf(
         chat("mac", monocode, ChatRow(

@@ -18,6 +18,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -29,15 +32,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.R
 import com.clupai.monocode.core.ChatRequest
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.Link
@@ -89,10 +97,13 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
 {
     val model = ui.model
     val feed by model.feed.collectAsState()
+    val search by model.search.collectAsState()
+    val prompt = rememberChatPrompt(model)
     val now = rememberMinute()
     // Coming back from a chat slides this page in too.
     val cards = remember { CardGuard(opening = true) }
-    val standing = machineNotes(feed.machines) + feed.needsYou.map { it.standing }
+    val standing = if (search.query.isEmpty()) machineNotes(feed.machines) + feed.needsYou.map { it.standing }
+        else emptyList()
     SideEffect { cards.seen(standing) }
     Refreshable(model, Modifier.fillMaxSize()) {
         LazyColumn(
@@ -103,18 +114,39 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
             item("title") {
                 PageTitle("Chats") { MachineDots(feed.machines, ui::openMachines) }
             }
+            item("search") { ChatSearchField(search.query, model::searchChats) }
+            if (search.query.isNotEmpty()) {
+                items(search.chats, key = { "result/${it.id}" }, contentType = { "chat" }) { chat ->
+                    FeedChatRow(chat, now, showsProject = true, ui, prompt)
+                }
+                if (search.searching) {
+                    item("searching") {
+                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Spinner(20.dp, Mono.TextMuted)
+                        }
+                    }
+                } else if (search.chats.isEmpty()) {
+                    item("no-results") {
+                        Text("No chats match \"${search.query.trim()}\"",
+                            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp).testTag("chat-search-empty"),
+                            color = Mono.TextMuted, style = Type.Subheadline, textAlign = TextAlign.Center)
+                    }
+                }
+                return@LazyColumn
+            }
             items(machineNotes(feed.machines), key = { "note/$it" }) { note -> NoteCard(note, ui::openMachines) }
             if (feed.needsYou.isNotEmpty()) {
                 item("Needs you") { SectionTitle("Needs you") }
                 items(feed.needsYou, key = { "Needs you/${it.id}" }, contentType = { "card" }) { chat ->
-                    NeedCard(chat, model, { cards.settled }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                    NeedCard(chat, model, prompt, { cards.settled }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                         ui.openChat(chat)
                     }
                 }
             }
-            chats("Working", feed.working, now, ui)
-            chats("Earlier", feed.earlier, now, ui)
-            if (feed.needsYou.isEmpty() && feed.working.isEmpty() && feed.earlier.isEmpty()) {
+            chats("Working", feed.working, now, ui, prompt)
+            chats("Pinned", feed.pinned, now, ui, prompt)
+            chats("Earlier", feed.earlier, now, ui, prompt)
+            if (feed.needsYou.isEmpty() && feed.working.isEmpty() && feed.pinned.isEmpty() && feed.earlier.isEmpty()) {
                 item("nothing") { NoChats(feed) }
             }
         }
@@ -122,14 +154,50 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
 }
 
 /** With one key for a chat in two sections, a chat that went from one to the other could keep its old place. */
-private fun LazyListScope.chats(section: String, chats: List<FeedChat>, now: Long, ui: PhoneUi)
+private fun LazyListScope.chats(section: String, chats: List<FeedChat>, now: Long, ui: PhoneUi, prompt: ChatPrompt)
 {
     if (chats.isEmpty()) {
         return
     }
     item(section) { SectionTitle(section) }
     items(chats, key = { "$section/${it.id}" }, contentType = { "chat" }) { chat ->
-        FeedChatRow(chat, now, showsProject = true) { ui.openChat(chat) }
+        FeedChatRow(chat, now, showsProject = true, ui, prompt)
+    }
+}
+
+@Composable
+private fun ChatSearchField(query: String, search: (String) -> Unit)
+{
+    val focus = LocalFocusManager.current
+    BasicTextField(
+        value = query,
+        onValueChange = search,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("chat-search")
+            .semantics { contentDescription = "Search chats" },
+        textStyle = Type.Body.copy(color = Mono.Text),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        singleLine = true,
+        cursorBrush = SolidColor(Mono.Accent),
+    ) { field ->
+        Row(
+            Modifier.panel(Mono.FieldShape).heightIn(min = 50.dp).padding(start = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MonoIcon(R.drawable.ic_search, 20.dp, tint = Mono.TextMuted)
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text("Search chats", Modifier.clearAndSetSemantics {}, color = Mono.TextMuted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                field()
+            }
+            if (query.isNotEmpty()) {
+                IconTap(R.drawable.ic_close, "Clear search", "chat-search-clear", { search("") },
+                    size = 18.dp, tint = Mono.TextMuted)
+            }
+        }
     }
 }
 
@@ -222,23 +290,24 @@ internal fun moreText(request: ChatRequest): String? = when {
 
 /** One chat that waits, with its answer right there. */
 @Composable
-fun NeedCard(chat: FeedChat, model: PhoneModel, settled: () -> Boolean, modifier: Modifier = Modifier, open: () -> Unit)
+internal fun NeedCard(
+    chat: FeedChat, model: PhoneModel, prompt: ChatPrompt, settled: () -> Boolean, modifier: Modifier = Modifier, open: () -> Unit,
+)
 {
     Column(
         modifier.fillMaxWidth().testTag("need-card-${chat.row.id}").panel(Mono.CardShape).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier.fillMaxWidth().testTag("need-open-${chat.row.id}").tap(label = "Open the chat", onClick = open)
-                .semantics { contentDescription = "${chat.title}, ${chat.place}" },
-        ) {
+        ChatMenu(model, chat, prompt) { show, actions ->
             Row(
-                Modifier.clearAndSetSemantics {},
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("need-open-${chat.row.id}")
+                    .tap(label = "Open the chat", onClick = open, onLongClick = show).then(actions)
+                    .semantics { contentDescription = "${chat.title}, ${chat.place}" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ProjectMascot(chat.project, 40.dp)
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).clearAndSetSemantics {}) {
                     Text(chat.title, style = Type.Headline, maxLines = if (largeText) 4 else 2, overflow = TextOverflow.Ellipsis)
                     Text(chat.place, color = Mono.TextMuted, style = Type.Footnote, maxLines = if (largeText) 3 else 1,
                         overflow = TextOverflow.Ellipsis)

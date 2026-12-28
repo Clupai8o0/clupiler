@@ -4,45 +4,141 @@ import SwiftUI
 struct ChatsScreen: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var board: FeedState
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                PageTitle(text: "Chats") {
+                    MachineDots(machines: board.feed.machines, open: state.openMachines)
+                }
+                ChatSearchField()
+                TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                    ChatList(now: timeline.date)
+                }
+            }
+            .padding(.bottom, 12)
+        }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.immediately)
+        .refreshable { [state] in await state.refresh() }
+        .accessibilityIdentifier("chats-list")
+        .modifier(ChatActions(model: state.model))
+    }
+}
+
+private struct ChatSearchField: View {
+    @EnvironmentObject private var state: AppState
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Mono.textMuted)
+                .accessibilityHidden(true)
+            TextField("Search chats", text: Binding(
+                get: { state.search.value.query }, set: state.searchChats
+            ))
+            .focused($focused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.search)
+            .onSubmit { focused = false }
+            .frame(minHeight: 44)
+            .accessibilityLabel("Search chats")
+            .accessibilityIdentifier("chat-search")
+            if !state.search.value.query.isEmpty {
+                Button {
+                    state.searchChats("")
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Mono.textMuted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+                .accessibilityIdentifier("chat-search-clear")
+            }
+        }
+        .font(.body)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .background(Mono.surface, in: .mono(Mono.radiusField))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .onChange(of: state.tab) { focused = false }
+        .onDisappear { focused = false }
+    }
+}
+
+private struct ChatList: View {
+    @EnvironmentObject private var state: AppState
+    let now: Date
+
+    var body: some View {
+        let search = state.search.value
+        if search.query.isEmpty {
+            ChatSections(now: now)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(search.chats, id: \.id) { chat in
+                    FeedChatRow(chat: chat, now: now, showsProject: true) { state.open(chat) }
+                        .onAppear(perform: state.firstChatAppeared)
+                }
+                if search.searching {
+                    ProgressView()
+                        .accessibilityLabel("Searching chats")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                } else if search.chats.isEmpty {
+                    Text(verbatim: "No chats match \"\(search.query)\"")
+                        .font(.subheadline)
+                        .foregroundStyle(Mono.textMuted)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 32)
+                        .padding(.top, 60)
+                        .accessibilityIdentifier("chat-search-empty")
+                }
+            }
+        }
+    }
+}
+
+private struct ChatSections: View {
+    @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var board: FeedState
     @LocalState private var cards = AnswerGuard()
+    let now: Date
 
     var body: some View {
         let feed = board.feed
-        let empty = feed.needsYou.isEmpty && feed.working.isEmpty && feed.earlier.isEmpty
-        TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    PageTitle(text: "Chats") {
-                        MachineDots(machines: feed.machines, open: state.openMachines)
-                    }
-                    ForEach(MachineNote.notes(for: feed.machines), id: \.self) { note in
-                        NoteCard(text: note, open: state.openMachines)
-                    }
-                    if !feed.needsYou.isEmpty {
-                        SectionTitle(text: "Needs you")
-                        VStack(spacing: 12) {
-                            ForEach(feed.needsYou, id: \.id) { chat in
-                                NeedCard(chat: chat, model: state.model, settled: { cards.settled }) { state.open(chat) }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .onAppear(perform: state.firstChatAppeared)
-                    }
-                    rows("Working", feed.working, now: timeline.date)
-                    rows("Earlier", feed.earlier, now: timeline.date)
-                    if empty {
-                        nothing(feed)
+        let notes = MachineNote.notes(for: feed.machines)
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(notes, id: \.self) { note in
+                NoteCard(text: note, open: state.openMachines)
+            }
+            if !feed.needsYou.isEmpty {
+                SectionTitle(text: "Needs you")
+                VStack(spacing: 12) {
+                    ForEach(feed.needsYou, id: \.id) { chat in
+                        NeedCard(chat: chat, model: state.model, settled: { cards.settled }) { state.open(chat) }
                     }
                 }
-                .padding(.bottom, 12)
+                .padding(.horizontal, 16)
+                .onAppear(perform: state.firstChatAppeared)
+            }
+            rows("Working", feed.working, now: now)
+            rows("Pinned", feed.pinned, now: now)
+            rows("Earlier", feed.earlier, now: now)
+            if feed.needsYou.isEmpty && feed.working.isEmpty && feed.pinned.isEmpty && feed.earlier.isEmpty {
+                nothing(feed)
             }
         }
-        .scrollIndicators(.hidden)
-        .onChange(of: MachineNote.notes(for: feed.machines) + feed.needsYou.map(\.standing)) {
+        .onChange(of: notes + feed.needsYou.map(\.standing), initial: true) {
             cards.moved()
         }
-        .refreshable { [state] in await state.refresh() }
-        .accessibilityIdentifier("chats-list")
     }
 
     @ViewBuilder private func rows(_ title: String, _ chats: [FeedChat], now: Date) -> some View
@@ -212,15 +308,23 @@ struct NeedCard: View {
                     }
                     .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
+                    if chat.row.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption)
+                            .foregroundStyle(Mono.textMuted)
+                    }
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(ChatButtonStyle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(chat.title), \(chat.place)")
+            .accessibilityValue(chat.row.pinned ? "Pinned" : "")
             .accessibilityHint("Opens the chat")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("need-open-\(chat.row.id)")
+            .modifier(ChatRowMenu(chat: chat))
             asked
             if chat.offline {
                 Text(verbatim: "\(chat.machine) can't be reached, so this can't be answered now.")

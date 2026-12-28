@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.HostProject
-import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FeedChat
 import com.clupai.monocode.model.sessionDisplayTitle
 import java.time.Instant
@@ -89,8 +88,9 @@ sealed interface ChatMark
 private fun awayText(machine: String): String = "$machine can't be reached"
 
 /** What a row says under the chat's title. */
-internal fun rowLine(chat: FeedChat, showsProject: Boolean): String
+internal fun rowLine(chat: FeedChat, showsProject: Boolean, modelName: String? = null): String
 {
+    chat.match.nonBlank()?.let { return it }
     val row = chat.row
     return when {
         row.needsInput -> row.request?.let { it.question?.prompt.nonBlank() ?: it.title.nonBlank() } ?: "Needs you"
@@ -99,58 +99,39 @@ internal fun rowLine(chat: FeedChat, showsProject: Boolean): String
         row.draft -> "Draft"
         row.status == "interrupted" -> "Stopped"
         showsProject -> chat.place
+        modelName != null -> modelName
         else -> agentName(row.harness)
     }
 }
 
 @Composable
-fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, open: () -> Unit)
+internal fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, ui: PhoneUi, prompt: ChatPrompt, older: Boolean = false)
 {
     val row = chat.row
-    ChatLine(
-        title = chat.title,
-        line = rowLine(chat, showsProject),
-        mark = when {
-            row.needsInput -> ChatMark.NeedsYou
-            chat.working -> ChatMark.Working
-            else -> ChatMark.Agent(row.harness)
-        },
-        // A chat that works was always changed just now.
-        age = if (chat.working && !row.needsInput) null else chatAge(row.updatedAt, now),
-        finished = chat.finished,
-        project = chat.project,
-        showsProject = showsProject,
-        tag = "chat-row-${row.id}",
-        open = open,
-    )
-}
-
-/** [away] is the name of its machine while that can't be reached. */
-@Composable
-fun OlderChatRow(summary: SessionSummary, away: String?, modelName: () -> String, now: Long, open: () -> Unit)
-{
-    val running = summary.status == "running"
-    ChatLine(
-        title = sessionDisplayTitle(summary.title, summary.harness),
-        line = when {
-            summary.needsInput -> "Needs you"
-            running && away != null -> awayText(away)
-            summary.draft -> "Draft"
-            summary.status == "interrupted" -> "Stopped"
-            else -> modelName()
-        },
-        mark = when {
-            summary.needsInput -> ChatMark.NeedsYou
-            running && away == null -> ChatMark.Working
-            else -> ChatMark.Agent(summary.harness)
-        },
-        age = chatAge(summary.updatedAt, now),
-        finished = false,
-        project = null,
-        showsProject = false,
-        tag = "chat-row-${summary.id}",
-        open = open,
-    )
+    val open = remember(ui, chat) { { ui.openChat(chat) } }
+    ChatMenu(ui.model, chat, prompt) { show, actions ->
+        ChatLine(
+            title = chat.title,
+            line = rowLine(chat, showsProject, if (older) {
+                ui.model.modelDisplayName(row.projectId, row.harness, row.model)
+            } else {
+                null
+            }),
+            mark = when {
+                row.needsInput -> ChatMark.NeedsYou
+                chat.working -> ChatMark.Working
+                else -> ChatMark.Agent(row.harness)
+            },
+            age = if (chat.working && !row.needsInput && !older) null else chatAge(row.updatedAt, now),
+            finished = chat.finished,
+            project = remember(chat.project) { chat.project },
+            showsProject = showsProject,
+            tag = "chat-row-${row.id}",
+            open = open,
+            menu = show,
+            actions = actions,
+        )
+    }
 }
 
 /** Takes plain values only, so a row whose chat didn't change isn't drawn again when the list is. */
@@ -165,6 +146,8 @@ private fun ChatLine(
     showsProject: Boolean,
     tag: String,
     open: () -> Unit,
+    menu: (() -> Unit)?,
+    actions: Modifier,
 )
 {
     val lines = if (largeText) 2 else 1
@@ -176,7 +159,7 @@ private fun ChatLine(
     val spoken = listOfNotNull(title, state, line.takeIf { it != state }, age, "New".takeIf { finished }).joinToString(", ")
     Box(
         Modifier.fillMaxWidth().testTag(tag)
-            .rowTap(onClick = open)
+            .rowTap(onClick = open, onLongClick = menu).then(actions)
             .semantics { contentDescription = spoken }
             .heightIn(min = 68.dp)
             .padding(horizontal = 20.dp, vertical = 8.dp),
