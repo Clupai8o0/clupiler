@@ -188,7 +188,7 @@ function parentheses(text: string) {
 
 // Spaces in a link or code span belong to the name. Compare the entire destination.
 function inMessage(text: string, path: string, quoted = false): boolean {
-  if (!text.includes(path) && !/%|~\/|\b[a-z]:\\/i.test(text)) {
+  if (!text.includes(path) && !text.includes(spelled(path)) && !/%|~\/|\b[a-z]:\\/i.test(text)) {
     return false;
   }
   const spans = /(?<![\w./~-])!?\[[^[\]\r\n]*\]\(|(?<!\S)\((?=file:\/\/|[/~.%])|\x60[^\x60\r\n]*\x60|<[^<>\r\n]*>|(?<!\w)(?:"[^"\r\n]*"|'[^'\r\n]*')/gi;

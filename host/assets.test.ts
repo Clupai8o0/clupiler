@@ -7,10 +7,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Block } from "../src/features/sessions/model/session";
 import { readHostAsset } from "./assets";
 
+const home = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:os", async (original) => {
+  const os = await original<typeof import("node:os")>();
+  return { ...os, homedir: () => home.path || os.homedir() };
+});
+
 const missing = "This file isn't on the computer any more";
 const png = Buffer.from("89504e470d0a1a0a", "hex");
 const roots: string[] = [];
 afterEach(() => {
+  home.path = "";
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -235,17 +242,13 @@ it.skipIf(process.platform === "win32")("knows a file in the home folder by both
   const { directory, linked } = setup();
   const path = join(directory, "shot.png");
   writeFileSync(path, png);
-  vi.stubEnv("HOME", directory);
-  try {
-    for (const text of ["[view](~/shot.png)", "Saved `~/shot.png`", "See ~/shot.png."]) {
-      expect((await linked(path, text)).path).toBe(path);
-      expect((await linked("~/shot.png", text)).path).toBe(path);
-    }
-    expect((await linked("~/shot.png", path)).path).toBe(path);
-    await expect(linked(path, "~/other/shot.png")).rejects.toThrow(missing);
-  } finally {
-    vi.unstubAllEnvs();
+  home.path = directory;
+  for (const text of ["[view](~/shot.png)", "Saved `~/shot.png`", "See ~/shot.png."]) {
+    expect((await linked(path, text)).path).toBe(path);
+    expect((await linked("~/shot.png", text)).path).toBe(path);
   }
+  expect((await linked("~/shot.png", path)).path).toBe(path);
+  await expect(linked(path, "~/other/shot.png")).rejects.toThrow(missing);
 });
 
 it("recognizes raw and encoded links, and authorizes the spelling that was sent", async () => {
