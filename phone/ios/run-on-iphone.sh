@@ -1,6 +1,7 @@
 #!/bin/sh
 # Release build of the iPhone app, on the one iPhone connected to this Mac.
-#   ./run-on-iphone.sh build     build and sign only; touches no phone
+#   ./run-on-iphone.sh build     build and sign only; touches no phone. Xcode's Apple account gets the app's
+#                                IDs and capabilities (push) if they are missing there
 #   ./run-on-iphone.sh install   build, install and open it
 #   ./run-on-iphone.sh pair      open it with a new pairing for the engine on another machine of yours:
 #                                MACHINE_SSH is its ssh name, MACHINE_URL the https address its engine is reached at
@@ -45,7 +46,7 @@ build()
     /opt/homebrew/bin/xcodegen generate --quiet
     xcodebuild -quiet -project MonoCode.xcodeproj -scheme MonoCode -configuration Release \
         -destination "generic/platform=iOS" -derivedDataPath "$PWD/build/device" \
-        DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic "$@" build
+        -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic "$@" build
     echo "built $APP"
 }
 
@@ -84,7 +85,7 @@ speed)
         --environment-variables '{"OS_ACTIVITY_DT_MODE":"enable"}' "$BUNDLE" 2>&1 | grep --line-buffered -o "speed .*"
     ;;
 *)
-    sed -n '2,9p' "$0"
+    sed -n '2,10p' "$0"
     exit 1
     ;;
 esac
