@@ -998,15 +998,17 @@ function GeneralPage({
     loadTabAnimationsEnabled,
   );
   const [closeToTray, setCloseToTray] = useState(loadCloseToTray);
+  const [quickComposerEnabled, setQuickComposerEnabled] = useState(
+    loadQuickComposerEnabled,
+  );
   useSyncedPreferences(() => {
     setFileTabMode(loadFileTabMode());
     setFormatOnSave(loadFormatOnSave());
     setDiffViewer(loadDiffViewer());
     setTabAnimationsEnabled(loadTabAnimationsEnabled());
+    setCloseToTray(loadCloseToTray());
+    setQuickComposerEnabled(loadQuickComposerEnabled());
   });
-  const [quickComposerEnabled, setQuickComposerEnabled] = useState(
-    loadQuickComposerEnabled,
-  );
   const [quickComposerError, setQuickComposerError] = useState<string | null>(
     null,
   );
@@ -1186,6 +1188,7 @@ function ChatPage() {
   );
   useSyncedPreferences(() => {
     setTranscriptLayout(loadTranscriptLayout());
+    setTranscriptAnchor(loadTranscriptAnchor());
     setFollowUpBehavior(loadFollowUpBehavior());
     setModelControls(loadModelControls());
     setComposerRunner(loadComposerRunner());
@@ -2130,6 +2133,7 @@ function useAppearanceSettings(
     setSolidTheme(loadSolidTheme());
     setSolidPalette(loadSolidPalette());
     setShowExcludedFiles(loadShowExcludedFiles());
+    setChatBackgroundPath(loadChatBackgroundPath());
     setChatBackgroundEmptyOpacity(loadChatBackgroundEmptyOpacity());
     setChatBackgroundSessionOpacity(loadChatBackgroundSessionOpacity());
     setChatBackgroundScope(loadChatBackgroundScope());
@@ -3112,6 +3116,10 @@ function ShortcutEditor({
 function QuickComposerShortcutEditor() {
   const [shortcut, setShortcut] = useState(loadQuickComposerShortcut);
   const [enabled, setEnabled] = useState(loadQuickComposerEnabled);
+  useSyncedPreferences(() => {
+    setShortcut(loadQuickComposerShortcut());
+    setEnabled(loadQuickComposerEnabled());
+  });
   const apply = async (next: string) => {
     if (!isGlobalShortcut(next))
       throw new Error("Quick Composer needs ⌘ or Ctrl as a global hotkey");
@@ -3278,6 +3286,10 @@ function ProvidersPage({
   const [claudeHooks, setClaudeHooks] = useState(loadClaudeHooks);
   const [idleAgentLimit, setIdleAgentLimit] =
     useState<IdleAgentLimit>(loadIdleAgentLimit);
+  useSyncedPreferences(() => {
+    setClaudeHooks(loadClaudeHooks());
+    setIdleAgentLimit(loadIdleAgentLimit());
+  });
 
   const onClaudeHooks = (next: boolean) => {
     saveClaudeHooks(next);
@@ -3775,6 +3787,7 @@ function ArchivePage({
   onDeleteProject?: (path: string) => void;
 }) {
   const [filters, setFilters] = useState(loadSessionSidebarFilters);
+  useSyncedPreferences(() => setFilters(loadSessionSidebarFilters()));
   const [deleting, setDeleting] = useState<ArchivedProject | null>(null);
   const archivedProjects = useArchivedProjects();
   const archived = useMemo(

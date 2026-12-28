@@ -283,6 +283,16 @@ describe("links to one folder", () => {
     }
   });
 
+  it("makes it private when the folder's own rule says nothing about that", async () => {
+    const at = async (own: OperatorPolicy["projects"][string]) =>
+      operatorProject(
+        await withCanonicalPaths({ version: 1, clientFolders: [], projects: { "/a": { client: true }, "/real": own } }, disk),
+        "/real",
+      );
+    expect(await at({ verifyCommand: "make" })).toMatchObject({ client: true, verifyCommand: "make" });
+    expect((await at({ client: false })).client).toBe(false);
+  });
+
   it("opens a private folder only by the folder's own rule, in any letter case", async () => {
     const at = async (key: string) =>
       operatorProject(
@@ -463,12 +473,12 @@ describe("rules on the folder a project links to", () => {
     { operator: false },
     { models: { plan: [{ harness: "claude" as const, model: "claude:sonnet-5" }] } },
   ])("keeps a project private when its first rule of its own is %j", async (change) => {
-    // Only a link to /real was made private; /real follows it until it has a rule.
+    // Only a link to /real was made private; /real follows it, with or without a rule.
     const before = rules({ "/link": { client: true } });
     const isClient = (policy: OperatorPolicy) => operatorProjectClient(policy, "/real", real);
     expect(await isClient(before)).toBe(true);
     const after = await withProjectAccess(before, "/real", change, real);
-    expect(after.projects["/real"]).toEqual({ ...change, client: true });
+    expect(after.projects["/real"]).toEqual(change);
     expect(await isClient(after)).toBe(true);
   });
 
@@ -542,6 +552,14 @@ describe("rules on the folder a project links to", () => {
     const on = await withProjectAccess(twice, "/code/app", { operator: true }, disk);
     expect(await operatorProjectOn(on, "/code/app", disk)).toBe(true);
     expect(await operatorProjectOn(on, "/code/App", disk)).toBe(true);
+  });
+
+  it("switches a linked project on without giving the folder its check command", async () => {
+    const before = rules({ "/link": { verifyCommand: "npm test" }, "/real": { operator: false } });
+    const on = await withProjectAccess(before, "/link", { operator: true }, real);
+    expect(await operatorProjectOn(on, "/link", real)).toBe(true);
+    expect(await operatorVerifyCommand(on, "/link", real)).toBe("npm test");
+    expect(await operatorVerifyCommand(on, "/real", real)).toBeUndefined();
   });
 
   it("switches off only the project asked for", async () => {
@@ -627,6 +645,7 @@ describe("rules on the folder a project links to", () => {
             if (!opened && all.get(beside)!.private) expect(now.private, told).toBe(true);
             if (!("operator" in change) && !all.get(beside)!.operator) expect(now.operator, told).toBe(false);
             if (opened && beside === "/real") expect(now.private, told).toBe(false);
+            if (!("verifyCommand" in change)) expect(now.verifyCommand, told).toBe(all.get(beside)!.verifyCommand);
             expect(await walled(after, beside), told).toBe(now.private);
           }
         }

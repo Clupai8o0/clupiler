@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OperatorPolicy } from "../../agent-app/model/operatorPolicy";
 import { saveOperatorPolicy } from "../../agent-app/data/operatorPolicyStore";
+import { clearFeatureSwitchTestOverride, forceAllFeaturesOn } from "../../switches/model/featureSwitches";
 import { ModelRolesSettings, ProjectModelRoles } from "./ModelRolesSettings";
 
 const store = vi.hoisted(() => ({
@@ -151,6 +152,33 @@ describe("ModelRolesSettings", () => {
     await flush();
     expect(keep.value).toBe("50");
     expect(saveOperatorPolicy).not.toHaveBeenCalled();
+  });
+
+  it("leaves agents that are switched off out of the reserve list", async () => {
+    store.policy = {
+      ...store.policy!,
+      routing: { burn: { enabled: true, hours: 36, minLeft: 10 }, pace: true, reserve: { hermes: { keep: 20 } } },
+    };
+    const listed = () => ({
+      add: [...container.querySelectorAll('select[aria-label="Add to reserve"] option')].map((node) => node.textContent),
+      kept: !!container.querySelector('input[aria-label="Keep Hermes Agent in reserve"]'),
+    });
+    try {
+      forceAllFeaturesOn(true);
+      await render();
+      expect(listed().kept).toBe(true);
+      expect(listed().add).toContain("Devin");
+      act(() => root.render(null));
+      forceAllFeaturesOn(false);
+      await render();
+      expect(listed().kept).toBe(false);
+      expect(listed().add).not.toContain("Devin");
+      expect(listed().add).toContain("Codex");
+      // Switched off is not removed: its reserve is still in the file.
+      expect(saveOperatorPolicy).not.toHaveBeenCalled();
+    } finally {
+      clearFeatureSwitchTestOverride();
+    }
   });
 
   it("saves clamped usage numbers only on Enter or blur", async () => {

@@ -39,6 +39,7 @@ import {
 import { modelsFor } from "../../sessions/model/models";
 import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
+import { isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
 import { Group, Row, Toggle } from "./settingsControls";
 
 function errorText(error: unknown): string {
@@ -138,8 +139,10 @@ function Usage({
       else next[harness] = { keep };
       return { ...saved, reserve: next };
     });
-  const addable = HARNESSES.filter((h) => !reserve[h]);
-  const live = HARNESSES.filter((h) => isHarnessAvailable(h) && !stateOf(h).unknown);
+  // An agent that is off is not listed, but keeps its reserve for later.
+  const agents = HARNESSES.filter(isHarnessFeatureEnabled);
+  const addable = agents.filter((h) => !reserve[h]);
+  const live = agents.filter((h) => isHarnessAvailable(h) && !stateOf(h).unknown);
   const burnLabel = "Use up a plan before it resets";
   const paceLabel = "Balance by pace";
 
@@ -184,7 +187,7 @@ function Usage({
           <option value="" disabled>Add…</option>
           {addable.map((h) => <option key={h} value={h}>{HARNESS_TITLE[h]}</option>)}
         </select>
-        {HARNESSES.map((h) => reserve[h] && (
+        {agents.map((h) => reserve[h] && (
           <div key={h} className="flex w-full items-center justify-end gap-2 text-[12px] text-content">
             <HarnessIcon harness={h} className="size-3.5 shrink-0 text-content/65" />
             {HARNESS_TITLE[h]}

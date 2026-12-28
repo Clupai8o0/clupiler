@@ -824,6 +824,20 @@ mod tests {
             .unwrap();
             assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], "off");
         }
+
+        // The folder's own rule only outranks a link when it is about privacy.
+        let real = crate::operator_policy::operator_path_canonical(link("a"));
+        for (own, learn) in [
+            (json!({"verifyCommand": "make"}), "off"),
+            (json!({"client": false}), "read"),
+        ] {
+            std::fs::write(
+                dir.0.join("operator-policy.json"),
+                json!({"projects": {link("a"): {"client": true}, real.clone(): own}}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], learn);
+        }
     }
 
     #[test]

@@ -56,9 +56,10 @@ impl Policy {
         if self.version.unwrap_or(1) != 1 || projects.iter().any(|p| self.is_client(p)) {
             return true;
         }
-        // As withCanonicalPaths does: a folder's own rule wins, also when only
-        // its letter case differs. A link marked private makes the folder behind
-        // it private, and one marked "not private" does not open it.
+        // As withCanonicalPaths does: what a folder's own rule says about
+        // privacy wins, also when only its letter case differs. A link marked
+        // private makes the folder behind it private, and one marked "not
+        // private" does not open it.
         let mut links = Vec::new();
         for (path, rule) in self.projects.clone() {
             let real = key(&operator_path_canonical(path.clone()));
@@ -68,9 +69,14 @@ impl Policy {
                 links.push((real, rule));
             }
         }
-        let own: Vec<String> = self.projects.keys().cloned().collect();
+        let said: Vec<String> = self
+            .projects
+            .iter()
+            .filter(|(_, rule)| rule.client.is_some())
+            .map(|(path, _)| path.clone())
+            .collect();
         for (real, rule) in links {
-            if own.contains(&real) {
+            if said.contains(&real) {
                 continue;
             }
             let twin = self.projects.entry(real).or_insert(Rule { client: None });

@@ -1463,6 +1463,25 @@ describe("a switch on the General page", () => {
   });
 });
 
+describe("switches on the other pages", () => {
+  it.each([
+    ["general", "Close to tray", "monocode.closeToTray"],
+    ["chat", "Anchor prompts to top", "monocode.transcriptAnchor"],
+    ["providers", "Claude Code hooks", "monocode.claudeHooks"],
+  ] as const)("%s: %s follows a change saved in another window", async (page, label, key) => {
+    await render(page);
+    const on = () =>
+      container.querySelector(`[role="switch"][aria-label="${label}"]`)?.getAttribute("aria-checked");
+    const before = on();
+    expect(["true", "false"]).toContain(before);
+    act(() => {
+      localStorage.setItem(key, before === "true" ? "0" : "1");
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(on()).toBe(before === "true" ? "false" : "true");
+  });
+});
+
 describe("a feature switched off and on again", () => {
   it("follows its usual setting again", async () => {
     clearFeatureSwitchTestOverride();

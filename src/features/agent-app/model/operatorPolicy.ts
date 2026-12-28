@@ -377,9 +377,10 @@ function expandedPolicy(
     projects[key] ??= policy.projects[keys[index]];
     return [];
   });
-  const own = new Set(Object.keys(projects));
+  // Only what the folder's own rule says about privacy outranks a link.
+  const said = new Set(Object.keys(projects).filter((key) => projects[key].client !== undefined));
   for (const { key, from } of links) {
-    if (own.has(key)) continue;
+    if (said.has(key)) continue;
     const { client, ...rule } = policy.projects[from];
     // With several links, one marked private is enough.
     projects[key] ??= rule;
@@ -596,12 +597,21 @@ export async function withProjectAccess(
   }
 
   // Other paths to this folder that are private now, and have to stay so.
+  const linked = await linkedRuleKeys(policy, path, canonical);
   const besides: string[] = [];
   if (!opening) {
-    for (const other of new Set([pathKey(real), ...(await linkedRuleKeys(policy, path, canonical))])) {
+    for (const other of new Set([pathKey(real), ...linked])) {
       if (other !== pathKey(path) && (await isPrivate(policy, other))) besides.push(other);
     }
   }
+
+  // Even an empty rule says "no command" to the folder's other paths. Without
+  // it they would take up the command of the next rule in line.
+  const holdsBack = (at: string) =>
+    !!policy.projects[at] &&
+    linked.some((other) => other !== at && policy.projects[other].verifyCommand);
+  const says = (rule: OperatorProjectRule) =>
+    Object.values(rule).some((value) => value !== undefined);
 
   const wanted = await access(policy);
   // The rule `ruleFor` reads: one kept only under another letter case is
@@ -631,14 +641,14 @@ export async function withProjectAccess(
       const now = await access(next);
       let opened = false;
       for (const other of besides) opened ||= !(await isPrivate(next, other));
-      if (sameAccess(now, wanted) && !opened) return next;
+      if (sameAccess(now, wanted) && !opened && (says(rule) || !holdsBack(key))) return next;
       const spelled = { ...rule };
       // Said here, "private" reaches the other paths to this folder too.
       if (now.client !== wanted.client || opened) spelled.client = wanted.client;
       if (now.operator !== wanted.operator) spelled.operator = wanted.operator;
       if (now.verifyCommand !== wanted.verifyCommand) spelled.verifyCommand = wanted.verifyCommand;
       // "No command" and "the usual models" only hold in a rule that says something.
-      if (!Object.values(spelled).some((value) => value !== undefined)) spelled.operator = wanted.operator;
+      if (!says(spelled)) spelled.operator = wanted.operator;
       if (sameAccess(spelled, rule)) return null;
       rule = spelled;
     }
@@ -650,12 +660,14 @@ export async function withProjectAccess(
   // Another rule for the same folder still decides, so that one changes too.
   let others = policy;
   if ("operator" in change && change.operator) {
-    for (const other of await linkedRuleKeys(policy, path, canonical)) {
+    for (const other of linked) {
       const rule = others.projects[other];
       if (other === key || rule.operator !== false) continue;
       const cleared = { ...rule, operator: undefined };
-      const dropped = await settle(withRuleAt(others, other, cleared));
-      if (dropped) return dropped;
+      if (says(cleared) || !holdsBack(other)) {
+        const dropped = await settle(withRuleAt(others, other, cleared));
+        if (dropped) return dropped;
+      }
       others = withRuleAt(others, other, { ...cleared, operator: true });
       const kept = await settle(others);
       if (kept) return kept;
