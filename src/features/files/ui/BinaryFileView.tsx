@@ -14,6 +14,10 @@ import {
   Plus,
   RotateCcw,
 } from "../../../shared/ui/icons";
+import {
+  FullScreenButton,
+  FullScreenSurface,
+} from "../../../shared/ui/FullScreenSurface";
 import { ExplorerMenu } from "./ExplorerMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { copyText } from "../../../platform/tauri/clipboard";
@@ -174,6 +178,7 @@ export function BinaryFileView({ path, cwd, visible = true }: Props) {
       url={state.url}
       size={state.size}
       mime={state.mime}
+      visible={visible}
     />
   );
 }
@@ -194,6 +199,7 @@ function VideoView({
   onRetry: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [full, setFull] = useState(false);
   const [metadata, setMetadata] = useState<{
     width: number;
     height: number;
@@ -251,7 +257,12 @@ function VideoView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <FullScreenSurface
+      name={basename(path)}
+      visible={visible}
+      full={full}
+      onClose={() => setFull(false)}
+    >
       <div className="flex min-h-0 flex-1 items-center justify-center bg-black/80 p-4">
         <video
           ref={videoRef}
@@ -289,8 +300,12 @@ function VideoView({
         ) : null}
         <span className="tabular-nums">{formatFileSize(size)}</span>
         <span className="uppercase">{basename(path).split(".").pop()}</span>
+        <FullScreenButton
+          className="ml-auto size-5 rounded"
+          onClick={() => setFull(true)}
+        />
       </footer>
-    </div>
+    </FullScreenSurface>
   );
 }
 
@@ -299,17 +314,21 @@ function ImageView({
   url,
   size,
   mime,
+  visible,
 }: {
   path: string;
   url: string;
   size: number;
   mime: string;
+  visible: boolean;
 }) {
+  const [full, setFull] = useState(false);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [zoom, setZoomState] = useState<Zoom>("fit");
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [copied, setCopied] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const ownsZoom = visible && (hovered || full);
   const copiedTimer = useRef<number | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -396,10 +415,9 @@ function ImageView({
     return () => scroller.removeEventListener("wheel", onWheel);
   }, [currentScale, zoomAt]);
 
-  // While the pointer is over the preview, pinches and the zoom keys act on
-  // the image instead of the app.
+  // Full screen keeps the zoom shortcuts even before the pointer moves.
   useEffect(() => {
-    if (!hovered) return;
+    if (!ownsZoom) return;
     const release = claimTrackpadMagnify((delta) =>
       zoomAtPointer(currentScale() * (1 + delta)),
     );
@@ -421,7 +439,7 @@ function ImageView({
       release();
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [hovered, currentScale, setZoom, zoomAtCenter, zoomAtPointer]);
+  }, [ownsZoom, currentScale, setZoom, zoomAtCenter, zoomAtPointer]);
 
   useEffect(
     () => () => {
@@ -447,9 +465,15 @@ function ImageView({
   }, [path]);
 
   return (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      data-image-zoom={hovered ? "" : undefined}
+    <FullScreenSurface
+      name={basename(path)}
+      visible={visible}
+      full={full}
+      onClose={() => {
+        setMenu(null);
+        setFull(false);
+      }}
+      data-image-zoom={ownsZoom ? "" : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => {
         setHovered(false);
@@ -547,6 +571,7 @@ function ImageView({
         >
           <Plus className="size-3" strokeWidth={1.75} />
         </ZoomButton>
+        <FullScreenButton onClick={() => setFull(true)} />
       </footer>
       {menu ? (
         <ExplorerMenu
@@ -566,7 +591,7 @@ function ImageView({
           onClose={() => setMenu(null)}
         />
       ) : null}
-    </div>
+    </FullScreenSurface>
   );
 }
 

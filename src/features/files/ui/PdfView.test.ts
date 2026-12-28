@@ -100,6 +100,8 @@ function createFakePdf(
   return { task, doc, pages };
 }
 
+let resizePane: (width: number) => void;
+
 class FakeResizeObserver {
   private readonly callback: ResizeObserverCallback;
 
@@ -108,15 +110,17 @@ class FakeResizeObserver {
   }
 
   observe(target: Element) {
-    this.callback(
-      [
-        {
-          target,
-          contentRect: { width: 800, height: 600 } as DOMRectReadOnly,
-        } as ResizeObserverEntry,
-      ],
-      this as unknown as ResizeObserver,
-    );
+    resizePane = (width) =>
+      this.callback(
+        [
+          {
+            target,
+            contentRect: { width, height: 600 } as DOMRectReadOnly,
+          } as ResizeObserverEntry,
+        ],
+        this as unknown as ResizeObserver,
+      );
+    resizePane(800);
   }
 
   unobserve() {}
@@ -250,6 +254,132 @@ async function renderViewer(
 }
 
 describe("PdfView", () => {
+  it("scales the reading position only when switching full screen", async () => {
+    await renderViewer();
+    const view = container.querySelector<HTMLElement>("[data-pdf-view]")!;
+    const page = view.querySelector('[data-pdf-page="5"]');
+    Object.defineProperty(view, "clientWidth", {
+      get: () => (view.closest("[data-full-screen]") ? 1568 : 800),
+    });
+    const spacing = 16 + 4 * 12;
+    view.scrollTop = 4500 + spacing;
+    view.scrollLeft = 100;
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+        .click(),
+    );
+    expect(view.closest("[data-full-screen][data-image-zoom]")).not.toBeNull();
+    expect(view.scrollTop).toBeCloseTo(9000 + spacing);
+    expect(view.scrollLeft).toBeCloseTo(200);
+    expect(container.textContent).toContain("5 / 50");
+    expect(view.querySelector('[data-pdf-page="5"]')).toBe(page);
+    view.scrollTop = 10000 + spacing;
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Exit full screen"]')!
+        .click(),
+    );
+    expect(container.querySelector("[data-full-screen]")).toBeNull();
+    expect(container.querySelector("[data-pdf-view]")).toBe(view);
+    expect(view.scrollTop).toBeCloseTo(5000 + spacing);
+    expect(view.scrollLeft).toBeCloseTo(100);
+    act(() => resizePane(800.3));
+    expect(page?.getAttribute("style")).toContain("width: 768px");
+    act(() => resizePane(650));
+    expect(page?.getAttribute("style")).toContain("width: 618px");
+    expect(view.scrollTop).toBeCloseTo(5000 + spacing);
+    expect(mocks.openPdf).toHaveBeenCalledOnce();
+  });
+
+  it("restores the same page when a tab is hidden while full screen", async () => {
+    await renderViewer();
+    const view = container.querySelector<HTMLElement>("[data-pdf-view]")!;
+    let hidden = false;
+    Object.defineProperty(view, "clientWidth", {
+      get: () => (hidden ? 0 : view.closest("[data-full-screen]") ? 1568 : 800),
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+        .click(),
+    );
+    const spacing = 16 + 49 * 12;
+    view.scrollTop = 49 * 2048 + spacing;
+    act(() => view.dispatchEvent(new Event("scroll")));
+    hidden = true;
+    view.scrollTop = 0;
+    await renderViewer("/repo/manual.pdf", false);
+    hidden = false;
+    await renderViewer();
+    expect(view.scrollTop).toBeCloseTo(49 * 1024 + spacing);
+    expect(container.querySelector("[data-full-screen]")).toBeNull();
+  });
+
+  it("keeps the zoom position on an immediate Escape without hover", async () => {
+    await renderViewer();
+    const view = container.querySelector<HTMLElement>("[data-pdf-view]")!;
+    Object.defineProperty(view, "clientWidth", {
+      get: () => (view.closest("[data-full-screen]") ? 1568 : 800),
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+        .click(),
+    );
+    view.scrollTop = 400;
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "+", metaKey: true }),
+      );
+    });
+    expect(container.querySelector('[title="Fit width"]')?.textContent).toBe(
+      "125%",
+    );
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(view.scrollTop).toBeCloseTo(16 + ((400 - 16) * 1.25) / 2);
+    expect(container.querySelector("[data-full-screen]")).toBeNull();
+    expect(container.querySelector("[data-image-zoom]")).toBeNull();
+  });
+
+  it("counts every step of a pinch that outruns drawing", async () => {
+    await renderViewer();
+    const view = container.querySelector<HTMLElement>("[data-pdf-view]")!;
+    const label = () =>
+      container.querySelector('[title="Fit width"]')?.textContent;
+    const pinch = (deltaY: number) => {
+      const event = new WheelEvent("wheel", { deltaY });
+      // The test DOM drops modifier keys from wheel events.
+      Object.defineProperty(event, "ctrlKey", { value: true });
+      view.dispatchEvent(event);
+    };
+    view.scrollTop = 400;
+    act(() => {
+      pinch(-10);
+      pinch(-10);
+      pinch(-10);
+    });
+    expect(label()).toBe("135%");
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    const zoomed = view.scrollTop;
+    expect(zoomed).toBeCloseTo(16 + (400 - 16) * Math.exp(0.3));
+
+    // In and straight back out leaves no old position for the next zoom.
+    act(() => {
+      pinch(-10);
+      pinch(10);
+    });
+    view.scrollTop = 1000;
+    act(() => {
+      pinch(-10);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(view.scrollTop).toBeGreaterThan(1000);
+  });
+
   it("loads page 1 first, creates 50 placeholders, and skips distant pages", async () => {
     await renderViewer();
 

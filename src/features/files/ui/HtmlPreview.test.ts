@@ -18,6 +18,7 @@ type PreviewPage = {
 const invoke = vi.hoisted(() => vi.fn());
 const onOpenFile = vi.fn();
 const onReload = vi.fn();
+const onFullChange = vi.fn();
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(async () => {}),
@@ -110,6 +111,7 @@ describe("HtmlPreview", () => {
     active = true,
     path = "/repo/design.html",
     cwd = "/repo",
+    full = false,
   ) {
     await act(async () => {
       root.render(
@@ -118,6 +120,8 @@ describe("HtmlPreview", () => {
           path,
           cwd,
           active,
+          full,
+          onFullChange,
           onOpenFile,
           onReload,
         }),
@@ -439,6 +443,41 @@ describe("HtmlPreview", () => {
       await vi.advanceTimersByTimeAsync(ms);
     });
   }
+
+  it("keeps the same live frame and controls across full screen", async () => {
+    await renderPreview("page");
+    const [frame] = frames();
+    await send(frame, report("https://assets.test/lib.js"));
+    await renderPreview("page", true, undefined, undefined, true);
+    await tick(HTML_PREVIEW_DELAY);
+    const surface = container.querySelector("[data-full-screen]")!;
+    expect(surface.querySelector("iframe")).toBe(frame);
+    expect(
+      surface.querySelector('[aria-label="Reload HTML preview"]'),
+    ).not.toBeNull();
+    await act(async () => toggle()!.click());
+    expect(surface.textContent).toContain("assets.test/lib.js");
+    await renderPreview("page");
+    await tick(HTML_PREVIEW_DELAY);
+    expect(frames()[0]).toBe(frame);
+    expect(openCalls()).toHaveLength(1);
+    expect(closedIds()).toEqual([]);
+  });
+
+  it("accepts Escape only from the shown frame while full screen", async () => {
+    const message = { type: "monocode:preview-escape" };
+    await renderPreview("page");
+    const [shown] = frames();
+    await send(shown, message);
+    expect(onFullChange).not.toHaveBeenCalled();
+    await renderPreview("edited", true, undefined, undefined, true);
+    await tick(HTML_PREVIEW_DELAY);
+    await send(document.createElement("iframe"), message);
+    await send(frames()[1], message);
+    expect(onFullChange).not.toHaveBeenCalled();
+    await send(shown, message);
+    expect(onFullChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
 
   it("only shows this frame's problems, dedupes them and copies the list", async () => {
     await renderPreview("page");

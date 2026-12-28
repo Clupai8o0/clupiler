@@ -1,0 +1,361 @@
+{
+ "name": "full-screen-preview",
+ "timeoutMs": 120000,
+ "project": {
+  "git": true,
+  "files": {
+   "landing-page.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Landing</title><style>\nbody{margin:0;font:600 18px -apple-system,sans-serif;background:#f2f0ea;color:#111}\nheader{display:flex;justify-content:space-between;padding:28px 40px}\nh1{font-size:72px;letter-spacing:-3px;margin:80px 40px 20px}p{margin:0 40px;font-weight:400}\n.b{background:#111;color:#fff;padding:12px 20px}</style></head>\n<body><header><span>deck</span><span class=\"b\">GitHub</span></header><h1>All your agents</h1><p id=\"n\">0 seconds on this page</p>\n<script>\nconst born=Date.now();let steps=0;\nsetInterval(()=>{steps++;document.getElementById(\"n\").textContent=steps+\" ticks on this page\"},200);\naddEventListener(\"resize\",()=>parent.postMessage(\"smoke:resize \"+(Date.now()-born>1000?\"same page\":\"fresh page\")+(innerWidth>1000?\" wide\":\" narrow\"),\"*\"));\nparent.postMessage(\"smoke:page ready\",\"*\");\n</script></body></html>\n",
+   "dot.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 240\"><rect width=\"400\" height=\"240\" rx=\"20\" fill=\"#5b9cf6\"/><circle cx=\"200\" cy=\"120\" r=\"70\" fill=\"#111\"/></svg>\n",
+   "docs/long.pdf": "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R 18 0 R 20 0 R 22 0 R 24 0 R 26 0 R 28 0 R 30 0 R 32 0 R 34 0 R 36 0 R 38 0 R 40 0 R 42 0 R 44 0 R 46 0 R 48 0 R 50 0 R 52 0 R 54 0 R 56 0 R 58 0 R 60 0 R 62 0 R 64 0 R 66 0 R 68 0 R 70 0 R 72 0 R 74 0 R 76 0 R 78 0 R 80 0 R 82 0 R 84 0 R 86 0 R 88 0 R 90 0 R 92 0 R 94 0 R 96 0 R 98 0 R 100 0 R 102 0 R] /Count 50 >>\nendobj\n3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 1) Tj ET\nendstream\nendobj\n6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>\nendobj\n7 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 2) Tj ET\nendstream\nendobj\n8 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>\nendobj\n9 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 3) Tj ET\nendstream\nendobj\n10 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 11 0 R >>\nendobj\n11 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 4) Tj ET\nendstream\nendobj\n12 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 13 0 R >>\nendobj\n13 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 5) Tj ET\nendstream\nendobj\n14 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 15 0 R >>\nendobj\n15 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 6) Tj ET\nendstream\nendobj\n16 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 17 0 R >>\nendobj\n17 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 7) Tj ET\nendstream\nendobj\n18 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 19 0 R >>\nendobj\n19 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 8) Tj ET\nendstream\nendobj\n20 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 21 0 R >>\nendobj\n21 0 obj\n<< /Length 49 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 9) Tj ET\nendstream\nendobj\n22 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 23 0 R >>\nendobj\n23 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 10) Tj ET\nendstream\nendobj\n24 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 25 0 R >>\nendobj\n25 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 11) Tj ET\nendstream\nendobj\n26 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 27 0 R >>\nendobj\n27 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 12) Tj ET\nendstream\nendobj\n28 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 29 0 R >>\nendobj\n29 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 13) Tj ET\nendstream\nendobj\n30 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 31 0 R >>\nendobj\n31 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 14) Tj ET\nendstream\nendobj\n32 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 33 0 R >>\nendobj\n33 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 15) Tj ET\nendstream\nendobj\n34 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 35 0 R >>\nendobj\n35 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 16) Tj ET\nendstream\nendobj\n36 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 37 0 R >>\nendobj\n37 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 17) Tj ET\nendstream\nendobj\n38 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 39 0 R >>\nendobj\n39 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 18) Tj ET\nendstream\nendobj\n40 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 41 0 R >>\nendobj\n41 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 19) Tj ET\nendstream\nendobj\n42 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 43 0 R >>\nendobj\n43 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 20) Tj ET\nendstream\nendobj\n44 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 45 0 R >>\nendobj\n45 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 21) Tj ET\nendstream\nendobj\n46 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 47 0 R >>\nendobj\n47 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 22) Tj ET\nendstream\nendobj\n48 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 49 0 R >>\nendobj\n49 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 23) Tj ET\nendstream\nendobj\n50 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 51 0 R >>\nendobj\n51 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 24) Tj ET\nendstream\nendobj\n52 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 53 0 R >>\nendobj\n53 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 25) Tj ET\nendstream\nendobj\n54 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 55 0 R >>\nendobj\n55 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 26) Tj ET\nendstream\nendobj\n56 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 57 0 R >>\nendobj\n57 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 27) Tj ET\nendstream\nendobj\n58 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 59 0 R >>\nendobj\n59 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 28) Tj ET\nendstream\nendobj\n60 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 61 0 R >>\nendobj\n61 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 29) Tj ET\nendstream\nendobj\n62 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 63 0 R >>\nendobj\n63 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 30) Tj ET\nendstream\nendobj\n64 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 65 0 R >>\nendobj\n65 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 31) Tj ET\nendstream\nendobj\n66 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 67 0 R >>\nendobj\n67 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 32) Tj ET\nendstream\nendobj\n68 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 69 0 R >>\nendobj\n69 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 33) Tj ET\nendstream\nendobj\n70 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 71 0 R >>\nendobj\n71 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 34) Tj ET\nendstream\nendobj\n72 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 73 0 R >>\nendobj\n73 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 35) Tj ET\nendstream\nendobj\n74 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 75 0 R >>\nendobj\n75 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 36) Tj ET\nendstream\nendobj\n76 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 77 0 R >>\nendobj\n77 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 37) Tj ET\nendstream\nendobj\n78 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 79 0 R >>\nendobj\n79 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 38) Tj ET\nendstream\nendobj\n80 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 81 0 R >>\nendobj\n81 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 39) Tj ET\nendstream\nendobj\n82 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 83 0 R >>\nendobj\n83 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 40) Tj ET\nendstream\nendobj\n84 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 85 0 R >>\nendobj\n85 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 41) Tj ET\nendstream\nendobj\n86 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 87 0 R >>\nendobj\n87 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 42) Tj ET\nendstream\nendobj\n88 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 89 0 R >>\nendobj\n89 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 43) Tj ET\nendstream\nendobj\n90 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 91 0 R >>\nendobj\n91 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 44) Tj ET\nendstream\nendobj\n92 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 93 0 R >>\nendobj\n93 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 45) Tj ET\nendstream\nendobj\n94 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 95 0 R >>\nendobj\n95 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 46) Tj ET\nendstream\nendobj\n96 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 97 0 R >>\nendobj\n97 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 47) Tj ET\nendstream\nendobj\n98 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 99 0 R >>\nendobj\n99 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 48) Tj ET\nendstream\nendobj\n100 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 101 0 R >>\nendobj\n101 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 49) Tj ET\nendstream\nendobj\n102 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 103 0 R >>\nendobj\n103 0 obj\n<< /Length 50 >>\nstream\nBT /F1 36 Tf 72 700 Td (Version one page 50) Tj ET\nendstream\nendobj\nxref\n0 104\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000459 00000 n \n0000000529 00000 n \n0000000655 00000 n \n0000000754 00000 n \n0000000880 00000 n \n0000000979 00000 n \n0000001105 00000 n \n0000001204 00000 n \n0000001332 00000 n \n0000001432 00000 n \n0000001560 00000 n \n0000001660 00000 n \n0000001788 00000 n \n0000001888 00000 n \n0000002016 00000 n \n0000002116 00000 n \n0000002244 00000 n \n0000002344 00000 n \n0000002472 00000 n \n0000002572 00000 n \n0000002700 00000 n \n0000002801 00000 n \n0000002929 00000 n \n0000003030 00000 n \n0000003158 00000 n \n0000003259 00000 n \n0000003387 00000 n \n0000003488 00000 n \n0000003616 00000 n \n0000003717 00000 n \n0000003845 00000 n \n0000003946 00000 n \n0000004074 00000 n \n0000004175 00000 n \n0000004303 00000 n \n0000004404 00000 n \n0000004532 00000 n \n0000004633 00000 n \n0000004761 00000 n \n0000004862 00000 n \n0000004990 00000 n \n0000005091 00000 n \n0000005219 00000 n \n0000005320 00000 n \n0000005448 00000 n \n0000005549 00000 n \n0000005677 00000 n \n0000005778 00000 n \n0000005906 00000 n \n0000006007 00000 n \n0000006135 00000 n \n0000006236 00000 n \n0000006364 00000 n \n0000006465 00000 n \n0000006593 00000 n \n0000006694 00000 n \n0000006822 00000 n \n0000006923 00000 n \n0000007051 00000 n \n0000007152 00000 n \n0000007280 00000 n \n0000007381 00000 n \n0000007509 00000 n \n0000007610 00000 n \n0000007738 00000 n \n0000007839 00000 n \n0000007967 00000 n \n0000008068 00000 n \n0000008196 00000 n \n0000008297 00000 n \n0000008425 00000 n \n0000008526 00000 n \n0000008654 00000 n \n0000008755 00000 n \n0000008883 00000 n \n0000008984 00000 n \n0000009112 00000 n \n0000009213 00000 n \n0000009341 00000 n \n0000009442 00000 n \n0000009570 00000 n \n0000009671 00000 n \n0000009799 00000 n \n0000009900 00000 n \n0000010028 00000 n \n0000010129 00000 n \n0000010257 00000 n \n0000010358 00000 n \n0000010486 00000 n \n0000010587 00000 n \n0000010715 00000 n \n0000010816 00000 n \n0000010944 00000 n \n0000011045 00000 n \n0000011173 00000 n \n0000011274 00000 n \n0000011402 00000 n \n0000011503 00000 n \n0000011633 00000 n \n0000011735 00000 n \n0000011865 00000 n \ntrailer\n<< /Size 104 /Root 1 0 R >>\nstartxref\n11967\n%%EOF\n"
+  }
+ },
+ "steps": [
+  {
+   "do": "waitFor",
+   "text": "New session",
+   "timeout": 15000
+  },
+  {
+   "do": "click",
+   "text": "Not now"
+  },
+  {
+   "do": "node",
+   "name": "photo",
+   "script": "tests/smoke/full-screen-photo.mjs",
+   "args": [
+    "{{project}}/photo.jpg"
+   ]
+  },
+  {
+   "do": "press",
+   "key": "Meta+p"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "type",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "text": "landing-page.html"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "press",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "key": "Enter"
+  },
+  {
+   "do": "waitFor",
+   "selector": "iframe[data-html-preview-frame]",
+   "timeout": 6000
+  },
+  {
+   "do": "wait",
+   "ms": 700
+  },
+  {
+   "do": "snapshot",
+   "name": "01-html-in-pane"
+  },
+  {
+   "do": "wait",
+   "ms": 800
+  },
+  {
+   "do": "measure",
+   "name": "html-full",
+   "message": "smoke:resize same page wide",
+   "timeout": 2000,
+   "action": {
+    "do": "click",
+    "selector": "button[aria-label=\"Full screen\"]"
+   }
+  },
+  {
+   "do": "waitFor",
+   "selector": "[data-full-screen]",
+   "timeout": 1000
+  },
+  {
+   "do": "wait",
+   "ms": 500
+  },
+  {
+   "do": "snapshot",
+   "name": "02-html-full"
+  },
+  {
+   "do": "measure",
+   "name": "html-back",
+   "message": "smoke:resize same page narrow",
+   "timeout": 2000,
+   "action": {
+    "do": "click",
+    "selector": "button[aria-label=\"Exit full screen\"]"
+   }
+  },
+  {
+   "do": "expectNot",
+   "selector": "[data-full-screen]",
+   "timeout": 1500
+  },
+  {
+   "do": "wait",
+   "ms": 300
+  },
+  {
+   "do": "snapshot",
+   "name": "03-html-back"
+  },
+  {
+   "do": "click",
+   "selector": "button[aria-label=\"Full screen\"]"
+  },
+  {
+   "do": "waitFor",
+   "selector": "[data-full-screen]",
+   "timeout": 1000
+  },
+  {
+   "do": "press",
+   "key": "Meta+p"
+  },
+  {
+   "do": "expectNot",
+   "selector": "[data-full-screen]",
+   "timeout": 1500
+  },
+  {
+   "do": "waitFor",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "timeout": 1500
+  },
+  {
+   "do": "press",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "key": "Escape"
+  },
+  {
+   "do": "wait",
+   "ms": 300
+  },
+  {
+   "do": "press",
+   "key": "Meta+p"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "type",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "text": "dot.svg"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "press",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "key": "Enter"
+  },
+  {
+   "do": "waitFor",
+   "selector": "button[aria-label=\"Full screen\"]",
+   "timeout": 6000
+  },
+  {
+   "do": "wait",
+   "ms": 700
+  },
+  {
+   "do": "snapshot",
+   "name": "04-svg"
+  },
+  {
+   "do": "measure",
+   "name": "svg-full",
+   "selector": "[data-full-screen]",
+   "timeout": 2000,
+   "action": {
+    "do": "click",
+    "selector": "button[aria-label=\"Full screen\"]"
+   }
+  },
+  {
+   "do": "wait",
+   "ms": 500
+  },
+  {
+   "do": "snapshot",
+   "name": "05-svg-full"
+  },
+  {
+   "do": "press",
+   "key": "Escape"
+  },
+  {
+   "do": "expectNot",
+   "selector": "[data-full-screen]",
+   "timeout": 1500
+  },
+  {
+   "do": "wait",
+   "ms": 300
+  },
+  {
+   "do": "snapshot",
+   "name": "06-svg-back"
+  },
+  {
+   "do": "press",
+   "key": "Meta+p"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "type",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "text": "photo.jpg"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "press",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "key": "Enter"
+  },
+  {
+   "do": "waitFor",
+   "selector": "button[aria-label=\"Full screen\"]",
+   "timeout": 6000
+  },
+  {
+   "do": "wait",
+   "ms": 700
+  },
+  {
+   "do": "snapshot",
+   "name": "07-image"
+  },
+  {
+   "do": "measure",
+   "name": "image-full",
+   "selector": "[data-full-screen]",
+   "timeout": 2000,
+   "action": {
+    "do": "click",
+    "selector": "button[aria-label=\"Full screen\"]"
+   }
+  },
+  {
+   "do": "wait",
+   "ms": 500
+  },
+  {
+   "do": "snapshot",
+   "name": "08-image-full"
+  },
+  {
+   "do": "press",
+   "key": "Escape"
+  },
+  {
+   "do": "expectNot",
+   "selector": "[data-full-screen]",
+   "timeout": 1500
+  },
+  {
+   "do": "wait",
+   "ms": 300
+  },
+  {
+   "do": "snapshot",
+   "name": "09-image-back"
+  },
+  {
+   "do": "press",
+   "key": "Meta+p"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "type",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "text": "long.pdf"
+  },
+  {
+   "do": "wait",
+   "ms": 400
+  },
+  {
+   "do": "press",
+   "selector": "input[placeholder^=\"Go to File\"]",
+   "key": "Enter"
+  },
+  {
+   "do": "waitFor",
+   "selector": "[data-pdf-page=\"1\"][data-pdf-rendered=\"true\"]",
+   "timeout": 6000
+  },
+  {
+   "do": "wait",
+   "ms": 700
+  },
+  {
+   "do": "snapshot",
+   "name": "10-pdf"
+  },
+  {
+   "do": "measure",
+   "name": "pdf-full",
+   "selector": "[data-full-screen]",
+   "timeout": 2000,
+   "action": {
+    "do": "click",
+    "selector": "button[aria-label=\"Full screen\"]"
+   }
+  },
+  {
+   "do": "wait",
+   "ms": 500
+  },
+  {
+   "do": "snapshot",
+   "name": "11-pdf-full"
+  },
+  {
+   "do": "press",
+   "key": "Escape"
+  },
+  {
+   "do": "expectNot",
+   "selector": "[data-full-screen]",
+   "timeout": 1500
+  },
+  {
+   "do": "wait",
+   "ms": 300
+  },
+  {
+   "do": "snapshot",
+   "name": "12-pdf-back"
+  },
+  {
+   "do": "quit"
+  }
+ ]
+}

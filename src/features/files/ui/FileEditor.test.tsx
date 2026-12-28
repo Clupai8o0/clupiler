@@ -49,6 +49,34 @@ afterEach(() => {
 const path = "/repo/log.txt";
 const tooLarge = "File is too large to edit (9.4 MB; maximum 8 MB).";
 
+it("recovers a temporarily unreadable SVG in the pane", async () => {
+  const file = "/repo/rebuilt.svg";
+  const read = vi.mocked(readTextFileVersioned);
+  read.mockResolvedValue({ content: "<svg/>", version: "v1", size: 6 });
+  await act(async () => {
+    root.render(
+      <FileEditor path={file} cwd="/repo" active onDirtyChange={vi.fn()} />,
+    );
+  });
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+      .click(),
+  );
+  expect(container.querySelector("[data-full-screen] img")).not.toBeNull();
+  const refresh = () =>
+    act(async () => {
+      invalidateWatchedFiles([file]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+  read.mockRejectedValueOnce(new Error("Read failed"));
+  await refresh();
+  expect(container.textContent).toContain("Read failed");
+  await refresh();
+  expect(container.querySelector("img")).not.toBeNull();
+  expect(container.querySelector("[data-full-screen]")).toBeNull();
+});
+
 async function openWithError(error: unknown, file = path) {
   vi.mocked(readTextFileVersioned).mockRejectedValue(error);
   await act(async () =>

@@ -1,3 +1,4 @@
+import { FullScreenHost } from "./FullScreenHost";
 import { NativePopupHost } from "./NativePopupHost";
 import {
   createContext,
@@ -252,6 +253,7 @@ function WebPopover({
   children,
   ...rest
 }: Props) {
+  const fullScreenHost = useContext(FullScreenHost);
   const inDialog = useContext(InDialog);
   const layer = dialogLayer(requestedLayer, inDialog);
   const frame = useRef<HTMLDivElement | null>(null);
@@ -385,6 +387,6 @@ function WebPopover({
         {children}
       </div>
     </div>,
-    document.body,
+    fullScreenHost ?? document.body,
   );
 }

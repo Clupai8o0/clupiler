@@ -65,6 +65,8 @@ function runBridge(opaque = true) {
     cookie: "saved",
     body: document.body,
     documentElement: document.documentElement,
+    querySelectorAll: vi.fn((): Element[] => []),
+    querySelector: vi.fn<() => Element | null>(() => null),
     createTreeWalker: document.createTreeWalker.bind(document),
     createRange: document.createRange.bind(document),
   };
@@ -90,6 +92,67 @@ function runBridge(opaque = true) {
 }
 
 describe("in the preview frame", () => {
+  it("leaves Escape to a native dialog or popover on the page", () => {
+    const { fire, frame, doc } = runBridge();
+    const dialog = document.createElement("dialog");
+    Object.defineProperty(dialog, "closedBy", { value: "any" });
+    doc.querySelectorAll.mockReturnValueOnce([dialog]);
+    fire("keydown", { key: "Escape" });
+    doc.querySelector.mockReturnValueOnce(document.createElement("div"));
+    fire("keydown", { key: "Escape" });
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "open" });
+    const menu = document.createElement("div");
+    vi.spyOn(shadow, "querySelector").mockReturnValue(menu);
+    doc.querySelectorAll.mockReturnValueOnce([]).mockReturnValueOnce([host]);
+    fire("keydown", { key: "Escape" });
+    expect(frame.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it("forwards Escape after the page has had a chance to handle it", () => {
+    const { fire, postMessage, listen, frame } = runBridge();
+    expect(listen).toHaveBeenCalledWith("keydown", expect.any(Function));
+    const handled = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    handled.preventDefault();
+    fire("keydown", handled);
+    fire("keydown", { key: "Escape", isComposing: true });
+    fire("keydown", { key: "Enter" });
+    expect(frame.setTimeout).not.toHaveBeenCalled();
+
+    const late = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    fire("keydown", late);
+    expect(late.defaultPrevented).toBe(false);
+    late.preventDefault();
+    expect(late.defaultPrevented).toBe(true);
+    frame.setTimeout.mock.calls[0][0]();
+    expect(postMessage).not.toHaveBeenCalled();
+
+    const search = document.createElement("input");
+    search.type = "search";
+    search.value = "typed";
+    fire("keydown", { key: "Escape", target: search });
+    expect(frame.setTimeout).toHaveBeenCalledOnce();
+
+    const free = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    const prevented = vi.spyOn(free, "preventDefault");
+    fire("keydown", free);
+    // Stops macOS from also taking the window out of full screen.
+    expect(prevented).toHaveBeenCalledOnce();
+    frame.setTimeout.mock.calls[1][0]();
+    const message = { type: "monocode:preview-escape" };
+    expect(postMessage).toHaveBeenCalledWith(message, "*");
+    expect(parsePreviewMessage(message)).toEqual(message);
+  });
+
   it("provides isolated, enumerable storage and ignores cookies in an opaque origin", () => {
     const { frame, doc } = runBridge();
     const store = frame.localStorage;

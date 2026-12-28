@@ -104,6 +104,52 @@ const bridge = String.raw`<script>try { (function (w, d) {
     scriptError(reason.message || String(e.reason), reason.lineNumber || reason.line || (line && line[1]), reason.fileName);
   }));
 
+  function nativeEscapeTarget() {
+    try {
+      const roots = [d];
+      while (roots.length) {
+        const root = roots.pop();
+        for (const dialog of root.querySelectorAll("dialog[open]")) {
+          if (dialog.closedBy ? dialog.closedBy !== "none" : dialog.matches(":modal")) {
+            return true;
+          }
+        }
+        if (root.querySelector(":popover-open:not([popover=manual i])")) {
+          return true;
+        }
+        /* A popover can leave focus on an input outside its shadow tree. */
+        for (const element of root.querySelectorAll("*")) {
+          if (element.shadowRoot) {
+            roots.push(element.shadowRoot);
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+  function clearsSearch(target) {
+    return target && target.type === "search" && target.value;
+  }
+  w.addEventListener("keydown", safe(function (e) {
+    if (clearsSearch(e.target)) {
+      return;
+    }
+    if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !nativeEscapeTarget()) {
+      /* Left alone, macOS also takes the app's window out of full screen. */
+      const prevent = e.preventDefault;
+      let claimed = false;
+      prevent.call(e);
+      /* The page still sees an untouched event, and can claim it. */
+      e.preventDefault = function () { claimed = true; };
+      Object.defineProperty(e, "defaultPrevented", { configurable: true, get: function () { return claimed; } });
+      /* Window handlers registered by the page run after this one. */
+      w.setTimeout(safe(function () {
+        if (!claimed) {
+          post({ type: "monocode:preview-escape" });
+        }
+      }), 0);
+    }
+  }));
   w.addEventListener("click", safe(function (e) {
     const link = e.target.closest("a[href],area[href]");
     if (!link || e.defaultPrevented) {
@@ -221,6 +267,7 @@ export type PreviewProblemMessage = {
 
 type PreviewMessage =
   | PreviewProblemMessage
+  | { type: "monocode:preview-escape" }
   | { type: "monocode:open-link" | "monocode:preview-open-page"; url: string };
 
 type Page = { urlPath: string; localAssets: boolean };
@@ -261,6 +308,9 @@ export function parsePreviewMessage(data: unknown): PreviewMessage | null {
     return null;
   }
   const { type, kind, url, detail } = data as Record<string, unknown>;
+  if (type === "monocode:preview-escape") {
+    return { type };
+  }
   if (typeof url !== "string") {
     return null;
   }

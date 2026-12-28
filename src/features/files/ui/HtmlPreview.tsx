@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { copyText } from "../../../platform/tauri/clipboard";
 import { basename, statFiles } from "../../../platform/tauri/fs";
 import { joinPath } from "../../../shared/lib/paths";
+import { FullScreenSurface } from "../../../shared/ui/FullScreenSurface";
 import { AlertCircle, RotateCcw } from "../../../shared/ui/icons";
 import { htmlPreviewUrl } from "../model/filePreview";
 import { watchFile } from "../model/fileWatch";
@@ -101,6 +102,8 @@ export function HtmlPreview({
   path,
   cwd,
   active: paneActive,
+  full,
+  onFullChange,
   onReload,
   onOpenFile,
 }: {
@@ -108,6 +111,8 @@ export function HtmlPreview({
   path: string;
   cwd: string;
   active: boolean;
+  full: boolean;
+  onFullChange: (full: boolean) => void;
   onReload?: () => void;
   onOpenFile?: (path: string) => void;
 }) {
@@ -146,6 +151,12 @@ export function HtmlPreview({
       }
       const message = parsePreviewMessage(event.data);
       if (!message) {
+        return;
+      }
+      if (message.type === "monocode:preview-escape") {
+        if (full && frame === shown) {
+          onFullChange(false);
+        }
         return;
       }
       if (message.type === "monocode:preview-problem") {
@@ -202,7 +213,7 @@ export function HtmlPreview({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [active, frames, shown, onOpenFile]);
+  }, [active, frames, shown, full, onFullChange, onOpenFile]);
 
   const missing = watchKey(active ? shown : null);
   useEffect(() => {
@@ -392,45 +403,61 @@ export function HtmlPreview({
       ? "Self-contained preview · local files unavailable"
       : "HTML preview · external requests blocked";
 
-  return (
-    <div className="flex h-full min-h-0 flex-col" data-html-file-preview="">
-      <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-stroke pl-2.5 pr-36 text-[10px] text-content/45">
-        {shown?.problems.length ? (
-          <button
-            type="button"
-            aria-expanded={shown.expanded}
-            onClick={() =>
-              setFrames((list) =>
-                list.map((frame) =>
-                  frame.id === shown.id
-                    ? { ...frame, expanded: !frame.expanded }
-                    : frame,
-                ),
-              )
-            }
-            className="min-w-0 truncate rounded text-amber-700 hover:underline focus-visible:outline focus-visible:outline-accent dark:text-amber-400"
-          >
-            {shown.problems.length}{" "}
-            {shown.problems.length === 1 ? "problem" : "problems"} on this page
-          </button>
-        ) : (
-          <span
-            className="min-w-0 truncate"
-            title="Project-relative files load from this folder. External assets and network requests are blocked."
-          >
-            {statusLabel}
-          </span>
-        )}
+  const controls = (
+    <>
+      {shown?.problems.length ? (
         <button
           type="button"
-          aria-label="Reload HTML preview"
-          title="Reload preview"
-          onClick={reloadPreview}
-          className="grid size-5 shrink-0 place-items-center rounded text-content/45 hover:bg-content/10 hover:text-content focus-visible:outline focus-visible:outline-accent"
+          aria-expanded={shown.expanded}
+          onClick={() =>
+            setFrames((list) =>
+              list.map((frame) =>
+                frame.id === shown.id
+                  ? { ...frame, expanded: !frame.expanded }
+                  : frame,
+              ),
+            )
+          }
+          className="min-w-0 truncate rounded text-amber-700 hover:underline focus-visible:outline focus-visible:outline-accent dark:text-amber-400"
         >
-          <RotateCcw className="size-3" strokeWidth={1.75} aria-hidden="true" />
+          {shown.problems.length}{" "}
+          {shown.problems.length === 1 ? "problem" : "problems"} on this page
         </button>
-      </div>
+      ) : null}
+      <button
+        type="button"
+        aria-label="Reload HTML preview"
+        title="Reload preview"
+        onClick={reloadPreview}
+        className="grid size-5 shrink-0 place-items-center rounded text-content/45 hover:bg-content/10 hover:text-content focus-visible:outline focus-visible:outline-accent"
+      >
+        <RotateCcw className="size-3" strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </>
+  );
+
+  return (
+    <FullScreenSurface
+      data-html-file-preview=""
+      name={fileName}
+      visible={paneActive}
+      full={full}
+      onClose={() => onFullChange(false)}
+      bar={controls}
+    >
+      {full ? null : (
+        <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-stroke pl-2.5 pr-44 text-[10px] text-content/45">
+          {!shown?.problems.length && (
+            <span
+              className="min-w-0 truncate"
+              title="Project-relative files load from this folder. External assets and network requests are blocked."
+            >
+              {statusLabel}
+            </span>
+          )}
+          {controls}
+        </div>
+      )}
       {shown?.expanded && shown.problems.length > 0 && (
         <ProblemList key={shown.id} frame={shown} />
       )}
@@ -501,6 +528,6 @@ export function HtmlPreview({
           {active ? "Rendering HTML…" : "Preview paused"}
         </div>
       )}
-    </div>
+    </FullScreenSurface>
   );
 }

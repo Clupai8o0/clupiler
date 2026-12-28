@@ -34,6 +34,10 @@ import {
   RotateCcw,
 } from "../../../shared/ui/icons";
 import { formatInteger } from "../../../shared/lib/numbers";
+import {
+  FullScreenButton,
+  FullScreenSurface,
+} from "../../../shared/ui/FullScreenSurface";
 import { minimalSetup } from "codemirror";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -242,6 +246,7 @@ function TextFileEditor({
   const markdown = isMarkdownPath(path);
   const svg = isSvgPath(path);
   const html = isHtmlPath(path);
+  const [full, setFull] = useState(false);
   // Diff tabs open as source: the git gutter only renders in the editor.
   const [mode, setMode] = useMarkdownMode(
     showDiff ? `review:${path}` : path,
@@ -317,6 +322,7 @@ function TextFileEditor({
       if (generation !== loadGeneration.current) return;
       // Unreadable now (binary, too large...): keep unsaved edits on screen.
       if (dirtyRef.current) return;
+      setFull(false);
       setLoadState({
         status: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -389,6 +395,7 @@ function TextFileEditor({
     syncRef.current = { baseVersion: null, conflict: null };
     setConflict(null);
     let cancelled = false;
+    setFull(false);
     setLoadState({ status: "loading" });
     setSaveState({ status: "idle" });
     openGeneration.current += 1;
@@ -712,6 +719,14 @@ function TextFileEditor({
             setMode(next);
             if (!showDiff) saveFileViewMode(next);
           }}
+          actions={
+            (html || svg) && mode === "preview" ? (
+              <FullScreenButton
+                onClick={() => setFull(true)}
+                className="w-7 self-stretch rounded-md border border-content/10 bg-content/10 text-content/60 backdrop-blur-md"
+              />
+            ) : null
+          }
           preview={
             markdown ? (
               <FilePreviewSearch
@@ -732,11 +747,19 @@ function TextFileEditor({
                 path={path}
                 cwd={cwd}
                 active={visible && mode === "preview"}
+                full={full}
+                onFullChange={setFull}
                 onOpenFile={onOpenFile}
                 onReload={() => void reloadFromDisk()}
               />
             ) : (
-              <SvgPreview source={draft} />
+              <SvgPreview
+                source={draft}
+                name={basename(path)}
+                visible={visible && mode === "preview"}
+                full={full}
+                onClose={() => setFull(false)}
+              />
             )
           }
           source={
@@ -1579,7 +1602,19 @@ function mergeLineRanges(ranges: LineRange[]): LineRange[] {
  * fetches no external reference the document asks for, which is what makes it
  * safe to preview a file the agent may have just written.
  */
-function SvgPreview({ source }: { source: string }) {
+function SvgPreview({
+  source,
+  name,
+  visible,
+  full,
+  onClose,
+}: {
+  source: string;
+  name: string;
+  visible: boolean;
+  full: boolean;
+  onClose: () => void;
+}) {
   const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1592,9 +1627,20 @@ function SvgPreview({ source }: { source: string }) {
 
   if (!url) return null;
   return (
-    <div className="grid h-full place-items-center overflow-auto p-6">
-      <img src={url} alt="" className="max-h-full max-w-full object-contain" />
-    </div>
+    <FullScreenSurface
+      name={name}
+      visible={visible}
+      full={full}
+      onClose={onClose}
+    >
+      <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-6">
+        <img
+          src={url}
+          alt=""
+          className="max-h-full max-w-full object-contain"
+        />
+      </div>
+    </FullScreenSurface>
   );
 }
 

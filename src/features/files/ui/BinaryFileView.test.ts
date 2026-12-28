@@ -66,7 +66,77 @@ async function renderViewer(
   });
 }
 
-describe("BinaryFileView image copy", () => {
+describe("BinaryFileView images", () => {
+  it("keeps the image and zoom, and opens the image menu above full screen", async () => {
+    await renderViewer();
+    const image = container.querySelector("img")!;
+    const enter = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Full screen"]',
+    )!;
+    const zoom = () =>
+      container.querySelector('[title="Fit to window"]')?.textContent;
+    act(() => image.click());
+    expect(zoom()).toBe("100%");
+    enter.focus();
+    act(() => enter.click());
+    const surface = container.querySelector("[data-full-screen]")!;
+    expect(surface.querySelector("img")).toBe(image);
+    expect(enter.hidden).toBe(true);
+    expect(zoom()).toBe("100%");
+    expect(surface.hasAttribute("data-image-zoom")).toBe(true);
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "+", metaKey: true }),
+      );
+    });
+    expect(zoom()).toBe("150%");
+    act(() => {
+      image.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    expect(
+      surface.querySelector('[aria-label="Image actions"]'),
+    ).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(surface.querySelector('[aria-label="Image actions"]')).toBeNull();
+    expect(surface.hasAttribute("data-full-screen")).toBe(true);
+    act(() =>
+      surface
+        .querySelector<HTMLButtonElement>('[aria-label="Exit full screen"]')!
+        .click(),
+    );
+    expect(container.querySelector("[data-full-screen]")).toBeNull();
+    expect(container.querySelector("img")).toBe(image);
+    expect(zoom()).toBe("150%");
+    expect(document.activeElement).toBe(enter);
+  });
+
+  it("drops the image menu when another surface takes focus", async () => {
+    await renderViewer();
+    const outside = document.createElement("input");
+    container.after(outside);
+    try {
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+          .click(),
+      );
+      act(() => {
+        container
+          .querySelector("img")!
+          .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      });
+      expect(container.querySelector('[role="menu"]')).not.toBeNull();
+      act(() => outside.focus());
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      expect(container.querySelector("[data-full-screen]")).toBeNull();
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it("replaces the webview image menu with an original-file copy action", async () => {
     await renderViewer();
     const image = container.querySelector("img")!;
@@ -111,6 +181,27 @@ describe("BinaryFileView image copy", () => {
 });
 
 describe("BinaryFileView video playback", () => {
+  it("keeps the same player running through full screen", async () => {
+    await renderViewer("/repo/clip.mp4");
+    const video = container.querySelector("video")!;
+    const pause = vi.spyOn(video, "pause");
+    const load = vi.spyOn(video, "load");
+    vi.spyOn(video, "paused", "get").mockReturnValue(false);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!
+        .click(),
+    );
+    expect(container.querySelector("[data-full-screen] video")).toBe(video);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(container.querySelector("[data-full-screen]")).toBeNull();
+    expect(container.querySelector("video")).toBe(video);
+    expect(pause).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("renders a controlled player and shows its metadata", async () => {
     await renderViewer("/repo/clip.mp4");
     const video = container.querySelector("video")!;

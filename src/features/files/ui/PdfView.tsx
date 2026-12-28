@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
@@ -7,6 +14,10 @@ import type {
   TextLayer,
 } from "pdfjs-dist";
 import { AlertCircle, Minus, Plus, RotateCcw } from "../../../shared/ui/icons";
+import {
+  FullScreenButton,
+  FullScreenSurface,
+} from "../../../shared/ui/FullScreenSurface";
 import { formatFileSize } from "../model/filePreview";
 import { watchFile } from "../model/fileWatch";
 import {
@@ -252,14 +263,23 @@ function PdfPages({
   size,
   visible,
 }: PagesProps) {
+  const [full, setFull] = useState(false);
   const [zoom, setZoom] = useState(1);
+  // Pinch steps can arrive faster than renders, so each builds on the last.
+  const nextZoom = useRef(1);
   const [paneWidth, setPaneWidth] = useState(0);
   const [hovered, setHovered] = useState(false);
+  const ownsZoom = visible && (hovered || full);
   const [currentPage, setCurrentPage] = useState(1);
   const [sizes, setSizes] = useState<Map<number, PageSize>>(() => new Map());
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  const lastScroll = useRef({ scrollTop: 0, scrollLeft: 0 });
+  const readingPosition = useRef<{
+    top: number;
+    left: number;
+    spacing: number;
+    switching: boolean;
+  } | null>(null);
   const pixelRatio = useDevicePixelRatio();
 
   useEffect(
@@ -290,70 +310,61 @@ function PdfPages({
   const scale = paneWidth > 0 && widest > 0 ? (available / widest) * zoom : 0;
   const displayScale = scale > 0 ? scale : 1;
 
-  const changeZoom = useCallback((next: number) => {
+  const rememberPosition = (switching: boolean) => {
+    if (readingPosition.current) {
+      if (switching) readingPosition.current.switching = true;
+      return;
+    }
     const scroller = scrollerRef.current;
+    if (scroller && scale > 0) {
+      // Hidden tabs report zero. Only the pages scale. Padding and the gaps
+      // above the visible page stay the same size even in a long document.
+      const { scrollTop, scrollLeft } = visible ? scroller : lastScroll.current;
+      let spacing = Math.min(scrollTop, PADDING);
+      let bottom = PADDING;
+      for (let number = 1; number < pageCount; number++) {
+        bottom += (sizes.get(number) ?? defaultSize).height * scale;
+        if (bottom >= scrollTop) break;
+        spacing += Math.min(scrollTop - bottom, PAGE_GAP);
+        bottom += PAGE_GAP;
+      }
+      readingPosition.current = {
+        top: (scrollTop - spacing) / scale,
+        left: scrollLeft / scale,
+        spacing,
+        switching,
+      };
+    }
+  };
+
+  const changeFull = (next: boolean) => {
+    rememberPosition(true);
+    setFull(next);
+  };
+
+  const changeZoom = (next: number) => {
     const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
-    if (scroller && clamped !== zoomRef.current) {
-      const ratio = clamped / zoomRef.current;
-      const { scrollTop: top, scrollLeft: left } = scroller;
-      requestAnimationFrame(() => {
-        scroller.scrollTop = top * ratio;
-        scroller.scrollLeft = left * ratio;
-      });
+    if (clamped === nextZoom.current) return;
+    nextZoom.current = clamped;
+    if (clamped !== zoom) {
+      rememberPosition(false);
+    } else if (!readingPosition.current?.switching) {
+      // Back to the size on screen before it was drawn: nothing to restore.
+      readingPosition.current = null;
     }
     setZoom(clamped);
-  }, []);
-
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (!scroller) return;
-    if (scroller.clientWidth > 0) setPaneWidth(scroller.clientWidth);
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.width > 0)
-        setPaneWidth(entry.contentRect.width);
-    });
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
-      changeZoom(zoomRef.current * Math.exp(-event.deltaY * unit * 0.01));
-    };
-    observer.observe(scroller);
-    scroller.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      observer.disconnect();
-      scroller.removeEventListener("wheel", onWheel);
-    };
-  }, [changeZoom]);
-
-  useEffect(() => {
-    if (!hovered || !visible) return;
-    const release = claimTrackpadMagnify((delta) =>
-      changeZoom(zoomRef.current * (1 + delta)),
-    );
-    const onKeyDown = (event: KeyboardEvent) => {
-      const action = resolveZoomKeybinding(event);
-      if (!action) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (action === "zoom-reset") changeZoom(1);
-      else
-        changeZoom(
-          action === "zoom-in"
-            ? zoomRef.current * ZOOM_STEP
-            : zoomRef.current / ZOOM_STEP,
-        );
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      release();
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [hovered, visible, changeZoom]);
+  };
+  const zoomBy = useEffectEvent((factor: number | null) => {
+    changeZoom(factor === null ? 1 : nextZoom.current * factor);
+  });
 
   const onScroll = useCallback(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || scale <= 0) return;
+    if (!visible || !scroller || scale <= 0) return;
+    lastScroll.current = {
+      scrollTop: scroller.scrollTop,
+      scrollLeft: scroller.scrollLeft,
+    };
     const middle = scroller.scrollTop + scroller.clientHeight / 2;
     let top = PADDING;
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
@@ -364,14 +375,82 @@ function PdfPages({
       }
     }
     setCurrentPage(Math.max(1, pageCount));
-  }, [pageCount, sizes, defaultSize, scale]);
+  }, [visible, pageCount, sizes, defaultSize, scale]);
+
+  // A full screen change takes over any pending zoom. Measure the new width
+  // and restore before paint, once the pages have their new heights.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const position = readingPosition.current;
+    if (!visible || !scroller || !position) return;
+    const restore = () => {
+      scroller.scrollTop = position.top * scale + position.spacing;
+      scroller.scrollLeft = position.left * scale;
+      readingPosition.current = null;
+      onScroll();
+    };
+    if (!position.switching) {
+      const frame = requestAnimationFrame(restore);
+      return () => cancelAnimationFrame(frame);
+    }
+    const width = scroller.clientWidth;
+    if (!width) return;
+    if (width !== paneWidth) {
+      setPaneWidth(width);
+      return;
+    }
+    restore();
+  }, [full, visible, paneWidth, scale, onScroll]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    if (scroller.clientWidth > 0) setPaneWidth(scroller.clientWidth);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0)
+        setPaneWidth(Math.round(entry.contentRect.width));
+    });
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      zoomBy(Math.exp(-event.deltaY * unit * 0.01));
+    };
+    observer.observe(scroller);
+    scroller.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ownsZoom) return;
+    const release = claimTrackpadMagnify((delta) => zoomBy(1 + delta));
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveZoomKeybinding(event);
+      if (!action) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (action === "zoom-reset") zoomBy(null);
+      else zoomBy(action === "zoom-in" ? ZOOM_STEP : 1 / ZOOM_STEP);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      release();
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [ownsZoom]);
 
   const shownPage = pageCount === 0 ? 0 : Math.min(currentPage, pageCount);
 
   return (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      data-image-zoom={hovered && visible ? "" : undefined}
+    <FullScreenSurface
+      name={basename(path)}
+      visible={visible}
+      full={full}
+      onClose={() => changeFull(false)}
+      data-image-zoom={ownsZoom ? "" : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
@@ -426,7 +505,7 @@ function PdfPages({
           type="button"
           title="Zoom out"
           aria-label="Zoom out"
-          onClick={() => changeZoom(zoom / ZOOM_STEP)}
+          onClick={() => changeZoom(nextZoom.current / ZOOM_STEP)}
           className={ZOOM_BTN}
         >
           <Minus className="size-3" strokeWidth={1.75} />
@@ -443,13 +522,14 @@ function PdfPages({
           type="button"
           title="Zoom in"
           aria-label="Zoom in"
-          onClick={() => changeZoom(zoom * ZOOM_STEP)}
+          onClick={() => changeZoom(nextZoom.current * ZOOM_STEP)}
           className={ZOOM_BTN}
         >
           <Plus className="size-3" strokeWidth={1.75} />
         </button>
+        <FullScreenButton onClick={() => changeFull(true)} />
       </footer>
-    </div>
+    </FullScreenSurface>
   );
 }
 

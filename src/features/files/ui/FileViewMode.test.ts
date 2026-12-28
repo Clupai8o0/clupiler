@@ -8,6 +8,14 @@ import { FilePane } from "./FilePane";
 const invoke = vi.hoisted(() =>
   vi.fn(async (command: string) => {
     if (command === "read_text_file") return "# Title\n\nBody";
+    if (command === "file_preview_open") {
+      return {
+        id: "demo",
+        urlPath: "file-preview/demo/page.html",
+        localAssets: true,
+      };
+    }
+    if (command === "file_preview_close") return;
     if (command === "git_diff_files") return { files: [] };
     if (command === "git_file_diff")
       return {
@@ -22,6 +30,7 @@ const invoke = vi.hoisted(() =>
 );
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
+  convertFileSrc: () => "about:blank",
   invoke: (await import("../testing/versionedFiles")).withVersionedFiles(invoke),
 }));
 
@@ -110,6 +119,7 @@ describe("previewable file view mode", () => {
         ),
       ].find((button) => button.textContent === label)!;
     return {
+      container,
       selected: () =>
         container.querySelector(
           '[aria-label="Markdown view"] [role="tab"][aria-selected="true"]',
@@ -120,6 +130,39 @@ describe("previewable file view mode", () => {
         act(async () => root.render(paneElement(pane, path, options))),
     };
   }
+
+  it.each([
+    ["page.html", "iframe"],
+    ["drawing.svg", "img"],
+  ])("opens %s in full screen only in Preview", async (file, selector) => {
+    const { container, choose } = await open(`/repo/${file}`);
+    const button = () =>
+      container.querySelector<HTMLButtonElement>(
+        '.markdown-view-actions [aria-label="Full screen"]',
+      );
+    const preview = container.querySelector(selector);
+    expect(preview).not.toBeNull();
+    await act(async () => button()!.click());
+    const surface = container.querySelector("[data-full-screen]")!;
+    expect(surface.getAttribute("aria-label")).toBe(`Full screen: ${file}`);
+    expect(surface.querySelector(selector)).toBe(preview);
+    await act(async () =>
+      surface
+        .querySelector<HTMLButtonElement>('[aria-label="Exit full screen"]')!
+        .click(),
+    );
+    expect(container.querySelector("[data-full-screen]")).toBeNull();
+    expect(container.querySelector(selector)).toBe(preview);
+    await choose("Source");
+    expect(button()).toBeNull();
+    await choose("Preview");
+    expect(button()).not.toBeNull();
+  });
+
+  it("does not offer full screen for Markdown", async () => {
+    const { container } = await open("/repo/preview.md");
+    expect(container.querySelector('[aria-label="Full screen"]')).toBeNull();
+  });
 
   it("opens a new Markdown file in the view chosen last", async () => {
     const first = await open("/repo/first.md");
