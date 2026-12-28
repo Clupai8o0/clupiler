@@ -77,7 +77,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     {
         background.update(meta?.running ?? [])
         queue.update(messages: meta?.queuedMessages ?? [], status: meta?.queueStatus,
-                     harness: meta?.harness ?? "", working: working)
+                     harness: meta?.harness ?? "", working: working, asking: meta?.pendingQuestion != nil)
         if self.meta?.id != meta?.id || self.meta?.modelSettings != meta?.modelSettings
             || self.meta?.runtimeMode != meta?.runtimeMode || self.meta?.model != meta?.model
             || self.meta?.harness != meta?.harness {

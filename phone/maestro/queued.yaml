@@ -1,4 +1,5 @@
 # Needs the same fake host and test project as chat.yaml.
+# Compose puts the label on a child of the tagged row, so messages are matched by their text alone.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - runFlow: new-chat-asks.yaml
@@ -15,69 +16,64 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - tapOn:
     id: "send"
 - extendedWaitUntil:
-    visible:
-      id: "queued-row"
-      text: "second"
+    visible: "second"
     timeout: 5000
 - tapOn:
     id: "composer"
 - inputText: "third"
 - tapOn:
     id: "send"
+- extendedWaitUntil:
+    visible: "2 waiting"
+    timeout: 5000
 # With large text the queue may fit only one message above the keyboard.
-- repeat:
-    times: 8
-    while:
-      notVisible:
-        id: "queued-up"
-        text: "Move up: third"
-    commands:
-      - assertVisible:
-          id: "composer"
-      - swipe:
-          from:
-            id: "queued-(row|send|up)"
-            index: 0
-          direction: UP
-          duration: 650
-- assertVisible: "Waiting"
-- tapOn:
-    id: "queued-up"
-    text: "Move up: third"
-# Only the second message can move up now.
 - repeat:
     times: 6
     while:
-      notVisible:
-        id: "queued-up"
-        text: "Move up: second"
+      notVisible: "third"
     commands:
       - assertVisible:
           id: "composer"
       - swipe:
           from:
-            id: "queued-(row|send|up)"
+            id: "queued-send"
             index: 0
           direction: UP
           duration: 650
-- assertVisible:
-    id: "queued-up"
-    text: "Move up: second"
-# The order must hold once the host has answered. Dragging from a button could press it.
+- tapOn: "third"
+- tapOn: "Move up"
+# Once the host has answered, "second" is the one that can move up and "third" is not.
 - extendedWaitUntil:
-    notVisible: "nothing here"
-    timeout: 1000
-- assertNotVisible: "Move up: third"
-# Compose puts the label on a child of the tagged button, so match the label alone.
+    notVisible: "Sending…: third"
+    timeout: 10000
+- repeat:
+    times: 6
+    while:
+      notVisible: "second"
+    commands:
+      - assertVisible:
+          id: "composer"
+      - swipe:
+          from:
+            id: "queued-send"
+            index: 0
+          direction: UP
+          duration: 650
+- tapOn: "second"
+- assertVisible: "Move up"
+- tapOn:
+    point: "50%,20%"
+- assertNotVisible: "Move up"
+- tapOn: "third"
+- assertVisible: "Send now"
+- assertNotVisible: "Move up"
+- tapOn:
+    point: "50%,20%"
 - tapOn: "Send now: third"
 - extendedWaitUntil:
-    notVisible:
-      id: "queued-(row|send|up)"
-      text: "(Move up: |Send now: |Sending…: )?third"
+    notVisible: "(Send now|Sending…): third"
     timeout: 10000
-- assertVisible:
-    id: "queued-row"
-    text: "second"
+- assertVisible: "second"
 - assertVisible:
     text: "third"
     childOf:

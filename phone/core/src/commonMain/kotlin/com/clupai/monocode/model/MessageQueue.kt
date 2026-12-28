@@ -18,6 +18,9 @@ data class QueuedRow(
     val sendLabel: String get() = if (sendNext) "Send next" else "Send now"
 }
 
+fun queueTitle(count: Int, status: String?): String =
+    if (status == "paused") "Paused · $count waiting" else "$count waiting"
+
 fun queuedRows(messages: List<QueuedMessage>, harness: String, working: Boolean): List<QueuedRow>
 {
     val waits = harness == "grok" || harness == "devin" || harness == "fx" || harness == "antigravity"

@@ -32,6 +32,13 @@ class MessageQueueTest
         assertTrue(retry.shown(chat(listOf(messages[0], messages[1].copy(error = "Refused"))), null))
     }
 
+    @Test fun theTitleCountsWhatWaitsAndSaysWhenItIsPaused()
+    {
+        assertEquals("1 waiting", queueTitle(1, null))
+        assertEquals("3 waiting", queueTitle(3, "resuming"))
+        assertEquals("Paused · 2 waiting", queueTitle(2, "paused"))
+    }
+
     @Test fun labelsKeepUserTextAndHideInternalReports()
     {
         val file = QueuedAttachment("a.png")

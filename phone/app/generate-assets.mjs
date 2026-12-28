@@ -67,6 +67,8 @@ const names = {
     back: "ArrowLeft01Icon",
     down: "ArrowDown01Icon",
     send: "ArrowUp02Icon",
+    send_next: "ArrowUpToLineIcon",
+    pause: "PauseIcon",
     key_up: "ArrowUp02Icon",
     key_down: "ArrowDown02Icon",
     key_left: "ArrowLeft02Icon",
@@ -96,7 +98,7 @@ const names = {
 const mirrored = new Set(["forward", "back"]);
 // Drawn small, these need a line that is a little heavier than the rest.
 const heavy = {
-    more: "3", back: "2", forward: "2", down: "2", send: "2", check: "2", close: "2",
+    more: "3", back: "2", forward: "2", down: "2", send: "2", send_next: "2", pause: "2", check: "2", close: "2",
     outside: "2", lock: "2",
     key_up: "2", key_down: "2", key_left: "2", key_right: "2", plus: "1.75" };
 

@@ -1,0 +1,70 @@
+# The debug demo: messages waiting above the composer, with and without the keyboard.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- scrollUntilVisible:
+    element: "Week view drops the last day.*"
+    centerElement: true
+- tapOn: "Week view drops the last day.*"
+- extendedWaitUntil:
+    visible:
+      id: "transcript"
+    timeout: 5000
+- tapOn:
+    id: "composer"
+- inputText: "Run the tests again"
+- tapOn:
+    id: "send"
+- assertVisible: "Run the tests again"
+- waitForAnimationToEnd
+- takeScreenshot: queue-01-one
+- tapOn:
+    id: "composer"
+- inputText: "Then check the login page on a small phone, and send me a picture of how it looks in dark mode"
+- tapOn:
+    id: "send"
+- tapOn:
+    id: "composer"
+- inputText: "Merge it when green"
+- tapOn:
+    id: "send"
+# The demo has a question open, so the queue leaves it the room.
+- assertVisible: "3 waiting"
+- assertNotVisible:
+    id: "queued-row"
+- waitForAnimationToEnd
+- takeScreenshot: queue-02-folded
+- tapOn:
+    id: "queue-fold"
+- repeat:
+    times: 6
+    while:
+      notVisible: "Merge it when green"
+    commands:
+      - assertVisible:
+          id: "composer"
+      - swipe:
+          from:
+            id: "queued-send"
+            index: 0
+          direction: UP
+          duration: 650
+- assertVisible: "Merge it when green"
+- waitForAnimationToEnd
+- takeScreenshot: queue-03-three
+- tapOn: "Merge it when green"
+- assertVisible: "Move up"
+- takeScreenshot: queue-04-menu
+- tapOn: "Move up"
+- waitForAnimationToEnd
+- takeScreenshot: queue-05-moved
+- tapOn: "Skip"
+- assertVisible: "Merge it when green"
+- waitForAnimationToEnd
+- takeScreenshot: queue-06-answered

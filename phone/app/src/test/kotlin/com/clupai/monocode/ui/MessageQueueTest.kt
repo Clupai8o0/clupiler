@@ -14,27 +14,27 @@ class MessageQueueTest
         val meta = SessionMeta("s", harness = "devin", queueStatus = "paused",
             queuedMessages = listOf(QueuedMessage("a", "hello", error = "Refused"), QueuedMessage("b", "again")))
         val paused = MessageQueue(meta, false)
-        assertEquals("Paused", paused.heading)
+        assertEquals("Paused · 2 waiting", paused.heading)
         assertEquals("Refused", paused.rows.first().error)
         assertEquals("Send now", paused.rows.first().sendLabel)
         val active = MessageQueue(meta.copy(queueStatus = "resuming"), true)
-        assertEquals("Waiting", active.heading)
+        assertEquals("2 waiting", active.heading)
         assertFalse(active.rows.first().send)
         assertEquals("Send next", active.rows.last().sendLabel)
     }
 
-    @Test fun theKeyboardLeavesRoomForATapAndTheListStopsAtThreeRows()
+    @Test fun theKeyboardLeavesRoomForATapAndTheFourthRowPeeksOut()
     {
         assertEquals(48.dp, queueHeight(110.dp))
         assertEquals(100.dp, queueHeight(250.dp))
         assertEquals(48.dp, queueHeight(320.dp, question = true))
-        assertEquals(144.dp, queueHeight(600.dp))
+        assertEquals(164.dp, queueHeight(600.dp))
     }
 
     @Test fun aSixLineDraftDoesNotConsumeTheTranscript()
     {
         val height = queuePageHeight(180.dp, question = false, fontScale = 1f)
-        assertTrue(height - 180.dp - 88.dp - 144.dp - 24.dp >= 80.dp)
+        assertTrue(height - 180.dp - 88.dp - 164.dp - 52.dp >= 80.dp)
         assertTrue(queuePageHeight(180.dp, question = true, fontScale = 1.4f) > height)
     }
 }

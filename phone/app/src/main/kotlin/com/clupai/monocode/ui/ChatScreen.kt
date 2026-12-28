@@ -125,7 +125,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val working = session?.status == "running" || session?.meta?.busy == true
     val meta = session?.meta
     val jobs = if (link == Link.Online && away == null) meta?.running.orEmpty() else emptyList()
-    val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, working) {
+    val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, meta?.pendingQuestion, working) {
         MessageQueue(meta, working)
     }
     val blocks = remember(session?.blocks) {
