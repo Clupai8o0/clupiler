@@ -347,6 +347,27 @@ class AlertsTest
         assertTrue(first.params("push.unregister").isEmpty())
     }
 
+    @Test fun aMachinePairedAgainKeepsItsAlerts() = runBlocking {
+        val registration = AlertRegistration(store, this) { other.client }
+        assertTrue(registration.set(token, "production"))
+        registration.connected(other, "b", relay)
+        waitFor { second.params("push.register").size == 1 }
+        second.away = true
+        registration.leave("two", relay)
+        waitFor { second.params("push.unregister").size == 1 }
+        delay(40)
+        assertNotNull(store.get("alertLeaving"))
+        second.away = false
+        // The same code scanned again: a new id here, the same phone there.
+        registration.connected(BoardMachine("three", "B", other.client), "b", relay.copy(name = "Again"))
+        waitFor { second.params("push.register").size == 2 }
+        assertNull(store.get("alertLeaving"))
+        registration.tellLeft()
+        delay(40)
+        assertEquals(1, second.params("push.unregister").size)
+        assertEquals("""["three"]""", store.get("alertHolders"))
+    }
+
     @Test fun aColdTapWaitsForItsMachineButExpiresOrYieldsToNavigation() = runBlocking {
         val main = StandardTestDispatcher()
         Dispatchers.setMain(main)

@@ -21,13 +21,20 @@ import kotlinx.serialization.json.put
 @Serializable
 private class PushReceipt(val ok: Boolean)
 
+/** The machine knows both as one phone, whatever each pairing is called here. */
+private fun Pairing.samePhone(other: Pairing?): Boolean
+{
+    val mine = relay ?: return false
+    return mine.phoneKey == other?.relay?.phoneKey && mine.machineKey == other.relay.machineKey
+}
+
 /** Main-thread state. A wish is saved before it is sent, and so is which machines may have the token. */
 internal class AlertRegistration(
     private val store: PhoneStore,
     private val scope: CoroutineScope,
     private val connect: (Pairing) -> HostClient = ::HostClient,
 ) {
-    private class Connection(val client: HostClient, val environment: String?)
+    private class Connection(val client: HostClient, val environment: String?, val pairing: Pairing?)
     {
         var capable: Boolean? = null
     }
@@ -55,9 +62,9 @@ internal class AlertRegistration(
         }
     }
 
-    fun connected(machine: BoardMachine, environment: String?)
+    fun connected(machine: BoardMachine, environment: String?, pairing: Pairing? = null)
     {
-        val connection = Connection(machine.client, environment)
+        val connection = Connection(machine.client, environment, pairing)
         online[machine.id] = connection
         publish()
         if (watching) {
@@ -203,7 +210,14 @@ internal class AlertRegistration(
                 val token = store.get("alertToken")
                 val environment = store.get("alertEnvironment")
                 if (token != null && environment != null && connection.capable == true) {
-                    remember(holders + id)
+                    // Paired again after it was taken off: a late goodbye would end the new registration.
+                    if (leaving.any { it.samePhone(connection.pairing) }) {
+                        telling?.join()
+                        if (!current()) {
+                            return@launch
+                        }
+                    }
+                    remember(holders + id, leaving.filterNot { it.samePhone(connection.pairing) })
                     client.ask("push.register", PushReceipt.serializer(), buildJsonObject {
                         put("token", token)
                         put("environment", environment)

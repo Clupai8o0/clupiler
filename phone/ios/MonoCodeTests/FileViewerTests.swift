@@ -113,7 +113,8 @@ nonisolated final class FileViewerTests: XCTestCase
         }
         let web = handler.makeWebView(rules: try await FileWeb.networkBlocker())
         XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
-        while web.isLoading && ContinuousClock.now < deadline {
+        // The title can arrive just after the load is reported as finished.
+        while (web.isLoading || web.title?.isEmpty != false) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(web.title, "Clupiler")

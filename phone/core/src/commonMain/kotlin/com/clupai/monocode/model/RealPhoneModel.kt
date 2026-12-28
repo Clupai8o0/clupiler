@@ -143,7 +143,8 @@ class RealPhoneModel(
             listed = { machine, rows, reconnected ->
                 projectIcons.listed(machine.id, rows, machine.client, reconnected)
                 if (reconnected) {
-                    alerts.connected(machine, savedMachines().find { it.id == machine.id }?.environment)
+                    val saved = savedMachines().find { it.id == machine.id }
+                    alerts.connected(machine, saved?.environment, saved?.pairing)
                 }
             },
         )

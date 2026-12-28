@@ -536,7 +536,10 @@ export class HostStore {
   /** Only a digest and the registration Apple accepted, never another copy of the token. */
   pushAccepted(address: PushAddress, request: string, done: boolean) {
     if (done) {
-      this.db.prepare("DELETE FROM phone_alerts WHERE registration=? AND request=?").run(address.registration, request);
+      // A newer address may hold its own alert for the same question.
+      this.db.prepare(`DELETE FROM phone_alerts WHERE registration=? AND request=? AND EXISTS (
+        SELECT 1 FROM phone_push WHERE registration=phone_alerts.registration AND token=? AND environment=?)`)
+        .run(address.registration, request, address.token, address.environment);
       return;
     }
     this.db.prepare("DELETE FROM phone_alerts WHERE sent_at<?").run(Date.now() - 7 * 86_400_000);

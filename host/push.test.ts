@@ -503,6 +503,29 @@ it("rings again when the same question comes back during a slow withdrawal", asy
   expect(JSON.parse(sender.send.mock.calls[2][2]).done).toBeUndefined();
 });
 
+it("does not ring a new address twice when a slow withdrawal at the old one succeeds", async () => {
+  const { phone, call, sender, publish } = setup();
+  await call(phone, "push.register", registration);
+  publish(1);
+  await advance(5000);
+  const response = Promise.withResolvers<{ status: number }>();
+  sender.send.mockReturnValueOnce(response.promise);
+  publish();
+  await advance(1);
+  const token = "b".repeat(64);
+  await call(phone, "push.register", { ...registration, token });
+  publish(1);
+  await advance(5000);
+  expect(sender.send).toHaveBeenCalledTimes(3);
+  expect(sender.send.mock.calls[2][1][":path"]).toBe("/3/device/" + token);
+  response.resolve({ status: 200 });
+  await advance(1);
+  expect(sender.send).toHaveBeenCalledTimes(3);
+  publish();
+  await advance(1);
+  expect(JSON.parse(sender.send.mock.calls[3][2]).done).toBe(true);
+});
+
 it.each([429, 503])("spaces and limits retries on %i", async status => {
   const { phone, call, sender, publish } = setup();
   sender.send.mockResolvedValue({ status });
