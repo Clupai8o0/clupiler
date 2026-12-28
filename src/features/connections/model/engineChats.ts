@@ -1,7 +1,7 @@
-import { useMemo } from "react";
-import { useUnseenFinishedSessions } from "../../sessions/hooks/useUnseenFinishedSessions";
+import { useMemo, useRef } from "react";
 import type { LiveAgent } from "../../sessions/model/liveAgents";
 import { sessionDisplayTitle } from "../../sessions/model/session";
+import { nextUnseenFinishedSessions } from "../../sessions/model/sessionDone";
 import { remoteRequest, remoteSessionFor } from "./connections";
 import { localFolderFor } from "./localEngineProjects";
 import type { HostChat, HostChats } from "./protocol";
@@ -86,6 +86,33 @@ export type EngineChatWork = {
   needs: ReadonlyMap<string, number>;
 };
 
+function useFinishedChats(
+  chats: readonly EngineChat[],
+  openId: string | undefined,
+  clearToken: number,
+): ReadonlySet<string> {
+  const last = useRef({ chats: NO_ENGINE_CHATS, openId, clearToken, finished: new Set<string>() });
+  const { current } = last;
+  if (current.chats !== chats || current.openId !== openId || current.clearToken !== clearToken) {
+    const live = (list: readonly EngineChat[]) =>
+      new Set(list.filter(({ state }) => state === "running" || state === "needs").map(({ id }) => id));
+    const previousBusyIds = live(current.chats);
+    const previousUnseenIds = current.clearToken === clearToken ? current.finished : new Set<string>();
+    // A chat that was archived, deleted or cut off is not done, also not once it is back.
+    const idle = new Set(chats.filter(({ state }) => state === "idle").map(({ id }) => id));
+    const untrackedIds = new Set([...previousBusyIds, ...previousUnseenIds].filter((id) => !idle.has(id)));
+    last.current = {
+      chats,
+      openId,
+      clearToken,
+      finished: nextUnseenFinishedSessions({
+        previousBusyIds, busyIds: live(chats), previousUnseenIds, focusedSessionId: openId, untrackedIds,
+      }),
+    };
+  }
+  return last.current.finished;
+}
+
 /** What the engine's chats add to the project rows. An opened one is a tab with
  * its own id, so `activeSessionId` is matched to the chat the tab shows. */
 export function useEngineChatWork(
@@ -98,18 +125,13 @@ export function useEngineChatWork(
     () => (activeSessionId ? remoteSessionFor(activeSessionId) : undefined),
     [activeSessionId, chats],
   );
-  const liveIds = useMemo(
-    () => new Set(chats.filter(({ state }) => state === "running" || state === "needs").map(({ id }) => id)),
-    [chats],
-  );
-  const finished = useUnseenFinishedSessions([], liveIds, openId, clearToken);
+  const finished = useFinishedChats(chats, openId, clearToken);
   return useMemo(() => {
     const agents: LiveAgent[] = [];
     const doneIds = new Set<string>();
     const needs = new Map<string, number>();
     for (const { state, asks, ...chat } of chats) {
-      // A chat that was archived, deleted or cut off is not done.
-      const done = state === "idle" && finished.has(chat.id);
+      const done = finished.has(chat.id);
       if (!done && state !== "running" && state !== "needs") continue;
       if (done) doneIds.add(chat.id);
       if (state === "needs") needs.set(chat.cwd, (needs.get(chat.cwd) ?? 0) + 1);

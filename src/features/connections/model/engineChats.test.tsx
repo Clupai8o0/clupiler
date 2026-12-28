@@ -64,6 +64,9 @@ it("gives no check to a chat that finished on screen, was cut off, deleted or cl
   show({ active: "tab", chats: [chat("seen", "running"), chat("cut", "running"), chat("gone", "running"), chat("d", "running")] });
   show({ chats: [chat("seen", "idle"), chat("cut", "interrupted"), chat("d", "idle")] });
   expect([...work.doneIds]).toEqual(["d"]);
+  // Taken out of the archive, it is an old chat, not one that just finished.
+  show({ chats: [chat("seen", "idle"), chat("cut", "idle"), chat("gone", "idle"), chat("d", "idle")] });
+  expect([...work.doneIds]).toEqual(["d"]);
   show({ clear: 1 });
   expect(work.agents).toEqual([]);
 });

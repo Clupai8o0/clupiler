@@ -693,6 +693,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "projects.browse"
             | "projects.open"
             | "models.list"
+            | "chats.list"
             | "sessions.list"
             | "sessions.update"
             | "sessions.delete"
@@ -1581,6 +1582,11 @@ mod tests {
         assert!(small.unwrap_err().message.contains("too large"));
         let big = rpc_status_capped(&serve(body), "t", None, "m", json!({}), 10_000, None).unwrap();
         assert_eq!(big["pad"].as_str().unwrap().len(), 2000);
+    }
+    #[test]
+    fn the_window_may_read_the_chats_its_project_rows_count() {
+        assert!(supported_remote_method("chats.list"));
+        assert!(!supported_remote_method("chats.unknown"));
     }
     #[test]
     fn model_discovery_gets_a_longer_timeout_than_other_calls() {

@@ -94,7 +94,6 @@ export function useCliEngineProjects(onChange: () => void): readonly EngineChat[
       if (disposed) {
         return;
       }
-      clearTimeout(retry);
       if (loading) {
         again = true;
         return;
@@ -103,6 +102,7 @@ export function useCliEngineProjects(onChange: () => void): readonly EngineChat[
       try {
         do {
           again = false;
+          clearTimeout(retry);
           try {
             const projects = await remoteRequest<HostProject[]>(machineId, "projects.list", {});
             if (disposed) {
@@ -126,7 +126,6 @@ export function useCliEngineProjects(onChange: () => void): readonly EngineChat[
           } catch (reason) {
             console.debug("[monocode] cli projects", reason);
             if (!disposed && link.state().online) {
-              clearTimeout(retry);
               retry = setTimeout(() => void load(), delay);
               delay = Math.min(delay * 2, MAX_RETRY_MS);
             }
