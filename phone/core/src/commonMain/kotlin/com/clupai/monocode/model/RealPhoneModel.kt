@@ -179,9 +179,17 @@ class RealPhoneModel(
     fun openAlert(machine: String, chatId: String)
     {
         cancelAlert()
-        openTab(Screen.Chats)
+        val starting = newSession.value?.starting == true
+        if (!starting) {
+            openTab(Screen.Chats)
+        }
         val id = machineId(machine) ?: return
         openingAlert = scope.launch {
+            if (starting) {
+                // Leaving now would cut the new chat off before its first message.
+                newSession.first { it?.starting != true }
+                openTab(Screen.Chats)
+            }
             val chat = awaitAlert(id, chatId) ?: return@launch
             if (machineId(machine) == id) {
                 openChat(chat)
@@ -473,6 +481,7 @@ class RealPhoneModel(
             client?.let { recallFor(it).resume() }
         }
         board?.start()
+        alerts.tellLeft()
         startLoops()
     }
 
@@ -857,11 +866,13 @@ class RealPhoneModel(
     private fun clearPairing()
     {
         val left = draftsOf[cacheId]
+        val gone = current()?.takeIf { alerts.reaches(it.id) }
         val next = machines.value.firstOrNull { !it.current }?.let { shown -> others.first { it.id == shown.id } }
         if (next != null) {
             if (show(next, others.filter { it !== next }, clientFor(next))) {
                 left?.reset(null)
                 draftsOf.values.remove(left)
+                gone?.let { alerts.leave(it.id, it.pairing) }
             }
             return
         }
@@ -871,6 +882,7 @@ class RealPhoneModel(
             notice.value = "Couldn't remove the pairing."
             return
         }
+        gone?.let { alerts.leave(it.id, it.pairing) }
         dropNewSession()
         unanswered.clear()
         stopLoops()

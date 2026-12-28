@@ -212,7 +212,10 @@ export class PhonePush {
   private destination(item: Waiting, target: PushTarget, done: boolean) {
     const { store, mirror } = this.engine;
     const { id, projectId, runId, requestId } = item;
-    if (!this.key || (!done && this.waiting.get(id) !== item)) return;
+    const waiting = this.waiting.get(id);
+    if (!this.key || (!done && waiting !== item)) return;
+    // The same question came back before its alert was withdrawn, so that alert is right again.
+    if (done && waiting !== item && waiting?.collapseId === item.collapseId && waiting.projectId === projectId) return;
     if (!done) {
       const current = id.startsWith("node:") ? mirror.pendingChat(id) : this.engine.session(id);
       if (!current || current.projectId !== projectId) return;
@@ -263,6 +266,10 @@ export class PhonePush {
       const { status, reason } = response ?? { status: 0, reason: undefined };
       if (status === 410 || reason === "BadDeviceToken") {
         store.unregisterPush(target.device, address);
+        // The phone may have sent its new address while Apple was refusing the old one.
+        if (Date.now() + 1000 < until && this.destination(item, target, done)) {
+          this.later(1000, () => void this.deliver(item, target, done, until, retries));
+        }
       } else if (status === 200) {
         store.pushAccepted(address, item.collapseId, done);
         // A reply may have arrived while Apple was accepting the alert.

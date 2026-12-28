@@ -66,7 +66,7 @@ struct MoreScreen: View {
                     Spacer(minLength: 0)
                     Toggle("Alerts", isOn: Binding(get: { alerts.enabled }, set: alerts.setEnabled))
                         .labelsHidden()
-                        .disabled(!alerts.canSend)
+                        .disabled(!alerts.canSend && !alerts.enabled)
                         .accessibilityIdentifier("alerts-switch")
                 }
                 .frame(minHeight: 52)
@@ -83,7 +83,7 @@ struct MoreScreen: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Alerts").font(.headline)
-                if alerts.denied || !alerts.canSend {
+                if alerts.denied || !alerts.canSend && !alerts.enabled {
                     Text(alerts.denied ? "Off in iPhone Settings" : "Set up on your computer first")
                         .font(.subheadline)
                         .foregroundStyle(Mono.textMuted)

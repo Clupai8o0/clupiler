@@ -57,9 +57,17 @@ class ChatAlerts internal constructor(private val store: PhoneStore, private val
         use(machine) { it.waiting(chatId, runId, requestId) }
 
     @Throws(Exception::class)
-    suspend fun answer(machine: String, chatId: String, runId: String, requestId: Int, allow: Boolean): Boolean =
+    suspend fun answer(
+        machine: String,
+        chatId: String,
+        runId: String,
+        requestId: Int,
+        allow: Boolean,
+        shown: String,
+    ): Boolean =
         use(machine) { client ->
-            if (client.waiting(chatId, runId, requestId)?.canAnswer != true) {
+            // A request can change under the same ids. Only what the alert said may be answered from it.
+            if (client.waiting(chatId, runId, requestId)?.takeIf { it.text == shown }?.canAnswer != true) {
                 return@use false
             }
             val decision = if (allow) Decision.Allow else Decision.Deny

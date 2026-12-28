@@ -1,4 +1,5 @@
 import MonoCore
+import UIKit
 import UserNotifications
 import XCTest
 @testable import MonoCode
@@ -25,6 +26,7 @@ nonisolated final class AlertsTests: XCTestCase {
             XCTAssertEqual(shown.categoryIdentifier, category)
             XCTAssertEqual(shown.title, "Build")
             XCTAssertEqual(shown.body, "Run tests?\nnpm test")
+            XCTAssertEqual(shown.userInfo["shown"] as? String, "Run tests?\nnpm test")
             XCTAssertEqual(shown.threadIdentifier, message.threadIdentifier)
             XCTAssertEqual(AlertID(shown.userInfo), AlertID(info))
         }
@@ -94,6 +96,9 @@ nonisolated final class AlertsTests: XCTestCase {
         XCTAssertTrue(id.stillWaiting(in: [row(7)]))
         XCTAssertFalse(id.stillWaiting(in: [row(8)]))
         XCTAssertFalse(id.stillWaiting(in: []))
+        let other = try XCTUnwrap(AlertID(["m": "mac", "s": "another", "r": "run", "q": 7]))
+        XCTAssertFalse(other.stillWaiting(in: Array(repeating: row(7), count: 99)))
+        XCTAssertTrue(other.stillWaiting(in: Array(repeating: row(7), count: 100)))
     }
 
     @MainActor func testEnvironmentComesFromProfileEntitlements() throws
@@ -117,5 +122,34 @@ nonisolated final class AlertsTests: XCTestCase {
         XCTAssertEqual(failure.content.body, "Your answer didn't get through. Open the chat.")
         XCTAssertTrue(failure.content.categoryIdentifier.isEmpty)
         XCTAssertTrue(id.matches(failure.content))
+        XCTAssertEqual(failure.content.userInfo["failed"] as? Bool, true)
+    }
+
+    @MainActor func testDoneRemovesOnlyItsOwnDeliveredAlert() async throws
+    {
+        let center = UNUserNotificationCenter.current()
+        guard await center.notificationSettings().authorizationStatus == .authorized else {
+            throw XCTSkip("Alerts aren't allowed on this phone")
+        }
+        let name = UUID().uuidString
+        func ids() async -> [String]
+        {
+            await center.deliveredNotifications().map(\.request.identifier).filter { $0.hasPrefix(name) }.sorted()
+        }
+        for number in [7, 8] {
+            let message = original()
+            message.userInfo = ["m": name, "s": "chat", "r": "run", "q": number]
+            try await center.add(UNNotificationRequest(identifier: name + "\(number)", content: message, trigger: nil))
+        }
+        for _ in 0..<50 where await ids().count < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        let result = await withCheckedContinuation { (done: CheckedContinuation<UIBackgroundFetchResult, Never>) in
+            Alerts().application(.shared, didReceiveRemoteNotification:
+                ["m": name, "s": "chat", "r": "run", "q": 7, "done": true]) { done.resume(returning: $0) }
+        }
+        XCTAssertEqual(result, .newData)
+        for _ in 0..<50 where await ids().count > 1 { try await Task.sleep(for: .milliseconds(100)) }
+        let left = await ids()
+        XCTAssertEqual(left, [name + "8"])
+        center.removeAllDeliveredNotifications()
     }
 }

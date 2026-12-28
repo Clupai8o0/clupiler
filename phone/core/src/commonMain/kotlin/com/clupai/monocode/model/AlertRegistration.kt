@@ -1,14 +1,19 @@
 package com.clupai.monocode.model
 
 import com.clupai.monocode.core.HostClient
+import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.Pairing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -17,8 +22,11 @@ import kotlinx.serialization.json.put
 private class PushReceipt(val ok: Boolean)
 
 /** Main-thread state. A wish is saved before it is sent, including the machines still owed an unregister. */
-internal class AlertRegistration(private val store: PhoneStore, private val scope: CoroutineScope)
-{
+internal class AlertRegistration(
+    private val store: PhoneStore,
+    private val scope: CoroutineScope,
+    private val connect: (Pairing) -> HostClient = ::HostClient,
+) {
     private class Connection(val client: HostClient, val environment: String?)
     {
         var capable: Boolean? = null
@@ -35,6 +43,11 @@ internal class AlertRegistration(private val store: PhoneStore, private val scop
         store.get("alertRemove")?.let { HostJson.decodeFromString<Set<String>>(it) }
     }.getOrNull().orEmpty()
     private var watching = enabled || pending.isNotEmpty()
+    // Taken off this phone, but not yet told to stop its alerts. Kept only for that.
+    private var leaving = runCatching {
+        store.get("alertLeaving")?.let { HostJson.decodeFromString<List<Pairing>>(it) }
+    }.getOrNull().orEmpty()
+    private var telling: Job? = null
 
     /** The iPhone also looks for capable machines before it has permission to send alerts. */
     fun watch()
@@ -59,6 +72,63 @@ internal class AlertRegistration(private val store: PhoneStore, private val scop
     {
         if (online.keys.removeAll { id -> machines.none { it.id == id && it.link == Link.Online && !it.outdated } }) {
             publish()
+        }
+    }
+
+    /** Whether this machine may still send alerts here. Ask before its pairing goes: that can clear the store. */
+    fun reaches(id: String): Boolean = enabled || id in pending
+
+    fun leave(id: String, pairing: Pairing)
+    {
+        online.remove(id)
+        publish()
+        if (!enabled) {
+            pending = pending - id
+        }
+        // A machine that never comes back must not fill the store.
+        keepLeaving((leaving + pairing).takeLast(8))
+        val before = listOfNotNull(telling, sending[id])
+        telling = scope.launch {
+            before.joinAll()
+            tell()
+        }
+    }
+
+    /** One try for each machine that still has to hear it. */
+    fun tellLeft()
+    {
+        if (leaving.isNotEmpty() && telling?.isActive != true) {
+            telling = scope.launch { tell() }
+        }
+    }
+
+    private fun keepLeaving(machines: List<Pairing>)
+    {
+        leaving = machines
+        runCatching {
+            store.put(mapOf("alertLeaving" to machines.takeIf { it.isNotEmpty() }?.let { HostJson.encodeToString(it) }))
+        }
+    }
+
+    private suspend fun tell()
+    {
+        for (pairing in leaving) {
+            val client = connect(pairing)
+            val heard = try {
+                withTimeoutOrNull(20_000) {
+                    client.ask("push.unregister", PushReceipt.serializer(), buildJsonObject {}).ok
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // It no longer knows this phone, or never sent alerts.
+                error is HostError.Unauthorized || error is HostError.Remote && !error.busy
+            } finally {
+                client.rest()
+            }
+            if (heard == true) {
+                keepLeaving(leaving - pairing)
+            }
         }
     }
 

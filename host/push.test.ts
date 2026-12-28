@@ -452,6 +452,39 @@ it("ignores a late 410 for an older registration", async () => {
   expect(sender.send.mock.calls[1][1][":path"]).toBe("/3/device/" + token);
 });
 
+it("sends the waiting question to the new address when Apple refused the old one", async () => {
+  const { phone, call, sender, publish } = setup();
+  await call(phone, "push.register", registration);
+  const response = Promise.withResolvers<{ status: number }>();
+  sender.send.mockReturnValueOnce(response.promise);
+  publish(1);
+  await advance(5000);
+  const token = "b".repeat(64);
+  await call(phone, "push.register", { ...registration, token });
+  response.resolve({ status: 410 });
+  await advance(1001);
+  expect(sender.send).toHaveBeenCalledTimes(2);
+  expect(sender.send.mock.calls[1][1][":path"]).toBe("/3/device/" + token);
+});
+
+it("keeps the alert when the same question comes back before a failed withdrawal is retried", async () => {
+  const { phone, call, sender, publish } = setup();
+  await call(phone, "push.register", registration);
+  publish(1);
+  await advance(5000);
+  sender.send.mockResolvedValueOnce({ status: 503 });
+  publish();
+  await advance(1);
+  expect(sender.send).toHaveBeenCalledTimes(2);
+  publish(1);
+  await advance(10_000);
+  expect(sender.send).toHaveBeenCalledTimes(2);
+  publish();
+  await advance(1);
+  expect(sender.send).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(sender.send.mock.calls[2][2]).done).toBe(true);
+});
+
 it.each([429, 503])("spaces and limits retries on %i", async status => {
   const { phone, call, sender, publish } = setup();
   sender.send.mockResolvedValue({ status });

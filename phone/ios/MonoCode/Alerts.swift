@@ -28,13 +28,15 @@ extension AlertID {
         let message = UNMutableNotificationContent()
         message.body = "Your answer didn't get through. Open the chat."
         message.sound = .default
-        message.userInfo = info
+        message.userInfo = info.merging(["failed": true]) { _, new in new }
         return UNNotificationRequest(identifier: UUID().uuidString, content: message, trigger: nil)
     }
 
     func stillWaiting(in rows: [MonoCore.ChatRow]) -> Bool
     {
-        guard let row = rows.first(where: { $0.id == chat }), row.needsInput else { return false }
+        // A full list leaves chats out, so a missing one says nothing.
+        guard let row = rows.first(where: { $0.id == chat }) else { return rows.count >= 100 }
+        guard row.needsInput else { return false }
         guard let current = row.request else { return true }
         return current.runId == run && current.requestId == request
     }
@@ -124,8 +126,9 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
 
     func setEnabled(_ on: Bool)
     {
-        guard !denied, canSend else { return }
+        guard !denied else { return }
         if on {
+            guard canSend else { return }
             asked = false
             muted = false
             checkSettings()
@@ -177,40 +180,48 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
         return phone?.showingAlert(machine: id.machine, chatId: id.chat) == true
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions
+    // UIKit crashes unless these finish on the main thread, and their async forms finish on another.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler finish: @escaping (UNNotificationPresentationOptions) -> Void)
     {
         let info = notification.request.content.userInfo
-        if let id = AlertID(info), await showing(id) { return [] }
-        return [.banner, .list, .sound]
+        // The notice that an answer failed matters most to someone looking at that chat.
+        let seen = info["failed"] == nil && AlertID(info).map(showing) == true
+        finish(seen ? [] : [.banner, .list, .sound])
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                             didReceive response: UNNotificationResponse) async
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler finish: @escaping () -> Void)
     {
         let content = response.notification.request.content
-        guard let id = AlertID(content.userInfo) else { return }
+        guard let id = AlertID(content.userInfo) else { return finish() }
         switch response.actionIdentifier {
         case UNNotificationDefaultActionIdentifier:
-            await open(id)
+            open(id)
+            finish()
         case "allow", "deny":
-            guard content.categoryIdentifier == "approval" else { return }
-            let answer = await BackgroundAnswer(id)
-            await answer.send(allow: response.actionIdentifier == "allow")
+            guard content.categoryIdentifier == "approval" else { return finish() }
+            let allow = response.actionIdentifier == "allow"
+            let answer = BackgroundAnswer(id, shown: content.userInfo["shown"] as? String ?? "")
+            Task {
+                await answer.send(allow: allow)
+                finish()
+            }
         default:
-            break
+            finish()
         }
     }
 
-    func application(_ application: UIApplication,
-                     didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler finish: @escaping (UIBackgroundFetchResult) -> Void)
     {
-        guard let id = AlertID.done(userInfo) else { return .noData }
-        let center = UNUserNotificationCenter.current()
-        let matches = await center.deliveredNotifications().map(\.request).filter { id.matches($0.content) }
-        guard !matches.isEmpty else { return .noData }
-        center.removeDeliveredNotifications(withIdentifiers: matches.map(\.identifier))
-        return .newData
+        guard let id = AlertID.done(userInfo) else { return finish(.noData) }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let matches = await center.deliveredNotifications().map(\.request).filter { id.matches($0.content) }
+            center.removeDeliveredNotifications(withIdentifiers: matches.map(\.identifier))
+            finish(matches.isEmpty ? .noData : .newData)
+        }
     }
 
     private func removeEnded(_ phone: RealPhoneModel)
@@ -236,26 +247,28 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
 @MainActor
 private final class BackgroundAnswer {
     let id: AlertID
+    let shown: String
     private var task = UIBackgroundTaskIdentifier.invalid
     private var work: Task<Bool, Never>?
     private var finished = false
 
-    init(_ id: AlertID)
+    init(_ id: AlertID, shown: String)
     {
         self.id = id
+        self.shown = shown
     }
 
     func send(allow: Bool) async
     {
         task = UIApplication.shared.beginBackgroundTask { [weak self] in self?.expire() }
-        let sending = Task { [id] in
+        let sending = Task { [id, shown] in
             guard let request = Int32(exactly: id.request), let store = try? PairingStore(),
                   store.alertsEnabled, !Task.isCancelled else { return false }
             RelayCryptoIosKt.useAppleSeal(seal: PhoneSeal())
             let client = ChatAlerts(store: store)
             defer { client.close() }
             let result = try? await client.answer(machine: id.machine, chatId: id.chat, runId: id.run,
-                                                  requestId: request, allow: allow)
+                                                  requestId: request, allow: allow, shown: shown)
             return result?.boolValue == true
         }
         work = sending

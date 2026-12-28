@@ -222,6 +222,7 @@ final class AppState: ObservableObject {
 
     func searchChats(_ query: String)
     {
+        (model as? RealPhoneModel)?.cancelAlert()
         model.searchChats(query: query)
         // A text binding must read back this edit before the flow's next delivery.
         search.value = model.search.value

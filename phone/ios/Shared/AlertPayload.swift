@@ -49,6 +49,8 @@ nonisolated enum AlertPayload {
         guard let fetched, !fetched.text.isEmpty else { return copy }
         copy.title = fetched.title
         copy.body = fetched.text
+        // iOS may tidy the body. An answer is checked against these exact words.
+        copy.userInfo["shown"] = fetched.text
         copy.categoryIdentifier = fetched.canAnswer && fetched.kind == "approval" ? "approval" : "question"
         return copy
     }

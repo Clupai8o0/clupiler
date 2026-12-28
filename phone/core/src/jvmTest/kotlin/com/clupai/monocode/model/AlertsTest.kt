@@ -5,6 +5,7 @@ import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.ChatsAnswer
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostDescriptor
+import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HubAnswer
 import com.clupai.monocode.core.HubTransport
@@ -66,6 +67,7 @@ class AlertsTest
 
     private val store = Store()
     private val approval = ChatRequest("approval", "run", 7, "Install?", "npm ci")
+    private val shown = "Install?\nnpm ci"
     private val chat = ChatRow("s", "p", "Build", needsInput = true, request = approval)
     private val direct = Pairing("https://a", "a".repeat(43))
     private val relay = Pairing("https://b", "", relay = RelayPairing("https://b", "room", "key", "phone",
@@ -78,6 +80,7 @@ class AlertsTest
         var rights = setOf("chat")
         var push = true
         var fail: String? = null
+        var away = false
         var hold: CompletableDeferred<Unit>? = null
         var registrationGate: CompletableDeferred<Unit>? = null
         val calls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
@@ -97,6 +100,9 @@ class AlertsTest
             hold?.let {
                 it.complete(Unit)
                 awaitCancellation()
+            }
+            if (away) {
+                throw HostError.Network("offline")
             }
             if (method == fail) {
                 return HubAnswer(500, """{"error":"unavailable"}""")
@@ -144,7 +150,7 @@ class AlertsTest
         assertEquals("Build", text.title)
         assertEquals("Install?\nnpm ci", text.text)
         assertTrue(text.canAnswer)
-        assertTrue(alerts.answer("b", "s", "run", 7, true))
+        assertTrue(alerts.answer("b", "s", "run", 7, true, shown))
         assertEquals(listOf("chats.list", "chats.list", "commands.dispatch"), second.calls.map { it.first })
         second.params("chats.list").forEach { assertEquals(parseObject("""{"only":"s"}"""), it) }
         val command = second.params("commands.dispatch").single()
@@ -152,10 +158,10 @@ class AlertsTest
             command - "commandId")
         assertTrue(command.getValue("commandId").jsonPrimitive.content.isNotBlank())
         assertEquals(2, second.rests)
-        assertTrue(alerts.answer("a", "s", "run", 7, false))
+        assertTrue(alerts.answer("a", "s", "run", 7, false, shown))
         assertEquals(JsonPrimitive("deny"), first.params("commands.dispatch").single()["decision"])
         first.fail = "commands.dispatch"
-        assertFalse(alerts.answer("a", "s", "run", 7, false))
+        assertFalse(alerts.answer("a", "s", "run", 7, false, shown))
         alerts.close()
         assertNull(alerts.fetch("b", "s", "run", 7))
         assertEquals(2, second.rests)
@@ -163,7 +169,7 @@ class AlertsTest
 
     @Test fun noAnswerWhenTheCardChangedOrWasIncomplete() = runBlocking {
         suspend fun fetch() = alerts.fetch("a", "s", "run", 7)
-        suspend fun refuse() = assertFalse(alerts.answer("a", "s", "run", 7, true))
+        suspend fun refuse() = assertFalse(alerts.answer("a", "s", "run", 7, true, shown))
         assertTrue(fetch()!!.canAnswer)
         for (row in listOf(null, chat.copy(id = "another"), chat.copy(needsInput = false),
             chat.copy(request = null), chat.copy(request = approval.copy(runId = "later")),
@@ -172,6 +178,9 @@ class AlertsTest
             assertNull(fetch())
             refuse()
         }
+        first.row = chat.copy(request = approval.copy(detail = "npm ci --force"))
+        assertTrue(fetch()!!.canAnswer)
+        refuse()
         for (request in listOf(approval.copy(cut = true), approval.copy(count = 2), approval.copy(title = ""),
             ChatRequest("question", "run", 7, question = Question("q", prompt = "Which branch?")))) {
             first.row = chat.copy(request = request)
@@ -198,7 +207,7 @@ class AlertsTest
         assertTrue(first.params("chats.list").isEmpty())
         val started = CompletableDeferred<Unit>()
         second.hold = started
-        val pending = async { alerts.answer("b", "s", "run", 7, true) }
+        val pending = async { alerts.answer("b", "s", "run", 7, true, shown) }
         started.await()
         alerts.close()
         assertFalse(pending.await())
@@ -288,6 +297,38 @@ class AlertsTest
         waitFor { store.get("alertRemove") == null }
         assertEquals(2, second.params("push.unregister").size)
         assertEquals(1, first.params("push.unregister").size)
+    }
+
+    @Test fun aRemovedMachineIsToldToStopEvenWhenItWasAway() = runBlocking {
+        fun registration() = AlertRegistration(store, this) { if (it == relay) other.client else current.client }
+        val start = registration()
+        val gate = CompletableDeferred<Unit>()
+        second.registrationGate = gate
+        assertFalse(start.reaches("two"))
+        assertTrue(start.set(token, "production"))
+        start.connected(other, "b")
+        waitFor { second.params("push.register").size == 1 }
+        assertTrue(start.reaches("two"))
+        second.away = true
+        // Removing the last machine clears everything this phone kept.
+        store.clear()
+        start.leave("two", relay)
+        assertFalse(start.canSend.value)
+        delay(40)
+        assertTrue(second.params("push.unregister").isEmpty())
+        gate.complete(Unit)
+        waitFor { second.params("push.unregister").size == 1 }
+        delay(40)
+        assertNotNull(store.get("alertLeaving"))
+        second.away = false
+        val restarted = registration()
+        restarted.tellLeft()
+        waitFor { store.get("alertLeaving") == null }
+        assertEquals(2, second.params("push.unregister").size)
+        restarted.tellLeft()
+        delay(40)
+        assertEquals(2, second.params("push.unregister").size)
+        assertTrue(first.calls.isEmpty())
     }
 
     @Test fun aColdTapWaitsForItsMachineButExpiresOrYieldsToNavigation() = runBlocking {
