@@ -132,28 +132,25 @@ async function otherWorktree(cwd: string, folder: string, path: string) {
 
 // Read a reference the way the phone does (fileLink in FileLinks.kt): without a heading, query or line number.
 function samePath(reference: string, path: string) {
-  let raw = reference.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
-  if (/^\/?[a-z]:[/\\]/i.test(raw)) {
-    raw = raw.replace(/^\//, "").replaceAll("\\", "/");
-  }
+  const raw = reference.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
   const [bare, heading = ""] = raw.split(/#(.*)/s);
   const anchor = /^L\d+(?:-L\d+)?$/.test(heading) ? "#" + heading : "";
   const file = (bare.split("?")[0] + anchor).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
-  for (const name of [raw, file]) {
-    if (name === path) {
-      return true;
-    }
-    if (name.includes("%")) {
-      try {
-        if (decodeURIComponent(name) === path) {
-          return true;
-        }
-      } catch {
-        // A literal percent sign can be part of a file name.
-      }
-    }
+  return [raw, file].some((name) => spelled(name) === path || spelled(decoded(name)) === path);
+}
+
+function decoded(name: string) {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    // A literal percent sign can be part of a file name.
+    return name;
   }
-  return false;
+}
+
+/** The phone writes C:\a and /C:/a as C:/a. */
+function spelled(name: string) {
+  return /^\/?[a-z]:[/\\]/i.test(name) ? name.replace(/^\//, "").replaceAll("\\", "/") : name;
 }
 
 function inProse(text: string, path: string) {

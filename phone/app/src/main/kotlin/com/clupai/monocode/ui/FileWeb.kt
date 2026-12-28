@@ -1,7 +1,9 @@
 package com.clupai.monocode.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.ServiceWorkerClient
@@ -19,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
@@ -124,12 +127,28 @@ private fun forbidden() = WebResourceResponse(
     mapOf("Content-Security-Policy" to "default-src 'none'; sandbox"), byteArrayOf().inputStream(),
 )
 
+// Nobody reads a longer address, so it can't be agreed to.
+private const val LONGEST_LINK = 2000
+
+private fun openSite(context: Context, uri: Uri)
+{
+    val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+    // Resolve a browser independently of any app registered for this particular domain.
+    intent.selector = Intent(Intent.ACTION_VIEW, "https:".toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+    runCatching { context.startActivity(intent) }
+}
+
 private object NoWorkers : ServiceWorkerClient()
 {
     override fun shouldInterceptRequest(request: WebResourceRequest) = forbidden()
 }
 
-private class PageClient(val address: PageAddress, val asset: FileAsset, val model: FilesModel) : WebViewClient()
+private class PageClient(
+    val address: PageAddress,
+    val asset: FileAsset,
+    val model: FilesModel,
+    val ask: (Uri) -> Unit,
+) : WebViewClient()
 {
     private val requests = Job()
 
@@ -152,14 +171,12 @@ private class PageClient(val address: PageAddress, val asset: FileAsset, val mod
             return false
         }
         if (request.isForMainFrame && request.hasGesture() && !request.isRedirect &&
-            uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank() && uri.host != address.host) {
+            uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank() && uri.host != address.host &&
+            uri.toString().length <= LONGEST_LINK) {
             // A gesture can also be a tap on a scripted button. Only hand off the anchor the person touched.
             val handler = Handler(Looper.getMainLooper()) { message ->
                 if (view.isAttachedToWindow && message.data.getString("url") == uri.toString()) {
-                    val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
-                    // Resolve a browser independently of any app registered for this particular domain.
-                    intent.selector = Intent(Intent.ACTION_VIEW, "https:".toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
-                    runCatching { view.context.startActivity(intent) }
+                    ask(uri)
                 }
                 true
             }
@@ -202,7 +219,11 @@ private class PageClient(val address: PageAddress, val asset: FileAsset, val mod
 @Composable
 internal fun FileWeb(asset: FileAsset, model: FilesModel, path: String)
 {
-    val client = remember(asset, model, path) { PageClient(PageAddress(path), asset, model) }
+    var site by remember(asset, model, path) { mutableStateOf<Uri?>(null) }
+    val client = remember(asset, model, path) {
+        PageClient(PageAddress(path), asset, model) { site = site ?: it }
+    }
+    val context = LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
     LifecycleResumeEffect(Unit) {
         web?.onResume()
@@ -210,6 +231,15 @@ internal fun FileWeb(asset: FileAsset, model: FilesModel, path: String)
             web?.apply {
                 evaluateJavascript("document.querySelectorAll('audio,video').forEach(media => media.pause())", null)
                 onPause()
+            }
+        }
+    }
+    site?.let { uri ->
+        // The page chose this address and could have put what it read into it. Show all of it.
+        AskDialog(title = "Open ${uri.host}?", text = uri.toString(), yes = "Open", no = "Cancel") { yes ->
+            site = null
+            if (yes) {
+                openSite(context, uri)
             }
         }
     }
