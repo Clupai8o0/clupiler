@@ -686,6 +686,14 @@ export class NodeMirror {
     return this.row(id)?.revision;
   }
 
+  /** Use the same project id the phone got, including a window mapped to a local project. */
+  assetSession(id: string) {
+    const snapshot = this.sync(id);
+    if (snapshot.kind === "snapshot") {
+      return { projectId: snapshot.value.projectId, blocks: snapshot.value.session.blocks };
+    }
+  }
+
   async imageSession(id: string, fileId: unknown) {
     const key = splitId(id);
     const node = key && this.nodes.get(key.nodeId);

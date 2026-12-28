@@ -148,7 +148,7 @@ interface PhoneModel
      * [FeedProject.rights] and [FeedMachine.full].
      */
     fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel?
-    fun files(machineId: String, projectId: String, cwd: String?): FilesModel?
+    fun files(machineId: String, projectId: String, cwd: String?, sessionId: String?): FilesModel?
     fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel?
     fun newProject(machineId: String): NewProjectModel?
 

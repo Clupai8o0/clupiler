@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { PHONE_NEEDS } from "./access";
+import { PHONE_NEEDS, PhoneAccess } from "./access";
 import { HostEngine } from "./engine";
 import { parseRights } from "./relay/commands";
 import { createHostRpc } from "./server";
@@ -109,6 +109,100 @@ it("tells a phone what it may do", async () => {
   expect(result.rights).toEqual(["chat"]);
   expect(result.capabilities).toContain("sessions.watch");
   expect(result.capabilities).not.toContain("workspace.run");
+});
+
+it("opens assets with the files right and the selected worktree, even with a chat id", async () => {
+  const { engine, phone, chat, repo, directory } = setup();
+  const main = repo("main");
+  const cwd = join(directory, "copy");
+  main.git("worktree", "add", "-q", "--detach", cwd);
+  writeFileSync(join(cwd, "note.txt"), "copy");
+  const { id: projectId } = await engine.openProject(main.path);
+  const sessionId = await chat(projectId, cwd);
+  const params = { projectId, sessionId, cwd, path: "note.txt", offset: 0 };
+  const { call } = phone(["files"]);
+  expect((await call("environment.describe")).result.capabilities).toContain("files.asset");
+  expect(await call("files.asset", params)).toMatchObject({
+    status: 200, result: { name: "note.txt", path: "note.txt", kind: "text", size: 4, data: "Y29weQ==" },
+  });
+  expect(await call("files.asset", { ...params, cwd: directory })).toMatchObject({
+    status: 400, error: "Choose an available worktree of this project",
+  });
+  expect(await phone(["chat"]).call("files.asset", params)).toEqual({
+    status: 403, error: "This phone is not allowed to open files",
+  });
+});
+
+it("uses the engine project id for an assistant link in a window chat", async () => {
+  const { engine, phone, folder, directory } = setup();
+  const cwd = folder("open");
+  const { id: projectId } = await engine.openProject(cwd);
+  const other = await engine.openProject(folder("other"));
+  const path = join(directory, "page.html");
+  writeFileSync(path, "<html>");
+  const blocks = [{ id: "a", role: "assistant", text: `[Page](file://${path})` }];
+  const summary = { id: "s", projectId: "p", title: "Page", cwd, harness: "codex", status: "idle", updatedAt: 1 };
+  engine.mirror.publish({
+    nodeId: "mac", projects: [{ id: "p", cwd, name: "Open" }],
+    sessions: [{ summary, contentKey: "one", content: { projectId: "p", session: { id: "s", cwd, blocks } } }],
+  }, { own: new Map([["p", projectId]]), looks: [], projects: [] });
+  const params = { projectId, sessionId: "node:mac:s", cwd, path, offset: 0 };
+  const { call } = phone(["files"]);
+  expect(await call("files.asset", params)).toMatchObject({ status: 200, result: { path, kind: "html" } });
+  for (const bad of [{ projectId: other.id, cwd: other.cwd }, { sessionId: "node:mac:gone" }, { sessionId: "gone" }]) {
+    expect(await call("files.asset", { ...params, ...bad })).toEqual({
+      status: 400, error: "This file isn't on the computer any more",
+    });
+  }
+});
+
+it("keeps hidden and client files private even when a local assistant linked to them", async () => {
+  const { engine, store, phone, folder, directory, chat } = setup();
+  home.path = directory;
+  const { id: projectId } = await engine.openProject(folder("open"));
+  const sessionId = await chat(projectId);
+  const client = folder("Documents", "projects", "upwork", "client");
+  const hidden = folder("hidden");
+  const publicFolder = folder("public");
+  for (const parent of [client, hidden, publicFolder]) {
+    writeFileSync(join(parent, "view.svg"), "<svg/>");
+  }
+  symlinkSync(hidden, join(directory, "alias"), "junction");
+  symlinkSync(hidden, join(directory, "open", "link"), "junction");
+  const paths = ["~/hidden/view.svg", "~/alias/view.svg", "~/Documents/projects/upwork/client/view.svg", "~/public/view.svg"];
+  const value = store.session(sessionId);
+  store.save({
+    ...value, revision: value.revision + 1,
+    session: { ...value.session, blocks: [{ id: "a", role: "assistant", text: paths.join("\n") }] },
+  }, { type: "test" });
+  store.setHiddenFolders([hidden]);
+  const { call } = phone(["files"]);
+  const { call: sees } = phone(["files", "clients"]);
+  const params = { projectId, sessionId, offset: 0 };
+  const missing = { status: 400, error: "This file isn't on the computer any more" };
+  expect(await call("files.asset", { ...params, path: "link/view.svg" })).toEqual(missing);
+  for (const path of paths.slice(0, 3)) {
+    expect(await call("files.asset", { ...params, path })).toEqual(missing);
+  }
+  expect(await sees("files.asset", { ...params, path: paths[1] })).toEqual(missing);
+  expect(await sees("files.asset", { ...params, path: paths[2] })).toMatchObject({ status: 200 });
+  expect(await call("files.asset", { ...params, path: paths[3] })).toMatchObject({
+    status: 200, result: { path: join(publicFolder, "view.svg"), kind: "html", mime: "image/svg+xml" },
+  });
+  // The folder is hidden after resolving the name but before the answer leaves.
+  const original = PhoneAccess.prototype.hides;
+  const check = vi.spyOn(PhoneAccess.prototype, "hides").mockImplementation(function (this: PhoneAccess, path) {
+    const result = original.call(this, path);
+    if (path === join(publicFolder, "view.svg") && !result) {
+      store.setHiddenFolders([hidden, publicFolder]);
+    }
+    return result;
+  });
+  try {
+    expect(await call("files.asset", { ...params, path: paths[3] })).toEqual(missing);
+  } finally {
+    check.mockRestore();
+  }
 });
 
 it("lets a phone with full control add projects, but shows no hidden folder", async () => {
@@ -546,6 +640,12 @@ it("hides a worktree and its chats inside a hidden folder of a visible project",
   expect((await call("sessions.list", { projectId: project.id })).result).toEqual([]);
   expect((await call("sessions.get", { sessionId })).status).toBe(400);
   expect((await call("files.list", { projectId: project.id, cwd: inside })).status).toBe(400);
+  expect(await call("files.asset", { projectId: project.id, sessionId, cwd: open.path, path: "note.txt", offset: 0 }))
+    .toEqual({ status: 400, error: "Session not found on this machine" });
+  expect(await call("files.asset", { projectId: project.id, path: join(inside, "note.txt"), offset: 0 }))
+    .toEqual({ status: 400, error: "This file isn't on the computer any more" });
+  expect(await call("files.asset", { projectId: project.id, path: join(inside, ".git"), offset: 0 }))
+    .toEqual({ status: 400, error: "This file isn't on the computer any more" });
   expect((await call("commands.dispatch", {
     type: "create", commandId: "n", projectId: project.id, worktreeCwd: inside, harness: "codex", model: "m", runtimeMode: "supervised",
   })).status).toBe(400);
@@ -564,6 +664,7 @@ it("keeps the files of a project that has a hidden folder in it", async () => {
   const { call } = phone();
   expect((await call("projects.list")).result).toHaveLength(2);
   for (const project of [whole, part]) {
+    expect((await call("files.asset", { projectId: project.id, path: "note.txt", offset: 0 })).status).toBe(403);
     expect((await call("files.search", { projectId: project.id, query: "note" })).status).toBe(403);
     expect((await call("git.diff", { projectId: project.id })).status).toBe(403);
     expect((await call("sessions.list", { projectId: project.id })).status).toBe(200);

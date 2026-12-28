@@ -177,7 +177,7 @@ struct ProjectScreen: View {
         self.opened = opened
         let id = opened.project.id
         _changes = StateObject(wrappedValue: Held(model.changes(machineId: opened.machineId, projectId: id, cwd: nil)))
-        _files = StateObject(wrappedValue: Held(model.files(machineId: opened.machineId, projectId: id, cwd: nil)))
+        _files = StateObject(wrappedValue: Held(model.files(machineId: opened.machineId, projectId: id, cwd: nil, sessionId: nil)))
     }
 
     private func isHere(_ chat: FeedChat) -> Bool

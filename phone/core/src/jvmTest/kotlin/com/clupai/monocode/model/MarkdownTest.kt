@@ -8,6 +8,26 @@ import org.junit.Test
 class MarkdownTest
 {
     @Test
+    fun picturesAndAngleDestinationsAreLinks()
+    {
+        assertEquals(listOf(
+            MdSpan.Plain("See "), MdSpan.Link("chart", "docs/chart(1).png"),
+            MdSpan.Plain(" "), MdSpan.Link("a b.png", "docs/a%20b.png#heading"),
+            MdSpan.Plain(" "), MdSpan.Link("x", "/tmp/a b.png"),
+        ), parseInline("See ![chart](docs/chart(1).png) ![](docs/a%20b.png#heading) [x](</tmp/a b.png>)"))
+        assertEquals(listOf(MdSpan.Plain("![incomplete]( [](/x)")), parseInline("![incomplete]( [](/x)"))
+        assertEquals(listOf(MdSpan.Link("chart", "chart.png")), parseInline("""![chart](chart.png "Revenue")"""))
+        assertEquals(listOf(MdSpan.Link("chart", "chart.png")), parseInline("""![chart](chart.png "Smile :)")"""))
+        assertEquals(listOf(MdSpan.Link("chart", "chart.png")), parseInline("""![chart](chart.png "Smile :)" )"""))
+        assertEquals(listOf(MdSpan.Link("chart", "chart.png")), parseInline("""![chart](chart.png "Say \"hi\" :)" )"""))
+        assertEquals(listOf(MdSpan.Link("x", "/tmp/a b.png")), parseInline("""[x](</tmp/a b.png> "Photo")"""))
+        assertEquals(listOf(MdSpan.Link("x", "/tmp/a)b.pdf")), parseInline("[x](</tmp/a)b.pdf>)"))
+        assertEquals(listOf(MdSpan.Link("x", "/tmp/a)b.pdf")), parseInline("[x]( </tmp/a)b.pdf> )"))
+        assertEquals(listOf(MdSpan.Plain("[x](<   >)")), parseInline("[x](<   >)"))
+        assertEquals(listOf(MdSpan.Link("example.com", "https://example.com/")), parseInline("![](https://example.com/)"))
+    }
+
+    @Test
     fun linkMatchesAgreeWithOriginalAtEveryOpener()
     {
         val random = Random(34567)

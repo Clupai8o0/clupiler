@@ -15,6 +15,7 @@ struct Transcript: UIViewRepresentable {
     func makeUIView(context: Context) -> TranscriptView
     {
         let collection = TranscriptView(replies: feed.replies, picks: feed.picks)
+        collection.openURL = context.environment.openURL
         collection.pick = pick
         collection.files = files
         collection.decide = { approval, allow in approve(approval, allow ? .allow : .deny) }
@@ -88,6 +89,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     private var frames: [Speed] = []
     private var dragOffset: CGFloat = 0
     var categoryChanged: (() -> Void)?
+    var openURL = OpenURLAction { _ in .systemAction }
     var files: AttachmentDraft?
     var decide: ((ApprovalRow, Bool) -> Void)?
     var pick: ((String, String, Bool) -> Void)?
@@ -132,7 +134,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     {
         guard let row = rows[id] else { return }
         let open = expanded.contains(id)
-        cell.contentConfiguration = UIHostingConfiguration { [replies, picks, files] in
+        cell.contentConfiguration = UIHostingConfiguration { [replies, picks, files, openURL] in
             TranscriptRow(row: row, files: files, expanded: open) { [weak self] value in
                 self?.beginFold(id: id, expanding: value) ?? {}
             } decide: { [weak self] approval, allow in
@@ -144,6 +146,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
             .id(id)
             .environmentObject(replies)
             .environmentObject(picks)
+            .environment(\.openURL, openURL)
         }
         .margins(.all, 0)
     }

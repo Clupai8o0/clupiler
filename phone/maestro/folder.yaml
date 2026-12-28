@@ -64,6 +64,33 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - assertVisible:
     id: "part-files"
 - tapOn:
+    id: "file-sample.png"
+- extendedWaitUntil:
+    visible:
+      id: "file-image"
+    timeout: 5000
+- assertVisible:
+    id: "file-share"
+- back
+- assertNotVisible:
+    id: "file-image"
+- tapOn:
+    id: "file-sample.html"
+- extendedWaitUntil:
+    visible:
+      id: "file-web"
+    timeout: 5000
+- assertVisible:
+    id: "file-share"
+- extendedWaitUntil:
+    visible: "Clupiler"
+    timeout: 5000
+- back
+- assertNotVisible:
+    id: "file-web"
+- assertVisible:
+    id: "part-files"
+- tapOn:
     id: "file-core"
 - assertVisible:
     id: "folder-up"

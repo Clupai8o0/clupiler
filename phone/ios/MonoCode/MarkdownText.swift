@@ -1,6 +1,29 @@
 import MonoCore
 import SwiftUI
 
+nonisolated enum ChatFileURL
+{
+    static let scheme = "monofile-open"
+
+    // Preserve the original escapes so a literal # or % survives the round trip.
+    static func make(_ reference: String) -> URL?
+    {
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.queryItems = [URLQueryItem(name: "ref", value: reference)]
+        return parts.url
+    }
+
+    static func link(_ url: URL) -> FileLink?
+    {
+        guard url.scheme == scheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let reference = parts.queryItems?.first(where: { $0.name == "ref" })?.value else {
+            return nil
+        }
+        return FileLinksKt.fileLink(url: reference)
+    }
+}
+
 // Resolve sizes once per content-size category, including the two fractional
 // sizes that SwiftUI's relative system fonts don't support until iOS 26.
 nonisolated struct RowFonts: Equatable, Sendable {
@@ -62,6 +85,60 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
         }
     }
 
+    // Only replace file spans. Everything around them is the prompt as it was typed.
+    static func userText(_ source: String, fonts: RowFonts) -> AttributedString
+    {
+        guard source.contains("](") || source.contains("`") else { return plainText(source) }
+        var text = AttributedString()
+        var rest = source[...]
+        for span in MarkdownKt.parseInline(text: source) {
+            let end: String.Index
+            switch onEnum(of: span) {
+            case .code(let code):
+                guard let match = rest.range(of: "`\(code.text)`", options: .anchored) else {
+                    return AttributedString(source)
+                }
+                end = match.upperBound
+            case .link(let link):
+                guard rest.hasPrefix("[") || rest.hasPrefix("!["), let marker = rest.range(of: "]("),
+                      let url = rest[marker.upperBound...].range(of: link.url),
+                      let suffix = rest[url.upperBound...].prefixMatch(of: #/>?\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')?\s*\)/#) else {
+                    return AttributedString(source)
+                }
+                end = suffix.range.upperBound
+            case .plain(let plain):
+                text += AttributedString(plain.text)
+                rest = rest.dropFirst(plain.text.count)
+                continue
+            case .bold(let bold):
+                let literal = rest.prefix(bold.text.count + 4)
+                text += AttributedString(literal)
+                rest = rest[literal.endIndex...]
+                continue
+            case .italic(let italic):
+                let literal = rest.prefix(italic.text.count + 2)
+                text += AttributedString(literal)
+                rest = rest[literal.endIndex...]
+                continue
+            }
+            let part = formatted(.paragraph, [span], fonts).text
+            text += part.link?.scheme == ChatFileURL.scheme ? part : AttributedString(rest[..<end])
+            rest = rest[end...]
+        }
+        text += AttributedString(rest)
+        return text
+    }
+
+    private static func plainText(_ source: String) -> AttributedString
+    {
+        var text = AttributedString(source)
+        if FileLinksKt.fileInCode(text: source) != nil {
+            text.link = ChatFileURL.make(source)
+            text.foregroundColor = Mono.link
+        }
+        return text
+    }
+
     // One Text for a long block is measured and drawn again for every streamed line.
     static func codeChunks(_ text: String, size: Int = 40) -> [String]
     {
@@ -100,7 +177,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
             var part: AttributedString
             switch onEnum(of: span) {
             case .plain(let p):
-                part = AttributedString(p.text)
+                part = spans.count == 1 ? plainText(p.text) : AttributedString(p.text)
                 part.font = font
             case .bold(let b):
                 part = AttributedString(b.text)
@@ -112,13 +189,23 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
                 part = AttributedString(" \(c.text) ")
                 part.font = .system(size: size * 0.9, design: .monospaced)
                 part.backgroundColor = Mono.surfaceRaised
-                part.foregroundColor = Mono.text
+                if FileLinksKt.fileInCode(text: c.text) != nil {
+                    part.link = ChatFileURL.make(c.text)
+                }
+                part.foregroundColor = part.link == nil ? Mono.text : Mono.link
             case .link(let l):
                 part = AttributedString(l.label)
                 part.font = font
-                part.link = URL(string: l.url)
-                part.foregroundColor = Mono.link
-                part.underlineStyle = .single
+                if FileLinksKt.fileLink(url: l.url) != nil {
+                    part.link = ChatFileURL.make(l.url)
+                } else if let url = URL(string: l.url), let scheme = url.scheme?.lowercased(),
+                          !["file", "javascript", "data", FileWebPath.scheme, ChatFileURL.scheme].contains(scheme) {
+                    part.link = url
+                }
+                if part.link != nil {
+                    part.foregroundColor = Mono.link
+                    part.underlineStyle = .single
+                }
             }
             text += part
         }
@@ -240,7 +327,7 @@ private struct TaskBox: View {
         .accessibilityActions {
             ForEach(Array(piece.text.runs.enumerated()), id: \.offset) { _, run in
                 if let url = run.link {
-                    let label = String(piece.text[run.range].characters)
+                    let label = String(piece.text[run.range].characters).trimmingCharacters(in: .whitespaces)
                     Button("Open \(label)") { openURL(url) }
                 }
             }

@@ -5,6 +5,7 @@ import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HubAnswer
 import com.clupai.monocode.core.HubTransport
 import com.clupai.monocode.core.Pairing
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -52,7 +53,8 @@ private class DemoMachine : HubTransport
     {
         fun text(name: String) = params[name]?.jsonPrimitive?.content.orEmpty()
         return when (method) {
-            "environment.describe" -> """{"protocolVersion":1,"environmentId":"demo","name":"Demo"}"""
+            "environment.describe" ->
+                """{"protocolVersion":1,"environmentId":"demo","name":"Demo","capabilities":["files.asset"]}"""
             "git.index" -> index()
             "git.patch" -> buildJsonObject {
                 put("path", text("path"))
@@ -60,6 +62,7 @@ private class DemoMachine : HubTransport
             }.toString()
             "git.action" -> act(text("action"))
             "files.list" -> files(text("path"))
+            "files.asset" -> asset(text("path"), text("offset").toInt())
             "files.read" -> buildJsonObject { put("text", SAMPLE) }.getValue("text").toString()
             "projects.sources" -> SOURCES
             "projects.browse" -> browse(text("path").ifEmpty { "/Users/sam" })
@@ -128,10 +131,30 @@ private class DemoMachine : HubTransport
         fun row(name: String, folder: Boolean) =
             """{"name":"$name","path":"${if (path.isEmpty()) name else "$path/$name"}","isDir":$folder,"ignored":false}"""
         return if (path.isEmpty()) {
-            "[${row("core", true)},${row("ios", true)},${row("README.md", false)},${row("package.json", false)}]"
+            listOf(row("core", true), row("ios", true), row("README.md", false), row("package.json", false),
+                row("sample.png", false), row("sample.html", false)).joinToString(",", "[", "]")
         } else {
             "[${row("App.swift", false)},${row("ChatRow.swift", false)}]"
         }
+    }
+
+    private fun asset(path: String, offset: Int): String
+    {
+        val (kind, mime, bytes) = when (path) {
+            "sample.png" -> Triple("image", "image/png", demoIcon)
+            "sample.html" -> Triple("html", "text/html", PAGE.encodeToByteArray())
+            else -> Triple("text", "text/plain", SAMPLE.encodeToByteArray())
+        }
+        return buildJsonObject {
+            put("path", path)
+            put("name", path.substringAfterLast('/'))
+            put("kind", kind)
+            put("mime", mime)
+            put("size", bytes.size)
+            put("stamp", "demo")
+            put("offset", bytes.size)
+            put("data", Base64.encode(bytes, offset))
+        }.toString()
     }
 
     private fun browse(path: String): String
@@ -162,6 +185,8 @@ private class DemoMachine : HubTransport
     private companion object
     {
         const val SAMPLE = "# Clupiler\n\nAll your coding agents in one window.\n\n## Start\n\n    npm install\n    npm run dev\n"
+        const val PAGE = """<!doctype html><meta name="viewport" content="width=device-width">
+            <title>Clupiler</title><h1>Clupiler</h1><img src="sample.png" alt="App icon" width="128">"""
         const val SOURCES = """{"folder":"/Users/sam/projects","github":"ready","repos":[
             {"name":"sam/weather","description":"The week's weather on one page","private":false},
             {"name":"sam/recall","description":"Flash cards","private":true},

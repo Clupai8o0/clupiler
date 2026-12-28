@@ -32,6 +32,7 @@ import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-se
 import { listAccounts } from "./accounts";
 import { isSecretName, isSecretRef } from "./secrets";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
+import { readHostAsset } from "./assets";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
 import { SyncTransfers } from "./sync-transfer";
@@ -509,6 +510,7 @@ export function createHostRpc(
             "git.worktrees",
             "git.worktreeCreate",
             "files.read",
+            "files.asset",
             "files.list",
             "files.index",
             "workspace.run",
@@ -994,6 +996,18 @@ export function createHostRpc(
           await resolveHostWorktreeAsync(project.cwd, params.cwd),
           params.path,
         );
+        break;
+      }
+      case "files.asset": {
+        const project = engine.store.project(String(params.projectId ?? ""));
+        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+        result = await readHostAsset(project, cwd, params, (id) => {
+          if (id.startsWith("node:")) {
+            return engine.mirror.assetSession(id);
+          }
+          const { projectId, session } = engine.store.session(id);
+          return { projectId, blocks: session.blocks };
+        }, (path) => !!current()?.hides(path));
         break;
       }
       case "files.list": {

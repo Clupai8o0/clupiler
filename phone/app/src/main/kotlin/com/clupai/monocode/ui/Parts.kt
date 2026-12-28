@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -495,7 +497,7 @@ fun AskDialog(title: String, text: String, yes: String, no: String, danger: Bool
     AlertDialog(
         onDismissRequest = { answer(false) },
         title = { Text(title) },
-        text = { Text(text, color = Mono.TextMuted) },
+        text = { Text(text, Modifier.verticalScroll(rememberScrollState()), color = Mono.TextMuted) },
         confirmButton = {
             TextButton({ answer(true) }) { Text(yes, color = if (danger) Mono.Error else Mono.Text) }
         },

@@ -2,12 +2,23 @@ import SwiftUI
 import MonoCore
 
 struct ChatScreen: View {
+    @EnvironmentObject private var app: AppState
     @StateObject private var state: ChatState
     @LocalState private var height: CGFloat = 0
 
     init(chat: ScreenChat, model: any PhoneModel, tap: Speed?)
     {
         _state = StateObject(wrappedValue: ChatState(chat: chat, model: model, tap: tap))
+    }
+
+    private var openURL: OpenURLAction {
+        OpenURLAction { [weak app, weak state] url in
+            guard url.scheme == ChatFileURL.scheme else { return .systemAction }
+            guard let app, let state, let link = ChatFileURL.link(url), state.open(link, in: app) else {
+                return .discarded
+            }
+            return .handled
+        }
     }
 
     var body: some View {
@@ -20,6 +31,7 @@ struct ChatScreen: View {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         state.model.approve(runId: run, requestId: approval.requestID, decision: decision)
                     }
+                    .environment(\.openURL, openURL)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
                         LinearGradient(
@@ -41,7 +53,12 @@ struct ChatScreen: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
         .background(Mono.background)
-        .modifier(ChatBar(header: state.header, projectID: state.chat.projectId))
+        .background {
+            if let files = state.files {
+                ChatFileSheet(files: files)
+            }
+        }
+        .modifier(ChatBar(header: state.header, projectID: state.chat.projectId, placeChanged: state.placeChanged))
         .task { await state.collect() }
         .task {
             for await ticked in state.composer.picks.ticked {
@@ -69,15 +86,34 @@ struct ChatScreen: View {
     }
 }
 
+private struct ChatFileSheet: View
+{
+    @ObservedObject var files: Held<FilesModel, FilesState>
+
+    var body: some View {
+        Color.clear.sheet(isPresented: files.showsFile) { FileSheet(files: files) }
+    }
+}
+
 private final class ChatHeader: ObservableObject {
     @Published var title: String
     @Published var working = false
-    /// Where the chat works. Nil until that is known, and when the folder is gone.
-    @Published var folder: ChatFolder?
+    @Published var session: SessionMeta?
 
     init(title: String)
     {
         self.title = title
+    }
+
+    func place(in state: AppState, projectID: String) -> WorkPlace?
+    {
+        guard let project = state.projects?.first(where: { $0.id == projectID }),
+              let folder = session?.folder(project: project),
+              let machine = state.machines.first(where: { $0.current })?.id,
+              var place = state.places.first(where: { $0.projectId == projectID && $0.machineId == machine }),
+              place.rights.files || place.rights.terminal else { return nil }
+        place.cwd = folder.cwd
+        return place
     }
 }
 
@@ -85,29 +121,22 @@ private struct ChatBar: ViewModifier {
     @EnvironmentObject private var state: AppState
     @ObservedObject var header: ChatHeader
     let projectID: String
+    let placeChanged: (WorkPlace?) -> Void
 
     func body(content: Content) -> some View
     {
         let project = state.projects?.first { $0.id == projectID }
         let place = [project?.displayName, project?.machine?.name ?? state.hostName].compactMap { $0 }
+        let folder = header.place(in: state, projectID: projectID)
         // A machine that went off in the middle of a turn never says that the turn ended.
         let away = state.link is LinkOffline || project?.machine?.online == false
         content.pageBar(title: header.title, subtitle: place.joined(separator: " · "), running: header.working && !away,
                         depth: state.chatDepth) {
-            if let folder = folder(project) {
+            if let folder {
                 menu(folder)
             }
         }
-    }
-
-    /// Nil when there is nothing the phone may do in it.
-    private func folder(_ project: HostProject?) -> WorkPlace?
-    {
-        guard let folder = header.folder, let machine = state.machines.first(where: { $0.current })?.id,
-              var place = state.places.first(where: { $0.projectId == projectID && $0.machineId == machine }),
-              place.rights.files || place.rights.terminal else { return nil }
-        place.cwd = folder.cwd
-        return place
+        .onChange(of: folder) { _, next in placeChanged(next) }
     }
 
     private func menu(_ place: WorkPlace) -> some View
@@ -169,6 +198,8 @@ private final class ChatState: ObservableObject {
     let question = QuestionState()
     let composer: ComposerState
     let feed: TranscriptFeed
+    @Published private(set) var files: Held<FilesModel, FilesState>?
+    private var filePlace: WorkPlace?
 
     var isCurrent: Bool { model.screen.value as? ScreenChat == chat }
 
@@ -179,6 +210,30 @@ private final class ChatState: ObservableObject {
         header = ChatHeader(title: DisplayNames.sessionTitle(chat.title, harness: ""))
         feed = TranscriptFeed(tap: tap)
         composer = ComposerState(model: model, chat: chat, feed: feed)
+    }
+
+    func open(_ link: FileLink, in app: AppState) -> Bool
+    {
+        guard isCurrent, let place = header.place(in: app, projectID: chat.projectId), place.rights.files else {
+            return false
+        }
+        if place != filePlace {
+            guard let reader = model.files(machineId: place.machineId, projectId: place.projectId,
+                                           cwd: place.cwd, sessionId: chat.sessionId) else { return false }
+            filePlace = place
+            files = Held(reader)
+        }
+        files?.model?.openLink(link: link)
+        return true
+    }
+
+    func placeChanged(_ place: WorkPlace?)
+    {
+        if let filePlace, place != filePlace {
+            files?.model?.closeFile()
+            files = nil
+            self.filePlace = nil
+        }
     }
 
     func collect() async
@@ -198,8 +253,7 @@ private final class ChatState: ObservableObject {
             let working = session?.status == "running" || session?.meta.busy == true
             if header.title != title { header.title = title }
             if header.working != working { header.working = working }
-            let folder = model.projects.value?.first { $0.id == chat.projectId }.flatMap { session?.meta.folder(project: $0) }
-            if header.folder != folder { header.folder = folder }
+            if header.session != session?.meta { header.session = session?.meta }
             composer.update(session: session?.meta, modelName: modelName, working: working, runID: session?.runId)
             question.update(prompt: session?.meta.pendingQuestion, runID: session?.runId)
         }

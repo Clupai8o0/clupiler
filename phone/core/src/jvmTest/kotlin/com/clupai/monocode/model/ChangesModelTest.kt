@@ -43,6 +43,7 @@ internal class Busy : Exception()
 /** [handle] gives the result's JSON. It may throw [Refused], [Busy] or [IOException]. */
 internal class FakeHub(private val handle: suspend (String, JsonObject) -> String) : HubTransport
 {
+    var capabilities = emptyList<String>()
     val asked = CopyOnWriteArrayList<Pair<String, JsonObject>>()
     val host = HostClient(Pairing("http://fake", "token", "Fake"), this)
 
@@ -53,7 +54,9 @@ internal class FakeHub(private val handle: suspend (String, JsonObject) -> Strin
         val request = parseObject(body)
         val method = request.getValue("method").jsonPrimitive.content
         if (method == "environment.describe") {
-            return HubAnswer(200, """{"result":{"protocolVersion":1,"environmentId":"fake","name":"Fake"}}""")
+            val names = HostJson.encodeToString(capabilities)
+            return HubAnswer(200,
+                """{"result":{"protocolVersion":1,"environmentId":"fake","name":"Fake","capabilities":$names}}""")
         }
         val params = request.getValue("params").jsonObject
         asked += method to params

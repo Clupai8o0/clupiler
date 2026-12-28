@@ -164,7 +164,7 @@ internal fun writeCacheFile(dir: Path, name: String, text: String)
     writeAtomically(dir, name) { writeSynced(it, text) }
 }
 
-private inline fun writeAtomically(dir: Path, name: String, write: (Path) -> Unit)
+internal inline fun writeAtomically(dir: Path, name: String, write: (Path) -> Unit)
 {
     SystemFileSystem.createDirectories(dir)
     val temp = Path(dir, "cache-${Uuid.random()}.tmp")

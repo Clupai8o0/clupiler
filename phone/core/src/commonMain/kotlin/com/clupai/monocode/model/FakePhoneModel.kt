@@ -3,6 +3,7 @@ package com.clupai.monocode.model
 import com.clupai.monocode.core.Approval
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.FileCache
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.HostSession
@@ -204,6 +205,8 @@ class FakePhoneModel(
 
                     I implemented the **Compose screens** with *dark surfaces*, inline `MonoTheme` tokens, and [protocol docs](https://monocode.dev/docs).
 
+                    ![App icon](sample.png)
+
                     - Pair screen validates the 43-char token
                     - Projects and sessions keep 64dp+ touch targets
                       - Pinned sessions stay marked clearly
@@ -281,6 +284,7 @@ class FakePhoneModel(
             protocolVersion = 1,
             environmentId = "env-vivo",
             name = "vivobook",
+            capabilities = listOf("files.asset"),
         ),
     )
     private val _link = MutableStateFlow(initialLink)
@@ -914,8 +918,8 @@ class FakePhoneModel(
     override fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel? =
         ChangesModel(demoMachine, demoScope, WorkFolder(projectId, cwd), demoChanges)
 
-    override fun files(machineId: String, projectId: String, cwd: String?): FilesModel? =
-        FilesModel(demoMachine, demoScope, WorkFolder(projectId, cwd))
+    override fun files(machineId: String, projectId: String, cwd: String?, sessionId: String?): FilesModel? =
+        FilesModel(demoMachine, demoScope, WorkFolder(projectId, cwd), sessionId, FileCache(demoRoot))
 
     override fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel? =
         TerminalModel(demoMachine, demoScope, WorkFolder(projectId, cwd), awake, ::showNotice)
