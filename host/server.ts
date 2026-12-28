@@ -534,6 +534,7 @@ export function createHostRpc(
             // started with --cli-path (the app's own) can run them.
             ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
             ...(options.phones ? ["phones"] : []),
+            ...(device.rights && engine.push.enabled ? ["push"] : []),
             "projects.clone",
             ...(TERMINALS_WORK ? ["terminal"] : []),
           ],
@@ -591,6 +592,9 @@ export function createHostRpc(
             !id || id.length > 128 || !Number.isSafeInteger(revision) || revision < -1)) {
           throw new Error("Invalid request");
         }
+        // An alert on a phone asks for the one chat it is about.
+        const only = method === "chats.list" ? params.only : undefined;
+        if (only !== undefined && (typeof only !== "string" || !only || only.length > 262)) throw new Error("Invalid request");
         // Read before the rows, so a change in between is seen by the next watch.
         const position = engine.listPosition();
         const all = await projectRows(device);
@@ -598,7 +602,7 @@ export function createHostRpc(
           const projects = access ? access.projects(all) : all;
           const shown = new Set(projects.map(project => project.id));
           // Before the cut, so hidden chats don't take the place of others.
-          const sees = (id: string, projectId: string) => !access || (shown.has(projectId) && access.sees(id));
+          const sees = (id: string, projectId: string) => (only === undefined || id === only) && (!access || (shown.has(projectId) && access.sees(id)));
           const rows = [
             ...engine.store.recentSummaries(limit, sees),
             ...engine.mirror.recentSummaries(!!device.rights).filter(({ id, projectId }) => sees(id, projectId)),
@@ -628,13 +632,36 @@ export function createHostRpc(
         rows.splice(100);
         result = {
           ...position,
-          projects: all.map(({ id, name, cwd, machine }) =>
+          projects: all.filter(({ id }) => only === undefined || rows.some(row => row.projectId === id)).map(({ id, name, cwd, machine }) =>
             ({ id, name, cwd, machine: { id: machine.id, name: machine.name, online: machine.online } })),
           ids: rows.map(({ id }) => id),
           chats: rows.filter(({ id, revision }) => known[id] !== revision).map(chatRow),
           ...(device.rights && options.phones?.()?.offers.links(device.id).length ? { offers: true as const } : {}),
           rights: [...device.rights ?? PHONE_RIGHTS],
         } satisfies HostChats;
+        break;
+      }
+      case "push.register":
+      case "push.unregister": {
+        if (!access) throw new NotAllowed("Only a paired phone can change alerts");
+        if (method === "push.register") {
+          const { token, environment } = params;
+          if (typeof token !== "string" || !/^[a-f0-9]{32,200}$/i.test(token) ||
+            (environment !== "development" && environment !== "production")) throw new Error("Invalid push registration");
+          if (!engine.push.enabled) throw new Error("Push is not configured");
+          try {
+            engine.store.registerPush(device.id, token.toLowerCase(), environment);
+          } catch {
+            throw new Error("Could not save push registration");
+          }
+        } else {
+          try {
+            engine.store.unregisterPush(device.id);
+          } catch {
+            throw new Error("Could not remove push registration");
+          }
+        }
+        result = { ok: true };
         break;
       }
       case "phones.get":

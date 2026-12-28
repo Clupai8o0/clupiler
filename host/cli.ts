@@ -24,6 +24,7 @@ import { HostStore } from "./store";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
 import { acquireHostOwner, holdMaintenanceLock } from "./owner";
 import { HostEngine } from "./engine";
+import { setupPush } from "./push";
 import { hostProviders } from "./providers";
 import { createHostRpc, createHostServer } from "./server";
 import { answerRelayCommand, runConnect, runRelay } from "./relay/commands";
@@ -125,6 +126,7 @@ async function main() {
   connect --relay <address>  Show a code that connects a phone from anywhere
     [--join <key>] [--name <this computer>] [--allow read,chat,files,edit,full] [--json]
   relay status|on|off   Show or switch the connection phones use
+  push-setup --key FILE.p8 --key-id ID --team-id ID --topic BUNDLE_ID
   hide <folder>         Keep a folder off every phone (hidden, unhide <folder>)
   accounts list         Print named host accounts (JSON)
   accounts add <id> --provider claude|codex --home <dir> [--label <text>]
@@ -140,6 +142,18 @@ Connect another computer using an SSH forward to the loopback port.`);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (process.platform === "win32") await protectWindowsDirectory(directory);
   else chmodSync(directory, 0o700);
+  if (command === "push-setup") {
+    const installed = setupPush(directory, option("key", ""), {
+      keyId: option("key-id", ""), teamId: option("team-id", ""), topic: option("topic", ""),
+    });
+    const state = readRunning();
+    if (state) {
+      const answer = await askHost(state, { action: "push.reload" }).catch(() => "");
+      if (answer !== "true") throw new Error("Push settings saved. Restart the host to load them.");
+    }
+    console.log(JSON.stringify(installed));
+    return;
+  }
   if (command === "accounts") {
     if (args[1] === "list") {
       console.log(JSON.stringify(listAccounts(directory)));
@@ -504,6 +518,11 @@ Connect another computer using an SSH forward to the loopback port.`);
               answer = { error: error instanceof Error ? error.message : String(error) };
             }
             response.end(JSON.stringify(answer));
+            return;
+          }
+          if (action === "push.reload") {
+            engine?.push.reload();
+            response.end(JSON.stringify(!!engine?.push.enabled));
             return;
           }
           if (action === "busy") {

@@ -30,6 +30,8 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "sync.get": "read",
   "devices.revokeSelf": "read",
   "phones.machines": "read",
+  "push.register": "read",
+  "push.unregister": "read",
 
   "commands.dispatch": "chat",
   "projects.archive": "chat",

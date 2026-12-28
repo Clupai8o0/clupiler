@@ -944,6 +944,26 @@ it("doesn't let hidden chats push a visible one out of the list", async () => {
   expect((await phone().call("chats.list")).result.ids).toEqual([shown]);
 });
 
+it("answers for one chat, however old, and only when the phone may see it", async () => {
+  const { store, engine, folder, phone, chat, directory } = setup();
+  const open = await engine.openProject(folder("a"));
+  const old = await chat(open.id);
+  waiting(store, old, 1);
+  for (let i = 0; i < 100; i++) waiting(store, await chat(open.id), 1000 + i);
+  const secret = await engine.openProject(folder("b"));
+  const hidden = await chat(secret.id);
+  waiting(store, hidden, 1);
+  store.setHiddenFolders([join(directory, "b")]);
+  const { call } = phone();
+  expect((await call("chats.list")).result.ids).not.toContain(old);
+  const { result } = await call("chats.list", { only: old });
+  expect(result).toMatchObject({ ids: [old], chats: [{ id: old, needsInput: true }], projects: [{ id: open.id }] });
+  for (const only of [hidden, "gone"]) {
+    expect((await call("chats.list", { only })).result).toMatchObject({ ids: [], chats: [], projects: [] });
+  }
+  for (const only of ["", 1, null, "z".repeat(263)]) expect((await call("chats.list", { only })).status).toBe(400);
+});
+
 it("searches human and agent text across engine and window chats, with title hits first", async () => {
   const { engine, store, folder, phone, chat } = setup();
   const project = await engine.openProject(folder("garden"));

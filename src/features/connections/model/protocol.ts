@@ -289,8 +289,9 @@ export type HostChatRequest =
 export type HostChat = Pick<HostSessionSummary, "id" | "projectId" | "title" | "harness" | "model" | "status" |
   "revision" | "runId" | "updatedAt" | "pinned" | "needsInput" | "draft" | "runtimeMode" | "line" | "request">;
 
-/** Answers `chats.list {known?}`: this machine's newest chats of every project, those that need the person first.
+/** Answers `chats.list {known?, only?}`: this machine's newest chats of every project, those that need the person first.
  * `known` maps chat ids to revisions the caller has; `chats` leaves those out. `ids` is the whole list, in order.
+ * With `only`, a chat id, the answer has at most that chat, however old, and its project.
  * `bootId` and `listRevision` are what the next `sessions.watch` continues from. */
 export type HostChats = {
   bootId: string;

@@ -7,6 +7,7 @@ import {
   SESSION_WATCH_MAX_MS,
   type CommandReceipt,
   type HostCommand,
+  type HostChatRequest,
   type HostProject,
   type HostSession,
   type HostSessionSummary,
@@ -257,9 +258,10 @@ export class NodeMirror {
 
   constructor(
     directory: string | undefined,
-    private readonly changed: () => void,
+    private readonly changed: (waiting?: string[]) => void,
     private readonly parseCommand: (raw: unknown) => HostCommand,
     private readonly store?: HostStore,
+    restored?: (id: string, row: { projectId: string; request?: HostChatRequest }) => void,
   ) {
     if (!directory) return;
     this.path = join(directory, "node-mirror.json");
@@ -289,7 +291,19 @@ export class NodeMirror {
       this.revision = saved.revision;
       this.archived = saved.archived ?? {};
       this.nodes = nodes;
-      for (const node of nodes.values()) this.settle(node);
+      for (const node of nodes.values()) {
+        // Remember the request before settling a local window. It can
+        // republish the very same turn when it reconnects after startup.
+        if (restored) {
+          for (const { summary } of node.sessions.values()) {
+            if (!summary.needsInput) continue;
+            const id = prefix(node.nodeId, summary.id);
+            const pending = this.pendingChat(id);
+            if (pending?.request) restored(id, pending);
+          }
+        }
+        this.settle(node);
+      }
       this.trimContent();
       // No live deadlines or queued commands survive a restart. A node must
       // publish again before a poll can keep its projects online.
@@ -379,8 +393,7 @@ export class NodeMirror {
     if (previous) clearTimeout(previous);
     const timer = setTimeout(() => {
       this.expiry.set(nodeId, null);
-      this.settle(this.nodes.get(nodeId));
-      this.changed();
+      this.changed(this.settle(this.nodes.get(nodeId)));
     }, Math.max(0, node.lastSeenAt + ONLINE_MS - Date.now()));
     timer.unref?.();
     this.expiry.set(nodeId, timer);
@@ -388,13 +401,15 @@ export class NodeMirror {
 
   /** Turns end with the window they ran in. Another computer that is out of
    * reach may well go on, so there the last known state stays. */
-  private settle(node: NodeState | undefined): void {
-    if (!node) return;
+  private settle(node: NodeState | undefined): string[] {
+    const waiting: string[] = [];
+    if (!node) return waiting;
     for (const [id, row] of node.sessions) {
       const { summary, content } = row;
       const interrupt = node.here && (summary.status === "running" || summary.needsInput);
       const work = content?.session.running?.length;
       if (!interrupt && !work) continue;
+      if (interrupt && summary.needsInput) waiting.push(prefix(node.nodeId, id));
       node.sessions.set(id, {
         ...row,
         summary: interrupt ? { ...summary, status: "interrupted", runId: null, needsInput: false } : summary,
@@ -406,6 +421,7 @@ export class NodeMirror {
         revision: ++this.revision,
       });
     }
+    return waiting;
   }
 
   publish(params: Params, local?: LocalWindow): PublishReceipt {
@@ -506,17 +522,26 @@ export class NodeMirror {
     // A row names its project by `own`, so a change there is a change to the row.
     const ownOf = (state?: NodeState) => new Map(state?.projects.map((project) => [project.id, project.own]));
     const [ownBefore, ownNow] = [ownOf(previous), ownOf(node)];
+    const waiting: string[] = [];
+    let retained = 0;
     this.nodes.set(nodeId, node);
     let evicted: { node: NodeState; row: Row }[] = [];
     try {
       evicted = this.trimContent(node);
       for (const [id, row] of sessions) {
         const old = previous?.sessions.get(id);
+        if (old) retained++;
         const same = old?.contentKey === row.contentKey && isDeepStrictEqual(old.summary, row.summary) &&
           isDeepStrictEqual(old.content, row.content) &&
           ownBefore.get(row.summary.projectId) === ownNow.get(row.summary.projectId);
         if (same) sessions.set(id, old);
-        else row.revision = ++this.revision;
+        else {
+          row.revision = ++this.revision;
+          // On startup settle() marked a saved local request as interrupted.
+          if (row.summary.needsInput || old?.summary.needsInput || old?.summary.status === "interrupted") {
+            waiting.push(prefix(nodeId, id));
+          }
+        }
       }
       this.save();
     } catch (error) {
@@ -529,11 +554,19 @@ export class NodeMirror {
       throw error;
     }
     for (const pending of withdrawn) pending.finish(pending.receipt.error);
+    if (previous && retained < previous.sessions.size) {
+      for (const [id, row] of previous.sessions) {
+        if ((row.summary.needsInput || row.summary.status === "interrupted") && !sessions.has(id)) waiting.push(prefix(nodeId, id));
+      }
+    }
+    for (const item of evicted) {
+      if (item.node !== node && item.row.summary.needsInput) waiting.push(prefix(item.node.nodeId, item.row.summary.id));
+    }
     this.scheduleExpiry(node);
     const before = this.icons.size;
     const needIcons = this.receiveIcons(looks, params.icons);
     if (changed || this.revision !== oldRevision || before !== this.icons.size ||
-      !isDeepStrictEqual(beforeArchive, this.archived)) this.changed();
+      !isDeepStrictEqual(beforeArchive, this.archived)) this.changed(waiting);
     const need = [...sessions.values()].filter(row => !row.content).map(row => row.summary.id);
     return needIcons.length ? { need, needIcons } : { need };
   }
@@ -662,7 +695,7 @@ export class NodeMirror {
       node.edits = previous;
       throw error;
     }
-    this.changed();
+    this.changed(summary.needsInput ? [id] : undefined);
   }
 
   lookFor(id: string, cwd?: string) {
@@ -761,6 +794,24 @@ export class NodeMirror {
   private row(id: string): Row | undefined {
     const key = splitId(id);
     return key && this.nodes.get(key.nodeId)?.sessions.get(key.local);
+  }
+
+  /** As in recentSummaries, only the actual content can vouch for a request. */
+  pendingChat(id: string) {
+    const key = splitId(id);
+    if (!key) return;
+    const node = this.nodes.get(key.nodeId);
+    const row = node?.sessions.get(key.local);
+    if (!node || !row?.content || !row.summary.needsInput || row.summary.archived) return;
+    const { summary, content } = row;
+    if (content.runId != null && content.runId !== summary.runId) return;
+    const projectId = node.projects.find(project => project.id === summary.projectId)?.own ?? prefix(node.nodeId, summary.projectId);
+    try {
+      return { projectId, request: chatRequest(content.session, summary.runId ?? null) };
+    } catch {
+      // A partial or malformed transcript cannot establish a pending request.
+      return;
+    }
   }
 
   revisionOf(id: string): number | undefined {

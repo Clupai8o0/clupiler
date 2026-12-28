@@ -65,6 +65,16 @@ const migrations: readonly Migration[] = [
       DROP TABLE phone_codes;
       ALTER TABLE used_codes RENAME TO phone_codes;`);
   },
+  (db) => {
+    // An in-flight rejection must never delete a replacement registration.
+    db.exec(`CREATE TABLE IF NOT EXISTS phone_push (
+      registration INTEGER PRIMARY KEY AUTOINCREMENT,
+      device TEXT NOT NULL UNIQUE REFERENCES phones(device) ON DELETE CASCADE,
+      token TEXT NOT NULL, environment TEXT NOT NULL, UNIQUE(environment, token));
+      CREATE TABLE IF NOT EXISTS phone_alerts (
+        registration INTEGER NOT NULL REFERENCES phone_push(registration) ON DELETE CASCADE,
+        request TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY(registration, request))`);
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = migrations.length;

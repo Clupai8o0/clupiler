@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { renameHostWorktreeBranch, resolveHostWorktree } from "./git-worktrees";
 import {
@@ -57,6 +57,7 @@ import {
 import type { HostProvider } from "./providers";
 import { HostStore, summary } from "./store";
 import { SecretResolver } from "./secrets";
+import { PhonePush, type PushSender } from "./push";
 import { MAX_REMOTE_ATTACHMENT_BYTES, parseRemoteAttachments, resolveAttachments, sweepUploads } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror, readLooks, withoutClients } from "./node-mirror";
@@ -376,9 +377,9 @@ type ActiveTurn = {
   missedSteers: Map<string, number>;
 };
 
-function listKey(value: HostSession): string {
+function listKey(value: HostSessionSummary): string {
   // The line changes all the time while a chat runs.
-  const { revision: _revision, updatedAt: _updatedAt, line: _line, ...rest } = summary(value);
+  const { revision: _revision, updatedAt: _updatedAt, line: _line, ...rest } = value;
   return JSON.stringify(rest);
 }
 
@@ -398,6 +399,7 @@ export class HostEngine {
   readonly control: EngineControl;
   readonly secrets = new SecretResolver();
   readonly mirror: NodeMirror;
+  readonly push: PhonePush;
   /** Git steps that run now. No chat starts in a checkout while one changes it. */
   private readonly gitSteps = new Set<{ projectId: string; folder?: string }>();
   /** Steps that run now and are in no chat's way, such as a push. */
@@ -448,12 +450,16 @@ export class HostEngine {
     readonly store: HostStore,
     private readonly providers: Partial<Record<RemoteProvider, HostProvider>>,
     readonly boot: HostBoot = { bootId: randomUUID(), startedAt: Date.now() },
-    controlOptions: EngineControlOptions = {},
+    { pushSender, ...controlOptions }: EngineControlOptions & { pushSender?: PushSender } = {},
   ) {
-    this.mirror = new NodeMirror(store.db.location() ? store.directory : undefined, () => {
+    this.push = new PhonePush(this, pushSender);
+    this.mirror = new NodeMirror(store.db.location() ? store.directory : undefined, waiting => {
       this.listRevision++;
       this.watches.notify();
-    }, parseCommand, store);
+      if (this.push.enabled && waiting) {
+        for (const id of waiting) this.push.changed(id, this.mirror.pendingChat(id));
+      }
+    }, parseCommand, store, (id, row) => this.push.changed(id, row, true));
     if (store.db.location()) {
       const sweep = () => {
         try {
@@ -639,11 +645,22 @@ export class HostEngine {
     const removed = this.mirror.removedAt;
     const activity = Object.keys(removed).length ? this.store.projectActivity() : undefined;
     const windows = this.store.windowProjects().filter(({ id }) => this.mirror.windowSummaries(id).length);
-    return projects.filter((_, i) => exists[i]).concat(windows).filter(({ id, createdAt }) => {
-      const at = removed[id];
-      return at === undefined || (createdAt ?? 0) > at || (activity?.get(id) ?? 0) > at ||
-        this.mirror.windowSummaries(id).some(chat => chat.updatedAt > at);
-    });
+    return projects.filter((_, i) => exists[i]).concat(windows).filter(project =>
+      this.onPhone(project, removed[project.id], activity));
+  }
+
+  private onPhone({ id, createdAt }: HostProject, at?: number, activity?: Map<string, number>): boolean {
+    return at === undefined || (createdAt ?? 0) > at || ((activity ?? this.store.projectActivity()).get(id) ?? 0) > at ||
+      this.mirror.windowSummaries(id).some(chat => chat.updatedAt > at);
+  }
+
+  /** Single-project equivalent of the phone's project list, with no await between the check and a push. */
+  phoneProject(id: string): HostProject | undefined {
+    if (id.startsWith("node:")) return this.mirror.projects(true).find(project => project.id === id);
+    const project = this.store.project(id);
+    if (this.store.isWindowProject(id) ? !this.mirror.windowSummaries(id).length :
+      !statSync(project.cwd, { throwIfNoEntry: false })?.isDirectory()) return;
+    return this.onPhone(project, this.mirror.removalTime(id)) ? project : undefined;
   }
 
   /** Whether a phone may see the client projects, so the window here should share those too. */
@@ -729,9 +746,11 @@ export class HostEngine {
     // The list shows each session's summary; any change in it but the
     // revision and time stamp (status, title, needs-you, draft ...) is a list change.
     const removed = this.mirror.removalTime(value.projectId);
-    if (!previous || listKey(previous) !== listKey(value) ||
+    const row = summary(value);
+    if (!previous || listKey(summary(previous)) !== listKey(row) ||
       (removed !== undefined && previous.updatedAt <= removed && value.updatedAt > removed)) {
       this.listRevision++;
+      this.push.changed(row.id, row.needsInput && !row.archived ? row : undefined);
     }
     this.watches.notify();
   }
@@ -803,6 +822,7 @@ export class HostEngine {
     this.work.release(id);
     this.control.grants.revoke(id);
     this.revisions.delete(id);
+    this.push.changed(id);
     this.listRevision++;
     this.watches.notify();
   }
@@ -1806,6 +1826,7 @@ export class HostEngine {
     this.control.stopping = true;
     this.control.orchestrator.suspend();
     this.secrets.clear();
+    this.push.close();
     this.watches.close();
     this.mirror.close();
     clearInterval(this.rightsTimer);

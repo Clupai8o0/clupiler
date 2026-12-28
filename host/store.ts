@@ -25,6 +25,8 @@ const KEEP_CODES_MS = 90 * 24 * 60 * 60_000;
 /** `clients`: also see the client projects. On its own: full control doesn't include it. */
 export const PHONE_RIGHTS = ["chat", "files", "edit", "full", "clients"] as const;
 export type PhoneRight = (typeof PHONE_RIGHTS)[number];
+export type PushTarget = { device: string; registration: number; rights: readonly PhoneRight[] };
+type PushAddress = { registration: number; token: string; environment: string };
 /** `unsure` holds what a window still has to check on the other machine. */
 export type PhonePlaces = { machines: HostPhonePlace[]; unsure: HostPhoneClue[] };
 
@@ -39,9 +41,13 @@ export type HostDevice = { id: string; name: string; rights?: readonly PhoneRigh
 function deviceFromRow(row: Record<string, unknown>): HostDevice {
   const device = { id: String(row.id), name: String(row.name) };
   if (row.rights == null) return device;
+  return { ...device, rights: rightsFromRow(row) };
+}
+
+function rightsFromRow(row: Record<string, unknown>): PhoneRight[] {
   const rights: unknown = JSON.parse(String(row.rights));
   // Unreadable rights are no rights, never full access.
-  return { ...device, rights: PHONE_RIGHTS.filter((right) => Array.isArray(rights) && rights.includes(right)) };
+  return PHONE_RIGHTS.filter(right => Array.isArray(rights) && rights.includes(right));
 }
 
 function projectFromRow(row: Record<string, unknown>): HostProject {
@@ -491,6 +497,52 @@ export class HostStore {
 
   phoneSeen(id: string): void {
     this.db.prepare("UPDATE phones SET last_seen=? WHERE device=?").run(Date.now(), id);
+  }
+
+  // Keep push credentials out of HostDevice, even on the phone's own connection.
+  registerPush(device: string, token: string, environment: "development" | "production"): void {
+    // A token refresh keeps a continuous subscription. Unregistering or removing
+    // the phone ends it, even when a later pairing uses the same device id.
+    // Replacing the address also clears its alert receipts. An identical registration keeps them.
+    this.db.prepare(`INSERT OR REPLACE INTO phone_push (registration, device, token, environment)
+      SELECT (SELECT registration FROM phone_push WHERE device=:device), :device, :token, :environment
+      WHERE NOT EXISTS (SELECT 1 FROM phone_push WHERE device=:device AND token=:token AND environment=:environment)`)
+      .run({ device, token, environment });
+  }
+
+  unregisterPush(device: string, failed?: PushAddress): void {
+    if (!failed) {
+      this.db.prepare("DELETE FROM phone_push WHERE device=?").run(device);
+      return;
+    }
+    this.db.prepare("DELETE FROM phone_push WHERE device=? AND registration=? AND token=? AND environment=?")
+      .run(device, failed.registration, failed.token, failed.environment);
+  }
+
+  pushTargets(): PushTarget[] {
+    return this.db.prepare("SELECT device, registration, rights FROM phone_push JOIN phones USING(device)").all()
+      .map(row => ({ device: String(row.device), registration: Number(row.registration), rights: rightsFromRow(row) }));
+  }
+
+  /** Only an outstanding accepted alert can be withdrawn, and it cannot be sent again. */
+  pushAddress({ device, registration }: PushTarget, request: string, done: boolean) {
+    const row = this.db.prepare(`SELECT token, environment, rights FROM phone_push JOIN phones USING(device)
+      WHERE device=? AND registration=? AND EXISTS (
+        SELECT 1 FROM phone_alerts WHERE registration=phone_push.registration AND request=?) = ?`)
+      .get(device, registration, request, Number(done));
+    return row && { registration, token: String(row.token), environment: String(row.environment), rights: rightsFromRow(row) };
+  }
+
+  /** Only a digest and the registration Apple accepted, never another copy of the token. */
+  pushAccepted(address: PushAddress, request: string, done: boolean) {
+    if (done) {
+      this.db.prepare("DELETE FROM phone_alerts WHERE registration=? AND request=?").run(address.registration, request);
+      return;
+    }
+    this.db.prepare("DELETE FROM phone_alerts WHERE sent_at<?").run(Date.now() - 7 * 86_400_000);
+    this.db.prepare(`INSERT OR IGNORE INTO phone_alerts (registration, request, sent_at)
+      SELECT registration, ?, ? FROM phone_push WHERE registration=? AND token=? AND environment=?`)
+      .run(request, Date.now(), address.registration, address.token, address.environment);
   }
 
   /** A code to show as a QR. It works once and stops working after `lifetime`,
