@@ -155,7 +155,7 @@ class RealPhoneModel(
     val alertsEnabled: Boolean get() = alerts.enabled
     fun watchAlerts() = alerts.watch()
     fun setAlerts(token: String, environment: String): Boolean = alerts.set(token, environment)
-    fun alertsOff(): Boolean = alerts.off(clients.keys.toSet())
+    fun alertsOff(): Boolean = alerts.off()
 
     private fun savedMachines() = others + listOfNotNull(current())
     private fun machineId(environment: String) = savedMachines().singleOrNull { it.environment == environment }?.id
@@ -866,7 +866,7 @@ class RealPhoneModel(
     private fun clearPairing()
     {
         val left = draftsOf[cacheId]
-        val gone = current()?.takeIf { alerts.reaches(it.id) }
+        val gone = current()
         val next = machines.value.firstOrNull { !it.current }?.let { shown -> others.first { it.id == shown.id } }
         if (next != null) {
             if (show(next, others.filter { it !== next }, clientFor(next))) {

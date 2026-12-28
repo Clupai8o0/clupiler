@@ -150,6 +150,6 @@ nonisolated final class AlertsTests: XCTestCase {
         for _ in 0..<50 where await ids().count > 1 { try await Task.sleep(for: .milliseconds(100)) }
         let left = await ids()
         XCTAssertEqual(left, [name + "8"])
-        center.removeAllDeliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: left)
     }
 }

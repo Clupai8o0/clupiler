@@ -485,6 +485,24 @@ it("keeps the alert when the same question comes back before a failed withdrawal
   expect(JSON.parse(sender.send.mock.calls[2][2]).done).toBe(true);
 });
 
+it("rings again when the same question comes back during a slow withdrawal", async () => {
+  const { phone, call, sender, publish } = setup();
+  await call(phone, "push.register", registration);
+  publish(1);
+  await advance(5000);
+  const response = Promise.withResolvers<{ status: number }>();
+  sender.send.mockReturnValueOnce(response.promise);
+  publish();
+  await advance(1);
+  publish(1);
+  await advance(6000);
+  expect(sender.send).toHaveBeenCalledTimes(2);
+  response.resolve({ status: 200 });
+  await advance(1);
+  expect(sender.send).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(sender.send.mock.calls[2][2]).done).toBeUndefined();
+});
+
 it.each([429, 503])("spaces and limits retries on %i", async status => {
   const { phone, call, sender, publish } = setup();
   sender.send.mockResolvedValue({ status });

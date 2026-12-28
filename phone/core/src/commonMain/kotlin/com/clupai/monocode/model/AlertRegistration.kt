@@ -21,7 +21,7 @@ import kotlinx.serialization.json.put
 @Serializable
 private class PushReceipt(val ok: Boolean)
 
-/** Main-thread state. A wish is saved before it is sent, including the machines still owed an unregister. */
+/** Main-thread state. A wish is saved before it is sent, and so is which machines may have the token. */
 internal class AlertRegistration(
     private val store: PhoneStore,
     private val scope: CoroutineScope,
@@ -39,14 +39,11 @@ internal class AlertRegistration(
     private val available = MutableStateFlow(false)
     val canSend = available.asStateFlow()
     val enabled: Boolean get() = store.get("alertToken") != null
-    private var pending = runCatching {
-        store.get("alertRemove")?.let { HostJson.decodeFromString<Set<String>>(it) }
-    }.getOrNull().orEmpty()
-    private var watching = enabled || pending.isNotEmpty()
-    // Taken off this phone, but not yet told to stop its alerts. Kept only for that.
-    private var leaving = runCatching {
-        store.get("alertLeaving")?.let { HostJson.decodeFromString<List<Pairing>>(it) }
-    }.getOrNull().orEmpty()
+    // The machines that may have this phone's token. Written before they get it, dropped once they say it is gone.
+    private var holders = saved<Set<String>>("alertHolders").orEmpty()
+    // Taken off this phone while they may have it. Each pairing is kept only to have the token removed.
+    private var leaving = saved<List<Pairing>>("alertLeaving").orEmpty()
+    private var watching = enabled || holders.isNotEmpty()
     private var telling: Job? = null
 
     /** The iPhone also looks for capable machines before it has permission to send alerts. */
@@ -75,22 +72,40 @@ internal class AlertRegistration(
         }
     }
 
-    /** Whether this machine may still send alerts here. Ask before its pairing goes: that can clear the store. */
-    fun reaches(id: String): Boolean = enabled || id in pending
+    private inline fun <reified T> saved(key: String): T? =
+        runCatching { store.get(key)?.let { HostJson.decodeFromString<T>(it) } }.getOrNull()
 
+    private fun remember(holders: Set<String>, leaving: List<Pairing> = this.leaving)
+    {
+        val next = mapOf(
+            "alertHolders" to holders.takeIf { it.isNotEmpty() }?.let { HostJson.encodeToString(it) },
+            "alertLeaving" to leaving.takeIf { it.isNotEmpty() }?.let { HostJson.encodeToString(it) },
+        )
+        if (next.any { (key, value) -> store.get(key) != value }) {
+            store.put(next)
+        }
+        this.holders = holders
+        this.leaving = leaving
+    }
+
+    /** Called after its pairing is gone, which may have cleared the store: this writes back who still has to hear it. */
     fun leave(id: String, pairing: Pairing)
     {
         online.remove(id)
         publish()
-        if (!enabled) {
-            pending = pending - id
+        val told = id !in holders
+        try {
+            remember(holders - id, if (told) leaving else leaving + pairing)
+        } catch (_: Exception) {
+            // It is still asked once, now.
         }
-        // A machine that never comes back must not fill the store.
-        keepLeaving((leaving + pairing).takeLast(8))
+        if (told) {
+            return
+        }
         val before = listOfNotNull(telling, sending[id])
         telling = scope.launch {
             before.joinAll()
-            tell()
+            tell(listOf(pairing))
         }
     }
 
@@ -98,36 +113,32 @@ internal class AlertRegistration(
     fun tellLeft()
     {
         if (leaving.isNotEmpty() && telling?.isActive != true) {
-            telling = scope.launch { tell() }
+            telling = scope.launch { tell(leaving) }
         }
     }
 
-    private fun keepLeaving(machines: List<Pairing>)
+    private suspend fun tell(machines: List<Pairing>)
     {
-        leaving = machines
-        runCatching {
-            store.put(mapOf("alertLeaving" to machines.takeIf { it.isNotEmpty() }?.let { HostJson.encodeToString(it) }))
-        }
-    }
-
-    private suspend fun tell()
-    {
-        for (pairing in leaving) {
+        for (pairing in machines) {
             val client = connect(pairing)
-            val heard = try {
-                withTimeoutOrNull(20_000) {
-                    client.ask("push.unregister", PushReceipt.serializer(), buildJsonObject {}).ok
+            try {
+                val gone = try {
+                    withTimeoutOrNull(20_000) {
+                        client.ask("push.unregister", PushReceipt.serializer(), buildJsonObject {}).ok
+                    } == true
+                } catch (_: HostError.Unauthorized) {
+                    // It no longer knows this phone, and its token went with that.
+                    true
+                }
+                if (gone) {
+                    remember(holders, leaving - pairing)
                 }
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: Exception) {
-                // It no longer knows this phone, or never sent alerts.
-                error is HostError.Unauthorized || error is HostError.Remote && !error.busy
+            } catch (_: Exception) {
+                // Away, or it couldn't do it now. The next resume asks again.
             } finally {
                 client.rest()
-            }
-            if (heard == true) {
-                keepLeaving(leaving - pairing)
             }
         }
     }
@@ -146,27 +157,19 @@ internal class AlertRegistration(
         if (store.get("alertToken") == token && store.get("alertEnvironment") == environment) {
             return true
         }
-        return change(token, environment, emptySet())
+        return change(token, environment)
     }
 
-    fun off(machines: Set<String>): Boolean
-    {
-        if (!enabled) {
-            return true
-        }
-        return change(null, null, machines)
-    }
+    fun off(): Boolean = !enabled || change(null, null)
 
-    private fun change(token: String?, environment: String?, remove: Set<String>): Boolean
+    private fun change(token: String?, environment: String?): Boolean
     {
         try {
-            store.put(mapOf("alertToken" to token, "alertEnvironment" to environment,
-                "alertRemove" to remove.takeIf { it.isNotEmpty() }?.let { HostJson.encodeToString(it) }))
+            store.put(mapOf("alertToken" to token, "alertEnvironment" to environment))
         } catch (_: Exception) {
             return false
         }
         version++
-        pending = remove
         watching = true
         online.forEach { (id, connection) -> send(id, connection) }
         return true
@@ -200,15 +203,14 @@ internal class AlertRegistration(
                 val token = store.get("alertToken")
                 val environment = store.get("alertEnvironment")
                 if (token != null && environment != null && connection.capable == true) {
+                    remember(holders + id)
                     client.ask("push.register", PushReceipt.serializer(), buildJsonObject {
                         put("token", token)
                         put("environment", environment)
                     })
-                } else if (id in pending && client.ask("push.unregister", PushReceipt.serializer(),
-                        buildJsonObject {}).ok && current()) {
-                    val left = pending - id
-                    store.put(mapOf("alertRemove" to left.takeIf { it.isNotEmpty() }?.let { HostJson.encodeToString(it) }))
-                    pending = left
+                } else if (token == null && id in holders &&
+                    client.ask("push.unregister", PushReceipt.serializer(), buildJsonObject {}).ok && current()) {
+                    remember(holders - id)
                 }
             } catch (_: Exception) {
                 // No host error or token goes to the UI or logs. The next connection tries again.

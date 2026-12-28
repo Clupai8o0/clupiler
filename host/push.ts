@@ -273,7 +273,11 @@ export class PhonePush {
       } else if (status === 200) {
         store.pushAccepted(address, item.collapseId, done);
         // A reply may have arrived while Apple was accepting the alert.
-        if (!done && this.waiting.get(item.id) !== item) void this.deliver(item, target, true);
+        const waiting = this.waiting.get(item.id);
+        if (!done && waiting !== item) void this.deliver(item, target, true);
+        // The same question came back while its alert was being withdrawn, and its own turn has passed.
+        if (done && waiting && waiting !== item && waiting.collapseId === item.collapseId &&
+          !(waiting.timer && this.timers.has(waiting.timer))) void this.deliver(waiting, target, false);
       } else if (status === 0 || ((status === 429 || status >= 500) && retries < 2)) {
         const delay = status === 0 ? 10_000 : retries === 0 ? 5000 : 30_000;
         if (Date.now() + delay < until && (done || this.waiting.get(item.id) === item)) {

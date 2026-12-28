@@ -9,6 +9,7 @@ import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HubAnswer
 import com.clupai.monocode.core.HubTransport
+import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.params
@@ -259,14 +260,14 @@ class AlertsTest
             waitFor { first.params("push.register").size == 1 }
             registration.set("e".repeat(64), "production")
             registration.keep(emptyList())
-            registration.off(setOf("one"))
+            registration.off()
             registration.connected(current, "a")
             delay(40)
             assertTrue(first.params("push.unregister").isEmpty())
         } finally {
             gate.complete(Unit)
         }
-        waitFor { store.get("alertRemove") == null }
+        waitFor { store.get("alertHolders") == null }
         assertEquals(1, first.params("push.register").size)
         assertEquals(1, first.params("push.unregister").size)
     }
@@ -276,25 +277,27 @@ class AlertsTest
         assertTrue(saved.set(token, "development"))
         val registration = AlertRegistration(store, this)
         registration.connected(current, "a")
-        waitFor { first.params("push.register").isNotEmpty() }
+        registration.connected(other, "b")
+        waitFor { first.params("push.register").isNotEmpty() && second.params("push.register").isNotEmpty() }
+        registration.keep(listOf(FeedMachine("one", "A", Link.Online, outdated = false, loaded = true)))
         store.locked = true
         val before = store.values.toMap()
-        assertFalse(registration.off(setOf("one", "two")))
+        assertFalse(registration.off())
         assertEquals(before, store.values)
         store.locked = false
-        assertTrue(registration.off(setOf("one", "two")))
+        assertTrue(registration.off())
         assertFalse(registration.enabled)
-        waitFor { store.get("alertRemove") == """["two"]""" }
+        waitFor { store.get("alertHolders") == """["two"]""" }
         assertEquals(emptyMap<String, String>(), first.params("push.unregister").single())
         second.fail = "push.unregister"
         val restarted = AlertRegistration(store, this)
         restarted.connected(current, "a")
         restarted.connected(other, "b")
         waitFor { second.params("push.unregister").size == 1 }
-        assertNotNull(store.get("alertRemove"))
+        assertNotNull(store.get("alertHolders"))
         second.fail = null
         restarted.connected(other, "b")
-        waitFor { store.get("alertRemove") == null }
+        waitFor { store.get("alertHolders") == null }
         assertEquals(2, second.params("push.unregister").size)
         assertEquals(1, first.params("push.unregister").size)
     }
@@ -304,31 +307,44 @@ class AlertsTest
         val start = registration()
         val gate = CompletableDeferred<Unit>()
         second.registrationGate = gate
-        assertFalse(start.reaches("two"))
+        first.push = false
         assertTrue(start.set(token, "production"))
+        start.connected(current, "a")
         start.connected(other, "b")
-        waitFor { second.params("push.register").size == 1 }
-        assertTrue(start.reaches("two"))
+        waitFor { second.params("push.register").size == 1 && first.calls.isNotEmpty() }
+        // It never had the token, so nothing of it is kept.
+        start.leave("one", direct)
+        assertNull(store.get("alertLeaving"))
         second.away = true
-        // Removing the last machine clears everything this phone kept.
-        store.clear()
         start.leave("two", relay)
         assertFalse(start.canSend.value)
         delay(40)
+        // The register is still under way, and has to land first.
         assertTrue(second.params("push.unregister").isEmpty())
         gate.complete(Unit)
         waitFor { second.params("push.unregister").size == 1 }
         delay(40)
+        assertNull(store.get("alertHolders"))
+        assertNotNull(store.get("alertLeaving"))
+        // Turning alerts off and removing the last machine, which clears the store, must not forget it.
+        assertTrue(start.off())
+        store.clear()
+        start.leave("one", direct)
         assertNotNull(store.get("alertLeaving"))
         second.away = false
+        second.fail = "push.unregister"
         val restarted = registration()
         restarted.tellLeft()
+        waitFor { second.params("push.unregister").size == 2 }
+        delay(40)
+        assertNotNull(store.get("alertLeaving"))
+        second.fail = null
+        restarted.tellLeft()
         waitFor { store.get("alertLeaving") == null }
-        assertEquals(2, second.params("push.unregister").size)
         restarted.tellLeft()
         delay(40)
-        assertEquals(2, second.params("push.unregister").size)
-        assertTrue(first.calls.isEmpty())
+        assertEquals(3, second.params("push.unregister").size)
+        assertTrue(first.params("push.unregister").isEmpty())
     }
 
     @Test fun aColdTapWaitsForItsMachineButExpiresOrYieldsToNavigation() = runBlocking {
@@ -381,7 +397,7 @@ class AlertsTest
                 until { phone.feed.value.chats.firstOrNull()?.row?.id == "s" }
                 assertEquals(Screen.Projects, phone.screen.value)
                 phone.alertsOff()
-                until { store.get("alertRemove") == null }
+                until { store.get("alertHolders") == null }
                 var paused = false
                 phone.pause { paused = true }
                 until { paused }
