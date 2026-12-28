@@ -5,6 +5,7 @@ struct Transcript: UIViewRepresentable {
     let feed: TranscriptFeed
     let files: AttachmentDraft
     let pick: (String, String, Bool) -> Void
+    let openFile: (RemoteAttachment) -> Void
     let approve: (ApprovalRow, Decision) -> Void
 
     func makeCoordinator() -> TranscriptFeed
@@ -17,6 +18,7 @@ struct Transcript: UIViewRepresentable {
         let collection = TranscriptView(replies: feed.replies, picks: feed.picks)
         collection.openURL = context.environment.openURL
         collection.pick = pick
+        collection.openFile = openFile
         collection.files = files
         collection.decide = { approval, allow in approve(approval, allow ? .allow : .deny) }
         feed.attach(collection)
@@ -93,6 +95,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     var files: AttachmentDraft?
     var decide: ((ApprovalRow, Bool) -> Void)?
     var pick: ((String, String, Bool) -> Void)?
+    var openFile: ((RemoteAttachment) -> Void)?
     private let replies: ReplyStatus
     private let picks: PickStatus
     private let answers = AnswerGuard()
@@ -142,6 +145,8 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
                 decide?(approval, allow)
             } pick: { [weak self] key, text, ticked in
                 self?.pick?(key, text, ticked)
+            } openFile: { [weak self] file in
+                self?.openFile?(file)
             }
             .id(id)
             .environmentObject(replies)

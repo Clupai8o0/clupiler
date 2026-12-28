@@ -59,25 +59,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun FileImage(asset: FileAsset)
+internal fun FileImage(asset: FileAsset, cantShow: () -> Unit)
 {
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
-    var failed by remember { mutableStateOf(false) }
     LaunchedEffect(asset) {
         val file = File(asset.path)
         val bitmap = withContext(Dispatchers.IO) {
             runCatching { decodePhoto(ImageDecoder.createSource(file), 3000).asImageBitmap() }.getOrNull()
         }
         image = bitmap
-        failed = bitmap == null
+        if (bitmap == null) {
+            cantShow()
+        }
     }
     val bitmap = image
     if (bitmap == null) {
-        if (failed) {
-            PageNote("This picture can't be shown here")
-        } else {
-            FileProgress()
-        }
+        FileProgress()
         return
     }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().testTag("file-image")) {
@@ -163,14 +160,9 @@ internal fun pageZoomRatio(before: Float, after: Float, height: Float): Float
 }
 
 @Composable
-internal fun FilePdf(asset: FileAsset)
+internal fun FilePdf(asset: FileAsset, cantShow: () -> Unit)
 {
     var pages by remember { mutableStateOf<PdfPages?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    if (failed) {
-        PageNote("This PDF can't be shown here")
-        return
-    }
     LaunchedEffect(asset) {
         try {
             withContext(Dispatchers.IO) {
@@ -186,7 +178,7 @@ internal fun FilePdf(asset: FileAsset)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            failed = true
+            cantShow()
         }
     }
     val document = pages
@@ -240,7 +232,7 @@ internal fun FilePdf(asset: FileAsset)
                             } catch (cancel: CancellationException) {
                                 throw cancel
                             } catch (_: Exception) {
-                                failed = true
+                                cantShow()
                             }
                         }
                         val bitmap = image

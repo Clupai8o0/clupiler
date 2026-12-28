@@ -18,6 +18,7 @@ import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.ProjectMachine
 import com.clupai.monocode.core.QueuedMessage
+import com.clupai.monocode.core.RemoteAttachment
 import com.clupai.monocode.core.SettingChoice
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
@@ -124,6 +125,8 @@ class FakePhoneModel(
             updatedAt = now - 2 * 86_400_000L,
             branch = "theme-polish",
         ),
+        SessionSummary(MOCKUP_CHAT, "proj-monocode", MOCKUP_TITLE, "claude", "claude:opus-5.5",
+            revision = 3, updatedAt = now - 27 * 3_600_000L),
     )
 
     private val sampleSession = HostSession(
@@ -303,7 +306,7 @@ class FakePhoneModel(
             protocolVersion = 1,
             environmentId = "env-vivo",
             name = "vivobook",
-            capabilities = listOf("files.asset"),
+            capabilities = listOf("files.asset", "attachments.read", "attachments.files"),
         ),
     )
     private val _link = MutableStateFlow(initialLink)
@@ -560,7 +563,8 @@ class FakePhoneModel(
         if (_sessions.value?.firstOrNull()?.projectId != project.id) {
             val prefix = project.machine?.let { "node:${it.id}:" }.orEmpty()
             _sessions.value = listOfNotNull(bigChat?.takeIf { it.projectId == project.id }) +
-                sampleSessions.map { it.copy(id = prefix + it.id, projectId = project.id) }
+                sampleSessions.filter { it.id != MOCKUP_CHAT || it.projectId == project.id }
+                    .map { it.copy(id = prefix + it.id, projectId = project.id) }
         }
         _screen.value = Screen.Sessions(project)
     }
@@ -571,6 +575,16 @@ class FakePhoneModel(
             deleteContents(demoImages)
             _session.value = if (summary.id == bigChat?.id) {
                 bigSession(summary)
+            } else if (summary.id == MOCKUP_CHAT) {
+                HostSession(
+                    meta = SessionMeta(summary.id, summary.title, summary.harness, summary.model.orEmpty(),
+                        cwd = folder(summary.projectId)),
+                    blocks = mockupBlocks(demoImages),
+                    projectId = summary.projectId,
+                    revision = 3,
+                    status = "idle",
+                    updatedAt = now - 27 * 3_600_000L,
+                )
             } else {
                 val session = sampleSession.copy(
                     projectId = summary.projectId,
@@ -903,6 +917,16 @@ class FakePhoneModel(
         drafts[sessionId] = text
     }
 
+    override fun ask(text: String)
+    {
+        val current = _session.value ?: return
+        if (_screen.value !is Screen.Chat || text.isBlank() || _link.value != Link.Online ||
+            _projects.value?.find { it.id == current.projectId }?.machine?.online == false) {
+            return
+        }
+        send(current, text, emptyList())
+    }
+
     override fun send(text: String)
     {
         val current = _session.value ?: return
@@ -912,6 +936,11 @@ class FakePhoneModel(
             draft.complete()
             drafts.remove(current.meta.id)
         }
+        send(current, text, files)
+    }
+
+    private fun send(current: HostSession, text: String, files: List<RemoteAttachment>)
+    {
         if (current.meta.busy || current.status == "running") {
             val messages = current.meta.queuedMessages + QueuedMessage("q-${current.revision}", text,
                 files.map { com.clupai.monocode.core.QueuedAttachment(it.name) })

@@ -1,0 +1,88 @@
+# The debug demo: everything a chat has that opens, and asking the agent for what doesn't.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+# Far down the list with very large text.
+- scrollUntilVisible:
+    element:
+      id: "chat-row-sess-mockup"
+    timeout: 60000
+# To the very end: clear of the tab bar, which would take the tap.
+- scroll
+- tapOn:
+    id: "chat-row-sess-mockup"
+- extendedWaitUntil:
+    visible:
+      id: "chat-files"
+    timeout: 5000
+# A picture the agent sent shows in the chat itself.
+- extendedWaitUntil:
+    visible:
+      id: "message-picture"
+    timeout: 5000
+- takeScreenshot: files-links-chat
+- tapOn:
+    id: "composer"
+- inputText: "Half a thought"
+- tapOn:
+    id: "chat-files"
+- extendedWaitUntil:
+    visible: "Pictures"
+    timeout: 5000
+- takeScreenshot: files-links-list
+# A file opens on top of the list, and closing it shows the list again.
+- scrollUntilVisible:
+    element:
+      id: "item-sample.html"
+- tapOn:
+    id: "item-sample.html"
+- extendedWaitUntil:
+    visible:
+      id: "file-share"
+    timeout: 8000
+- tapOn: "Close"
+- extendedWaitUntil:
+    visible:
+      id: "item-sample.html"
+    timeout: 5000
+- scrollUntilVisible:
+    element:
+      id: "item-localhost:5173"
+    # A row under the button below the list counts as visible too.
+    centerElement: true
+- takeScreenshot: files-links-more
+- tapOn:
+    id: "item-localhost:5173"
+- extendedWaitUntil:
+    visible: "This only opens on your computer"
+    timeout: 5000
+- takeScreenshot: files-links-site
+- tapOn: "Ask for a preview"
+- extendedWaitUntil:
+    visible: ".*I can't open http://localhost:5173.*"
+    timeout: 5000
+- assertNotVisible: "Previews"
+- assertVisible:
+    id: "composer"
+    text: "Half a thought"
+- takeScreenshot: files-links-asked
+- tapOn:
+    id: "chat-files"
+- extendedWaitUntil:
+    visible:
+      id: "ask-preview"
+    timeout: 5000
+- tapOn:
+    id: "ask-preview"
+- extendedWaitUntil:
+    visible: ".*Show me what you made.*"
+    timeout: 5000
+- assertVisible:
+    id: "composer"
+    text: "Half a thought"

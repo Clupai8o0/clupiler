@@ -286,10 +286,10 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
         })
     }
 
-    /** `{type:"send", commandId, sessionId, text}` */
+    /** `{type:"send", commandId, sessionId, text}`. [keepDraft] leaves an unsent message on the computer alone. */
     @Throws(Exception::class)
     suspend fun send(sessionId: String, text: String, commandId: String = newCommandId(),
-                     attachments: List<RemoteAttachment> = emptyList()): CommandReceipt
+                     attachments: List<RemoteAttachment> = emptyList(), keepDraft: Boolean = false): CommandReceipt
     {
         return dispatch(buildJsonObject {
             put("type", "send")
@@ -298,6 +298,9 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
             put("text", text)
             if (attachments.isNotEmpty()) {
                 put("attachments", HostJson.encodeToJsonElement(attachments))
+            }
+            if (keepDraft) {
+                put("keepDraft", true)
             }
         })
     }

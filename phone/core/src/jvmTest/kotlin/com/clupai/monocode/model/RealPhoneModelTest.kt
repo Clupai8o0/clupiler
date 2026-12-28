@@ -343,6 +343,62 @@ class RealPhoneModelTest
 
     private fun draftFile() = File(folder.root, store.get("cacheId")!! + "/drafts.json")
 
+    @Test fun askingBesideADraftSendsOnlyOnceAndRefusalLeavesNoUnsentMessage() = withChat { phone, server ->
+        phone.link.value = Link.Online
+        phone.saveDraft("s", "still typing")
+        val draft = phone.attachments("s")
+        assertTrue(draft.begin(1))
+        val image = File(requireNotNull(draft.destination()))
+        image.writeText("abc")
+        draft.added("draft.png", "image/png")
+        draft.finishImport()
+        val before = draft.state.value
+        phone.ask(SHOW_ME)
+        phone.ask(SHOW_ME)
+        awaitIo { server.requestCount >= 2 }
+        server.takeRequest()
+        val sent = parseObject(server.takeRequest().body.readUtf8()).params()
+        assertEquals("s", sent.text("sessionId"))
+        assertEquals("send", sent.text("type"))
+        assertEquals(SHOW_ME, sent.text("text"))
+        assertEquals("true", sent.text("keepDraft"))
+        assertFalse("attachments" in sent)
+        pauseAndWait(phone)
+        assertNull(restart().takeUnsent("s"))
+        server.enqueue(MockResponse().setBody("""{"error":"refused"}"""))
+        awaitIo { phone.notice.value != null }
+        assertEquals("Couldn't send: refused", phone.notice.value)
+        assertTrue(phone.unsent.value.isEmpty())
+        assertEquals("still typing", phone.draft("s"))
+        assertEquals(before, draft.state.value)
+        assertEquals(2, server.requestCount)
+        server.enqueue(receipt())
+        phone.ask(SHOW_ME)
+        awaitIo { server.requestCount == 3 }
+        drain()
+        assertEquals("still typing", phone.draft("s"))
+        assertEquals(before, draft.state.value)
+        assertTrue(image.isFile)
+        assertNull(restart().takeUnsent("s"))
+    }
+
+    @Test fun askingNeedsAnOpenChatAndBothConnections() = withChat { phone, server ->
+        phone.link.value = Link.Connecting
+        phone.ask("connecting")
+        phone.link.value = Link.Offline("offline")
+        phone.ask("offline")
+        phone.link.value = Link.Online
+        phone.projects.value = listOf(HostProject("p", "/p", "Project", ProjectMachine("mac", "Studio", online = false)))
+        phone.ask("machine offline")
+        phone.projects.value = emptyList()
+        phone.ask("  ")
+        phone.back()
+        phone.ask("no chat")
+        drain()
+        assertEquals(1, server.requestCount)
+        assertNull(phone.notice.value)
+    }
+
     @Test fun unpairCancelsAnOpenFileBeforeForgettingItsCache() = withChat { phone, server ->
         val id = store.get("cacheId")!!
         server.enqueue(MockResponse().setBody(result(DESCRIPTOR.replace("sessions", "files.asset"))))

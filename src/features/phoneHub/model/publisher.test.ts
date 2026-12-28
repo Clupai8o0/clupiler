@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostCommand, WindowCommand } from "../../connections/model/protocol";
+import * as uploads from "../../connections/model/remoteAttachments";
 import type { Session } from "../../sessions/model/session";
 import type { HubChat, HubEntry } from "./phoneHub";
 import * as looks from "./looks";
@@ -29,7 +30,9 @@ afterEach(() => {
 
 function setup(publisher = startPublisher) {
   const publish = vi.fn(async (_params: { sessions: HubEntry[]; icons?: Record<string, string> }) => ({ need: [] as string[] }));
-  const commands = vi.fn(() => new Promise<{ commands: WindowCommand[] }>(() => undefined));
+  const commands = vi.fn(() => new Promise<{
+    commands: WindowCommand[]; images?: { sessionId: string; id: string; request?: string }[];
+  }>(() => undefined));
   const ack = vi.fn(async (_params: unknown) => ({ ok: true }));
   const request = vi.fn(async (_machine: string, method: string, params: unknown) => {
     if (method === "node.publish") return publish(params as { sessions: HubEntry[] });
@@ -51,6 +54,38 @@ function setup(publisher = startPublisher) {
   });
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
 }
+
+it("shares only files from the requested chat, using the Mac's own names and paths", async () => {
+  const { start, read, commands, request } = setup();
+  const upload = vi.spyOn(uploads, "uploadRemoteAttachments").mockResolvedValue([]);
+  const pdf = { id: "pdf", name: "plan.pdf", mimeType: "application/pdf", kind: "file" as const, size: 3, path: "/mac/plan.pdf" };
+  const folder = { ...pdf, id: "folder", mimeType: "inode/directory", path: "/mac" };
+  const image = { name: "shot.png", mimeType: "image/png", size: 3, path: "/mac/shot.png" };
+  const chat: Session = { ...session, blocks: [
+    { role: "user", id: "u", text: "", attachments: [pdf, folder] },
+    { role: "image", id: "shot", text: "", image },
+    { role: "assistant", id: "text", text: "", image },
+  ] };
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session: chat }, {
+    row: { ...row, id: "other" }, session: { ...session, id: "other" },
+  }] });
+  const images = ["pdf", "shot", "folder", "text", image.path, "unknown"].map(id =>
+    ({ sessionId: "chat", id, path: "/wrong", name: "wrong", request: `ask-${id}` }));
+  images.push({ ...images[0], sessionId: "other", request: "ask-other" });
+  // An older host doesn't name its requests, so it isn't told.
+  const old: { sessionId: string; id: string } = { sessionId: "chat", id: "gone" };
+  commands.mockResolvedValueOnce({ commands: [], images: [...images, old] });
+  const hub = start();
+  await tick();
+  expect(upload.mock.calls).toEqual([
+    ["hub", [pdf]],
+    ["hub", [{ ...image, id: "shot", kind: "image" }]],
+  ]);
+  // The phone hears at once about every file that can't come.
+  const missing = () => request.mock.calls.filter(([, method]) => method === "node.missing").map(([, , params]) => params);
+  expect(missing()).toEqual(images.slice(2).map(({ request: asked }) => ({ nodeId: "mac", request: asked })));
+  hub.stop();
+});
 
 it("keeps polling other chats during a download and orders the sending chat across redeliveries", async () => {
   const { start, read, commands, dispatch, ack, request, status } = setup();
@@ -229,6 +264,21 @@ it("marks a project only its open chats name, so removing it still counts", asyn
   await tick(1000);
   const { looks } = publish.mock.calls[0][0] as unknown as { looks: { cwd: string; offRail?: true }[] };
   expect(looks.map(look => look.offRail)).toEqual([undefined, true]);
+  hub.stop();
+});
+
+it("drops earlier links before shortening the latest 60 blocks", async () => {
+  const { start, read, publish } = setup();
+  const earlier = { id: "old", role: "user" as const, text: "https://example.org/" + "a".repeat(12_000) };
+  const blocks = Array.from({ length: 60 }, (_, i) => ({
+    id: String(i), role: "assistant" as const, text: i ? "ok" : "x".repeat(MAX_PUBLISH_BODY - 8_000),
+  }));
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session: { ...session, blocks: [earlier, ...blocks] } }] });
+  const hub = start();
+  await tick();
+  const sent = publish.mock.calls[0][0].sessions[0].content!.session;
+  expect(sent).not.toHaveProperty("earlier");
+  expect(sent.blocks).toEqual(blocks);
   hub.stop();
 });
 

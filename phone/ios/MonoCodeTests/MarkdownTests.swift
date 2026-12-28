@@ -113,4 +113,18 @@ nonisolated final class MarkdownTests: XCTestCase {
         print("SPEED table100 \(Int(took * 1000)) ms, height \(size.height)")
         XCTAssertLessThan(took, 1)
     }
+
+    @MainActor func testWrittenOutAddressesOpenAndAPromptKeepsItsText() throws
+    {
+        let fonts = RowFonts(category: .large)
+        let source = "Look at **https://a.org/x_y**, `README.md` and *this* https://b.org. `https://c.org`"
+        let prompt = MarkdownPiece.userText(source, fonts: fonts)
+        XCTAssertEqual(String(prompt.characters), source.replacingOccurrences(of: "`README.md`", with: " README.md "))
+        XCTAssertEqual(prompt.runs.compactMap(\.link).filter { $0.scheme == "https" }.map(\.absoluteString),
+                       ["https://a.org/x_y", "https://b.org"])
+        XCTAssertEqual(prompt.runs.compactMap(\.link).compactMap(ChatFileURL.link).map(\.path), ["README.md"])
+        let reply = try XCTUnwrap(MarkdownPiece.parse(source, fonts: fonts).first)
+        XCTAssertEqual(reply.text.runs.compactMap(\.link).map(\.absoluteString).filter { $0.hasPrefix("https") },
+                       ["https://a.org/x_y", "https://b.org", "https://c.org"])
+    }
 }

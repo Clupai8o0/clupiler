@@ -3,6 +3,7 @@ package com.clupai.monocode.ui
 import androidx.compose.runtime.mutableStateOf
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.SentPicture
 import com.clupai.monocode.model.FakePhoneModel
 import com.clupai.monocode.model.Screen
 import org.junit.Assert.assertEquals
@@ -61,6 +62,24 @@ class TranscriptTextTest
         assertTrue(Block("b", "assistant").visible)
         assertTrue(Block("b", "other", "text").visible)
         assertFalse(Block("b", "other", "  ").visible)
+    }
+
+    @Test
+    fun anAgentPictureIsVisibleEvenWithoutACaption()
+    {
+        val picture = Block("i", "image", image = SentPicture(name = "page.png"))
+        assertTrue(picture.visible)
+        assertNull(picture.pictureCaption)
+        assertFalse(picture.copy(image = null).visible)
+        assertTrue(picture.copy(image = null, text = "Older picture").visible)
+    }
+
+    @Test
+    fun aPictureUsesItsDescriptionThenTheMessage()
+    {
+        val block = Block("i", "image", "The page", image = SentPicture(alt = "First try"))
+        assertEquals("First try", block.pictureCaption)
+        assertEquals("The page", block.copy(image = SentPicture(alt = " ")).pictureCaption)
     }
 
     @Test

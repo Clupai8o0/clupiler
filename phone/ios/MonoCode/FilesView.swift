@@ -80,6 +80,8 @@ struct FilesRows: View {
 struct FileSheet: View {
     @EnvironmentObject private var state: AppState
     @ObservedObject var files: Held<FilesModel, FilesState>
+    /// Asks the agent of the chat this was opened from.
+    var ask: ((String) -> Void)?
     @LocalState private var shown: FileView?
 
     var body: some View {
@@ -126,18 +128,39 @@ struct FileSheet: View {
         .onChange(of: files.value?.file, initial: true) { _, file in
             if let file { shown = file }
         }
-        .onAppear { state.reading = true }
-        .onDisappear { state.reading = false }
+        .onAppear { state.covers += 1 }
+        .onDisappear { state.covers -= 1 }
         .modifier(PhoneMessages(visible: true, coversChat: true))
+    }
+
+    private var copy: (() -> Void)? {
+        guard let ask, let request = shown?.request else { return nil }
+        return { ask(request) }
     }
 
     @ViewBuilder private var content: some View {
         if let lines = shown?.lines {
             FileText(lines: lines, line: shown?.line?.intValue)
         } else if let problem = shown?.problem {
-            PageNote(text: problem)
+            ScrollView {
+                VStack(spacing: 10) {
+                    PageNote(text: problem)
+                    if let copy {
+                        Button("Ask for a copy", action: copy)
+                            .buttonStyle(PrimaryButtonStyle())
+                            .accessibilityIdentifier("ask-copy")
+                        Text("The agent sends one that opens here.")
+                            .font(.footnote)
+                            .foregroundStyle(Mono.textMuted)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(.horizontal, 32)
+                .padding(.bottom, 16)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         } else if let shown, let asset = shown.asset, let model = files.model {
-            FileViewer(asset: asset, model: model, path: shown.path).id(asset.path)
+            FileViewer(asset: asset, model: model, path: shown.path, copy: copy).id(asset.path)
         } else if let waiting = shown?.waiting {
             let size = waiting.int64Value.formatted(.byteCount(style: .file, spellsOutZero: false))
             VStack(spacing: 10) {
@@ -147,6 +170,9 @@ struct FileSheet: View {
                     .buttonStyle(PrimaryButtonStyle())
                     .accessibilityIdentifier("file-get")
                     .padding(.top, 12)
+                if let copy {
+                    CopyButton(ask: copy)
+                }
             }
             .multilineTextAlignment(.center)
             .padding(32)

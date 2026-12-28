@@ -6,8 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ServiceWorkerClient
 import android.webkit.ServiceWorkerController
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -17,10 +19,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -143,11 +148,16 @@ private object NoWorkers : ServiceWorkerClient()
     override fun shouldInterceptRequest(request: WebResourceRequest) = forbidden()
 }
 
+internal fun pageMime(mime: String, path: String): String =
+    if (path.endsWith(".svg", ignoreCase = true)) "image/svg+xml" else mime.substringBefore(';').trim().lowercase()
+
 private class PageClient(
     val address: PageAddress,
     val asset: FileAsset,
     val model: FilesModel,
     val ask: (Uri) -> Unit,
+    val again: () -> Boolean,
+    val failed: () -> Unit,
 ) : WebViewClient()
 {
     private val requests = Job()
@@ -185,6 +195,30 @@ private class PageClient(
         return true
     }
 
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError)
+    {
+        if (request.isForMainFrame) {
+            failed()
+        }
+    }
+
+    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, answer: WebResourceResponse)
+    {
+        if (request.isForMainFrame) {
+            failed()
+        }
+    }
+
+    /** A page can use up the memory of its own process. Without this the app would go with it. The system also
+     * ends that process while the app is in the background, so load the page once more. */
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean
+    {
+        if (detail.didCrash() || !again()) {
+            failed()
+        }
+        return true
+    }
+
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse
     {
         if (request.method != "GET") {
@@ -198,9 +232,10 @@ private class PageClient(
                 else -> address.resource(url)?.let { path -> runBlocking(requests) { model.sibling(path) } }
             } ?: return forbidden()
             val stream = File(part.path).inputStream().buffered()
+            val mime = pageMime(part.mime, part.path)
             var headers = address.headers
             val body = if (request.isForMainFrame) {
-                offlinePage(stream, part.mime == "image/svg+xml") ?: run {
+                offlinePage(stream, mime == "image/svg+xml") ?: run {
                     val policy = headers.getValue("Content-Security-Policy").replace("sandbox allow-scripts", "sandbox")
                     headers = headers + ("Content-Security-Policy" to policy)
                     stream
@@ -208,7 +243,7 @@ private class PageClient(
             } else {
                 stream
             }
-            WebResourceResponse(part.mime, "utf-8", 200, "OK", headers, body)
+            WebResourceResponse(mime, "utf-8", 200, "OK", headers, body)
         } catch (_: Exception) {
             forbidden()
         }
@@ -217,11 +252,14 @@ private class PageClient(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun FileWeb(asset: FileAsset, model: FilesModel, path: String)
+internal fun FileWeb(asset: FileAsset, model: FilesModel, path: String, cantShow: () -> Unit)
 {
+    val failed by rememberUpdatedState(cantShow)
     var site by remember(asset, model, path) { mutableStateOf<Uri?>(null) }
-    val client = remember(asset, model, path) {
-        PageClient(PageAddress(path), asset, model) { site = site ?: it }
+    var reloaded by remember(asset, model, path) { mutableStateOf(false) }
+    val client = remember(asset, model, path, reloaded) {
+        PageClient(PageAddress(path), asset, model, ask = { site = site ?: it },
+            again = { !reloaded.also { reloaded = true } }, failed = { failed() })
     }
     val context = LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
@@ -243,46 +281,49 @@ internal fun FileWeb(asset: FileAsset, model: FilesModel, path: String)
             }
         }
     }
-    Box(Modifier.fillMaxSize().testTag("file-web")) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { context ->
-                ServiceWorkerController.getInstance().apply {
-                    serviceWorkerWebSettings.apply {
-                        blockNetworkLoads = true
-                        allowContentAccess = false
-                        allowFileAccess = false
+    // Without the clip a page with no background paints its white over the title too.
+    Box(Modifier.fillMaxSize().clipToBounds().testTag("file-web")) {
+        key(client) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { context ->
+                    ServiceWorkerController.getInstance().apply {
+                        serviceWorkerWebSettings.apply {
+                            blockNetworkLoads = true
+                            allowContentAccess = false
+                            allowFileAccess = false
+                        }
+                        setServiceWorkerClient(NoWorkers)
                     }
-                    setServiceWorkerClient(NoWorkers)
-                }
-                WebView(context).apply {
-                    settings.apply {
-                        // Intercepted responses still work. No network fallback, even on a cache miss.
-                        blockNetworkLoads = true
-                        cacheMode = WebSettings.LOAD_NO_CACHE
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        domStorageEnabled = false
-                        setGeolocationEnabled(false)
-                        javaScriptCanOpenWindowsAutomatically = false
-                        // Route target=_blank through the same navigation check. Never create a popup.
-                        setSupportMultipleWindows(false)
-                        javaScriptEnabled = true
-                        builtInZoomControls = true
-                        displayZoomControls = false
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
+                    WebView(context).apply {
+                        settings.apply {
+                            // Intercepted responses still work. No network fallback, even on a cache miss.
+                            blockNetworkLoads = true
+                            cacheMode = WebSettings.LOAD_NO_CACHE
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            domStorageEnabled = false
+                            setGeolocationEnabled(false)
+                            javaScriptCanOpenWindowsAutomatically = false
+                            // Route target=_blank through the same navigation check. Never create a popup.
+                            setSupportMultipleWindows(false)
+                            javaScriptEnabled = true
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                        }
+                        setDownloadListener { _, _, _, _, _ -> }
+                        web = this
+                        webViewClient = client
+                        loadUrl(client.address.url)
                     }
-                    setDownloadListener { _, _, _, _, _ -> }
-                    web = this
-                    webViewClient = client
-                    loadUrl(client.address.url)
-                }
-            },
-            onRelease = {
-                web = null
-                client.close(it)
-            },
-        )
+                },
+                onRelease = {
+                    web = null
+                    client.close(it)
+                },
+            )
+        }
     }
 }

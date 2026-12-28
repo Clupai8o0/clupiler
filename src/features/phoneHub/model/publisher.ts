@@ -7,6 +7,7 @@ import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } f
 import { createLooks } from "./looks";
 import { phoneAttachments } from "./phoneAttachments";
 import { uploadRemoteAttachments } from "../../connections/model/remoteAttachments";
+import { sessionFile } from "../../connections/model/sessionFile";
 import {
   buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable,
   type HubChat, type HubEntry, type PublishedEntry,
@@ -15,6 +16,8 @@ import {
 export type HubStatus = { lastSent?: number; count?: number; error?: string };
 export type PublishedChat = PublishedEntry & { paths: Pick<Session, "cwd" | "worktreeCwd"> };
 type Receipt = { accepted: boolean; error?: string };
+/** A phone wants this file. `request` names the wait, on hosts that can hear it is missing. */
+type FileRequest = { sessionId: string; id: string; request?: string };
 type Runtime = {
   dispatch(command: RuntimeCommand): RuntimeReceipt;
   snapshot(): { phase: RuntimePhase; turn?: { seq: number } };
@@ -83,6 +86,10 @@ function keepRejection(key: string, receipt: Receipt) {
 /** Only shorten a tail if it can't fit in a request all by itself. The
  * blocks array is the publisher's slice, never the workspace's array. */
 function fitSnapshot(content: HostSession, budget: number, size = CONTENT_FIELD + bytes(content)) {
+  if (size > budget && content.session.earlier) {
+    size -= ',"earlier":'.length + bytes(content.session.earlier);
+    delete content.session.earlier;
+  }
   const { blocks } = content.session;
   const hasAsk = content.session.pendingQuestion || blocks.some(pendingApproval);
   for (let i = 0; size > budget && i < blocks.length;) {
@@ -305,17 +312,26 @@ export function startPublisher(options: Options) {
     return true;
   }
 
-  async function sharePicture({ sessionId, id }: { sessionId: string; id: string }) {
-    if (!commandTargets?.has(sessionId)) return;
+  /** False when this window has no such file to share. */
+  async function shareFile({ sessionId, id }: { sessionId: string; id: string }) {
+    if (!commandTargets?.has(sessionId)) return false;
     const { chats } = await options.read(clients);
     const chat = chats.find(item => item.row.id === sessionId);
-    if (!chat) return;
+    if (!chat) return false;
     const session = chat.session ?? await options.load(sessionId, clients);
-    if (!session || !shareable(session, clients) || signal.aborted || !commandTargets?.has(sessionId)) return;
-    // Resolve only a picture already attached to this chat. A request cannot name a path.
-    const picture = session.blocks.flatMap(block => block.attachments ?? [])
-      .find(file => file.id === id && file.kind === "image");
-    if (picture) await uploadRemoteAttachments(machineId, [picture]);
+    if (!session || session.id !== sessionId || !shareable(session, clients) || signal.aborted || !commandTargets?.has(sessionId)) return false;
+    const file = sessionFile(session, id);
+    if (file) await uploadRemoteAttachments(machineId, [file]);
+    return !!file;
+  }
+
+  async function answerFile({ sessionId, id, request: asked }: FileRequest) {
+    const shared = await shareFile({ sessionId, id }).catch(() => {
+      console.warn("[phoneHub] Could not share this file");
+      return false;
+    });
+    // An older host doesn't name its requests, and lets the phone wait instead.
+    if (!shared && asked && !signal.aborted) await request(machineId, "node.missing", { nodeId, request: asked }).catch(() => undefined);
   }
 
   let polling = false;
@@ -336,12 +352,12 @@ export function startPublisher(options: Options) {
           const result = await request(machineId, method, {
             nodeId, timeoutMs: 25_000,
             ...(inFlight.size ? { inFlight: [...inFlight.keys()] } : {}),
-          }) as { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] };
+          }) as { commands: WindowCommand[]; images?: FileRequest[] };
           if (signal.aborted) return;
           if (!Array.isArray(result.commands)) throw new Error("Invalid command list");
           pending = [...result.commands];
-          for (const image of result.images ?? []) {
-            void sharePicture(image).catch(() => console.warn("[phoneHub] Could not share this picture"));
+          for (const file of result.images ?? []) {
+            void answerFile(file);
           }
         }
         method = "node.ack";

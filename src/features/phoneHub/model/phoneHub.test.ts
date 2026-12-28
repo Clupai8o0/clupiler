@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HostCommand } from "../../connections/model/protocol";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
-import type { Session } from "../../sessions/model/session";
+import type { Block, Session } from "../../sessions/model/session";
 import { projectRuntime } from "../../sessions/runtime/appRuntimes";
 import { flush, setup } from "../../sessions/runtime/sessionRuntime.testkit";
 import {
@@ -113,6 +113,92 @@ describe("Mac mirror", () => {
       .toEqual([ask, ...blocks.slice(-60)].map(block => block.id));
     expect(entry.content?.session.pendingQuestion).toEqual(pendingQuestion);
     expect(entry.summary.needsInput).toBe(true);
+  });
+
+  it("keeps only earlier files, pictures and openable text outside fences", () => {
+    const file = { id: "pdf", name: "a.pdf", size: 4, mimeType: "application/pdf", kind: "file" as const, path: "/a.pdf" };
+    const folder = { ...file, id: "folder", mimeType: "inode/directory" };
+    const image = { name: "shot.png", path: "/shot.png", mimeType: "image/png", size: 3 };
+    const text = [
+      "Read [the plan](<docs/my plan.pdf>) and ![shot](shot.png) on [the site](https://site/a(b)).",
+      "````md", "[ignore](a.pdf)", "```", "https://hidden", "````",
+      "  ~~~", "`hidden.ts`", "  ~~~",
+      "Try http://example.org/a, _https://example.org/b_ or `src/file.ts:3`, `out/mock.html`, `http://localhost:5173`, `npm test`, `1.2.3`.",
+      "```", "https://unfinished",
+    ].join("\n");
+    const blocks: Block[] = [
+      { id: "tool", role: "tool", text: "https://tool", attachments: [{ ...file, data: "bytes", previewUrl: "blob:" }, folder] },
+      { id: "shot", role: "image", text: "caption", image },
+      { id: "answer", role: "assistant", text, startedAt: 1 },
+      { id: "dir", role: "user", text: "folder", attachments: [folder] },
+      { id: "hidden", role: "user", text: "https://hidden", internal: true, attachments: [file] },
+      { id: "draft", role: "user", text: "https://draft", draft: true, attachments: [file] },
+      { id: "live", role: "assistant", text: "https://live", streaming: true, attachments: [file] },
+      ...session.blocks,
+    ];
+    expect(buildEntry({ row, session: { ...session, blocks } }, true).content!.session.earlier).toEqual([
+      { id: "tool", role: "tool", text: "", attachments: [file] },
+      { id: "shot", role: "image", text: "", image },
+      { id: "answer", role: "assistant", text: [
+        "[the plan](<docs/my plan.pdf>)", "![shot](shot.png)", "[the site](https://site/a(b))",
+        "http://example.org/a", "https://example.org/b", "`out/mock.html`", "`http://localhost:5173`",
+      ].join("\n") },
+    ]);
+    expect(buildEntry(chat, true).content!.session).not.toHaveProperty("earlier");
+  });
+
+  it("keeps the newest copy of each part and never repeats a published block", () => {
+    const ask: Block = {
+      id: "ask", role: "tool", text: "", approval: { requestId: 1 },
+      attachments: [{ id: "a", name: "a", size: 1, kind: "file", mimeType: "text/plain" }],
+    };
+    const first = { id: "first", role: "user" as const, text: "https://a https://b https://c" };
+    const last = { id: "last", role: "assistant" as const, text: "https://b https://b" };
+    const recent = { ...first, id: "recent", text: "See https://c" };
+    const blocks = [first, ask, last, ...session.blocks.slice(-59), recent];
+    const result = buildEntry({ row, session: { ...session, blocks } }, true).content!.session;
+    expect(result.blocks).toEqual([ask, ...blocks.slice(-60)]);
+    expect(result.earlier).toEqual([{ ...first, text: "https://a" }, { ...last, text: "https://b" }]);
+  });
+
+  it("lists what the phone does from each side of the chat", () => {
+    const older = (blocks: Block[]) => buildEntry({ row, session: { ...session, blocks: [...blocks, ...session.blocks] } }, true)
+      .content!.session.earlier?.map(block => block.text);
+    // The assistant's file stays when a person mentions it later.
+    expect(older([
+      { id: "a", role: "assistant", text: "[Plan](docs/plan.pdf)" },
+      { id: "b", role: "user", text: "Fix [Plan](docs/plan.pdf) and `out/a.html`, see [it](<https://a.org/x y>)\n```\nhttps://b.org\n```" },
+    ])).toEqual(["[Plan](docs/plan.pdf)", "[it](<https://a.org/x y>)\nhttps://b.org"]);
+    const links = [
+      '[Plan](docs/plan.pdf "Final")', "[Plan](docs/plan.pdf 'v2 :)')", '[a](https://a.org/b(c) "x")', "[my plan](docs/my plan.pdf)",
+      "[Guide](docs/v1(copy(final)).pdf)", "https://a.org/b(c(d)e)", "`out/plan.pdf#page=2`", "`out/plan.pdf:3`",
+      "http://[::1]", "http://[::1]:80/{id}", "https://a.org/b[1]",
+    ];
+    expect(older([{ id: "a", role: "assistant", text: links.join("\n") }])).toEqual([links.join("\n")]);
+    expect(older([{ id: "a", role: "assistant", text: "[see https://a.org/b] {https://c.org}." }])).toEqual(["https://a.org/b\nhttps://c.org"]);
+  });
+
+  it("reuses unchanged history as the answer streams and picks up a replaced block", () => {
+    const old: Block = { id: "old", role: "user", text: "See https://one" };
+    const publish = (block: Block, text: string) => {
+      const tail: Block = { id: "live", role: "assistant", text, streaming: true };
+      const blocks = [block, ...session.blocks, tail];
+      return buildEntry({ row, session: { ...session, blocks } }, true).content!.session.earlier![0];
+    };
+    expect(publish(old, "Run")).toBe(publish(old, "Running"));
+    expect(publish({ ...old, text: "See https://two" }, "Running")).toEqual({ ...old, text: "https://two" });
+  });
+
+  it("takes the newest 100 earlier blocks within 16 KiB of JSON, skipping oversized blocks", () => {
+    const publish = (older: Block[]) => buildEntry({ row, session: { ...session, blocks: [...older, ...session.blocks] } }, true)
+      .content!.session.earlier;
+    const links = Array.from({ length: 101 }, (_, i) => ({
+      id: `link-${i}`, role: "user" as const, text: `https://example.org/${i}`,
+    }));
+    expect(publish(links)).toEqual(links.slice(1));
+    const big = links.slice(0, 2).map(block => ({ ...block, text: block.text + "é".repeat(4_200) }));
+    const huge = { ...links[2], text: links[2].text + "x".repeat(16 * 1024) };
+    expect(publish([...big, huge, links[3]])).toEqual([big[1], links[3]]);
   });
 
   it("includes content only for a new key, a changed key or a hub request", () => {

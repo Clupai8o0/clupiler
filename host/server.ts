@@ -528,6 +528,7 @@ export function createHostRpc(
             "attachments.upload",
             "attachments.phone",
             "attachments.read",
+            "attachments.files",
             "sessions.draft",
             "sessions.plan",
             "sessions.queue",
@@ -556,6 +557,10 @@ export function createHostRpc(
         break;
       case "node.ack":
         result = engine.mirror.ack(params);
+        break;
+      case "node.missing":
+        engine.mirror.images.missing(String(params.nodeId), params.request);
+        result = { ok: true };
         break;
       case "node.attachment":
         result = engine.mirror.attachment(params);
@@ -965,7 +970,7 @@ export function createHostRpc(
       }
       case "attachments.read": {
         const session = typeof params.sessionId === "string" && params.sessionId.startsWith("node:")
-          ? await engine.mirror.imageSession(params.sessionId, params.id) : undefined;
+          ? await engine.mirror.fileSession(params.sessionId, params.id) : undefined;
         if (session) current()?.check("attachments.read", params);
         result = readAttachmentChunk(engine.store, params, session);
         break;

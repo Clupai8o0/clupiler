@@ -194,6 +194,10 @@ data class Approval(
     val decided: String? = null,
 )
 
+/** A picture the agent sent. */
+@Serializable
+data class SentPicture(val name: String = "", val mimeType: String = "", val size: Long = 0, val alt: String? = null)
+
 /**
  * One chat block. Roles: user, assistant, image, reasoning, tool, approval, tasks, plan, system, handoff.
  * A tool block with `approval` and no `approval.decided` is waiting for Allow or Deny.
@@ -215,7 +219,14 @@ data class Block(
     /** Saved but not sent yet. */
     val draft: Boolean = false,
     val attachments: List<RemoteAttachment> = emptyList(),
+    val image: SentPicture? = null,
 )
+{
+    /** What came with this message. The computer finds an agent's picture by its message's id. */
+    val files: List<RemoteAttachment> get() = image?.let {
+        attachments + RemoteAttachment(id, it.name.ifBlank { "Picture" }, it.mimeType, "image", it.size)
+    } ?: attachments
+}
 
 @Serializable
 data class QuestionOption(val id: String, val label: String, @ObjCName("detail") val description: String? = null)
@@ -280,6 +291,11 @@ data class SessionMeta(
     val queuedMessages: List<QueuedMessage> = emptyList(),
     val queueStatus: String? = null,
     val running: List<RunningJob> = emptyList(),
+    /**
+     * What opens from the blocks before the ones sent, for a chat that lives in the computer's window.
+     * That one sends only its newest blocks. For the list of files, never for the chat itself.
+     */
+    val earlier: List<Block> = emptyList(),
 )
 {
     /** Where this chat works. Null when that isn't known, or when its copy of [project]'s folder is gone. */

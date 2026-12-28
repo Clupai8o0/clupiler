@@ -500,19 +500,32 @@ private fun connecting(model: PhoneModel): Boolean = when (model.screen.value) {
 
 fun String?.nonBlank(): String? = this?.takeIf { it.isNotBlank() }
 
-/** A yes or no question over everything. Tapping beside it means no. */
+/** A question or notice over everything. Tapping beside it means no. */
 @Composable
-fun AskDialog(title: String, text: String, yes: String, no: String, danger: Boolean = false, answer: (Boolean) -> Unit)
+fun AskDialog(title: String, text: String, yes: String, no: String?, danger: Boolean = false, answer: (Boolean) -> Unit)
 {
+    val scrollTitle = largeText
+    val heading: @Composable () -> Unit = {
+        Text(title, Modifier.semantics { heading() }, color = Mono.Text, style = Type.Title3)
+    }
     AlertDialog(
         onDismissRequest = { answer(false) },
-        title = { Text(title) },
-        text = { Text(text, Modifier.verticalScroll(rememberScrollState()), color = Mono.TextMuted) },
+        title = if (scrollTitle) null else heading,
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (scrollTitle) {
+                    heading()
+                }
+                Text(text, color = Mono.TextMuted)
+            }
+        },
         confirmButton = {
             TextButton({ answer(true) }) { Text(yes, color = if (danger) Mono.Error else Mono.Text) }
         },
         dismissButton = {
-            TextButton({ answer(false) }) { Text(no, color = Mono.TextMuted) }
+            if (no != null) {
+                TextButton({ answer(false) }) { Text(no, color = Mono.TextMuted) }
+            }
         },
         containerColor = Mono.SurfaceRaised,
         shape = Mono.CardShape,

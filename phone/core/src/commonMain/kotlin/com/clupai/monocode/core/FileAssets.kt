@@ -18,6 +18,8 @@ import kotlinx.serialization.json.put
 
 private const val MAX_ASSET_BYTES = 100L * 1024 * 1024
 
+internal class FileTooBig : Exception()
+
 @Serializable
 internal class AssetPart(
     val path: String,
@@ -36,7 +38,10 @@ internal class AssetPart(
     fun checkPart(previous: AssetPart?, limit: Int)
     {
         val start = previous?.offset ?: 0L
-        check(size in 0..MAX_ASSET_BYTES && offset in start..size && (size == 0L || offset > start))
+        if (size > MAX_ASSET_BYTES) {
+            throw FileTooBig()
+        }
+        check(size >= 0 && offset in start..size && (size == 0L || offset > start))
         check(offset - start <= limit && data.length <= ((limit + 2) / 3) * 4)
         check(bytes.size.toLong() == offset - start)
         if (previous == null) {
@@ -116,7 +121,9 @@ internal class FileCache(
 {
     private val directory = Path(machine, "files", Uuid.random().toString())
     private val lock = SynchronizedObject()
-    private val copies = linkedMapOf<Pair<String, String>, Copy>()
+    // Sent files are immutable within this chat. Only project files have stamps.
+    private data class Key(val id: String, val stamp: String? = null)
+    private val copies = linkedMapOf<Key, Copy>()
     private class Copy(val path: Path, val size: Long)
     {
         val writer = Mutex()
@@ -128,21 +135,27 @@ internal class FileCache(
         first: AssetPart,
         keep: String? = null,
         progress: (Float) -> Unit = {},
-    ): Path
+    ): Path = copy(Key(first.path, first.stamp), first.name, first.size, keep) {
+        request.download(first, it, progress)
+    }
+
+    suspend fun copy(file: RemoteAttachment, download: suspend (Path) -> Unit): Path =
+        copy(Key(file.id), file.name, file.size, null, download)
+
+    private suspend fun copy(key: Key, name: String, size: Long, keep: String?, download: suspend (Path) -> Unit): Path
     {
         ready?.join()
-        val key = first.path to first.stamp
         val caller = currentCoroutineContext()
         // Reserve space before writing. Only readers of this copy wait on its network transfer.
         val copy = synchronized(lock) {
             caller.ensureActive()
             val item = copies[key] ?: run {
-                makeRoom(first.size, keep)
+                makeRoom(size, keep)
                 SystemFileSystem.createDirectories(directory)
                 check(excludeDraftsFromBackup(directory))
-                Copy(Path(directory, Uuid.random().toString(), safeName(first.name)), first.size)
+                Copy(Path(directory, Uuid.random().toString(), safeName(name)), size)
             }
-            check(item.size == first.size)
+            check(item.size == size)
             copies.remove(key)
             copies[key] = item
             item.readers++
@@ -150,9 +163,9 @@ internal class FileCache(
         }
         try {
             return copy.writer.withLock {
-                if (SystemFileSystem.metadataOrNull(copy.path)?.size != first.size) {
+                if (SystemFileSystem.metadataOrNull(copy.path)?.size != size) {
                     writeAtomically(checkNotNull(copy.path.parent), copy.path.name) {
-                        request.download(first, it, progress)
+                        download(it)
                     }
                 }
                 copy.path

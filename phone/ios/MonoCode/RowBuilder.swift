@@ -56,6 +56,7 @@ nonisolated struct ToolRow: Equatable, Sendable {
 nonisolated struct ChatRow: Equatable, Sendable {
     enum Content: Equatable, Sendable {
         case user(AttributedString, draft: Bool, files: [MessageFile] = [])
+        case picture(MessageFile, caption: String?)
         case markdown(MarkdownPiece)
         case reasoning(String?)
         case approval(ApprovalRow)
@@ -233,6 +234,10 @@ actor RowBuilder {
             } else {
                 content = .tool(ToolRow(title: title, detail: detail, kind: block.tool?.kind,
                                         status: block.tool?.status, decision: block.approval?.decided))
+            }
+        case "image" where block.image != nil:
+            content = block.files.last.map {
+                .picture(MessageFile(file: $0), caption: block.image?.alt?.nonBlank ?? block.text.nonBlank)
             }
         default:
             content = block.text.nonBlank.map(ChatRow.Content.muted)

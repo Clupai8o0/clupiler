@@ -241,6 +241,13 @@ class AttachmentDraftTest {
         assertEquals(3, engine.reads.size)
     }
 
+    @Test fun thumbnailsAlsoRespectTheComputersAttachmentSupport() = modelTest {
+        val engine = Engine()
+        val picture = RemoteAttachment("drawing", "file.png", "image/png", "file", 3)
+        assertNull(draft(engine).image(picture))
+        assertTrue(engine.reads.isEmpty())
+    }
+
     @Test fun demoShowsTheFirstAndNextPictureAfterClearingTheDraft() = modelTest {
         val demo = FakePhoneModel()
         demo.openNewChat(null)
@@ -259,6 +266,71 @@ class AttachmentDraftTest {
         }
         demo.unpair()
         assertNull(chat.image(pictures.first()))
+    }
+
+    @Test fun demoAsksBesideTheDraftInBothAnIdleAndABusyChat()
+    {
+        val demo = FakePhoneModel()
+        for (row in listOf(demo.feed.value.earlier.first(), demo.feed.value.working.first())) {
+            demo.openChat(row)
+            val id = row.row.id
+            demo.saveDraft(id, "draft")
+            val draft = demo.attachments(id)
+            val photo = draft.pick()
+            val before = draft.state.value
+            demo.ask(SHOW_ME)
+            val chat = demo.session.value!!
+            if (row.row.running) {
+                val queued = chat.meta.queuedMessages.last()
+                assertEquals(SHOW_ME, queued.text)
+                assertTrue(queued.attachments.isEmpty())
+            } else {
+                val sent = chat.blocks.last()
+                assertEquals("user", sent.role)
+                assertEquals(SHOW_ME, sent.text)
+                assertTrue(sent.attachments.isEmpty())
+            }
+            assertEquals("draft", demo.draft(id))
+            assertEquals(before, draft.state.value)
+            assertTrue(photo.isFile)
+            draft.complete()
+        }
+        demo.unpair()
+    }
+
+    @Test fun theLandingPageDemoStillOpensWhenTheThumbnailCannotBeWritten()
+    {
+        val blocks = mockupBlocks(Path(root.newFile().path))
+        assertTrue(blocks.any { it.image != null })
+    }
+
+    @Test fun theLandingPageDemoOpensItsPictureAndTextFile() = modelTest {
+        val demo = FakePhoneModel()
+        val chat = demo.feed.value.earlier.single { it.row.title == "Landing page mockup" }
+        demo.openChat(chat)
+        val blocks = demo.session.value!!.blocks
+        val items = chatItems(blocks, true)
+        assertEquals(listOf("sample.html", "sample.png"), items.previews.map { it.file?.path })
+        assertEquals(listOf("http://localhost:5173", "https://developer.apple.com/design"), items.links.map { it.url })
+        val picture = items.pictures.single().attachment!!
+        assertEquals(blocks.single { it.role == "image" }.id, picture.id)
+        val file = items.files.single().attachment!!
+        assertTrue(blocks.any { it.role == "user" && file in it.attachments })
+        val thumbnail = demo.attachments(chat.row.id).image(picture)
+        assertArrayEquals(demoIcon, File(requireNotNull(thumbnail)).readBytes())
+        assertTrue("attachments.files" in demo.host.value!!.capabilities)
+        val viewer = demo.files(chat.machineId, chat.row.projectId, null, chat.row.id)!!
+        try {
+            viewer.openAttachment(file)
+            until { viewer.state.value.file?.lines != null }
+            assertTrue(viewer.state.value.file!!.lines!!.first().isNotBlank())
+            viewer.openAttachment(picture)
+            until { viewer.state.value.file?.asset != null }
+            assertArrayEquals(demoIcon, File(viewer.state.value.file!!.asset!!.path).readBytes())
+        } finally {
+            viewer.close()
+            demo.unpair()
+        }
     }
 
     @Test fun transcriptRetainsMetadataOnly()

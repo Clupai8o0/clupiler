@@ -18,12 +18,13 @@ import {
   type WindowCommand,
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
-import { sessionDisplayTitle } from "../src/features/sessions/model/session";
+import { sessionDisplayTitle, type Block } from "../src/features/sessions/model/session";
+import { MAX_EARLIER } from "../src/features/phoneHub/model/earlier";
 import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 import { chatLine, chatRequest, chatText } from "./chat-line";
 import { publishedWork } from "../src/features/phoneHub/model/running";
 import { WindowRequests, type ArchiveTarget, type WindowChange } from "./project-archive";
-import { keepUploads, protectSession, readUpload, releaseUploads, resolveAttachments, uploadKept } from "./attachments";
+import { keepUploads, protectSession, readUpload, releaseUploads, resolveAttachments, sentFile, uploadKept } from "./attachments";
 import type { HostStore } from "./store";
 import { WindowImages } from "./window-images";
 
@@ -202,6 +203,17 @@ function readProjects(input: unknown, clients: boolean): HostProject[] {
   });
 }
 
+function validEarlier(block: Block): boolean {
+  const { id, role, text, attachments, image } = block ?? {};
+  const file = (item: { name: string; mimeType: string; size: number } | null) => typeof item?.name === "string" &&
+    typeof item.mimeType === "string" && Number.isSafeInteger(item.size);
+  return [id, role, text].every(value => typeof value === "string") &&
+    (attachments === undefined || (Array.isArray(attachments) &&
+      attachments.every(item => file(item) && typeof item.id === "string" && typeof item.kind === "string"))) &&
+    (image === undefined || (file(image) && typeof image.path === "string" &&
+      (image.alt == null || typeof image.alt === "string")));
+}
+
 function checkEntry(entry: Entry, projects: Set<string>, clients: boolean): void {
   if (!entry || typeof entry !== "object") throw new Error("Invalid node session");
   const { summary, content, contentKey } = entry;
@@ -214,8 +226,11 @@ function checkEntry(entry: Entry, projects: Set<string>, clients: boolean): void
   if (summary.cwd !== undefined) checkPath(summary.cwd, clients);
   if (summary.worktreeCwd !== undefined) checkPath(summary.worktreeCwd, clients);
   if (content === undefined) return;
+  const earlier = content?.session?.earlier;
   if (content?.projectId !== summary.projectId || content.session?.id !== summary.id ||
     !Array.isArray(content.session.blocks) ||
+    (earlier !== undefined && (!Array.isArray(earlier) || earlier.length > MAX_EARLIER ||
+      !earlier.every(validEarlier))) ||
     !content.session.blocks.slice(0, -RECENT_BLOCKS).every(pendingApproval)) {
     throw new Error("Invalid session content or too many history blocks");
   }
@@ -827,26 +842,25 @@ export class NodeMirror {
   assetSession(id: string) {
     const snapshot = this.sync(id);
     if (snapshot.kind === "snapshot") {
-      return { projectId: snapshot.value.projectId, blocks: snapshot.value.session.blocks };
+      const { projectId, session } = snapshot.value;
+      return { projectId, blocks: session.earlier ? session.blocks.concat(session.earlier) : session.blocks };
     }
   }
 
-  async imageSession(id: string, fileId: unknown) {
+  async fileSession(id: string, fileId: unknown) {
     const key = splitId(id);
     const node = key && this.nodes.get(key.nodeId);
     const session = this.row(id)?.content?.session;
-    const file = session?.blocks.flatMap(block => block.attachments ?? []).find(item => item.id === fileId);
-    if (!key || !node || !session || file?.kind !== "image") throw new Error("Image attachment not found");
+    if (!key || !node || !session) throw new Error("Attachment not found");
+    const file = sentFile(session, fileId);
     if (this.store && node.phoneAttachments && this.online(node)) {
       await this.images.ensure(this.store, key.nodeId, { sessionId: key.local, id: file.id }, file.size, () => {
         const poll = this.polls.get(key.nodeId);
         if (poll?.authenticated()) poll.deliver([]);
       });
-      if (this.row(id)?.content?.session !== session) {
-        const latest = this.row(id)?.content?.session;
-        if (!latest) throw new Error("Image attachment not found");
-        return latest;
-      }
+      const latest = this.row(id)?.content?.session;
+      if (!latest) throw new Error("Attachment not found");
+      return latest;
     }
     return session;
   }

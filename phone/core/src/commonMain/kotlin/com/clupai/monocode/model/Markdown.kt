@@ -371,7 +371,37 @@ private fun isBlockStart(line: String, inList: Boolean): Boolean
         LIST_LINE.matches(line)
 }
 
-fun parseInline(text: String): List<MdSpan>
+private val ADDRESS = Regex("""https?://[^\s<>"'`“”‘’]+""", RegexOption.IGNORE_CASE)
+
+/** The web address that is written out at [start], without the sentence's own punctuation behind it. */
+fun webAddress(text: String, start: Int = 0): String?
+{
+    if (!text.startsWith("http", start, ignoreCase = true) || text.getOrNull(start - 1)?.isLetterOrDigit() == true) {
+        return null
+    }
+    val url = ADDRESS.matchAt(text, start)?.value ?: return null
+    var round = url.count { it == ')' } - url.count { it == '(' }
+    var square = url.count { it == ']' } - url.count { it == '[' }
+    var curly = url.count { it == '}' } - url.count { it == '{' }
+    return url.trimEnd {
+        when (it) {
+            ')' -> round-- > 0
+            ']' -> square-- > 0
+            '}' -> curly-- > 0
+            else -> it in ".,:;!?*_"
+        }
+    }.takeUnless { it.endsWith("://") }
+}
+
+/** Emphasis around nothing but an address still opens it. */
+private fun emphasis(text: String, span: MdSpan): MdSpan = if (webAddress(text) == text) MdSpan.Link(text, text) else span
+
+fun parseInline(text: String): List<MdSpan> = inline(text, marks = true)
+
+/** A prompt stays as it was typed, apart from what opens. */
+fun promptSpans(text: String): List<MdSpan> = inline(text, marks = false)
+
+private fun inline(text: String, marks: Boolean): List<MdSpan>
 {
     if (text.isEmpty()) {
         return emptyList()
@@ -381,9 +411,9 @@ fun parseInline(text: String): List<MdSpan>
     var links: LinkMatcher? = null
     // A successful scan consumes the whole match. After a valid opener scans to
     // the end, no later opener of that kind can find a closer in that suffix.
-    var boldLeft = true
-    var starsLeft = true
-    var underscoresLeft = true
+    var boldLeft = marks
+    var starsLeft = marks
+    var underscoresLeft = marks
 
     fun flushPlain()
     {
@@ -400,8 +430,13 @@ fun parseInline(text: String): List<MdSpan>
         if (c == '`') {
             val end = text.indexOf('`', i + 1)
             if (end > i + 1) {
-                flushPlain()
-                spans.add(MdSpan.Code(text.substring(i + 1, end)))
+                val code = text.substring(i + 1, end)
+                if (marks || isSite(code) || fileInCode(code) != null) {
+                    flushPlain()
+                    spans.add(MdSpan.Code(code))
+                } else {
+                    plain.append(text, i, end + 1)
+                }
                 i = end + 1
                 continue
             }
@@ -425,11 +460,23 @@ fun parseInline(text: String): List<MdSpan>
             }
         }
 
+        // Underscores and stars in a web address are part of the address.
+        if (c == 'h' || c == 'H') {
+            val url = webAddress(text, i)
+            if (url != null) {
+                flushPlain()
+                spans.add(MdSpan.Link(url, url))
+                i += url.length
+                continue
+            }
+        }
+
         if (boldLeft && c == '*' && i + 2 < text.length && text[i + 1] == '*' && !text[i + 2].isWhitespace()) {
             val end = findClosingBold(text, i + 2)
             if (end != -1) {
                 flushPlain()
-                spans.add(MdSpan.Bold(text.substring(i + 2, end)))
+                val bold = text.substring(i + 2, end)
+                spans.add(emphasis(bold, MdSpan.Bold(bold)))
                 i = end + 2
                 continue
             }
@@ -440,7 +487,8 @@ fun parseInline(text: String): List<MdSpan>
             val end = findClosingItalic(text, i, c)
             if (end != -1) {
                 flushPlain()
-                spans.add(MdSpan.Italic(text.substring(i + 1, end)))
+                val italic = text.substring(i + 1, end)
+                spans.add(emphasis(italic, MdSpan.Italic(italic)))
                 i = end + 1
                 continue
             }

@@ -75,12 +75,18 @@ internal suspend fun HostClient.upload(
     }
 }
 
-internal suspend fun HostClient.download(session: String, file: RemoteAttachment, path: Path)
+internal suspend fun HostClient.download(
+    session: String,
+    file: RemoteAttachment,
+    path: Path,
+    progress: (Float) -> Unit = {},
+)
 {
-    require(file.kind == "image" && file.size in 1..MAX_FILE_BYTES.toLong())
+    require(file.size in 0..MAX_FILE_BYTES.toLong())
     SystemFileSystem.sink(path).buffered().use { sink ->
         var offset = 0L
-        while (offset < file.size) {
+        do {
+            currentCoroutineContext().ensureActive()
             val part = attachmentPart("attachments.read", buildJsonObject {
                 put("sessionId", session)
                 put("id", file.id)
@@ -88,13 +94,16 @@ internal suspend fun HostClient.download(session: String, file: RemoteAttachment
                 put("limit", partBytes)
             })
             val data = checkNotNull(part.data)
-            check(part.size == file.size && part.offset in (offset + 1)..file.size &&
+            check(part.size == file.size && part.offset in offset..file.size && (file.size == 0L || part.offset > offset) &&
                 part.offset - offset <= partBytes && data.length <= ((partBytes + 2) / 3) * 4)
             val bytes = Base64.decode(data)
             check(bytes.size.toLong() == part.offset - offset)
             sink.write(bytes)
             offset = part.offset
+            progress(if (file.size == 0L) 1f else offset.toFloat() / file.size)
             yield()
-        }
+        } while (offset < file.size)
     }
+    currentCoroutineContext().ensureActive()
+    check(SystemFileSystem.metadataOrNull(path)?.size == file.size)
 }

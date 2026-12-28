@@ -6,7 +6,7 @@ private val lineAnchor = Regex("""L\d+(?:-L\d+)?""")
 private val location = Regex("""(?::(\d+)(?::\d+)?|#L(\d+)(?:-L\d+)?)$""")
 private val scheme = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
 private val drive = Regex("""^[a-zA-Z]:[/\\]""")
-private val extension = Regex("""\.(?:[a-zA-Z][a-zA-Z0-9+]{0,11}|3g[p2])$""")
+private val extension = Regex("""\.(?:[a-z][a-z0-9+]{0,11}|3g[p2])$""", RegexOption.IGNORE_CASE)
 private val extensionless = setOf("dockerfile", "makefile", "gemfile", "license")
 
 /** Only relative resources of the page on screen. The machine still checks access to the result. */
@@ -111,14 +111,17 @@ fun fileLink(url: String): FileLink?
     return FileLink(path, line)
 }
 
-private val familiar = setOf(
+private val textExtensions = setOf(
     "c", "cpp", "cc", "h", "hpp", "cs", "go", "rs", "py", "rb", "php", "java", "kt", "kts", "swift", "m",
-    "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "css", "scss", "html", "htm", "dart", "lua",
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "css", "scss", "dart", "lua",
     "sh", "bash", "zsh", "sql", "gradle", "xml", "yaml", "yml", "json", "jsonl", "toml", "ini", "env",
-    "md", "mdx", "txt", "log", "csv", "tsv", "rtf", "pdf", "doc", "docx", "xls", "xlsx", "pptx", "zip",
-    "svg", "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "bmp", "ico", "tiff", "mp4", "mov", "webm",
-    "m4v", "mkv", "mp3", "wav", "aac", "flac", "ogg", "m4a",
+    "md", "mdx", "txt", "log", "csv", "tsv", "rtf", "markdown", "conf", "jsonc", "diff", "patch",
 )
+
+private val familiar = textExtensions + setOf("doc", "docx", "xls", "xlsx", "pptx", "zip")
+
+internal fun textFile(name: String) = name.substringAfterLast('.', "").lowercase() in textExtensions ||
+    name.lowercase() in extensionless
 
 /** Code spans also contain expressions, commands, versions and domain names. */
 fun fileInCode(text: String): FileLink?
@@ -135,7 +138,7 @@ fun fileInCode(text: String): FileLink?
     return when {
         path.startsWith('/') || path.startsWith("~/") || drive.containsMatchIn(path) -> link
         '/' in path -> link.takeIf { extension.containsMatchIn(path.substringAfterLast('/')) }
-        path.substringAfterLast('.').lowercase() in familiar -> link
+        mediaKind(path) != null || path.substringAfterLast('.').lowercase() in familiar -> link
         else -> null
     }
 }

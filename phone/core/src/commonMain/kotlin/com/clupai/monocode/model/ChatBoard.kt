@@ -46,6 +46,8 @@ data class FeedMachine(
     val loaded: Boolean,
     /** The phone may add projects there. */
     val full: Boolean = false,
+    /** The phone may write in its chats. True until its chats were read. */
+    val chat: Boolean = true,
 )
 
 data class FeedChat(
@@ -580,8 +582,10 @@ internal class ChatBoard(
                 }
             }.sortedByDescending { it.second }.map { it.first },
             machines = entries.map {
+                val rights = it.feed.state.value?.rights
                 FeedMachine(it.machine.id, it.machine.name, it.feed.link.value, it.feed.outdated.value,
-                    it.feed.state.value != null, PhoneRight.FULL in it.feed.state.value?.rights.orEmpty())
+                    loaded = rights != null, full = PhoneRight.FULL in rights.orEmpty(),
+                    chat = rights == null || PhoneRight.CHAT in rights)
             },
         )
         showResults(previous)

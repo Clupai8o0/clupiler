@@ -13,6 +13,10 @@ struct ChatScreen: View {
 
     private var openURL: OpenURLAction {
         OpenURLAction { [weak app, weak state] url in
+            if ChatItemsKt.localSite(url: url.absoluteString) {
+                state?.shelf.site = url.absoluteString
+                return .handled
+            }
             guard url.scheme == ChatFileURL.scheme else { return .systemAction }
             guard let app, let state, let link = ChatFileURL.link(url), state.open(link, in: app) else {
                 return .discarded
@@ -26,7 +30,9 @@ struct ChatScreen: View {
             ChatLinkLine()
             GeometryReader { space in
                 VStack(spacing: 0) {
-                    Transcript(feed: state.feed, files: state.composer.files, pick: state.composer.pick) { approval, decision in
+                    Transcript(feed: state.feed, files: state.composer.files, pick: state.composer.pick) { file in
+                        state.open(file, in: app)
+                    } approve: { approval, decision in
                         guard let run = approval.runID, state.isCurrent else { return }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         state.model.approve(runId: run, requestId: approval.requestID, decision: decision)
@@ -53,12 +59,8 @@ struct ChatScreen: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
         .background(Mono.background)
-        .background {
-            if let files = state.files {
-                ChatFileSheet(files: files)
-            }
-        }
-        .modifier(ChatBar(header: state.header, chat: state.chat, placeChanged: state.placeChanged))
+        .background { ChatFiles(state: state, shelf: state.shelf) }
+        .modifier(ChatBar(header: state.header, chat: state.chat, shelf: state.shelf, placeChanged: state.placeChanged))
         .modifier(ChatActions(model: state.model))
         .task { await state.collect() }
         .task {
@@ -87,12 +89,59 @@ struct ChatScreen: View {
     }
 }
 
-private struct ChatFileSheet: View
-{
-    @ObservedObject var files: Held<FilesModel, FilesState>
+/// What lies on top of the chat: the list of all that opens, one open file, and the question about an address.
+private struct ChatFiles: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var board: FeedState
+    @ObservedObject var state: ChatState
+    @ObservedObject var shelf: ChatShelf
+
+    /// Why this phone can't ask the agent. The answer comes as a file in the project's folder.
+    private var cantAsk: String? {
+        let machine = app.machines.first(where: \.current)?.id
+        if board.feed.machines.contains(where: { $0.id == machine && !$0.chat }) {
+            return "This phone can only read chats."
+        }
+        if !(app.link is LinkOnline) || app.away(projectID: state.chat.projectId) != nil {
+            return "Your computer can't be reached."
+        }
+        return shelf.files ? nil : "This phone can't open this project's files."
+    }
+
+    private var ask: ((String) -> Void)? {
+        guard cantAsk == nil else { return nil }
+        return { [weak state] text in state?.ask(text) }
+    }
 
     var body: some View {
-        Color.clear.sheet(isPresented: files.showsFile) { FileSheet(files: files) }
+        Color.clear
+            .sheet(isPresented: $shelf.open) {
+                ChatFilesSheet(shelf: shelf, pictures: state.composer.files,
+                               hint: cantAsk ?? "The agent sends a picture or a page that opens here.", ask: ask) {
+                    state.open($0, in: app)
+                }
+                    .background { file(onList: true) }
+                    .modifier(SiteQuestion(shelf: shelf, onList: true, ask: ask))
+            }
+            .background { file(onList: false) }
+            .modifier(SiteQuestion(shelf: shelf, onList: false, ask: ask))
+    }
+
+    @ViewBuilder private func file(onList: Bool) -> some View
+    {
+        if let files = state.files {
+            ChatFileSheet(files: files, here: shelf.open == onList, ask: ask)
+        }
+    }
+}
+
+private struct ChatFileSheet: View {
+    @ObservedObject var files: Held<FilesModel, FilesState>
+    let here: Bool
+    let ask: ((String) -> Void)?
+
+    var body: some View {
+        Color.clear.sheet(isPresented: here ? files.showsFile : .constant(false)) { FileSheet(files: files, ask: ask) }
     }
 }
 
@@ -122,6 +171,7 @@ private struct ChatBar: ViewModifier {
     @EnvironmentObject private var state: AppState
     @ObservedObject var header: ChatHeader
     let chat: ScreenChat
+    let shelf: ChatShelf
     let placeChanged: (WorkPlace?) -> Void
 
     func body(content: Content) -> some View
@@ -135,9 +185,10 @@ private struct ChatBar: ViewModifier {
         content.pageBar(title: title.map { DisplayNames.sessionTitle($0, harness: "") } ?? header.title,
                         subtitle: place.joined(separator: " · "), running: header.working && !away,
                         depth: state.chatDepth) {
+            ChatFilesButton(shelf: shelf)
             ChatMore(chat: chat, session: header.session, place: folder)
         }
-        .onChange(of: folder) { _, next in placeChanged(next) }
+        .onChange(of: folder, initial: true) { _, next in placeChanged(next) }
     }
 }
 
@@ -208,6 +259,16 @@ private struct ChatMore: View {
     }
 }
 
+private extension AppState {
+    /// The computer this project is on, while it can't be reached.
+    func away(projectID: String) -> String?
+    {
+        if link is LinkOffline { return hostName }
+        let machine = projects?.first { $0.id == projectID }?.machine
+        return machine?.online == false ? machine?.name : nil
+    }
+}
+
 private struct ChatComposer: View {
     @EnvironmentObject private var app: AppState
     let state: ComposerState
@@ -215,14 +276,8 @@ private struct ChatComposer: View {
     let projectID: String
     let available: CGFloat
 
-    private var away: String? {
-        if app.link is LinkOffline { return app.hostName }
-        let machine = app.projects?.first { $0.id == projectID }?.machine
-        return machine?.online == false ? machine?.name : nil
-    }
-
     var body: some View {
-        let closed = away.map { "\($0) can't be reached. You can read this chat, but not write in it." }
+        let closed = app.away(projectID: projectID).map { "\($0) can't be reached. You can read this chat, but not write in it." }
         // One box: what runs and what waits sit behind the field, on the same edges as its buttons.
         VStack(spacing: 0) {
             WaitingTray(queue: state.queue, background: state.background,
@@ -250,8 +305,10 @@ private final class ChatState: ObservableObject {
     let question = QuestionState()
     let composer: ComposerState
     let feed: TranscriptFeed
+    let shelf = ChatShelf()
     @Published private(set) var files: Held<FilesModel, FilesState>?
-    private var filePlace: WorkPlace?
+    /// Nil while the phone may only open what was sent in the chat.
+    private var fileFolder: WorkPlace?
 
     var isCurrent: Bool { chat.matches(model.screen.value) }
 
@@ -266,25 +323,66 @@ private final class ChatState: ObservableObject {
 
     func open(_ link: FileLink, in app: AppState) -> Bool
     {
-        guard isCurrent, let place = header.place(in: app, projectID: chat.projectId), place.rights.files else {
-            return false
+        guard folder(in: app) != nil, let reader = reader(in: app) else { return false }
+        reader.openLink(link: link)
+        return true
+    }
+
+    func open(_ file: RemoteAttachment, in app: AppState)
+    {
+        reader(in: app)?.openAttachment(file: file)
+    }
+
+    func open(_ item: ChatItem, in app: AppState)
+    {
+        if let file = item.attachment {
+            open(file, in: app)
+        } else if let link = item.file {
+            _ = open(link, in: app)
+        } else if item.kind == .local {
+            shelf.site = item.url
+        } else if let url = item.url.flatMap(URL.init(string:)) {
+            UIApplication.shared.open(url)
         }
-        if place != filePlace {
-            guard let reader = model.files(machineId: place.machineId, projectId: place.projectId,
-                                           cwd: place.cwd, sessionId: chat.sessionId) else { return false }
-            filePlace = place
+    }
+
+    /// Sends the agent a request from what lies on top of the chat, and shows the chat again.
+    func ask(_ text: String)
+    {
+        guard isCurrent else { return }
+        files?.model?.closeFile()
+        shelf.site = nil
+        shelf.open = false
+        model.ask(text: text)
+        feed.followEnd()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func folder(in app: AppState) -> WorkPlace?
+    {
+        guard let place = header.place(in: app, projectID: chat.projectId), place.rights.files else { return nil }
+        return place
+    }
+
+    private func reader(in app: AppState) -> FilesModel?
+    {
+        guard isCurrent, let machine = app.machines.first(where: \.current)?.id else { return nil }
+        placeChanged(folder(in: app))
+        if files == nil, let reader = model.files(machineId: machine, projectId: chat.projectId,
+                                                  cwd: fileFolder?.cwd, sessionId: chat.sessionId) {
             files = Held(reader)
         }
-        files?.model?.openLink(link: link)
-        return true
+        return files?.model
     }
 
     func placeChanged(_ place: WorkPlace?)
     {
-        if let filePlace, place != filePlace {
+        let folder = place?.rights.files == true ? place : nil
+        shelf.files = folder != nil
+        if folder != fileFolder {
             files?.model?.closeFile()
             files = nil
-            self.filePlace = nil
+            fileFolder = folder
         }
     }
 
@@ -296,6 +394,7 @@ private final class ChatState: ObservableObject {
                 continue
             }
             feed.receive(session)
+            shelf.receive(session)
             let harness = session?.meta.harness ?? ""
             let title = DisplayNames.sessionTitle(session?.meta.title ?? chat.title, harness: harness)
             let modelName = session.map {

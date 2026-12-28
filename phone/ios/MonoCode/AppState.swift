@@ -66,8 +66,9 @@ final class AppState: ObservableObject {
     @Published var addingProject = false {
         didSet { if addingProject { (model as? RealPhoneModel)?.cancelAlert() } }
     }
-    /// A file's text covers the page.
-    @Published var reading = false
+    /// How many sheets of files lie on the page.
+    @Published var covers = 0
+    var reading: Bool { covers > 0 }
     /// Every project on this phone, with what it may do there.
     @Published private(set) var places: [WorkPlace]
     @Published private(set) var link: any MonoCore.Link

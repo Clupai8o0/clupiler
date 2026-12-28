@@ -79,10 +79,11 @@ nonisolated final class RowBuilderTests: XCTestCase {
     @MainActor private var fonts: RowFonts { RowFonts(category: .large) }
 
     @MainActor private func block(_ id: String, _ role: String, _ text: String, streaming: Bool = false,
-                       hidden: Bool = false, approval: Approval? = nil, files: [RemoteAttachment] = []) -> Block
+                       hidden: Bool = false, approval: Approval? = nil, files: [RemoteAttachment] = [],
+                       image: SentPicture? = nil) -> Block
     {
         Block(id: id, role: role, text: text, streaming: streaming, startedAt: nil, durationMs: nil,
-              tool: nil, approval: approval, notice: nil, internal: hidden, draft: false, attachments: files)
+              tool: nil, approval: approval, notice: nil, internal: hidden, draft: false, attachments: files, image: image)
     }
 
     @MainActor func testPictureAndDocumentWithoutTextSurviveTranscriptUpdates() async
@@ -95,12 +96,27 @@ nonisolated final class RowBuilderTests: XCTestCase {
         XCTAssertEqual(update.rows["u"]?.content, .user("", draft: false, files: files.map(MessageFile.init)))
     }
 
+    @MainActor func testPictureTheAgentSentShowsWithItsCaption() async throws
+    {
+        let sent = SentPicture(name: "mock.png", mimeType: "image/png", size: 90, alt: "First try")
+        let update = await builder.build(input([block("i", "image", "", image: sent), block("old", "image", "A picture")]),
+                                         fonts: fonts, tailOnly: false)
+        guard case .picture(let item, let caption) = update.rows["i"]?.content else {
+            return XCTFail("Missing picture")
+        }
+        XCTAssertEqual(item.file.id, "i")
+        XCTAssertEqual(item.file.kind, "image")
+        XCTAssertEqual(item.file.name, "mock.png")
+        XCTAssertEqual(caption, "First try")
+        XCTAssertEqual(update.rows["old"]?.content, .muted("A picture"))
+    }
+
     @MainActor private func input(_ blocks: [Block], run: String? = nil) -> SessionInput
     {
         let meta = SessionMeta(id: "s", title: "", harness: "", model: "", runtimeMode: "supervised",
                                modelSettings: [:], busy: false, pendingQuestion: nil, context: nil,
                                cwd: "", worktreeCwd: nil, worktreeRemoved: false, queuedMessages: [], queueStatus: nil,
-                               running: [])
+                               running: [], earlier: [])
         return SessionInput(session: HostSession(meta: meta, blocks: blocks, projectId: "p", revision: 1,
                                                 runId: run, status: "running", updatedAt: 0, archived: false, movedTo: nil))
     }

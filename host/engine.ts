@@ -249,6 +249,7 @@ export function parseCommand(input: unknown): HostCommand {
       ...(v.type === "send" && v.planBlockId !== undefined
         ? { planBlockId: text(v.planBlockId, "plan block ID") }
         : {}),
+      ...(v.type === "send" && v.keepDraft === true ? { keepDraft: true } : {}),
     };
   }
   if (v.type === "removeDraft")
@@ -1236,7 +1237,8 @@ export class HostEngine {
             ? dequeueQueuedMessage(value.session, queued.id)
             : value.session;
           // Only a direct owner submission replaces the composer's unsent draft.
-          const keepDraft = !draft && (internal?.agent || internal?.managed || !!queuedId);
+          const keepDraft = !draft && (internal?.agent || internal?.managed || !!queuedId ||
+            (command.type === "send" && command.keepDraft));
           value = {
             ...value,
             status: "running",

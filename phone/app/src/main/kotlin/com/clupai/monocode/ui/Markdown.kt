@@ -64,6 +64,7 @@ import com.clupai.monocode.model.MdBlock
 import com.clupai.monocode.model.MdSpan
 import com.clupai.monocode.model.fileInCode
 import com.clupai.monocode.model.fileLink
+import com.clupai.monocode.model.isSite
 import com.clupai.monocode.model.pickKey
 import com.clupai.monocode.model.tableColumns
 import com.clupai.monocode.ui.Type.medium
@@ -399,9 +400,10 @@ internal fun buildSpanText(
 
                 is MdSpan.Code -> {
                     val file = if (openFile != null) fileInCode(span.text) else null
+                    val site = isSite(span.text)
                     withStyle(
                         SpanStyle(
-                            color = if (file == null) Mono.Text else Mono.Link,
+                            color = if (file == null && !site) Mono.Text else Mono.Link,
                             background = Mono.SurfaceRaised,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 0.88.em,
@@ -411,6 +413,14 @@ internal fun buildSpanText(
                             withLink(LinkAnnotation.Clickable(span.text, styles) { openFile(file) }) {
                                 append(" ${span.text} ")
                             }
+                        } else if (site) {
+                            append(' ')
+                            withLink(LinkAnnotation.Clickable(span.text, styles) {
+                                runCatching { uriHandler.openUri(span.text) }
+                            }) {
+                                append(span.text)
+                            }
+                            append(' ')
                         } else {
                             append(" ${span.text} ")
                         }

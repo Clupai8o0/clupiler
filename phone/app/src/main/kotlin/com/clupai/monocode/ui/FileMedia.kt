@@ -20,13 +20,8 @@ import com.clupai.monocode.model.FileAsset
 import java.io.File
 
 @Composable
-internal fun FileMedia(asset: FileAsset)
+internal fun FileMedia(asset: FileAsset, cantShow: () -> Unit)
 {
-    var failed by remember { mutableStateOf(false) }
-    if (failed) {
-        PageNote("This file can't be played here")
-        return
-    }
     val context = LocalContext.current
     val controls = remember(context) { MediaController(context) }
     var video by remember { mutableStateOf<VideoView?>(null) }
@@ -57,7 +52,7 @@ internal fun FileMedia(asset: FileAsset)
                         }
                     }
                     setOnErrorListener { _, _, _ ->
-                        failed = true
+                        cantShow()
                         true
                     }
                     setVideoURI(Uri.fromFile(File(asset.path)))

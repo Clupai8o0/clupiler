@@ -1,5 +1,6 @@
 package com.clupai.monocode.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,9 +50,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -62,9 +65,11 @@ import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.RemoteAttachment
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FileLink
 import com.clupai.monocode.model.FilesModel
+import com.clupai.monocode.model.ItemKind
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.ReplyKey
@@ -142,6 +147,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
 
     // The transcript stays at the bottom, so a new request's buttons can land where the last one's were.
     val guard = remember(chat.sessionId) { CardGuard(opening = true) }
+    val everything = remember(session) { session?.let { it.meta.earlier + it.blocks } }
     val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId, follow)
     SideEffect { guard.seen(standing) }
 
@@ -157,13 +163,17 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             model.projectChat(it, summary)
         }
     }
-    ChatPage(model, chat, place, queue, jobs.isNotEmpty()) { composer ->
+    val sent = { follow = true }
+    val readOnly = feed.machines.any { it.id == machine?.id && !it.chat }
+    ChatPage(model, chat, machine?.id, place, queue, jobs.isNotEmpty(), draft, everything, online, readOnly,
+        sent) { composer, showFiles ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
             subtitle = listOfNotNull(project?.displayName, project?.machine?.name ?: hostName).joinToString(" · "),
             running = working && away == null,
         ) {
+            IconTap(R.drawable.ic_paperclip, "Files and links", "chat-files", showFiles)
             if (place != null || row?.canChange == true) {
                 ChatMenu(model, row, folderItems = { dismiss ->
                     if (place != null) {
@@ -245,7 +255,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                     closed = away?.let { "$it can't be reached. You can read this chat, but not write in it." },
                     draft = draft,
                     modifier = composer,
-                    sent = { follow = true },
+                    sent = sent,
                 )
             }
         }
@@ -256,35 +266,103 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
 private fun ChatPage(
     model: PhoneModel,
     chat: Screen.Chat,
+    machineId: String?,
     place: WorkPlace?,
     queue: MessageQueue,
     running: Boolean,
-    content: @Composable ColumnScope.(Modifier) -> Unit,
+    draft: ChatDraft,
+    blocks: List<Block>?,
+    online: Boolean,
+    readOnly: Boolean,
+    sent: () -> Unit,
+    content: @Composable ColumnScope.(Modifier, () -> Unit) -> Unit,
 )
 {
-    val here = place?.takeIf { it.rights.files }
-    var files by remember(model, chat.sessionId, here?.machineId, here?.projectId, here?.cwd) {
+    val mayRead = place?.rights?.files == true
+    // What was sent in the chat opens without a folder.
+    val cwd = if (mayRead) place?.cwd else null
+    var files by remember(model, machineId, chat.projectId, chat.sessionId, mayRead, cwd) {
         mutableStateOf<FilesModel?>(null)
     }
-    DisposableEffect(model, chat.sessionId, here?.machineId, here?.projectId, here?.cwd) {
+    DisposableEffect(model, machineId, chat.projectId, chat.sessionId, mayRead, cwd) {
         onDispose { files?.close() }
     }
     val focus = LocalFocusManager.current
-    val open: ((FileLink) -> Unit)? = if (here == null) null else { link ->
-        if (model.shows(chat)) {
-            focus.clearFocus()
-            if (files == null) {
-                files = model.files(here.machineId, here.projectId, here.cwd, chat.sessionId)
-            }
-            files?.openLink(link)
+    val haptics = LocalHapticFeedback.current
+    var listOpen by remember(draft) { mutableStateOf(false) }
+    var site by remember(draft) { mutableStateOf<String?>(null) }
+    var picture by remember(draft) { mutableStateOf<PicturePreview?>(null) }
+    val browser = LocalUriHandler.current
+    val context = LocalContext.current
+    val links = remember(browser, context, draft) {
+        ChatLinks(browser, failed = {
+            Toast.makeText(context, "Couldn't open this link", Toast.LENGTH_SHORT).show()
+        }) { site = it }
+    }
+
+    fun reader(): FilesModel?
+    {
+        if (machineId == null || !draft.current) {
+            return null
+        }
+        focus.clearFocus()
+        if (files == null) {
+            files = model.files(machineId, chat.projectId, cwd, chat.sessionId)
+        }
+        return files
+    }
+
+    val open: ((FileLink) -> Unit)? = if (!mayRead) null else { link -> reader()?.openLink(link) }
+    val attach: (RemoteAttachment) -> Unit = { file -> reader()?.openAttachment(file) }
+    // The answer comes as a file in the project's folder.
+    val cantAsk = when {
+        readOnly -> "This phone can only read chats."
+        !online -> "Your computer can't be reached."
+        !mayRead -> "This phone can't open this project's files."
+        else -> null
+    }
+    val ask: ((String) -> Unit)? = if (cantAsk != null) null else { text ->
+        if (draft.current) {
+            files?.closeFile()
+            site = null
+            listOpen = false
+            model.ask(text)
+            sent()
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
         }
     }
     val file = files?.state?.collectAsState()?.value?.file
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalOpenFile provides open) {
-            ChatLayout(queue, running, if (file == null) Modifier else Modifier.clearAndSetSemantics {}, content)
+        CompositionLocalProvider(
+            LocalOpenFile provides open,
+            LocalOpenAttachment provides attach,
+            LocalOpenPicture provides { picture = it },
+            LocalUriHandler provides links,
+        ) {
+            ChatLayout(queue, running, if (file == null) Modifier else Modifier.clearAndSetSemantics {}) { composer ->
+                content(composer) {
+                    focus.clearFocus()
+                    listOpen = true
+                }
+            }
+            val items = key(draft) { rememberChatItems(if (listOpen) blocks else null, mayRead) }
+            if (listOpen) {
+                val hint = cantAsk ?: "The agent sends a picture or a page that opens here."
+                ChatFilesSheet(items, draft.files, hint, ask, close = { listOpen = false }) { item ->
+                    val attachment = item.attachment
+                    val link = item.file
+                    when {
+                        attachment != null -> attach(attachment)
+                        link != null -> open?.invoke(link)
+                        item.kind == ItemKind.Local -> site = item.url
+                        else -> item.url?.let(links::openUri)
+                    }
+                }
+            }
         }
-        FileOverlay(files, file)
+        FileOverlay(files, file, ask, onList = listOpen)
+        picture?.let { FullPicture(it, draft.files) { picture = null } }
+        site?.let { SiteQuestion(it, ask) { site = null } }
     }
 }
 

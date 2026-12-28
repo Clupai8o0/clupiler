@@ -8,18 +8,20 @@ struct FileViewer: View
     let asset: FileAsset
     let model: FilesModel
     let path: String
+    /// Asks the agent for one that opens here.
+    let copy: (() -> Void)?
 
     var body: some View {
         let url = URL(filePath: asset.path)
         switch asset.kind {
         case .image:
-            FileImage(url: url)
+            FileImage(url: url) { cantShow("This picture can't be shown here") }
         case .pdf:
-            FilePDF(url: url)
+            FilePDF(url: url) { cantShow("This PDF can't be shown here") }
         case .video, .audio:
-            FileMedia(url: url)
+            FileMedia(url: url) { cantShow("This file can't be played here") }
         case .html:
-            FileWeb(asset: asset, model: model, path: path)
+            FileWeb(asset: asset, model: model, path: path) { cantShow("This page can't be shown here") }
         case .other:
             VStack(spacing: 0) {
                 PageNote(text: "This kind of file opens in another app")
@@ -28,16 +30,42 @@ struct FileViewer: View
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .padding(.horizontal, 32)
+                if let copy {
+                    CopyButton(ask: copy)
+                }
             }
         }
+    }
+
+    private func cantShow(_ problem: String)
+    {
+        model.cantShow(asset: asset, problem: problem)
+    }
+}
+
+/// Under the button that opens the file somewhere else.
+struct CopyButton: View
+{
+    let ask: () -> Void
+
+    var body: some View {
+        Button(action: ask) {
+            Text("Ask for a copy that opens here")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Mono.link)
+                .multilineTextAlignment(.center)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("ask-copy")
     }
 }
 
 private struct FileImage: View
 {
     let url: URL
+    let failed: () -> Void
     @State private var image: UIImage?
-    @State private var failed = false
 
     var body: some View {
         Group {
@@ -45,15 +73,15 @@ private struct FileImage: View
                 ZoomImage(image: image)
                     .accessibilityLabel(url.lastPathComponent)
                     .accessibilityIdentifier("file-image")
-            } else if failed {
-                PageNote(text: "This picture can’t be shown here")
             } else {
                 PageSpinner()
             }
         }
         .task {
             image = await Self.decode(url)
-            failed = image == nil
+            if image == nil && !Task.isCancelled {
+                failed()
+            }
         }
     }
 
@@ -139,22 +167,22 @@ private struct ZoomImage: UIViewRepresentable
 private struct FilePDF: View
 {
     let url: URL
+    let failed: () -> Void
     @State private var document: PDFDocument?
-    @State private var failed = false
 
     var body: some View {
         Group {
             if let document {
                 Pages(document: document).accessibilityIdentifier("file-pdf")
-            } else if failed {
-                PageNote(text: "This PDF can't be shown here")
             } else {
                 PageSpinner()
             }
         }
         .task {
             document = await Self.open(url)
-            failed = document == nil
+            if document == nil && !Task.isCancelled {
+                failed()
+            }
         }
     }
 
@@ -189,13 +217,28 @@ private struct FilePDF: View
 private struct FileMedia: View
 {
     let url: URL
+    let failed: () -> Void
     @State private var player: AVPlayer?
     @State private var observation: NSKeyValueObservation?
+    @State private var broken: NSKeyValueObservation?
     @State private var audio = PlaybackAudio()
 
     var body: some View {
         VideoPlayer(player: player)
             .accessibilityIdentifier("file-media")
+            .task {
+                let playable = (try? await AVURLAsset(url: url).load(.isPlayable)) ?? false
+                if !playable && !Task.isCancelled {
+                    failed()
+                }
+            }
+            // A damaged file can start well and stop further on.
+            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
+                .receive(on: DispatchQueue.main)) { note in
+                if let item = note.object as? AVPlayerItem, item === player?.currentItem {
+                    failed()
+                }
+            }
             .onAppear {
                 let video = AVPlayer(url: url)
                 player = video
@@ -204,10 +247,17 @@ private struct FileMedia: View
                         await audio.setPlayback(player?.timeControlStatus == .playing)
                     }
                 }
+                broken = video.currentItem?.observe(\.status) { item, _ in
+                    if item.status == .failed {
+                        Task { @MainActor in failed() }
+                    }
+                }
             }
             .onDisappear {
                 observation?.invalidate()
                 observation = nil
+                broken?.invalidate()
+                broken = nil
                 player?.pause()
                 player = nil
                 Task { [audio] in await audio.setPlayback(false) }

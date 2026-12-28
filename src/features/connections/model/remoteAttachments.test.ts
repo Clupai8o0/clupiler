@@ -49,3 +49,22 @@ it("uploads local bytes before returning host attachment references", async () =
     },
   ]);
 });
+
+it("sends nothing of a file that changed after it was attached", async () => {
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockResolvedValue(Buffer.from("short").toString("base64"));
+  const file = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    name: "sample.txt",
+    mimeType: "text/plain",
+    kind: "file" as const,
+    size: 6,
+    path: "/laptop/sample.txt",
+  };
+  await expect(uploadRemoteAttachments("machine", [file])).rejects.toThrow(
+    "sample.txt changed after it was attached",
+  );
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+    "read_file_base64",
+  ]);
+});

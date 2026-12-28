@@ -599,7 +599,7 @@ it("retrieves a window picture on demand, then refuses reads and sends when its 
   await expect(phone("attachments.read", { ...request, id: "other" })).rejects.toThrow("not found");
   const poll = window("node.commands", { nodeId: "here" });
   const image = phone("attachments.read", request);
-  expect(await poll).toEqual({ commands: [], images: [{ sessionId: "chat", id: photo.id }] });
+  expect(await poll).toEqual({ commands: [], images: [{ sessionId: "chat", id: photo.id, request: expect.any(String) }] });
   await window("attachments.upload", upload);
   expect(await image).toEqual({ data: upload.data, offset: 3, size: 3 });
   expect(await phone("attachments.read", request)).toEqual(await image);
@@ -608,6 +608,76 @@ it("retrieves a window picture on demand, then refuses reads and sends when its 
   await expect(phone("attachments.read", request)).rejects.toThrow("Session not found");
   await expect(phone("commands.dispatch", { type: "send", commandId: "hidden", sessionId, text: "", attachments: [photo] }))
     .rejects.toThrow("Session not found");
+});
+
+it.each(["blocks", "earlier"])("lets a read-only phone fetch a PDF and an agent picture from %s by id", async field => {
+  const { window, phone, folder, store, engine } = setup();
+  store.setPhoneRights(store.devices()[0].id, []);
+  const publish = shared(folder("shop"));
+  const pdf = { id: crypto.randomUUID(), kind: "file", name: "plan.pdf", mimeType: "application/pdf", size: 3 };
+  const notes = { id: crypto.randomUUID(), kind: "file", name: "notes.txt", mimeType: "text/plain", size: 0 };
+  const image = { name: "shot.png", mimeType: "image/png", size: 3, path: "/mac/shot.png" };
+  Object.assign(publish.sessions[0].content.session, { [field]: [
+    { role: "user", id: "u", text: "", attachments: [pdf, notes] },
+    { role: "image", id: photo.id, text: "", image },
+  ] });
+  await window("node.publish", { ...publish, phoneAttachments: true });
+  const sessionId = "node:here:chat";
+  expect((await phone("sessions.sync", { sessionId })).value.session[field]).toHaveLength(2);
+  expect(engine.mirror.assetSession(sessionId)?.blocks.map(block => block.id)).toEqual(expect.arrayContaining(["u", photo.id]));
+  for (const id of [image.path, crypto.randomUUID()]) {
+    await expect(phone("attachments.read", { sessionId, id, offset: 0 })).rejects.toThrow("Attachment not found");
+  }
+  for (const { id, data, size } of [{ ...pdf, data: "cGRm" }, { ...photo, data: "cG5n" }, { ...notes, data: "" }]) {
+    const read = phone("attachments.read", { sessionId, id, offset: 0, path: "/wrong", name: "wrong" });
+    const poll = await window("node.commands", { nodeId: "here", timeoutMs: 0 });
+    expect(poll).toEqual({ commands: [], images: [{ sessionId: "chat", id, request: expect.any(String) }] });
+    await window("attachments.upload", { id, offset: 0, data, size });
+    expect(await read).toEqual({ data, size, offset: size });
+  }
+  const expired = new Set([pdf.id, photo.id, notes.id]);
+  engine.mirror.protectUploads(expired);
+  expect(expired.size).toBe(0);
+  expect((await phone("environment.describe")).capabilities).toContain("attachments.files");
+});
+
+it("tells the phone at once when the window can't send a file", async () => {
+  const { window, phone, folder } = setup();
+  const publish = shared(folder("shop"));
+  Object.assign(publish.sessions[0].content.session, { blocks: [{ role: "user", id: "u", text: "", attachments: [photo] }] });
+  await window("node.publish", { ...publish, phoneAttachments: true });
+  const request = { sessionId: "node:here:chat", id: photo.id, offset: 0 };
+  const read = phone("attachments.read", request);
+  const asked = async () => (await window("node.commands", { nodeId: "here", timeoutMs: 0 })).images;
+  const [first] = await asked();
+  const missing = { nodeId: "here", request: first.request };
+  await expect(phone("node.missing", missing)).rejects.toThrow();
+  await window("node.missing", { ...missing, request: "other" });
+  await window("node.missing", missing);
+  await expect(read).rejects.toThrow("isn't available on the Mac");
+  // Opening it again asks the window again.
+  const again = phone("attachments.read", request);
+  expect(await asked()).toEqual([{ ...first, request: expect.not.stringMatching(first.request) }]);
+  // A late answer to the first request leaves the second one waiting.
+  await window("node.missing", missing);
+  await window("attachments.upload", upload);
+  expect(await again).toMatchObject({ data: upload.data });
+});
+
+it("checks the latest chat again if the picture disappears during upload", async () => {
+  const { window, phone, folder } = setup();
+  const cwd = folder("shop");
+  const publish = shared(cwd);
+  Object.assign(publish.sessions[0].content.session, { blocks: [
+    { role: "image", id: photo.id, text: "", image: { ...photo, path: "/mac/shot.png" } },
+  ] });
+  await window("node.publish", { ...publish, phoneAttachments: true });
+  const read = phone("attachments.read", { sessionId: "node:here:chat", id: photo.id, offset: 0 });
+  const poll = await window("node.commands", { nodeId: "here", timeoutMs: 0 });
+  await window("node.publish", { ...shared(cwd, { updatedAt: 6, revision: 6 }), phoneAttachments: true });
+  await window("attachments.upload", upload);
+  await expect(read).rejects.toThrow("Attachment not found");
+  expect(poll.images).toHaveLength(1);
 });
 
 it("never hands the window what a removed phone asked for", async () => {

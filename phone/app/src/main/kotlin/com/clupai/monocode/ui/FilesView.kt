@@ -3,6 +3,7 @@ package com.clupai.monocode.ui
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -24,7 +25,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,9 +47,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import com.clupai.monocode.R
 import com.clupai.monocode.core.HostFile
@@ -139,17 +146,29 @@ private fun FileEntryRow(entry: HostFile, open: () -> Unit)
 }
 
 @Composable
-internal fun BoxScope.FileOverlay(model: FilesModel?, file: FileView?)
+internal fun BoxScope.FileOverlay(model: FilesModel?, file: FileView?, ask: ((String) -> Unit)? = null, onList: Boolean = false)
 {
-    if (model != null) {
+    if (model == null) {
+        return
+    }
+    // A bottom sheet has its own window above the chat.
+    if (onList) {
+        if (file != null) {
+            Dialog(model::closeFile, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                Surface(Modifier.semantics { testTagsAsResourceId = true }, color = Mono.Surface, contentColor = Mono.Text) {
+                    FileSheet(model, file, ask)
+                }
+            }
+        }
+    } else {
         BackHandler(file != null) { model.closeFile() }
-        Over(file != null, Mono.Surface) { FileSheet(model, file) }
+        Over(file != null, Mono.Surface) { FileSheet(model, file, ask) }
     }
 }
 
 /** Keep the last page in view while it slides away. */
 @Composable
-private fun FileSheet(model: FilesModel, file: FileView?)
+private fun FileSheet(model: FilesModel, file: FileView?, ask: ((String) -> Unit)?)
 {
     var last by remember { mutableStateOf(file) }
     if (file != null && file != last) {
@@ -175,7 +194,7 @@ private fun FileSheet(model: FilesModel, file: FileView?)
                 Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                Text(shown.name, style = Type.Headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(shown.name, style = Type.Headline, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 val folder = shown.path.substringBeforeLast('/', "")
                 if (folder.isNotEmpty()) {
                     Text(folder, color = Mono.TextMuted, style = Type.Footnote, maxLines = 1,
@@ -190,28 +209,46 @@ private fun FileSheet(model: FilesModel, file: FileView?)
         key(shown.path, asset) {
             val lines = shown.lines
             val problem = shown.problem
+            val request = file?.request
+            val copy: (() -> Unit)? = if (request == null || ask == null) null else ({ ask(request) })
+            val cantShow = { why: String -> if (asset != null) model.cantShow(asset, why) }
             val waiting = shown.waiting
             when {
-                problem != null -> PageNote(problem)
+                problem != null -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    PageNote(problem)
+                    if (request != null && ask != null) {
+                        AskButton("Ask for a copy", "ask-copy", "The agent sends one that opens here.", ask, request)
+                    }
+                }
                 lines != null -> FileText(lines, shown.line)
-                waiting != null -> FileAction(shown.name, "Get file (${fileSize(waiting)})", "file-get", model::fetch)
+                waiting != null -> FileAction(shown.name, "Get file (${fileSize(waiting)})", "file-get", copy, model::fetch)
                 asset == null -> FileProgress(shown.progress)
                 else -> when (asset.kind) {
-                    AssetKind.Image -> FileImage(asset)
-                    AssetKind.Pdf -> FilePdf(asset)
-                    AssetKind.Other -> FileAction("This kind of file opens in another app", "Open", "file-open") {
+                    AssetKind.Image -> FileImage(asset) { cantShow("This picture can't be shown here") }
+                    AssetKind.Pdf -> FilePdf(asset) { cantShow("This PDF can't be shown here") }
+                    AssetKind.Other -> FileAction("This kind of file opens in another app", "Open", "file-open", copy) {
                         send(Intent.ACTION_VIEW)
                     }
                     AssetKind.Html -> if (file != null) {
-                        FileWeb(asset, model, shown.path)
+                        FileWeb(asset, model, shown.path) { cantShow("This page can't be shown here") }
                     }
                     AssetKind.Video, AssetKind.Audio -> if (file != null) {
-                        FileMedia(asset)
+                        FileMedia(asset) { cantShow("This file can't be played here") }
                     }
                 }
             }
         }
     }
+}
+
+/** Android picks the apps by type. A sender often gives a file none, and then its name says more. */
+internal fun appMime(mime: String, path: String, known: (String) -> String?): String
+{
+    val type = mime.substringBefore(';').trim().lowercase()
+    if (type.isNotEmpty() && type != "application/octet-stream") {
+        return type
+    }
+    return known(path.substringAfterLast('/').substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
 }
 
 private suspend fun sendFile(context: Context, action: String, asset: FileAsset)
@@ -237,11 +274,14 @@ private suspend fun sendFile(context: Context, action: String, asset: FileAsset)
             FileProvider.getUriForFile(context, "${context.packageName}.capture", source, file.name)
         }
         val intent = Intent(action).apply {
+            val mime = appMime(asset.mime, asset.path) {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
+            }
             if (action == Intent.ACTION_SEND) {
-                type = asset.mime
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
             } else {
-                setDataAndType(uri, asset.mime)
+                setDataAndType(uri, mime)
             }
             clipData = ClipData.newRawUri(null, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -273,16 +313,19 @@ internal fun fileSize(bytes: Long): String
 }
 
 @Composable
-private fun FileAction(message: String, title: String, tag: String, action: () -> Unit)
+private fun FileAction(message: String, title: String, tag: String, copy: (() -> Unit)?, action: () -> Unit)
 {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
     ) {
         MonoIcon(R.drawable.ic_file, 38.dp, tint = Mono.TextFaint)
         Text(message, color = Mono.TextMuted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
         CardButton(title, action, Modifier.testTag(tag), main = true)
+        if (copy != null) {
+            TextTap("Ask for a copy that opens here", copy, Modifier.testTag("ask-copy"))
+        }
     }
 }
 

@@ -10,7 +10,7 @@ import { HostEngine, parseCommand } from "./engine";
 import { archivePhoneProject } from "./project-archive";
 import { EngineOrchestrationHost } from "./orchestration";
 import { HostStore } from "./store";
-import { readAttachmentChunk, writeAttachmentChunk } from "./attachments";
+import { readAttachmentChunk, sentFile, writeAttachmentChunk } from "./attachments";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -1072,6 +1072,22 @@ describe("phone queue commands", () => {
     expect(turns[3].input.text).not.toContain("<handbacks>");
   });
 
+  it("keeps the unsent draft beside a message that did not come from the composer", async () => {
+    const { engine, id, session, turns } = await runningQueue();
+    turns[0].finish();
+    await vi.waitFor(() => expect(session().busy).toBe(false));
+    engine.command({ type: "draft", commandId: "draft", sessionId: id, text: "still writing" });
+    const send = (commandId: string, keepDraft?: boolean) =>
+      engine.command({ type: "send", commandId, sessionId: id, text: commandId, ...(keepDraft ? { keepDraft } : {}) });
+    send("beside", true);
+    expect(session().blocks.filter((block) => block.draft)).toMatchObject([{ text: "still writing" }]);
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    turns[1].finish();
+    await vi.waitFor(() => expect(session().busy).toBe(false));
+    send("from the composer");
+    expect(session().blocks.some((block) => block.draft)).toBe(false);
+  });
+
   it("dispatches an idle selection once, propagating errors and preserving the paused rest and draft", async () => {
     const { engine, id, session, project, turns, now, queue } = await runningQueue("a", "b");
     await engine.stopSession(id);
@@ -1433,6 +1449,33 @@ describe("headless session ownership", () => {
       harness: "claude", model: "claude:test", runtimeMode: "supervised" });
     expect(() => readAttachmentChunk(store, { sessionId: other.sessionId, id: fileId, offset: 0 })).toThrow();
     turns[0].finish();
+  });
+
+  it("reads a PDF by attachment id and an agent picture by block id only in their chat", async () => {
+    const { engine, store, turns, directory, id: sessionId } = setup();
+    const pdf = { id: crypto.randomUUID(), name: "plan.pdf", mimeType: "application/pdf", kind: "file" as const, size: 3 };
+    const image = { name: "drawing.png", mimeType: "image/png", size: 3 };
+    writeAttachmentChunk(store, { id: pdf.id, offset: 0, size: 3, data: "cGRm" });
+    engine.command({ type: "send", commandId: "user", sessionId, text: "Draw this", attachments: [pdf] });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const path = join(directory, image.name);
+    writeFileSync(path, "png");
+    turns[0].input.onEvent({ type: "image.generated", itemId: "sketch", path, ...image, alt: "Sketch" });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
+    const { session, projectId } = store.session(sessionId);
+    const pictureId = session.blocks.find(block => block.role === "image")!.id;
+    const other = engine.command({ type: "create", commandId: "other", projectId,
+      harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    for (const [id, data] of [[pdf.id, "cGRm"], [pictureId, "cG5n"]]) {
+      expect(readAttachmentChunk(store, { sessionId, id, offset: 0, path: "/wrong" })).toEqual({ data, offset: 3, size: 3 });
+      expect(() => readAttachmentChunk(store, { sessionId: other.sessionId, id, offset: 0 })).toThrow("Attachment not found");
+    }
+    expect(sentFile(session, pictureId)).toEqual({ ...image, id: pictureId, kind: "image" });
+    expect(() => readAttachmentChunk(store, { sessionId, id: pictureId, offset: 0 }, session)).toThrow("incomplete");
+    for (const id of [path, "user", crypto.randomUUID()]) {
+      expect(() => readAttachmentChunk(store, { sessionId, id, offset: 0 })).toThrow("Attachment not found");
+    }
   });
 
   it("removes a remote draft without starting the provider", () => {

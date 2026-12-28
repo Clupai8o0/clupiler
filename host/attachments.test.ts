@@ -3,8 +3,9 @@ import { existsSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Attachment, Block } from "../src/features/sessions/model/session";
 import { HostStore } from "./store";
-import { attachmentPath, keepUploads, parseRemoteAttachments, readUpload, resolveAttachments, sweepUploads, writeAttachmentChunk } from "./attachments";
+import { attachmentPath, keepUploads, parseRemoteAttachments, protectSession, readUpload, resolveAttachments, sweepUploads, writeAttachmentChunk } from "./attachments";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -66,7 +67,7 @@ it("removes only abandoned uploads at 24 hours, retaining drafts, queues, messag
   const store = new HostStore(join(directory, "host.db"));
   cleanups.push(() => { store.close(); rmSync(directory, { recursive: true }); });
   const now = Date.now();
-  const files = Array.from({ length: 6 }, (_, index) => {
+  const files = Array.from({ length: 7 }, (_, index) => {
     const file = { id: randomUUID(), name: "n", kind: "file" as const, mimeType: "text/plain", size: 1 };
     writeAttachmentChunk(store, { ...file, offset: 0, data: index ? "YQ==" : "" });
     const date = new Date(now - 86_400_000 + (index === 5 ? 1000 : 0));
@@ -84,6 +85,17 @@ it("removes only abandoned uploads at 24 hours, retaining drafts, queues, messag
       queuedMessages: [{ id: "q", text: "", attachments: [files[3]] }],
     },
   }, {});
-  sweepUploads(store, () => {}, now);
-  expect(files.map(file => existsSync(attachmentPath(store, file.id)))).toEqual([false, true, true, true, true, true]);
+  const chat = store.session("chat");
+  const image = { name: "shot.png", mimeType: "image/png", size: 1, path: "/mac/shot.png" };
+  store.save({ ...chat, session: { ...chat.session, id: "pictures", queuedMessages: [],
+    blocks: [{ role: "image", id: files[6].id, text: "", image }],
+  } }, {});
+  const malformed = { ...chat.session, blocks: [
+    null as unknown as Block, "text" as unknown as Block,
+    { role: "image" as const, image, text: "", id: null as unknown as string },
+    { role: "user" as const, id: "u", text: "", attachments: [{}, null] as unknown as Attachment[] },
+    { role: "user" as const, id: "v", text: "", attachments: {} as Attachment[] },
+  ] };
+  sweepUploads(store, expired => protectSession(malformed, expired), now);
+  expect(files.map(file => existsSync(attachmentPath(store, file.id)))).toEqual([false, true, true, true, true, true, true]);
 });

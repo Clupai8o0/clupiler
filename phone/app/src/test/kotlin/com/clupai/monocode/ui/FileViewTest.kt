@@ -7,6 +7,7 @@ import com.clupai.monocode.model.FileLink
 import com.clupai.monocode.model.MdBlock
 import com.clupai.monocode.model.parseInline
 import com.clupai.monocode.model.parseMarkdown
+import com.clupai.monocode.model.promptSpans
 import java.net.URI
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,10 +30,85 @@ class FileViewTest
     private val message = "![Icon](art.png) [Here](lib/File.kt#L9) `report.pdf` `run()` [Site](https://example.com)"
 
     @Test
+    fun chatLinksKeepLocalSitesOutOfTheBrowserEvenWithoutFileAccess()
+    {
+        val questions = mutableListOf<String>()
+        val links = ChatLinks(browser) { questions.add(it) }
+        val local = "http://localhost:5173"
+        val web = "https://example.org/localhost"
+        val text = buildSpanText(promptSpans("[Here]($local) [There]($web)"), links, null, false)
+        for ((link) in text.getLinkAnnotations(0, text.length)) {
+            link.linkInteractionListener!!.onClick(link)
+        }
+        links.openUri("http://127.0.0.1/")
+        links.openUri("HTTPS://Example.org/A")
+        assertEquals(listOf(local, "http://127.0.0.1/"), questions)
+        assertEquals(listOf(web, "https://Example.org/A"), sites)
+    }
+
+    @Test
+    fun localAddressesInAReplyKeepTheirPathAndLeaveSentencePunctuationOut()
+    {
+        val questions = mutableListOf<String>()
+        val links = ChatLinks(browser) { questions.add(it) }
+        val page = "http://localhost:5173"
+        val other = "https://[::1]/a(b)"
+        val spans = parseInline("It's running at $page. See ($other), or `$page`.")
+        val text = buildSpanText(spans, links, null, false)
+        val actions = text.getLinkAnnotations(0, text.length)
+        assertEquals(listOf(page, other, page), actions.map { text.text.substring(it.start, it.end) })
+        for ((link) in actions) {
+            link.linkInteractionListener!!.onClick(link)
+        }
+        assertEquals(listOf(page, other, page), questions)
+        assertTrue(sites.isEmpty())
+    }
+
+    @Test
+    fun webAddressesOpenInTheBrowserWithOrWithoutCodeMarks()
+    {
+        val text = buildSpanText(promptSpans("See https://a.org/x, `https://b.org`"), browser, null, false)
+        assertEquals("See https://a.org/x,  https://b.org ", text.text)
+        for ((link) in text.getLinkAnnotations(0, text.length)) {
+            link.linkInteractionListener!!.onClick(link)
+        }
+        assertEquals(listOf("https://a.org/x", "https://b.org"), sites)
+    }
+
+    @Test
+    fun localLinksKeepSpacesInMarkdownAndPunctuationInCode()
+    {
+        val questions = mutableListOf<String>()
+        val links = ChatLinks(browser) { questions.add(it) }
+        val page = "http://localhost:5173/my page"
+        val code = "http://localhost:5173/hello!"
+        for (message in listOf("[Preview](<$page>)", "`$code`")) {
+            val text = buildSpanText(promptSpans(message), links, null, false)
+            val link = text.getLinkAnnotations(0, text.length).single().item
+            link.linkInteractionListener!!.onClick(link)
+        }
+        assertEquals(listOf(page, code), questions)
+        assertTrue(sites.isEmpty())
+    }
+
+    @Test
+    fun aPageTypeHasNoCharsetAndAnSvgStaysAnSvg()
+    {
+        assertEquals("image/svg+xml", pageMime("IMAGE/SVG+XML; charset=utf-8", "drawing"))
+        assertEquals("image/svg+xml", pageMime("application/octet-stream", "sample.SVG"))
+        assertEquals("text/html", pageMime("text/html; charset=UTF-8", "sample.html"))
+        val known = { name: String -> if (name == "docx") "application/word" else null }
+        assertEquals("application/word", appMime("application/octet-stream", "/a.b/Plan.DOCX", known))
+        assertEquals("application/word", appMime("", "plan.docx", known))
+        assertEquals("application/octet-stream", appMime("", "/a.docx/plan", known))
+        assertEquals("text/csv", appMime("text/csv; charset=utf-8", "plan.docx", known))
+    }
+
+    @Test
     fun linksInBothKindsOfMessageKeepTheirOwnActions()
     {
         val task = parseMarkdown("- [ ] $message").single() as MdBlock.Task
-        for (spans in listOf(userSpans(message), task.spans)) {
+        for (spans in listOf(promptSpans(message), task.spans)) {
             opened.clear()
             sites.clear()
             val text = buildSpanText(spans, browser, { opened.add(it) }, false)
@@ -68,7 +144,7 @@ class FileViewTest
     fun promptsWithNoLinksStayLiteral()
     {
         val prompt = "Try **this** and `run()`"
-        assertEquals(prompt, buildSpanText(userSpans(prompt), browser, null, false).text)
+        assertEquals(prompt, buildSpanText(promptSpans(prompt), browser, null, false).text)
     }
 
     @Test

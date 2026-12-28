@@ -286,6 +286,9 @@ class AttachmentDraft internal constructor(
                 if (fs.metadataOrNull(path)?.size == file.size) {
                     return@withLock path.toString()
                 }
+                if (file.kind != "image" && "attachments.files" !in (host.description ?: host.describe()).capabilities) {
+                    return@withLock null
+                }
                 fs.createDirectories(images)
                 check(excludeDraftsFromBackup(images))
                 val temp = Path(images, "${Uuid.random()}.tmp")

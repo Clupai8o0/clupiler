@@ -2,9 +2,12 @@ package com.clupai.monocode.model
 
 import com.clupai.monocode.core.FileCache
 import com.clupai.monocode.core.HostClient
+import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostFile
 import com.clupai.monocode.core.HostJson
+import com.clupai.monocode.core.MAX_FILE_BYTES
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.RemoteAttachment
 import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.relay.RelayPairing
 import java.io.File
@@ -127,7 +130,8 @@ class FilesModelTest
         val model = FilesModel(hub.host, scope, WorkFolder("p"), cache = FileCache(Path(root.root.path)))
         model.openLink(FileLink("a.txt", 2))
         until { model.state.value.file?.problem != null }
-        assertEquals("Update MonoCode on your computer to open this", model.state.value.file?.problem)
+        assertEquals("Update Clupiler on your computer to open this", model.state.value.file?.problem)
+        assertNull(model.state.value.file?.request)
         assertTrue(hub.asked.isEmpty())
         model.open(readme)
         until { model.state.value.file?.lines != null }
@@ -154,7 +158,194 @@ class FilesModelTest
         model.openLink(FileLink("large"))
         until { model.state.value.file?.problem != null }
         assertEquals("This file is too long to show here", model.state.value.file?.problem)
+        assertEquals(askForFile("large"), model.state.value.file?.request)
         assertEquals(1, hub.asked.count { it.second.text("path") == "large" })
+    }
+
+    private val pdf = RemoteAttachment("f", "report.pdf", "application/pdf", "file", 6)
+
+    private fun sent(scope: CoroutineScope, hub: FakeHub, limit: Long = 200L * 1024 * 1024): FilesModel
+    {
+        val model = model(scope, hub, limit)
+        hub.capabilities = listOf("files.asset", "attachments.read", "attachments.files")
+        return model
+    }
+
+    private suspend fun FilesModel.opened(file: RemoteAttachment): FileView
+    {
+        openAttachment(file)
+        until { state.value.file?.let { it.asset != null || it.lines != null || it.problem != null } == true }
+        return state.value.file!!
+    }
+
+    @Test fun sentFilesReportProgressAndShareTheFileCacheLimit() = modelTest { scope ->
+        val gate = CompletableDeferred<Unit>()
+        val hub = FakeHub { method, params ->
+            if (method == "attachments.read" && params.text("offset") == "3") {
+                gate.await()
+            }
+            part(params)
+        }
+        val model = sent(scope, hub, limit = 6)
+        val old = File(model.opened("report.pdf").path)
+        model.openAttachment(pdf)
+        until { hub.calls("attachments.read").size == 2 }
+        assertEquals(FileView("report.pdf", progress = 0.5f), model.state.value.file)
+        assertFalse(old.exists())
+        gate.complete(Unit)
+        until { model.state.value.file?.asset != null }
+        val asset = model.state.value.file!!.asset!!
+        assertEquals(FileAsset(asset.path, AssetKind.Pdf, "application/pdf", 6), asset)
+        assertEquals("report.pdf", File(asset.path).name)
+        assertArrayEquals(data, File(asset.path).readBytes())
+        assertEquals(asset, model.opened(pdf).asset)
+        val reads = hub.calls("attachments.read")
+        assertEquals(listOf("0", "3"), reads.map { it.text("offset") })
+        for (request in reads) {
+            assertEquals("s", request.text("sessionId"))
+            assertEquals("f", request.text("id"))
+            assertEquals("524288", request.text("limit"))
+            assertFalse("path" in request || "name" in request)
+        }
+        model.close()
+        until { !File(asset.path).exists() }
+    }
+
+    @Test fun sentTextIsJoinedBeforeDecodingAndAnEmptyFileStillNeedsARead() = modelTest { scope ->
+        val hub = FakeHub { _, params ->
+            val bytes = if (params.text("id") == "empty") byteArrayOf() else "abΔ\r\ny\n".encodeToByteArray()
+            part(params, bytes = bytes)
+        }
+        val model = sent(scope, hub)
+        val text = pdf.copy(name = "main.kt", mimeType = "application/octet-stream", size = 8)
+        assertEquals(listOf("abΔ", "y"), model.opened(text).lines)
+        assertEquals(listOf("abΔ", "y"), model.opened(text.copy(id = "other", name = "a", mimeType = "text/plain")).lines)
+        assertEquals(listOf(""), model.opened(text.copy(id = "empty", size = 0)).lines)
+        assertEquals("empty", hub.asked.last().second.text("id"))
+    }
+
+    @Test fun sentPagesHaveNoSiblingsAndUnknownFilesWaitForConsent() = modelTest { scope ->
+        val hub = FakeHub { _, params -> part(params) }
+        val model = sent(scope, hub)
+        val svg = pdf.copy(name = "logo.svg", mimeType = "image/svg+xml", kind = "image")
+        assertEquals(AssetKind.Html, model.opened(svg).asset?.kind)
+        assertNull(model.sibling("sample.png"))
+        assertTrue(hub.calls("files.asset").isEmpty())
+        model.openAttachment(pdf.copy(id = "zip", name = "data.zip", mimeType = "application/zip"))
+        until { model.state.value.file?.waiting == 6L }
+        assertTrue(hub.asked.none { it.second.text("id") == "zip" })
+        model.fetch()
+        until { model.state.value.file?.asset != null }
+        assertEquals(AssetKind.Other, model.state.value.file?.asset?.kind)
+        assertEquals(askForFile("data.zip"), model.state.value.file?.request)
+    }
+
+    @Test fun aPageOpensAsAPageWhateverTypeItsSenderGaveIt() = modelTest { scope ->
+        val model = sent(scope, FakeHub { _, params -> part(params) })
+        for (type in listOf("text/plain", "application/octet-stream", "", "text/html; charset=utf-8", "image/svg+xml")) {
+            val page = pdf.copy(id = "page$type", name = "mock.html", mimeType = type)
+            assertEquals("text/html", model.opened(page).asset?.mime)
+            assertEquals("image/svg+xml", model.opened(page.copy(id = "svg$type", name = "Logo.SVG")).asset?.mime)
+        }
+    }
+
+    @Test fun aCopyThePhoneCannotDrawAsksForAnother() = modelTest { scope ->
+        val model = sent(scope, FakeHub { _, params -> part(params) })
+        val shown = model.opened(pdf)
+        val asset = shown.asset!!
+        model.cantShow(asset.copy(path = "/someone/else"), "Not this one")
+        assertEquals(shown, model.state.value.file)
+        model.cantShow(asset, "This PDF can't be shown here")
+        val refused = model.state.value.file!!
+        assertEquals("This PDF can't be shown here", refused.problem)
+        assertEquals(askForFile(pdf.name), refused.request)
+        assertEquals("Another app may still open it", asset, refused.asset)
+        model.closeFile()
+        model.cantShow(asset, "Too late")
+        assertNull(model.state.value.file)
+    }
+
+    @Test fun attachmentLimitsIncludeTheLastByteAndClosingCancelsARead() = modelTest { scope ->
+        val bytes = ("a".repeat(1_048_570) + "\ntail\n").encodeToByteArray()
+        val hub = FakeHub { _, params ->
+            val start = params.text("offset").toInt()
+            if (params.text("id") == "large") {
+                if (start > 0) {
+                    awaitCancellation()
+                }
+                part(params, size = MAX_FILE_BYTES.toLong())
+            } else {
+                part(params, bytes = bytes, end = minOf(start + params.text("limit").toInt(), bytes.size))
+            }
+        }
+        val model = sent(scope, hub)
+        val text = pdf.copy(name = "notes.md", mimeType = "", size = bytes.size.toLong())
+        assertEquals("tail", model.opened(text).lines?.last())
+        model.openAttachment(pdf.copy(id = "large", size = MAX_FILE_BYTES.toLong()))
+        until { model.state.value.file?.progress != null }
+        assertTrue(files.walk().any { it.extension == "tmp" })
+        model.closeFile()
+        until { files.walk().none { it.extension == "tmp" } }
+        assertNull(model.state.value.file)
+    }
+
+    @Test fun oldComputersOnlySendPictures() = modelTest { scope ->
+        val hub = FakeHub { _, params -> part(params) }
+        val model = model(scope, hub)
+        hub.capabilities = listOf("attachments.read")
+        assertEquals(FileView("report.pdf", problem = "Update Clupiler on your computer to open this"), model.opened(pdf))
+        assertEquals("Update Clupiler on your computer to open this", model.opened(pdf.copy(name = "x.png")).problem)
+        assertTrue(hub.asked.isEmpty())
+        val picture = pdf.copy(name = "image.png", mimeType = "image/png", kind = "image")
+        assertEquals(AssetKind.Image, model.opened(picture).asset?.kind)
+        val drawing = picture.copy(id = "svg", name = "drawing.svg", mimeType = "image/svg+xml")
+        assertEquals(AssetKind.Html, model.opened(drawing).asset?.kind)
+    }
+
+    @Test fun askOnlyWhenTheAgentCouldHelp() = modelTest { scope ->
+        val hub = FakeHub { _, params ->
+            when (params.text("id").ifEmpty { params.text("path") }) {
+                "lost" -> throw HostError.Network("Offline")
+                "gone" -> throw Refused("Missing")
+                else -> part(params)
+            }
+        }
+        val model = sent(scope, hub)
+        for (id in listOf("gone", "lost")) {
+            val file = model.opened(pdf.copy(id = id))
+            assertNotNull(file.problem)
+            assertEquals(if (id == "gone") askForFile(pdf.name) else null, file.request)
+            model.openLink(FileLink(id))
+            until { model.state.value.file?.problem != null }
+            assertEquals(if (id == "gone") askForFile(id) else null, model.state.value.file?.request)
+        }
+        for (file in listOf(pdf.copy(size = MAX_FILE_BYTES + 1L),
+            pdf.copy(name = "long.txt", mimeType = "text/plain", size = 1_048_577))) {
+            val view = model.opened(file)
+            assertNotNull(view.problem)
+            assertEquals(askForFile(file.name), view.request)
+        }
+        assertEquals(4, hub.asked.size)
+    }
+
+    @Test fun invalidSentFilePartsLeaveNoCopy() = modelTest { scope ->
+        val hub = FakeHub { _, params ->
+            when (params.text("id")) {
+                "stall" -> part(params, end = 0)
+                "past" -> part(params, size = 6, end = 7, encoded = "")
+                "length" -> part(params, encoded = "YQ==")
+                "data" -> part(params, encoded = "####")
+                "overlong" -> part(params, encoded = "a".repeat(700_000))
+                else -> part(params, size = if (params.text("offset") == "0") 6 else 7)
+            }
+        }
+        val model = sent(scope, hub)
+        for (id in listOf("stall", "past", "length", "data", "overlong", "changed")) {
+            val file = model.opened(pdf.copy(id = id))
+            assertNotNull(file.problem)
+            assertNull(file.request)
+            assertFalse(files.walk().any { it.isFile })
+        }
     }
 
     @Test fun imageReportsProgressAndReusesOnlyTheSameStamp() = modelTest { scope ->
@@ -390,6 +581,9 @@ class FilesModelTest
             if (path == "changed") {
                 assertEquals(changed, model.state.value.file?.problem)
             }
+            if (path == "large" || path == "changed") {
+                assertEquals(askForFile(path), model.state.value.file?.request)
+            }
             assertFalse(files.walk().any { it.isFile })
         }
     }
@@ -420,9 +614,13 @@ class FilesModelTest
         modelTest(uncaught) { scope ->
             files.writeText("no directory here")
             val hub = FakeHub { _, params -> part(params) }
-            val model = model(scope, hub)
+            val model = sent(scope, hub)
+            val full = model.opened(pdf)
+            assertNotNull(full.problem)
+            assertNull(full.request)
             model.openLink(FileLink("a.png"))
             until { model.state.value.file?.problem != null }
+            assertNull(model.state.value.file?.request)
             assertTrue(files.delete())
             assertEquals(AssetKind.Image, model.opened("a.png").kind)
         }

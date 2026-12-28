@@ -300,6 +300,7 @@ class RealPhoneModel(
     override val newSession = MutableStateFlow<NewSessionState?>(null)
     override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
     private val sending = mutableSetOf<ReplyKey>()
+    private val asking = mutableSetOf<Triple<String, String, String>>()
     override val pendingQueued = MutableStateFlow<Set<String>>(emptySet())
     private class QueueAction(
         val machine: String,
@@ -1166,6 +1167,27 @@ class RealPhoneModel(
                 startLoops()
             }
             Screen.Pair -> Unit
+        }
+    }
+
+    override fun ask(text: String)
+    {
+        val chat = screen.value as? Screen.Chat ?: return
+        val host = client ?: return
+        val project = projects.value?.find { it.id == chat.projectId }
+        if (text.isBlank() || link.value != Link.Online || project?.machine?.online == false) {
+            return
+        }
+        val key = Triple(cacheId, chat.sessionId, text)
+        if (!asking.add(key)) {
+            return
+        }
+        command("Couldn't send", host) {
+            try {
+                it.send(chat.sessionId, text, keepDraft = true)
+            } finally {
+                asking.remove(key)
+            }
         }
     }
 

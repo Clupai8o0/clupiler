@@ -8,6 +8,7 @@ import { persistableAttachment } from "../../sessions/model/attachments";
 import { sessionNeedsInput, type Attachment, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
+import { earlierBlocks } from "./earlier";
 import { pendingApproval, RECENT_BLOCKS } from "./limits";
 import { runningWork } from "./running";
 
@@ -133,7 +134,10 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
     }));
     const { jobs: _jobs, ...rest } = session;
     const work = workFor(chat);
-    entry.content = { ...meta, session: { ...rest, blocks, queuedMessages, ...(work && { running: work }) } };
+    const earlier = earlierBlocks(session.blocks, blocks);
+    entry.content = { ...meta, session: {
+      ...rest, blocks, queuedMessages, ...(work && { running: work }), ...(earlier && { earlier }),
+    } };
   }
   return entry;
 }

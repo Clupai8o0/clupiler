@@ -104,6 +104,8 @@ interface PhoneModel
     fun takeUnsent(sessionId: String): String?
 
     fun send(text: String)
+    /** Sends [text] at once in the open chat. The draft and its files stay put. A failure only shows a notice. */
+    fun ask(text: String)
     fun attachments(sessionId: String): AttachmentDraft
     /** Waiting messages in the open chat with a send or move still on its way. */
     val pendingQueued: StateFlow<Set<String>>

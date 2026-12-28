@@ -53,6 +53,7 @@ nonisolated final class FileViewerTests: XCTestCase
             XCTAssertEqual(link.line?.intValue, 15)
         }
         XCTAssertNil(MarkdownPiece.userText("cat README.md", fonts: fonts).link)
+        XCTAssertNotNil(MarkdownPiece.userText("file:///Users/me/preview.pdf", fonts: fonts).link)
     }
 
     func testWebPathsStayRelativeAndEncoded() throws
@@ -108,9 +109,8 @@ nonisolated final class FileViewerTests: XCTestCase
             try await Task.sleep(for: .milliseconds(20))
         }
         let page = try XCTUnwrap(files.state.value.file)
-        let handler = FileHandler(asset: try XCTUnwrap(page.asset), model: files, path: page.path) {
-            XCTFail("The local page failed to load")
-        }
+        var failures = 0
+        let handler = FileHandler(asset: try XCTUnwrap(page.asset), model: files, path: page.path) { failures += 1 }
         let web = handler.makeWebView(rules: try await FileWeb.networkBlocker())
         XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
         // The title can arrive just after the load is reported as finished.
@@ -123,6 +123,18 @@ nonisolated final class FileViewerTests: XCTestCase
         let peers = try await web.evaluateJavaScript("typeof RTCPeerConnection")
         XCTAssertEqual(peers as? String, "undefined")
         XCTAssertFalse(handler.takeTap(), "A script's own click may not open the browser")
+        XCTAssertEqual(failures, 0)
+
+        // iOS ends the page's process in the background. It loads again, but only once.
+        _ = try await web.evaluateJavaScript("document.title = 'Old'")
+        handler.webViewWebContentProcessDidTerminate(web)
+        while web.title != "Clupiler" && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(web.title, "Clupiler")
+        XCTAssertEqual(failures, 0)
+        handler.webViewWebContentProcessDidTerminate(web)
+        XCTAssertEqual(failures, 1)
 
         // Stop synchronously in the first callback, as WebKit can when a sheet closes.
         let request = StoppingRequest(url: handler.paths.page)

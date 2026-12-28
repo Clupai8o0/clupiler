@@ -533,4 +533,37 @@ class MarkdownTest
             assertTrue(text, parseMarkdown(text).none { it is MdBlock.Table })
         }
     }
+
+    @Test
+    fun aWrittenOutAddressIsALinkWithoutTheSentenceAroundIt()
+    {
+        fun link(url: String) = MdSpan.Link(url, url)
+        for ((text, url) in listOf(
+            "Open http://localhost:5173." to "http://localhost:5173",
+            "See (https://b.org/a_(b)), then stop" to "https://b.org/a_(b)",
+            "HTTPS://A.org/_draft_/*x*/page?" to "HTTPS://A.org/_draft_/*x*/page",
+            "\"https://a.org/x\" works" to "https://a.org/x",
+        )) {
+            val at = text.indexOf(url)
+            val rest = listOf(text.take(at), text.drop(at + url.length)).map(MdSpan::Plain)
+            assertEquals(listOf(rest[0], link(url), rest[1]).filterNot { it == MdSpan.Plain("") }, parseInline(text))
+        }
+        for (text in listOf("xhttps://a.org", "https://", "https://...", "http is a protocol", "ftp://a.org")) {
+            assertEquals(listOf(MdSpan.Plain(text)), parseInline(text))
+        }
+        assertEquals(listOf(link("https://a.org")), parseInline("**https://a.org**"))
+        assertEquals(listOf(link("https://a.org")), parseInline("_https://a.org_"))
+        assertEquals(listOf(MdSpan.Bold("Open https://a.org")), parseInline("**Open https://a.org**"))
+        assertEquals(listOf(MdSpan.Link("https://a.org", "https://b.org")), parseInline("[https://a.org](https://b.org)"))
+        assertEquals(listOf(MdSpan.Code("https://a.org")), parseInline("`https://a.org`"))
+    }
+
+    @Test fun aPromptKeepsItsMarksAndStillHasLinks()
+    {
+        val text = "Calculate a*b*c and __init__ using https://example.org and [this](https://b.org)"
+        val spans = promptSpans(text)
+        assertEquals("Calculate a*b*c and __init__ using https://example.org and this",
+            spans.joinToString("") { if (it is MdSpan.Link) it.label else (it as MdSpan.Plain).text })
+        assertEquals(listOf("https://example.org", "https://b.org"), spans.filterIsInstance<MdSpan.Link>().map { it.url })
+    }
 }

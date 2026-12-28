@@ -76,6 +76,10 @@ internal fun demoFeed(now: Long): Feed
             "sess-6", "", "Tidy the dark theme", "claude", "claude:sonnet-5.5", "interrupted", 4, null, now - 26 * 60 * MINUTE,
             line = "Stopped before the last file",
         )),
+        chat("mac", monocode, ChatRow(
+            MOCKUP_CHAT, "", MOCKUP_TITLE, "claude", "claude:opus-5.5", "idle", 3, null, now - 27 * 60 * MINUTE,
+            line = "Open the landing page or see the icon here.",
+        )),
     )
     val all = needsYou + working + earlier
     return Feed(

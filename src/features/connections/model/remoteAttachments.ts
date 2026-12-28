@@ -7,6 +7,10 @@ const MAX_BYTES = 20 * 1024 * 1024;
 // Keep each request well below the host's 4 MiB JSON limit.
 const CHUNK_CHARS = 4 * Math.floor((512 * 1024) / 3);
 
+const decodedBytes = (base64: string) =>
+  (base64.length / 4) * 3 -
+  (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+
 export async function uploadRemoteAttachments(
   machineId: string,
   attachments: Attachment[],
@@ -25,6 +29,9 @@ export async function uploadRemoteAttachments(
         : undefined);
     if (data === undefined)
       throw new Error(`Cannot read ${file.name} for remote upload`);
+    // The host keeps a part of a file under its id. A file that changed since would leave one that never finishes.
+    if (decodedBytes(data) !== file.size)
+      throw new Error(`${file.name} changed after it was attached`);
     let offset = 0;
     if (data.length === 0) {
       await remoteRequest(machineId, "attachments.upload", {

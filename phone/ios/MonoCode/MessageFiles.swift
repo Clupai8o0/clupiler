@@ -9,15 +9,16 @@ nonisolated struct MessageFile: @unchecked Sendable, Equatable {
 struct MessageFiles: View {
     let items: [MessageFile]
     let draft: AttachmentDraft
+    let open: (RemoteAttachment) -> Void
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 ForEach(items, id: \.file.id) { item in
-                    if item.file.kind == "image" {
-                        Picture(item: item, draft: draft)
-                    } else {
-                        FileLabel(name: item.file.name)
+                    switch item.file.messageKind {
+                    case .picture: MessagePicture(item: item, draft: draft, openFile: open)
+                    case .folder: FileLabel(name: item.file.name, symbol: "folder")
+                    case .file: FileButton(file: item.file, open: open)
                     }
                 }
             }
@@ -28,19 +29,36 @@ struct MessageFiles: View {
     }
 }
 
-private struct FileLabel: View {
-    let name: String
+private struct FileButton: View {
+    let file: RemoteAttachment
+    let open: (RemoteAttachment) -> Void
 
     var body: some View {
-        Label(name, systemImage: "doc").lineLimit(1).truncationMode(.middle)
+        Button { open(file) } label: { FileLabel(name: file.name) }
+            .buttonStyle(ChatButtonStyle())
+            .accessibilityHint("Opens the file")
+            .accessibilityIdentifier("message-file")
+    }
+}
+
+private struct FileLabel: View {
+    let name: String
+    var symbol = "doc"
+
+    var body: some View {
+        Label(name, systemImage: symbol).lineLimit(1).truncationMode(.middle)
             .font(.subheadline).frame(maxWidth: 200).padding(12)
             .background(Mono.surfaceRaised, in: .mono(16))
     }
 }
 
-private struct Picture: View {
+struct MessagePicture: View {
     let item: MessageFile
     let draft: AttachmentDraft
+    var label: String?
+    var size = CGSize(width: 116, height: 116)
+    var detail = 360
+    let openFile: (RemoteAttachment) -> Void
     @State private var preview: UIImage?
     @State private var failed = false
     @State private var open = false
@@ -50,10 +68,12 @@ private struct Picture: View {
         Group {
             if let preview {
                 Button { open = true } label: {
-                    Image(uiImage: preview).resizable().scaledToFill().frame(width: 116, height: 116)
+                    Image(uiImage: preview).resizable().scaledToFill()
+                        .frame(width: size.width, height: size.height, alignment: .top)
                         .clipShape(.mono(16))
+                        .contentShape(.mono(16))
                 }
-                .accessibilityLabel(item.file.name)
+                .accessibilityLabel(label ?? item.file.name)
                 .accessibilityIdentifier("message-picture")
                 .fullScreenCover(isPresented: $open, onDismiss: { full = nil }) {
                     ZStack(alignment: .topTrailing) {
@@ -67,14 +87,15 @@ private struct Picture: View {
                     .task { full = await load(side: 2000) }
                 }
             } else if failed {
-                FileLabel(name: item.file.name)
+                // The viewer says what is wrong, and can ask for a copy.
+                FileButton(file: item.file, open: openFile)
             } else {
-                ProgressView().frame(width: 116, height: 116)
+                ProgressView().frame(width: size.width, height: size.height)
             }
         }
         .task(id: item.file.id) {
             guard preview == nil else { return }
-            preview = await load(side: 360)
+            preview = await load(side: detail)
             failed = preview == nil
         }
     }

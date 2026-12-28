@@ -38,14 +38,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Decision
-import com.clupai.monocode.model.MdSpan
-import com.clupai.monocode.model.fileInCode
-import com.clupai.monocode.model.parseInline
 import com.clupai.monocode.model.parseMarkdown
+import com.clupai.monocode.model.promptSpans
 import com.clupai.monocode.ui.Type.medium
 import com.clupai.monocode.ui.Type.mono
 
@@ -81,7 +80,9 @@ internal fun approvalDetail(title: String, detail: String?): String? =
 private val known = setOf("user", "assistant", "reasoning", "tool", "approval", "system")
 
 /** An empty row would still leave a gap. */
-internal val Block.visible: Boolean get() = role in known || text.isNotBlank()
+internal val Block.visible: Boolean get() = role in known || text.isNotBlank() || (role == "image" && image != null)
+
+internal val Block.pictureCaption: String? get() = image?.alt.nonBlank() ?: text.nonBlank()
 
 private val Block.toolTitle: String get() = tool?.title.nonBlank() ?: text
 
@@ -101,6 +102,18 @@ internal fun TranscriptRow(block: Block, draft: ChatDraft, canReply: (Int) -> Bo
     val approval = block.approval
     when (block.role) {
         "user" -> UserRow(block, draft)
+        "image" -> if (block.image == null) {
+            Hint(block.text)
+        } else {
+            val file = block.files.last()
+            val caption = block.pictureCaption
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Picture(file, draft.files, caption ?: file.name, DpSize(240.dp, 180.dp), detail = 1200)
+                if (caption != null) {
+                    Hint(caption)
+                }
+            }
+        }
         "assistant" -> {
             val parsed = remember(block.text) { parseMarkdown(block.text) }
             MarkdownText(parsed, streaming = block.streaming, blockId = block.id, picks = draft.picks, onPick = draft::pick)
@@ -134,27 +147,18 @@ internal fun TranscriptRow(block: Block, draft: ChatDraft, canReply: (Int) -> Bo
     }
 }
 
-/** Keep literal Markdown in a prompt unless there's a link to show. */
-internal fun userSpans(text: String): List<MdSpan>
-{
-    val spans = parseInline(text)
-    return if (spans.any { it is MdSpan.Link || it is MdSpan.Code && fileInCode(it.text) != null }) {
-        spans
-    } else {
-        listOf(MdSpan.Plain(text))
-    }
-}
-
 @Composable
 private fun UserRow(block: Block, draft: ChatDraft)
 {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (block.attachments.isNotEmpty()) MessageFiles(block.attachments, draft.files)
+                if (block.attachments.isNotEmpty()) {
+                    MessageFiles(block.attachments, draft.files)
+                }
                 if (block.text.isNotEmpty()) {
                     Text(
-                        spanText(remember(block.text) { userSpans(block.text) }),
+                        spanText(remember(block.text) { promptSpans(block.text) }),
                         Modifier.background(Mono.SurfaceRaised, bubble).padding(horizontal = 16.dp, vertical = 11.dp),
                     )
                 }

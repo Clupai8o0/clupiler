@@ -57,8 +57,8 @@ struct FileWeb: View
     let asset: FileAsset
     let model: FilesModel
     let path: String
+    let failed: () -> Void
     @LocalState private var rules: WKContentRuleList?
-    @LocalState private var failed = false
 
     static func networkBlocker() async throws -> WKContentRuleList
     {
@@ -75,17 +75,15 @@ struct FileWeb: View
     }
 
     var body: some View {
-        if failed {
-            PageNote(text: "This page can't be shown here")
-        } else if let rules {
-            LocalPage(asset: asset, model: model, path: path, rules: rules) { failed = true }
+        if let rules {
+            LocalPage(asset: asset, model: model, path: path, rules: rules, failed: failed)
                 .accessibilityIdentifier("file-web")
         } else {
             PageSpinner().task {
                 do {
                     rules = try await Self.networkBlocker()
                 } catch {
-                    failed = true
+                    failed()
                 }
             }
         }
@@ -130,6 +128,7 @@ final class FileHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKU
     private let failed: () -> Void
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var loaded = false
+    private var reloaded = false
     private var touched: ContinuousClock.Instant?
 
     private static let policy = """
@@ -311,6 +310,15 @@ final class FileHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!)
     {
         loaded = true
+    }
+
+    /// The system also ends a page's process while the app is in the background, so load the page once more.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView)
+    {
+        guard !reloaded else { return failed() }
+        reloaded = true
+        loaded = false
+        webView.load(URLRequest(url: paths.page))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error)

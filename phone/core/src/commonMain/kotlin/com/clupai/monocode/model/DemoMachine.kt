@@ -1,14 +1,22 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HubAnswer
 import com.clupai.monocode.core.HubTransport
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.RemoteAttachment
+import com.clupai.monocode.core.SentPicture
+import com.clupai.monocode.core.writeAtomically
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.io.IOException
+import kotlinx.io.buffered
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -18,6 +26,29 @@ import kotlinx.serialization.json.put
 
 /** A made-up machine for the demo and the tests that look at screens. It keeps what is done to it until the app closes. */
 internal fun demoMachine(): HostClient = HostClient(Pairing("http://demo", "", "Demo"), DemoMachine())
+
+internal const val MOCKUP_CHAT = "sess-mockup"
+internal const val MOCKUP_TITLE = "Landing page mockup"
+private const val ICON_ID = "43802924-794a-4d2e-a0cc-5a5816e24c15"
+private val brief = "Show the app name and its icon above the fold.".encodeToByteArray()
+private val notes = RemoteAttachment("brief", "brief.txt", "text/plain", "file", brief.size.toLong())
+
+internal fun mockupBlocks(images: Path): List<Block>
+{
+    try {
+        writeAtomically(images, ICON_ID) { path ->
+            SystemFileSystem.sink(path).buffered().use { it.write(demoIcon) }
+        }
+    } catch (_: IOException) {
+        // The demo can still serve the original through attachments.read.
+    }
+    return listOf(
+        Block("request", "user", "Make a landing page from this brief.", attachments = listOf(notes)),
+        Block("page", "assistant", "Open [the landing page](sample.html). The icon is in `sample.png`. " +
+            "It's running at http://localhost:5173. I used [Apple Design](https://developer.apple.com/design)."),
+        Block(ICON_ID, "image", image = SentPicture("icon.png", "image/png", demoIcon.size.toLong(), "App icon")),
+    )
+}
 
 private const val DIFF = """@@ -12,7 +12,9 @@ struct ChatRow: View {
      var body: some View {
@@ -54,7 +85,7 @@ private class DemoMachine : HubTransport
         fun text(name: String) = params[name]?.jsonPrimitive?.content.orEmpty()
         return when (method) {
             "environment.describe" ->
-                """{"protocolVersion":1,"environmentId":"demo","name":"Demo","capabilities":["files.asset"]}"""
+                """{"protocolVersion":1,"environmentId":"demo","name":"Demo","capabilities":["files.asset","attachments.read","attachments.files"]}"""
             "git.index" -> index()
             "git.patch" -> buildJsonObject {
                 put("path", text("path"))
@@ -63,6 +94,21 @@ private class DemoMachine : HubTransport
             "git.action" -> act(text("action"))
             "files.list" -> files(text("path"))
             "files.asset" -> asset(text("path"), text("offset").toInt())
+            "attachments.read" -> {
+                if (text("sessionId") != MOCKUP_CHAT) {
+                    return null
+                }
+                val bytes = when (text("id")) {
+                    notes.id -> brief
+                    ICON_ID -> demoIcon
+                    else -> return null
+                }
+                buildJsonObject {
+                    put("size", bytes.size)
+                    put("offset", bytes.size)
+                    put("data", Base64.encode(bytes, text("offset").toInt()))
+                }.toString()
+            }
             "files.read" -> buildJsonObject { put("text", SAMPLE) }.getValue("text").toString()
             "projects.sources" -> SOURCES
             "projects.browse" -> browse(text("path").ifEmpty { "/Users/sam" })

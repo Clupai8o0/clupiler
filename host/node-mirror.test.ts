@@ -241,6 +241,28 @@ describe("phone hub mirror", () => {
     await expect(withAsk({ ...ask, approval: { requestId: 42, decided: "deny" } })).rejects.toThrow();
   });
 
+  it("serves up to 100 earlier blocks and rejects a malformed list as a whole", async () => {
+    const { rpc } = setup();
+    const send = (earlier: unknown) => rpc("node.publish", { ...publish, sessions: [{
+      ...entry, content: { ...content, session: { ...content.session, earlier } },
+    }] });
+    const file = { id: "f", name: "a.pdf", mimeType: "application/pdf", kind: "file", size: 1 };
+    const earlier = Array.from({ length: 100 }, (_, i) => ({
+      id: String(i), role: "user", text: `https://site/${i}`, attachments: [file], image: { ...file, path: "/a.pdf", alt: i ? "A plan" : null },
+    }));
+    await expect(send(earlier)).resolves.toEqual({ need: [] });
+    const [one] = earlier;
+    for (const invalid of [
+      null, {}, [...earlier, one], [null], [{ ...one, id: 1 }], [{ ...one, role: false }], [one, { ...one, text: null }],
+      [{ ...one, attachments: [{}] }], [{ ...one, attachments: {} }], [{ ...one, attachments: null }],
+      [{ ...one, attachments: [{ ...file, size: "1" }] }], [{ ...one, image: {} }], [{ ...one, image: { ...file, path: 1 } }],
+      [{ ...one, image: { ...file, path: "/a.pdf", alt: {} } }],
+    ]) {
+      await expect(send(invalid)).rejects.toThrow(/session content/);
+    }
+    expect((await rpc("sessions.sync", { sessionId })).value.session).toMatchObject({ earlier, blocks: content.session.blocks });
+  });
+
   it("wakes list and session watches, prefixes both IDs and uses hub revisions for snapshots", async () => {
     const { rpc, local, store, engine } = setup();
     const first = await rpc("sessions.watch", { known: {} });

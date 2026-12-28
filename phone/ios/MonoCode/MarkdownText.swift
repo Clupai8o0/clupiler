@@ -126,7 +126,8 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
     // Only replace file spans. Everything around them is the prompt as it was typed.
     static func userText(_ source: String, fonts: RowFonts) -> AttributedString
     {
-        guard source.contains("](") || source.contains("`") else { return plainText(source) }
+        guard source.contains("](") || source.contains("`") ||
+                source.range(of: "https?://", options: [.regularExpression, .caseInsensitive]) != nil else { return plainText(source) }
         var text = AttributedString()
         var rest = source[...]
         for span in MarkdownKt.parseInline(text: source) {
@@ -137,6 +138,16 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
                     return AttributedString(source)
                 }
                 end = match.upperBound
+            case .link(let link) where !rest.hasPrefix("[") && !rest.hasPrefix("!["):
+                // A bare address, perhaps with emphasis around it.
+                let marks = rest.prefix { $0 == "*" || $0 == "_" }.count
+                let literal = rest.prefix(link.url.count + marks * 2)
+                var part = AttributedString(literal)
+                part.link = URL(string: link.url)
+                part.foregroundColor = part.link == nil ? nil : Mono.link
+                text += part
+                rest = rest[literal.endIndex...]
+                continue
             case .link(let link):
                 guard rest.hasPrefix("[") || rest.hasPrefix("!["), let marker = rest.range(of: "]("),
                       let url = rest[marker.upperBound...].range(of: link.url),
@@ -236,6 +247,8 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
                 part.backgroundColor = Mono.surfaceRaised
                 if FileLinksKt.fileInCode(text: c.text) != nil {
                     part.link = ChatFileURL.make(c.text)
+                } else if ChatItemsKt.isSite(text: c.text) {
+                    part.link = URL(string: c.text)
                 }
                 part.foregroundColor = part.link == nil ? Mono.text : Mono.link
             case .link(let l):

@@ -1,4 +1,6 @@
 import {
+  constants,
+  fstatSync,
   mkdirSync,
   openSync,
   closeSync,
@@ -15,6 +17,7 @@ import {
 import { join } from "node:path";
 import type { Attachment, Session } from "../src/features/sessions/model/session";
 import type { RemoteAttachment } from "../src/features/connections/model/protocol";
+import { sessionFile } from "../src/features/connections/model/sessionFile";
 import type { HostStore } from "./store";
 
 export const MAX_REMOTE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -138,28 +141,51 @@ export function resolveAttachments(
   });
 }
 
+export function sentFile(session: Session, id: unknown): RemoteAttachment {
+  const file = sessionFile(session, id);
+  if (!file) throw new Error("Attachment not found");
+  const { name, mimeType, kind, size } = file;
+  return { id: file.id, name, mimeType, kind, size };
+}
+
 /** Reads only an attachment already accepted into this session. Paths supplied
  * by the client are never used, and each response stays below the RPC cap. */
 export function readAttachmentChunk(store: HostStore, input: Record<string, unknown>, mirrored?: Session) {
   const session = mirrored ?? store.session(String(input.sessionId ?? "")).session;
-  const attachment = session.blocks.flatMap((block) => block.attachments ?? [])
-    .find((file) => file.id === input.id);
-  if (!attachment || attachment.kind !== "image") throw new Error("Image attachment not found");
-  return readUpload(store, attachment, input.offset, input.limit);
+  const file = sentFile(session, input.id);
+  // A picture made by this engine may have no upload. Never open a window's path here.
+  if (!mirrored && file.kind === "image" && !existsSync(attachmentPath(store, file.id))) {
+    const image = session.blocks.find(block => block.role === "image" && block.id === file.id)?.image;
+    if (image) return readPart(image.path, file.size, input.offset, input.limit);
+  }
+  return readUpload(store, file, input.offset, input.limit);
 }
 
 export function readUpload(store: HostStore, attachment: RemoteAttachment, offset: unknown, limit?: unknown) {
-  if (!Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > attachment.size)
-    throw new Error("Invalid attachment offset");
   const [{ path }] = resolveAttachments(store, [attachment]);
+  return readPart(path, attachment.size, offset, limit);
+}
+
+function readPart(path: string, size: number, offset: unknown, limit?: unknown) {
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_REMOTE_ATTACHMENT_BYTES)
+    throw new Error("This file is too large or has an invalid size.");
+  if (!Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > size)
+    throw new Error("Invalid attachment offset");
   // Non-final chunks are divisible by three, so the client can join base64.
   const cap = limit === 128 * 1024 ? limit : MAX_CHUNK_BYTES;
-  const bytes = Buffer.alloc(Math.min(3 * Math.floor(cap / 3), attachment.size - Number(offset)));
-  const fd = openSync(path, "r");
+  const bytes = Buffer.alloc(Math.min(3 * Math.floor(cap / 3), size - Number(offset)));
+  let fd: number;
   try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    throw new Error("Attachment not found");
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size !== size) throw new Error("The file has changed.");
     const read = readSync(fd, bytes, 0, bytes.length, Number(offset));
     if (read !== bytes.length) throw new Error("The file could not be read. Try again.");
-    return { data: bytes.toString("base64"), offset: Number(offset) + read, size: attachment.size };
+    return { data: bytes.toString("base64"), offset: Number(offset) + read, size };
   } finally { closeSync(fd); }
 }
 
@@ -180,8 +206,13 @@ export function releaseUploads(store: HostStore, files: Pick<RemoteAttachment, "
 }
 
 export function protectSession(session: Session, expired: Set<string>) {
-  for (const row of [...session.blocks, ...(session.queuedMessages ?? [])]) {
-    for (const file of row.attachments ?? []) expired.delete(file.id.toLowerCase());
+  for (const row of [...session.blocks, ...("earlier" in session && Array.isArray(session.earlier) ? session.earlier : []), ...(session.queuedMessages ?? [])]) {
+    if (!row || typeof row !== "object") continue;
+    if ("role" in row && row.role === "image" && row.image && typeof row.id === "string") expired.delete(row.id.toLowerCase());
+    for (const file of Array.isArray(row.attachments) ? row.attachments : []) {
+      // One damaged chat must not end the cleanup of all.
+      if (typeof file?.id === "string") expired.delete(file.id.toLowerCase());
+    }
   }
 }
 
@@ -196,7 +227,8 @@ export function sweepUploads(store: HostStore, protect: (expired: Set<string>) =
   if (!expired.size) return;
   protect(expired);
   // Stream snapshots only when there are candidates. Drafts are user blocks.
-  for (const row of store.db.prepare("SELECT snapshot FROM sessions WHERE instr(snapshot, 'attachments')").iterate()) {
+  for (const row of store.db.prepare(`SELECT snapshot FROM sessions
+    WHERE instr(snapshot, 'attachments') OR instr(snapshot, '"image":')`).iterate()) {
     protectSession(JSON.parse(String(row.snapshot)).session, expired);
   }
   for (const id of readdirSync(store.attachmentDir)) {

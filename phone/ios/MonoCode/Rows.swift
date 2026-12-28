@@ -8,6 +8,7 @@ struct TranscriptRow: View {
     let beginFold: (Bool) -> () -> Void
     let decide: (ApprovalRow, Bool) -> Void
     let pick: (String, String, Bool) -> Void
+    let openFile: (RemoteAttachment) -> Void
 
     var body: some View {
         content
@@ -23,7 +24,7 @@ struct TranscriptRow: View {
             BubbleLayout {
                 VStack(alignment: .trailing, spacing: 4) {
                     if !items.isEmpty, let files {
-                        MessageFiles(items: items, draft: files)
+                        MessageFiles(items: items, draft: files, open: openFile)
                     }
                     if !text.characters.isEmpty {
                         Text(text)
@@ -39,6 +40,16 @@ struct TranscriptRow: View {
                     if draft {
                         Text("Draft").font(.caption2).foregroundStyle(Mono.textFaint).padding(.trailing, 6)
                     }
+                }
+            }
+        case .picture(let item, let caption):
+            VStack(alignment: .leading, spacing: 6) {
+                if let files {
+                    MessagePicture(item: item, draft: files, label: caption, size: CGSize(width: 240, height: 180),
+                                   detail: 1200, openFile: openFile)
+                }
+                if let caption {
+                    Text(verbatim: caption).font(.footnote).foregroundStyle(Mono.textMuted)
                 }
             }
         case .markdown(let piece):

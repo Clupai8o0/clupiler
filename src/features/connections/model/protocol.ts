@@ -209,7 +209,7 @@ export type RunningJob = {
 };
 
 export type HostSession = {
-  session: Session & { running?: RunningJob[] };
+  session: Session & { running?: RunningJob[]; earlier?: Block[] };
   projectId: string;
   revision: number;
   /** Local host snapshots can omit this. Mac mirrors send null without a turn. */
@@ -424,6 +424,8 @@ export type HostCommand =
       intent?: "default" | "plan" | "build";
       draftBlockId?: string;
       planBlockId?: string;
+      /** The composer's unsent draft stays: this message didn't come from there. */
+      keepDraft?: boolean;
     }
   | {
       type: "draft";
