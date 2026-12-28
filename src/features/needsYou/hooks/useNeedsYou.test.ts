@@ -174,14 +174,20 @@ it("leaves the banner and the Dock count of a phone chat to the window that aler
   expect(state.count).toBe(1);
   expect(syncDockBadge).toHaveBeenLastCalledWith(0);
   // The window that alerted closes: this one takes over its Dock count.
-  claimSharedAlert("phone|question|1|r");
+  claimSharedAlert("phone|1|r");
   alerts.here = true;
   await showEngine([], { ...engine });
   expect(announce).not.toHaveBeenCalled();
   expect(syncDockBadge).toHaveBeenLastCalledWith(1);
   // The same request number in a later turn is another request.
-  await showEngine([], { ...engine, waiting: [] });
   await showEngine([], engine, undefined, "r2");
+  expect(announce).toHaveBeenCalledTimes(1);
+});
+
+it("does not repeat a question left without a request when its chat changes", async () => {
+  const engine = { waiting: [asks("phone", -1)], tabs: new Map<string, string>() };
+  await showEngine([], engine, undefined, "100");
+  await showEngine([], engine, undefined, "200");
   expect(announce).toHaveBeenCalledTimes(1);
 });
 

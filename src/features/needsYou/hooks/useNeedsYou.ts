@@ -176,8 +176,14 @@ export function useNeedsYou(
         runtimes,
         seenFailures: seen,
         now: Math.max(clock, Date.now()),
+      }).map((item) => {
+        // Request ids start over in a later turn, so that one is a new case.
+        // Without a request (-1) the turn is only the time of the last change.
+        const run = sharedIds.has(item.sessionId) && item.requestId !== -1
+          && engine.runs.get(item.sessionId);
+        return run ? { ...item, key: `${item.key}|${run}` } : item;
       }),
-    [sessions, runtimes, seen, clock],
+    [sessions, sharedIds, engine, runtimes, seen, clock],
   );
   // A cleared case is forgotten once it ends, so the next one shows again.
   useEffect(() => {
@@ -258,7 +264,7 @@ export function useNeedsYou(
   /** False when another window sent this alert before. */
   const claim = (item: NeedsItem, again = false) =>
     !sharedIds.has(item.sessionId) ||
-    claimSharedAlert(`${item.key}|${engine.runs.get(item.sessionId)}${again ? "|again" : ""}`);
+    claimSharedAlert(`${item.sessionId}|${item.requestId}|${engine.runs.get(item.sessionId)}${again ? "|again" : ""}`);
   const sharedRef = useRef({ elsewhere, claim });
   sharedRef.current = { elsewhere, claim };
 

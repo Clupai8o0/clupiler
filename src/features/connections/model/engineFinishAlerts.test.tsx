@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { notificationText, turnEndKey } from "../../notifications/model/notifications";
+import { claimSharedAlert } from "../../notifications/model/sharedAlerts";
 import { engineChatSession, type EngineChat } from "./engineChats";
 import { useEngineFinishAlerts } from "./engineFinishAlerts";
 
@@ -44,11 +45,28 @@ it("announces a finished turn once, and says when the chat is on screen", () => 
   expect(announced()).toHaveLength(2);
 });
 
-it("leaves it to the window that alerts, and does not repeat it when that changes", () => {
+it("leaves it to the window that alerts, and does not repeat what that one sent", () => {
+  const done = chat("a", "idle", { said: { at: 5, line: "" } });
   show([chat("a", "running")], undefined, false);
-  show([chat("a", "idle")], undefined, false);
-  show([chat("a", "idle")]);
+  show([done], undefined, false);
   expect(announced()).toEqual([]);
+  claimSharedAlert("a|finished|5");
+  show([done]);
+  expect(announced()).toEqual([]);
+});
+
+it("sends what no window sent while the alerting one changed, but nothing old", () => {
+  vi.useFakeTimers();
+  try {
+    show([chat("a", "running"), chat("b", "running")], undefined, false);
+    show([chat("a", "idle"), chat("b", "running")], undefined, false);
+    vi.advanceTimersByTime(11_000);
+    show([chat("a", "idle"), chat("b", "idle")], undefined, false);
+    show([chat("a", "idle"), chat("b", "idle")]);
+    expect(announced()).toEqual([["b", false]]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows what the chat said, and tells two turns apart", () => {
