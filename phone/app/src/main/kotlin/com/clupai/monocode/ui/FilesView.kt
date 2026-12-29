@@ -166,6 +166,35 @@ internal fun BoxScope.FileOverlay(model: FilesModel?, file: FileView?, ask: ((St
     }
 }
 
+@Composable
+internal fun ViewerBar(
+    title: String,
+    subtitle: String,
+    close: () -> Unit,
+    closeTag: String = "close",
+    buttons: @Composable () -> Unit,
+)
+{
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(title, style = Type.Headline, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, color = Mono.TextMuted, style = Type.Footnote, maxLines = 1,
+                    overflow = TextOverflow.StartEllipsis)
+            }
+        }
+        buttons()
+        CloseButton(close, tag = closeTag)
+    }
+}
+
 /** Keep the last page in view while it slides away. */
 @Composable
 private fun FileSheet(model: FilesModel, file: FileView?, ask: ((String) -> Unit)?)
@@ -185,26 +214,10 @@ private fun FileSheet(model: FilesModel, file: FileView?, ask: ((String) -> Unit
         }
     }
     Column(Modifier.fillMaxSize().testTag("file-sheet").statusBarsPadding().navigationBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(
-                Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                Text(shown.name, style = Type.Headline, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                val folder = shown.path.substringBeforeLast('/', "")
-                if (folder.isNotEmpty()) {
-                    Text(folder, color = Mono.TextMuted, style = Type.Footnote, maxLines = 1,
-                        overflow = TextOverflow.StartEllipsis)
-                }
-            }
+        ViewerBar(shown.name, shown.path.substringBeforeLast('/', ""), model::closeFile) {
             if (asset != null) {
                 TextTap("Share", { send(Intent.ACTION_SEND) }, Modifier.testTag("file-share"))
             }
-            CloseButton(model::closeFile)
         }
         key(shown.path, asset) {
             val lines = shown.lines

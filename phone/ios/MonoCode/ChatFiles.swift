@@ -12,6 +12,10 @@ final class ChatShelf: ObservableObject {
     @Published var open = false {
         didSet { gather() }
     }
+    /// What runs on the computer for this project. Nil while that isn't known.
+    @Published private(set) var sites: [LiveSite]?
+    /// This phone can show the computer's own addresses.
+    @Published private(set) var live = false
     /// An address that only the computer can open.
     @Published var site: String?
     /// This phone may open the project's files, besides what was sent in the chat.
@@ -28,6 +32,27 @@ final class ChatShelf: ObservableObject {
     {
         self.session = session.map(SessionInput.init)
         changed()
+    }
+
+    /// Follows what runs on the computer for as long as the list is open.
+    func watchSites(_ list: SiteList?) async
+    {
+        live = list != nil
+        guard let list else {
+            sites = nil
+            return
+        }
+        let asking = Task {
+            while !Task.isCancelled {
+                list.refresh()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        defer { asking.cancel() }
+        // Nil is only the start of a new list. The rows from last time stay until it knows better.
+        for await case let next? in list.sites where next != sites {
+            sites = next
+        }
     }
 
     private func changed()
@@ -81,6 +106,7 @@ struct ChatFilesSheet: View {
     let hint: String
     /// Nil when this phone can't ask, which [hint] explains.
     let ask: ((String) -> Void)?
+    let openSite: (String) -> Void
     let open: (ChatItem) -> Void
 
     var body: some View {
@@ -95,11 +121,13 @@ struct ChatFilesSheet: View {
             .padding(.top, 24)
             .padding(.bottom, 8)
             ScrollView {
-                if let items = shelf.items {
-                    if items.isEmpty {
+                let sites = shelf.sites ?? []
+                if let items = shelf.items, !(items.isEmpty && shelf.live && shelf.sites == nil) {
+                    if items.isEmpty && sites.isEmpty {
                         PageNote(text: "Nothing to open in this chat yet.")
                     }
                     VStack(alignment: .leading, spacing: 24) {
+                        running(sites)
                         if !items.pictures.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 heading("Pictures")
@@ -107,7 +135,7 @@ struct ChatFilesSheet: View {
                             }
                         }
                         section("Previews", items.previews)
-                        section("Links", items.links)
+                        section("Links", items.linksBesides(sites: sites))
                         section("Other files", items.files)
                     }
                     .padding(.top, 8)
@@ -169,6 +197,27 @@ struct ChatFilesSheet: View {
         .scrollIndicators(.hidden)
     }
 
+    @ViewBuilder private func running(_ sites: [LiveSite]) -> some View
+    {
+        if !sites.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                heading("Running now")
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(sites, id: \.port) { site in
+                        Button { openSite(site.url) } label: {
+                            ChatItemRow(symbol: "macwindow", name: "localhost:\(site.port)", detail: site.detail)
+                        }
+                        .buttonStyle(ListRowStyle(minimumHeight: 52))
+                        .accessibilityIdentifier("site-\(site.port)")
+                    }
+                }
+                .background(Mono.surfaceRaised)
+                .clipShape(.mono(20))
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
     @ViewBuilder private func section(_ title: String, _ items: [ChatItem]) -> some View
     {
         if !items.isEmpty {
@@ -176,7 +225,7 @@ struct ChatFilesSheet: View {
                 heading(title)
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(items, id: \.id) { item in
-                        Button { open(item) } label: { ChatItemRow(item: item) }
+                        Button { open(item) } label: { ChatItemRow(item: item, live: shelf.live) }
                             .buttonStyle(ListRowStyle(minimumHeight: 52))
                             .accessibilityIdentifier("item-\(item.name)")
                     }
@@ -190,23 +239,12 @@ struct ChatFilesSheet: View {
 }
 
 private struct ChatItemRow: View {
-    let item: ChatItem
-
-    private var symbol: String {
-        switch item.kind {
-        case .picture: "photo"
-        case .page: "macwindow"
-        case .pdf: "doc.richtext"
-        case .video: "play.rectangle"
-        case .audio: "waveform"
-        case .file: "doc.text"
-        case .web: "globe"
-        case .local: "desktopcomputer"
-        }
-    }
+    let symbol: String
+    let name: String
+    let detail: String
+    var leaves = false
 
     var body: some View {
-        let detail = item.kind == .local ? "Only on your computer" : item.detail
         HStack(spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: 17))
@@ -214,7 +252,7 @@ private struct ChatItemRow: View {
                 .frame(width: 26)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: item.name)
+                Text(verbatim: name)
                     .font(.body)
                     .lineLimit(2)
                     .truncationMode(.middle)
@@ -228,7 +266,7 @@ private struct ChatItemRow: View {
             }
             .multilineTextAlignment(.leading)
             Spacer(minLength: 0)
-            if item.kind == .web {
+            if leaves {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Mono.textFaint)
@@ -236,6 +274,26 @@ private struct ChatItemRow: View {
             }
         }
         .foregroundStyle(Mono.text)
+    }
+}
+
+private extension ChatItemRow {
+    init(item: ChatItem, live: Bool)
+    {
+        let opens = live && item.url.map { ChatItemsKt.livePort(url: $0) != nil } == true
+        symbol = switch item.kind {
+        case .picture: "photo"
+        case .page: "macwindow"
+        case .pdf: "doc.richtext"
+        case .video: "play.rectangle"
+        case .audio: "waveform"
+        case .file: "doc.text"
+        case .web: "globe"
+        case .local: opens ? "macwindow" : "desktopcomputer"
+        }
+        name = item.name
+        detail = item.kind == .local && !opens ? "Only on your computer" : item.detail
+        leaves = item.kind == .web
     }
 }
 

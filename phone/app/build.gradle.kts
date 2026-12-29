@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.code.scanner)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.webkit)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

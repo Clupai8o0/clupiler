@@ -105,6 +105,7 @@ class RealPhoneModel(
     /** Swaps to a cache folder; call on the main thread. Old loops' writes are dropped from then on. */
     private fun useCache(id: String)
     {
+        live.close()
         recallModel?.close()
         recallModel = null
         recallJob?.cancel()
@@ -143,6 +144,16 @@ class RealPhoneModel(
             listed = { machine, rows, reconnected ->
                 projectIcons.listed(machine.id, rows, machine.client, reconnected)
                 if (reconnected) {
+                    scope.launch {
+                        try {
+                            val fresh = machine.client.describe()
+                            if (machine.client === client) {
+                                host.value = fresh
+                            }
+                        } catch (_: HostError) {
+                            // Keep the last capabilities until the next connection.
+                        }
+                    }
                     val saved = savedMachines().find { it.id == machine.id }
                     alerts.connected(machine, saved?.environment, saved?.pairing)
                 }
@@ -255,6 +266,7 @@ class RealPhoneModel(
     private var codeKey: Pair<ConnectCode, String>? = null
     /** The app is in front. */
     private val awake = MutableStateFlow(false)
+    private val live = LiveSites(scope, awake = awake)
     /** Machines whose codes for other machines are being used now, true when they said so again meanwhile. */
     private val bringing = mutableMapOf<String, Boolean>()
     /** The key made for each code passed on, kept until it works: the answer to the first try may have been lost. */
@@ -1750,6 +1762,23 @@ class RealPhoneModel(
         val job = fileJobs.getOrPut(machineId) { SupervisorJob(scope.coroutineContext[Job]) }
         return FilesModel(client, scope + job, WorkFolder(projectId, cwd), sessionId, files)
     }
+
+    private fun siteHost(projectId: String): HostClient?
+    {
+        val here = client ?: return null
+        val machine = feed.value.machines.find { it.id == cacheId }
+        if (projectId.startsWith("node:") || machine?.full == false ||
+            "sites" !in (here.description ?: host.value)?.capabilities.orEmpty()) {
+            return null
+        }
+        return here
+    }
+
+    override fun sites(projectId: String, sessionId: String?): SiteList? =
+        siteHost(projectId)?.let { SiteList(it, scope, projectId, sessionId, awake) }
+
+    override fun openSite(projectId: String, sessionId: String?, url: String): LivePage? =
+        siteHost(projectId)?.let { live.open(it, cacheId, projectId, sessionId, url) }
 
     override fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel? =
         clients[machineId]?.let { TerminalModel(it, scope, WorkFolder(projectId, cwd), awake) { said -> notice.value = said } }

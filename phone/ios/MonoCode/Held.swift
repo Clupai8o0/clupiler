@@ -58,6 +58,13 @@ extension Held where Model == NewProjectModel, Value == NewProjectState {
     }
 }
 
+extension Held where Model == LivePage, Value == LiveState {
+    convenience init(_ model: LivePage)
+    {
+        self.init(model, model.state, now: model.state.value) { model.close() }
+    }
+}
+
 /// A project's folder on a machine, or the copy of it that a chat works in.
 struct WorkPlace: Hashable {
     let machineId: String

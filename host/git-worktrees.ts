@@ -122,11 +122,11 @@ export async function resolveHostWorktreeAsync(
   return actual;
 }
 
-export async function hostWorktrees(cwd: string): Promise<HostWorktrees> {
+export async function hostWorktrees(cwd: string, timeout = 10_000): Promise<HostWorktrees> {
   const { stdout } = await exec(
     "git",
     ["worktree", "list", "--porcelain", "-z"],
-    options(cwd),
+    { ...options(cwd), timeout },
   );
   const worktrees = parse(stdout).map((tree) => ({
     ...tree,

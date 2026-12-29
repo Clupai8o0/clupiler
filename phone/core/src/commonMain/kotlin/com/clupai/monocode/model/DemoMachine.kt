@@ -12,6 +12,8 @@ import com.clupai.monocode.core.writeAtomically
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
 import kotlinx.io.buffered
@@ -19,6 +21,7 @@ import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -70,6 +73,7 @@ private class DemoMachine : HubTransport
     private var ahead = 0
     private var copying = -1
     private val shells = mutableListOf<DemoShell>()
+    private val pages = MutableStateFlow(emptyMap<String, Channel<Frame>>())
     private var opened = 0
 
     override suspend fun post(url: String, token: String, body: String, readTimeoutMs: Long): HubAnswer
@@ -85,7 +89,39 @@ private class DemoMachine : HubTransport
         fun text(name: String) = params[name]?.jsonPrimitive?.content.orEmpty()
         return when (method) {
             "environment.describe" ->
-                """{"protocolVersion":1,"environmentId":"demo","name":"Demo","capabilities":["files.asset","attachments.read","attachments.files"]}"""
+                """{"protocolVersion":1,"environmentId":"demo","name":"Demo","capabilities":["files.asset","attachments.read","attachments.files","sites"]}"""
+            "sites.list" -> """{"sites":[{"port":5173,"name":"node","folder":"web"}]}"""
+            "tunnel.open" -> {
+                if (text("port") != "5173") {
+                    return null
+                }
+                val id = text("commandId")
+                val channel = Channel<Frame>(128)
+                pages.update { it + (id to channel) }
+                """{"id":"$id","ports":[5173]}"""
+            }
+            "tunnel.send" -> {
+                val page = pages.value[text("id")] ?: return """{"ended":true}"""
+                for (item in params.getValue("frames").jsonArray) {
+                    val frame = HostJson.decodeFromJsonElement(Frame.serializer(), item)
+                    if (frame.data != null) {
+                        page.send(Frame(frame.c, data = garden, end = true))
+                    }
+                }
+                "{}"
+            }
+            "tunnel.read" -> {
+                val page = pages.value[text("id")] ?: return """{"ended":true}"""
+                val frame = withTimeoutOrNull(text("timeoutMs").toLong()) { page.receiveCatching().getOrNull() }
+                val frames = listOfNotNull(frame)
+                HostJson.encodeToString(TunnelReply.serializer(), TunnelReply(text("from").toLong() + frames.size, frames))
+            }
+            "tunnel.close" -> {
+                val id = text("id")
+                pages.value[id]?.close()
+                pages.update { it - id }
+                "{}"
+            }
             "git.index" -> index()
             "git.patch" -> buildJsonObject {
                 put("path", text("path"))
@@ -238,6 +274,18 @@ private class DemoMachine : HubTransport
             {"name":"sam/recall","description":"Flash cards","private":true},
             {"name":"sam/dotfiles","private":true}]}"""
     }
+}
+
+private val garden by lazy {
+    val html = """<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>The garden</title><style>
+        body{margin:12vw 8vw;background:#eff3e8;color:#213d2c;font:18px/1.5 system-ui}
+        h1{font:3em Georgia,serif;margin:.3em 0}small{letter-spacing:.1em}
+        </style><small>FIELD NOTES</small><h1>The garden</h1>
+        <p>The first peas are up. Their tendrils have found the string.</p>"""
+    val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+        "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ${html.encodeToByteArray().size}\r\n\r\n"
+    Base64.encode((headers + html).encodeToByteArray())
 }
 
 /** A terminal that repeats what is typed. */

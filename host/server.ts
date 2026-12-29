@@ -40,6 +40,7 @@ import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
 import type { SourceLimits } from "./project-sources";
 import { TerminalInputFull, TERMINALS_WORK } from "./terminals";
+import type { Place } from "./sites";
 import {
   createHostBranch,
   hostBranches,
@@ -178,6 +179,38 @@ type HostRpcOptions = {
 /** Who is asking. It is looked up again while a request runs, because the
  * device may be revoked in the meantime. */
 export type HostCaller = { device(): HostDevice | undefined };
+
+function sitePlace(engine: HostEngine, projectId: string, sessionId: unknown): Place {
+  const { cwd } = engine.store.project(projectId);
+  if (typeof sessionId !== "string") return { cwd, folders: [] };
+  if (!sessionId.startsWith("node:")) {
+    const folders = engine.store.sessionPlace(sessionId);
+    if (!folders || folders[0] !== cwd) throw new Error("Session not found on this machine");
+    // Local sessions are created only in the project or one of its checkouts.
+    return { cwd, folders, worktrees: folders.slice(1).filter((p) => p !== cwd) };
+  }
+  const paths = () => {
+    const chat = engine.mirror.windowSummaries(projectId).find((s) => s.id === sessionId);
+    if (!chat) return;
+    // Old paths still limit visibility, but only the current chat can grant access.
+    const snap = engine.mirror.sync(sessionId);
+    const content = snap.kind === "snapshot" ? snap.value.session : undefined;
+    const worktrees = [chat.worktreeCwd, content?.worktreeCwd].filter((p): p is string => !!p);
+    const folders = engine.mirror.folders({ sessionId }).filter((p) =>
+      p === chat.cwd || p === content?.cwd || worktrees.includes(p));
+    return { folders: [...new Set(folders)], worktrees: [...new Set(worktrees)] };
+  };
+  const first = paths();
+  if (!first) throw new Error("Session not found on this machine");
+  let revision = engine.mirror.revisionOf(sessionId);
+  return { cwd, ...first, changed: () => {
+    const next = engine.mirror.revisionOf(sessionId);
+    if (next === revision) return false;
+    if (JSON.stringify(paths()) !== JSON.stringify(first)) return true;
+    revision = next;
+    return false;
+  } };
+}
 /** Answers one request, whichever way it came in: local HTTP or the relay. */
 export type HostRpc = (
   input: Record<string, unknown>,
@@ -355,7 +388,7 @@ export function createHostRpc(
     /** Whether an answer from before a restart says something that isn't so any more. Then the step runs again. */
     stale: (result: unknown) => boolean = () => false,
   ): Promise<unknown> => {
-    const durable = about[0] !== "terminal.open";
+    const durable = about[0] !== "terminal.open" && about[0] !== "tunnel.open";
     const start = () => run().catch((error) => {
       if (!durable || !(error instanceof Error)) throw error;
       // A partial error could lose the path that tells trimError to hide it.
@@ -538,7 +571,7 @@ export function createHostRpc(
             ...(options.phones ? ["phones"] : []),
             ...(device.rights && engine.push.enabled ? ["push"] : []),
             "projects.clone",
-            ...(TERMINALS_WORK ? ["terminal"] : []),
+            ...(TERMINALS_WORK ? ["terminal", "sites"] : []),
           ],
         };
         break;
@@ -727,6 +760,39 @@ export function createHostRpc(
       case "projects.create":
         result = await once(device, [method, params.projectId], params.commandId, () => engine.sources.create(
           { folder: params.folder, name: params.name }, access ?? NO_LIMITS));
+        break;
+      case "sites.list":
+      case "tunnel.open":
+      case "tunnel.send": {
+        if (!TERMINALS_WORK) throw new Error("This computer can't share running sites");
+        const allowed = () => {
+          if (!caller.device()) throw new NotAllowed("This phone was removed");
+          const now = current();
+          now?.check(method, params);
+          return now;
+        };
+        if (method === "tunnel.send") {
+          result = await engine.tunnels.send(device.id, params.id, params.seq, params.frames, allowed);
+          break;
+        }
+        const { projectId, sessionId, port } = params;
+        if (typeof projectId !== "string") throw new Error("Invalid project");
+        if (projectId.startsWith("node:")) throw new Error("This project runs on another computer");
+        const place = sitePlace(engine, projectId, sessionId);
+        if (method === "sites.list") {
+          result = await engine.tunnels.list(place, allowed);
+        } else {
+          if (params.commandId === undefined) throw new Error("Invalid request");
+          result = await once(device, [method, projectId, sessionId, port], params.commandId,
+            () => engine.tunnels.open(device.id, place, port, allowed));
+        }
+        break;
+      }
+      case "tunnel.read":
+        result = await engine.tunnels.read(device.id, params.id, params.from, params.timeoutMs, current, signal);
+        break;
+      case "tunnel.close":
+        result = engine.tunnels.close(device.id, params.id);
         break;
       case "terminal.open": {
         const project = engine.store.project(String(params.projectId ?? ""));

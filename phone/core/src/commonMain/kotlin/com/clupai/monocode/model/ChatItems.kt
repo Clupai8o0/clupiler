@@ -68,7 +68,7 @@ val RemoteAttachment.messageKind: MessageFileKind
         else -> MessageFileKind.File
     }
 
-private val site = Regex("""https?://(?:[^\s/?#@]*@)?(\[[a-f0-9:.]+\]|[^\s/@:?#\[\]\\]+)(?::\d+)?(?:[/?#]\S*)?""",
+private val site = Regex("""https?://(?:[^\s/?#@]*@)?(\[[a-f0-9:.]+\]|[^\s/@:?#\[\]\\]+)(?::(\d+))?([/?#]\S*)?""",
     RegexOption.IGNORE_CASE)
 
 private fun webHost(url: String) = site.matchEntire(url)?.groupValues?.get(1)
@@ -77,6 +77,22 @@ fun isSite(text: String): Boolean = webHost(text) != null
 
 /** A site that only the computer itself can open. */
 fun localSite(url: String): Boolean = webHost(address(url))?.let(::isLocal) ?: false
+
+internal fun liveAddress(url: String): Pair<Int, String>?
+{
+    val text = address(url)
+    if (!text.startsWith("http://", true)) {
+        return null
+    }
+    val (host, number, path) = site.matchEntire(text)?.destructured ?: return null
+    val port = number.toIntOrNull() ?: return null
+    if (port !in 1024..65535 || !isLocal(host) || !text.startsWith("http://$host:", true)) {
+        return null
+    }
+    return port to "http://localhost:$port$path"
+}
+
+fun livePort(url: String): Int? = liveAddress(url)?.first
 
 /** Markdown can write an address with its spaces, inside <>. */
 private fun address(url: String) = url.trim().replace(" ", "%20")

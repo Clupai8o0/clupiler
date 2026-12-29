@@ -1,0 +1,95 @@
+# Open the demo site from a message and from Files and links.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      id: "chat-row-sess-mockup"
+    timeout: 60000
+# Clear of the tab bar, which would take the tap.
+- scroll
+- tapOn:
+    id: "chat-row-sess-mockup"
+- extendedWaitUntil:
+    visible:
+      id: "chat-files"
+    timeout: 5000
+# Send a message with the local address so it is its own tappable link bubble, then open it live.
+- tapOn:
+    id: "composer"
+- inputText: "http://localhost:5173"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible: "http://localhost:5173"
+    timeout: 5000
+- tapOn: "http://localhost:5173"
+- extendedWaitUntil:
+    visible:
+      id: "live-page"
+    timeout: 5000
+- extendedWaitUntil:
+    visible: "(?s).*The garden.*"
+    timeout: 10000
+- assertVisible: "(?s).*localhost:5173.*"
+- assertVisible:
+    id: "live-reload"
+- takeScreenshot: live-site-message
+- tapOn:
+    id: "live-reload"
+- extendedWaitUntil:
+    visible: "(?s).*The garden.*"
+    timeout: 10000
+- tapOn:
+    id: "live-close"
+- extendedWaitUntil:
+    notVisible:
+      id: "live-page"
+    timeout: 5000
+# Now open the running site from "Files and links".
+- tapOn:
+    id: "chat-files"
+- extendedWaitUntil:
+    visible: "Running now"
+    timeout: 5000
+- assertVisible:
+    id: "site-5173"
+- assertNotVisible:
+    id: "item-localhost:5173"
+- takeScreenshot: live-site-list
+- tapOn:
+    id: "site-5173"
+- extendedWaitUntil:
+    visible:
+      id: "live-page"
+    timeout: 5000
+- extendedWaitUntil:
+    visible: "(?s).*The garden.*"
+    timeout: 10000
+- takeScreenshot: live-site-from-list
+# A phone without a back button closes it with the cross.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: "live-close"
+- extendedWaitUntil:
+    notVisible:
+      id: "live-page"
+    timeout: 5000
+- extendedWaitUntil:
+    visible:
+      id: "site-5173"
+    timeout: 5000

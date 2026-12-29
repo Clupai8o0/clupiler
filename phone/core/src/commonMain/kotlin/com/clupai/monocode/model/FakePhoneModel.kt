@@ -306,7 +306,7 @@ class FakePhoneModel(
             protocolVersion = 1,
             environmentId = "env-vivo",
             name = "vivobook",
-            capabilities = listOf("files.asset", "attachments.read", "attachments.files"),
+            capabilities = listOf("files.asset", "attachments.read", "attachments.files", "sites"),
         ),
     )
     private val _link = MutableStateFlow(initialLink)
@@ -1059,6 +1059,14 @@ class FakePhoneModel(
 
     override fun files(machineId: String, projectId: String, cwd: String?, sessionId: String?): FilesModel? =
         FilesModel(demoMachine, demoScope, WorkFolder(projectId, cwd), sessionId, FileCache(demoRoot))
+
+    private val live by lazy { LiveSites(demoScope) }
+
+    override fun sites(projectId: String, sessionId: String?): SiteList? =
+        if (projectId.startsWith("node:")) null else SiteList(demoMachine, demoScope, projectId, sessionId)
+
+    override fun openSite(projectId: String, sessionId: String?, url: String): LivePage? =
+        if (projectId.startsWith("node:")) null else live.open(demoMachine, "demo", projectId, sessionId, url)
 
     override fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel? =
         TerminalModel(demoMachine, demoScope, WorkFolder(projectId, cwd), awake, ::showNotice)

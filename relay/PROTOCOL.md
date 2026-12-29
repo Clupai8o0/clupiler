@@ -153,14 +153,14 @@ Every phone can read chats. The rest are rights, set when the code is made and c
 | `chat` | send messages, answer approvals, start chats |
 | `files` | open files |
 | `edit` | change files, commit, push, delete chats |
-| `full` | all of the above, plus add, clone and create projects, and terminals |
+| `full` | all of the above, plus add, clone and create projects, terminals and running sites |
 | `clients` | see this machine's client projects. `full` doesn't include it |
 
 Client projects are those under `~/Documents/projects/upwork`. Without `clients` they are not there for the phone, whatever it asks.
 `phones.allow {id, clients}` switches it, and `phones.allow {id, allow}` leaves it as it is. Switching it off also closes the phone's connection (4408), so an answer still on its way stops; the phone connects again. A folder hidden by hand stays hidden with it too. Each machine has its own switch: a code passed on (section 8) never has it, and a
 Clupiler window shares client chats only with the engine on its own computer.
 
-Taking `full` away, or removing the phone, ends its terminals and running copies.
+Taking `full` away, or removing the phone, ends its terminals, tunnels and running copies.
 
 With `chat`, `commands.dispatch` accepts `sendQueued {sessionId, messageId, commandId}` to send now or run next, and
 `moveQueued {sessionId, messageId, commandId}` to move up one place in the engine or Mac window's current queue.
@@ -175,6 +175,24 @@ gets `{}` without typing again.
 
 `git.index` answers a `stamp`, and `git.action` with `commitAll` takes it as `stamp`. If the branch or a file changed in
 between, nothing is committed.
+
+### Running sites
+
+With `full` and the `sites` capability (macOS and Linux), a phone can carry TCP over the same sealed requests.
+
+- `sites.list {projectId, sessionId?}` gives `{sites: [{port, name, folder}]}`, up to 32 local listeners on ports
+  1024 and above in this project, its worktrees or the chat's folders.
+- `tunnel.open {commandId, projectId, sessionId?, port}` gives `{id, ports}`. The same command opens once.
+  Bind the requested port and up to 15 others on phone loopback. Each new connection is checked again.
+- `tunnel.send {id, seq, frames}` gives `{}`. Start at 1. Retry a lost answer with the same number and frames.
+- `tunnel.read {id, from, timeoutMs}` waits up to 25 s for `{next, frames}`. Start at 0. Passing `next` confirms
+  the frames. Until then the same position returns the same batch. One read and one send at a time.
+- `tunnel.close {id}` ends it. Reads and sends for a gone tunnel report `ended: true`. Three tunnels per phone,
+  oldest unused first to go. Hiding the project or 90 s without a call ends one too.
+
+A frame names a connection `c` chosen by the phone. It may add `open: port`, `data` (base64), `end: true` (half
+close), `close: true` (reset), or `got` (bytes written, giving that much credit back). Up to 128 connections per
+tunnel, 512 KiB uncredited per connection in each direction and 512 KiB of data per read before encoding.
 
 ## 8. One scan for several machines
 

@@ -156,6 +156,8 @@ interface PhoneModel
      */
     fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel?
     fun files(machineId: String, projectId: String, cwd: String?, sessionId: String?): FilesModel?
+    fun sites(projectId: String, sessionId: String?): SiteList?
+    fun openSite(projectId: String, sessionId: String?, url: String): LivePage?
     fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel?
     fun newProject(machineId: String): NewProjectModel?
 

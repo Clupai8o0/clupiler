@@ -73,6 +73,11 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "terminal.write": "full",
   "terminal.resize": "full",
   "terminal.close": "full",
+  "sites.list": "full",
+  "tunnel.open": "full",
+  "tunnel.send": "full",
+  "tunnel.read": "full",
+  "tunnel.close": "full",
 
   // The computer itself: its keys, settings and phones.
   "secrets.list": "never",
@@ -111,7 +116,7 @@ const WHAT: Record<Method, string> = {
 /** Capabilities a phone would only be refused. */
 const COMPUTER_ONLY = new Set(["accounts", "secrets", "settings", "workspace.run", "phones"]);
 /** And these unless it has full control. */
-const FULL_ONLY = new Set(["projects.browse", "projects.clone", "terminal"]);
+const FULL_ONLY = new Set(["projects.browse", "projects.clone", "terminal", "sites"]);
 /** Also the answer for a hidden one, so guessing doesn't show where those are. */
 const NO_FOLDER = "Folder not found on this machine";
 
@@ -131,6 +136,12 @@ function spelling(path: string): string {
 
 function within(path: string, folder: string): boolean {
   return path === folder || path.startsWith(`${folder}/`);
+}
+
+export function inFolder(path: string, folder: string): boolean {
+  // On Unix a backslash is part of the name. It cannot confer access to a sibling.
+  const key = (value: string) => FOLDS_CASE ? value.normalize("NFC").toLowerCase() : value;
+  return within(key(path), key(folder).replace(/\/+$/, ""));
 }
 
 /** A window may share a folder the way a shell writes it. */

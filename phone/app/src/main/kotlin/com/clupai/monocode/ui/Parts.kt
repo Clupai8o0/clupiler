@@ -313,10 +313,10 @@ fun IconTap(
 }
 
 @Composable
-fun CloseButton(onClick: () -> Unit, enabled: Boolean = true)
+fun CloseButton(onClick: () -> Unit, enabled: Boolean = true, tag: String = "close")
 {
     Box(
-        Modifier.size(48.dp).testTag("close").tap(enabled = enabled, onClick = onClick)
+        Modifier.size(48.dp).testTag(tag).tap(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = "Close" },
         contentAlignment = Alignment.Center,
     ) {
