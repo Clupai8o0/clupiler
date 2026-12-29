@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { readFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -159,6 +159,69 @@ it("passes the private OpenRouter key only to OpenCode catalog and session comma
   }
 });
 
+it("masks credentials from the OpenCode child's data folder on stdout and its server port", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-opencode-child-"));
+  const file = join(directory, "opencode.cjs");
+  const data = join(directory, "data");
+  const backend = new HostChildBackend({}, directory, () => ({ XDG_DATA_HOME: data }), "fixture-router");
+  const lines: string[] = [];
+  const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  try {
+    vi.stubEnv("XDG_DATA_HOME", directory);
+    vi.stubEnv("XDG_CONFIG_HOME", directory);
+    mkdirSync(join(directory, "opencode"));
+    writeFileSync(join(directory, "opencode", "opencode.json"), '{"provider":{"local":{"name":"Home"}}}');
+    expect(await backend.invoke("opencode_state")).toMatchObject({ names: { local: "Home" } });
+    mkdirSync(join(data, "opencode"), { recursive: true });
+    writeFileSync(join(data, "opencode", "auth.json"), JSON.stringify({
+      local: { type: "api", key: "fixture-credential" },
+      second: { type: "api", key: "x.y" },
+      numeric: { type: "api", key: "1" },
+    }));
+    writeFileSync(file, `
+      const path = require("node:path").join(process.env.XDG_DATA_HOME, "opencode", "auth.json");
+      const { local, second } = require(path);
+      const server = require("node:http").createServer((req, res) => {
+        if (req.url === "/denied") {
+          res.writeHead(401);
+          res.end("abcfixture-credential-next fixture-credential abc abc1 _abc éabc xy");
+          return;
+        }
+        const text = [local.key, second.key, process.env.OPENROUTER_API_KEY, "xay"].join(" ");
+        res.end(JSON.stringify({ text, providerID: "local-x.y", modelID: "fixture-router-small" }));
+      });
+      server.listen(Number(process.argv[3].slice(7)), "127.0.0.1", () => {
+        console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
+        console.log(local.key);
+      });
+    `);
+    const port = await backend.invoke<number>("harness_free_port");
+    await backend.invoke("harness_spawn", {
+      sessionId: "opencode", binaryProvider: "opencode", command: file, cwd: directory,
+      args: ["serve", `--port=${port}`],
+    });
+    await vi.waitFor(() => expect(lines).toEqual([
+      `opencode server listening on http://127.0.0.1:${port}`, "[redacted]",
+    ]));
+    expect(await backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/`, method: "GET" }))
+      .toEqual({
+        status: 200,
+        body: '{"text":"[redacted] [redacted] [redacted] xay","providerID":"local-x.y","modelID":"fixture-router-small"}',
+      });
+    writeFileSync(join(data, "opencode", "auth.json"), JSON.stringify({
+      local: { type: "api", key: "fixture-credential-next" },
+      oauth: { type: "oauth", access: "abc", refresh: "xy" },
+    }));
+    expect(await backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/denied`, method: "GET" }))
+      .toEqual({ status: 401, body: "abc[redacted] [redacted] [redacted] abc1 _abc éabc xy" });
+  } finally {
+    vi.unstubAllEnvs();
+    unlisten();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("resolves every provider and runs only allowed provider commands", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-catalog-test-"));
   const file = join(directory, "provider.cjs");
@@ -297,6 +360,61 @@ it("bridges OpenCode HTTP and event streams on loopback", async () => {
     await backend.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("refreshes v2 credentials only for errors and delivers masked frames in order", async () => {
+  const key = 'long"\\key';
+  const frame = {
+    providerID: key, sessionID: "abc", messageID: "abc", partID: "abc", _tag: "abc",
+    error: { status: { abc: [key, "abc east"] }, responseBody: JSON.stringify([key]) },
+  };
+  const clean = '{ "error": null, "text": "abc" }';
+  const unchanged = '{ "error": {"providerID":"abc", "abc": 1} }';
+  const failed = '{ "error": "abc" }';
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    if (request.url === "/api/event") {
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      for (const item of [clean, JSON.stringify(frame), clean, '{"error":"rotated"}', unchanged, failed]) {
+        response.write(`data: ${item}\n\n`);
+      }
+      response.end();
+      return;
+    }
+    requests.push(`${request.url} ${request.headers.authorization}`);
+    if (requests.length === 4) {
+      response.writeHead(503);
+    }
+    const value = { key: requests.length === 2 ? "rotated" : key, access: "abc", metadata: { region: "east" } };
+    response.end(JSON.stringify({ data: [{ value }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const backend = new HostChildBackend();
+  const events: string[] = [];
+  const unlisten = await backend.listen<{ data: string }>("harness-sse", ({ payload }) => events.push(payload.data));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("No server address");
+    }
+    await backend.invoke("harness_sse_open", {
+      sessionId: "fixture", url: `http://127.0.0.1:${address.port}/api/event`,
+      headers: { Authorization: "Bearer fixture" },
+    });
+    await vi.waitFor(() => expect(events).toHaveLength(6));
+    expect(requests).toEqual(Array(4).fill("/api/credential Bearer fixture"));
+    expect(events).toEqual([
+      clean,
+      JSON.stringify({
+        ...frame, error: { status: { abc: ["[redacted]", "[redacted] east"] }, responseBody: '["[redacted]"]' },
+      }),
+      clean, '{"error":"[redacted]"}', unchanged, failed,
+    ]);
+  } finally {
+    unlisten();
+    await backend.close();
+    server.close();
   }
 });
 

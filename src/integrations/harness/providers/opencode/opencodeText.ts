@@ -4,6 +4,7 @@ import {
   execChild,
   freeHarnessPort,
   killChild,
+  openCodeStamp,
   resolveOpenCodeBinary,
   spawnChild,
   unwatchChild,
@@ -34,6 +35,8 @@ const SERVER_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 45_000;
 
 type LiveText = {
+  /** OpenCode 1 only: the keys and settings its server started with. */
+  stamp?: string;
   client: OpenCodeClient;
   sessionId: string;
   cwd: string;
@@ -145,7 +148,8 @@ async function ensureLive(
     live &&
     live.cwd === cwd &&
     sameModel(live.model, model) &&
-    live.modelSettingsKey === settingsKey
+    live.modelSettingsKey === settingsKey &&
+    (!live.stamp || live.stamp === (await openCodeStamp()))
   )
     return live;
   if (live) await dropLive();
@@ -172,6 +176,7 @@ async function startLive(
       ? await resolveOpenCodeV2Service(path, cwd)
       : undefined;
   serverUrl = service?.url ?? "";
+  const stamp = generation === "v1" ? await openCodeStamp() : undefined;
   if (generation === "v1") {
     watchChild(
       TEXT_CHILD_ID,
@@ -214,6 +219,7 @@ async function startLive(
       permission: [{ permission: "*", pattern: "*", action: "deny" }],
     });
     const session: LiveText = {
+      stamp,
       client,
       sessionId: created.id,
       cwd,

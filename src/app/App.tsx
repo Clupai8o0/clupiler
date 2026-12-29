@@ -1028,6 +1028,7 @@ import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
 import { requestTranscriptJump } from "../features/sessions/model/transcriptJump";
 import type { SettingsAnchor } from "../features/settings/ui/SettingsView";
 import { usePreferenceValue } from "../features/settings/hooks/usePreferenceValue";
+import { OPEN_MODEL_PROVIDERS_EVENT } from "../features/providers/model/modelProviders";
 import { OPEN_PROJECT_SETTINGS_EVENT } from "../features/projects/model/projectSettingsOpen";
 import {
   OPEN_CONNECTIONS_EVENT,
@@ -16361,6 +16362,13 @@ function Workspace({
     window.addEventListener("monocode:open-mcp-settings", onOpenMcp);
     return () =>
       window.removeEventListener("monocode:open-mcp-settings", onOpenMcp);
+  }, [openSettings]);
+
+  useEffect(() => {
+    const onOpenProviders = () => openSettings("model-providers");
+    window.addEventListener(OPEN_MODEL_PROVIDERS_EVENT, onOpenProviders);
+    return () =>
+      window.removeEventListener(OPEN_MODEL_PROVIDERS_EVENT, onOpenProviders);
   }, [openSettings]);
 
   const onOpenNotificationSettings = useCallback(

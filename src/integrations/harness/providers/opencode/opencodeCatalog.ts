@@ -1,11 +1,16 @@
 import { homeDir } from "../../../../platform/tauri/fs";
 import {
+  modelsFor,
   setHarnessModels,
   type AgentModel,
   type ModelSetting,
   type ModelSettingChoice,
 } from "../../../../features/sessions/model/models";
-import { execChild, resolveOpenCodeBinary } from "../../core/child";
+import {
+  execChild,
+  readOpenCodeState,
+  resolveOpenCodeBinary,
+} from "../../core/child";
 import { OpenCodeClient } from "./opencodeClient";
 import { resolveOpenCodeV2Service } from "./opencodeService";
 import {
@@ -63,6 +68,21 @@ export function refreshOpenCodeCatalog(): Promise<void> {
   return inflight;
 }
 
+/** The models after a provider came or went. A look that is already under way
+ * may have started before that, so it is waited out first. */
+export async function reloadOpenCodeCatalog(): Promise<void> {
+  await inflight;
+  await refreshOpenCodeCatalog();
+}
+
+/** Take a provider's models out at once, ahead of the next look. */
+export function dropOpenCodeProviderModels(providerId: string): void {
+  setHarnessModels(
+    "opencode",
+    modelsFor("opencode").filter((model) => model.provider?.id !== providerId),
+  );
+}
+
 export async function discoverOpenCodeModels(
   workingDirectory?: string,
 ): Promise<AgentModel[]> {
@@ -82,6 +102,13 @@ export async function discoverOpenCodeModels(
     "opencode",
   );
   const parsed = parseModelsCliOutput(modelsOut);
+  // The list names a provider only by its id.
+  const { names } = await readOpenCodeState().catch(() => ({
+    names: {} as Record<string, string>,
+  }));
+  for (const provider of parsed.providers.values()) {
+    provider.name = names[provider.id] ?? provider.name;
+  }
   let agents: OpenCodeAgent[] = [];
   try {
     const agentsOut = await execChild(path, ["agent", "list"], cwd, "opencode");

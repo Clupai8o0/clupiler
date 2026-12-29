@@ -48,6 +48,17 @@ import {
   updateMono,
 } from "../../monos/model/mono";
 
+vi.mock("../../../integrations/harness/providers/opencode/opencodeProviders", async (original) => ({
+  ...(await original<object>()),
+  // The Providers page lists what an installed OpenCode says.
+  OpenCodeProviders: {
+    open: async () => ({
+      list: async () => [],
+      endpoints: async () => [],
+      close: async () => undefined,
+    }),
+  },
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => undefined),
   convertFileSrc: (path: string) => path,

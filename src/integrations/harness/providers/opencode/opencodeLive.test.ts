@@ -8,6 +8,8 @@ let onSseEvent: ((event: Record<string, unknown>) => void) | undefined;
 let onSseEnd: ((error?: string) => void) | undefined;
 let sessionMessages: unknown[] = [];
 let openCodeVersion = "opencode 1.14.19";
+/** Changes when a provider was added or removed. */
+let stamp: string | undefined = "first";
 /** v2 inbox ids handed out, in order, by the prompt and compact routes. */
 let admittedIds: Record<string, string[]> = {};
 /** Runs before an admission response returns, as a fast server would. */
@@ -98,6 +100,7 @@ vi.mock("../../core/child", () => ({
   freeHarnessPort: async () => 4096,
   harnessHttp,
   killChild,
+  openCodeStamp: async () => stamp,
   openHarnessSse: async () => undefined,
   resolveOpenCodeBinary: async () => ({ path: "/fake/opencode" }),
   spawnChild,
@@ -204,6 +207,7 @@ beforeEach(() => {
   onSseEnd = undefined;
   sessionMessages = [];
   openCodeVersion = "opencode 1.14.19";
+  stamp = "first";
   admittedIds = {};
   onAdmit = undefined;
   v2SessionDirectory = "/repo";
@@ -231,6 +235,36 @@ it("reports when OpenCode accepts a turn", async () => {
   idle();
   await done;
   expect(onAccepted).toHaveBeenCalledOnce();
+});
+
+it("starts a fresh 1.x server, and keeps the chat, once a provider was added", async () => {
+  const events: HarnessEvent[] = [];
+  const next = async () => {
+    harnessHttp.mockClear();
+    const { done } = await startTurn(events);
+    idle();
+    await done;
+  };
+  await next();
+  await next();
+  expect(spawnChild).toHaveBeenCalledOnce();
+
+  stamp = "second";
+  await next();
+  expect(killChild).toHaveBeenCalledWith("opencode-live");
+  expect(spawnChild).toHaveBeenCalledTimes(2);
+  expect(
+    harnessHttp.mock.calls.some(
+      ([input]) =>
+        input.method === "GET" && new URL(input.url).pathname === "/session/session_1",
+    ),
+  ).toBe(true);
+  expect(events.some((event) => event.type === "session.ended")).toBe(false);
+
+  // An unreadable store is no reason to restart.
+  stamp = undefined;
+  await next();
+  expect(spawnChild).toHaveBeenCalledTimes(2);
 });
 
 it("ends a 1.x turn on session.status, not the deprecated session.idle", async () => {

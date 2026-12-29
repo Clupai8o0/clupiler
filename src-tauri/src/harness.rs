@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::dirs_home;
 use crate::fs::expand_home;
+use crate::opencode_store::redact_error;
 use crate::passwd_identity;
 
 const STDOUT_EVENT: &str = "harness-stdout";
@@ -1349,14 +1350,16 @@ pub async fn harness_http(
             Some(payload) => request.send_string(&payload),
             None => request.call(),
         };
-        match result {
-            Ok(response) => read_http_response(response),
+        let mut reply = match result {
+            Ok(response) => read_http_response(response)?,
             Err(ureq::Error::Status(status, response)) => {
                 let body = response.into_string().unwrap_or_default();
-                Ok(HarnessHttpResponse { status, body })
+                HarnessHttpResponse { status, body }
             }
-            Err(error) => Err(format!("OpenCode HTTP failed: {error}")),
-        }
+            Err(error) => return Err(format!("OpenCode HTTP failed: {error}")),
+        };
+        reply.body = redact_error(reply.body, reply.status, &url, headers.as_ref());
+        Ok(reply)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1394,7 +1397,6 @@ pub fn harness_sse_open(
         }
         let result = request.call();
         if stop.load(Ordering::SeqCst) {
-            emit_sse_end(&app, &session_id, None);
             return;
         }
         match result {
@@ -1402,7 +1404,11 @@ pub fn harness_sse_open(
                 let reader = BufReader::new(response.into_reader());
                 let events_app = app.clone();
                 let events_id = session_id.clone();
+                let cancelled = Arc::clone(&stop);
                 let (tx, drained) = spawn_output_batcher(move |events| {
+                    if cancelled.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let _ = events_app.emit(
                         SSE_EVENT,
                         HarnessSseBatch {
@@ -1412,11 +1418,16 @@ pub fn harness_sse_open(
                     );
                 });
                 read_sse(reader, &stop, |data| {
-                    let _ = tx.send(data);
+                    let data = redact_error(data, 200, &url, headers.as_ref());
+                    if !stop.load(Ordering::SeqCst) {
+                        let _ = tx.send(data);
+                    }
                 });
                 drop(tx);
                 let _ = drained.recv();
-                emit_sse_end(&app, &session_id, None);
+                if !stop.load(Ordering::SeqCst) {
+                    emit_sse_end(&app, &session_id, None);
+                }
             }
             Err(error) => {
                 emit_sse_end(
@@ -1482,13 +1493,13 @@ fn emit_sse_end(app: &AppHandle, session_id: &str, error: Option<String>) {
     );
 }
 
-fn assert_loopback(url: &str) -> Result<(), String> {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("http://127.0.0.1:")
-        || lower.starts_with("http://127.0.0.1/")
-        || lower.starts_with("http://localhost:")
-        || lower.starts_with("http://localhost/")
-    {
+pub(crate) fn assert_loopback(url: &str) -> Result<(), String> {
+    if url::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+            && url.username().is_empty()
+            && url.password().is_none()
+    }) {
         return Ok(());
     }
     Err("OpenCode HTTP is limited to localhost".into())

@@ -669,3 +669,58 @@ export function execChild(
     binaryPath,
   });
 }
+
+export type OpenCodeState = {
+  /** Changes when a running OpenCode server holds stale keys or settings. */
+  stamp: string;
+  /** Names the user gave providers in their OpenCode settings, by id. */
+  names: Record<string, string>;
+};
+
+export function readOpenCodeState(): Promise<OpenCodeState> {
+  return invoke("opencode_state");
+}
+
+/** Undefined when OpenCode's files can't be read: nothing to compare then. */
+export async function openCodeStamp(): Promise<string | undefined> {
+  try {
+    return (await readOpenCodeState()).stamp;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Text of the global `opencode.json` and `opencode.jsonc`, null when missing. */
+export type OpenCodeConfigFiles = { json: string | null; jsonc: string | null };
+
+export function readOpenCodeConfig(): Promise<OpenCodeConfigFiles> {
+  return invoke("opencode_config_read");
+}
+
+/** False when the file no longer holds `expected`; nothing is written then. */
+export function writeOpenCodeConfig(
+  file: keyof OpenCodeConfigFiles,
+  expected: string | null,
+  text: string,
+): Promise<boolean> {
+  return invoke("opencode_config_write", { file, expected, text });
+}
+
+/** A local GET whose reply can hold keys: only the fields named in `keep`
+ * ever reach this side. */
+export function harnessHttpPick(input: {
+  url: string;
+  headers?: Record<string, string>;
+  keep: string[];
+  timeoutMs?: number;
+}): Promise<{ status: number; body: string }> {
+  return invoke("harness_http_pick", input);
+}
+
+/** Model ids an OpenAI-compatible address offers. */
+export function readEndpointModels(
+  url: string,
+  key?: string,
+): Promise<{ status: number; models: string[] }> {
+  return invoke("endpoint_models", { url, key: key?.trim() || null });
+}

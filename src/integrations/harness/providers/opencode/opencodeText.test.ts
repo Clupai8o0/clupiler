@@ -35,6 +35,7 @@ vi.mock("../../core/child", () => ({
   freeHarnessPort: async () => 4096,
   harnessHttp,
   killChild: async () => undefined,
+  openCodeStamp: async () => "first",
   openHarnessSse: async () => undefined,
   resolveOpenCodeBinary: async () => ({ path: "/fake/opencode" }),
   spawnChild: async () => {

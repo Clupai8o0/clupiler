@@ -636,6 +636,7 @@ describe("settings navigation", () => {
       "worktrees",
       "archive",
       "providers",
+      "model-providers",
       "models",
       "monos",
       "skills",

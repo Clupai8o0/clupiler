@@ -1403,6 +1403,15 @@ describe("headless session ownership", () => {
     expect(store.session(id).status).toBe("running");
   });
 
+  it("refuses an outside agent everywhere while the policy file is broken", async () => {
+    const { engine, policyPath, provider, store, id } = setup("grok");
+    writeFileSync(policyPath, "{ not json");
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Hello" });
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(store.session(id).session.blocks.at(-1)?.role).toBe("system");
+  });
+
   it("rechecks an active lead when its project becomes restricted", async () => {
     const { engine, project, policyPath, id } = setup("grok", true);
     await engine.control.beforeTurn(id, "Coordinate");

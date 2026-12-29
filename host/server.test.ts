@@ -27,8 +27,11 @@ const modelProbe = vi.hoisted(() => vi.fn());
 vi.mock("../src/integrations/harness/providers/codex/codexCatalog", () => ({
   discoverCodexModels: modelProbe,
 }));
+vi.mock("../src/integrations/harness/providers/opencode/opencodeCatalog", () => ({
+  discoverOpenCodeModels: modelProbe,
+}));
 // Catalog tests point the host at a stand-in provider CLI.
-const binaries: { codex?: string } = {};
+const binaries: { codex?: string; opencode?: string } = {};
 configureChildBackend(new HostChildBackend(binaries));
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -675,6 +678,35 @@ describe("remote host API", () => {
     expect(await list()).toEqual([{ id: "codex:old", name: "Old" }]);
     binaries.codex = join(s.directory, "codex-2");
     expect(await list()).toEqual([{ id: "codex:new", name: "New" }]);
+    expect(modelProbe).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ["the whole list", {}],
+    ["OpenCode alone", { harness: "opencode" }],
+  ])("offers a provider added to OpenCode at once when asked for %s", async (_name, ask) => {
+    const s = await setup(["opencode"]);
+    binaries.opencode = join(s.directory, "opencode-cli");
+    writeFileSync(binaries.opencode, "");
+    vi.stubEnv("XDG_DATA_HOME", s.directory);
+    vi.stubEnv("XDG_CONFIG_HOME", s.directory);
+    cleanups.push(async () => {
+      delete binaries.opencode;
+      vi.unstubAllEnvs();
+    });
+    modelProbe.mockReset();
+    modelProbe.mockResolvedValueOnce([{ id: "opencode:opencode/free", name: "Free" }]);
+    modelProbe.mockResolvedValueOnce([{ id: "opencode:groq/fast", name: "Fast" }]);
+    const list = async () =>
+      (await s.call("models.list", { projectId: s.project.id, ...ask })).value.result
+        .models.opencode;
+    expect(await list()).toEqual([{ id: "opencode:opencode/free", name: "Free" }]);
+    expect(await list()).toEqual([{ id: "opencode:opencode/free", name: "Free" }]);
+    mkdirSync(join(s.directory, "opencode"));
+    writeFileSync(
+      join(s.directory, "opencode", "auth.json"),
+      JSON.stringify({ groq: { type: "api", key: "test-key" } }),
+    );
+    expect(await list()).toEqual([{ id: "opencode:groq/fast", name: "Fast" }]);
     expect(modelProbe).toHaveBeenCalledTimes(2);
   });
   it("re-probes models once the catalog is five minutes old", async () => {

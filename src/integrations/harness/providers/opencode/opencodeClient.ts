@@ -5,6 +5,7 @@ import {
   watchSse,
 } from "../../core/child";
 import {
+  OPENCODE_REQUEST_TIMEOUT_MS,
   asRecord,
   normalizeOpenCodeV2Event,
   rememberBounded,
@@ -625,7 +626,7 @@ export class OpenCodeClient {
       method,
       headers: this.headers(hasBody),
       body: hasBody ? JSON.stringify(opts?.body ?? {}) : undefined,
-      timeoutMs: opts?.timeoutMs,
+      timeoutMs: opts?.timeoutMs ?? OPENCODE_REQUEST_TIMEOUT_MS,
     });
     if (response.status === 204 || response.body.trim() === "") {
       if (response.status >= 400) {

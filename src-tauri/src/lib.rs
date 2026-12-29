@@ -17,6 +17,7 @@ mod cost_report;
 mod cursor_store;
 mod cursor_usage;
 mod default_app;
+mod opencode_store;
 mod openrouter_usage;
 mod devin_config;
 mod devin_usage;
@@ -645,6 +646,11 @@ pub fn run() {
             harness::harness_kill,
             harness::harness_kill_all,
             harness::harness_http,
+            opencode_store::harness_http_pick,
+            opencode_store::endpoint_models,
+            opencode_store::opencode_config_read,
+            opencode_store::opencode_config_write,
+            opencode_store::opencode_state,
             harness::harness_sse_open,
             harness::harness_sse_close,
             harness::harness_exec,

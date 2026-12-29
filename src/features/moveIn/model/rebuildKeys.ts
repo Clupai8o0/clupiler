@@ -225,6 +225,7 @@ export const REBUILD_KEYS = [
   "monocode:open-connections",
   "monocode:open-link",
   "monocode:open-mcp-settings",
+  "monocode:open-model-providers",
   "monocode:open-mono",
   "monocode:open-remote-project",
   "monocode:open-session",

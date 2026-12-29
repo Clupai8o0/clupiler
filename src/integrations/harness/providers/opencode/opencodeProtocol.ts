@@ -18,6 +18,11 @@ import type { HarnessEvent } from "../../core/types";
 export const MINIMUM_OPENCODE_VERSION = "1.14.19";
 export const MINIMUM_OPENCODE_V2_VERSION = "2.0.15";
 export const OPENCODE_SERVER_READY_PREFIX = "opencode server listening";
+/** How long one local request may take. The first time OpenCode 1 opens a
+ * folder with a settings directory it hasn't used before, it installs its own
+ * plugin package there, and can answer nothing at all until that is done:
+ * over 30 seconds on a busy computer. */
+export const OPENCODE_REQUEST_TIMEOUT_MS = 120_000;
 export const KNOWN_HIDDEN_AGENTS = new Set(["compaction", "summary", "title"]);
 
 export type OpenCodeApiGeneration = "v1" | "v2";

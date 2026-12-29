@@ -49,6 +49,7 @@ import { GradientBlurBackground } from "./GradientBlurBackground";
 import { McpSettings } from "./McpSettings";
 import { ModelRolesSettings, ProjectModelRoles } from "./ModelRolesSettings";
 import { AgentList } from "./AgentList";
+import { ModelProvidersPage } from "../../providers/ui/ModelProvidersPage";
 import { NotificationsPage } from "./NotificationsPage";
 import { ProjectsSettings } from "../../projects/ui/ProjectsSettings";
 import { ProjectNotificationCard } from "../../notifications/ui/ProjectNotificationSettings";
@@ -796,6 +797,7 @@ export function SettingsView({
                   )}
                 />
               ) : null}
+              {section === "model-providers" ? <ModelProvidersPage /> : null}
               {section === "worktrees" ? (
                 <WorktreesPage
                   cwd={cwd}

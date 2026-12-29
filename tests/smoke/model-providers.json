@@ -1,0 +1,80 @@
+{
+  "name": "model-providers",
+  "timeoutMs": 420000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "env": {
+    "XDG_DATA_HOME": "{{project}}-oc/data",
+    "XDG_CONFIG_HOME": "{{project}}-oc/config",
+    "XDG_STATE_HOME": "{{project}}-oc/state",
+    "XDG_CACHE_HOME": "{{project}}-oc/cache"
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "node", "name": "model-server", "script": "tests/fake-agent/model-server.mjs",
+      "args": ["18797", "sk-smoke-own-server-key"], "timeout": 10000 },
+    { "do": "waitFor", "text": "New session", "timeout": 20000 },
+    { "do": "click", "text": "Not now" },
+
+    { "do": "press", "key": "Meta+," },
+    { "do": "waitFor", "selector": "[data-settings-page=\"model-providers\"]", "timeout": 5000 },
+    { "do": "measure", "name": "providers-listed",
+      "action": { "do": "click", "selector": "[data-settings-page=\"model-providers\"]" },
+      "selector": "input[aria-label=\"Search providers\"]", "timeout": 120000 },
+    { "do": "snapshot", "name": "01-page" },
+
+    { "do": "type", "selector": "input[aria-label=\"Search providers\"]", "text": "groq" },
+    { "do": "click", "selector": "button[aria-label=\"Connect Groq\"]" },
+    { "do": "waitFor", "selector": "form[aria-label=\"Connect Groq\"] input[type=\"password\"]", "timeout": 3000 },
+    { "do": "type", "selector": "form[aria-label=\"Connect Groq\"] input[type=\"password\"]", "text": "gsk-smoke-groq-key" },
+    { "do": "snapshot", "name": "02-key-form" },
+    { "do": "measure", "name": "key-to-connected",
+      "action": { "do": "click", "selector": "form[aria-label=\"Connect Groq\"] button[type=\"submit\"]" },
+      "selector": "button[aria-label=\"Disconnect Groq\"]", "timeout": 120000 },
+
+    { "do": "click", "text": "Add a server" },
+    { "do": "waitFor", "selector": "form[aria-label=\"Add your own server\"]", "timeout": 3000 },
+    { "do": "type", "selector": "form[aria-label=\"Add your own server\"] input[placeholder=\"My server\"]", "text": "Smoke box" },
+    { "do": "type", "selector": "form[aria-label=\"Add your own server\"] input[placeholder^=\"https\"]", "text": "http://127.0.0.1:18797" },
+    { "do": "type", "selector": "form[aria-label=\"Add your own server\"] input[type=\"password\"]", "text": "sk-smoke-own-server-key" },
+    { "do": "click", "text": "Get models" },
+    { "do": "waitFor", "selector": "form[aria-label=\"Add your own server\"] textarea", "value": "small-1\nsmall-2", "timeout": 10000 },
+    { "do": "snapshot", "name": "03-own-server" },
+    { "do": "click", "selector": "form[aria-label=\"Add your own server\"] button[type=\"submit\"]" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Remove Smoke box\"]", "timeout": 30000 },
+    { "do": "waitFor", "text": "http://127.0.0.1:18797/v1 · 2 models", "timeout": 30000 },
+    { "do": "scroll", "selector": "#connected-providers", "to": "top" },
+    { "do": "snapshot", "name": "04-connected" },
+
+    { "do": "press", "key": "Escape" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 600 },
+    { "do": "click", "selector": "button[aria-keyshortcuts$=\".\"]" },
+    { "do": "waitFor", "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]", "timeout": 5000 },
+    { "do": "click", "text": "Model" },
+    { "do": "waitFor", "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"OpenCode\"]", "timeout": 5000 },
+    { "do": "click", "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"OpenCode\"]" },
+    { "do": "waitFor", "in": "[role=\"listbox\"][aria-label=\"Models\"]", "text": "Smoke box", "timeout": 10000 },
+    { "do": "expect", "in": "[role=\"listbox\"][aria-label=\"Models\"]", "text": "Groq" },
+    { "do": "snapshot", "name": "05-menu" },
+    { "do": "type", "selector": "input[aria-label=\"Search models\"]", "text": "small-1" },
+    { "do": "waitFor", "in": "[role=\"option\"]", "text": "small-1", "timeout": 5000 },
+    { "do": "click", "selector": "[role=\"option\"]" },
+    { "do": "press", "key": "Escape" },
+
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[write {{project}}/made.txt]]" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "All written.", "timeout": 60000 },
+    { "do": "file", "path": "{{project}}/made.txt", "equals": "made by your own server\n", "timeout": 5000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 15000 },
+    { "do": "snapshot", "name": "06-reply" },
+
+    { "do": "node", "name": "no-key-in-our-files", "script": "tests/smoke/model-providers-no-key.mjs",
+      "args": ["{{appData}}", "gsk-smoke-groq-key", "sk-smoke-own-server-key"], "timeout": 20000 },
+    { "do": "quit" }
+  ]
+}

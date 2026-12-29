@@ -48,6 +48,7 @@ export type SettingsSectionId =
   | "worktrees"
   | "archive"
   | "providers"
+  | "model-providers"
   | "models"
   | "monos"
   | "skills"
@@ -162,6 +163,14 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: "Sign in to your accounts and pick which agents you use.",
     keywords:
       "providers account sign in login model harness claude codex gemini cli default hooks",
+  },
+  {
+    id: "model-providers",
+    group: "agents",
+    label: "Providers",
+    description: "Connect the companies and servers your models come from.",
+    keywords:
+      "provider api key model endpoint openai compatible base url openrouter groq deepseek mistral ollama lm studio local opencode",
   },
   {
     id: "models",
@@ -772,6 +781,30 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "providers",
     label: "Keep idle agents ready",
     keywords: "memory ram cpu performance process warm park background",
+  },
+  {
+    id: "connected-providers",
+    section: "model-providers",
+    label: "Connected providers",
+    keywords: "api key disconnect sign out models opencode",
+  },
+  {
+    id: "local-models",
+    section: "model-providers",
+    label: "Models on this computer",
+    keywords: "ollama lm studio local offline",
+  },
+  {
+    id: "add-provider",
+    section: "model-providers",
+    label: "Add a provider",
+    keywords: "api key connect openrouter groq deepseek mistral together sign in",
+  },
+  {
+    id: "own-endpoint",
+    section: "model-providers",
+    label: "Your own server",
+    keywords: "endpoint base url address openai compatible vllm litellm gateway",
   },
   {
     id: "project-notifications",

@@ -43,6 +43,8 @@ import {
   getHarnessAvailabilitySnapshot,
 } from "../../../integrations/harness/core/availability";
 import { useModelSource, type ModelSource } from "./modelSource";
+import { RowWindow } from "./RowWindow";
+import { OPEN_MODEL_PROVIDERS_EVENT } from "../../providers/model/modelProviders";
 import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../model/session";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { LAYER } from "../../../shared/lib/layers";
@@ -516,6 +518,11 @@ export function ModelPicker({
     setRecentMenu(null);
     setSubmenu(null);
     if (restore) onCloseRef.current?.();
+  };
+
+  const openProviders = () => {
+    dismiss(false);
+    window.dispatchEvent(new Event(OPEN_MODEL_PROVIDERS_EVENT));
   };
 
   const togglePicker = () => {
@@ -1009,6 +1016,7 @@ export function ModelPicker({
           canContinue={canContinue}
           outText={outText}
           wallNote={pickerRules.note}
+          onProviders={source.id ? undefined : openProviders}
           busyPick={busyPick}
           onBusyPick={resolveBusyPick}
         />
@@ -1213,6 +1221,7 @@ export function ModelPicker({
               canContinue={canContinue}
               outText={outText}
               wallNote={pickerRules.note}
+              onProviders={source.id ? undefined : openProviders}
               busyPick={busyPick}
               onBusyPick={resolveBusyPick}
             />
@@ -1673,6 +1682,12 @@ function SelectPill({
   );
 }
 
+/** `h-8`, which every model row has. */
+const MODEL_ROW_HEIGHT = 32;
+/** Longer lists draw only the rows near the visible part. OpenRouter alone
+ * brings hundreds of models. */
+const DRAW_ALL_MODELS = 120;
+
 function ModelFlyout({
   anchor,
   side = "right",
@@ -1696,6 +1711,7 @@ function ModelFlyout({
   canContinue = false,
   outText = () => undefined,
   wallNote: hiddenNote = null,
+  onProviders,
   busyPick = null,
   onBusyPick = () => {},
 }: {
@@ -1724,6 +1740,8 @@ function ModelFlyout({
   outText?: (harness: HarnessId) => string | undefined;
   /** "Hidden here: Cursor (client project)". */
   wallNote?: string | null;
+  /** Opens Settings, Providers. Missing where that page is another computer's. */
+  onProviders?: () => void;
   /** A pick from another harness waiting on the running turn. */
   busyPick?: AgentModel | null;
   onBusyPick?: (whenBusy: "wait" | "stop" | null) => void;
@@ -1731,6 +1749,7 @@ function ModelFlyout({
   const source = useModelSource();
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const activeRef = useRef<HTMLButtonElement>(null);
+  const windowed = models.length > DRAW_ALL_MODELS;
   // Headings per harness unless every match is from the open tab's harness.
   const byHarness =
     searchingAll && models.some((item) => item.harness !== tab);
@@ -1741,8 +1760,8 @@ function ModelFlyout({
     tab !== "favorites" && !byHarness ? outText(tab) : undefined;
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+    if (!windowed) activeRef.current?.scrollIntoView({ block: "nearest" });
+  }, [active, windowed]);
 
   // The popover frame starts hidden until its layout effect measures the
   // anchor, and browsers silently drop focus() on a hidden element. React's
@@ -1779,6 +1798,111 @@ function ModelFlyout({
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.stopPropagation();
     }
+  };
+
+  const row = ({ item, index }: ModelGroup["models"][number]) => {
+    const selected = item.id === currentId;
+    const highlighted = index === active;
+    const favorited = favorites.includes(item.id);
+    const disabled = !source.available(item.harness);
+    // Favorites mix harnesses, so every row names its source.
+    // Provider first (OpenCode Go vs OpenCode), else harness.
+    const provenance =
+      item.provider?.name ?? HARNESS_TITLE[item.harness];
+    const continues =
+      canContinue &&
+      currentHarness !== undefined &&
+      item.harness !== currentHarness;
+    return (
+      <div
+        key={item.id}
+        className={`group flex h-8 items-center rounded-lg px-1 ${
+          disabled
+            ? "text-content/30"
+            : highlighted
+              ? "bg-selection text-content"
+              : "text-content hover:bg-content/5"
+        }`}
+        onMouseEnter={() => onActive(index)}
+      >
+        <button
+          ref={highlighted ? activeRef : undefined}
+          type="button"
+          role="option"
+          aria-selected={selected}
+          aria-posinset={windowed ? index + 1 : undefined}
+          aria-setsize={windowed ? models.length : undefined}
+          aria-label={
+            continues
+              ? `${item.name}, ${continueLabel(item.harness)}`
+              : `${item.name}, ${provenance}`
+          }
+          data-continue-in={continues ? item.harness : undefined}
+          disabled={disabled}
+          title={
+            disabled
+              ? harnessUnavailableHint(item.harness)
+              : undefined
+          }
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onPick(item)}
+          className="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-left text-[13px] disabled:cursor-not-allowed"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {item.name}
+          </span>
+        </button>
+        {continues ? (
+          <span className="max-w-32 shrink-0 truncate text-[10px] text-content/45">
+            {continueLabel(item.harness)}
+          </span>
+        ) : tab === "favorites" ? (
+          <span className="max-w-24 shrink-0 truncate text-[10px] text-content/40">
+            {provenance}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          title={
+            favorited
+              ? "Remove from favorites"
+              : "Add to favorites"
+          }
+          aria-label={
+            favorited
+              ? "Remove from favorites"
+              : "Add to favorites"
+          }
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleFavorite(item.id);
+          }}
+          className={`grid size-6 shrink-0 place-items-center rounded-md transition-opacity ${
+            favorited
+              ? "text-content/60"
+              : "text-content/35 opacity-0 group-hover:opacity-100 focus:opacity-100"
+          }`}
+        >
+          <Star
+            className="size-3.5"
+            strokeWidth={1.75}
+            fill={favorited ? "currentColor" : "none"}
+          />
+        </button>
+        {selected ? (
+          <span
+            aria-hidden="true"
+            className="grid size-6 shrink-0 place-items-center"
+          >
+            <Check
+              className="size-3.5 text-content/55"
+              strokeWidth={2}
+            />
+          </span>
+        ) : null}
+      </div>
+    );
   };
 
   return (
@@ -1930,112 +2054,31 @@ function ModelFlyout({
                     {`${HARNESS_TITLE[tab as HarnessId]} · ${tabOut}`}
                   </div>
                 ) : null}
-                {group.models.map(({ item, index }) => {
-                  const selected = item.id === currentId;
-                  const highlighted = index === active;
-                  const favorited = favorites.includes(item.id);
-                  const disabled = !source.available(item.harness);
-                  // Favorites mix harnesses, so every row names its source.
-                  // Provider first (OpenCode Go vs OpenCode), else harness.
-                  const provenance =
-                    item.provider?.name ?? HARNESS_TITLE[item.harness];
-                  const continues =
-                    canContinue &&
-                    currentHarness !== undefined &&
-                    item.harness !== currentHarness;
-                  return (
-                    <div
-                      key={item.id}
-                      className={`group flex h-8 items-center rounded-lg px-1 ${
-                        disabled
-                          ? "text-content/30"
-                          : highlighted
-                            ? "bg-selection text-content"
-                            : "text-content hover:bg-content/5"
-                      }`}
-                      onMouseEnter={() => onActive(index)}
-                    >
-                      <button
-                        ref={highlighted ? activeRef : undefined}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        aria-label={
-                          continues
-                            ? `${item.name}, ${continueLabel(item.harness)}`
-                            : `${item.name}, ${provenance}`
-                        }
-                        data-continue-in={continues ? item.harness : undefined}
-                        disabled={disabled}
-                        title={
-                          disabled
-                            ? harnessUnavailableHint(item.harness)
-                            : undefined
-                        }
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => onPick(item)}
-                        className="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-left text-[13px] disabled:cursor-not-allowed"
-                      >
-                        <span className="min-w-0 flex-1 truncate">
-                          {item.name}
-                        </span>
-                      </button>
-                      {continues ? (
-                        <span className="max-w-32 shrink-0 truncate text-[10px] text-content/45">
-                          {continueLabel(item.harness)}
-                        </span>
-                      ) : tab === "favorites" ? (
-                        <span className="max-w-24 shrink-0 truncate text-[10px] text-content/40">
-                          {provenance}
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        title={
-                          favorited
-                            ? "Remove from favorites"
-                            : "Add to favorites"
-                        }
-                        aria-label={
-                          favorited
-                            ? "Remove from favorites"
-                            : "Add to favorites"
-                        }
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onToggleFavorite(item.id);
-                        }}
-                        className={`grid size-6 shrink-0 place-items-center rounded-md transition-opacity ${
-                          favorited
-                            ? "text-content/60"
-                            : "text-content/35 opacity-0 group-hover:opacity-100 focus:opacity-100"
-                        }`}
-                      >
-                        <Star
-                          className="size-3.5"
-                          strokeWidth={1.75}
-                          fill={favorited ? "currentColor" : "none"}
-                        />
-                      </button>
-                      {selected ? (
-                        <span
-                          aria-hidden="true"
-                          className="grid size-6 shrink-0 place-items-center"
-                        >
-                          <Check
-                            className="size-3.5 text-content/55"
-                            strokeWidth={2}
-                          />
-                        </span>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                {windowed ? (
+                  <RowWindow
+                    count={group.models.length}
+                    rowHeight={MODEL_ROW_HEIGHT}
+                    active={group.models.findIndex(({ index }) => index === active)}
+                  >
+                    {(position) => row(group.models[position]!)}
+                  </RowWindow>
+                ) : (
+                  group.models.map(row)
+                )}
               </div>
             ))
           )}
         </div>
+        {tab === "opencode" && onProviders && !busyPick ? (
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onProviders}
+            className="mx-1 mb-1 h-7 shrink-0 rounded-md px-2.5 text-left text-[12px] text-content/55 hover:bg-content/5 hover:text-content"
+          >
+            Connect a provider…
+          </button>
+        ) : null}
         {hiddenNote ? (
           <div
             className="shrink-0 truncate px-3 pb-2 pt-1 text-[11px] text-content/40"

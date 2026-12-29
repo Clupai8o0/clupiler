@@ -19,7 +19,8 @@ import {
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
-import { isSecretName, secretRedactor } from "./secrets";
+import { openCodeSecrets, openCodeState } from "./opencode-store";
+import { isSecretName, REDACT_MIN_LENGTH, secretRedactor } from "./secrets";
 import { transferClaudeSession } from "./account-transfer";
 import { CONTROL_ENV } from "./control-grants";
 import { HOST_DIR_NAME } from "./identity";
@@ -91,16 +92,127 @@ async function devinAskEditsArgs(): Promise<string[]> {
   return ["--config", file];
 }
 
-function loopbackUrl(value: unknown): string {
+function loopbackUrl(value: unknown): URL {
   const url = new URL(String(value));
   if (
     url.protocol !== "http:" ||
     !["127.0.0.1", "localhost"].includes(url.hostname) ||
     url.username ||
     url.password
-  )
+  ) {
     throw new Error("OpenCode HTTP is limited to localhost");
-  return url.href;
+  }
+  return url;
+}
+
+type Redactor = (text: string) => string;
+type OpenCodeLaunch = {
+  redact: Redactor;
+  env: NodeJS.ProcessEnv;
+  withSecrets: (fresh: string[]) => Redactor;
+};
+
+function carriesError(text: string): boolean {
+  return text.includes('"error":{') || text.includes('"error":"') ||
+    text.includes('"error": {') || text.includes('"error": "');
+}
+
+async function errorRedactor(
+  url: URL,
+  headers: Record<string, string> | undefined,
+  launch: OpenCodeLaunch | undefined,
+): Promise<Redactor> {
+  const fresh = await openCodeSecrets(launch?.env ?? process.env, url, headers);
+  return launch ? launch.withSecrets(fresh) : launchRedactor([], fresh, true);
+}
+
+function launchRedactor(values: string[], stored: string[], error = false): Redactor {
+  if (!stored.length) {
+    return secretRedactor(values);
+  }
+  // Classify by the original key length, even inside an escaped responseBody.
+  const variants = new Map<string, boolean>();
+  for (const value of values) {
+    for (const part of [value, JSON.stringify(value).slice(1, -1), ...value.split(/\r?\n/)]) {
+      if (part.length >= REDACT_MIN_LENGTH) {
+        variants.set(part, false);
+      }
+    }
+  }
+  for (const key of stored) {
+    const length = [...key].length;
+    if (length < 3) {
+      continue;
+    }
+    for (const value of [key, JSON.stringify(key).slice(1, -1)]) {
+      variants.set(value, length < REDACT_MIN_LENGTH && variants.get(value) !== false);
+    }
+  }
+  const needles = [...variants].sort(([a], [b]) => b.length - a.length);
+  const mask = (text: string) => {
+    // Check boundaries before replacing anything, including in embedded JSON.
+    const matches: [number, number][] = [];
+    for (const [key, short] of needles) {
+      let start = text.indexOf(key);
+      while (start >= 0) {
+        const end = start + key.length;
+        if (short && (
+          /[\p{L}\p{N}_]$/u.test(text.slice(Math.max(0, start - 2), start)) ||
+          /^[\p{L}\p{N}_]/u.test(text.slice(end, end + 2))
+        )) {
+          start = text.indexOf(key, start + 1);
+        } else {
+          matches.push([start, end]);
+          start = text.indexOf(key, end);
+        }
+      }
+    }
+    if (!matches.length) {
+      return text;
+    }
+    let masked = "";
+    let from = 0;
+    for (const [start, end] of matches.sort(([a], [b]) => a - b)) {
+      if (start >= from) {
+        masked += text.slice(from, start) + "[redacted]";
+      }
+      from = Math.max(from, end);
+    }
+    return masked + text.slice(from);
+  };
+  const routing = /^(type|subtype|role|status|id|uuid|providerID|modelID|model|method|event|kind|sessionID|session_id|sessionId|messageID|partID|tool_use_id|parent_tool_use_id|ref|_tag)$/;
+  return (line) => {
+    // This exact startup line is how the harness discovers the listening port.
+    if (!error && /^opencode server listening on http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/?$/i.test(line.trim())) {
+      return line;
+    }
+    if (error || /^\s*[\[{]/.test(line)) {
+      try {
+        let changed = false;
+        const walk = (value: unknown): unknown => {
+          if (typeof value === "string") {
+            const masked = mask(value);
+            changed ||= masked !== value;
+            return masked;
+          }
+          if (value && typeof value === "object") {
+            const fields = value as Record<string, unknown>;
+            for (const name of Object.keys(fields)) {
+              if (typeof fields[name] !== "string" || (!routing.test(name) && (error || name !== "jsonrpc"))) {
+                fields[name] = walk(fields[name]);
+              }
+            }
+          }
+          return value;
+        };
+        const parsed = walk(JSON.parse(line));
+        return changed ? JSON.stringify(parsed) : line;
+      } catch {
+        // A plain diagnostic can start with a bracket.
+      }
+    }
+    return mask(line);
+  };
 }
 
 /** Native process implementation for the headless execution proof. */
@@ -108,7 +220,7 @@ export class HostChildBackend implements ChildBackend {
   private events = new EventEmitter();
   private children = new Map<string, ChildProcessWithoutNullStreams>();
   private starting = new Map<string, symbol>();
-  private openCodeRedactors = new Map<string, (text: string) => string>();
+  private openCodeRedactors = new Map<string, OpenCodeLaunch>();
   private streams = new Map<string, AbortController>();
   private closing = false;
 
@@ -175,6 +287,8 @@ export class HostChildBackend implements ChildBackend {
       } as T;
     }
     switch (command) {
+      case "opencode_state":
+        return (await openCodeState(this.providerEnv("opencode"))) as T;
       case "provider_session_transfer": {
         if (args.provider !== "claude") {
           throw new Error("Host transcript transfer is only supported for Claude");
@@ -222,10 +336,11 @@ export class HostChildBackend implements ChildBackend {
       }
       case "harness_http": {
         const url = loopbackUrl(args.url);
-        const redact = this.openCodeRedactors.get(new URL(url).port);
+        const launch = this.openCodeRedactors.get(url.port);
+        const headers = args.headers as Record<string, string> | undefined;
         const response = await fetch(url, {
           method: String(args.method),
-          headers: args.headers as Record<string, string> | undefined,
+          headers,
           body: args.body as string | undefined,
           redirect: "error",
           signal: AbortSignal.timeout(
@@ -235,6 +350,9 @@ export class HostChildBackend implements ChildBackend {
           ),
         });
         const body = await response.text();
+        const redact = response.status >= 400 || carriesError(body)
+          ? await errorRedactor(url, headers, launch)
+          : launch?.redact;
         return { status: response.status, body: redact ? redact(body) : body } as T;
       }
       case "harness_sse_open": {
@@ -300,12 +418,12 @@ export class HostChildBackend implements ChildBackend {
 
   private async readStream(
     id: string,
-    url: string,
+    url: URL,
     headers: Record<string, string> | undefined,
     controller: AbortController,
   ): Promise<void> {
     let error: string | undefined;
-    const redact = this.openCodeRedactors.get(new URL(url).port);
+    const launch = this.openCodeRedactors.get(url.port);
     try {
       const response = await fetch(url, {
         headers: { Accept: "text/event-stream", ...headers },
@@ -334,6 +452,12 @@ export class HostChildBackend implements ChildBackend {
           if (!line) {
             if (data.length) {
               const frame = data.join("\n");
+              const redact = carriesError(frame)
+                ? await errorRedactor(url, headers, launch)
+                : launch?.redact;
+              if (controller.signal.aborted) {
+                return;
+              }
               this.emit("harness-sse", {
                 sessionId: id,
                 data: redact ? redact(frame) : frame,
@@ -354,8 +478,10 @@ export class HostChildBackend implements ChildBackend {
       if (!controller.signal.aborted)
         error = reason instanceof Error ? reason.message : String(reason);
     } finally {
-      if (this.streams.get(id) === controller) this.streams.delete(id);
-      this.emit("harness-sse-end", { sessionId: id, error });
+      if (this.streams.get(id) === controller) {
+        this.streams.delete(id);
+        this.emit("harness-sse-end", { sessionId: id, error });
+      }
     }
   }
 
@@ -428,6 +554,13 @@ export class HostChildBackend implements ChildBackend {
     if (args.effortAuto === true) {
       childEnv.MONOCODE_EFFORT_AUTO = "1";
     }
+    const stored = args.binaryProvider === "opencode" ? await openCodeSecrets(childEnv) : [];
+    ensureCurrent();
+    if (args.binaryProvider === "opencode" && childEnv.OPENROUTER_API_KEY) {
+      stored.push(childEnv.OPENROUTER_API_KEY);
+    }
+    const values = Object.values(secrets);
+    const redact = launchRedactor(values, stored);
     const child = spawn(
       process.execPath,
       [
@@ -447,16 +580,23 @@ export class HostChildBackend implements ChildBackend {
     child.stdin.on("error", () => {
       /* write callbacks report failures */
     });
-    const redact = secretRedactor(Object.values(secrets));
     // OpenCode v1 sends replies over its own local server, not the stdio pipes.
     const port = args.binaryProvider === "opencode" && commandArgs[0] === "serve"
       ? commandArgs.find((arg) => arg.startsWith("--port="))?.slice(7)
       : undefined;
-    if (port) this.openCodeRedactors.set(port, redact);
+    if (port) {
+      this.openCodeRedactors.set(port, {
+        redact,
+        env: { HOME: childEnv.HOME, XDG_DATA_HOME: childEnv.XDG_DATA_HOME },
+        withSecrets: (fresh) => launchRedactor(values, stored.concat(fresh), true),
+      });
+    }
     this.lines(child, id, "stdout", redact);
     this.lines(child, id, "stderr", redact);
     child.on("close", (code) => {
-      if (port && this.openCodeRedactors.get(port) === redact) this.openCodeRedactors.delete(port);
+      if (port && this.openCodeRedactors.get(port)?.redact === redact) {
+        this.openCodeRedactors.delete(port);
+      }
       if (this.children.get(id) === child) this.children.delete(id);
       this.emit("harness-exit", { sessionId: id, code, pid: child.pid });
     });

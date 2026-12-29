@@ -89,6 +89,7 @@ import {
   resolveOmpBinary,
   resolveOpenCodeBinary,
   resolvePiBinary,
+  openCodeStamp,
 } from "../src/integrations/harness/core/child";
 
 const exec = promisify(execFile);
@@ -151,6 +152,12 @@ async function body(
   return input;
 }
 
+/** Changes when a harness can reach other models with the same binary: OpenCode,
+ * after a provider was added or removed. */
+async function providerStamp(provider: RemoteProvider): Promise<string | undefined> {
+  return provider === "opencode" ? openCodeStamp() : undefined;
+}
+
 /** Identifies each installed provider CLI. An update changes its real path or
  * modification time, which invalidates the catalog the old version reported. */
 async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
@@ -158,7 +165,8 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
     providers.map(async (provider) => {
       try {
         const file = await realpath((await resolveBinary[provider]()).path);
-        return `${file}:${(await stat(file)).mtimeMs}`;
+        const version = `${file}:${(await stat(file)).mtimeMs}`;
+        return `${version}:${await providerStamp(provider)}`;
       } catch {
         return "";
       }
@@ -235,10 +243,10 @@ export function createHostRpc(
   // A project's models can differ (project-local extensions), so the stored
   // list is kept per folder as well as per harness.
   const cacheKey = (harness: RemoteProvider, cwd: string) => `modelcache:${harness}:${cwd}`;
-  const keepModels = (harness: RemoteProvider, cwd: string, discovered: unknown[]) => {
+  const keepModels = (harness: RemoteProvider, cwd: string, discovered: unknown[], stamp?: string) => {
     try {
       engine.store.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)")
-        .run(cacheKey(harness, cwd), JSON.stringify({ at: Date.now(), models: discovered }));
+        .run(cacheKey(harness, cwd), JSON.stringify({ at: Date.now(), stamp, models: discovered }));
     } catch {
       // The list is only a head start; a store hiccup must not fail discovery.
     }
@@ -261,11 +269,12 @@ export function createHostRpc(
         await Promise.all(
           providers.map(async (provider) => {
             try {
+              const stamp = await providerStamp(provider);
               const discovered = await discoverModels[provider](cwd);
               result.models[provider] = discovered;
               if (discovered.length) {
                 setHarnessModels(provider, discovered);
-                keepModels(provider, cwd, discovered);
+                keepModels(provider, cwd, discovered, stamp);
               }
             } catch (error) {
               result.errors[provider] =
@@ -298,10 +307,11 @@ export function createHostRpc(
   // which could be slowed by an unrelated provider.
   const refreshing = new Set<string>();
   const discoverOne = async (cwd: string, harness: RemoteProvider) => {
+    const stamp = await providerStamp(harness);
     const discovered = await discoverModels[harness](cwd);
     if (discovered.length) {
       setHarnessModels(harness, discovered);
-      keepModels(harness, cwd, discovered);
+      keepModels(harness, cwd, discovered, stamp);
     }
     return discovered;
   };
@@ -311,7 +321,7 @@ export function createHostRpc(
         .get(cacheKey(harness, cwd));
       const entry = row ? JSON.parse(String(row.value)) : undefined;
       return Array.isArray(entry?.models) && entry.models.length && typeof entry.at === "number"
-        ? entry as { at: number; models: HostModelCatalog["models"][RemoteProvider] & unknown[] }
+        ? entry as { at: number; stamp?: string; models: HostModelCatalog["models"][RemoteProvider] & unknown[] }
         : undefined;
     } catch {
       return undefined;
@@ -327,7 +337,7 @@ export function createHostRpc(
         ? engine.store.project(projectId).cwd
         : homedir();
     const stored = storedModels(harness, cwd);
-    if (stored) {
+    if (stored && stored.stamp === (await providerStamp(harness))) {
       const refreshKey = cacheKey(harness, cwd);
       if (Date.now() - stored.at >= CATALOG_MAX_AGE_MS && !refreshing.has(refreshKey)) {
         refreshing.add(refreshKey);

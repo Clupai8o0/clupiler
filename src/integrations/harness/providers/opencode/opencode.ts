@@ -14,6 +14,7 @@ import {
   execChild,
   freeHarnessPort,
   killChild,
+  openCodeStamp,
   resolveOpenCodeBinary,
   spawnChild,
   unwatchChild,
@@ -93,6 +94,8 @@ type PendingQuestion = {
 };
 
 type Live = {
+  /** OpenCode 1 only: the keys and settings its server started with. */
+  stamp?: string;
   habitAppCli?: string;
   client: OpenCodeClient;
   openCodeSessionId: string;
@@ -387,8 +390,22 @@ export function bindOpenCodeSession(
   resumeByThread.set(threadId, { sessionId, cwd });
 }
 
+/** OpenCode 1 reads keys and settings once, when its server starts, so a
+ * provider added since then needs a new one. OpenCode 2 keeps up by itself. */
+async function hasNewProviders(live: Live): Promise<boolean> {
+  if (!live.stamp || live.activeTurn) {
+    return false;
+  }
+  const stamp = await openCodeStamp();
+  return stamp !== undefined && stamp !== live.stamp && !live.activeTurn;
+}
+
 async function ensureLive(input: HarnessSessionInput): Promise<Live> {
-  const existing = liveByThread.get(input.sessionId);
+  let existing = liveByThread.get(input.sessionId);
+  if (existing && existing.cwd === input.cwd && (await hasNewProviders(existing))) {
+    await stopOpenCodeSession(input.sessionId);
+    existing = undefined;
+  }
   if (existing && existing.cwd === input.cwd) {
     existing.onEvent = input.onEvent;
     if (existing.runtimeMode !== input.runtimeMode) {
@@ -420,6 +437,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       : undefined;
   let serverUrl = service?.url ?? "";
   let serverExited: number | null | undefined;
+  const stamp = generation === "v1" ? await openCodeStamp() : undefined;
 
   if (generation === "v1") {
     watchChild(
@@ -487,6 +505,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     }
 
     const live: Live = {
+      stamp,
       client,
       openCodeSessionId: openCodeSession.id,
       cwd: input.cwd,
