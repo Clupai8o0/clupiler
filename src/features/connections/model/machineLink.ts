@@ -367,8 +367,8 @@ export class MachineLink {
     if (held !== undefined && result.bootId !== held) {
       return true;
     }
-    const first = this.listRevision === undefined;
-    const listChanged = !first && this.listRevision !== result.listRevision;
+    // The first answer counts as a change too: a list read before it can already be old.
+    const listChanged = this.listRevision !== result.listRevision;
     this.listRevision = result.listRevision;
     for (const { id, revision } of result.changed) {
       const entry = this.tracked.get(id);

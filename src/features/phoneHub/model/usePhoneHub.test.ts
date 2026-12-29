@@ -537,6 +537,30 @@ it.each(["sidebar", "report"])("holds an open chat back while only its %s names 
   expect(ids).not.toContain(row.id);
 });
 
+it("holds a chat back when its report's worktree turns private while the transcript loads", async () => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  store.update([]);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [client];
+  vi.mocked(listSessionsByProject).mockResolvedValue([]);
+  vi.mocked(peekSession).mockImplementation(async id => {
+    if (id === saved.id) aliases.add("/tree");
+    return { ...chat, ...(id === "client" ? client : saved) };
+  });
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 };
+  const reported = [{ ...chat, ...saved, worktreeCwd: "/tree", modelRuns: [run] }];
+  await render();
+  // The hub has said by now that one phone may see private projects.
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(publications.at(-1)!.sessions.map(entry => entry.summary.id)).toEqual(["client"]);
+  vi.mocked(listSessionsByProject).mockResolvedValue([saved]);
+  await act(async () => root.render(createElement(Workspace, { reported })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(peekSession).toHaveBeenCalledWith(saved.id);
+  expect(publications.flatMap(item => item.sessions).map(entry => entry.summary.id)).not.toContain(saved.id);
+});
+
 it("rechecks the saved worktree when a detached report arrives", async () => {
   await render();
   await click();

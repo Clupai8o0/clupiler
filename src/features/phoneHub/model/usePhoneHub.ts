@@ -214,8 +214,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     const folders = new Map<string, string>();
     allowed = pathCheck(clients, folders);
     const verified = await Promise.all(rail.map(cwd => allowed({ cwd })));
-    const open = pathCheck(false);
-    async function verifiedChat({ row, session, detached }: HubChat, checkPath: ReturnType<typeof pathCheck>) {
+    async function verifiedChat({ row, session, detached }: HubChat, checkPath: typeof allowed, open: typeof allowed) {
       const source = session ?? savedPaths.get(row.id);
       const previous = published.get(row.id)?.paths;
       const sidebar = sidebarRows.get(row.id);
@@ -228,7 +227,8 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       const checks = await Promise.all(known.map(sentOpen ? open : checkPath));
       return checks.every(Boolean) && (!previous || await checkPath(previous));
     }
-    const safe = await Promise.all(eligible.map(chat => verifiedChat(chat, allowed)));
+    const open = pathCheck(false);
+    const safe = await Promise.all(eligible.map(chat => verifiedChat(chat, allowed, open)));
     // Only the project list includes the archive flag. Check once per
     // detached project after all outgoing transcripts have loaded.
     async function withdrawn(outgoing: string[]) {
@@ -243,8 +243,9 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
         }
       }));
       const fresh = pathCheck(clients);
+      const freshOpen = pathCheck(false);
       await Promise.all(detached.map(async id => {
-        if (!await verifiedChat(chats.get(id)!, fresh)) ids.add(id);
+        if (!await verifiedChat(chats.get(id)!, fresh, freshOpen)) ids.add(id);
       }));
       const latest = workspace().history;
       const current = latest === history ? sidebarRows : new Map(latest.map(row => [row.id, row]));
