@@ -26,7 +26,8 @@ export type EffortNoteInput = {
   hasAttachments?: boolean;
   /**
    * Whether a reply that stops on its line will be sent on. False for a
-   * managed worker or with messages waiting: stopping would lose the task.
+   * managed worker, an automation, or with messages waiting: stopping would
+   * lose the task or report it done too early.
    */
   sentOn: boolean;
 };
