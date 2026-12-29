@@ -1434,6 +1434,16 @@ function openSessionIds(tabs: WorkspaceTab[]): Set<string> {
   return ids;
 }
 
+/** Chats that can be using a folder. A host chat's shell stays in memory after
+ * its tab closes but no longer follows the chat, so it says nothing. */
+function chatsInUse(sessions: Session[], tabs: WorkspaceTab[]): Session[] {
+  const open = openSessionIds(tabs);
+  const used = sessions.filter(
+    (session) => !isRemoteProjectPath(session.cwd) || open.has(session.id),
+  );
+  return used.length === sessions.length ? sessions : used;
+}
+
 function openSessionHarnesses(sessions: readonly Session[]): HarnessId[] {
   return [...new Set(sessions.map((session) => session.harness))];
 }
@@ -2959,7 +2969,9 @@ function Workspace({
    * by the engine's path, and those only match the engine's folder. */
   const openCwdFor = useCallback(
     (path?: string) =>
-      path && isRemoteProjectPath(path) && isRemoteProjectPath(ownGitCwdRef.current)
+      path &&
+      isRemoteProjectPath(path) &&
+      localFolderFor(ownGitCwdRef.current) !== ownGitCwdRef.current
         ? ownGitCwdRef.current
         : gitCwdRef.current,
     [],
@@ -6649,7 +6661,7 @@ function Workspace({
     assertWorktreeFilesClosed(path, [
       ...filesInWorkspaceTabs(tabsRef.current),
       ...projectTerminalsRef.current.flatMap((dock) => dock.pane.files),
-    ], sessionsRef.current);
+    ], chatsInUse(sessionsRef.current, tabsRef.current));
   }, []);
 
   const onCheckWorktreeRemoval = useCallback(
@@ -6686,7 +6698,10 @@ function Workspace({
           (entry) => pathKey(entry.path) === pathKey(path),
         );
         if (!tree) throw new Error("This worktree is no longer available.");
-        const ids = worktreeSessionIds(tree, sessionsRef.current);
+        const ids = worktreeSessionIds(
+          tree,
+          chatsInUse(sessionsRef.current, tabsRef.current),
+        );
         if (!keepSessions && ids.length) {
           throw new Error(
             "Move or delete the sessions using this worktree first.",
@@ -6928,9 +6943,10 @@ function Workspace({
               !tree.isMain &&
               !tree.locked &&
               tree.branch &&
-              worktreeSessionIds(tree, sessionsRef.current).every(
-                (id) => id === sessionId,
-              )
+              worktreeSessionIds(
+                tree,
+                chatsInUse(sessionsRef.current, tabsRef.current),
+              ).every((id) => id === sessionId)
             )
               unusedWorktree = tree.path;
           } catch {
@@ -18158,6 +18174,7 @@ function Workspace({
     () => recents.map((recent) => recent.path),
     [recents],
   );
+  const liveChats = useMemo(() => chatsInUse(sessions, tabs), [sessions, tabs]);
   const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
   const needsControls = useMemo(
     () => (
@@ -18944,7 +18961,7 @@ function Workspace({
                       recents={recents}
                       cwd={sidebarCwd}
                       sessions={sidebarHistory}
-                      liveSessions={sessions}
+                      liveSessions={liveChats}
                       onRemoveWorktree={onRemoveWorktree}
                       onCheckWorktreeRemoval={onCheckWorktreeRemoval}
                       onDeleteWorktreeSessions={onDeleteWorktreeSessions}
@@ -19129,7 +19146,7 @@ function Workspace({
           ) : null}
           <ProjectHomeHost
             onOpenMono={onOpenMono}
-            liveSessions={sessions}
+            liveSessions={liveChats}
             onOpenSession={onOpenApprovalSession}
             onNewChat={onNewChatWithPrompt}
           />
