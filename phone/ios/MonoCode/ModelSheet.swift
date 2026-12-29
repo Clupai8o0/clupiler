@@ -56,6 +56,8 @@ struct ModelSheet: View {
         .presentationBackground(Mono.surface)
         .presentationDetents([.fraction(0.7), .large])
         .presentationDragIndicator(.visible)
+        // Or the sheet's name lands on every button inside it.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("model-sheet")
     }
 

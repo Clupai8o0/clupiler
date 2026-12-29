@@ -1717,6 +1717,8 @@ class RealPhoneModel(
             if (!isActive || sheet !== target) {
                 return@launch
             }
+            // The chat exists now, whatever happens to its files below.
+            setup?.finish()
             // Back leads to the project it was started from, or to the tab.
             val from = screen.value
             val elsewhere = target.client !== client || (from as? Screen.Sessions)?.project?.id != project.id
@@ -1739,7 +1741,6 @@ class RealPhoneModel(
             stopLoops()
             session.value = null
             screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
-            setup?.finish()
             startLoops()
             if (message.isNotEmpty() || hasFiles) {
                 send(message)

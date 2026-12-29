@@ -50,6 +50,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -115,6 +117,9 @@ internal fun projectOn(place: Place, from: FeedProject, projects: List<FeedProje
     return there.firstOrNull { it.project.displayName == from.project.displayName } ?: there.firstOrNull()
 }
 
+/** The cursor goes after words that are already there, ready to add to them. */
+private fun atEnd(text: String) = TextFieldValue(text, TextRange(text.length))
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
@@ -123,7 +128,14 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
     val haptics = LocalHapticFeedback.current
     // The sheet can reopen with another starter before its closing slide finishes.
     val saved = model.draft(state.draftKey)
-    var text by remember(state.draftKey, saved) { mutableStateOf(saved) }
+    var message by remember(state.draftKey) { mutableStateOf(atEnd(saved)) }
+    // Typing saves too, so only words from elsewhere replace the field and its cursor.
+    remember(state.draftKey, saved) {
+        if (message.text != saved) {
+            message = atEnd(saved)
+        }
+    }
+    val text = message.text
     val draft = model.attachments(state.draftKey)
     val files by draft.state.collectAsState()
     var pickingModel by remember { mutableStateOf(false) }
@@ -153,12 +165,14 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
         }
         MessageOverPicks(Modifier.weight(1f).fillMaxWidth(), message = {
             BasicTextField(
-                value = text,
+                value = message,
                 onValueChange = {
                     val now = model.newSession.value
                     if (now != null && now.draftKey == state.draftKey && !now.starting) {
-                        text = it
-                        model.saveDraft(state.draftKey, it)
+                        if (it.text != message.text) {
+                            model.saveDraft(state.draftKey, it.text)
+                        }
+                        message = it
                     }
                 },
                 modifier = Modifier.fillMaxWidth().imagePaste(draft).focusRequester(focus).testTag("new-chat-message")

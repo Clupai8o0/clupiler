@@ -190,7 +190,13 @@ private fun CodeForm(model: PhoneModel, busy: Boolean, setup: Boolean)
         "monocode-host connect", ".")
     if (setup) {
         val browser = LocalUriHandler.current
-        Hint("No Clupiler on your computer yet? Get it at clupiler.clupai.com",
+        Hint(
+            buildAnnotatedString {
+                append("No Clupiler on your computer yet? Get it at ")
+                withStyle(SpanStyle(Mono.Text)) {
+                    append("clupiler.clupai.com")
+                }
+            },
             Modifier.fillMaxWidth().testTag("setup-get").tap {
                 runCatching { browser.openUri("https://clupiler.clupai.com") }
                     .onFailure { model.showNotice("Couldn't open the browser.") }
@@ -249,7 +255,8 @@ private fun Help(before: String, command: String, after: String)
         buildAnnotatedString {
             append(before)
             withStyle(SpanStyle(Mono.Text, 13.5.sp, fontFamily = FontFamily.Monospace, background = Mono.SurfaceRaised)) {
-                append(" $command ")
+                // Spaces that don't break, so the padding stays on the command's own line.
+                append("\u00A0$command\u00A0")
             }
             append(after)
         },

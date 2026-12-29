@@ -174,7 +174,7 @@ struct PairScreen: View {
             .foregroundStyle(Mono.textMuted)
         if setup, let site = URL(string: "https://clupiler.clupai.com") {
             SwiftUI.Link(destination: site) {
-                Text("No Clupiler on your computer yet? Get it at clupiler.clupai.com")
+                Text("No Clupiler on your computer yet? Get it at \(Text(verbatim: "clupiler.clupai.com").foregroundStyle(Mono.text))")
                     .foregroundStyle(Mono.textMuted)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -270,7 +270,8 @@ struct PairScreen: View {
 
     private func code(_ command: String) -> Text
     {
-        var code = AttributedString(" \(command) ")
+        // Spaces that don't break, so the padding stays on the command's own line.
+        var code = AttributedString("\u{00A0}\(command)\u{00A0}")
         code.font = .system(.footnote, design: .monospaced)
         code.foregroundColor = Mono.text
         code.backgroundColor = Mono.surfaceRaised

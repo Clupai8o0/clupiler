@@ -190,6 +190,12 @@ class SetupGuideTest
         val waiting = mac.copy(id = "p", name = "Pi", loaded = false, link = Link.Connecting)
         setup.read(Feed(machines = listOf(waiting)))
         assertNull(setup.guide.value)
+        // It may be about to bring chats, so the guide waits for it, unless it can't be reached.
+        setup.read(Feed(machines = listOf(waiting, mac)))
+        assertNull(setup.guide.value)
+        setup.read(Feed(machines = listOf(waiting.copy(link = Link.Offline("asleep")), mac)))
+        assertEquals(SetupGuide("Connected to 2 machines"), setup.guide.value)
+        // Once it shows, a computer that starts connecting again doesn't take it away.
         setup.read(Feed(machines = listOf(waiting, mac)))
         assertEquals(SetupGuide("Connected to 2 machines"), setup.guide.value)
         val feed = Feed(machines = listOf(waiting, mac.copy(full = true)))

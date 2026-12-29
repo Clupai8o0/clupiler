@@ -1,5 +1,6 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.Link
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -83,6 +84,8 @@ internal class SetupProgress(private val store: PhoneStore, paired: Boolean)
                     feed.pinned.isNotEmpty() || feed.earlier.isNotEmpty() -> finish()
                 feed.machines.isEmpty() -> current.value = SetupGuide()
                 feed.machines.none { it.loaded } -> current.value = null
+                // Another computer may be about to bring chats. A guide already on screen stays.
+                current.value == null && feed.machines.any { !it.loaded && it.link == Link.Connecting } -> Unit
                 else -> current.value = feed.connectedGuide()
             }
         }
