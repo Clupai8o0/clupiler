@@ -4906,16 +4906,18 @@ function Workspace({
         // The blank replacement stays in the tab's worktree, so clearing the
         // last tab there does not switch the workspace back to the project.
         const workspace = tabWorkspace(tab, sessionsRef.current);
-        const focus = worktreeFocus(oldSession.cwd);
+        // After a chat the local engine runs, the blank one is this app's own.
+        const cwd = localFolderFor(oldSession.cwd);
+        const focus = worktreeFocus(cwd);
         const session = {
           ...newSession(
             oldSession.harness,
-            oldSession.cwd,
+            cwd,
             oldSession.model,
             oldSession.runtimeMode,
             oldSession.modelSettings,
           ),
-          ...(workspace && !sameProjectPath(workspace, oldSession.cwd)
+          ...(workspace && !sameProjectPath(workspace, cwd)
             ? {
                 worktreeCwd: workspace,
                 branch:
@@ -4923,7 +4925,10 @@ function Workspace({
                     ? focus.branch
                     : undefined) ??
                   (oldSession.worktreeCwd &&
-                  sameProjectPath(oldSession.worktreeCwd, workspace)
+                  sameProjectPath(
+                    localFolderFor(oldSession.worktreeCwd),
+                    workspace,
+                  )
                     ? oldSession.branch
                     : undefined) ??
                   undefined,
@@ -7887,6 +7892,15 @@ function Workspace({
     (path: string, options: { purgeData: boolean }) => {
       const normalized = normalizeProjectPath(path);
       const wasCurrent = sameProjectPath(projectCwdRef.current, normalized);
+      // Before the rail lets go of the folder: it is what ties an engine
+      // chat's path to a folder opened through a symlink.
+      const tabs = tabsRef.current;
+      const sessions = sessionsRef.current;
+      const projectTabs = filterTabsForProject(tabs, sessions, normalized);
+      const projectTabIds = new Set(projectTabs.map((tab) => tab.id));
+      const projectSessions = sessions.filter((session) =>
+        sameProjectPath(localFolderFor(session.cwd), normalized),
+      );
       const remaining = options.purgeData
         ? forgetProject(normalized)
         : archiveProject(normalized);
@@ -7901,13 +7915,6 @@ function Workspace({
       }
       setRecents(remaining);
 
-      const tabs = tabsRef.current;
-      const sessions = sessionsRef.current;
-      const projectTabs = filterTabsForProject(tabs, sessions, normalized);
-      const projectTabIds = new Set(projectTabs.map((tab) => tab.id));
-      const projectSessions = sessions.filter((session) =>
-        sameProjectPath(localFolderFor(session.cwd), normalized),
-      );
       const projectSessionIds = new Set(
         projectSessions.map((session) => session.id),
       );
@@ -16544,12 +16551,43 @@ function Workspace({
       // A folder's list mixes this app's chats with ones its engine runs, such
       // as those started on a phone, so the next chat decides how it opens.
       const remoteProject = remoteProjectOfListedRef.current(next);
+      const activeTabId = activeWorkspace.id;
+      const focusedId = current.id;
+      const swapIn = (sessionId: string) => {
+        const wasOpen = openSessionIds(tabsRef.current).has(sessionId);
+        setTabs(
+          (prev) =>
+            switchSessionInTab(prev, activeTabId, focusedId, sessionId) ?? prev,
+        );
+        // A host chat's shell has no use outside a tab. The chat stays listed.
+        if (currentIsRemote && !wasOpen) {
+          rememberRemoteSession(focusedId);
+          rememberRemotePendingWorktree(focusedId);
+          setSessions((prev) => prev.filter((entry) => entry.id !== focusedId));
+        }
+        setComposerFocused(true);
+      };
       if (remoteProject) {
-        if (inCurrentTab && sameProjectPath(current.cwd, remoteProject)) {
+        if (!inCurrentTab) {
+          onSelectRemoteSession(remoteProject, next);
+        } else if (sameProjectPath(current.cwd, remoteProject)) {
           rememberRemoteSession(current.id, next);
           setComposerFocused(true);
         } else {
-          onSelectRemoteSession(remoteProject, next);
+          const open = findRemoteSessionTab(
+            tabsRef.current,
+            sessionsRef.current,
+            remoteProject,
+            next,
+          );
+          if (open) {
+            swapIn(open.shellId);
+            return;
+          }
+          const shell = newDefaultSession(remoteProject);
+          rememberRemoteSession(shell.id, next);
+          setSessions((prev) => [...prev, shell]);
+          swapIn(shell.id);
         }
         return;
       }
@@ -16568,12 +16606,10 @@ function Workspace({
         )
           onPrefetchHistorySession(ahead);
       };
-      if (!inCurrentTab || currentIsRemote) {
+      if (!inCurrentTab) {
         void onSelectHistorySession(next).then(prefetchAhead);
         return;
       }
-      const activeTabId = activeWorkspace.id;
-      const focusedId = current.id;
       void ensureOpenSession(next).then((session) => {
         prefetchAhead();
         if (!session || session.inboxAsk) return;
@@ -16582,11 +16618,7 @@ function Workspace({
           (tab) => tab.id === activeTabId,
         );
         if (currentTab?.focusedId !== focusedId) return;
-        setTabs(
-          (prev) =>
-            switchSessionInTab(prev, activeTabId, focusedId, next) ?? prev,
-        );
-        setComposerFocused(true);
+        swapIn(next);
         const linkedUpdate = linkedSessionUpdatesRef.current.get(next);
         if (linkedUpdate) revealLinkedSessionUpdate(next, linkedUpdate);
       });

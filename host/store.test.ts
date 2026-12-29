@@ -96,6 +96,8 @@ it("marks earlier phone chats once, on a computer with a window of its own", () 
   add("cli", cli.id, paired + 1);
   add("agent", folder.id, paired + 1, { startedBy: "phone" });
   add("worker", folder.id, paired + 1, { orchestrationLeadId: "phone" });
+  add("odd", folder.id, "9" as never);
+  first.db.exec("UPDATE sessions SET summary='' WHERE id='phone'");
   first.db.exec("DELETE FROM metadata WHERE key='phoneChatsMarked'");
   first.close();
 
@@ -110,6 +112,12 @@ it("marks earlier phone chats once, on a computer with a window of its own", () 
   const third = new HostStore(path);
   cleanups.push(() => third.close());
   expect(marks(third)).toEqual(["phone"]);
+  // An older build saved the row again, without the mark.
+  third.db.exec("UPDATE sessions SET summary=json_remove(summary, '$.startedOn') WHERE id='phone'");
+  const marked = () => third.summaries(folder.id).filter((row) => row.startedOn).map((row) => row.id);
+  expect(marked()).toEqual([]);
+  for (const value of third.sessions()) third.restorePhoneMark(value);
+  expect(marked()).toEqual(["phone"]);
 });
 
 it("leaves chats alone on a machine without a window, such as a hub", () => {

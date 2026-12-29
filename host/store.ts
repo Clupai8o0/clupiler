@@ -93,16 +93,18 @@ export class HostStore {
   /** Runs once. Chats from before the host recorded who started them get the
    * phone mark by inference: only a computer whose window has its own chats
    * qualifies, since there a chat in the host is one from a phone, the CLI or
-   * another chat, and the last two are left out. */
+   * another chat. The last is left out, and so is the CLI's own project; a
+   * plain CLI chat in a shared folder leaves no trace and gets the mark too. */
   private markPhoneChats(): void {
     const done = this.db.prepare("SELECT 1 FROM metadata WHERE key='phoneChatsMarked'").get();
     if (done) return;
     this.transaction(() => {
       this.db.exec(`UPDATE sessions SET
           snapshot=json_set(snapshot, '$.startedOn', 'phone'),
-          summary=CASE WHEN summary IS NULL THEN NULL ELSE json_set(summary, '$.startedOn', 'phone') END
+          summary=NULL
         WHERE EXISTS (SELECT 1 FROM projects WHERE origin='window')
           AND project_id IN (SELECT id FROM projects WHERE origin IS NOT 'cli')
+          AND json_type(snapshot, '$.createdAt')='integer'
           AND json_extract(snapshot, '$.createdAt') >= (SELECT MIN(created_at) FROM phones)
           AND json_extract(snapshot, '$.session.startedBy') IS NULL
           AND json_extract(snapshot, '$.session.orchestrationLeadId') IS NULL
@@ -303,6 +305,14 @@ export class HostStore {
     const rows = this.db.prepare(`SELECT project_id, MAX(json_extract(COALESCE(summary, snapshot), '$.updatedAt')) AS latest
       FROM sessions GROUP BY project_id`).all();
     return new Map(rows.map(row => [String(row.project_id), Number(row.latest)]));
+  }
+
+  /** An older build, used again for a while, saves list rows without the mark.
+   * Such a row is written again from its chat when it is next listed. */
+  restorePhoneMark({ session, startedOn }: HostSession) {
+    if (!startedOn) return;
+    this.db.prepare(`UPDATE sessions SET summary=NULL WHERE id=?
+      AND CASE WHEN json_valid(summary) THEN json_extract(summary, '$.startedOn') END IS NULL`).run(session.id);
   }
 
   indexChat({ session }: HostSession) {

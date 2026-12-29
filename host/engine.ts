@@ -503,6 +503,7 @@ export class HostEngine {
     for (const value of sessions) {
       this.revisions.set(value.session.id, value.revision);
       store.indexChat(value);
+      store.restorePhoneMark(value);
     }
     for (const value of sessions) {
       if (value.status === "running") {
