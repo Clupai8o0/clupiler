@@ -200,6 +200,27 @@ it("trades places when stepping to a phone chat that has its own tab", async () 
   await vi.waitFor(() => expect(onScreen()?.id).toBe(phone.id), 10_000);
 }, 30_000);
 
+it("keeps each phone chat's unsent message when stepping between them", async () => {
+  const second = newSession("claude", engineProject);
+  rememberRemoteSession(second.id, "second-chat");
+  const { tabs, phone } = await open(project, second);
+  await act(async () => document.querySelector<HTMLButtonElement>(
+    `[data-title-tab-id="${tabs[2].id}"] button[aria-label^="Close"]`)!.click());
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-session-list]")?.textContent).toContain("Second flow"), 10_000);
+  setComposerDraft(phone.id, "for the first");
+  await press("ArrowDown");
+  await vi.waitFor(() => expect(remoteSessionFor(onScreen()!.id)).toBe("second-chat"), 10_000);
+  expect(getComposerDraft(onScreen()!.id)).toBeUndefined();
+  setComposerDraft(onScreen()!.id, "for the second");
+  await press("ArrowUp");
+  await vi.waitFor(() => expect(remoteSessionFor(onScreen()!.id)).toBe("host-chat"), 10_000);
+  expect(getComposerDraft(onScreen()!.id)).toBe("for the first");
+  await press("ArrowDown");
+  await vi.waitFor(() => expect(remoteSessionFor(onScreen()!.id)).toBe("second-chat"), 10_000);
+  expect(getComposerDraft(onScreen()!.id)).toBe("for the second");
+}, 40_000);
+
 it("leaves a blank chat of the folder's own after closing every tab", async () => {
   setProjectFullAccess(project, false);
   const { tabs, phone } = await open();

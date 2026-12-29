@@ -22,6 +22,8 @@ import {
   type Worktree,
 } from "./worktrees";
 
+import { setLocalEngineEnvironment } from "../../connections/model/localFolder";
+
 const dirs = vi.hoisted(() => new Set<string>());
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (_command: string, args: { path: string }) =>
@@ -161,6 +163,26 @@ describe("worktree deletion preflight", () => {
         newTerminalFile(`${tree.path}-other`),
       ]),
     ).not.toThrow();
+  });
+
+  it("keeps a worktree that an open phone chat works in", () => {
+    setLocalEngineEnvironment("mac");
+    try {
+      const chat = {
+        ...newSession("codex", "remote://mac/repo"),
+        id: "phone",
+        worktreeCwd: `remote://mac${tree.path}`,
+      };
+      expect(() => assertWorktreeFilesClosed(tree.path, [], [chat])).toThrow("from your phone");
+      expect(worktreeSessionIds({ ...tree, sessionIds: [] }, [chat])).toEqual(["phone"]);
+      const file = newFileTab(`remote://mac${tree.path}/a.ts`, `remote://mac${tree.path}`);
+      expect(() => assertWorktreeFilesClosed(tree.path, [file])).toThrow("Close the files");
+      // Another computer's folder of the same name is not this one.
+      const elsewhere = { ...chat, worktreeCwd: `remote://other${tree.path}` };
+      expect(() => assertWorktreeFilesClosed(tree.path, [], [elsewhere])).not.toThrow();
+    } finally {
+      setLocalEngineEnvironment(undefined);
+    }
   });
 });
 

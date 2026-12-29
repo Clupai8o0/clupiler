@@ -6649,7 +6649,7 @@ function Workspace({
     assertWorktreeFilesClosed(path, [
       ...filesInWorkspaceTabs(tabsRef.current),
       ...projectTerminalsRef.current.flatMap((dock) => dock.pane.files),
-    ]);
+    ], sessionsRef.current);
   }, []);
 
   const onCheckWorktreeRemoval = useCallback(
@@ -16633,11 +16633,6 @@ function Workspace({
             swapIn(open.shellId);
             return;
           }
-          if (sameProjectPath(current.cwd, remoteProject)) {
-            rememberRemoteSession(current.id, next);
-            setComposerFocused(true);
-            return;
-          }
           const shell = newDefaultSession(remoteProject);
           moveComposerDraft(hostChatDraftKey(next), shell.id);
           rememberRemoteSession(shell.id, next);
@@ -16673,9 +16668,6 @@ function Workspace({
           (tab) => tab.id === activeTabId,
         );
         if (currentTab?.focusedId !== focusedId) return;
-        // One shell can move on to another host chat while this one loads.
-        if (currentIsRemote && remoteSessionFor(focusedId) !== navigationId)
-          return;
         swapIn(next);
         const linkedUpdate = linkedSessionUpdatesRef.current.get(next);
         if (linkedUpdate) revealLinkedSessionUpdate(next, linkedUpdate);

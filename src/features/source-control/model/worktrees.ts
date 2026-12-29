@@ -13,6 +13,7 @@ import {
   worktreeVersion,
 } from "../../../shared/lib/gitCheckouts";
 import { isEqualOrInside, parentPath, pathKey } from "../../../shared/lib/paths";
+import { localFolderFor } from "../../connections/model/localFolder";
 import { isBlankSession } from "../../projects/model/projectReturn";
 import { newSession, sessionWorkCwd, type Session } from "../../sessions/model/session";
 
@@ -216,16 +217,31 @@ export async function bringBackWorktree(
 export function assertWorktreeFilesClosed(
   path: string,
   files: readonly FilePaneTab[],
+  sessions: readonly Pick<Session, "cwd" | "worktreeCwd">[] = [],
 ) {
   if (
     files.some(
       (file) =>
-        isEqualOrInside(file.cwd, path) ||
-        (isFilesystemTab(file) && isEqualOrInside(file.path, path)),
+        isEqualOrInside(localFolderFor(file.cwd), path) ||
+        (isFilesystemTab(file) &&
+          isEqualOrInside(localFolderFor(file.path), path)),
     )
   ) {
     throw new Error(
       "Close the files and terminals open in this worktree first.",
+    );
+  }
+  // This computer's engine runs these chats, so they can't be stopped or moved
+  // from here as this app's own can.
+  if (
+    sessions.some((session) => {
+      const cwd = session.worktreeCwd || session.cwd;
+      const folder = localFolderFor(cwd);
+      return folder !== cwd && isEqualOrInside(folder, path);
+    })
+  ) {
+    throw new Error(
+      "Close the chat from your phone or the command line that uses this worktree first.",
     );
   }
 }
@@ -243,7 +259,7 @@ export function worktreeSessionIds(
     ids.delete(session.id);
     if (
       !session.worktreeRemoved &&
-      isEqualOrInside(session.worktreeCwd || session.cwd, tree.path)
+      isEqualOrInside(localFolderFor(session.worktreeCwd || session.cwd), tree.path)
     )
       ids.add(session.id);
   }
