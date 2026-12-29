@@ -138,6 +138,8 @@ it("joins the strip once the folder's symlink is known", async () => {
   railFolders.set(remoteProjectKey("mac", project), link);
   await press("]", { shiftKey: true });
   expect(shown()).toEqual([tabs[0].id, tabs[1].id]);
+  await press("1");
+  expect(shown()).toEqual([tabs[0].id, tabs[1].id]);
 }, 30_000);
 
 it("steps between a phone chat and a Mac chat inside one tab", async () => {
@@ -150,6 +152,7 @@ it("steps between a phone chat and a Mac chat inside one tab", async () => {
 
   await press("ArrowDown");
   await vi.waitFor(() => expect(onScreen()?.id).toBe(mac.id));
+  expect(document.querySelector("[data-title-tab-id] [data-started-on=phone]")).toBeNull();
   expect(shown()).toEqual([tabs[1].id]);
   expect(remoteSessionFor(phone.id)).toBeUndefined();
 

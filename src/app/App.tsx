@@ -1464,6 +1464,7 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
       tab.mono?.status === other.mono?.status &&
       tab.project === other.project &&
       tab.title === other.title &&
+      tab.startedOnPhone === other.startedOnPhone &&
       tab.sessionCount === other.sessionCount &&
       tab.dirty === other.dirty &&
       tab.more.join("\u0000") === other.more.join("\u0000") &&
