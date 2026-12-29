@@ -1,0 +1,32 @@
+# One game from a fresh start. The emulator's WebView 124 sometimes stops reporting page text once
+# several games have been opened in one run, though the game still draws and plays.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- tapOn:
+    id: "tab-more"
+- scrollUntilVisible:
+    element:
+      id: "play"
+    centerElement: true
+- tapOn:
+    id: "play"
+- scrollUntilVisible:
+    element:
+      id: "game-${GAME}"
+    direction: DOWN
+- tapOn:
+    id: "game-${GAME}"
+- assertVisible: "${NAME}"
+- assertVisible:
+    id: "game-web"
+- extendedWaitUntil:
+    visible: "${SHOWS}"
+    timeout: 15000
+- takeScreenshot: "game-${GAME}"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"

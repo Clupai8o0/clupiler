@@ -1,108 +1,55 @@
 # Open each bundled game in the demo without pairing.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
-- launchApp:
-    arguments:
-      demo: true
-- tapOn:
-    id: "tab-more"
-- scrollUntilVisible:
-    element:
-      id: "play"
-    centerElement: true
-- tapOn:
-    id: "play"
-- assertVisible:
-    id: "play-list"
-- tapOn:
-    id: "game-blocks"
-- assertVisible: "Blocks"
-- assertVisible:
-    id: "game-web"
-- assertVisible: "Turn"
-- back
-- assertVisible:
-    id: "play-list"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "blocks"
+      NAME: "Blocks"
+      SHOWS: "Turn"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "stack"
+      NAME: "Stack"
+      SHOWS: "Drop"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "pacman"
+      NAME: "Pac-man"
+      SHOWS: "Up"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "poker"
+      NAME: "Poker"
+      SHOWS: ".*Blinds.*"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "sort"
+      NAME: "Sort"
+      SHOWS: "Tube 1.*"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "solitaire"
+      NAME: "Solitaire"
+      SHOWS: "Draw .*"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "chess"
+      NAME: "Chess"
+      SHOWS: "[a-h][1-8], .*"
+# The phone's own back steps out of a game, then out of Play.
 - tapOn:
     id: "game-stack"
-- assertVisible: "Stack"
 - assertVisible:
     id: "game-web"
-- assertVisible: "Drop"
 - assertNotVisible: "Turn"
-- tapOn:
-    id: "back"
-- assertVisible:
-    id: "play-list"
-- tapOn:
-    id: "game-pacman"
-- assertVisible: "Pac-man"
-- assertVisible:
-    id: "game-web"
-- assertVisible: "Up"
-- tapOn:
-    id: "back"
-- assertVisible:
-    id: "play-list"
-- tapOn:
-    id: "game-poker"
-- assertVisible: "Poker"
-- assertVisible:
-    id: "game-web"
-- assertVisible: ".*Blinds.*"
-- tapOn:
-    id: "back"
-- assertVisible:
-    id: "play-list"
-# A fresh start halfway: the emulator's WebView 124 stops reporting page text after about five games
-# in one run. The game still draws.
-- launchApp:
-    arguments:
-      demo: true
-- tapOn:
-    id: "tab-more"
-- scrollUntilVisible:
-    element:
-      id: "play"
-    centerElement: true
-- tapOn:
-    id: "play"
-- scrollUntilVisible:
-    element:
-      id: "game-sort"
-    direction: DOWN
-- tapOn:
-    id: "game-sort"
-- assertVisible: "Sort"
-- assertVisible:
-    id: "game-web"
-- assertVisible: "Tube 1.*"
-- tapOn:
-    id: "back"
-- assertVisible:
-    id: "play-list"
-- tapOn:
-    id: "game-solitaire"
-- assertVisible: "Solitaire"
-- assertVisible:
-    id: "game-web"
-- assertVisible: "Draw .*"
-- tapOn:
-    id: "back"
-- assertVisible:
-    id: "play-list"
-- scrollUntilVisible:
-    element:
-      id: "game-chess"
-    direction: DOWN
-- tapOn:
-    id: "game-chess"
-- assertVisible: "Chess"
-- assertVisible:
-    id: "game-web"
-- assertVisible: "[a-h][1-8], .*"
-- tapOn:
-    id: "back"
+- back
 - assertVisible:
     id: "play-list"
 - tapOn:
