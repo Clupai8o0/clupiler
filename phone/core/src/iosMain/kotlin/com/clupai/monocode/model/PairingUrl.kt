@@ -14,6 +14,8 @@ import platform.posix.in_addr
 
 private val dnsLabel = Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?")
 
+internal actual val checkSiteRequests = false
+
 internal actual fun validPairingUrl(url: String, authority: String): Boolean
 {
     // Foundation accepts escaped hosts, underscores and overflowing ports that URI.host rejects.

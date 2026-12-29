@@ -78,6 +78,7 @@ import com.clupai.monocode.model.Screen
 import com.clupai.monocode.model.projectChat
 import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.ui.Type.semibold
+import kotlinx.coroutines.delay
 
 /** Whether [chat] is on screen, and not only sliding away. */
 internal fun PhoneModel.shows(chat: Screen.Chat): Boolean
@@ -287,6 +288,7 @@ private fun ChatPage(
     val mayRead = place?.rights?.files == true
     // What was sent in the chat opens without a folder.
     val cwd = if (mayRead) place?.cwd else null
+    val host by model.host.collectAsState()
     var files by remember(model, machineId, chat.projectId, chat.sessionId, mayRead, cwd) {
         mutableStateOf<FilesModel?>(null)
     }
@@ -296,14 +298,37 @@ private fun ChatPage(
     val focus = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     var listOpen by remember(draft) { mutableStateOf(false) }
+    val siteList = remember(model, machineId, host, place?.rights, chat.projectId, chat.sessionId, listOpen) {
+        if (listOpen) model.sites(chat.projectId, chat.sessionId) else null
+    }
     var site by remember(draft) { mutableStateOf<String?>(null) }
+    var live by remember(draft) { mutableStateOf<OpenLive?>(null) }
+    DisposableEffect(draft) {
+        onDispose { live?.page?.close() }
+    }
     var picture by remember(draft) { mutableStateOf<PicturePreview?>(null) }
     val browser = LocalUriHandler.current
     val context = LocalContext.current
-    val links = remember(browser, context, draft) {
+
+    fun openLocal(url: String, fromList: Boolean)
+    {
+        if (!draft.current) {
+            return
+        }
+        focus.clearFocus()
+        val opened = model.openSite(chat.projectId, chat.sessionId, url)
+        if (opened != null) {
+            live?.page?.close()
+            live = OpenLive(opened, url, fromList)
+        } else {
+            site = url
+        }
+    }
+
+    val links = remember(browser, context, draft, model, chat, focus) {
         ChatLinks(browser, failed = {
             Toast.makeText(context, "Couldn't open this link", Toast.LENGTH_SHORT).show()
-        }) { site = it }
+        }) { openLocal(it, fromList = false) }
     }
 
     fun reader(): FilesModel?
@@ -330,6 +355,8 @@ private fun ChatPage(
     val ask: ((String) -> Unit)? = if (cantAsk != null) null else { text ->
         if (draft.current) {
             files?.closeFile()
+            live?.page?.close()
+            live = null
             site = null
             listOpen = false
             model.ask(text)
@@ -337,11 +364,23 @@ private fun ChatPage(
             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
         }
     }
+    LaunchedEffect(listOpen, live == null, siteList) {
+        if (!listOpen || live != null || siteList == null) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            siteList.refresh()
+            delay(5_000)
+        }
+    }
+    val runningSites = siteList?.sites?.collectAsState()?.value
     val file = files?.state?.collectAsState()?.value?.file
-    if (listOpen || picture != null || file != null || site != null) {
+    if (listOpen || picture != null || file != null || site != null || live != null) {
         DisposableEffect(draft) {
             val close = {
                 files?.closeFile()
+                live?.page?.close()
+                live = null
                 listOpen = false
                 picture = null
                 site = null
@@ -361,7 +400,7 @@ private fun ChatPage(
             LocalOpenPicture provides { picture = it },
             LocalUriHandler provides links,
         ) {
-            ChatLayout(queue, running, if (file == null) Modifier else Modifier.clearAndSetSemantics {}) { composer ->
+            ChatLayout(queue, running, if (file == null && live == null) Modifier else Modifier.clearAndSetSemantics {}) { composer ->
                 content(composer) {
                     focus.clearFocus()
                     listOpen = true
@@ -370,19 +409,31 @@ private fun ChatPage(
             val items = key(draft) { rememberChatItems(if (listOpen) blocks else null, mayRead) }
             if (listOpen) {
                 val hint = cantAsk ?: "The agent sends a picture or a page that opens here."
-                ChatFilesSheet(items, draft.files, hint, ask, close = { listOpen = false }) { item ->
+                ChatFilesSheet(
+                    items = items,
+                    sites = runningSites,
+                    canOpenLive = siteList != null,
+                    pictures = draft.files,
+                    hint = hint,
+                    ask = ask,
+                    close = { listOpen = false },
+                ) { item ->
                     val attachment = item.attachment
                     val link = item.file
                     when {
                         attachment != null -> attach(attachment)
                         link != null -> open?.invoke(link)
-                        item.kind == ItemKind.Local -> site = item.url
+                        item.kind == ItemKind.Local -> item.url?.let { openLocal(it, fromList = true) }
                         else -> item.url?.let(links::openUri)
                     }
                 }
             }
         }
         FileOverlay(files, file, ask, onList = listOpen)
+        LiveSiteOverlay(live, ask) {
+            live?.page?.close()
+            live = null
+        }
         picture?.let { FullPicture(it, draft.files) { picture = null } }
         site?.let { SiteQuestion(it, ask) { site = null } }
     }

@@ -2,6 +2,8 @@ package com.clupai.monocode.model
 
 import java.net.URI
 
+internal actual val checkSiteRequests = true
+
 internal actual fun validPairingUrl(url: String, authority: String): Boolean
 {
     val uri = runCatching { URI(url) }.getOrNull() ?: return false

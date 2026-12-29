@@ -45,10 +45,15 @@ import com.clupai.monocode.model.AttachmentDraft
 import com.clupai.monocode.model.ChatItem
 import com.clupai.monocode.model.ChatItems
 import com.clupai.monocode.model.ItemKind
+import com.clupai.monocode.model.LiveSite
 import com.clupai.monocode.model.SHOW_ME
 import com.clupai.monocode.model.askForSite
 import com.clupai.monocode.model.chatItems
+import com.clupai.monocode.model.detail
+import com.clupai.monocode.model.linksBesides
+import com.clupai.monocode.model.livePort
 import com.clupai.monocode.model.localSite
+import com.clupai.monocode.model.url
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -106,6 +111,8 @@ internal fun rememberChatItems(blocks: List<Block>?, files: Boolean): ChatItems?
 @Composable
 internal fun ChatFilesSheet(
     items: ChatItems?,
+    sites: List<LiveSite>?,
+    canOpenLive: Boolean,
     pictures: AttachmentDraft,
     hint: String,
     ask: ((String) -> Unit)?,
@@ -121,6 +128,9 @@ internal fun ChatFilesSheet(
     ) {
         BoxWithConstraints(Modifier.testTag("chat-files-sheet").semantics { testTagsAsResourceId = true }) {
             val short = maxHeight < 260.dp * LocalDensity.current.fontScale
+            val running = sites.orEmpty().map {
+                ChatItem("site-${it.port}", "localhost:${it.port}", it.detail, ItemKind.Local, url = it.url)
+            }
             Column {
                 if (!short) {
                     FilesTitle(close)
@@ -130,15 +140,19 @@ internal fun ChatFilesSheet(
                         item { FilesTitle(close) }
                     }
                     when {
-                        items == null -> item { PageSpinner() }
-                        items.isEmpty -> item { PageNote("Nothing to open in this chat yet.") }
+                        running.isEmpty() && (items == null || items.isEmpty && canOpenLive && sites == null) ->
+                            item { PageSpinner() }
+                        running.isEmpty() && items?.isEmpty == true -> item { PageNote("Nothing to open in this chat yet.") }
                         else -> {
-                            if (items.pictures.isNotEmpty()) {
-                                item("pictures") { PictureStrip(items.pictures, pictures) }
+                            section("Running now", running, canOpenLive, open)
+                            if (items != null) {
+                                if (items.pictures.isNotEmpty()) {
+                                    item("pictures") { PictureStrip(items.pictures, pictures) }
+                                }
+                                section("Previews", items.previews, canOpenLive, open)
+                                section("Links", items.linksBesides(sites.orEmpty()), canOpenLive, open)
+                                section("Other files", items.files, canOpenLive, open)
                             }
-                            section("Previews", items.previews, open)
-                            section("Links", items.links, open)
-                            section("Other files", items.files, open)
                         }
                     }
                 }
@@ -178,7 +192,7 @@ private fun PictureStrip(pictures: List<ChatItem>, draft: AttachmentDraft)
     }
 }
 
-private fun LazyListScope.section(title: String, rows: List<ChatItem>, open: (ChatItem) -> Unit)
+private fun LazyListScope.section(title: String, rows: List<ChatItem>, canOpenLive: Boolean, open: (ChatItem) -> Unit)
 {
     if (rows.isEmpty()) {
         return
@@ -188,20 +202,24 @@ private fun LazyListScope.section(title: String, rows: List<ChatItem>, open: (Ch
         val top = if (index == 0) 20.dp else 0.dp
         val bottom = if (index == rows.lastIndex) 20.dp else 0.dp
         val shape = RoundedCornerShape(top, top, bottom, bottom)
-        val detail = if (item.kind == ItemKind.Local) "Only on your computer" else item.detail
-        val label = when (item.kind) {
-            ItemKind.Local -> "$detail, ${item.name}"
-            ItemKind.Web -> listOfNotNull(item.name, detail.nonBlank(), "Opens elsewhere").joinToString(", ")
+        val opensLive = canOpenLive && item.url?.let(::livePort) != null
+        val onlyOnComputer = item.kind == ItemKind.Local && !opensLive
+        val detail = if (onlyOnComputer) "Only on your computer" else item.detail
+        val label = when {
+            onlyOnComputer -> "$detail, ${item.name}"
+            item.kind == ItemKind.Web -> listOfNotNull(item.name, detail.nonBlank(), "Opens elsewhere").joinToString(", ")
             else -> listOfNotNull(item.name, detail.nonBlank()).joinToString(", ")
         }
+        val iconRes = if (opensLive) R.drawable.ic_page else icon(item.kind)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).panel(shape, Mono.SurfaceRaised)
-                .testTag("item-${item.name}").rowTap(onClick = { open(item) }).semantics { contentDescription = label }
+                .testTag(if (item.id.startsWith("site-")) item.id else "item-${item.name}")
+                .rowTap(onClick = { open(item) }).semantics { contentDescription = label }
                 .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            MonoIcon(icon(item.kind), 22.dp, tint = Mono.TextMuted)
+            MonoIcon(iconRes, 22.dp, tint = Mono.TextMuted)
             Column(Modifier.weight(1f).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 // Android supports a middle ellipsis on one line only. Keep the file extension in view.
                 if (item.url == null) {
@@ -209,7 +227,7 @@ private fun LazyListScope.section(title: String, rows: List<ChatItem>, open: (Ch
                 } else {
                     Text(item.name, style = Type.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (item.kind == ItemKind.Local) {
+                if (onlyOnComputer) {
                     Hint(detail)
                 } else if (detail.isNotEmpty()) {
                     Text(detail, color = Mono.TextMuted, style = Type.Footnote, maxLines = 1, overflow = TextOverflow.StartEllipsis)

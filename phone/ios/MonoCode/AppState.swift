@@ -69,6 +69,8 @@ final class AppState: ObservableObject {
     /// How many sheets of files lie on the page.
     @Published var covers = 0
     var reading: Bool { covers > 0 }
+    /// Goes up when an alert opens its chat. What lies over that chat closes then.
+    @Published private(set) var alerted = 0
     /// Every project on this phone, with what it may do there.
     @Published private(set) var places: [WorkPlace]
     @Published private(set) var link: any MonoCore.Link
@@ -278,6 +280,7 @@ final class AppState: ObservableObject {
 
     func prepareForAlert()
     {
+        alerted += 1
         addingMachine = false
         addingProject = false
         newProject = nil

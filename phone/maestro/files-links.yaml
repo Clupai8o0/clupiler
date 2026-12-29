@@ -33,8 +33,12 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - tapOn:
     id: "chat-files"
 - extendedWaitUntil:
-    visible: "Pictures"
+    visible: "Running now"
     timeout: 5000
+- assertVisible:
+    id: "site-5173"
+- scrollUntilVisible:
+    element: "Pictures"
 - takeScreenshot: files-links-list
 # A file opens on top of the list, and closing it shows the list again.
 - scrollUntilVisible:
@@ -53,36 +57,20 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     timeout: 5000
 - scrollUntilVisible:
     element:
-      id: "item-localhost:5173"
+      id: "item-Apple Design"
     # A row under the button below the list counts as visible too.
     centerElement: true
+# Bare duplicate of the running site is omitted from Links.
+- assertNotVisible:
+    id: "item-localhost:5173"
 - takeScreenshot: files-links-more
 - tapOn:
-    id: "item-localhost:5173"
+    id: "ask-preview"
 - extendedWaitUntil:
-    visible: "This only opens on your computer"
-    timeout: 5000
-- takeScreenshot: files-links-site
-- tapOn: "Ask for a preview"
-- extendedWaitUntil:
-    visible: ".*I can't open http://localhost:5173.*"
+    visible: ".*Show me what you made.*"
     timeout: 5000
 - assertNotVisible: "Previews"
 - assertVisible:
     id: "composer"
     text: "Half a thought"
 - takeScreenshot: files-links-asked
-- tapOn:
-    id: "chat-files"
-- extendedWaitUntil:
-    visible:
-      id: "ask-preview"
-    timeout: 5000
-- tapOn:
-    id: "ask-preview"
-- extendedWaitUntil:
-    visible: ".*Show me what you made.*"
-    timeout: 5000
-- assertVisible:
-    id: "composer"
-    text: "Half a thought"

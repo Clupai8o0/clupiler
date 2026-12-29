@@ -65,6 +65,7 @@ dependencies {
     implementation(libs.code.scanner)
     implementation(libs.firebase.messaging)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.webkit)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

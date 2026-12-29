@@ -33,6 +33,7 @@ kotlin {
             api(libs.kotlinx.datetime)
             implementation(libs.kotlinx.io.core)
             implementation(libs.atomicfu)
+            implementation(libs.ktor.network)
         }
         jvmMain.dependencies {
             implementation(libs.okhttp)

@@ -73,6 +73,7 @@ import { checkout, fromHome, PhoneAccess, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
 import { ProjectSources } from "./project-sources";
 import { Terminals } from "./terminals";
+import { Tunnels } from "./tunnels";
 import { runReviewText } from "./orchestration-review";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
@@ -466,6 +467,7 @@ export class HostEngine {
     (id, turn) => this.providerTurn(id, turn),
   );
   readonly terminals = new Terminals();
+  readonly tunnels = new Tunnels();
   /** Shown in the window here too, like a project the command line opened. */
   /** Projects left out of a phone's list because their folder was gone. */
   private readonly missing = new Set<string>();
@@ -483,6 +485,7 @@ export class HostEngine {
     this.push = new PhonePush(this, pushSender, googlePost);
     this.mirror = new NodeMirror(store.db.location() ? store.directory : undefined, waiting => {
       this.listRevision++;
+      this.tunnels.closeMoved();
       this.watches.notify();
       if (this.push.enabled && waiting) {
         for (const id of waiting) this.push.changed(id, this.mirror.pendingChat(id));
@@ -589,7 +592,7 @@ export class HostEngine {
 
   /** Ends the terminals and copies of devices that are gone, or may not have them any more. */
   endUnallowed(): void {
-    const having = new Set([...this.terminals.devices(), ...this.sources.devices()]);
+    const having = new Set([...this.terminals.devices(), ...this.sources.devices(), ...this.tunnels.devices()]);
     if (!having.size) return;
     const allowed = new Map(this.store.devices()
       .filter(({ rights }) => !rights || rights.includes("full")).map(({ id, rights }) => [id, rights]));
@@ -597,6 +600,7 @@ export class HostEngine {
       if (allowed.has(device)) {
         const rights = allowed.get(device);
         const access = rights && new PhoneAccess(this.store, this.mirror, rights);
+        if (access) this.tunnels.closeHidden(device, access);
         // One in a folder it may not see any more. This also ends a read that waits for output.
         for (const { id, cwd } of access ? this.terminals.list(device) : []) {
           if (access!.hides(cwd)) this.terminals.close(device, id);
@@ -604,6 +608,7 @@ export class HostEngine {
         continue;
       }
       this.terminals.closeAll(device);
+      this.tunnels.closeAll(device);
       void this.sources.stopAll(device);
     }
   }
@@ -812,6 +817,7 @@ export class HostEngine {
     this.control.stopping = true;
     this.control.orchestrator.suspend();
     this.terminals.closed = true;
+    this.tunnels.closeAll();
     this.sources.closed = true;
     return true;
   }
@@ -1877,6 +1883,7 @@ export class HostEngine {
     clearInterval(this.rightsTimer);
     clearInterval(this.uploadTimer);
     this.terminals.closeAll();
+    this.tunnels.closeAll();
     const copies = this.sources.stopAll();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();

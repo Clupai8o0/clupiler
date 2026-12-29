@@ -21,7 +21,7 @@ Clupiler runs Claude Code, Codex and your other coding agents side by side on yo
 
 | | |
 | --- | --- |
-| **Phone apps** | Native apps for iPhone and Android. Answer questions, start chats, read changes, commit, push, open pull requests and use a terminal. |
+| **Phone apps** | Native apps for iPhone and Android. Answer questions, start chats, read changes, commit, push, open pull requests, use a terminal and open sites running on your computer. |
 | **All your computers** | One list on the phone for every machine. Add one over SSH, or rent a Hetzner server from the app. |
 | **A relay you host** | A small Cloudflare Worker that passes sealed messages between your phone and your machines, and can't read them. See [relay/](relay/README.md). |
 | **Messages** | One chat can message another, even in a different project. A feed shows what they said. |

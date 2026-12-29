@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -216,9 +216,9 @@ it("lets a phone with full control add projects, but shows no hidden folder", as
   store.setHiddenFolders([join(directory, "work", "private")]);
   const { call } = phone();
   expect((await call("environment.describe")).result.capabilities).toEqual(
-    expect.arrayContaining(["projects.browse", "projects.clone", "terminal"]));
+    expect.arrayContaining(["projects.browse", "projects.clone", "terminal", "sites"]));
   const less = (await phone(["edit"]).call("environment.describe")).result.capabilities;
-  for (const name of ["projects.browse", "projects.clone", "terminal"]) expect(less).not.toContain(name);
+  for (const name of ["projects.browse", "projects.clone", "terminal", "sites"]) expect(less).not.toContain(name);
   expect(await phone(["edit"]).call("terminal.list")).toEqual({
     status: 403, error: "This phone is not allowed to add projects or use the terminal",
   });
@@ -405,6 +405,91 @@ it("knows a hidden folder by every path that leads to it", async () => {
     expect(engine.store.project(id).cwd).toBe(around.path);
     expect((await call("files.list", { projectId: id })).status).toBe(403);
   }
+});
+
+it("shares only this project's visible sites until the folder or right is taken away", async () => {
+  const { engine, store, phone, repo, folder, directory, chat } = setup();
+  const main = repo("web");
+  const copy = join(directory, "other-copy");
+  main.git("worktree", "add", "-q", "--detach", copy);
+  const stale = join(directory, "stale-copy");
+  main.git("worktree", "add", "-q", "--detach", stale);
+  const projectId = (await engine.openProject(main.path)).id;
+  const oldChat = await chat(projectId, stale);
+  renameSync(stale, join(directory, "moved-copy"));
+  folder("stale-copy");
+  const sessionId = await chat(projectId, copy);
+  const hidden = folder("web", "hidden");
+  store.setHiddenFolders([hidden]);
+  const sites = [main.path, copy, hidden, folder("web-more"), stale];
+  vi.spyOn(engine.tunnels, "find").mockImplementation(async () => sites.map((cwd, i) =>
+    ({ name: "node", port: 4000 + i, host: "127.0.0.1", cwd })));
+  const { device, call } = phone();
+  expect((await call("sites.list", { projectId, sessionId })).result.sites).toEqual([
+    { name: "node", folder: "web", port: 4000 }, { name: "node", folder: "other-copy", port: 4001 },
+  ]);
+  expect((await call("sites.list", { projectId, sessionId: oldChat })).result.sites).toHaveLength(2);
+  main.git("worktree", "move", copy, join(directory, "new-copy"));
+  folder("other-copy");
+  expect((await call("sites.list", { projectId, sessionId })).result.sites).toHaveLength(1);
+  sites[1] = join(directory, "new-copy");
+  const other = await engine.openProject(sites[3]);
+  expect((await call("sites.list", { projectId: other.id, sessionId })).status).toBe(400);
+  expect((await call("sites.list", { projectId: "node:away:p" })).error).toMatch(/another computer/);
+  const open = (port: number, commandId = String(port)) => call("tunnel.open", { projectId, port, commandId });
+  expect((await open(4003)).error).toBe("Port 4003 belongs to something outside this project");
+  expect((await open(4004)).error).toBe("Port 4004 belongs to something outside this project");
+  expect((await open(4005)).error).toBe("Nothing is running on port 4005");
+  // A hidden folder doesn't show that something runs there.
+  expect((await open(4002)).error).toBe("Nothing is running on port 4002");
+  const first = await open(4000);
+  expect(first.result.ports).toEqual([4000, 4001]);
+  expect(await open(4000)).toEqual(first);
+  const read = (id: string) => call("tunnel.read", { id, from: 0, timeoutMs: 20_000 });
+  const waiting = read(first.result.id);
+  store.setHiddenFolders([sites[1]]);
+  engine.endUnallowed();
+  expect((await waiting).result).toEqual({ frames: [], next: 0, ended: true });
+  const again = read((await open(4000, "again")).result.id);
+  store.setPhoneRights(device.id, ["edit"]);
+  engine.endUnallowed();
+  expect((await again).status).toBe(403);
+  expect(engine.tunnels.devices()).toEqual([]);
+});
+
+it("shares current window chat folders and checkouts, never a previous snapshot's places", async () => {
+  const { engine, phone, repo, folder, directory } = setup();
+  const main = repo("repo");
+  const cwd = folder("repo", "app");
+  const copy = join(directory, "copy");
+  main.git("worktree", "add", "-q", "--detach", copy);
+  const { id: projectId } = await engine.openProject(cwd);
+  const notes = folder("notes");
+  const summary = { id: "s", projectId: "p", title: "App", cwd: notes, harness: "codex", status: "idle", updatedAt: 1 };
+  const publish = (contentKey: string, worktreeCwd?: string) => engine.mirror.publish({
+    nodeId: "mac", projects: [{ id: "p", cwd, name: "App" }],
+    sessions: [{ summary, contentKey, content: worktreeCwd
+      ? { projectId: "p", session: { id: "s", cwd: notes, worktreeCwd, blocks: [] } } : undefined }],
+  }, { own: new Map([["p", projectId]]), looks: [], projects: [] });
+  vi.spyOn(engine.tunnels, "find").mockResolvedValue([copy, notes].map((cwd, i) =>
+    ({ name: "node", port: 4100 + i, host: "127.0.0.1", cwd })));
+  const { call } = phone();
+  const list = async () => (await call("sites.list", { projectId, sessionId: "node:mac:s" })).result.sites;
+  publish("one", copy);
+  expect(await list()).toHaveLength(2);
+  const { id } = (await call("tunnel.open", {
+    commandId: "window", projectId, sessionId: "node:mac:s", port: 4100,
+  })).result;
+  const waiting = call("tunnel.read", { id, from: 0, timeoutMs: 20_000 });
+  publish("without-copy");
+  publish("with-copy", copy);
+  expect((await waiting).result.ended).toBe(true);
+  expect((await call("tunnel.send", { id, seq: 1, frames: [{ c: 1, open: 4100 }] })).result).toEqual({ ended: true });
+  main.git("worktree", "move", copy, join(directory, "elsewhere"));
+  folder("copy");
+  expect(await list()).toEqual([{ name: "node", folder: "notes", port: 4101 }]);
+  publish("two");
+  expect(await list()).toEqual([{ name: "node", folder: "notes", port: 4101 }]);
 });
 
 it("tells the phone to retry when the terminal input queue is full", async () => {

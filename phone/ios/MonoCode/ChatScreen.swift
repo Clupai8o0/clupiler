@@ -14,7 +14,7 @@ struct ChatScreen: View {
     private var openURL: OpenURLAction {
         OpenURLAction { [weak app, weak state] url in
             if ChatItemsKt.localSite(url: url.absoluteString) {
-                state?.shelf.site = url.absoluteString
+                state?.openSite(url.absoluteString)
                 return .handled
             }
             guard url.scheme == ChatFileURL.scheme else { return .systemAction }
@@ -117,20 +117,30 @@ private struct ChatFiles: View {
         Color.clear
             .sheet(isPresented: $shelf.open) {
                 ChatFilesSheet(shelf: shelf, pictures: state.composer.files,
-                               hint: cantAsk ?? "The agent sends a picture or a page that opens here.", ask: ask) {
+                               hint: cantAsk ?? "The agent sends a picture or a page that opens here.", ask: ask,
+                               openSite: state.openSite) {
                     state.open($0, in: app)
                 }
+                    .task { await shelf.watchSites(state.sites()) }
                     .background { file(onList: true) }
                     .modifier(SiteQuestion(shelf: shelf, onList: true, ask: ask))
             }
             .background { file(onList: false) }
             .modifier(SiteQuestion(shelf: shelf, onList: false, ask: ask))
+            .onChange(of: app.alerted) { state.uncover() }
     }
 
     @ViewBuilder private func file(onList: Bool) -> some View
     {
         if let files = state.files {
             ChatFileSheet(files: files, here: shelf.open == onList, ask: ask)
+        }
+        Color.clear.fullScreenCover(item: Binding {
+            shelf.open == onList ? state.live : nil
+        } set: { shown in
+            if shown == nil { state.closeSite() }
+        }) { page in
+            LiveSiteScreen(page: page, ask: ask, close: state.closeSite)
         }
     }
 }
@@ -308,6 +318,8 @@ private final class ChatState: ObservableObject {
     let feed: TranscriptFeed
     let shelf = ChatShelf()
     @Published private(set) var files: Held<FilesModel, FilesState>?
+    /// A site of the computer that is open here.
+    @Published private(set) var live: LiveSitePage?
     /// Nil while the phone may only open what was sent in the chat.
     private var fileFolder: WorkPlace?
 
@@ -340,20 +352,49 @@ private final class ChatState: ObservableObject {
             open(file, in: app)
         } else if let link = item.file {
             _ = open(link, in: app)
-        } else if item.kind == .local {
-            shelf.site = item.url
+        } else if item.kind == .local, let url = item.url {
+            openSite(url)
         } else if let url = item.url.flatMap(URL.init(string:)) {
             UIApplication.shared.open(url)
         }
+    }
+
+    /// Nil when this phone can't show the computer's sites.
+    func sites() -> SiteList?
+    {
+        isCurrent ? model.sites(projectId: chat.projectId, sessionId: chat.sessionId) : nil
+    }
+
+    /// Without a way to show it here, the agent can still send a copy.
+    func openSite(_ url: String)
+    {
+        guard isCurrent else { return }
+        if let page = model.openSite(projectId: chat.projectId, sessionId: chat.sessionId, url: url) {
+            live = LiveSitePage(page: Held(page))
+        } else {
+            shelf.site = url
+        }
+    }
+
+    func closeSite()
+    {
+        live = nil
+    }
+
+    /// Closes everything that lies on top of the chat.
+    func uncover()
+    {
+        files?.model?.closeFile()
+        live = nil
+        shelf.site = nil
+        shelf.open = false
     }
 
     /// Sends the agent a request from what lies on top of the chat, and shows the chat again.
     func ask(_ text: String)
     {
         guard isCurrent else { return }
-        files?.model?.closeFile()
-        shelf.site = nil
-        shelf.open = false
+        uncover()
         model.ask(text: text)
         feed.followEnd()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
