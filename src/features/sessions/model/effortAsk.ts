@@ -264,8 +264,13 @@ function sendOnQueued(
 }
 
 /** An agent that reported an error failed the turn, whatever it wrote after. */
-function reportedError(blocks: Session["blocks"], from: number): boolean {
-  return blocks.slice(from).some((block) => block.notice === "error");
+function reportedError(
+  session: Pick<Session, "blocks" | "queuedMessages">,
+): boolean {
+  // From the turn's start: a follow-up during it does not clear the error.
+  return session.blocks
+    .slice(turnStartIndex(session) + 1)
+    .some((block) => block.notice === "error");
 }
 
 /**
@@ -294,7 +299,7 @@ export function resumeLevelFor(
   if (!line || !setting || !stoppedAtRange(blocks, start + 1, blocks.length)) {
     return null;
   }
-  if (reportedError(blocks, start + 1)) {
+  if (reportedError(session)) {
     return null;
   }
   const now = effortRank(line.now);
@@ -372,7 +377,7 @@ export function endedForEffortRaise(session: Session): boolean {
   const line = lineAt >= 0 ? parseEffortLine(blocks[lineAt].text) : null;
   if (
     !line ||
-    reportedError(blocks, start + 1) ||
+    reportedError(session) ||
     !stoppedAtRange(blocks, start + 1, end)
   ) {
     return false;

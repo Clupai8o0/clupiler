@@ -461,6 +461,13 @@ describe("resumeLevelFor", () => {
     expect(resumeLevelFor(failed, effortChangeFor(failed))).toBeNull();
     expect(endedForEffortRaise(session(stopped))).toBe(true);
     expect(endedForEffortRaise(failed)).toBe(false);
+    const steered = session([
+      ...failed.blocks.slice(0, 2),
+      block("user", "also this", { sentAt: 2 }),
+      ...reply,
+    ]);
+    expect(resumeLevelFor(steered, effortChangeFor(steered))).toBeNull();
+    expect(endedForEffortRaise(steered)).toBe(false);
   });
 
   it("keeps the turn's limits on a queued send-on", () => {
