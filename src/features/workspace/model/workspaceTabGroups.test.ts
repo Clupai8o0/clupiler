@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   leafIds,
   newFileTab,
@@ -9,6 +10,7 @@ import {
 } from "./layout";
 import { planProjectReturn } from "../../projects/model/projectReturn";
 import type { Session } from "../../sessions/model/session";
+import { setLocalEngineEnvironment } from "../../connections/model/localEngineProjects";
 import {
   applyDetachPaneToTab,
   applyPlaceTabOnPane,
@@ -697,6 +699,57 @@ describe("workspaceTabWorktree", () => {
         scope: "project",
         worktreeOf,
       }),
+    ).toEqual({ action: "keep" });
+  });
+});
+
+describe("chats the local engine runs", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setLocalEngineEnvironment("mac");
+  });
+  afterEach(() => setLocalEngineEnvironment(undefined));
+
+  const sessions = [
+    session("mac-chat", "/repo"),
+    session("phone-chat", "remote://mac/repo"),
+    {
+      ...session("phone-tree", "remote://mac/repo"),
+      worktreeCwd: "remote://mac/repo-worktrees/a",
+    },
+    session("hub-chat", "remote://hub/repo"),
+  ];
+  const tabs = sessions.map((entry) => tab(`tab-${entry.id}`, entry.id));
+
+  it("share the folder's tab strip, unlike another machine's", () => {
+    expect(filterTabsForProject(tabs, sessions, "/repo").map((t) => t.id)).toEqual([
+      "tab-mac-chat",
+      "tab-phone-chat",
+      "tab-phone-tree",
+    ]);
+    expect(filterTabsForProject(tabs, sessions, "remote://hub/repo").map((t) => t.id)).toEqual(["tab-hub-chat"]);
+    expect(focusedWorkspaceTabCwd(tabs[1], sessions)).toBe("/repo");
+  });
+
+  it("belong to their own worktree", () => {
+    expect(workspaceTabWorktree(tabs[1], sessions)).toBe("/repo");
+    expect(workspaceTabWorktree(tabs[2], sessions)).toBe("/repo-worktrees/a");
+    expect(tabInWorktree(tabs[2], sessions, "/repo")).toBe(false);
+  });
+
+  it("close onto a neighbour in the same folder", () => {
+    expect(
+      planWorkspaceTabClose({ tabs, sessions, closingTabId: "tab-phone-chat", scope: "project" }),
+    ).toEqual({ action: "close", nextActiveTabId: "tab-mac-chat" });
+  });
+
+  it("are where the project returns to", () => {
+    const memory = new Map([["/repo", "phone-chat"]]);
+    expect(
+      planProjectReturn({ memory, tabs, sessions, activeTabId: "tab-hub-chat", projectPath: "/repo" }),
+    ).toEqual({ action: "activate", tabId: "tab-phone-chat", paneId: "phone-chat" });
+    expect(
+      planProjectReturn({ memory, tabs, sessions, activeTabId: "tab-phone-chat", projectPath: "/repo" }),
     ).toEqual({ action: "keep" });
   });
 });

@@ -1025,6 +1025,8 @@ export class HostEngine {
     managed?: boolean;
     agent?: boolean;
     queuedId?: string;
+    /** The caller is a paired phone. Never read from the request itself. */
+    phone?: boolean;
   }): CommandReceipt {
     if (this.closing) throw new Error("Host is stopping");
     const request = parseCommand(raw);
@@ -1088,6 +1090,7 @@ export class HostEngine {
           status: "idle",
           createdAt: now,
           updatedAt: now,
+          ...(internal?.phone ? { startedOn: "phone" as const } : {}),
           session: {
             title: "New remote session",
             ...internal?.sessionPatch,

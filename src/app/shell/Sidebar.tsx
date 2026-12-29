@@ -43,6 +43,7 @@ import {
   Zap,
   type IconComponent,
 } from "../../shared/ui/icons";
+import { StartedOnPhone } from "../../shared/ui/StartedOnPhone";
 import { createPortal } from "react-dom";
 import { useProjectSwipe } from "./useProjectSwipe";
 import {
@@ -331,7 +332,10 @@ type Props = {
   onSelectSession: (sessionId: string) => void;
   onSelectRemoteSession?: (project: string, sessionId: string) => void;
   onRemoteSessionDeleted?: (sessionId: string) => void;
-  onSessionNavigationOrder?: (ids: readonly string[]) => void;
+  onSessionNavigationOrder?: (
+    ids: readonly string[],
+    remoteProjectOf: (id: string) => string | undefined,
+  ) => void;
   onPrefetchSession?: (sessionId: string) => void;
   onPlaceSessionOnPane?: (
     sessionId: string,
@@ -972,8 +976,10 @@ function SidebarComponent({
   );
   const sessionNavigationKey = sessionNavigationIds.join("\0");
   useEffect(() => {
-    onSessionNavigationOrder?.(sessionNavigationIds);
-  }, [onSessionNavigationOrder, sessionNavigationKey]);
+    onSessionNavigationOrder?.(sessionNavigationIds, (id) =>
+      remoteProject ? cwd : isEngine(id) ? engine.key : undefined,
+    );
+  }, [onSessionNavigationOrder, sessionNavigationKey, remoteProject, cwd, engine.key, engineIds]);
   useEffect(() => {
     if (tab !== "sessions") {
       selectionAnchorRef.current = null;
@@ -5499,6 +5505,11 @@ export const SessionCard = memo(function SessionCard({
                   {linkedUpdateDot}
                   {workItemBadge}
                   {modeBadge}
+                  {session.startedOn === "phone" ? (
+                    <span className="grid size-4 shrink-0 place-items-center text-content/45">
+                      <StartedOnPhone className="size-3" />
+                    </span>
+                  ) : null}
                   {session.automationId ? (
                     <span
                       data-automation-icon
@@ -5593,6 +5604,9 @@ export const SessionCard = memo(function SessionCard({
                   text={title}
                   className="line-clamp-1 text-[13px] font-semibold leading-snug text-content"
                 />
+                {session.startedOn === "phone" ? (
+                  <StartedOnPhone className="size-3 text-content/45" />
+                ) : null}
                 {headerRow ? null : (
                   <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
                     {linkedUpdateDot}
@@ -6035,5 +6049,6 @@ function hostSessionSummary(session: HostSessionSummary, cwd: string): SessionSu
     repo: session.repo,
     branch: session.branch,
     worktreeCwd: session.worktreeCwd,
+    startedOn: session.startedOn,
   };
 }

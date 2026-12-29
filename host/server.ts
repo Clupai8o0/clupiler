@@ -1034,7 +1034,7 @@ export function createHostRpc(
           throw new Error(
             `${String(params.harness)} is not available on this host; choose ${providers.join(" or ") || "another harness"}`,
           );
-        result = engine.command(params);
+        result = engine.command(params, { phone: !!device.rights });
         break;
       case "attachments.upload": {
         const part = writeAttachmentChunk(engine.store, params);

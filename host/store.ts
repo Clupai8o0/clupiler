@@ -87,6 +87,28 @@ export class HostStore {
         .prepare("SELECT value FROM metadata WHERE key='environmentId'")
         .get()!.value,
     );
+    this.markPhoneChats();
+  }
+
+  /** Runs once. Chats from before the host recorded who started them get the
+   * phone mark by inference: only a computer whose window has its own chats
+   * qualifies, since there a chat in the host is one from a phone, the CLI or
+   * another chat, and the last two are left out. */
+  private markPhoneChats(): void {
+    const done = this.db.prepare("SELECT 1 FROM metadata WHERE key='phoneChatsMarked'").get();
+    if (done) return;
+    this.transaction(() => {
+      this.db.exec(`UPDATE sessions SET
+          snapshot=json_set(snapshot, '$.startedOn', 'phone'),
+          summary=CASE WHEN summary IS NULL THEN NULL ELSE json_set(summary, '$.startedOn', 'phone') END
+        WHERE EXISTS (SELECT 1 FROM projects WHERE origin='window')
+          AND project_id IN (SELECT id FROM projects WHERE origin IS NOT 'cli')
+          AND json_extract(snapshot, '$.createdAt') >= (SELECT MIN(created_at) FROM phones)
+          AND json_extract(snapshot, '$.session.startedBy') IS NULL
+          AND json_extract(snapshot, '$.session.orchestrationLeadId') IS NULL
+          AND json_extract(snapshot, '$.session.automationId') IS NULL`);
+      this.db.exec("INSERT OR REPLACE INTO metadata (key, value) VALUES ('phoneChatsMarked', '1')");
+    });
   }
 
   transaction<T>(fn: () => T): T {
@@ -708,6 +730,7 @@ export function summary(value: HostSession): HostSessionSummary {
     createdAt: value.createdAt ?? value.updatedAt,
     archived: value.archived,
     pinned: value.pinned,
+    startedOn: value.startedOn,
     accountId: value.accountId,
     movedTo: value.movedTo,
     linkedWorkItem: value.session.linkedWorkItem,

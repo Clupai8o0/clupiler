@@ -1237,3 +1237,27 @@ it("leaves out what the phone already has, until it changes", async () => {
     expect(await call("chats.list", { known: bad })).toMatchObject({ status: 400, error: "Invalid request" });
   }
 });
+
+it("marks a chat a phone creates, and no other chat", async () => {
+  const { engine, phone, repo, store, chat } = setup();
+  const { id: projectId } = await engine.openProject(repo("code").path);
+  const { call } = phone();
+  const create = { type: "create", projectId, harness: "codex", model: "m", runtimeMode: "supervised" };
+  const made = await call("commands.dispatch", { ...create, commandId: "from-phone" });
+  const sent = await createHostRpc(engine, ["codex"])(
+    { version: 1, environmentId: store.environmentId, method: "commands.dispatch",
+      params: { ...create, commandId: "from-mac", startedOn: "phone", phone: true } },
+    { device: () => ({ id: "mac" }) },
+    new AbortController().signal,
+  );
+  const onMac = (JSON.parse(sent.body) as { result: { sessionId: string } }).result.sessionId;
+  const other = await chat(projectId);
+  const rows = new Map(store.summaries(projectId).map((row) => [row.id, row.startedOn]));
+  expect(rows.get(made.result.sessionId)).toBe("phone");
+  expect(rows.get(onMac)).toBeUndefined();
+  expect(rows.get(other)).toBeUndefined();
+  // Later changes to the chat keep the mark.
+  await call("sessions.update", { projectId, sessionId: made.result.sessionId, title: "Renamed", commandId: "rename" });
+  expect(store.summaries(projectId).find((row) => row.id === made.result.sessionId))
+    .toMatchObject({ title: "Renamed", startedOn: "phone" });
+});
