@@ -187,8 +187,13 @@ export function Arcade({ game }: { game: GridGame })
         <span>Best <strong>{best}</strong></span>
         {game.lives && <span>Lives <strong>{lives}</strong></span>}
       </header>
+      {/* A fast flick can lift before any move is reported, so the lift steers too. */}
       <div className="arcade-board" onPointerDown={touchBoard} onPointerMove={steer}
-        onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}>
+        onPointerUp={event => {
+          steer(event);
+          release(event);
+        }}
+        onPointerCancel={release} onLostPointerCapture={release}>
         <ArcadeCanvas key={round} game={game} active playing controls={controls} onStats={setStats} />
       </div>
       <p>{over ? "Game over" : hints[game.id]}</p>

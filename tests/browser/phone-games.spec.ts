@@ -117,6 +117,21 @@ async function gesture(page: Page, start: Point, path: Point[], secondFinger?: P
   await page.touchscreen.tap(start.x, start.y);
 }
 
+// A flick so fast that the browser reports only where it started and where it lifted.
+async function flick(page: Page, start: Point, end: Point)
+{
+  await page.evaluate(point => {
+    window.addEventListener("pointerup", event => {
+      event.stopImmediatePropagation();
+      event.target!.dispatchEvent(new PointerEvent("pointerup", {
+        pointerType: "touch", pointerId: event.pointerId, isPrimary: true, bubbles: true,
+        clientX: point.x, clientY: point.y,
+      }));
+    }, { once: true, capture: true });
+  }, end);
+  await page.touchscreen.tap(start.x, start.y);
+}
+
 async function freeze(page: Page)
 {
   const time = new Date("2025-01-01T12:00:00Z");
@@ -313,6 +328,25 @@ for (const [width, height] of [[360, 560], [390, 700], [430, 850]]) {
       await gesture(page, from, [{ ...from, y: from.y - 20 }, to], other);
       await expect(page.locator("[data-move-list]")).toHaveText(/^d2d4 \w{4}$/);
       await fits(page);
+    });
+
+    test("Pac-man turns on a flick with no move in between", async ({ page }) => {
+      await freeze(page);
+      await page.addInitScript(() => { Math.random = () => 0.05; });
+      await openGame(page, "pacman");
+      await page.clock.runFor(250);
+      const start = await center(page.locator("canvas"));
+      for (const [x, y] of [[-60, 0], [0, -60], [60, 0], [0, 60]]) {
+        await flick(page, start, { x: start.x + x, y: start.y + y });
+        await page.clock.runFor(320);
+      }
+      await expect(page.locator("header strong").first()).not.toHaveText("0");
+    });
+
+    test("Chess moves on a drag with no move in between", async ({ page }) => {
+      await openGame(page, "chess");
+      await flick(page, await center(page.locator("[data-square=e2]")), await center(page.locator("[data-square=e4]")));
+      await expect(page.locator("[data-move-list]")).toHaveText(/^e2e4/);
     });
 
     test("Sort pours into an empty tube", async ({ page }) => {
