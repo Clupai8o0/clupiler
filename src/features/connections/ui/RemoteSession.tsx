@@ -273,6 +273,7 @@ function ConnectedRemoteSession({
         setError("");
         setRemovingDraft(undefined);
         setChanging(undefined);
+        setEdited({});
         preparingRef.current = false;
         setSnapshot(next ? cachedSessionSnapshots.get(snapshotKey(machine.id, next)) : undefined);
       }
@@ -881,11 +882,20 @@ function ConnectedRemoteSession({
   // Changes to waiting messages go one at a time, beside `run`: they are never
   // kept for a resend, so they can't hold up the next message.
   const queueChain = useRef<Promise<unknown>>(Promise.resolve());
-  // Its row stays off until the change shows, so an edit never starts from old text.
+  // Its row stays off until the change shows.
   const [changing, setChanging] = useState<{ messageId: string; revision?: number }>();
   const changingMessage = changing && (changing.revision === undefined || (snapshot?.revision ?? 0) < changing.revision)
     ? changing.messageId
     : undefined;
+  // An edit shows at once, until the host's own copy has it: opening the row
+  // again must never start from the old text.
+  const [edited, setEdited] = useState<Record<string, { text: string; revision?: number }>>({});
+  const hostQueue = hostSession?.queuedMessages?.map((message) => {
+    const edit = edited[message.id];
+    return edit && (edit.revision === undefined || (snapshot?.revision ?? 0) < edit.revision)
+      ? { ...message, text: edit.text }
+      : message;
+  });
   const changeQueue = (
     change:
       | { type: "sendQueued" | "moveQueued" | "removeQueued"; messageId: string }
@@ -902,6 +912,8 @@ function ConnectedRemoteSession({
     const version = bindingVersion.current;
     const current = () => alive.current && version === bindingVersion.current;
     const command = { ...change, commandId: crypto.randomUUID(), sessionId: id } satisfies HostCommand;
+    if (change.type === "editQueued")
+      setEdited((all) => ({ ...all, [change.messageId]: { text: change.text } }));
     const result = queueChain.current.then(async () => {
       let revision: number | undefined;
       if (current()) setChanging({ messageId: change.messageId });
@@ -924,10 +936,16 @@ function ConnectedRemoteSession({
         const gone = change.type === "removeQueued" && /already sent or removed/.test(message);
         if (current() && !quiet && !gone) setError(message);
         // The composer now belongs to another chat: this text isn't for it.
-        return version !== bindingVersion.current;
+        return remoteSessionFor(shell.id) !== id;
       } finally {
         if (alive.current)
           setChanging(current() && revision !== undefined ? { messageId: change.messageId, revision } : undefined);
+        if (alive.current && change.type === "editQueued")
+          setEdited(({ [change.messageId]: mine, ...rest }) =>
+            // A newer edit of the same message has its own answer coming.
+            mine?.text !== change.text ? (mine ? { ...rest, [change.messageId]: mine } : rest)
+              : revision === undefined ? rest
+              : { ...rest, [change.messageId]: { text: change.text, revision } });
         if (current()) setRefresh((value) => value + 1);
       }
     });
@@ -1011,27 +1029,34 @@ function ConnectedRemoteSession({
       ? []
       : (uploaded ??
         (await uploadRemoteAttachments(machine.id, turn.attachments)));
-    if (!alive.current || version !== bindingVersion.current) return undefined;
-    return run(
-      turn.draft
-        ? {
-            type: "draft",
-            commandId: turn.commandId,
-            sessionId: id,
-            text: turn.text,
-            attachments: refs,
-          }
-        : message(
-            id,
-            turn.text,
-            turn.commandId,
-            refs,
-            turn.intent === "orchestrate" ? "default" : turn.intent,
-            turn.draftBlockId,
-            turn.planBlockId,
-          ),
-      turn,
-    );
+    const command: HostCommand = turn.draft
+      ? {
+          type: "draft",
+          commandId: turn.commandId,
+          sessionId: id,
+          text: turn.text,
+          attachments: refs,
+        }
+      : message(
+          id,
+          turn.text,
+          turn.commandId,
+          refs,
+          turn.intent === "orchestrate" ? "default" : turn.intent,
+          turn.draftBlockId,
+          turn.planBlockId,
+        );
+    if (alive.current && version === bindingVersion.current) return run(command, turn);
+    // This tab moved on while the files uploaded. The composer no longer has
+    // the message, so it still goes to its own chat; kept for a resend there.
+    savePendingRemoteCommand(project.key, machine.environmentId, command, shell.id);
+    try {
+      const receipt = await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command);
+      clearPendingRemoteCommand(project.key, machine.environmentId, command.commandId);
+      return receipt;
+    } catch {
+      return undefined;
+    }
   };
 
   const startSession = async (turn: OptimisticTurn) => {
@@ -1347,12 +1372,9 @@ function ConnectedRemoteSession({
     runtimeMode: configuration.mode,
     busy,
     blocks: unconfirmed && !waiting ? [...blocks, unconfirmed] : blocks,
-    ...(waiting && {
-      queuedMessages: [
-        ...(hostSession?.queuedMessages ?? []),
-        { id: waiting.id, text: waiting.text, attachments: waiting.attachments ?? [] },
-      ],
-    }),
+    queuedMessages: waiting
+      ? [...(hostQueue ?? []), { id: waiting.id, text: waiting.text, attachments: waiting.attachments ?? [] }]
+      : hostQueue,
     // Its buttons wait until the host has it, or has answered the last change.
     sendingQueuedMessageId: waiting?.id ?? changingMessage ??
       (hostSession ? snapshot?.unconfirmedSteers?.[0] : undefined),
@@ -1671,7 +1693,9 @@ function ConnectedRemoteSession({
     onMoveQueuedMessage: (_, messageId) => void changeQueue({ type: "moveQueued", messageId }),
     // The next message goes out now; the rest follow once its turn ends well.
     onResumeQueue: () => {
-      const next = hostSession && (queuedHead(hostSession) ?? hostSession.queuedMessages?.[0]);
+      // With a message that couldn't be sent, the button says Retry: that one.
+      const next = hostSession && (hostSession.queuedMessages?.find((message) => message.error) ??
+        queuedHead(hostSession));
       if (next && !busy) void changeQueue({ type: "sendQueued", messageId: next.id });
     },
     onUsageLimitResume: noop,

@@ -1368,8 +1368,10 @@ it("asks again when the answer to an edit is lost, instead of offering the text 
     throw new Error("The host request did not complete");
   });
   await click(queueButton("Save queued message"));
-  await vi.waitFor(() => expect(queueRows()).toEqual(["One, reworded"]), { timeout: 4_000 });
-  expect(ids).toHaveLength(2);
+  expect(queueRows()).toEqual(["One, reworded"]);
+  await vi.waitFor(() => expect(ids).toHaveLength(2), { timeout: 4_000 });
+  await settle();
+  expect(queueRows()).toEqual(["One, reworded"]);
   expect(ids[1]).toBe(ids[0]);
   expect(composerText()).toBe("");
 });
@@ -1390,9 +1392,40 @@ it("keeps a changed message's buttons off until the change shows", async () => {
   await click(queueButton("Save queued message"));
   expect(commands.at(-1)).toMatchObject({ type: "editQueued" });
   expect(queueButton("Edit queued message").disabled).toBe(true);
+  // Reopened after another change took over, it starts from the saved text.
+  expect(queueRows()).toEqual(["One, reworded"]);
   sync();
-  await vi.waitFor(() => expect(queueRows()).toEqual(["One, reworded"]), { timeout: 4_000 });
-  expect(queueButton("Edit queued message").disabled).toBe(false);
+  await vi.waitFor(() => expect(queueButton("Edit queued message").disabled).toBe(false), { timeout: 4_000 });
+  expect(queueRows()).toEqual(["One, reworded"]);
+});
+
+it("still sends a message whose file was uploading when the tab moved to another chat", async () => {
+  await renderRunning();
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let uploaded!: () => void;
+  const held = new Promise<void>((resolve) => { uploaded = resolve; });
+  let uploading = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if ((input as { method?: string } | undefined)?.method === "attachments.upload") {
+      uploading = true;
+      await held;
+    }
+    return original(command, input);
+  });
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  const file = new File(["hello"], "shot.png", { type: "image/png" });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { files: [file], items: [{ kind: "file", type: file.type, getAsFile: () => file }], types: ["Files"], getData: () => "" },
+  });
+  await act(async () => container.querySelector("textarea")!.dispatchEvent(paste));
+  await settle();
+  await send("Read this");
+  await vi.waitFor(() => expect(uploading).toBe(true));
+  await act(async () => rememberRemoteSession("shell", "different-session"));
+  await act(async () => uploaded());
+  await settle();
+  expect(commands).toMatchObject([{ type: "send", text: "Read this", sessionId: "host-session" }]);
+  expect(Object.keys(localStorage).filter((key) => localStorage.getItem(key)?.includes("Read this"))).toEqual([]);
 });
 
 it("still hands a message to the running turn when the pane closes first", async () => {
@@ -1428,6 +1461,18 @@ it("resumes a paused queue with its next message", async () => {
   await renderRunning(["One", "Two"], { busy: false, queueStatus: "paused" });
   const resume = [...container.querySelectorAll("button")].find((button) => button.textContent === "Resume")!;
   await click(resume);
+  expect(commands).toMatchObject([{ type: "sendQueued", messageId: "One" }]);
+});
+
+it("retries the message that couldn't be sent, not the next one", async () => {
+  await renderRunning(["One", "Two"], {
+    busy: false, queueStatus: "paused",
+    queuedMessages: [
+      { id: "One", text: "One", attachments: [], error: "No sign-in" },
+      { id: "Two", text: "Two", attachments: [] },
+    ],
+  });
+  await click([...container.querySelectorAll("button")].find((button) => button.textContent === "Retry")!);
   expect(commands).toMatchObject([{ type: "sendQueued", messageId: "One" }]);
 });
 
