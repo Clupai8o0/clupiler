@@ -246,11 +246,12 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
   };
 }
 
-/** The send-on already waits in the queue, so it must not go in twice. */
+/**
+ * This turn's send-on is already first in line, so it must not go in twice.
+ * One further back belongs to an earlier turn and does not count.
+ */
 function sendOnQueued(session: Pick<Session, "queuedMessages">): boolean {
-  return !!session.queuedMessages?.some((message) =>
-    RESUME_TEXT.test(message.text?.trim() ?? ""),
-  );
+  return RESUME_TEXT.test(session.queuedMessages?.[0]?.text?.trim() ?? "");
 }
 
 /**
