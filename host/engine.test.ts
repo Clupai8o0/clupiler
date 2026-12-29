@@ -73,6 +73,18 @@ function setup(harness: "codex" | "claude" | "grok" = "codex", orchestrate = fal
 describe("phone background jobs", () => {
   const job = { id: "job", startedAt: 100, kind: "shell" as const, description: "Check types" };
 
+  it("never treats model reports in an engine snapshot as live provider work", () => {
+    const { store, id } = setup();
+    const previous = store.session(id);
+    const run = { id: "r", route: "cursor:gpt-6.3-astra", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+    store.save({ ...previous, revision: previous.revision + 1, session: { ...previous.session, modelRuns: [run] } }, {});
+    for (const revision of [undefined, previous.revision]) {
+      const sync = store.sync(id, revision, []);
+      expect(sync).not.toHaveProperty("value.session.running");
+      expect(sync).not.toHaveProperty("value.session.modelRuns");
+    }
+  });
+
   it("records the real Claude adapter's reply when the fake CLI wakes itself after the last job", async () => {
     const { orchestrationFixture } = await import("./orchestration.testkit");
     const f = await orchestrationFixture();

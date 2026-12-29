@@ -1,6 +1,13 @@
 import type { RunningJob } from "../../connections/model/protocol";
-import type { AgentJob, Block, Session } from "../../sessions/model/session";
+import { liveModelRuns, modelRunHarness, modelRunLabel } from "../../sessions/model/modelRuns";
+import { HARNESSES, type AgentJob, type Block, type Session } from "../../sessions/model/session";
 import { isSubagentBlock, subagentName, toolCallState } from "../../sessions/model/transcriptActivity";
+
+const knownHarnesses = new Set<string>(HARNESSES);
+
+function validId(id: string) {
+  return typeof id === "string" && !!id && !/[/\\\r\n]/.test(id);
+}
 
 // Only the label, never tool detail, preview, command output or the rest of a brief.
 function nameOf(label: string, kind: RunningJob["kind"]): string {
@@ -15,11 +22,14 @@ export function publishedWork(input: RunningJob[] | undefined): RunningJob[] | u
   const rows: RunningJob[] = [];
   const ids = new Set<string>();
   for (const row of input) {
-    if (typeof row?.id !== "string" || !row.id || /[/\\\r\n]/.test(row.id) || ids.has(row.id) ||
+    if (!validId(row?.id) || ids.has(row.id) ||
         typeof row.name !== "string" || !Number.isSafeInteger(row.startedAt) ||
         !["shell", "agent", "other"].includes(row.kind)) continue;
-    const { id, kind, startedAt } = row;
-    rows.push({ id, name: nameOf(row.name, kind), kind, startedAt });
+    const { id, kind, startedAt, harness, task } = row;
+    const job: RunningJob = { id, name: nameOf(row.name, kind), kind, startedAt };
+    if (harness && knownHarnesses.has(harness)) job.harness = harness;
+    if (task === "review" || task === "build" || task === "ask") job.task = task;
+    rows.push(job);
     ids.add(id);
     if (rows.length === 50) break;
   }
@@ -37,14 +47,32 @@ export function runningWork(
 ): RunningJob[] | undefined {
   const rows: RunningJob[] = [];
   const seen = new Set<string>();
+  const agentCalls = new Set<string>();
   for (const job of jobs) {
-    if (seen.has(job.id) || !job.id || /[/\\\r\n]/.test(job.id) || !Number.isSafeInteger(job.startedAt)) continue;
+    if (seen.has(job.id) || !validId(job.id) || !Number.isSafeInteger(job.startedAt)) continue;
     seen.add(job.id);
-    if (job.kind === "agent" && job.callId) seen.add(job.callId);
-    rows.push({ id: job.id, name: nameOf(job.description, job.kind), kind: job.kind, startedAt: job.startedAt });
+    if (job.kind === "agent" && job.callId) agentCalls.add(job.callId);
+    rows.push({
+      id: job.id, name: nameOf(job.description, job.kind), kind: job.kind, startedAt: job.startedAt,
+      ...(job.kind === "agent" && { harness: session.harness }),
+    });
+    if (rows.length === 50) return rows;
+  }
+  for (const { id, route, task, startedAt } of liveModelRuns(session.modelRuns, Date.now())) {
+    if (seen.has(id) || !validId(id) || !Number.isSafeInteger(startedAt)) continue;
+    // A reporter can use the full provider:model route as part of its id.
+    if (typeof route === "string" && route.includes(":") && id.includes(route)) continue;
+    seen.add(id);
+    const harness = modelRunHarness(route);
+    rows.push({
+      id, name: nameOf(modelRunLabel(route), "agent"), kind: "agent", startedAt, task,
+      ...(harness && { harness }),
+    });
     if (rows.length === 50) return rows;
   }
   if (open) {
+    // Provider call ids identify pending tools, not external model reports.
+    for (const id of agentCalls) seen.add(id);
     // Provider turns have no prompt. Steers, drafts and queue rows don't start turns.
     let prompt = providerStart == null ? session.blocks.length - 1 : -1;
     for (; prompt >= 0; prompt--) {
@@ -60,11 +88,12 @@ export function runningWork(
         if (seen.has(block.id) || (call && seen.has(call))) continue;
         // Some harnesses synthesize call ids from the whole brief.
         const id = call && !/[\s/\\]/.test(call) && !call.startsWith("agent:") ? call : block.id;
+        if (!validId(id)) continue;
         seen.add(id);
         if (call) seen.add(call);
         const startedAt = block.startedAt ?? firstSeen.get(block) ?? Date.now();
         if (block.startedAt == null) firstSeen.set(block, startedAt);
-        rows.push({ id, name: nameOf(subagentName(block), "agent"), kind: "agent", startedAt });
+        rows.push({ id, name: nameOf(subagentName(block), "agent"), kind: "agent", startedAt, harness: session.harness });
       }
     }
   }

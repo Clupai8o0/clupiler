@@ -33,6 +33,7 @@ type Options = {
   /** `clients` in these: a phone of this computer may see its client projects. */
   read: (clients: boolean) => Promise<{
     name: string; chats: HubChat[]; rail?: string[]; seen?: (omitted: string[]) => string[];
+    withdrawn?: (outgoing: string[]) => Promise<ReadonlySet<string>>;
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
   onRuntimeQueueRemoved?: (messageId: string) => void;
@@ -40,6 +41,7 @@ type Options = {
   updateSession?: (command: UpdateSessionCommand, chat: PublishedChat, clients: boolean, signal: AbortSignal,
     expired: () => boolean) => Promise<Receipt | undefined>;
   load: (id: string, clients: boolean) => Promise<Session | null>;
+  currentRuns?: (id: string) => Session["modelRuns"];
   runtime: (id: string, published: HostSessionSummary, clients: boolean) => Target | undefined | Promise<Target | undefined>;
   saving: () => boolean;
   status: (status: HubStatus) => void;
@@ -332,11 +334,13 @@ export function startPublisher(options: Options) {
   /** False when this window has no such file to share. */
   async function shareFile({ sessionId, id }: { sessionId: string; id: string }) {
     if (!commandTargets?.has(sessionId)) return false;
-    const { chats } = await options.read(clients);
+    const { chats, withdrawn } = await options.read(clients);
     const chat = chats.find(item => item.row.id === sessionId);
     if (!chat) return false;
     const session = chat.session ?? await options.load(sessionId, clients);
-    if (!session || session.id !== sessionId || !shareable(session, clients) || signal.aborted || !commandTargets?.has(sessionId)) return false;
+    const removed = await withdrawn?.([sessionId]);
+    if (!session || session.id !== sessionId || !shareable(session, clients) || signal.aborted ||
+      !commandTargets?.has(sessionId) || removed?.has(sessionId)) return false;
     const file = sessionFile(session, id);
     if (file) await uploadRemoteAttachments(machineId, [file]);
     return !!file;
@@ -435,7 +439,7 @@ export function startPublisher(options: Options) {
       if (leaving) await leaving;
       if (signal.aborted) return;
       const version = changeVersion;
-      const { name, chats, rail = [], seen } = await options.read(clients);
+      const { name, chats, rail = [], seen, withdrawn } = await options.read(clients);
       computer = name;
       const entries = new Map<string, HubEntry>();
       const next = new Map<string, PublishedChat>();
@@ -491,6 +495,14 @@ export function startPublisher(options: Options) {
         }
       }
       if (signal.aborted) return;
+      const removed = await withdrawn?.([...entries.keys()]);
+      if (signal.aborted) return;
+      for (const id of removed ?? []) {
+        entries.delete(id);
+        next.delete(id);
+        deferred.delete(id);
+        dirty = true;
+      }
       const sessions = chats.flatMap(chat => entries.get(chat.row.id) ?? []);
       const projects = projectsFor(sessions);
       const paths = lookPaths(rail, projects);
@@ -508,6 +520,7 @@ export function startPublisher(options: Options) {
       let remaining = budget;
       for (const candidate of candidates) {
         const { entry, content } = candidate;
+        if (!entries.has(entry.summary.id)) continue;
         const size = fitSnapshot(content, budget, candidate.size);
         if (size > budget) {
           tooLarge(entry.summary.id);
@@ -532,6 +545,21 @@ export function startPublisher(options: Options) {
       // A restarted Mac can receive commands for chats already on the hub
       // before its first receipt. After that only accepted publishes change targets.
       if (version !== changeVersion) return;
+      // A run can end during another chat's disk read. Only remove rows here
+      // so the batch still fits and unrelated chats can always make progress.
+      for (const { row, detached, session } of chats) {
+        const outgoing = entries.get(row.id)?.content?.session;
+        if (!outgoing?.running?.some(job => job.task)) continue;
+        const original = (detached ?? session)?.modelRuns;
+        const runs = options.currentRuns ? options.currentRuns(row.id) : original;
+        const now = Date.now();
+        const live = outgoing.running.filter(job => !job.task || runs?.some(run =>
+          run.id === job.id && run.startedAt === job.startedAt && run.expiresAt > now &&
+          run.task === job.task && run.route === original?.find(item => item.id === job.id)?.route));
+        if (live.length === outgoing.running.length) continue;
+        outgoing.running = live.length ? live : undefined;
+        dirty = true;
+      }
       const targets = new Map(looks.map(({ cwd }) => [encodeURIComponent(projectKey(cwd)), cwd]));
       for (const { id, cwd } of projects) targets.set(id, cwd);
       projectTargets ??= targets;

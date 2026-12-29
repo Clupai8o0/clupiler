@@ -299,10 +299,11 @@ export class HostStore {
     const value = this.session(id);
     const { blockRevisions, ...snapshot } = value;
     if (revision === value.revision) return { kind: "unchanged", revision };
-    const running = jobs && runningWork(value.session, value.status === "running", jobs, providerStart);
-    if (running || value.session.jobs || value.session.running) {
-      const { jobs: _legacy, ...session } = value.session;
-      snapshot.session = { ...session, running };
+    if (jobs || value.session.jobs || value.session.modelRuns || value.session.running) {
+      // The engine's provider owns the live list. A disk snapshot cannot vouch for window reports.
+      const { jobs: _legacy, modelRuns: _runs, running: _running, ...session } = value.session;
+      const running = jobs && runningWork(session, value.status === "running", jobs, providerStart);
+      snapshot.session = running ? { ...session, running } : session;
     }
     if (revision === undefined || revision > value.revision || !blockRevisions)
       return { kind: "snapshot", value: snapshot };

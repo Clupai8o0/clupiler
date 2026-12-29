@@ -2388,6 +2388,8 @@ function Workspace({
   // Orders purges against report reads that started before them.
   const purgeSeq = useRef(0);
   const purgedAt = useRef(new Map<string, number>());
+  const runSourceRemoved = useCallback((id: string, cwd: string) =>
+    removedRunSessionIds.current.has(id) || purgingProjects.current.has(pathKey(cwd)), []);
   const removeRunSource = useCallback((id: string) => {
     removedRunSessionIds.current.add(id);
     windowRuns.forget(id);
@@ -3325,8 +3327,17 @@ function Workspace({
     const key = normalizeProjectPath(cwd);
     setHistoryErrorCwd((prev) => (prev === key ? null : prev));
     try {
+      const previouslyRemoved = new Set(removedRunSessionIds.current);
       const rows = await listSessionsByProject(cwd);
       if (cwd !== sidebarCwdRef.current) return;
+      // Another window can restore an archive made in this one.
+      if (!purgingProjects.current.has(pathKey(cwd))) {
+        for (const row of rows) {
+          if (previouslyRemoved.has(row.id) && !row.archived && !removingSessionIds.current.has(row.id)) {
+            removedRunSessionIds.current.delete(row.id);
+          }
+        }
+      }
       // Other windows can archive or delete a chat while its shell is running.
       for (const session of windowRuns.values()) {
         if (!sameProjectPath(session.cwd, cwd) || sessionState.session(session.id)) continue;
@@ -5743,9 +5754,7 @@ function Workspace({
     // its own and checks only its own chat and project.
     const startedAt = purgeSeq.current;
     const gone = (cwd: string) =>
-      removedRunSessionIds.current.has(id) ||
-      removingSessionIds.current.has(id) ||
-      purgingProjects.current.has(pathKey(cwd)) ||
+      removingSessionIds.current.has(id) || runSourceRemoved(id, cwd) ||
       (purgedAt.current.get(pathKey(cwd)) ?? 0) > startedAt;
     const transcript = cached
       ? Promise.resolve(cached)
@@ -8060,6 +8069,9 @@ function Workspace({
       );
       sessionsRef.current = nextSessions;
       setSessions(nextSessions);
+      for (const session of windowRuns.values()) {
+        if (sameProjectPath(session.cwd, from)) windowRuns.remember({ ...session, cwd: to });
+      }
       for (const [id, session] of loadedSessionCache.current) {
         if (sameProjectPath(session.cwd, from)) {
           loadedSessionCache.current.set(id, { ...session, cwd: to });
@@ -8112,7 +8124,7 @@ function Workspace({
       onFileMoved(from, to);
       notifyDirsChanged();
     },
-    [onFileMoved],
+    [onFileMoved, windowRuns],
   );
 
   const onFileDeleted = useCallback((path: string) => {
@@ -11991,7 +12003,7 @@ function Workspace({
     [recents, projectCwd],
   );
   usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject,
-    updatePhoneSession, onRuntimeQueueRemoved);
+    updatePhoneSession, onRuntimeQueueRemoved, reportedSessions, runSourceRemoved);
 
   const onResumeQueue = useCallback(
     (sessionId: string) => {

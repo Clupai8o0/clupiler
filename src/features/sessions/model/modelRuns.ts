@@ -1,4 +1,4 @@
-import type { ModelRun, Session } from "./session";
+import type { HarnessId, ModelRun, Session } from "./session";
 
 export type ModelRunOp =
   | {
@@ -73,6 +73,32 @@ const HARNESS_NAMES = new Map([
 
 function capitalize(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/** A router may run another provider's model, including a namespaced model id. */
+export function modelRunHarness(route: string): HarnessId | undefined {
+  if (typeof route !== "string") return;
+  const match = /^([a-z0-9][\w.-]*)(?::(?:[a-z0-9][\w.-]*\/)*([a-z0-9][\w.-]*))?$/.exec(
+    route.trim().toLowerCase(),
+  );
+  if (!match) return;
+  const [, harness, model] = match;
+  if (model?.startsWith("claude")) return "claude";
+  if (model?.startsWith("gpt")) return "codex";
+  if (model?.startsWith("grok")) return "grok";
+  if (model?.startsWith("composer")) return "cursor";
+  if (model?.startsWith("gemini")) return "antigravity";
+  switch (harness) {
+    case "codex":
+    case "cursor":
+    case "grok":
+    case "claude":
+    case "opencode":
+      return harness;
+    case "agy":
+    case "vertex":
+      return "antigravity";
+  }
 }
 
 export function modelRunLabel(route: string): string {

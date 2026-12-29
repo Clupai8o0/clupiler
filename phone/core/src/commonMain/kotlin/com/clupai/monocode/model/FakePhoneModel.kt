@@ -138,7 +138,9 @@ class FakePhoneModel(
             busy = true,
             running = listOf(
                 RunningJob("job-tests", "Run the phone tests", "shell", now - 134_000L),
-                RunningJob("job-review", "Review the narrow layout", "agent", now - 48_000L),
+                RunningJob("job-review", "GPT-6.3 Astra", "agent", now - 48_000L, "codex", "review"),
+                RunningJob("job-build", "Claude Opus 5.5", "agent", now - 92_000L, "claude", "build"),
+                RunningJob("job-ask", "Grok 4.7", "agent", now - 12_000L, "grok", "ask"),
             ),
             pendingQuestion = QuestionPrompt(
                 requestId = 42,

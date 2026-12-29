@@ -206,6 +206,8 @@ export type RunningJob = {
   name: string;
   kind: "shell" | "agent" | "other";
   startedAt: number;
+  harness?: string;
+  task?: "review" | "build" | "ask";
 };
 
 export type HostSession = {

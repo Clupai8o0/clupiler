@@ -6,6 +6,7 @@ import { isLocalProject } from "../../projects/model/recents";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { persistableAttachment } from "../../sessions/model/attachments";
 import { queueEditError } from "../../sessions/model/messageQueue";
+import { liveModelRuns } from "../../sessions/model/modelRuns";
 import { sessionNeedsInput, type Attachment, type QueuedMessage, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
@@ -16,6 +17,8 @@ import { runningWork } from "./running";
 export type HubChat = {
   row: SessionSummary;
   session?: Session;
+  /** Window-only run reports for a chat whose transcript is on disk. */
+  detached?: Session;
   /** A saved transcript can preserve pending input, but can't establish live work. */
   saved?: boolean;
   runtime?: { revision: number; phase: RuntimePhase; turn?: { seq: number; origin?: string; startedAt?: number } };
@@ -59,7 +62,8 @@ function version(value: object) {
   return versions.get(value);
 }
 
-function workFor({ session, runtime, saved }: HubChat) {
+function workFor({ session, runtime, saved, detached }: HubChat) {
+  if (detached) return runningWork(detached, false, []);
   if (!session || saved) return;
   const open = runtime ? BUSY_PHASES.has(runtime.phase) : !!session.busy;
   const at = open && runtime?.turn?.origin ? runtime.turn.startedAt : undefined;
@@ -67,12 +71,21 @@ function workFor({ session, runtime, saved }: HubChat) {
   return runningWork(session, open, session.jobs, start === -1 ? session.blocks.length : start);
 }
 
+function workVersion(chat: HubChat) {
+  const live = chat.detached ?? chat.session;
+  if (!live || !workFor(chat)) return;
+  // A run can expire before the window prunes it, even while other jobs remain.
+  const runs = liveModelRuns(live.modelRuns, Date.now());
+  return [version(live), ...runs.map(version)].join(".");
+}
+
 function contentKey(chat: HubChat): string {
   const { row, runtime, session } = chat;
   let key = `${row.updatedAt}:${runtime?.revision ?? 0}`;
   const queue = session?.queuedMessages;
   if (queue?.length) key += `:${session?.queueStatus ?? ""}:${version(queue)}`;
-  if (session && workFor(chat)) key += `:work:${version(session)}`;
+  const work = workVersion(chat);
+  if (work) key += `:work:${work}`;
   return key;
 }
 
@@ -82,7 +95,7 @@ export function needsContent(chat: HubChat, previous: PublishedEntry | undefined
   // History can lag a live chat and has no runtime revision. Only a newer
   // row or a project change should replace the hub's copy on unload.
   if (!session && !runtime) {
-    return previous.contentKey.includes(":work:") ||
+    return previous.contentKey.split(":work:")[1] !== workVersion(chat) ||
       row.updatedAt > previous.summary.updatedAt || row.cwd !== previous.summary.cwd;
   }
   return previous.contentKey !== contentKey(chat);
@@ -133,7 +146,7 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
     const queuedMessages = session.queuedMessages?.map(message => ({
       ...message, attachments: message.attachments.map(persistableAttachment),
     }));
-    const { jobs: _jobs, ...rest } = session;
+    const { jobs: _jobs, modelRuns: _runs, ...rest } = session;
     const work = workFor(chat);
     const earlier = earlierBlocks(session.blocks, blocks);
     entry.content = { ...meta, session: {

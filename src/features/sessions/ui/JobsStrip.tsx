@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useState } from "react";
-import type { AgentJob, ModelRun } from "../model/session";
-import { liveModelRuns, modelRunLabel } from "../model/modelRuns";
+import { HARNESS_TITLE, type AgentJob, type ModelRun } from "../model/session";
+import { liveModelRuns, modelRunHarness, modelRunLabel } from "../model/modelRuns";
+import { HarnessIcon } from "./HarnessIcon";
 import { formatJobElapsed } from "../model/usageMeters";
 import { powerTimer } from "../../power/model/powerTimers";
 import {
@@ -31,6 +32,19 @@ const TASK_LABEL = {
   build: "building",
   ask: "working",
 } as const;
+
+function ModelIcon({ route }: { route: string }) {
+  const harness = modelRunHarness(route);
+  return (
+    <span
+      role="img"
+      aria-label={harness ? HARNESS_TITLE[harness] : "Model"}
+      className="grid shrink-0 text-content/70"
+    >
+      {harness ? <HarnessIcon harness={harness} /> : <Sparkles aria-hidden className="size-3.5" />}
+    </span>
+  );
+}
 
 /** Provider jobs can be stopped. Outside models only report their status. */
 export function JobsStrip({
@@ -152,13 +166,7 @@ function JobsList({
             data-model-run={run.id}
             className="flex min-h-7 items-center gap-2.5 text-[12px]"
           >
-            <span
-              role="img"
-              aria-label="Model"
-              className="grid shrink-0 text-content/35"
-            >
-              <Sparkles className="size-3.5" />
-            </span>
+            <ModelIcon route={run.route} />
             <span
               className="min-w-0 flex-1 truncate text-content/75"
               title={run.route}

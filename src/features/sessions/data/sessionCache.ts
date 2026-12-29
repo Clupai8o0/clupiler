@@ -52,13 +52,14 @@ export class WindowModelRuns {
     this.sessions.set(id, {
       id,
       cwd,
+      worktreeCwd: session.worktreeCwd,
       harness,
       model,
       runtimeMode,
       title,
       modelRuns,
       orchestrationLeadId: session.orchestrationLeadId,
-      ephemeral: session.ephemeral,
+      ephemeral: session.ephemeral || !!session.inboxAsk,
       blocks: [],
       modelSettings: {},
     });

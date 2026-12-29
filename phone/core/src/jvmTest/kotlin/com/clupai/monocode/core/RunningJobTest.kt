@@ -14,6 +14,24 @@ class RunningJobTest
     @get:Rule val folder = TemporaryFolder()
     private val job = RunningJob("job", "Build", "shell", 1000)
 
+    @Test fun oldAndNewJobRowsUseTheSameWireFormat()
+    {
+        val old = """{"id":"job","name":"Build","kind":"shell","startedAt":1000}"""
+        val decoded = HostJson.decodeFromString<RunningJob>(old)
+        assertNull(decoded.harness)
+        assertNull(decoded.task)
+        assertEquals(old, HostJson.encodeToString(decoded))
+        val newer = """{"id":"r","name":"Grok 4.7","kind":"agent","startedAt":1000,
+            "harness":"grok","task":"review","future":{"extra":true}}"""
+        val run = HostJson.decodeFromString<RunningJob>(newer)
+        assertEquals(RunningJob("r", "Grok 4.7", "agent", 1000, "grok", "review"), run)
+        assertEquals("Reviewing · 1s", run.detail(2000))
+        assertEquals("Building · 1s", run.copy(task = "build").detail(2000))
+        assertEquals("Working · 1s", run.copy(task = "ask").detail(2000))
+        assertEquals("Agent · 1s", run.copy(task = null).detail(2000))
+        assertEquals("Shell · 1s", decoded.detail(2000))
+    }
+
     @Test fun liveListSurvivesTurnEndUntilRemovedByMetadataAlone() = runBlocking {
         val row = HostJson.encodeToString(job)
         val work = """"running":[$row,$row],"""

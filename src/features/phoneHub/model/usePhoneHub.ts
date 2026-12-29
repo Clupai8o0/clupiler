@@ -7,8 +7,10 @@ import { remoteRequest, useRemoteMachines } from "../../connections/model/connec
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostSessionSummary, UpdateSessionCommand } from "../../connections/model/protocol";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
-import { loadArchivedProjects, loadPinnedProjects, subscribeProjectPathsChanged, type RecentProject } from "../../projects/model/recents";
-import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
+import {
+  loadArchivedProjects, loadPinnedProjects, normalizeProjectPath, sameProjectPath, subscribeProjectPathsChanged, type RecentProject,
+} from "../../projects/model/recents";
+import { flushSessionWrites, listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import type { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import {
@@ -22,6 +24,8 @@ import type { ArchiveReceipt } from "./projectArchive";
 
 type Workspace = {
   history: SessionSummary[];
+  reportedSessions?: readonly Session[];
+  runSourceRemoved?: (id: string, cwd: string) => boolean;
   recents: RecentProject[];
   loadedProjects: ReadonlySet<string>;
   dispatchQueue?: (session: Session, command: QueueCommand) => QueueReceipt;
@@ -74,6 +78,8 @@ function pathCheck(clients: boolean, folders?: Map<string, string>) {
 /** An unchanged heartbeat must not restamp a transcript, even if the chat is open. */
 function workspaceSource(store: SessionStateStore, workspace: () => Workspace, localEnvironment?: string) {
   const saved = new Map<string, SessionSummary[]>();
+  let recovered = new Map<string, string>();
+  let readVersion = 0;
   // A chat can move to a new worktree and unload before the hub accepts
   // that change. Recheck both the last observed and the published paths.
   const savedPaths = new Map<string, Pick<Session, "cwd" | "worktreeCwd">>();
@@ -96,16 +102,20 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
   }
 
   async function read(clients: boolean) {
-    const { history, recents, loadedProjects } = workspace();
+    const version = ++readVersion;
+    const { history, recents, loadedProjects, reportedSessions = [], runSourceRemoved } = workspace();
     // A synced archive can leave an open tab or a loaded history behind.
     const archived = new Set(loadArchivedProjects().map(item => projectKey(item.path)));
     const visible = (path: string) => !archived.has(projectKey(path)) && shareablePath(path, clients);
     const rail = [...recents.map(project => project.path), ...loadPinnedProjects()].filter(visible);
     const paths = new Set([...rail, ...store.snapshot().map(s => s.cwd).filter(visible)]);
+    const missing = new Map(recovered);
     // The sidebar owns visited projects. Only read the missing lists, once.
     for (const [id, previous] of live) {
       if (!store.session(id)) {
         const { cwd, worktreeCwd } = previous.session;
+        // The last run can end and its pane close between two publications.
+        if (previous.session.modelRuns?.length) missing.set(id, normalizeProjectPath(cwd));
         savedPaths.set(id, { cwd, worktreeCwd });
         saved.delete(cwd);
         live.delete(id);
@@ -114,20 +124,66 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     for (const path of saved.keys()) {
       if (loadedProjects.has(path) || !paths.has(path)) saved.delete(path);
     }
-    await Promise.all([...paths].map(async path => {
-      if (!loadedProjects.has(path) && !saved.has(path)) {
-        saved.set(path, await listSessionsByProject(path));
+    // A sidebar or cached project listing can predate a detached report
+    // or a later archive in another window.
+    const reports = reportedSessions.filter(s => !store.session(s.id) && !s.ephemeral && !s.inboxAsk && visible(s.cwd));
+    const sidebarRows = new Map(history.map(row => [row.id, row]));
+    for (const { id, cwd } of reports) missing.set(id, normalizeProjectPath(cwd));
+    for (const [id, cwd] of missing) {
+      if (!visible(cwd) || store.session(id) || runSourceRemoved?.(id, cwd)) missing.delete(id);
+    }
+    const local = new Map(saved);
+    await Promise.all([...missing.keys()].map(id => flushSessionWrites(id)));
+    const check = new Set([...paths].filter(path => !loadedProjects.has(path) && !local.has(path)));
+    for (const cwd of missing.values()) check.add(cwd);
+    const checked = new Map<string, SessionSummary[]>();
+    const failed = new Set<string>();
+    await Promise.all([...check].map(async cwd => {
+      try {
+        const rows = await listSessionsByProject(cwd);
+        checked.set(cwd, rows);
+        if (paths.has(cwd) && !loadedProjects.has(cwd)) {
+          local.set(cwd, rows);
+          if (version === readVersion) saved.set(cwd, rows);
+        }
+      } catch (error) {
+        if (!loadedProjects.has(cwd)) failed.add(projectKey(cwd));
+        console.warn("[phoneHub] Could not check project chats, retrying next publication", error);
       }
     }));
     const chats = new Map<string, HubChat>();
-    for (const row of [...saved.values()].flat().concat(history)) {
-      chats.set(row.id, { row });
+    for (const row of [...local.values()].flat().concat(history)) {
+      if (!missing.has(row.id) && !runSourceRemoved?.(row.id, row.cwd)) chats.set(row.id, { row });
+    }
+    for (const [id, cwd] of missing) {
+      const rows = checked.get(cwd);
+      if (!rows) continue;
+      const row = rows.find(item => item.id === id);
+      const sidebar = sidebarRows.get(id);
+      if (sidebar && (sidebar.archived || !sameProjectPath(sidebar.cwd, cwd))) {
+        missing.delete(id);
+        continue;
+      }
+      const available = row && !row.archived;
+      if (available) chats.set(id, { row });
+      // Keep the final read covered until the hub accepts the cleared work list.
+      const agrees = available ? sidebar && sidebar.updatedAt >= row.updatedAt && sidebar.title === row.title &&
+        sidebar.worktreeCwd === row.worktreeCwd && sidebar.pinned === row.pinned : !sidebar;
+      if (agrees && !reports.some(report => report.id === id) && !published.get(id)?.contentKey.includes(":work:")) {
+        missing.delete(id);
+      }
+    }
+    // File requests also read the workspace and can finish out of order.
+    if (version === readVersion) recovered = missing;
+    for (const detached of reports) {
+      const chat = chats.get(detached.id);
+      if (chat && sameProjectPath(chat.row.cwd, detached.cwd)) chat.detached = detached;
     }
     const now = Date.now();
     for (const session of store.snapshot()) {
       const { id, cwd, harness, model, runtimeMode, title } = session;
       const stored = chats.get(id)?.row;
-      if (!stored && !session.busy && !sessionNeedsInput(session) &&
+      if (!stored && !session.busy && !session.modelRuns?.some(run => run.expiresAt > now) && !sessionNeedsInput(session) &&
         !session.blocks.some(block => block.role === "user")) continue;
       const previous = live.get(id);
       const timestamp = stored?.updatedAt ?? lastMessageAt(session) ?? now;
@@ -145,17 +201,54 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       });
     }
     const eligible = pickSessions([...chats.values()].filter(({ session, row }) =>
-      visible(row.cwd) && (!session || visible(session.cwd))), now, clients);
+      visible(row.cwd) && !failed.has(projectKey(row.cwd)) &&
+      (!session || (visible(session.cwd) && !failed.has(projectKey(session.cwd))))), now, clients);
     const folders = new Map<string, string>();
     allowed = pathCheck(clients, folders);
     const verified = await Promise.all(rail.map(cwd => allowed({ cwd })));
-    const safe = await Promise.all(eligible.map(async ({ row, session }) => {
+    async function verifiedChat({ row, session, detached }: HubChat, checkPath: ReturnType<typeof pathCheck>) {
       const source = session ?? savedPaths.get(row.id);
       const previous = published.get(row.id)?.paths;
-      return await allowed(row) && (!source || await allowed(source)) && (!previous || await allowed(previous));
-    }));
+      const sidebar = sidebarRows.get(row.id);
+      return await checkPath(row) && (!source || await checkPath(source)) && (!previous || await checkPath(previous)) &&
+        (!detached || await checkPath(detached)) && (!sidebar || sidebar === row || await checkPath(sidebar));
+    }
+    const safe = await Promise.all(eligible.map(chat => verifiedChat(chat, allowed)));
+    // Only the project list includes the archive flag. Check once per
+    // detached project after all outgoing transcripts have loaded.
+    async function withdrawn(outgoing: string[]) {
+      const ids = new Set<string>();
+      const detached = outgoing.filter(id => missing.has(id));
+      await Promise.all([...new Set(detached.map(id => missing.get(id)!))].map(async cwd => {
+        const rows = await listSessionsByProject(cwd).catch(() => []);
+        for (const id of detached) {
+          if (missing.get(id) !== cwd) continue;
+          const row = rows.find(item => item.id === id);
+          if (!row || row.archived || row.worktreeCwd !== chats.get(id)?.row.worktreeCwd) ids.add(id);
+        }
+      }));
+      const fresh = pathCheck(clients);
+      await Promise.all(detached.map(async id => {
+        if (!await verifiedChat(chats.get(id)!, fresh)) ids.add(id);
+      }));
+      const latest = workspace().history;
+      const current = latest === history ? sidebarRows : new Map(latest.map(row => [row.id, row]));
+      const hidden = new Set(loadArchivedProjects().map(item => projectKey(item.path)));
+      for (const { row } of eligible) {
+        if (hidden.has(projectKey(row.cwd)) || runSourceRemoved?.(row.id, row.cwd)) ids.add(row.id);
+        if (latest === history) continue;
+        const before = sidebarRows.get(row.id);
+        const after = current.get(row.id);
+        const original = before ?? row;
+        if (after?.archived || (before && !after) || (after && (after.cwd !== original.cwd || after.worktreeCwd !== original.worktreeCwd))) {
+          ids.add(row.id);
+        }
+      }
+      return ids;
+    }
     return {
       name: await device,
+      withdrawn,
       chats: eligible.filter((_, index) => safe[index]),
       rail: rail.filter((_, index) => verified[index]),
       seen: localEnvironment ? (omitted: string[]) =>
@@ -164,10 +257,19 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
   }
 
   async function load(id: string, clients: boolean) {
+    // Detach queues a final save before releasing the pane.
+    await flushSessionWrites(id);
     const session = await peekSession(id);
     if (!session || session.id !== id) return null;
     savedPaths.set(id, { cwd: session.cwd, worktreeCwd: session.worktreeCwd });
-    return shareable(session, clients) && await allowed(session) ? session : null;
+    if (!shareable(session, clients) || !await allowed(session)) return null;
+    const cwd = recovered.get(id);
+    if (cwd && !sameProjectPath(cwd, session.cwd)) return null;
+    return session;
+  }
+
+  function currentRuns(id: string) {
+    return (store.session(id) ?? workspace().reportedSessions?.find(s => s.id === id))?.modelRuns;
   }
 
   async function runtime(id: string, published: HostSessionSummary, clients: boolean) {
@@ -219,7 +321,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       return { accepted: false, error: error instanceof Error ? error.message : "Could not save the change on the Mac" };
     }
   }
-  return { read, load, runtime, onPublished, archive, updateSession };
+  return { read, load, currentRuns, runtime, onPublished, archive, updateSession };
 }
 
 export function usePhoneHub(
@@ -232,6 +334,8 @@ export function usePhoneHub(
   archiveProject?: Workspace["archiveProject"],
   updateSession?: Workspace["updateSession"],
   onRuntimeQueueRemoved?: (messageId: string) => void,
+  reportedSessions?: readonly Session[],
+  runSourceRemoved?: Workspace["runSourceRemoved"],
 ) {
   const config = usePhoneHubConfig();
   const enabled = mainWindow && IS_MAC && config.enabled;
@@ -239,12 +343,12 @@ export function usePhoneHub(
   const machine = machines.find(machine => machine.id === config.machineId);
   const paired = loaded && !!machine;
   const localEnvironment = machine?.id === LOCAL_ENGINE_MACHINE_ID ? machine.environmentId : undefined;
-  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession });
+  const workspace = useRef({ history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession, reportedSessions, runSourceRemoved });
   const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
   useEffect(() => {
-    workspace.current = { history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession };
+    workspace.current = { history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession, reportedSessions, runSourceRemoved };
     publisher.current?.changed();
-  }, [history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession]);
+  }, [history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession, reportedSessions, runSourceRemoved]);
 
   useEffect(() => {
     if (!enabled || !paired) return;

@@ -55,12 +55,24 @@ private struct RunningSheet: View {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(state.jobs, id: \.id) { job in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: job.name).font(.subheadline)
-                                let elapsed = job.elapsed(nowMs: Int64(tick.date.timeIntervalSince1970 * 1000))
-                                Text(verbatim: "\(job.kind.capitalized) · \(elapsed)")
-                                    .font(.footnote.monospacedDigit())
-                                    .foregroundStyle(Mono.textMuted)
+                            HStack(spacing: 12) {
+                                if let harness = job.harness {
+                                    HarnessIcon(harness: harness, size: 20)
+                                        .dynamicTypeSize(...DynamicTypeSize.large)
+                                } else {
+                                    Image(systemName: job.kind == "shell" ? "terminal" : "wrench")
+                                        .resizable().scaledToFit()
+                                        .frame(width: 20, height: 20)
+                                        .foregroundStyle(Mono.textMuted)
+                                        .accessibilityHidden(true)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: job.name).font(.subheadline)
+                                    Text(verbatim: job.detail(nowMs: Int64(tick.date.timeIntervalSince1970 * 1000)))
+                                        .font(.footnote.monospacedDigit())
+                                        .foregroundStyle(Mono.textMuted)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             .padding(.vertical, 9)
                             .accessibilityElement(children: .combine)

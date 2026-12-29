@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentJob, ModelRun } from "../model/session";
+import { HARNESS_ICONS } from "./HarnessIcon";
 import { JOB_STOP_RETRY_MS, JobsStrip } from "./JobsStrip";
 
 const START = new Date("2026-12-05T10:00:00Z").getTime();
@@ -63,11 +64,20 @@ describe("JobsStrip", () => {
     render(undefined, vi.fn(), [run]);
     const row = container.querySelector('[data-model-run="task-1"]')!;
     expect(container.textContent).toContain("Running in background1");
-    expect(row.querySelector('[aria-label="Model"]')).not.toBeNull();
+    expect(row.querySelector('[aria-label="Codex"] img')?.getAttribute("src")).toBe(HARNESS_ICONS.codex);
     expect(row.querySelector("[title]")?.getAttribute("title")).toBe(run.route);
     expect(row.textContent).toContain("GPT-6.3 Astra · reviewing");
     expect(row.querySelector("[data-job-elapsed]")?.textContent).toBe("12s");
     expect(row.querySelector("button")).toBeNull();
+  });
+
+  it("shows the underlying model's logo and keeps the sparkle for unknown models", () => {
+    render([], undefined, [
+      { ...run, route: "agy:claude-opus-5-5-high" },
+      { ...run, id: "other", route: "dsh:deepseek-flash" },
+    ]);
+    expect(container.querySelector('[aria-label="Claude Code"] img')?.getAttribute("src")).toBe(HARNESS_ICONS.claude);
+    expect(container.querySelector('[data-model-run="other"] [aria-label="Model"] svg[aria-hidden="true"]')).not.toBeNull();
   });
 
   it("counts live runs after jobs, even when their ids match", () => {

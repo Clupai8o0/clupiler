@@ -923,7 +923,7 @@ export class NodeMirror {
         },
       } };
     }
-    const { jobs: _legacy, running, ...session } = content.session;
+    const { jobs: _legacy, modelRuns: _runs, running, ...session } = content.session;
     return { kind: "snapshot", value: {
       ...content, status: summary.status, runId: summary.runId, projectId, revision, pinned: summary.pinned,
       session: { ...session, id, title: summary.title, running: publishedWork(running) },

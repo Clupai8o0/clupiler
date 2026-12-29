@@ -83,6 +83,26 @@ function setup() {
 }
 
 describe("phone hub mirror", () => {
+  it("forwards only known logos and tasks, keeping legacy rows and dropping raw routes", async () => {
+    const { rpc } = setup();
+    const job = { id: "a", name: "Review", kind: "agent", startedAt: 42 };
+    const running = [
+      { ...job, harness: "grok", task: "review", route: "private" },
+      { ...job, id: "b", harness: "unknown", task: "build" },
+      { ...job, id: "c", harness: "claude", task: "other" },
+      { ...job, id: "d", harness: 42, task: [] },
+      { ...job, id: "e" },
+    ];
+    const session = { ...content.session, running, modelRuns: [{ route: "private" }] };
+    await rpc("node.publish", { ...publish, sessions: [{ ...entry, content: { ...content, session } }] });
+    const result = (await rpc("sessions.sync", { sessionId })).value.session;
+    expect(result.running).toEqual([
+      { ...job, harness: "grok", task: "review" }, { ...job, id: "b", task: "build" },
+      { ...job, id: "c", harness: "claude" }, { ...job, id: "d" }, { ...job, id: "e" },
+    ]);
+    expect(result).not.toHaveProperty("modelRuns");
+  });
+
   it("wakes on work alone, forgets idle jobs on expiry and never restores them from disk", async () => {
     vi.useFakeTimers();
     const { rpc, restart } = setup();

@@ -3,8 +3,25 @@ package com.clupai.monocode.core
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class RunningJob(val id: String, val name: String, val kind: String, val startedAt: Long)
-{
+data class RunningJob(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val startedAt: Long,
+    val harness: String? = null,
+    val task: String? = null,
+) {
+    fun detail(nowMs: Long): String
+    {
+        val label = when (task) {
+            "review" -> "Reviewing"
+            "build" -> "Building"
+            "ask" -> "Working"
+            else -> kind.replaceFirstChar { it.uppercase() }
+        }
+        return "$label · ${elapsed(nowMs)}"
+    }
+
     fun elapsed(nowMs: Long): String
     {
         val seconds = (nowMs - startedAt).coerceAtLeast(0) / 1000
