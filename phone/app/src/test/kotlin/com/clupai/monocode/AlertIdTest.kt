@@ -123,7 +123,10 @@ class AlertIdTest
     {
         val ui = PhoneUi(FakePhoneModel(Screen.Chats), HomeTab.More, machinesOpen = true, coursesOpen = true,
             addingMachine = true, addingProject = true)
+        var covered = true
+        ui.closeCover = { covered = false }
         ui.prepareForAlert()
+        assertFalse(covered)
         assertEquals(HomeTab.Chats, ui.tab)
         assertFalse(ui.machinesOpen || ui.coursesOpen || ui.addingProject || ui.addingMachine)
     }

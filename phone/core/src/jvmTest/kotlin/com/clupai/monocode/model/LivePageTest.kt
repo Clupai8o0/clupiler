@@ -157,9 +157,10 @@ class LivePageTest
         val links = urls.map { ChatItem(it, it, "", ItemKind.Local, url = it) }
         val items = ChatItems(emptyList(), emptyList(), links, emptyList())
         assertEquals(links.drop(2), items.linksBesides(listOf(site)))
-        for (name in listOf("localhost", "a.localhost", "127.2.3.4", "0.0.0.0", "[::1]")) {
+        for (name in listOf("localhost", "127.2.3.4", "0.0.0.0", "[::1]")) {
             assertEquals(5173 to "http://localhost:5173/a%20b?q=1#id", liveAddress("HTTP://$name:5173/a b?q=1#id"))
         }
+        assertEquals(5173 to "http://shop.localhost:5173/", liveAddress("http://Shop.localhost:5173/"))
         for (url in listOf("https://localhost:5173", "http://localhost", "http://localhost:80",
             "http://localhost:65536", "http://localhost:5173@example.test", "http://127.0.0.999:8000")) {
             assertNull(livePort(url))

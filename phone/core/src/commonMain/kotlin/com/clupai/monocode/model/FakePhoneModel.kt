@@ -970,6 +970,12 @@ class FakePhoneModel(
 
     override fun editQueued(messageId: String, text: String) = actOnQueue(messageId, QueueOp.Edit(text))
 
+    override fun keepEdit(text: String)
+    {
+        val current = _session.value ?: return
+        unsent.value += current.meta.id to Unsent(text, current.revision)
+    }
+
     private fun actOnQueue(messageId: String, op: QueueOp)
     {
         val current = _session.value ?: return

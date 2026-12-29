@@ -158,7 +158,7 @@ export function projectSites(rows: Listener[], roots: string[], access?: PhoneAc
     if (outside.has(row.host + ":" + row.port)) continue;
     if (row.host === "127.0.0.1" || !sites.has(row.port)) sites.set(row.port, row);
   }
-  return [...sites.values()].sort((a, b) => a.port - b.port).slice(0, 32);
+  return [...sites.values()].sort((a, b) => a.port - b.port);
 }
 
 export function describeSite({ port, name, cwd }: Listener) {

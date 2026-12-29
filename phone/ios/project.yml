@@ -47,6 +47,11 @@ targets:
         NSCameraUsageDescription: Take a photo to attach to a message or scan the code that connects this phone to your computer.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+          # A live site can have a name of its own, like shop.localhost.
+          NSExceptionDomains:
+            localhost:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         UIUserInterfaceStyle: Dark
         # Sideways, the keyboard covers a waiting question.
         # Without this an iPhone Pro holds the app's own animations to 60 frames a second.

@@ -66,6 +66,8 @@ nonisolated final class InputTests: XCTestCase {
         // Sent while its editor was open: the text comes back to the message box.
         state.actOnQueue(second.id, .edit("too late"))
         XCTAssertEqual(model.takeUnsent(sessionId: chat.sessionId), "too late")
+        state.actOnQueue(third.id, .keep("half an edit"))
+        XCTAssertEqual(model.takeUnsent(sessionId: chat.sessionId), "half an edit")
     }
 
     @MainActor func testOnlyAComputerThatKnowsEditingOffersIt()

@@ -94,18 +94,25 @@ internal fun queuePageHeight(composer: Dp, question: Boolean, fontScale: Float, 
 
 @Composable
 internal fun WaitingTray(
+    ui: PhoneUi,
     queue: MessageQueue,
     jobs: List<RunningJob>,
-    model: PhoneModel,
     draft: ChatDraft,
     online: Boolean,
     limit: Dp,
 )
 {
+    val model = ui.model
     // Keep the editor alive when even the last row has gone.
     var editor by rememberSaveable(stateSaver = QueueEditor.Saver) { mutableStateOf<QueueEditor?>(null) }
     editor?.let { edit ->
         if (draft.current) {
+            ChatCover(ui, edit) {
+                if (edit.changed) {
+                    model.keepEdit(edit.field.text)
+                }
+                editor = null
+            }
             EditMessage(edit, queue.rows.none { it.id == edit.id }, online, close = { editor = null }) {
                 if (draft.current && editor === edit) {
                     model.editQueued(edit.id, edit.field.text)

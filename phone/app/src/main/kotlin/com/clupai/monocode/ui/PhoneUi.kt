@@ -144,10 +144,11 @@ class PhoneUi(
     internal val page: Page get() = pageFor(model.screen.value, machinesOpen, coursesOpen, folder, terminal)
 
     private var project: FeedProject? = null
-    internal var closeReader: (() -> Unit)? = null
+    /** Puts away what lies over the chat. */
+    internal var closeCover: (() -> Unit)? = null
 
     internal fun showingAlert(id: AlertId): Boolean =
-        !addingMachine && !addingProject && closeReader == null && page is Page.Chat &&
+        !addingMachine && !addingProject && closeCover == null && page is Page.Chat &&
             (model as? RealPhoneModel)?.showingAlert(id.machine, id.chat) == true
 
     internal fun prepareForAlert()
@@ -160,7 +161,7 @@ class PhoneUi(
         folder = null
         project = null
         tab = HomeTab.Chats
-        closeReader?.invoke()
+        closeCover?.invoke()
         model.pairingConfirmation.value?.respond?.invoke(false)
         model.discardRecall.value?.invoke(false)
         model.closeNewSession()

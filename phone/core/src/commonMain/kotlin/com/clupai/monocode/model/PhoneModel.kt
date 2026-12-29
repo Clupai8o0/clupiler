@@ -114,6 +114,8 @@ interface PhoneModel
     fun moveQueuedUp(messageId: String)
     fun removeQueued(messageId: String)
     fun editQueued(messageId: String, text: String)
+    /** Puts an edit that was not saved in the open chat's composer, so that leaving the editor loses nothing. */
+    fun keepEdit(text: String)
 
     /*
      * The actions below carry the runId the screen showed when the user tapped, never the latest one, so a tap on

@@ -156,6 +156,9 @@ it("keeps the requested port, evicts the least recently used and expires idle tu
   const tunnels = new Tunnels(async () => rows.reverse());
   expect((await tunnels.list(place, current)).sites.map((s) => s.port)).toEqual(
     Array.from({ length: 32 }, (_, i) => 3000 + i));
+  const last = await tunnels.open("phone", place, 3039, current);
+  expect(last.ports).toContain(3039);
+  tunnels.close("phone", last.id);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const open = () => tunnels.open("phone", place, 3031, current);
   const first = await open();

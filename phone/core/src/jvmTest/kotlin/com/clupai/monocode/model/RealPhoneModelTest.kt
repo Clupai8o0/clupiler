@@ -138,6 +138,17 @@ class RealPhoneModelTest
         assertEquals("$edit\n\nin progress!", restart().draft("s"))
     }
 
+    @Test fun anUnsavedEditWaitsInItsOwnChat() = withChat(editable) { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        phone.keepEdit("half an edit")
+        phone.openSession(SessionSummary("other", "p"))
+        assertNull(phone.takeUnsent("other"))
+        pauseAndWait(phone)
+        assertEquals("half an edit", restart().takeUnsent("s"))
+        assertTrue(phone.pendingQueued.value.isEmpty())
+    }
+
     @Test fun aLongEditThatCameBackStaysWholeWhenSentAsANewMessage() = withChat(editable) { phone, server ->
         openQueue(phone, server)
         pauseAndWait(phone)

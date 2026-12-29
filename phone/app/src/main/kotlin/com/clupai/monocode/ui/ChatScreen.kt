@@ -252,7 +252,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                     .panel(Mono.ComposerShape),
             ) {
                 key(machine?.id, chat.sessionId) {
-                    WaitingTray(queue, jobs, model, draft, online, limit)
+                    WaitingTray(ui, queue, jobs, draft, online, limit)
                 }
                 Composer(
                     model = model,
@@ -263,6 +263,20 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                     modifier = composer,
                     sent = sent,
                 )
+            }
+        }
+    }
+}
+
+/** Something lies over the chat. Its alerts show again then, and opening one calls [close]. */
+@Composable
+internal fun ChatCover(ui: PhoneUi, key: Any, close: () -> Unit)
+{
+    DisposableEffect(key) {
+        ui.closeCover = close
+        onDispose {
+            if (ui.closeCover === close) {
+                ui.closeCover = null
             }
         }
     }
@@ -376,21 +390,13 @@ private fun ChatPage(
     val runningSites = siteList?.sites?.collectAsState()?.value
     val file = files?.state?.collectAsState()?.value?.file
     if (listOpen || picture != null || file != null || site != null || live != null) {
-        DisposableEffect(draft) {
-            val close = {
-                files?.closeFile()
-                live?.page?.close()
-                live = null
-                listOpen = false
-                picture = null
-                site = null
-            }
-            ui.closeReader = close
-            onDispose {
-                if (ui.closeReader === close) {
-                    ui.closeReader = null
-                }
-            }
+        ChatCover(ui, draft) {
+            files?.closeFile()
+            live?.page?.close()
+            live = null
+            listOpen = false
+            picture = null
+            site = null
         }
     }
     Box(Modifier.fillMaxSize()) {

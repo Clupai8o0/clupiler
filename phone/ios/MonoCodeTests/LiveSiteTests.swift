@@ -43,6 +43,17 @@ nonisolated final class LiveSiteTests: XCTestCase {
         XCTAssertEqual(words?.contains("The first peas are up."), true)
     }
 
+    @MainActor func testASiteKeepsItsOwnLocalName() async throws
+    {
+        let live = try open("http://shop.localhost:5173/")
+        defer { live.page.model?.close() }
+        let web = LiveWeb(live.page.model)
+        web.open(try await opened(live))
+        await wait { web.shown && web.title == "The garden" }
+        XCTAssertEqual(web.place, "shop.localhost:5173")
+        XCTAssertNil(web.problem)
+    }
+
     @MainActor func testOnlyANewOpeningLoadsThePageAgain() async throws
     {
         let live = try open("http://localhost:5173/")

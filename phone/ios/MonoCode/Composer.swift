@@ -173,7 +173,9 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
 
     func actOnQueue(_ id: String, _ tap: QueueTap)
     {
-        guard current, !model.pendingQueued.value.contains(id) else { return }
+        guard current else { return }
+        if case .keep(let text) = tap { return model.keepEdit(text: text) }
+        guard !model.pendingQueued.value.contains(id) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         switch tap {
         case .send:
@@ -185,6 +187,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
             model.removeQueued(messageId: id)
         case .edit(let text):
             model.editQueued(messageId: id, text: text)
+        case .keep: break
         }
     }
 

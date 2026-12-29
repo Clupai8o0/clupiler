@@ -89,7 +89,9 @@ internal fun liveAddress(url: String): Pair<Int, String>?
     if (port !in 1024..65535 || !isLocal(host) || !text.startsWith("http://$host:", true)) {
         return null
     }
-    return port to "http://localhost:$port$path"
+    // A server can tell its sites apart by this name.
+    val name = host.lowercase().takeIf { it.endsWith(".localhost") } ?: "localhost"
+    return port to "http://$name:$port$path"
 }
 
 fun livePort(url: String): Int? = liveAddress(url)?.first

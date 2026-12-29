@@ -66,9 +66,11 @@ final class AppState: ObservableObject {
     @Published var addingProject = false {
         didSet { if addingProject { (model as? RealPhoneModel)?.cancelAlert() } }
     }
-    /// How many sheets of files lie on the page.
+    /// How many sheets lie on the page.
     @Published var covers = 0
     var reading: Bool { covers > 0 }
+    /// Puts the open message editor away and keeps what was typed in it.
+    var closeEditor: (() -> Void)?
     /// Goes up when an alert opens its chat. What lies over that chat closes then.
     @Published private(set) var alerted = 0
     /// Every project on this phone, with what it may do there.
@@ -280,6 +282,8 @@ final class AppState: ObservableObject {
 
     func prepareForAlert()
     {
+        // While its chat is still the open one.
+        closeEditor?()
         alerted += 1
         addingMachine = false
         addingProject = false

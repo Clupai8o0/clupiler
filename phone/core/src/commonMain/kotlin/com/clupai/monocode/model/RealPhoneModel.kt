@@ -337,8 +337,9 @@ class RealPhoneModel(
     override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
     private val sending = mutableSetOf<ReplyKey>()
     private val asking = mutableSetOf<Triple<String, String, String>>()
-    override val queueEdits = combine(screen, host) { page, descriptor ->
-        page is Screen.Chat && descriptor?.capabilities?.contains("sessions.queueEdit") == true
+    override val queueEdits = combine(screen, host, feed) { page, descriptor, feed ->
+        page is Screen.Chat && descriptor?.capabilities?.contains("sessions.queueEdit") == true &&
+            feed.machines.none { it.id == cacheId && !it.chat }
     }.stateIn(scope, SharingStarted.Eagerly, false)
     override val pendingQueued = MutableStateFlow<Set<String>>(emptySet())
     private class QueueAction(
@@ -1276,6 +1277,11 @@ class RealPhoneModel(
     override fun removeQueued(messageId: String) = actOnQueue(messageId, QueueOp.Remove)
 
     override fun editQueued(messageId: String, text: String) = actOnQueue(messageId, QueueOp.Edit(text))
+
+    override fun keepEdit(text: String)
+    {
+        openSessionId()?.let { drafts.refusedEdit(it, text) }
+    }
 
     private fun QueueAction.here() = machine == cacheId && chat == openSessionId()
 

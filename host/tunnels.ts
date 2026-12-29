@@ -262,7 +262,7 @@ export class Tunnels {
   }
 
   async list(place: Place, current: Access) {
-    return { sites: (await this.scan(place, current)).sites.map(describeSite) };
+    return { sites: (await this.scan(place, current)).sites.slice(0, 32).map(describeSite) };
   }
 
   async open(device: string, place: Place, port: unknown, current: Access) {

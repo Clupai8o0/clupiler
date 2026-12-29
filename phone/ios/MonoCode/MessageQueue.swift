@@ -3,6 +3,8 @@ import SwiftUI
 
 enum QueueTap {
     case send, moveUp, remove, edit(String)
+    /// The editor has to go before it was saved.
+    case keep(String)
 }
 
 final class QueueState: ObservableObject {
@@ -275,6 +277,7 @@ private final class QueueEditor: NSObject, ObservableObject, Identifiable, UITex
 }
 
 private struct QueueEditSheet: View {
+    @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var editor: QueueEditor
     @ObservedObject var queue: QueueState
@@ -324,6 +327,18 @@ private struct QueueEditSheet: View {
         .presentationDragIndicator(.visible)
         // A swipe must not throw typed text away. The cross still does.
         .interactiveDismissDisabled(change != nil)
+        .onAppear {
+            app.covers += 1
+            app.closeEditor = { [act, editor] in
+                if let text = editor.change { act(editor.row.id, .keep(text)) }
+                dismiss()
+            }
+        }
+        .onDisappear {
+            app.covers -= 1
+            app.closeEditor = nil
+        }
+        .modifier(PhoneMessages(visible: true, coversChat: true))
         .onChange(of: gone) { _, gone in
             if gone { AccessibilityNotification.Announcement("This message is no longer waiting.").post() }
         }
