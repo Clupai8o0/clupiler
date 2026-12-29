@@ -54,6 +54,19 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     id: "back"
 - assertVisible:
     id: "play-list"
+# A fresh start halfway: the emulator's WebView 124 stops reporting page text after about five games
+# in one run. The game still draws.
+- launchApp:
+    arguments:
+      demo: true
+- tapOn:
+    id: "tab-more"
+- scrollUntilVisible:
+    element:
+      id: "play"
+    centerElement: true
+- tapOn:
+    id: "play"
 - scrollUntilVisible:
     element:
       id: "game-sort"

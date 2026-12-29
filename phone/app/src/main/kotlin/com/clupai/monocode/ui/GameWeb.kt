@@ -3,6 +3,7 @@ package com.clupai.monocode.ui
 import android.annotation.SuppressLint
 import android.content.res.AssetManager
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -99,6 +100,8 @@ private fun GameWeb(game: Game, bottom: Int, covered: Boolean, retry: () -> Unit
                 blockServiceWorkers()
                 WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
                 WebView(context).apply {
+                    // Left at the default (wrap content), WebView lays the page out with no height at all.
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     setBackgroundColor(Mono.Background.toArgb())
                     overScrollMode = View.OVER_SCROLL_NEVER
                     isLongClickable = false
