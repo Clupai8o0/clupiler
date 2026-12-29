@@ -1374,6 +1374,27 @@ it("asks again when the answer to an edit is lost, instead of offering the text 
   expect(composerText()).toBe("");
 });
 
+it("keeps a changed message's buttons off until the change shows", async () => {
+  await renderRunning(["One"]);
+  let sync!: () => void;
+  const held = new Promise<void>((resolve) => { sync = resolve; });
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let edited = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string; params?: HostCommand } | undefined;
+    if (edited && request?.method !== "commands.dispatch") await held;
+    if (request?.params?.type === "editQueued") edited = true;
+    return original(command, input);
+  });
+  await editRow("One, reworded");
+  await click(queueButton("Save queued message"));
+  expect(commands.at(-1)).toMatchObject({ type: "editQueued" });
+  expect(queueButton("Edit queued message").disabled).toBe(true);
+  sync();
+  await vi.waitFor(() => expect(queueRows()).toEqual(["One, reworded"]), { timeout: 4_000 });
+  expect(queueButton("Edit queued message").disabled).toBe(false);
+});
+
 it("still hands a message to the running turn when the pane closes first", async () => {
   localStorage.setItem("monocode.followUpBehavior", "steer");
   await renderRunning();
@@ -1387,7 +1408,8 @@ it("still hands a message to the running turn when the pane closes first", async
   root = createRoot(container);
 });
 
-it("stops the turn while a message is still on its way to the queue", async () => {
+it("stops the turn while a message is still on its way, and leaves that message waiting", async () => {
+  localStorage.setItem("monocode.followUpBehavior", "steer");
   await renderRunning();
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -1399,6 +1421,7 @@ it("stops the turn while a message is still on its way to the queue", async () =
   expect(stopped).toEqual(["cancel"]);
   release();
   await settle();
+  expect(commands.map((command) => command.type)).toEqual(["send"]);
 });
 
 it("resumes a paused queue with its next message", async () => {

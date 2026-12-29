@@ -272,6 +272,7 @@ function ConnectedRemoteSession({
         applied.current = undefined;
         setError("");
         setRemovingDraft(undefined);
+        setChanging(undefined);
         preparingRef.current = false;
         setSnapshot(next ? cachedSessionSnapshots.get(snapshotKey(machine.id, next)) : undefined);
       }
@@ -880,7 +881,11 @@ function ConnectedRemoteSession({
   // Changes to waiting messages go one at a time, beside `run`: they are never
   // kept for a resend, so they can't hold up the next message.
   const queueChain = useRef<Promise<unknown>>(Promise.resolve());
-  const [changingMessage, setChangingMessage] = useState<string>();
+  // Its row stays off until the change shows, so an edit never starts from old text.
+  const [changing, setChanging] = useState<{ messageId: string; revision?: number }>();
+  const changingMessage = changing && (changing.revision === undefined || (snapshot?.revision ?? 0) < changing.revision)
+    ? changing.messageId
+    : undefined;
   const changeQueue = (
     change:
       | { type: "sendQueued" | "moveQueued" | "removeQueued"; messageId: string }
@@ -898,11 +903,12 @@ function ConnectedRemoteSession({
     const current = () => alive.current && version === bindingVersion.current;
     const command = { ...change, commandId: crypto.randomUUID(), sessionId: id } satisfies HostCommand;
     const result = queueChain.current.then(async () => {
-      if (current()) setChangingMessage(change.messageId);
+      let revision: number | undefined;
+      if (current()) setChanging({ messageId: change.messageId });
       try {
         for (;;) {
           try {
-            await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command);
+            ({ revision } = await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command));
             return true;
           } catch (reason) {
             // The host may have done it and only its answer got lost. It does
@@ -920,7 +926,8 @@ function ConnectedRemoteSession({
         // The composer now belongs to another chat: this text isn't for it.
         return version !== bindingVersion.current;
       } finally {
-        if (alive.current) setChangingMessage(undefined);
+        if (alive.current)
+          setChanging(current() && revision !== undefined ? { messageId: change.messageId, revision } : undefined);
         if (current()) setRefresh((value) => value + 1);
       }
     });
@@ -1500,19 +1507,12 @@ function ConnectedRemoteSession({
     submit(`Build the approved plan:\n\n${block.text}`, [], { intent: "build" }, false, blockId);
   };
 
-  const stopTurn = () => {
-    if (!hostSession?.busy || !snapshot?.runId) return;
-    const command: HostCommand = {
-      type: "cancel",
-      commandId: crypto.randomUUID(),
-      sessionId: hostSession.id,
-      runId: snapshot.runId,
-    };
+  // A message on its way to the queue must not hold up Stop or an answer.
+  const control = (command: HostCommand) => {
     if (!sendingRef.current) {
       void run(command);
       return;
     }
-    // A message on its way to the queue must not hold up Stop.
     const version = bindingVersion.current;
     void remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command)
       .catch((reason) => {
@@ -1523,12 +1523,23 @@ function ConnectedRemoteSession({
         if (alive.current) setRefresh((value) => value + 1);
       });
   };
+  const stopTurn = () => {
+    if (!hostSession?.busy || !snapshot?.runId) return;
+    // The turn it was meant for is ending: it waits in the paused queue.
+    steerOnReceipt.current = undefined;
+    control({
+      type: "cancel",
+      commandId: crypto.randomUUID(),
+      sessionId: hostSession.id,
+      runId: snapshot.runId,
+    });
+  };
   const approve = (
     requestId: number,
     decision: Parameters<SessionPaneProps["onApproval"]>[2],
   ) => {
     if (!hostSession || !snapshot?.runId) return;
-    void run({
+    control({
       type: "approve",
       commandId: crypto.randomUUID(),
       sessionId: hostSession.id,
@@ -1542,7 +1553,7 @@ function ConnectedRemoteSession({
     reply: Parameters<SessionPaneProps["onQuestionReply"]>[2],
   ) => {
     if (!hostSession || !snapshot?.runId) return;
-    void run({
+    control({
       type: "answer",
       commandId: crypto.randomUUID(),
       sessionId: hostSession.id,
