@@ -68,6 +68,16 @@ describe("queuedHead", () => {
     expect(queuedHead(next)?.id).toBe(selected.id);
     expect(sendQueuedNext({ ...ended, queueStatus: "paused" }, selected).queueStatus).toBe("paused");
   });
+
+  it("keeps the message that finishes a stopped task ahead of a missed steer", () => {
+    const steer = queued("b", "second");
+    const next = sendQueuedNext(
+      chat({ queuedMessages: [queued("continue:u1"), queued("a"), steer] }),
+      steer,
+    );
+    expect(next.queuedMessages?.map((row) => row.id)).toEqual(["continue:u1", "b", "a"]);
+  });
+
   it("returns the first queued follow-up", () => {
     expect(queuedHead(chat())?.id).toBe("a");
     expect(queuedHead(chat({ queuedMessages: undefined }))).toBeUndefined();

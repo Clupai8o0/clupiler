@@ -60,14 +60,20 @@ export function selectQueuedSteer(session: Session, message: QueuedMessage): Ses
   return { ...session, sendingQueuedMessageId: message.id, queueStatus: "active", queueStopped: undefined };
 }
 
+/** Starts the id of the message that finishes a turn stopped for more effort. */
+export const SEND_ON_ID = "continue:";
+
+/** Next, but behind a waiting send-on: the stopped task is finished first. */
 export function sendQueuedNext(session: Session, message: QueuedMessage): Session {
   const queue = session.queuedMessages;
   if (!queue?.includes(message)) return session;
+  const rest = queue.filter(row => row !== message);
+  const first = rest[0]?.id.startsWith(SEND_ON_ID) ? rest.splice(0, 1) : [];
   return {
     ...session,
     queueStatus: session.sendingQueuedMessageId === message.id ? session.queueStatus : "active",
     queueStopped: session.sendingQueuedMessageId === message.id ? session.queueStopped : undefined,
-    queuedMessages: [{ ...message, error: undefined }, ...queue.filter(row => row !== message)],
+    queuedMessages: [...first, { ...message, error: undefined }, ...rest],
   };
 }
 

@@ -2,6 +2,7 @@ import { isMonoSession } from "../../monos/model/mono";
 import { findModel, modelEffortSetting, resolveModel } from "./models";
 import type { AgentModel } from "./models";
 import { habitTurnForSubmit, type QueuedMessage, type Session } from "./session";
+import { SEND_ON_ID } from "./messageQueue";
 import { cappedAutoOption } from "./effortCap";
 import {
   effortNeededFrom,
@@ -248,7 +249,7 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
 
 /** The send-on of this turn, by the message its line answers. */
 function resumeId(session: Pick<Session, "blocks" | "queuedMessages">): string {
-  return `continue:${session.blocks[replyStartIndex(session)]?.id ?? ""}`;
+  return `${SEND_ON_ID}${session.blocks[replyStartIndex(session)]?.id ?? ""}`;
 }
 
 /** This turn's send-on already waits; one left from an earlier turn does not count. */
