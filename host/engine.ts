@@ -1431,6 +1431,10 @@ export class HostEngine {
                 !block.approval.decided,
             );
             if (!pending) throw new Error("Approval is already resolved");
+            if (command.decision !== "deny") {
+              // The project can become a client's while the agent waits.
+              this.control.checkClientHarness(value.session.harness, this.store.project(value.projectId).cwd, value.session.cwd);
+            }
             value = {
               ...value,
               session: applyHarnessEvent(value.session, {
@@ -1448,6 +1452,9 @@ export class HostEngine {
           } else {
             if (value.session.pendingQuestion?.requestId !== command.requestId)
               throw new Error("Question is already resolved");
+            if (command.reply.kind !== "skipped") {
+              this.control.checkClientHarness(value.session.harness, this.store.project(value.projectId).cwd, value.session.cwd);
+            }
             value = {
               ...value,
               session: { ...value.session, pendingQuestion: undefined },

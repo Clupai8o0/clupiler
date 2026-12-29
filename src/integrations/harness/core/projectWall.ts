@@ -8,6 +8,8 @@ import type { HarnessId } from "../../../features/sessions/model/session";
 export type ProjectWall = {
   /** Rejects when `harness` may not work in `cwd`. Reads the policy file as it is now. */
   check: (harness: HarnessId, cwd: string, sessionId?: string) => Promise<void>;
+  /** Whether `harness` is kept out of any project at all. */
+  limits: (harness: HarnessId) => boolean;
   /** The same answer from the policy in memory, for defaults. False until it has loaded. */
   blocks: (harness: HarnessId, cwd: string) => boolean;
 };
@@ -27,6 +29,11 @@ export function registerProjectWall(next: ProjectWall): () => void
 export async function checkProjectWall(harness: HarnessId, cwd: string, sessionId?: string): Promise<void>
 {
   await wall?.check(harness, cwd, sessionId);
+}
+
+export function projectWallLimits(harness: HarnessId): boolean
+{
+  return wall?.limits(harness) ?? false;
 }
 
 export function projectWallBlocks(harness: HarnessId, cwd: string | undefined): boolean

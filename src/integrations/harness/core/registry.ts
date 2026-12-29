@@ -6,7 +6,7 @@ import type {
 } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { transferProviderSession } from "./child";
-import { checkProjectWall } from "./projectWall";
+import { checkProjectWall, projectWallLimits } from "./projectWall";
 import { TurnNotReadyError } from "./types";
 import type { GeneratedSessionTitle } from "../../../features/sessions/model/sessionTitle";
 import type { PrContent } from "../../../features/source-control/model/gitText";
@@ -168,12 +168,15 @@ const sessionSteerTails = new Map<string, Promise<void>>();
 const activeTurnSessions = new Set<string>();
 
 /** The send or compaction each chat is on, from before its checks until it ends. */
-type SessionTurn = { stopped: boolean };
+type SessionTurn = { stopped: boolean; cwd: string };
 const sessionTurns = new Map<string, SessionTurn>();
 
 /** Lets a Stop land while a turn is still being checked and has no child to stop. */
-async function withSessionTurn(sessionId: string, run: (turn: SessionTurn) => Promise<void>): Promise<void> {
-  const turn: SessionTurn = { stopped: false };
+async function withSessionTurn(
+  { sessionId, cwd }: { sessionId: string; cwd: string },
+  run: (turn: SessionTurn) => Promise<void>,
+): Promise<void> {
+  const turn: SessionTurn = { stopped: false, cwd };
   sessionTurns.set(sessionId, turn);
   try {
     await run(turn);
@@ -319,7 +322,7 @@ export function listHarnesses(): HarnessAdapter[] {
 }
 
 export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
-  return queueSessionOperation(input.sessionId, () => withSessionTurn(input.sessionId, async (turn) => {
+  return queueSessionOperation(input.sessionId, () => withSessionTurn(input, async (turn) => {
     if (input.signal?.aborted) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
@@ -365,7 +368,7 @@ export function canCompactHarnessContext(id: HarnessId): boolean {
 export function compactHarnessContext(
   input: CompactContextInput & { harness: HarnessId },
 ): Promise<void> {
-  return queueSessionOperation(input.sessionId, () => withSessionTurn(input.sessionId, async (turn) => {
+  return queueSessionOperation(input.sessionId, () => withSessionTurn(input, async (turn) => {
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);
@@ -427,7 +430,7 @@ export function steerHarnessTurn(
     const turn = sessionTurns.get(input.sessionId);
     await checkProjectWall(input.harness, input.cwd, input.sessionId);
     // The turn this message was for can end during the check, and the next one start.
-    if (sessionTurns.get(input.sessionId) !== turn || (canSend && !canSend())) {
+    if (sessionTurns.get(input.sessionId) !== turn || turn?.stopped || (canSend && !canSend())) {
       throw new TurnNotReadyError("The original turn has ended");
     }
     cancelIdlePark(input.sessionId);
@@ -476,13 +479,35 @@ export async function applyHarnessSettings(input: HarnessSessionInput & { harnes
   return { status: "applied" };
 }
 
+/** An answer or a go-ahead reaches the agent too. If the project became a client's
+ * since the turn began, the turn stops instead. */
+async function mayAnswer(harness: HarnessId, sessionId: string): Promise<boolean> {
+  try {
+    await checkProjectWall(harness, sessionTurns.get(sessionId)?.cwd ?? "", sessionId);
+    return true;
+  } catch (error) {
+    console.warn("[monocode] answer kept from the agent", error);
+    await cancelHarnessTurn(harness, sessionId).catch(() => undefined);
+    return false;
+  }
+}
+
 export function respondHarnessApproval(
   harness: HarnessId,
   sessionId: string,
   requestId: number,
   decision: ApprovalDecision,
 ): void {
-  getHarness(harness)?.respondApproval(sessionId, requestId, decision);
+  const respond = () => getHarness(harness)?.respondApproval(sessionId, requestId, decision);
+  if (decision === "deny" || !projectWallLimits(harness)) {
+    respond();
+    return;
+  }
+  void mayAnswer(harness, sessionId).then((may) => {
+    if (may) {
+      respond();
+    }
+  });
 }
 
 export function respondHarnessQuestion(
@@ -491,7 +516,11 @@ export function respondHarnessQuestion(
   requestId: number,
   reply: UserQuestionReply,
 ): void | Promise<boolean> {
-  return getHarness(harness)?.respondQuestion?.(sessionId, requestId, reply);
+  const respond = () => getHarness(harness)?.respondQuestion?.(sessionId, requestId, reply);
+  if (reply.kind === "skipped" || !projectWallLimits(harness)) {
+    return respond();
+  }
+  return mayAnswer(harness, sessionId).then(async (may) => may && (await respond()) !== false);
 }
 
 export function keepHarnessQuestionOpen(

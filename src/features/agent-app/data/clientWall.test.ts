@@ -72,6 +72,11 @@ describe("client wall", () => {
     await expect(wall().check("grok", "/work/own")).rejects.toThrow("broken policy");
   });
 
+  it("has something to check for every agent but Claude and Codex", () => {
+    expect(["claude", "codex", "grok", "opencode"].map((harness) => wall().limits(harness as "grok")))
+      .toEqual([false, false, true, true]);
+  });
+
   it("answers defaults from the policy in memory", () => {
     expect(wall().blocks("grok", "/work/clients/acme")).toBe(true);
     expect(wall().blocks("codex", "/work/clients/acme")).toBe(false);

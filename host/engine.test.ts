@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -1382,14 +1382,71 @@ describe("headless session ownership", () => {
     await ask("second");
   });
 
+  it("walls a client's subfolder opened from a linked worktree, and a worktree link it cannot read", async () => {
+    const { directory, engine, project, policyPath, provider, store, id } = setup("grok");
+    const home = join(directory, "repo", ".git", "worktrees", "fix");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "commondir"), "../..\n");
+    const link = join(directory, "copy", ".git");
+    const part = join(directory, "copy", "acme");
+    mkdirSync(part, { recursive: true });
+    writeFileSync(link, `gitdir: ${home}\n`);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [join(directory, "repo", "acme")] }));
+    const { control } = engine;
+    expect(() => control.checkClientHarness("grok", part, part)).toThrow(/not allowed in a client project/);
+    expect(() => control.checkClientHarness("grok", project.cwd, part)).toThrow(/not allowed in a client project/);
+    expect(() => control.checkClientHarness("grok", join(directory, "copy"), join(directory, "copy"))).not.toThrow();
+    control.checkClientHarness("claude", part, part);
+
+    chmodSync(link, 0o000);
+    try {
+      expect(() => control.checkClientHarness("grok", part, part)).toThrow();
+      control.checkClientHarness("claude", part, part);
+    } finally {
+      chmodSync(link, 0o600);
+    }
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(store.session(id).status).toBe("idle");
+  });
+
+  it("takes no answer to an outside chat whose project became private while it waited", async () => {
+    const { engine, project, policyPath, provider, store, turns, id } = setup("grok");
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Start" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const { onEvent } = turns[0].input;
+    onEvent({ type: "tool.started", callId: "cmd", title: "Run" });
+    onEvent({ type: "approval.requested", callId: "cmd", requestId: 7, title: "Run" });
+    onEvent({ type: "question.asked", requestId: 8, questions: [
+      { id: "q", prompt: "Which client?", options: [], multiSelect: false, allowCustom: true },
+    ] });
+    const { runId } = store.session(id);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    expect(() => engine.command({ type: "approve", commandId: "allow", sessionId: id, runId, requestId: 7, decision: "allow" }))
+      .toThrow(/not allowed in a client project/);
+    expect(() => engine.command({ type: "answer", commandId: "tell", sessionId: id, runId, requestId: 8, reply: { kind: "answered", answers: { q: ["Acme"] } } }))
+      .toThrow(/not allowed in a client project/);
+    expect(provider.approve).not.toHaveBeenCalled();
+    expect(provider.answer).not.toHaveBeenCalled();
+
+    engine.command({ type: "answer", commandId: "skip", sessionId: id, runId, requestId: 8, reply: { kind: "skipped" } });
+    engine.command({ type: "approve", commandId: "deny", sessionId: id, runId, requestId: 7, decision: "deny" });
+    expect(provider.answer).toHaveBeenCalledWith(id, 8, { kind: "skipped" });
+    expect(provider.approve).toHaveBeenCalledWith(id, 7, "deny");
+  });
+
   it("sends no diff to an outside reviewer once the project is a client's", async () => {
-    const { engine, project, policyPath, id } = setup("codex", true);
+    const { directory, engine, project, policyPath, id } = setup("codex", true);
     await engine.control.beforeTurn(id, "Coordinate");
     const run = engine.control.orchestrator.run(id)!;
     const host = new EngineOrchestrationHost(engine, engine.control);
     const prompt = vi.spyOn(engine, "runTextPrompt").mockResolvedValue("No findings.");
-    const review = () => host.runReview(run, {} as never, { harness: "grok", model: "grok:test" }, "The diff", new AbortController().signal);
+    const review = (task = {}) => host.runReview(run, task as never, { harness: "grok", model: "grok:test" }, "The diff", new AbortController().signal);
     expect(await review()).toBe("No findings.");
+    // The worker's own checkout can be the private one.
+    const checkoutCwd = join(directory, "worker");
+    mkdirSync(checkoutCwd);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [checkoutCwd] }));
+    await expect(review({ workspace: { checkoutCwd } })).rejects.toThrow(/not allowed in a client project/);
     writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
     await expect(review()).rejects.toThrow(/not allowed in a client project/);
     expect(prompt).toHaveBeenCalledOnce();

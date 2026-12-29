@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
 import { HARNESSES, type HarnessId } from "../src/features/sessions/model/session";
@@ -16,7 +16,7 @@ import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
 import { accountEnv, listAccounts } from "./accounts";
-import { worktreeProject } from "./access";
+import { real, worktreeProject } from "./access";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
 import { buildRunModelRoles } from "../src/features/orchestration/model/runModelRoles";
@@ -126,13 +126,9 @@ export function engineQuotaUntil(policyPath: string | undefined, cwd?: string) {
   return engineModelUsage(policyPath, cwd).quotaUntil;
 }
 
-// A path that cannot be resolved is compared as written, like the window does.
+// A folder that is gone still belongs to the place its path points into, like in the window.
 function canonicalPath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
+  return path && !path.startsWith("remote://") ? real(path) : path;
 }
 
 function clientWorkspace(policy: OperatorPolicy, project: string, checkout: string): boolean {
@@ -193,11 +189,13 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   taskDiff(...args: Parameters<NonNullable<OrchestrationHost["taskDiff"]>>) { return this.worktrees.diff(...args); }
   async runReview(run: Parameters<NonNullable<OrchestrationHost["runReview"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runReview"]>>[1], reviewer: Parameters<NonNullable<OrchestrationHost["runReview"]>>[2], prompt: string, signal: AbortSignal) {
     // The project can become a client's while an earlier reviewer is still reading.
+    const checkout = task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run);
     this.control.checkClientHarness(reviewer.harness, orchestrationProjectCwd(run), orchestrationCheckoutCwd(run));
+    this.control.checkClientHarness(reviewer.harness, orchestrationProjectCwd(run), checkout);
     const usage = this.control.modelUsage(orchestrationProjectCwd(run), this.control.policy.read());
     return this.engine.runTextPrompt(reviewer.harness, {
       providerAccountId: usage.accountFor(reviewer.harness),
-      cwd: task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run), model: reviewer.model,
+      cwd: checkout, model: reviewer.model,
       prompt, intent: "plan", ephemeral: true, signal, timeoutMs: 10 * 60_000,
     });
   }

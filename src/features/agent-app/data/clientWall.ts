@@ -42,6 +42,7 @@ export function createClientWall(source: ClientWallSource): ProjectWall
         throw new Error(clientHarnessError(harness));
       }
     },
+    limits: (harness) => !CLIENT_HARNESSES.includes(harness),
     blocks(harness, cwd) {
       const policy = source.policy();
       return !CLIENT_HARNESSES.includes(harness) && !!policy && operatorWorkspaceClient(policy, cwd);

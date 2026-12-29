@@ -185,29 +185,38 @@ type Checkout = {
   shared?: string;
 };
 
-/** The checkout a path is in: the folder with `.git` around it. */
-export function checkout(path: string): Checkout | undefined {
+const isMissing = (error: unknown) =>
+  ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+/** The checkout a path is in: the folder with `.git` around it. With `strict`,
+ * a link that is there but cannot be read is an error. */
+export function checkout(path: string, strict = false): Checkout | undefined {
   for (let folder = path; ; folder = dirname(folder)) {
     const git = join(folder, ".git");
     try {
       const link = readFileSync(git, "utf8").match(/^gitdir: (.+)$/m)?.[1];
       if (!link) return { root: folder };
       const home = real(resolve(folder, link.trim()));
-      return { root: folder, home, shared: sharedBy(home) };
+      return { root: folder, home, shared: sharedBy(home, strict) };
     } catch (error) {
       // A folder: an ordinary repository, or a link to one kept elsewhere.
       if ((error as NodeJS.ErrnoException).code === "EISDIR") {
         const home = real(git);
         return { root: folder, home, shared: home };
       }
+      if (strict && !isMissing(error)) {
+        throw error;
+      }
     }
     if (dirname(folder) === folder) return undefined;
   }
 }
 
-/** The project a linked worktree belongs to, or nothing when `path` is not in one. */
+/** Where `path` is in the project its linked worktree belongs to, or nothing when it is not in
+ * one. A link that cannot be read is an error, so it never passes for "no project". */
 export function worktreeProject(path: string): string | undefined {
-  const at = checkout(real(path));
+  const here = real(path);
+  const at = checkout(here, true);
   if (!at?.home || !at.shared) {
     return undefined;
   }
@@ -219,14 +228,18 @@ export function worktreeProject(path: string): string | undefined {
     // The repository was moved or deleted. The link still names it.
     shared = dirname(dirname(shared));
   }
-  return basename(shared) === ".git" ? dirname(shared) : shared;
+  // A client's folder can be one part of a repository.
+  return join(basename(shared) === ".git" ? dirname(shared) : shared, relative(at.root, here));
 }
 
 /** A worktree's own folder says where the repository's is. */
-function sharedBy(home: string): string {
+function sharedBy(home: string, strict = false): string {
   try {
     return real(resolve(home, readFileSync(join(home, "commondir"), "utf8").trim()));
-  } catch {
+  } catch (error) {
+    if (strict && !isMissing(error)) {
+      throw error;
+    }
     return home;
   }
 }
