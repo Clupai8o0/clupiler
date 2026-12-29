@@ -291,6 +291,14 @@ describe("withEffortChange", () => {
 });
 
 describe("stoppedAtEffortLine and workedPastEffortLine", () => {
+  it("reads a reason that holds brackets of its own as a stop", () => {
+    const stop = "Effort: low now, high needed (fix the parse() regression)";
+    expect(stoppedAtEffortLine([block("assistant", stop)])).toBe(true);
+    expect(
+      stoppedAtEffortLine([block("assistant", `${stop} All fixed.`)]),
+    ).toBe(false);
+  });
+
   it("continues when commentary and final repeat the bare effort raise", () => {
     const blocks = [
       block("assistant", LINE),

@@ -61,13 +61,13 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "You said: Continue at high effort.",
+      "text": "Continue at high effort.",
       "timeout": 15000
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "effort=high",
+      "text": "effort=high told=high",
       "timeout": 5000
     },
     {
@@ -118,13 +118,13 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "You said: after-lower",
+      "text": "after-lower",
       "timeout": 15000
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "effort=low",
+      "text": "effort=low told=nothing",
       "timeout": 5000
     },
     {

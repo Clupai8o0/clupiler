@@ -364,6 +364,14 @@ function namesReasoningEffort(model) {
   return flavor === "cursor" && String(model).startsWith("gemini");
 }
 
+/** What Clupiler asked about effort and what the session runs at. */
+function effortReport(text, effort) {
+  const told = /Your effort in this chat is ([\w-]+)\./.exec(text ?? "")?.[1];
+  return told || /^after-/.test(text ?? "")
+    ? `\n\neffort=${effort} told=${told ?? "nothing"}`
+    : "";
+}
+
 function effortOption(model, currentValue) {
   const named = namesReasoningEffort(model);
   return {
@@ -651,7 +659,7 @@ async function runPrompt(session, turn) {
       const secs = turn.explicitSecs ? scenario.secs : 0.03;
       const reply = scenario.close
         ? `Fake ${flavor} reply.\n${scenario.close}`
-        : `Fake ${flavor} reply.`;
+        : `Fake ${flavor} reply.${effortReport(turn.promptText, session.effort)}`;
       await streamChunks(reply, secs, signal, sendChunk);
     }
 

@@ -33,6 +33,41 @@
       "ms": 500
     },
     {
+      "do": "click",
+      "selector": "button[aria-label^=\"Cursor\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label=\"Model and settings\"] [role=\"menuitem\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder=\"Search models\"]",
+      "text": "Gemini Neon"
+    },
+    {
+      "do": "waitFor",
+      "text": "Gemini Neon",
+      "timeout": 20000
+    },
+    {
+      "do": "press",
+      "selector": "input[placeholder=\"Search models\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
       "do": "waitFor",
       "selector": "[data-effort-meter][data-level=\"low\"]",
       "timeout": 10000
@@ -61,13 +96,13 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "You said: Continue at high effort.",
+      "text": "Continue at high effort.",
       "timeout": 15000
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "effort=high",
+      "text": "effort=high told=high",
       "timeout": 5000
     },
     {
@@ -118,13 +153,13 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "You said: after-lower",
+      "text": "after-lower",
       "timeout": 15000
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "effort=low",
+      "text": "effort=low told=nothing",
       "timeout": 5000
     },
     {

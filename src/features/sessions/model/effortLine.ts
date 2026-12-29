@@ -2,9 +2,12 @@ import type { Block } from "./session";
 
 const EFFORT_LINE = /^effort\s*:\s*([\w-]+)\s+now\s*,\s*([\w-]+)\s+needed\b/i;
 
-/** The line and nothing else, not even an answer on the same line. */
+/**
+ * The line and nothing else, not even an answer on the same line. The reason
+ * may hold brackets of its own: "(fix the parse() regression)".
+ */
 const BARE_LINE =
-  /^effort\s*:\s*[\w-]+\s+now\s*,\s*[\w-]+\s+needed\s*(\([^)\n]*\))?\s*\.?$/i;
+  /^effort\s*:\s*[\w-]+\s+now\s*,\s*[\w-]+\s+needed\s*(\((?:[^()\n]|\([^()\n]*\))*\))?\s*\.?$/i;
 
 /**
  * The first non-empty line, with emphasis markers removed. Only the opening
