@@ -252,6 +252,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: `feature switch ${feature.group} ${feature.description}`,
   })),
   {
+    id: "setup-guide",
+    section: "general",
+    label: "Setup guide",
+    keywords: "onboarding show again first run install agents sign in",
+  },
+  {
     id: "mobile-access",
     section: "connections",
     label: "Your phones",

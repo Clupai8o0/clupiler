@@ -148,6 +148,18 @@ afterEach(async () => {
 });
 
 describe("settings pages", () => {
+  it("finds the Setup guide in General and can show it again", async () => {
+    const onShowSetup = vi.fn();
+    await render("general", { onShowSetup });
+    expect(searchSettings("Setup guide")[0]).toMatchObject({
+      section: "general", settingId: "setup-guide",
+    });
+    const button = container.querySelector<HTMLButtonElement>('[data-setting-id="setup-guide"] button')!;
+    expect(button.textContent).toBe("Show again");
+    act(() => button.click());
+    expect(onShowSetup).toHaveBeenCalledOnce();
+  });
+
   it("keeps sync off until a paired hub is selected and enabled", async () => {
     const rest = vi.mocked(invoke).getMockImplementation()!;
     vi.mocked(invoke).mockImplementation(async (command, args) =>

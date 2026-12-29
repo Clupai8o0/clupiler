@@ -70,6 +70,8 @@ pub struct MoveInStatus {
     pub source_found: bool,
     pub old_app_running: bool,
     pub target_has_data: bool,
+    /// The saved chats could not be checked, so `target_has_data` is only a guess.
+    pub target_unreadable: bool,
     pub source: String,
 }
 
@@ -115,10 +117,12 @@ pub fn status(src: Option<&Source>, target: &Path) -> MoveInStatus {
     let source = src
         .map(|s| s.app_support.display().to_string())
         .unwrap_or_default();
+    let has_data = target_has_session_data(target);
     MoveInStatus {
         source_found,
         old_app_running: src.is_some_and(|s| s.live_library && old_app_running()),
-        target_has_data: target_has_session_data(target),
+        target_has_data: *has_data.as_ref().unwrap_or(&false),
+        target_unreadable: has_data.is_err(),
         source,
     }
 }
@@ -286,24 +290,17 @@ fn run_with_process_check(
     Ok(report)
 }
 
-fn target_has_session_data(target: &Path) -> bool {
-    let db = target.join("monocode.db");
-    let Ok(conn) = Connection::open(&db) else {
-        return false;
-    };
-    conn.query_row(
+fn target_has_session_data(target: &Path) -> rusqlite::Result<bool> {
+    let conn = Connection::open(target.join("monocode.db"))?;
+    let has_table: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions')",
         [],
-        |row| row.get::<_, i64>(0),
-    )
-    .ok()
-    .filter(|exists| *exists > 0)
-    .and_then(|_| {
-        conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
-            .ok()
-    })
-    .map(|count: i64| count >= 1)
-    .unwrap_or(false)
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(false);
+    }
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |row| row.get(0))
 }
 
 fn import_database(
@@ -3103,7 +3100,19 @@ mod tests {
         let st = status(Some(&src), &target);
         assert!(st.source_found);
         assert!(st.target_has_data);
+        assert!(!st.target_unreadable);
         assert!(st.source.contains("Application Support"));
+    }
+
+    #[test]
+    fn status_tells_an_unreadable_target_from_an_empty_one() {
+        let empty = status(None, &temp("status-empty"));
+        assert!(!empty.target_has_data && !empty.target_unreadable);
+
+        let broken = temp("status-broken");
+        fs::write(broken.join("monocode.db"), "not a database, long enough to be read as one").unwrap();
+        let st = status(None, &broken);
+        assert!(!st.target_has_data && st.target_unreadable);
     }
 
     #[test]

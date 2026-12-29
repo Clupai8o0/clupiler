@@ -1,20 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { runSmokeScript, SMOKE_SEEDED_KEY } from "./runner";
+import type { SmokeConfig } from "./types";
 
-export async function startSmokeDriverIfEnabled(): Promise<void> {
-  let config: {
-    script: unknown;
-    outDir: string;
-    launchedAtMs: number;
-  } | null;
-
+export async function readSmokeConfig(): Promise<SmokeConfig | null> {
   try {
-    config = await invoke<typeof config>("smoke_config");
+    return await invoke<SmokeConfig | null>("smoke_config");
   } catch (error) {
     console.warn("smoke_config unavailable", error);
-    return;
+    return null;
   }
+}
 
+export async function startSmokeDriverIfEnabled(configPromise = readSmokeConfig()): Promise<void> {
+  const config = await configPromise;
   if (config == null) {
     return;
   }

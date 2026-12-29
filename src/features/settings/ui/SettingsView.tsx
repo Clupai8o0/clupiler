@@ -453,6 +453,7 @@ type Props = {
   headerHost?: HTMLElement | null;
   onClose: () => void;
   onReload: () => void;
+  onShowSetup?: () => void;
   /** Lets search jump to a setting that lives on another page. */
   onSelectSection?: (section: SettingsSectionId) => void;
   onOpenSession: (sessionId: string) => void;
@@ -491,6 +492,7 @@ export function SettingsView({
   headerHost,
   onClose,
   onReload,
+  onShowSetup,
   onSelectSection,
   onOpenSession,
   onArchiveSession,
@@ -726,6 +728,7 @@ export function SettingsView({
                 <GeneralPage
                   onOpenWhatsNew={onOpenWhatsNew}
                   onReload={onReload}
+                  onShowSetup={onShowSetup}
                 />
               ) : null}
               {section === "features" ? <FeaturesSettings /> : null}
@@ -982,9 +985,11 @@ function useSyncedPreferences(reload: () => void) {
 function GeneralPage({
   onOpenWhatsNew,
   onReload,
+  onShowSetup,
 }: {
   onOpenWhatsNew: (version: string) => void;
   onReload: () => void;
+  onShowSetup?: () => void;
 }) {
   const [fileTabMode, setFileTabMode] = useState<FileTabMode>(loadFileTabMode);
   const autosave = useSyncExternalStore(
@@ -1115,6 +1120,13 @@ function GeneralPage({
       </Group>
 
       <Group title="How the app behaves">
+        <Row
+          id="setup-guide"
+          label="Setup guide"
+          description="Set up an agent and start a new chat."
+        >
+          <SecondaryButton onClick={onShowSetup}>Show again</SecondaryButton>
+        </Row>
         <PowerSavingRow />
         <Row
           id="tab-animations"

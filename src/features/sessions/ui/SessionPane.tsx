@@ -68,6 +68,7 @@ import {
   subscribeTranscriptJump,
 } from "../model/transcriptJump";
 import { EmptySession } from "./EmptySession";
+import { isPastMonoChat } from "../../monos/model/monoPastChats";
 import {
   monoDisplayState,
   monoForSession,
@@ -326,6 +327,7 @@ export type SessionPaneProps = {
   onNewTerminal: (sessionId: string) => void;
   /** Type a command from this chat into the project's terminal. */
   onAddToTerminal?: (sessionId: string, command: string) => Promise<boolean>;
+  onSetupPickProject?: () => void;
 
   onPaneDragStart?: (event: ReactPointerEvent<HTMLElement>) => void;
   /** Keeps this transcript mounted after the pane closes. */
@@ -452,6 +454,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onBtwModelChange,
   onNewTerminal,
   onAddToTerminal,
+  onSetupPickProject,
   onPaneDragStart,
   transcriptPool,
 }: Props) {
@@ -769,6 +772,13 @@ const LocalSessionPane = memo(function LocalSessionPane({
     monoTranscript.viewingOlderPage ||
     !!draftBlock;
   const showDeckProjectPicker = isEmpty && !looksLikeProject(session.cwd);
+  const setup =
+    onSetupPickProject && visible && (!inSplit || focused) && isEmpty &&
+    turnToolsEnabled && !session.worktreeRemoved && !isPastMonoChat(session.id)
+      ? onSetupPickProject
+      : undefined;
+  const hideComposer = !!setup && showDeckProjectPicker;
+  const [dockedStarters, setDockedStarters] = useState<HTMLDivElement | null>(null);
   // The agent's input always sits at the bottom, like a chat.
   const dockComposer =
     remoteSessionLoading ||
@@ -778,7 +788,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   const suggestion = useMonoSuggestion({
     place: "chat",
     session,
-    visible: visible && !draftBlock && !btw.open,
+    visible: visible && !setup && !draftBlock && !btw.open,
     remote,
     onOpenMono,
   });
@@ -808,10 +818,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
       remoteFeatures={remoteFeatures}
       remoteSessionStarted={remoteSessionStarted}
       allowedModelHarnesses={allowedModelHarnesses}
-      enabled={visible}
-      focused={focused && composerFocused && !btw.open}
+      enabled={visible && !hideComposer}
+      focused={focused && composerFocused && !setup && !btw.open}
       focusToken={composerFocusToken}
-      hotkeys={focused && !btw.open}
+      hotkeys={focused && !hideComposer && !btw.open}
       shell={!dockComposer}
       harness={session.harness}
       model={session.model}
@@ -1072,7 +1082,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
           <div
             ref={transcriptScope}
             className={`relative min-h-0 flex-1${
-              dockComposer && !agent ? " transcript-composer-fade" : ""
+              dockComposer && !agent && !setup ? " transcript-composer-fade" : ""
             }`}
           >
             {visible && focused && !session.inboxAsk ? (
@@ -1118,6 +1128,21 @@ const LocalSessionPane = memo(function LocalSessionPane({
               ) : (
                 <EmptySession
                   cwd={session.cwd}
+                  setup={setup ? {
+                    sessionId: session.id,
+                    selected: session.harness,
+                    accountId: session.providerAccountId,
+                    onPickProject: setup,
+                    onChoose: (harness, model) => onModelChange(session.id, harness, model),
+                    onPrompt: (text) => {
+                      // A repeated line leaves the draft unchanged, so the composer won't refocus itself.
+                      const target = dockComposer ? composerDockMotion.dockedRef : composerDockMotion.centeredRef;
+                      target.current?.querySelector("textarea")?.focus();
+                      addSelectionToChat(text, "line");
+                    },
+                    addToTerminal: showDeckProjectPicker ? null : addToTerminal,
+                  } : undefined}
+                  dockedStarters={dockedStarters}
                   hasChatBackground={Boolean(
                     projectBackground || globalBackgroundPath,
                   )}
@@ -1127,7 +1152,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                         ref={composerDockMotion.centeredRef}
                         data-session-composer
                       >
-                        {suggestionChip}
+                        {setup ? null : suggestionChip}
                         {composer}
                       </div>
                     )
@@ -1353,6 +1378,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
             <div
               ref={composerDockMotion.dockedRef}
               data-session-composer
+              hidden={hideComposer}
               inert={btw.open}
               className="mx-auto w-full max-w-4xl shrink-0"
             >
@@ -1498,15 +1524,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
                 </>
               ) : (
                 <>
-                  {!session.inboxAsk && !remoteSession ? (
+                  {!setup && !session.inboxAsk && !remoteSession ? (
                     <ReadyCard
                       sessionId={session.id}
                       project={session.cwd}
                       onOpenProjectHome={() => openProjectHome(session.cwd)}
                     />
                   ) : null}
-                  {suggestionChip}
+                  {setup ? null : suggestionChip}
                   {composer}
+                  {setup ? <div ref={setDockedStarters} /> : null}
                 </>
               )}
             </div>

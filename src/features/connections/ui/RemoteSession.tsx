@@ -11,6 +11,7 @@ import type {
   PlanBuildTarget,
 } from "../../sessions/model/session";
 import { uploadRemoteAttachments } from "../model/remoteAttachments";
+import { endOnboarding } from "../../onboarding/model/onboarding";
 import { temporaryWorktreeBranchName } from "../../source-control/model/worktrees";
 import type { AgentModel } from "../../sessions/model/models";
 import {
@@ -765,6 +766,7 @@ function ConnectedRemoteSession({
         "commands.dispatch",
         command,
       );
+      if (command.type === "send") endOnboarding("finished");
       if (command.type === "create") {
         const next = pendingRemoteFollowup(project.key, machine.environmentId, command.commandId);
         if (next && next.type !== "create")

@@ -70,6 +70,9 @@ describe("move in", () => {
     expect(JSON.parse(localStorage.getItem("monocode.projectRailOrder")!)).toEqual(["/p/a"]);
     expect(localStorage.getItem("monocode.fork.games.best")).toBeNull();
     expect(localStorage.getItem(MOVE_IN_KEY)).toContain("imported");
+    expect(JSON.parse(localStorage.getItem("monocode.onboarding.v1")!)).toEqual({
+      state: "done", reason: "existing",
+    });
     expect(shouldOfferMoveIn(status, localStorage)).toBe(false);
     const call = invoke.mock.calls.find(([command]) => command === "move_in_import");
     expect(call?.[1]).toEqual({ parkedLocalStorage: { "monocode.fork.games.best": "{}" } });

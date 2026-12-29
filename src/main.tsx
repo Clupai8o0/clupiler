@@ -27,7 +27,9 @@ import { initializeProviderBinaryPaths } from "./features/providers/model/provid
 import "./features/connections/model/remoteCommands";
 import "./styles/index.css";
 import { captureLaunchFeatures } from "./features/switches/model/featureSwitches";
-import { startSmokeDriverIfEnabled } from "./platform/smoke/driver";
+import { readSmokeConfig, startSmokeDriverIfEnabled } from "./platform/smoke/driver";
+import { startOnboarding } from "./features/onboarding/model/startup";
+import { syncOnboardingStorage } from "./features/onboarding/model/onboarding";
 import { startPowerSystemWatch } from "./features/power/model/powerSystem";
 
 // Fix every feature switch for this run before anything reads one.
@@ -42,7 +44,8 @@ performance.mark("monocode:bootstrap");
 // Let local boot IPC overlap loading/evaluating the workspace UI.
 const appLoaded = import("./app/App");
 
-initAppearance();
+// Share the startup storage listener so a second window can finish or reopen setup during boot.
+initAppearance(syncOnboardingStorage);
 initSounds();
 installNativeContextMenuGuard();
 // Follows macOS Low Power Mode; it never holds up the first paint.
@@ -115,12 +118,14 @@ void listen("quit_aborted", () => {
   abortQuit();
 });
 
+const smokeConfig = readSmokeConfig();
 void Promise.all([
   homeDirPrimed,
   clientSeatPrimed,
   providerBinaryPathsPrimed,
   loadBootWorkspace(),
   appLoaded,
+  startOnboarding(smokeConfig),
 ]).then(
   ([
     ,
@@ -147,6 +152,6 @@ void Promise.all([
         </BootGate>
       </React.StrictMode>,
     );
-    void startSmokeDriverIfEnabled();
+    void startSmokeDriverIfEnabled(smokeConfig);
   },
 );

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { endOnboarding } from "../../onboarding/model/onboarding";
 import {
   mapLocalStorage,
   parkedSummary,
@@ -13,6 +14,8 @@ export type MoveInStatus = {
   sourceFound: boolean;
   oldAppRunning: boolean;
   targetHasData: boolean;
+  /** The saved chats could not be checked, so `targetHasData` is only a guess. */
+  targetUnreadable?: boolean;
   source: string;
 };
 
@@ -163,6 +166,7 @@ export async function runMoveIn(
     MOVE_IN_KEY,
     JSON.stringify({ state: "imported", at: Date.now() }),
   );
+  endOnboarding("existing", storage);
   return summary;
 }
 
