@@ -14537,13 +14537,13 @@ function Workspace({
           const ended = owned
             ? sessionsRef.current.find((s) => s.id === sessionId)
             : undefined;
-          handler.turnEnded(result);
-          if (!owned) return;
           const sentOn =
             ended &&
             result.status === "completed" &&
             takesSendOn(ended) &&
             endedForEffortRaise(ended);
+          handler.turnEnded(result);
+          if (!owned) return;
           if (ended?.startedBy && !sentOn)
             postHandbackRef.current(
               ended,
