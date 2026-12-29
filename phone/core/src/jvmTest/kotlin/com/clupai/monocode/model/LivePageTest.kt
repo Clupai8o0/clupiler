@@ -231,11 +231,13 @@ class LivePageTest
     @Test fun transfersLargeBodiesWhileAnotherReaderStallsAndClosesBusySockets() = modelTest { scope ->
         Machine(freePort(), freePort()).use { machine ->
             val port = machine.port
-            val page = LiveSites(scope, check = false).open(machine.hub.host, "one", "p", null, "http://localhost:$port")!!
+            val page = LiveSites(scope).open(machine.hub.host, "one", "p", null, "http://localhost:$port")!!
             page.open()
-            val bytes = ByteArray(5 * 1024 * 1024 + 5) { (it * 7).toByte() }
+            val head = request(page.key).toByteArray()
+            val bytes = head + ByteArray(5 * 1024 * 1024 + 5) { (it * 7).toByte() }
             Socket(loopback, port).use { slow ->
                 slow.receiveBufferSize = 4096
+                slow.getOutputStream().write(head)
                 machine.server.accept().use { blocked ->
                     val stuck = scope.async(Dispatchers.IO) {
                         runCatching { blocked.getOutputStream().write(bytes) }
@@ -243,6 +245,7 @@ class LivePageTest
                     delay(150)
                     Socket(loopback, machine.other).use { fast ->
                         fast.soTimeout = 10000
+                        fast.getOutputStream().write(bytes, 0, head.size)
                         machine.server.accept().use { server ->
                             server.soTimeout = 10000
                             val echo = scope.async(Dispatchers.IO) {
@@ -250,7 +253,7 @@ class LivePageTest
                                 server.getOutputStream().write(body)
                                 server.shutdownOutput()
                             }
-                            fast.getOutputStream().write(bytes)
+                            fast.getOutputStream().write(bytes, head.size, bytes.size - head.size)
                             fast.shutdownOutput()
                             assertArrayEquals(bytes, fast.getInputStream().readBytes())
                             echo.await()
@@ -270,7 +273,7 @@ class LivePageTest
     @Test fun waitsForTheForegroundBeforeReconnecting() = modelTest { scope ->
         Machine(freePort()).use { machine ->
             val awake = MutableStateFlow(true)
-            val sites = LiveSites(scope, check = false, awake = awake)
+            val sites = LiveSites(scope, rebind = true, awake = awake)
             val page = sites.open(machine.hub.host, "one", "p", null, "http://localhost:${machine.port}")!!
             val first = page.open()
             until { machine.hub.calls("tunnel.read").isNotEmpty() }

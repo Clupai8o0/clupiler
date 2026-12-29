@@ -63,7 +63,8 @@ private suspend fun ByteReadChannel.checked(key: String): ByteArray?
 internal class SiteSockets(
     private val asked: Int,
     private val ports: List<Int>,
-    private val key: String?,
+    private val key: String,
+    private val rebind: Boolean,
     private val resumed: Channel<Unit>,
 )
 {
@@ -93,8 +94,7 @@ internal class SiteSockets(
                     }
                     if (answer == null) {
                         pending.cancelAndJoin()
-                        // A suspended iPhone may have lost the listening descriptors.
-                        if (key == null) {
+                        if (rebind) {
                             unbind()
                             ready(bind())
                         }
@@ -178,7 +178,7 @@ internal class SiteSockets(
                 }
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (server in listeners && key != null) {
+                if (server in listeners && !rebind) {
                     throw TunnelEnded()
                 }
                 // A suspended iPhone listens again when it comes back. Any other failure has to recover by itself.
@@ -252,15 +252,15 @@ internal class SiteSockets(
             try {
                 val source = socket.openReadChannel()
                 val sink = socket.openWriteChannel(autoFlush = true)
-                val head = if (key == null) null else withTimeoutOrNull(10_000) { source.checked(key) }
-                if (key != null && head == null) {
+                val head = withTimeoutOrNull(10_000) { source.checked(key) }
+                if (head == null) {
                     sink.writeFully("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encodeToByteArray())
                     sink.flushAndClose()
                     finished = true
                     return
                 }
-                room -= head?.size ?: 0
-                outgoing.send(Frame(c, open = port, data = head?.let { Base64.encode(it) }))
+                room -= head.size
+                outgoing.send(Frame(c, open = port, data = Base64.encode(head)))
                 opened = true
                 coroutineScope {
                     launch {

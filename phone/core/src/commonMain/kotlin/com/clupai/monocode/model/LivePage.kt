@@ -28,7 +28,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.put
 
-internal expect val checkSiteRequests: Boolean
+/** Whether the system may take the listening sockets of an app it suspends. */
+internal expect val losesListeners: Boolean
 
 @Serializable
 data class LiveSite(val port: Int, val name: String, val folder: String)
@@ -77,7 +78,7 @@ sealed interface LiveState
 
 internal class LiveSites(
     private val scope: CoroutineScope,
-    private val check: Boolean = checkSiteRequests,
+    private val rebind: Boolean = losesListeners,
     private val awake: StateFlow<Boolean> = MutableStateFlow(true),
 )
 {
@@ -88,7 +89,7 @@ internal class LiveSites(
     {
         val (port, address) = liveAddress(url) ?: return null
         close()
-        return LivePage(scope, binding, host, machine, projectId, sessionId, port, address, check, awake).also {
+        return LivePage(scope, binding, host, machine, projectId, sessionId, port, address, rebind, awake).also {
             active = it
             it.retry()
         }
@@ -129,10 +130,11 @@ class LivePage internal constructor(
     private val sessionId: String?,
     private val port: Int,
     private val url: String,
-    private val check: Boolean,
+    private val rebind: Boolean,
     private val awake: StateFlow<Boolean>,
 )
 {
+    /** The page sends this as `Clupiler/<key>` in its User-Agent, so another app can't use the ports. */
     val key = HostClient.newCommandId()
     private val current = MutableStateFlow<LiveState>(LiveState.Opening)
     val state: StateFlow<LiveState> = current.asStateFlow()
@@ -244,7 +246,7 @@ class LivePage internal constructor(
     private suspend fun serve(tunnel: Tunnel)
     {
         val open = LiveState.Open(url)
-        val sockets = SiteSockets(port, tunnel.ports, if (check) key else null, resumed)
+        val sockets = SiteSockets(port, tunnel.ports, key, rebind, resumed)
         sockets.run(ready = {
             ports = it
             current.value = open

@@ -2,7 +2,7 @@ package com.clupai.monocode.model
 
 import java.net.URI
 
-internal actual val checkSiteRequests = true
+internal actual val losesListeners = false
 
 internal actual fun validPairingUrl(url: String, authority: String): Boolean
 {

@@ -23,6 +23,17 @@ type Connection = {
 };
 type Access = () => PhoneAccess | undefined;
 type Verify = (site: Listener) => Promise<boolean>;
+type Look<T> = { at: number; found: Promise<T>; pending: boolean };
+
+/** Shares one look for a moment. A port or a checkout can change hands between showing the list and
+ * opening a socket, so a new connection only shares one that is still running. */
+function look<T>(last: Look<T> | undefined, connecting: boolean, find: () => Promise<T>): Look<T> {
+  const at = Date.now();
+  if (last && (last.pending || !connecting) && at - last.at < FRESH) return last;
+  const next: Look<T> = { at, found: find(), pending: true };
+  next.found = next.found.finally(() => { next.pending = false; });
+  return next;
+}
 
 function valid(frame: Frame) {
   return frame && Number.isSafeInteger(frame.c) && frame.c >= 0 &&
@@ -81,9 +92,12 @@ class Tunnel {
     this.connections.set(c, link);
     socket.on("readable", () => {
       if (!socket.readableLength) socket.read(0);
-      else if (link.sent < WINDOW) this.wake?.();
+      else if (link.verified && link.sent < WINDOW) this.wake?.();
     });
-    socket.on("end", () => { link.outputEnded = true; this.wake?.(); });
+    socket.on("end", () => {
+      link.outputEnded = true;
+      if (link.verified) this.wake?.();
+    });
     socket.on("error", () => {
       if (this.connections.get(c) === link) this.drop(c, true);
     });
@@ -232,26 +246,17 @@ class Tunnel {
 
 export class Tunnels {
   private all = new Map<string, Tunnel>();
-  private cached?: { at: number; rows: Promise<Listener[]>; pending: boolean };
-  private roots = new WeakMap<Place, { at: number; paths: Promise<string[]> }>();
+  private cached?: Look<Listener[]>;
+  private roots = new WeakMap<Place, Look<string[]>>();
   private stopped = false;
 
   constructor(readonly find = findListeners) {}
 
   private async scan(place: Place, current: Access, connecting = false) {
-    const at = Date.now();
-    // A port can change hands between showing the list and opening a socket.
-    if (!this.cached || at - this.cached.at >= FRESH || (connecting && !this.cached.pending)) {
-      const scan = { at, rows: this.find(), pending: true };
-      scan.rows = scan.rows.finally(() => { scan.pending = false; });
-      this.cached = scan;
-    }
-    let saved = this.roots.get(place);
-    if (!saved || at - saved.at >= FRESH) {
-      saved = { at, paths: siteRoots(place) };
-      this.roots.set(place, saved);
-    }
-    const [rows, roots] = await Promise.all([this.cached.rows, saved.paths]);
+    this.cached = look(this.cached, connecting, this.find);
+    const saved = look(this.roots.get(place), connecting, () => siteRoots(place));
+    this.roots.set(place, saved);
+    const [rows, roots] = await Promise.all([this.cached.found, saved.found]);
     const sites = place.changed?.() ? [] : projectSites(rows, roots, current());
     return { rows, sites };
   }

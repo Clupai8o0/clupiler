@@ -201,6 +201,8 @@ final class LiveWeb: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     private(set) lazy var view: WKWebView = {
         let config = WKWebViewConfiguration()
+        // The core only carries what says this, so another app on this phone can't use the ports.
+        config.applicationNameForUserAgent = "Clupiler/\(page?.key ?? "")"
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.storage(page?.machine ?? ""))
         config.allowsInlineMediaPlayback = true
         config.ignoresViewportScaleLimits = true

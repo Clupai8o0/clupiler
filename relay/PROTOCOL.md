@@ -196,6 +196,7 @@ With `full` and the `sites` capability (macOS and Linux), a phone can carry TCP 
   1024 and above in this project, its worktrees or the chat's folders.
 - `tunnel.open {commandId, projectId, sessionId?, port}` gives `{id, ports}`. The same command opens once.
   Bind the requested port and up to 15 others on phone loopback. Each new connection is checked again.
+  Other apps can reach those ports, so carry only what the page itself asks: its User-Agent holds a key of this opening.
 - `tunnel.send {id, seq, frames}` gives `{}`. Start at 1. Retry a lost answer with the same number and frames.
 - `tunnel.read {id, from, timeoutMs}` waits up to 25 s for `{next, frames}`. Start at 0. Passing `next` confirms
   the frames. Until then the same position returns the same batch. One read and one send at a time.

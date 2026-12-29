@@ -19,12 +19,22 @@ nonisolated final class LiveSiteTests: XCTestCase {
         return LiveSitePage(page: Held(try XCTUnwrap(model.openSite(projectId: "mono", sessionId: nil, url: url))))
     }
 
+    /// The page of the test before may still be letting go of the port.
+    @MainActor private func opened(_ live: LiveSitePage) async throws -> LiveStateOpen
+    {
+        await wait {
+            if live.page.value is LiveStateFailed { live.page.model?.retry() }
+            return live.page.value is LiveStateOpen
+        }
+        return try XCTUnwrap(live.page.value as? LiveStateOpen)
+    }
+
     @MainActor func testTheComputersPageLoadsThroughThePhone() async throws
     {
         let live = try open("http://localhost:5173/")
+        defer { live.page.model?.close() }
         let web = LiveWeb(live.page.model)
-        await wait { live.page.value is LiveStateOpen }
-        let site = try XCTUnwrap(live.page.value as? LiveStateOpen)
+        let site = try await opened(live)
         web.open(site)
         await wait { web.shown && web.title == "The garden" }
         XCTAssertEqual(web.place, "localhost:5173")
@@ -36,9 +46,9 @@ nonisolated final class LiveSiteTests: XCTestCase {
     @MainActor func testOnlyANewOpeningLoadsThePageAgain() async throws
     {
         let live = try open("http://localhost:5173/")
+        defer { live.page.model?.close() }
         let web = LiveWeb(live.page.model)
-        await wait { live.page.value is LiveStateOpen }
-        let site = try XCTUnwrap(live.page.value as? LiveStateOpen)
+        let site = try await opened(live)
         web.open(site)
         await wait { web.title == "The garden" && !web.view.isLoading }
         _ = try await web.view.evaluateJavaScript("document.title = 'Changed'; true")

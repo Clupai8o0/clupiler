@@ -80,12 +80,17 @@ it("stops at the window while a second connection runs and resets an oversized w
   expect(bytes).toBe(window);
   expect((await read(from, 20)).frames).toEqual([]);
   await send(2, [{ c: 2, open: port }, { c: 3, open: port, data: Buffer.alloc(window + 1).toString("base64") }]);
-  const next = await read(from);
-  expect(next.frames).toContainEqual({ c: 3, close: true });
-  expect(next.frames.some((frame) => frame.c === 1)).toBe(false);
-  expect(next.frames.some((frame) => frame.c === 2 && frame.data)).toBe(true);
+  const later: Record<string, unknown>[] = [];
+  while (!later.some((frame) => frame.c === 2 && frame.data)) {
+    const next = await read(from);
+    expect(next.frames.length).toBeGreaterThan(0);
+    later.push(...next.frames);
+    from = next.next;
+  }
+  expect(later).toContainEqual({ c: 3, close: true });
+  expect(later.some((frame) => frame.c === 1)).toBe(false);
   await send(3, [{ c: 2, close: true }, { c: 1, got: 13 }]);
-  expect((await read(next.next)).frames).toEqual([{ c: 1, data: Buffer.alloc(13).toString("base64") }]);
+  expect((await read(from)).frames).toEqual([{ c: 1, data: Buffer.alloc(13).toString("base64") }]);
 });
 
 it("checks each new connection, isolates owners and ends waiting reads", async () => {
