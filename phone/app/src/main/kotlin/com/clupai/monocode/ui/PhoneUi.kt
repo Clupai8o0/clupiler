@@ -14,6 +14,8 @@ import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FeedChat
 import com.clupai.monocode.model.FeedProject
+import com.clupai.monocode.model.GAMES
+import com.clupai.monocode.model.Game
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.RealPhoneModel
@@ -61,6 +63,9 @@ data class OpenFolder(val sessionId: String, val place: WorkPlace, val part: Fol
 /** The terminal page over the page with the key [over]. It goes when that page goes. */
 data class ShellPlace(val over: String, val place: WorkPlace)
 
+/** Play, with a game open over it if one was picked. */
+data class OpenPlay(val game: Game? = null)
+
 /** One page of the app. [depth] says which way it slides in; [key] keeps its scroll position while it is covered. */
 internal sealed class Page(val depth: Int, val key: String)
 {
@@ -69,6 +74,8 @@ internal sealed class Page(val depth: Int, val key: String)
     data object Machines : Page(1, "machines")
     data object Recall : Page(1, "recall")
     data object Courses : Page(2, "courses")
+    data object Play : Page(1, "play")
+    data class Playing(val game: Game) : Page(2, "game/${game.id}")
     data class Project(val project: HostProject) : Page(1, "project/${project.id}")
     data class Chat(val chat: Screen.Chat) : Page(2, "chat/${chat.sessionId}")
     data class Folder(val open: OpenFolder) : Page(3, "folder/${open.sessionId}")
@@ -81,9 +88,10 @@ internal fun pageFor(
     coursesOpen: Boolean,
     folder: OpenFolder? = null,
     terminal: ShellPlace? = null,
+    play: OpenPlay? = null,
 ): Page
 {
-    val page = pageUnder(screen, machinesOpen, coursesOpen, folder)
+    val page = pageUnder(screen, machinesOpen, coursesOpen, folder, play)
     return if (terminal?.over == page.key) Page.Terminal(terminal) else page
 }
 
@@ -92,9 +100,15 @@ private fun pageUnder(
     machinesOpen: Boolean,
     coursesOpen: Boolean,
     folder: OpenFolder?,
+    play: OpenPlay?,
 ): Page = when (screen) {
     Screen.Pair -> Page.Pair
-    Screen.Chats, Screen.Projects -> if (machinesOpen) Page.Machines else Page.Home
+    Screen.Chats, Screen.Projects -> when {
+        machinesOpen -> Page.Machines
+        play?.game != null -> Page.Playing(play.game)
+        play != null -> Page.Play
+        else -> Page.Home
+    }
     Screen.Recall -> if (coursesOpen) Page.Courses else Page.Recall
     is Screen.Sessions -> Page.Project(screen.project)
     is Screen.Chat -> if (folder?.sessionId == screen.sessionId) Page.Folder(folder) else Page.Chat(screen)
@@ -121,6 +135,7 @@ class PhoneUi(
     addingProject: Boolean = false,
     folder: OpenFolder? = null,
     terminal: ShellPlace? = null,
+    play: OpenPlay? = null,
 )
 {
     var tab by mutableStateOf(tab)
@@ -140,8 +155,10 @@ class PhoneUi(
     /** A terminal, open over a project, a chat or a chat's folder. */
     var terminal by mutableStateOf(terminal)
         private set
+    var play by mutableStateOf(play)
+        private set
 
-    internal val page: Page get() = pageFor(model.screen.value, machinesOpen, coursesOpen, folder, terminal)
+    internal val page: Page get() = pageFor(model.screen.value, machinesOpen, coursesOpen, folder, terminal, play)
 
     private var project: FeedProject? = null
     /** Puts away what lies over the chat. */
@@ -157,6 +174,7 @@ class PhoneUi(
         addingProject = false
         machinesOpen = false
         coursesOpen = false
+        play = null
         terminal = null
         folder = null
         project = null
@@ -169,6 +187,9 @@ class PhoneUi(
 
     fun select(tab: HomeTab)
     {
+        if (play != null) {
+            return
+        }
         (model as? RealPhoneModel)?.cancelAlert()
         this.tab = tab
         when (tab) {
@@ -180,9 +201,24 @@ class PhoneUi(
 
     fun openMachines()
     {
-        if (atHome) {
+        if (page == Page.Home) {
             (model as? RealPhoneModel)?.cancelAlert()
             machinesOpen = true
+        }
+    }
+
+    fun openPlay()
+    {
+        if (tab == HomeTab.More && page == Page.Home) {
+            (model as? RealPhoneModel)?.cancelAlert()
+            play = OpenPlay()
+        }
+    }
+
+    fun openGame(game: Game)
+    {
+        if (page == Page.Play) {
+            play = OpenPlay(game)
         }
     }
 
@@ -268,7 +304,11 @@ class PhoneUi(
         if ((screen as? Screen.Chat)?.sessionId != folder?.sessionId) {
             folder = null
         }
-        if (pageFor(screen, machinesOpen, coursesOpen, folder, terminal) !is Page.Terminal) {
+        val shown = pageFor(screen, machinesOpen, coursesOpen, folder, terminal, play)
+        if (shown !is Page.Playing && shown != Page.Play) {
+            play = null
+        }
+        if (shown !is Page.Terminal) {
             terminal = null
         }
         when (screen) {
@@ -302,7 +342,7 @@ class PhoneUi(
 
     /** False at the first screen, where back belongs to the system. */
     val canGoBack: Boolean get() = addingMachine || addingProject || model.newSession.value != null || !atHome && !atPair ||
-        machinesOpen || atHome && tab != HomeTab.Chats
+        machinesOpen || play != null || atHome && tab != HomeTab.Chats
 
     fun back()
     {
@@ -317,6 +357,8 @@ class PhoneUi(
             model.newSession.value != null -> model.closeNewSession()
             terminal != null -> terminal = null
             folder != null -> folder = null
+            play?.game != null -> play = OpenPlay()
+            play != null -> play = null
             coursesOpen && model.screen.value == Screen.Recall -> coursesOpen = false
             machinesOpen && atHome -> machinesOpen = false
             atHome -> select(HomeTab.Chats)
@@ -360,19 +402,24 @@ internal fun ShellPlace?.saved(): List<Any?> = this?.run { listOf(over) + place.
 internal fun terminalFrom(saved: List<Any?>): ShellPlace? =
     if (saved.isEmpty()) null else ShellPlace(saved[0] as String, placeFrom(saved.drop(1)))
 
+internal fun OpenPlay?.saved(): String? = this?.let { it.game?.id.orEmpty() }
+
+internal fun playFrom(saved: String?): OpenPlay? =
+    saved?.let { id -> OpenPlay(GAMES.firstOrNull { it.id == id }) }
+
 @Composable
 fun rememberPhoneUi(model: PhoneModel): PhoneUi = rememberSaveable(
     model,
     saver = listSaver<PhoneUi, Any?>(
         save = {
             listOf(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine, it.addingProject, it.folder.saved(),
-                it.terminal.saved())
+                it.terminal.saved(), it.play.saved())
         },
         restore = {
             PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
                 // An app that was closed for memory comes back on Chats, where this page doesn't belong.
                 it[4] as Boolean && model.screen.value == Screen.Projects, folderFrom(it[5] as List<Any?>),
-                terminalFrom(it[6] as List<Any?>))
+                terminalFrom(it[6] as List<Any?>), playFrom(it.getOrNull(7) as String?))
         },
     ),
 ) { PhoneUi(model) }

@@ -1,9 +1,13 @@
 package com.clupai.monocode.ui
 
+import com.clupai.monocode.core.Link
+import com.clupai.monocode.model.FakePhoneModel
+import com.clupai.monocode.model.GAMES
 import com.clupai.monocode.model.Screen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageAndLayoutTest
@@ -32,6 +36,59 @@ class PageAndLayoutTest
     {
         assertSame(Page.Recall, pageFor(Screen.Recall, machinesOpen = true, coursesOpen = false))
         assertSame(Page.Courses, pageFor(Screen.Recall, machinesOpen = false, coursesOpen = true))
+    }
+
+    @Test
+    fun gamesOpenOfflineAndBackReturnsThroughPlayToMore()
+    {
+        for (home in listOf(Screen.Chats, Screen.Projects)) {
+            val ui = PhoneUi(FakePhoneModel(home, Link.Offline("Away")))
+            ui.select(HomeTab.More)
+            ui.openGame(GAMES.first())
+            assertSame(Page.Home, ui.page)
+            ui.openPlay()
+            ui.openPlay()
+            ui.openMachines()
+            assertSame(Page.Play, ui.page)
+            assertEquals(1, ui.page.depth)
+            assertTrue(ui.canGoBack)
+            for (game in GAMES) {
+                ui.openGame(game)
+                ui.openGame(GAMES.last())
+                ui.openPlay()
+                assertEquals(Page.Playing(game), ui.page)
+                assertEquals(2, ui.page.depth)
+                assertEquals("game/${game.id}", ui.page.key)
+                assertTrue(ui.canGoBack)
+                assertEquals(ui.play, playFrom(ui.play.saved()))
+                ui.back()
+                assertSame(Page.Play, ui.page)
+            }
+            assertEquals(OpenPlay(), playFrom(ui.play.saved()))
+            ui.back()
+            assertSame(Page.Home, ui.page)
+            assertEquals(HomeTab.More, ui.tab)
+            assertNull(playFrom(ui.play.saved()))
+            ui.back()
+            assertEquals(HomeTab.Chats, ui.tab)
+        }
+    }
+
+    @Test
+    fun playCannotCoverPairOrAnAlert()
+    {
+        val play = OpenPlay(GAMES.last())
+        assertSame(Page.Pair, pageFor(Screen.Pair, false, false, play = play))
+        val ui = PhoneUi(FakePhoneModel(Screen.Chats), tab = HomeTab.More, play = play)
+        assertEquals(Page.Playing(GAMES.last()), ui.page)
+        ui.prepareForAlert()
+        assertNull(ui.play)
+        assertSame(Page.Home, ui.page)
+        assertEquals(HomeTab.Chats, ui.tab)
+        ui.select(HomeTab.More)
+        ui.openPlay()
+        ui.shown(Screen.Chat("abc", "s9", "Title"))
+        assertNull(ui.play)
     }
 
     @Test

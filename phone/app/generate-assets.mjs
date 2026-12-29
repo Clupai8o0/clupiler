@@ -79,6 +79,7 @@ const names = {
     plus: "PlusSignIcon",
     more: "MoreHorizontalIcon",
     learn: "MortarboardIcon",
+    games: "GamepadIcon",
     close: "Cancel01Icon",
     check: "Tick02Icon",
     alert: "AlertCircleIcon",

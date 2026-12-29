@@ -127,7 +127,7 @@ internal fun offlinePage(stream: InputStream, svg: Boolean): InputStream?
     return SequenceInputStream((tag + offline).byteInputStream(), stream)
 }
 
-private fun forbidden() = WebResourceResponse(
+internal fun forbidden() = WebResourceResponse(
     "text/plain", "utf-8", 403, "Forbidden",
     mapOf("Content-Security-Policy" to "default-src 'none'; sandbox"), byteArrayOf().inputStream(),
 )
@@ -146,6 +146,18 @@ private fun openSite(context: Context, uri: Uri)
 private object NoWorkers : ServiceWorkerClient()
 {
     override fun shouldInterceptRequest(request: WebResourceRequest) = forbidden()
+}
+
+internal fun blockServiceWorkers()
+{
+    ServiceWorkerController.getInstance().apply {
+        serviceWorkerWebSettings.apply {
+            blockNetworkLoads = true
+            allowContentAccess = false
+            allowFileAccess = false
+        }
+        setServiceWorkerClient(NoWorkers)
+    }
 }
 
 internal fun pageMime(mime: String, path: String): String =
@@ -287,14 +299,7 @@ internal fun FileWeb(asset: FileAsset, model: FilesModel, path: String, cantShow
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
-                    ServiceWorkerController.getInstance().apply {
-                        serviceWorkerWebSettings.apply {
-                            blockNetworkLoads = true
-                            allowContentAccess = false
-                            allowFileAccess = false
-                        }
-                        setServiceWorkerClient(NoWorkers)
-                    }
+                    blockServiceWorkers()
                     WebView(context).apply {
                         settings.apply {
                             // Intercepted responses still work. No network fallback, even on a cache miss.

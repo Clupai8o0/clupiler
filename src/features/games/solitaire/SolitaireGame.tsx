@@ -46,7 +46,7 @@ function save(state: SolState) {
   }
 }
 
-type Drag = { source: From; x: number; y: number; dx: number; dy: number; moved: boolean };
+type Drag = { source: From; pointerId?: number; x: number; y: number; dx: number; dy: number; moved: boolean };
 
 function sameSource(a: From | undefined, b: From) {
   if (!a || a.from !== b.from) {
@@ -102,6 +102,10 @@ function SolitaireTable({ active }: { active: boolean }) {
 
   const commit = useCallback((next: SolState) => {
     if (next !== stateRef.current) {
+      // Stock draws and auto-finish can remove the card holding pointer capture.
+      if (box.current?.closest("html[data-phone]")) {
+        setDrag(null);
+      }
       stateRef.current = next;
       setState(next);
     }
@@ -121,7 +125,7 @@ function SolitaireTable({ active }: { active: boolean }) {
     const fit = () => {
       const width = el.clientWidth - 24;
       // Padding, difficulty, row gap and action buttons.
-      const height = el.clientHeight - 112;
+      const height = el.clientHeight - (el.closest("html[data-phone]") ? 166 : 112);
       if (width <= 0 || height <= 0) {
         return;
       }
@@ -173,16 +177,17 @@ function SolitaireTable({ active }: { active: boolean }) {
   };
 
   const startDrag = (source: From) => (event: ReactPointerEvent) => {
-    if (!active || event.button !== 0) {
+    if (!active || event.button !== 0 || drag?.pointerId !== undefined) {
       return;
     }
+    const pointerId = event.currentTarget.closest("html[data-phone]") ? event.pointerId : undefined;
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    setDrag({ source, x: event.clientX, y: event.clientY, dx: 0, dy: 0, moved: false });
+    setDrag({ source, pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, moved: false });
   };
 
   const moveDrag = (event: ReactPointerEvent) => {
     setDrag((current) => {
-      if (!current) {
+      if (!current || (current.pointerId !== undefined && current.pointerId !== event.pointerId)) {
         return current;
       }
       const dx = event.clientX - current.x;
@@ -193,11 +198,17 @@ function SolitaireTable({ active }: { active: boolean }) {
 
   const endDrag = (event: ReactPointerEvent) => {
     const current = drag;
+    if (current?.pointerId !== undefined && current.pointerId !== event.pointerId) {
+      return;
+    }
     setDrag(null);
     if (!active || !current) {
       return;
     }
-    if (!current.moved) {
+    // A quick touch can end before React paints the last pointer move.
+    const movedOnRelease = event.pointerType === "touch" && current.pointerId !== undefined
+      && Math.hypot(event.clientX - current.x, event.clientY - current.y) > DRAG_PX;
+    if (!current.moved && !movedOnRelease) {
       clickCard(current.source);
       return;
     }
@@ -234,7 +245,11 @@ function SolitaireTable({ active }: { active: boolean }) {
     onPointerDown: startDrag(source),
     onPointerMove: moveDrag,
     onPointerUp: endDrag,
-    onPointerCancel: () => setDrag(null),
+    onPointerCancel: (event: ReactPointerEvent) => {
+      if (drag?.pointerId === undefined || drag.pointerId === event.pointerId) {
+        setDrag(null);
+      }
+    },
   });
 
   const wasteShown = state.waste.slice(state.draw === 3 ? -3 : -1);

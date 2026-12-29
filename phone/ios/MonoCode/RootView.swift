@@ -52,6 +52,10 @@ struct RootView: View {
                                 RecallScreen()
                             case .courses:
                                 Courses()
+                            case .games:
+                                PlayScreen()
+                            case .game(let game):
+                                GameScreen(game: game)
                             case .folder(let place, let part):
                                 FolderScreen(place: place, part: part, model: state.model)
                             case .terminal(let place):

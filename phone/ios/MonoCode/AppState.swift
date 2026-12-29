@@ -8,6 +8,8 @@ enum Route: Hashable {
     case machines
     case recall
     case courses
+    case games
+    case game(Game)
     case folder(WorkPlace, FolderPart)
     case terminal(WorkPlace)
 }
@@ -305,6 +307,14 @@ final class AppState: ObservableObject {
     func open(_ page: Route)
     {
         guard poppingFrom == nil, path == path(for: model.screen.value), path.last != page else { return }
+        switch page {
+        case .games:
+            guard tab == .more, path.isEmpty else { return }
+        case .game:
+            guard path.last == .games, visibleDepth == path.count else { return }
+        default:
+            break
+        }
         (model as? RealPhoneModel)?.cancelAlert()
         extra.append(page)
     }

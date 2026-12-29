@@ -101,7 +101,7 @@ function ChessTable({ active }: { active: boolean }) {
 
   const wrap = useRef<HTMLDivElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
-  const dragStart = useRef<{ from: number; x: number; y: number; moved: boolean } | null>(null);
+  const dragStart = useRef<{ from: number; pointerId?: number; x: number; y: number; moved: boolean } | null>(null);
 
   useEffect(() => {
     if (!active) {
@@ -309,7 +309,7 @@ function ChessTable({ active }: { active: boolean }) {
   };
 
   const onPointerDown = (event: React.PointerEvent, square: number) => {
-    if (promotion || !yourTurn) {
+    if (promotion || !yourTurn || dragStart.current?.pointerId !== undefined) {
       return;
     }
     if (selected >= 0 && tryMove(selected, square)) {
@@ -318,14 +318,20 @@ function ChessTable({ active }: { active: boolean }) {
     const piece = pos.board[square]!;
     if (piece && Math.sign(piece) === you) {
       setSelected(square);
-      dragStart.current = { from: square, x: event.clientX, y: event.clientY, moved: false };
+      const pointerId = event.currentTarget.closest("html[data-phone]") ? event.pointerId : undefined;
+      dragStart.current = { from: square, pointerId, x: event.clientX, y: event.clientY, moved: false };
     } else {
       setSelected(-1);
     }
   };
 
   useEffect(() => {
-    const cancel = () => {
+    const otherPointer = (event: PointerEvent) =>
+      dragStart.current?.pointerId !== undefined && dragStart.current.pointerId !== event.pointerId;
+    const cancel = (event?: PointerEvent) => {
+      if (event && otherPointer(event)) {
+        return;
+      }
       dragStart.current = null;
       setDrag(null);
     };
@@ -335,7 +341,7 @@ function ChessTable({ active }: { active: boolean }) {
     }
     const onMove = (event: PointerEvent) => {
       const start = dragStart.current;
-      if (!start) {
+      if (!start || otherPointer(event)) {
         return;
       }
       if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) {
@@ -348,6 +354,9 @@ function ChessTable({ active }: { active: boolean }) {
       }
     };
     const onUp = (event: PointerEvent) => {
+      if (otherPointer(event)) {
+        return;
+      }
       const start = dragStart.current;
       dragStart.current = null;
       setDrag(null);

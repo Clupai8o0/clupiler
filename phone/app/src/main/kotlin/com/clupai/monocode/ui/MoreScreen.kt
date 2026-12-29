@@ -95,7 +95,17 @@ fun MoreScreen(ui: PhoneUi, bottom: Dp)
                 }
             }
             item("alerts", span = { GridItemSpan(maxLineSpan) }) { AlertsRow(ui.model is RealPhoneModel) }
-            item("learn", span = { GridItemSpan(maxLineSpan) }) { Learn(recall, ui.model::openRecall) }
+            item("learn", span = { GridItemSpan(maxLineSpan) }) {
+                CardPair(Modifier.padding(top = 8.dp), first = { modifier ->
+                    MoreCard("Learn", dueText(recall), ui.model::openRecall, modifier.testTag("recall")) {
+                        MonoIcon(R.drawable.ic_learn, 26.dp)
+                    }
+                }, second = { modifier ->
+                    MoreCard("Play", "Seven small games", ui::openPlay, modifier.testTag("play")) {
+                        MonoIcon(R.drawable.ic_games, 26.dp)
+                    }
+                })
+            }
         }
     }
 }
@@ -170,19 +180,6 @@ internal fun dueText(recall: RecallState): String = when (val due = recall.queue
     0 -> "Nothing due"
     1 -> "1 card due"
     else -> "$due cards due"
-}
-
-@Composable
-private fun Learn(recall: RecallState, open: () -> Unit)
-{
-    Column(
-        Modifier.fillMaxWidth().padding(top = 8.dp).testTag("recall").tap(onClick = open).panel(Mono.CardShape).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        MonoIcon(R.drawable.ic_learn, 26.dp, Modifier.padding(bottom = 2.dp))
-        Text("Learn", Modifier.padding(top = 12.dp), style = Type.Headline)
-        Hint(dueText(recall))
-    }
 }
 
 @Composable
