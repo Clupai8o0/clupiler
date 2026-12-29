@@ -262,6 +262,11 @@ function sendOnQueued(
   return session.queuedMessages.some((message) => message.id === id);
 }
 
+/** An agent that reported an error failed the turn, whatever it wrote after. */
+function reportedError(blocks: Session["blocks"], from: number): boolean {
+  return blocks.slice(from).some((block) => block.notice === "error");
+}
+
 /**
  * The level to send a turn on at, when the model stopped on a line asking for
  * more than it was told it had. Judged by the line, not by the session: the
@@ -288,8 +293,7 @@ export function resumeLevelFor(
   if (!line || !setting || !stoppedAtRange(blocks, start + 1, blocks.length)) {
     return null;
   }
-  // An agent that reported an error failed the turn, whatever it wrote after.
-  if (blocks.slice(start + 1).some((block) => block.notice === "error")) {
+  if (reportedError(blocks, start + 1)) {
     return null;
   }
   const now = effortRank(line.now);
@@ -365,7 +369,11 @@ export function endedForEffortRaise(session: Session): boolean {
   const noted = end < blocks.length;
   const lineAt = lastEffortLine(blocks, start + 1, end);
   const line = lineAt >= 0 ? parseEffortLine(blocks[lineAt].text) : null;
-  if (!line || !stoppedAtRange(blocks, start + 1, end)) {
+  if (
+    !line ||
+    reportedError(blocks, start + 1) ||
+    !stoppedAtRange(blocks, start + 1, end)
+  ) {
     return false;
   }
   const now = effortRank(line.now);

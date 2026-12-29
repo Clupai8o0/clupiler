@@ -459,6 +459,8 @@ describe("resumeLevelFor", () => {
     ]);
     expect(resumeLevelFor(session(stopped), effortChangeFor(session(stopped)))).toBe("xhigh");
     expect(resumeLevelFor(failed, effortChangeFor(failed))).toBeNull();
+    expect(endedForEffortRaise(session(stopped))).toBe(true);
+    expect(endedForEffortRaise(failed)).toBe(false);
   });
 
   it("keeps the turn's limits on a queued send-on", () => {
