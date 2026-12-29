@@ -92,16 +92,37 @@ it("lets the app start while the saved chats check hangs, then shows setup", asy
   }
 });
 
+it("doesn't show setup after a message sent while the saved chats check hangs", async () => {
+  let answer!: (value: unknown) => void;
+  vi.mocked(invoke).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const started = startOnboarding(Promise.resolve(null));
+  onMessageAcceptance(Promise.resolve(true));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+  answer({ targetHasData: false });
+  await started;
+  expect(saved()).toEqual({ state: "done", reason: "finished" });
+});
+
+it("starts no timer once setup is decided", async () => {
+  localStorage.setItem(ONBOARDING_KEY, '{"state":"done"}');
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  await startOnboarding(Promise.resolve(null));
+  expect(timer).not.toHaveBeenCalled();
+});
+
 it("doesn't leave setup active when storage is too full to save Skip", () => {
   showOnboarding();
   const values = new Map([[ONBOARDING_KEY, '{"state":"active"}']]);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => values.get(key) ?? null,
     removeItem: (key: string) => values.delete(key),
-    setItem: () => { throw new Error("quota"); },
+    setItem: (key: string, value: string) => {
+      if (value.length > '{"state":"active"}'.length) throw new Error("quota");
+      values.set(key, value);
+    },
   });
   endOnboarding("skipped");
-  expect(values.has(ONBOARDING_KEY)).toBe(false);
+  expect(values.get(ONBOARDING_KEY)).toBe('{"state":"done"}');
 });
 
 it("reads only the key when done, without reading the profile or watching storage", async () => {

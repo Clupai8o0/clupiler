@@ -29,6 +29,8 @@ export function decideOnboarding(raw: string | null, profile?: Profile): Onboard
 }
 
 let active = false;
+/** True while a new profile is being checked. A message sent then already finishes setup. */
+let undecided = false;
 const listeners = new Set<() => void>();
 
 export function syncOnboardingStorage(event: StorageEvent) {
@@ -48,17 +50,16 @@ function setActive(next: boolean) {
 }
 
 function save(value: Onboarding, storage?: Storage) {
-  const text = JSON.stringify(value);
   try {
-    (storage ?? localStorage).setItem(ONBOARDING_KEY, text);
+    (storage ?? localStorage).setItem(ONBOARDING_KEY, JSON.stringify(value));
     setActive(value.state === "active");
   } catch {
     setActive(false);
     if (value.state === "active") return;
     try {
-      // Full storage would keep the old "active" and bring setup back. Clearing it first makes room.
+      // Full storage would keep the old "active" and bring setup back. This is shorter, so it fits once that is cleared.
       (storage ?? localStorage).removeItem(ONBOARDING_KEY);
-      (storage ?? localStorage).setItem(ONBOARDING_KEY, text);
+      (storage ?? localStorage).setItem(ONBOARDING_KEY, JSON.stringify({ state: "done" }));
     } catch {
       // Storage is unavailable, so there is nothing left to correct.
     }
@@ -69,6 +70,7 @@ export async function initializeOnboarding(readProfile: () => Promise<Profile>) 
   try {
     let raw = localStorage.getItem(ONBOARDING_KEY);
     if (raw === null) {
+      undecided = true;
       const profile = await readProfile();
       // A second window can finish setup while the database is being checked.
       raw = localStorage.getItem(ONBOARDING_KEY);
@@ -80,7 +82,13 @@ export async function initializeOnboarding(readProfile: () => Promise<Profile>) 
     setActive(decideOnboarding(raw).state === "active");
   } catch {
     setActive(false);
+  } finally {
+    undecided = false;
   }
+}
+
+export function onboardingUndecided() {
+  return undecided;
 }
 
 function subscribe(listener: () => void) {
@@ -97,11 +105,11 @@ export function showOnboarding() {
 }
 
 export function endOnboarding(reason: Reason, storage?: Storage) {
-  if (active || reason === "existing") save({ state: "done", reason }, storage);
+  if (active || undecided || reason === "existing") save({ state: "done", reason }, storage);
 }
 
 export function onMessageAcceptance(result: SubmissionAcceptance) {
-  if (!active) return;
+  if (!active && !undecided) return;
   if (typeof result === "boolean") {
     if (result) endOnboarding("finished");
   } else {
@@ -111,7 +119,7 @@ export function onMessageAcceptance(result: SubmissionAcceptance) {
 
 // phoneCommand sends directly to a Claude or Codex runtime. Ignore restored turns and queue drains.
 export function onRuntimeMessage(next: RuntimeSnapshot, previous?: RuntimeSnapshot) {
-  if (!active || !previous) return;
+  if ((!active && !undecided) || !previous) return;
   const fresh = (id: string) => id.startsWith("phone-") && previous.turn?.request.id !== id &&
     !previous.queue.some((row) => row.id === id) && !previous.steeringIds.includes(id) &&
     !previous.pendingSteers.some((row) => row.id === id);

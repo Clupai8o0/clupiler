@@ -1,6 +1,6 @@
 import { MOVE_IN_KEY, moveInStatus } from "../../moveIn/model/moveIn";
 import { knownProjectPaths } from "../../projects/model/recents";
-import { initializeOnboarding } from "./onboarding";
+import { initializeOnboarding, onboardingUndecided } from "./onboarding";
 
 /** The longest a new profile's check may hold back the first paint. */
 const MAX_WAIT_MS = 500;
@@ -8,6 +8,7 @@ const MAX_WAIT_MS = 500;
 /** Resolves once setup is decided, or after a short wait. A slow check then shows setup when it lands. */
 export function startOnboarding(smokeConfig: Promise<unknown>): Promise<void> {
   const decided = decide(smokeConfig);
+  if (!onboardingUndecided()) return decided;
   return Promise.race([decided, new Promise<void>((resolve) => setTimeout(resolve, MAX_WAIT_MS))]);
 }
 
