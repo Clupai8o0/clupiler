@@ -354,6 +354,17 @@ test.describe("in a short window", () => {
     await page.addInitScript(() => { Math.random = () => 0.05; });
     await page.goto(`${url}#pacman&bottom=${bottom}`);
     await page.clock.runFor(250);
+    // The score and hint lines let a finger scroll. The board keeps its swipes.
+    const touch = (selector: string) => page.locator(selector).evaluate(el => {
+      const own: string[] = [];
+      for (let at: Element | null = el; at; at = at.parentElement) {
+        own.push(getComputedStyle(at).touchAction);
+      }
+      return own.includes("none") ? "none" : "scrolls";
+    });
+    expect(await touch("[data-arcade] header")).toBe("scrolls");
+    expect(await touch("[data-arcade] p")).toBe("scrolls");
+    expect(await touch("canvas")).toBe("none");
     const score = page.locator("header strong").first();
     for (const name of ["Left", "Up", "Right", "Down"]) {
       await page.getByRole("button", { name }).tap();

@@ -23,7 +23,12 @@ html[data-phone], body, main {
   touch-action: manipulation;
 }
 
-/* Half a split screen is too short for a board and its controls: keep a playable height and scroll. */
+button, [data-sol], [data-drop], [data-arcade], input {
+  touch-action: none;
+}
+
+/* Half a split screen is too short for a board and its controls: keep a playable height and scroll.
+   The score and hint lines scroll the page; the board keeps its swipes. */
 @media (max-height: 479px) {
   body {
     overflow-y: auto;
@@ -32,10 +37,14 @@ html[data-phone], body, main {
   main {
     height: 480px;
   }
-}
 
-button, [data-sol], [data-drop], [data-arcade], input {
-  touch-action: none;
+  [data-arcade] {
+    touch-action: pan-y;
+  }
+
+  .arcade-board {
+    touch-action: none;
+  }
 }
 
 [data-arcade] {
