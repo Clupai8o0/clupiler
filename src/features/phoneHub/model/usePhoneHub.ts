@@ -214,12 +214,15 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     const folders = new Map<string, string>();
     allowed = pathCheck(clients, folders);
     const verified = await Promise.all(rail.map(cwd => allowed({ cwd })));
+    // The hub decides per phone from the saved folders, so a private folder that
+    // only the report names yet keeps the chat from every phone until it is saved.
+    const unsaved = pathCheck(false);
     async function verifiedChat({ row, session, detached }: HubChat, checkPath: ReturnType<typeof pathCheck>) {
       const source = session ?? savedPaths.get(row.id);
       const previous = published.get(row.id)?.paths;
       const sidebar = sidebarRows.get(row.id);
       return await checkPath(row) && (!source || await checkPath(source)) && (!previous || await checkPath(previous)) &&
-        (!detached || await checkPath(detached)) && (!sidebar || sidebar === row || await checkPath(sidebar));
+        (!detached || await (detached.worktreeCwd === row.worktreeCwd ? checkPath : unsaved)(detached)) && (!sidebar || sidebar === row || await checkPath(sidebar));
     }
     const safe = await Promise.all(eligible.map(chat => verifiedChat(chat, allowed)));
     // Only the project list includes the archive flag. Check once per

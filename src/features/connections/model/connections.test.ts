@@ -7,12 +7,13 @@ import { cachedRemoteSessionSummary, useRemoteProjectSessions } from "./connecti
 import { rememberRemoteProject } from "./remoteProjects";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const machineLink = vi.hoisted(() => ({ online: true, change: undefined as ((state: { online: boolean }) => void) | undefined }));
 vi.mock("./machineLink", () => ({
   holdMachineLink: () => ({
     link: {
-      state: () => ({ online: true }),
+      state: () => ({ online: machineLink.online }),
       onListChange: () => () => {},
-      onState: () => () => {},
+      onState: (change: typeof machineLink.change) => { machineLink.change = change; return () => {}; },
     },
     release: () => {},
   }),
@@ -23,6 +24,7 @@ let root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  machineLink.online = true;
   vi.mocked(invoke).mockReset();
   root = createRoot(document.createElement("div"));
 });
@@ -70,4 +72,23 @@ it("retries a failed list read without another watch event or reconnect", async 
   expect(cachedRemoteSessionSummary(key, "new")).toEqual({ id: "new" });
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
   expect(reads).toBe(2);
+});
+
+it("doesn't show live work from an answer that arrives after the link dropped", async () => {
+  const { key } = rememberRemoteProject("env", { id: "project", name: "repo", cwd: "/repo" });
+  const answer = Promise.withResolvers<unknown>();
+  vi.mocked(invoke).mockImplementation(async command =>
+    command === "remote_machines" ? [{ id: "remote", environmentId: "env" }] : answer.promise);
+  let list: ReturnType<typeof useRemoteProjectSessions>;
+  function Probe() {
+    list = useRemoteProjectSessions(key);
+    return null;
+  }
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => {
+    machineLink.online = false;
+    machineLink.change!({ online: false });
+    answer.resolve([{ id: "new", background: 1 }]);
+  });
+  expect(list!.sessions).toEqual([{ id: "new" }]);
 });

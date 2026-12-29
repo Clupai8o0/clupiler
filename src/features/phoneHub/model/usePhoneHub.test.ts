@@ -44,6 +44,7 @@ let history: SessionSummary[];
 let machines: RemoteMachine[];
 let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; name?: string }[]; seen?: string[] }[];
 let failNextPublish: boolean;
+let seesClients: boolean;
 let aliases: Set<string>;
 let deliver: (result: { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] }) => void;
 const dispatchQueue = vi.fn(() => ({ accepted: true }));
@@ -86,6 +87,7 @@ beforeEach(() => {
   history = [row];
   publications = [];
   failNextPublish = false;
+  seesClients = false;
   aliases = new Set(["/alias"]);
   store = new SessionStateStore([chat]);
   vi.mocked(invoke).mockImplementation(async (cmd, input) => {
@@ -111,7 +113,7 @@ beforeEach(() => {
         failNextPublish = false;
         throw new Error("Hub unavailable");
       }
-      return { need: [] };
+      return { need: [], clients: seesClients };
     }
     if (method === "node.commands") return new Promise(resolve => { deliver = resolve; });
     if (method === "node.ack") return { ok: true };
@@ -478,6 +480,29 @@ it("checks a detached report's worktree even when history and disk still say it 
   await act(async () => root.render(createElement(Workspace, { reported: [...runs.values()] })));
   await click();
   expect(publications[0].sessions.map(entry => entry.summary.id)).toEqual([chat.id]);
+});
+
+it("holds a chat back while only its report names a private worktree, even when one phone may see those", async () => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  store.update([]);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [row, client];
+  vi.mocked(peekSession).mockImplementation(async id => ({ ...chat, ...(id === "client" ? client : saved) }));
+  const report = { ...chat, ...saved, worktreeCwd: "/alias", modelRuns: [
+    { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 },
+  ] };
+  await act(async () => root.render(createElement(Workspace, { reported: [report] })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  const ids = publications.at(-1)!.sessions.map(entry => entry.summary.id);
+  expect(ids).toContain("client");
+  expect(ids).not.toContain(saved.id);
+  vi.mocked(listSessionsByProject).mockResolvedValue([{ ...saved, worktreeCwd: "/alias" }]);
+  vi.mocked(peekSession).mockImplementation(async id =>
+    ({ ...chat, ...(id === "client" ? client : { ...saved, worktreeCwd: "/alias" }) }));
+  await act(async () => vi.advanceTimersByTimeAsync(40_000));
+  const entry = publications.at(-1)!.sessions.find(item => item.summary.id === saved.id);
+  expect(entry?.summary.worktreeCwd).toBe("/alias");
 });
 
 it("rechecks the saved worktree when a detached report arrives", async () => {
