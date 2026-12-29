@@ -1,0 +1,58 @@
+# Open each bundled game in the demo without pairing.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "blocks"
+      NAME: "Blocks"
+      SHOWS: "Turn"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "stack"
+      NAME: "Stack"
+      SHOWS: "Drop"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "pacman"
+      NAME: "Pac-man"
+      SHOWS: "Up"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "poker"
+      NAME: "Poker"
+      SHOWS: ".*Blinds.*"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "sort"
+      NAME: "Sort"
+      SHOWS: "Tube 1.*"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "solitaire"
+      NAME: "Solitaire"
+      SHOWS: "Draw .*"
+- runFlow:
+    file: parts/game.yaml
+    env:
+      GAME: "chess"
+      NAME: "Chess"
+      SHOWS: "[a-h][1-8], .*"
+# The phone's own back steps out of a game, then out of Play.
+- tapOn:
+    id: "game-stack"
+- assertVisible:
+    id: "game-web"
+- assertNotVisible: "Turn"
+- back
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play"

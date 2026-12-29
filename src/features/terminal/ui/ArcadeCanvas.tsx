@@ -13,7 +13,7 @@ type Props = {
   game: GridGame;
   active: boolean;
   playing: boolean;
-  controls: RefObject<HTMLElement | null>;
+  controls: RefObject<HTMLElement | null> | (() => ReturnType<typeof listenForArcadeKeys>);
   onStats: (stats: ArcadeStats) => void;
   mode?: ArcadeMode;
   saving?: boolean;
@@ -43,8 +43,10 @@ export function ArcadeCanvas({
   }, [still]);
 
   useEffect(() => {
-    if (!active || !playing || !controls.current) return;
-    const keys = listenForArcadeKeys(controls.current);
+    if (!active || !playing) return;
+    const keys = typeof controls === "function" ? controls()
+      : controls.current && listenForArcadeKeys(controls.current);
+    if (!keys) return;
     keysRef.current = keys;
     const arcade = arcadeRef.current;
     if (arcade) {

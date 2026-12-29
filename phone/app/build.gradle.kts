@@ -14,6 +14,7 @@ if (settingsFile.isFile) {
 android {
     namespace = "com.clupai.monocode"
     compileSdk = 37
+    sourceSets["main"].assets.directories.add("../games/page")
 
     defaultConfig {
         // Installs beside the old Expo app (com.monocode.mobile).

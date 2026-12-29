@@ -110,7 +110,7 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         val notice by model.notice.collectAsState()
         val pages = rememberSaveableStateHolder()
         val visited = remember { mutableStateSetOf<Page>() }
-        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen, ui.folder, ui.terminal)
+        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen, ui.folder, ui.terminal, ui.play)
         val sheet = newSession.takeIf { screen !is Screen.Chat && screen != Screen.Pair }
         val covered = sheet != null || ui.addingMachine || ui.addingProject
 
@@ -160,6 +160,12 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
                             Page.Machines -> MachinesScreen(ui)
                             Page.Recall -> RecallScreen(ui)
                             Page.Courses -> CoursesScreen(ui)
+                            Page.Play -> PlayScreen(ui)
+                            is Page.Playing -> {
+                                val prompt by model.pairingConfirmation.collectAsState()
+                                val discard by model.discardRecall.collectAsState()
+                                GameScreen(ui, shown.game, covered || prompt != null || discard != null || shown != page)
+                            }
                             is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
                             is Page.Chat -> ChatScreen(ui, shown.chat)
                             is Page.Folder -> FolderScreen(ui, shown.open.place, shown.open.part)
@@ -198,7 +204,8 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
 }
 
 /** Whether a notice may stand at the bottom edge: nothing floats there on these pages. */
-private fun lowNotice(page: Page): Boolean = page == Page.Pair || page == Page.Recall || page == Page.Courses || page is Page.Folder
+private fun lowNotice(page: Page): Boolean = page == Page.Pair || page == Page.Recall || page == Page.Courses ||
+    page is Page.Folder || page == Page.Play || page is Page.Playing
 
 /** A page that lies over everything, comes up from below and keeps touches from what is behind it. */
 @Composable

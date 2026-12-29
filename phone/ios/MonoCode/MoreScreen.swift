@@ -33,7 +33,7 @@ struct MoreScreen: View {
                 alertsRow
                     .padding(.horizontal, 20)
                     .padding(.top, 24)
-                learn
+                shortcuts
                     .padding(.horizontal, 16)
                     .padding(.top, 24)
             }
@@ -125,28 +125,21 @@ struct MoreScreen: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    private var learn: some View {
-        Button(action: state.model.openRecall) {
-            VStack(alignment: .leading, spacing: 2) {
+    private var shortcuts: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            MoreCard(name: "Learn", line: due, open: state.model.openRecall) {
                 Image(systemName: "graduationcap")
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(Mono.text)
-                    .padding(.bottom, 16)
-                Text("Learn")
-                    .font(.headline)
-                    .foregroundStyle(Mono.text)
-                Text(verbatim: due)
-                    .font(.footnote)
-                    .foregroundStyle(Mono.textMuted)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Mono.surface, in: .mono(Mono.radiusCard))
-            .contentShape(Rectangle())
+            .accessibilityIdentifier("recall")
+            MoreCard(name: "Play", line: "Seven small games", open: { state.open(.games) }) {
+                Image(systemName: "gamecontroller")
+            }
+            .accessibilityIdentifier("play")
         }
-        .buttonStyle(ChatButtonStyle())
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("recall")
+        .font(.system(size: 22))
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(!state.extra.isEmpty)
     }
 
     private var due: String {

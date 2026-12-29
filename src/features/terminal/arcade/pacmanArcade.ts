@@ -261,7 +261,7 @@ function buildMaze(tileCols: number, tileRows: number): Maze {
   return { cols, rows, wall };
 }
 
-export function createPacmanArcade(): GridArcade {
+export function createPacmanArcade({ fitBoard = false } = {}): GridArcade {
   let cols = 0;
   let rows = 0;
   let tile = IDLE_TILE;
@@ -468,12 +468,14 @@ export function createPacmanArcade(): GridArcade {
 
   const rebuild = () => {
     tile = player ? PLAYER_TILE : IDLE_TILE;
-    // Sized so the maze's own border wall falls just outside the pane on all
-    // four sides: the outer corridor ring lands flush with the edge, and the
-    // maze reads as running past the surface instead of sitting in a margin.
+    // Desktop extends past the terminal. On phones keep even the tunnel pellets
+    // inside the canvas, allowing for the painter's last partial grid cell.
     const oddUp = (count: number) => (count % 2 ? count : count + 1);
-    const tileCols = oddUp(Math.ceil(cols / tile) + 2);
-    const tileRows = oddUp(Math.ceil(rows / tile) + 2);
+    const tiles = (cells: number) => fitBoard
+      ? oddUp(Math.floor((cells - 1) / tile) - 1)
+      : oddUp(Math.ceil(cells / tile) + 2);
+    const tileCols = tiles(cols);
+    const tileRows = tiles(rows);
     if (tileCols < MIN_TILE_COLS || tileRows < MIN_TILE_ROWS) {
       maze = null;
       ghosts = [];
@@ -485,9 +487,9 @@ export function createPacmanArcade(): GridArcade {
     }
 
     maze = buildMaze(tileCols, tileRows);
-    // One tile out on each side for the border ring, then the slack split.
-    originX = -tile - Math.floor((maze.cols * tile - 2 * tile - cols) / 2);
-    originY = -tile - Math.floor((maze.rows * tile - 2 * tile - rows) / 2);
+    const center = fitBoard ? Math.floor : Math.ceil;
+    originX = center((cols - maze.cols * tile) / 2);
+    originY = center((rows - maze.rows * tile) / 2);
 
     pen = nearestOpen(Math.floor(maze.cols / 2), Math.floor(maze.rows / 2));
     pacHome = nearestOpen(

@@ -1,0 +1,314 @@
+@import "tailwindcss" source(none);
+@source "../../src/features/games/{chess,poker,solitaire,sort,table}/*.tsx";
+@source "../../src/features/terminal/ui/ArcadeCanvas.tsx";
+
+@theme {
+  --color-background-base: #101012;
+  --color-content: #eee;
+  --color-selection-strong: #ffffff1f;
+  --color-selection-emphasis: #ffffff2e;
+}
+
+html[data-phone], body, main {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--color-background-base);
+  color: var(--color-content);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+button, [data-sol], [data-drop], [data-arcade], input {
+  touch-action: none;
+}
+
+/* Half a split screen is too short for a board and its controls: keep a playable height and scroll.
+   The score and hint lines scroll the page; the board keeps its swipes. */
+@media (max-height: 479px) {
+  body {
+    overflow-y: auto;
+  }
+
+  main {
+    height: 480px;
+  }
+
+  [data-arcade] {
+    touch-action: pan-y;
+  }
+
+  .arcade-board {
+    touch-action: none;
+  }
+}
+
+[data-arcade] {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0 12px 12px;
+  font: 13px/1.3 var(--font-mono);
+  color: #bebebe;
+}
+
+[data-arcade] header {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  padding: 13px 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-arcade] strong {
+  color: var(--color-content);
+  font-size: 17px;
+}
+
+[data-arcade] header span:nth-child(3) {
+  margin-left: auto;
+}
+
+.arcade-board {
+  position: relative;
+  flex: 1;
+}
+
+[data-arcade] p {
+  padding: 12px 0;
+  text-align: center;
+  font: 14px/1.2 var(--font-sans);
+}
+
+.arcade-buttons {
+  display: flex;
+  gap: 7px;
+}
+
+.arcade-buttons button {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: clamp(52px, 8vh, 68px);
+  border-radius: 12px;
+  background: #343434;
+  color: #f4f4f4;
+  font: 600 16px var(--font-sans);
+}
+
+.arcade-buttons button:not([data-direction]) {
+  flex-grow: 1.3;
+  background: #e2e2e2;
+  color: var(--color-background-base);
+}
+
+.arcade-buttons button:is([data-held], :active) {
+  background: #8ccfff;
+  color: #101010;
+}
+
+[data-arcade="pacman"] .arcade-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, min(22vw, 92px));
+  grid-template-areas: ". up ." "left . right" ". down .";
+  justify-content: center;
+  gap: 4px;
+}
+
+[data-direction="Up"] { grid-area: up; }
+[data-direction="Left"] { grid-area: left; }
+[data-direction="Right"] { grid-area: right; }
+[data-direction="Down"] { grid-area: down; }
+
+/* The game styles are unlayered too. Keep these overrides local to the phone entry. */
+html[data-phone] .table-hint {
+  display: none;
+}
+
+[data-table-board] :is(.table-button, select, summary, input) {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+[data-table-board] select {
+  height: 44px;
+  font-size: 16px;
+  padding-inline: 12px;
+  border-radius: 12px;
+}
+
+[data-table-board] .table-button {
+  justify-content: center;
+  border-radius: 9px;
+  font-size: 13px;
+  transition: none;
+}
+
+[data-table-board] [data-seat-pick] svg {
+  width: 24px;
+  height: 24px;
+}
+
+[data-table-board] .table-button:active:enabled {
+  transform: none;
+  background-color: #ffffff40;
+}
+
+[data-table-board="Colour sort"] [data-tube] {
+  width: 44px;
+}
+
+[data-table-board="Colour sort"] div:has(> [data-tube]) {
+  max-width: 206px;
+  width: 100% !important;
+  gap: 28px 8px;
+}
+
+[data-table-board="Colour sort"] div:has(> [data-tube="8"]) {
+  max-width: 308px;
+}
+
+[data-table-board="Colour sort"] [data-layer] {
+  min-width: 38px;
+}
+
+[data-table-board="Colour sort"] [data-action],
+[data-table-board="Solitaire"] [data-action] {
+  min-width: 88px;
+}
+
+[data-table-board="Colour sort"]::after,
+[data-table-board="Solitaire"]::after {
+  position: absolute;
+  inset-inline: 0;
+  text-align: center;
+  color: #bebebe;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+[data-table-board="Colour sort"]:not(:has([data-sort-solved]))::after {
+  content: "Tap a tube, then tap where to pour";
+  bottom: 13%;
+}
+
+[data-table-board="Solitaire"]:has([data-sol-moves="0"])::after {
+  content: "Tap a card to move it or drag it into place";
+  bottom: 72px;
+}
+
+[data-table-board] .chess-layout {
+  padding: 6px 10px 10px;
+  gap: 6px;
+}
+
+[data-table-board] .chess-picker {
+  gap: 6px;
+}
+
+.chess-speech {
+  min-width: 0;
+}
+
+/* Keep the touch on the square when the moving piece leaves the DOM. */
+[data-square] svg {
+  pointer-events: none;
+}
+
+.chess-picker > span {
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.chess-info [data-table-status] {
+  font-size: 13px;
+}
+
+.chess-layout[data-table-phase="playing"]:has(.chess-moves span:empty) [data-table-status]:not(:has(*))::after {
+  content: " · Tap or drag a piece";
+}
+
+[data-table-board] .poker-game {
+  overflow: hidden;
+}
+
+.poker-game header {
+  height: 56px;
+  gap: 8px;
+}
+
+.poker-game .poker-table {
+  height: calc(100% - 56px);
+  --controls: 162px;
+}
+
+.poker-game .poker-seats {
+  height: 112px;
+}
+
+.poker-seat-info {
+  flex-direction: column;
+}
+
+.poker-game .poker-seat-info > span:last-child {
+  align-items: center;
+  font-size: 10px;
+}
+
+.poker-game .poker-controls:has(.poker-actions) {
+  grid-template-rows: 1fr 46px;
+}
+
+.poker-game .poker-controls .table-button {
+  font-size: 12px;
+}
+
+.poker-game .poker-options .table-button {
+  font-size: 13px;
+}
+
+.poker-actions svg {
+  display: none;
+}
+
+.poker-sizing input::-webkit-slider-thumb {
+  width: 22px;
+  height: 26px;
+  margin-top: -11px;
+  border-radius: 5px;
+}
+
+.poker-game [data-table-phase="idle"] .poker-you {
+  display: none;
+}
+
+.poker-game [data-table-phase="idle"] .poker-options {
+  grid-area: 1 / 1 / 4 / 3;
+  align-items: center;
+  align-self: center;
+  gap: 12px;
+}
+
+.poker-game [data-table-phase="idle"] .poker-options::before {
+  content: "Tap to choose your opponents";
+  color: #bebebe;
+  font: 14px var(--font-sans);
+}
+
+.poker-game [data-table-phase="idle"] [data-action] {
+  width: 220px;
+}
+
+.poker-game .poker-recap summary {
+  line-height: 44px;
+  font-size: 13px;
+}
+
+.poker-game .poker-recap [role="region"] {
+  overscroll-behavior: none;
+  font-size: 13px;
+}

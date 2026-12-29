@@ -7,10 +7,11 @@ extension View {
         subtitle: String = "",
         running: Bool = false,
         depth: Int = 1,
+        edgeOnly: Bool = false,
         @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
     ) -> some View
     {
-        modifier(PageBar(title: title, subtitle: subtitle, running: running, depth: depth, trailing: trailing))
+        modifier(PageBar(title: title, subtitle: subtitle, running: running, depth: depth, edgeOnly: edgeOnly, trailing: trailing))
     }
 }
 
@@ -20,6 +21,7 @@ private struct PageBar<Trailing: View>: ViewModifier {
     let subtitle: String
     let running: Bool
     let depth: Int
+    let edgeOnly: Bool
     @ViewBuilder let trailing: () -> Trailing
 
     func body(content: Content) -> some View
@@ -50,7 +52,7 @@ private struct PageBar<Trailing: View>: ViewModifier {
                 .background(Mono.background)
             }
             .toolbarVisibility(.hidden, for: .navigationBar)
-            .background(PopGesture())
+            .background(PopGesture(edgeOnly: edgeOnly))
     }
 
     private var names: some View {
@@ -79,11 +81,13 @@ private struct PageBar<Trailing: View>: ViewModifier {
 // progress and cancellation; only NavigationStack's completed pop calls back().
 struct PopGesture: UIViewControllerRepresentable {
     @EnvironmentObject private var state: AppState
+    var edgeOnly = false
 
     func makeUIViewController(context: Context) -> Controller
     {
         let controller = Controller()
         controller.state = state
+        controller.edgeOnly = edgeOnly
         return controller
     }
 
@@ -93,6 +97,7 @@ struct PopGesture: UIViewControllerRepresentable {
 
     final class Controller: UIViewController {
         weak var state: AppState?
+        var edgeOnly = false
         private let edge = SwipeBack()
         private let page = SwipeBack()
 
@@ -105,7 +110,7 @@ struct PopGesture: UIViewControllerRepresentable {
             edge.take(navigationController.interactivePopGestureRecognizer, of: navigationController)
             // From iOS 26 the swipe may start anywhere on the page, with a recognizer of its own.
             if #available(iOS 26.0, *) {
-                page.take(navigationController.interactiveContentPopGestureRecognizer, of: navigationController)
+                page.take(navigationController.interactiveContentPopGestureRecognizer, of: navigationController, enabled: !edgeOnly)
             }
             state?.appeared(depth: navigationController.viewControllers.count - 1)
         }
@@ -118,7 +123,7 @@ private final class SwipeBack: NSObject, UIGestureRecognizerDelegate {
     // Read below by functions NSObject declares for any thread; UIKit only asks on the main one.
     nonisolated(unsafe) private weak var system: (any UIGestureRecognizerDelegate)?
 
-    func take(_ swipe: UIGestureRecognizer?, of navigation: UINavigationController)
+    func take(_ swipe: UIGestureRecognizer?, of navigation: UINavigationController, enabled: Bool = true)
     {
         guard let swipe else {
             return
@@ -130,7 +135,7 @@ private final class SwipeBack: NSObject, UIGestureRecognizerDelegate {
             system = swipe.delegate ?? system
         }
         swipe.delegate = self
-        swipe.isEnabled = navigation.viewControllers.count > 1
+        swipe.isEnabled = enabled && navigation.viewControllers.count > 1
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool

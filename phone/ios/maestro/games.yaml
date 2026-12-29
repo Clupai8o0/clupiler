@@ -1,0 +1,99 @@
+# Open each bundled game in the demo without pairing.
+appId: com.clupai.monocode.next
+---
+- launchApp:
+    arguments:
+      demo: true
+- tapOn:
+    id: "tab-more"
+- scrollUntilVisible:
+    element:
+      id: "play"
+    centerElement: true
+- tapOn:
+    id: "play"
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "game-blocks"
+- assertVisible: "Blocks"
+- assertVisible:
+    id: "game-web"
+- assertVisible: "Turn"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "game-stack"
+- assertVisible: "Stack"
+- assertVisible:
+    id: "game-web"
+- assertVisible: "Drop"
+- assertNotVisible: "Turn"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "game-pacman"
+- assertVisible: "Pac-man"
+- assertVisible:
+    id: "game-web"
+- assertVisible: "Up"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "game-poker"
+- assertVisible: "Poker"
+- assertVisible:
+    id: "game-web"
+- assertVisible: ".*Blinds.*"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- scrollUntilVisible:
+    element:
+      id: "game-sort"
+    direction: DOWN
+- tapOn:
+    id: "game-sort"
+- assertVisible: "Sort"
+- assertVisible:
+    id: "game-web"
+- assertVisible: "Tube 1.*"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "game-solitaire"
+- assertVisible: "Solitaire"
+- assertVisible:
+    id: "game-web"
+- assertVisible: "Draw .*"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- scrollUntilVisible:
+    element:
+      id: "game-chess"
+    direction: DOWN
+- tapOn:
+    id: "game-chess"
+- assertVisible: "Chess"
+- assertVisible:
+    id: "game-web"
+- assertVisible: "[a-h][1-8], .*"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play-list"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "play"
