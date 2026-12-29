@@ -1,5 +1,6 @@
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
+import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { sameProviderAccountId } from "../../../../features/providers/model/providerAccounts";
 import type { UserQuestionReply } from "../../../../features/sessions/model/userQuestion";
 import {
@@ -614,6 +615,8 @@ async function ensureLive(
     },
     "codex",
     codexStore,
+    undefined,
+    effortAutoFor(input.sessionId, ephemeral),
   );
 
   try {

@@ -19,11 +19,13 @@ import type { HarnessId } from "../model/session";
 import "./EffortMeter.css";
 
 /**
- * Five bars beside a Claude session's effort control, filled to its effort.
+ * Five bars beside a Claude or Codex session's effort control, filled to its
+ * effort: the two whose model can change it (see effortAuto at their spawn).
  * They fill or drain a step at a time, and a chip says when the model was the
  * one that changed it. Clicking opens the effort menu.
  */
 
+const METERED: ReadonlySet<HarnessId> = new Set<HarnessId>(["claude", "codex"]);
 const STEPS = ["low", "medium", "high", "xhigh", "max"];
 const STEP_HEIGHTS = ["40%", "55%", "70%", "85%", "100%"];
 const NO_DELAYS = [0, 0, 0, 0, 0];
@@ -57,14 +59,14 @@ function lookupEffortModel(
   harness: HarnessId,
   model: string,
 ): AgentModel | undefined {
-  if (harness !== "claude") {
+  if (!METERED.has(harness)) {
     return undefined;
   }
   const found = findModel(model);
   if (found) {
     return found;
   }
-  // A saved concrete Claude version can borrow settings from its live alias.
+  // A saved concrete version can borrow settings from its live alias.
   const resolved = resolveModel(harness, model);
   return resolved.id === model ? resolved : undefined;
 }
@@ -121,7 +123,7 @@ export function EffortMeter({
     };
   }, [sessionId]);
 
-  if (harness !== "claude" || !resolved || level === null) {
+  if (!METERED.has(harness) || !resolved || level === null) {
     return null;
   }
   return (
