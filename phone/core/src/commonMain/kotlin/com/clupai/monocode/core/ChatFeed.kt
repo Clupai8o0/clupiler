@@ -17,7 +17,7 @@ import kotlinx.serialization.Serializable
 data class MachineChats(
     val projects: List<HostProject> = emptyList(),
     val chats: List<ChatRow> = emptyList(),
-    /** Chats that were working when the phone last looked, have stopped since, and weren't opened after that. */
+    /** Turns that ended and weren't opened since, even if background work continues. */
     val finished: Set<String> = emptySet(),
     /** What the phone may do there: [PhoneRight]. */
     val rights: Set<String> = emptySet(),
@@ -84,7 +84,9 @@ class ChatFeed(
                     if (needsList) {
                         val version = archiveVersion
                         val check = afterList
-                        val answer = client.chats(current.value?.chats.orEmpty().associate { it.id to it.revision })
+                        // A crashed host can restart at the same revision without its live work.
+                        val known = current.value?.chats.orEmpty().filter { it.background == 0 }
+                        val answer = client.chats(known.associate { it.id to it.revision })
                         if (version != archiveVersion) {
                             continue // An older reply must not undo a confirmed change.
                         }
@@ -106,7 +108,7 @@ class ChatFeed(
                             offered()
                         }
                     }
-                    val moving = current.value?.chats.orEmpty().filter { it.running || it.needsInput }
+                    val moving = current.value?.chats.orEmpty().filter { it.running || it.background > 0 || it.needsInput }
                         .associate { it.id to it.revision }
                     val pausing = paused && moving.isNotEmpty()
                     connection.value = Link.Online

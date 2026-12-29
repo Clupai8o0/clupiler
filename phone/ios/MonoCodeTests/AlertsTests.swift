@@ -91,7 +91,7 @@ nonisolated final class AlertsTests: XCTestCase {
                                       detail: nil, cut: false, question: nil, count: 1)
             return MonoCore.ChatRow(id: "chat", projectId: "p", title: "", harness: "", model: nil,
                                     status: "running", revision: 1, runId: "run", updatedAt: 0, pinned: false,
-                                    needsInput: true, draft: false, runtimeMode: nil, line: "", request: request)
+                                    needsInput: true, draft: false, runtimeMode: nil, line: "", request: request, background: 0)
         }
         XCTAssertTrue(id.stillWaiting(in: [row(7)]))
         XCTAssertFalse(id.stillWaiting(in: [row(8)]))

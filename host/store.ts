@@ -9,10 +9,10 @@ import type {
   HostSession,
   HostSessionSummary,
   RemoteProvider,
+  RunningJob,
   SessionSync,
 } from "../src/features/connections/model/protocol";
-import type { AgentJob, LinkedWorkItem } from "../src/features/sessions/model/session";
-import { runningWork } from "../src/features/phoneHub/model/running";
+import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
 import { chatLine, chatRequest, chatText } from "./chat-line";
 import { openHostDatabase } from "./migrations";
@@ -69,6 +69,8 @@ export class HostStore {
   // served from memory instead of re-parsing whole transcripts. Callers must
   // treat returned values as immutable.
   private cache = new Map<string, HostSession>();
+  /** The same live projection for sync and both lists. Never part of a saved snapshot. */
+  private running = new Map<string, RunningJob[]>();
 
   constructor(path: string) {
     this.directory = dirname(path);
@@ -235,6 +237,20 @@ export class HostStore {
     this.db.prepare("UPDATE sessions SET provider_account=? WHERE id=?").run(account, id);
   }
 
+  setRunning(id: string, rows?: RunningJob[]): boolean {
+    const previous = this.running.get(id);
+    if (rows) this.running.set(id, rows);
+    else this.running.delete(id);
+    return previous?.length !== rows?.length;
+  }
+
+  private withWork(row: HostSessionSummary): HostSessionSummary {
+    const work = this.running.get(row.id);
+    if (work) row.background = work.length;
+    else delete row.background;
+    return row;
+  }
+
   summaries(projectId: string): HostSessionSummary[] {
     return this.db
       .prepare("SELECT id, summary FROM sessions WHERE project_id=?")
@@ -249,8 +265,8 @@ export class HostStore {
           cached.providerSessionId !== undefined &&
           cached.line !== undefined
         )
-          return cached;
-        return this.refreshSummary(String(row.id));
+          return this.withWork(cached);
+        return this.withWork(this.refreshSummary(String(row.id)));
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -290,19 +306,19 @@ export class HostStore {
     const result: HostSessionSummary[] = [];
     for (const row of rows) {
       if (result.length === limit) break;
-      if (sees(String(row.id), String(row.project_id))) result.push(JSON.parse(String(row.summary)) as HostSessionSummary);
+      if (sees(String(row.id), String(row.project_id))) result.push(this.withWork(JSON.parse(String(row.summary))));
     }
     return result;
   }
 
-  sync(id: string, revision?: number, jobs?: AgentJob[], providerStart?: number): SessionSync {
+  sync(id: string, revision?: number): SessionSync {
     const value = this.session(id);
     const { blockRevisions, ...snapshot } = value;
     if (revision === value.revision) return { kind: "unchanged", revision };
-    if (jobs || value.session.jobs || value.session.modelRuns || value.session.running) {
+    const running = this.running.get(id);
+    if (running || value.session.jobs || value.session.modelRuns || value.session.running) {
       // The engine's provider owns the live list. A disk snapshot cannot vouch for window reports.
       const { jobs: _legacy, modelRuns: _runs, running: _running, ...session } = value.session;
-      const running = jobs && runningWork(session, value.status === "running", jobs, providerStart);
       snapshot.session = running ? { ...session, running } : session;
     }
     if (revision === undefined || revision > value.revision || !blockRevisions)
@@ -405,6 +421,7 @@ export class HostStore {
       this.db.prepare("DELETE FROM chat_text WHERE id=?").run(id);
       this.cache.delete(id);
     });
+    this.running.delete(id);
   }
 
   receipt(id: string, signature: string): CommandReceipt | undefined {

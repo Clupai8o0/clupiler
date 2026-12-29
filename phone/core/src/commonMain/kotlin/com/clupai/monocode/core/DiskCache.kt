@@ -38,7 +38,9 @@ class DiskCache(directory: String)
 
     @Throws(IOException::class)
     fun putSessions(projectId: String, value: List<SessionSummary>): Unit = synchronized(lock) {
-        write("sessions-${cacheKey(projectId)}.json", HostJson.encodeToString(value))
+        write("sessions-${cacheKey(projectId)}.json", HostJson.encodeToString(value.map {
+            if (it.background == 0) it else it.copy(background = 0)
+        }))
     }
 
     /** The machine's last list of every project's chats. */
@@ -48,7 +50,9 @@ class DiskCache(directory: String)
 
     @Throws(IOException::class)
     fun putChats(value: MachineChats): Unit = synchronized(lock) {
-        write("chats.json", HostJson.encodeToString(value))
+        // A cached row has lost its live count, so ask for it again even on the same boot.
+        val rows = value.chats.map { if (it.background == 0) it else it.copy(background = 0, revision = -1) }
+        write("chats.json", HostJson.encodeToString(value.copy(chats = rows)))
     }
 
     fun session(sessionId: String): HostSession? = synchronized(lock) {

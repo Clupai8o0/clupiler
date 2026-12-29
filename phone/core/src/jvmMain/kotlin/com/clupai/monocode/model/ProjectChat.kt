@@ -9,7 +9,7 @@ fun PhoneModel.projectChat(project: FeedProject, summary: SessionSummary): FeedC
     val row = ChatRow(
         summary.id, summary.projectId, summary.title, summary.harness, summary.model, summary.status,
         summary.revision, summary.runId, summary.updatedAt, summary.pinned, summary.needsInput, summary.draft,
-        summary.runtimeMode,
+        summary.runtimeMode, line = summary.line, background = summary.background,
     )
     return FeedChat(project.machineId, project.machine, project.project, row, finished = false,
         offline = project.offline, answering = false,

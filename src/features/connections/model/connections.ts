@@ -473,7 +473,7 @@ export function useRemoteProjectSessions(
           setSessions(next);
           setLoaded(true);
           try {
-            localStorage.setItem(historyKey(project), JSON.stringify(next));
+            localStorage.setItem(historyKey(project), JSON.stringify(next.map(({ background: _, ...row }) => row)));
             window.dispatchEvent(new Event(REMOTE_HISTORY_UPDATED));
           } catch (reason) {
             console.debug("[monocode] remote session list cache", reason);
@@ -494,6 +494,7 @@ export function useRemoteProjectSessions(
     const unlist = link.onListChange(() => void load());
     const unstate = link.onState((state) => {
       if (state.online && !wasOnline) void load();
+      if (!state.online && wasOnline) setSessions((rows) => rows.map(({ background: _, ...row }) => row));
       wasOnline = state.online;
     });
     void load();

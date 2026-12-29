@@ -405,8 +405,26 @@ it("keeps the final idle blocks when a model report arrives before the pane's la
     await act(async () => vi.advanceTimersByTimeAsync(1000));
     const latest = publications.at(-1)!.sessions.find(entry => entry.summary.id === chat.id)!;
     expect(latest.summary.status).toBe("idle");
+    expect(latest.summary.background ?? 0).toBe(reported.length);
     expect(latest.content!.session.blocks).toEqual(updated.blocks);
     expect(latest.content!.session.running?.length ?? 0).toBe(reported.length);
+  }
+});
+
+it("updates an attached chat's jobs and reports without changing its place", async () => {
+  await render();
+  await click();
+  const latest = () => publications.at(-1)!.sessions.find(entry => entry.summary.id === chat.id)!;
+  const { updatedAt } = latest().summary;
+  const jobs = [{ id: "shell", kind: "shell" as const, startedAt: 1, description: "Build" }];
+  const modelRuns = [{ id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 }];
+  for (const next of [{ ...chat, jobs, modelRuns }, { ...chat, jobs }, chat]) {
+    await act(async () => {
+      store.update([next]);
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(latest().summary).toMatchObject({ status: "idle", updatedAt });
+    expect(latest().summary.background ?? 0).toBe((next.jobs?.length ?? 0) + (next.modelRuns?.length ?? 0));
   }
 });
 
@@ -525,6 +543,7 @@ it("publishes detached runs without replacing the transcript or reviving saved j
   expect(JSON.stringify(latest())).not.toContain(run.route);
   await tick(15_000);
   expect(latest().content).toBeUndefined();
+  expect(latest().summary).toMatchObject({ status: "idle", background: 1 });
   expect(listSessionsByProject).toHaveBeenCalledTimes(5);
   act(() => windowRuns.forget(saved.id));
   await tick(1000);
@@ -535,6 +554,7 @@ it("publishes detached runs without replacing the transcript or reviving saved j
   await tick(2000);
   expect(windowRuns.get(saved.id)).toBeUndefined();
   expect(latest().content!.session.running).toBeUndefined();
+  expect(latest().summary).not.toHaveProperty("background");
 });
 
 it("takes its chats off the old hub when another is chosen", async () => {

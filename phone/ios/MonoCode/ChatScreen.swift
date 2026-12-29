@@ -229,7 +229,8 @@ extension ScreenChat {
                                    harness: session?.harness ?? previous?.harness ?? "", model: session?.model ?? previous?.model,
                                    status: previous?.status ?? "idle", revision: previous?.revision ?? 0, runId: previous?.runId,
                                    updatedAt: previous?.updatedAt ?? 0, pinned: previous?.pinned ?? false,
-                                   needsInput: false, draft: false, runtimeMode: session?.runtimeMode, line: "", request: nil)
+                                   needsInput: false, draft: false, runtimeMode: session?.runtimeMode, line: "", request: nil,
+                                   background: previous?.background ?? 0)
         return project.chat(row, canChange: allowed)
     }
 }

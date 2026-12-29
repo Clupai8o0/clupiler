@@ -500,6 +500,25 @@ class ChatsFirstTest
         assertEquals(setOf("a2", "b1"), ids(phone.feed.value.working).toSet())
     }
 
+    @Test fun chatBoardCountsAnIdleChatWithJobsAndKeepsItsFinishedReply() = withTwo { phone, first, _ ->
+        val jobs = first.row("a2", 30).copy(background = 2, line = "Reply ready")
+        first.rows = listOf(jobs, first.row("a3", 20).copy(background = 1))
+        phone.refresh()
+        awaitIo { chat(phone, "a2")?.finished == true }
+        val reply = chat(phone, "a2")!!
+        assertFalse(reply.row.running)
+        assertTrue(reply.working)
+        assertEquals("Reply ready", reply.preview)
+        assertEquals("1 running in background", chat(phone, "a3")?.preview)
+        assertEquals(2, phone.feed.value.projects.single { it.machine == "anvil" }.working)
+        assertTrue(ids(phone.feed.value.working).containsAll(listOf("a2", "a3")))
+        first.down = true
+        phone.refresh()
+        awaitIo { chat(phone, "a2")?.offline == true }
+        assertEquals(0, phone.feed.value.projects.single { it.machine == "anvil" }.working)
+        assertNull(chat(phone, "a3")?.preview)
+    }
+
     @Test fun workingChatsKeepTheirPlaceAndANewOneGoesFirst() = withTwo { phone, first, second ->
         val before = ids(phone.feed.value.working)
         // The one that is last now becomes the newest.

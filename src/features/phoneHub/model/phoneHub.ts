@@ -106,6 +106,7 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
   const source = session ?? row;
   // A history row alone says nothing about the turn in the hub's cached blocks.
   const retained = session ? undefined : previous;
+  const work = workFor(chat);
   const updatedAt = retained?.summary.updatedAt ?? row.updatedAt;
   const running = runtime ? BUSY_PHASES.has(runtime.phase) : !!session?.busy;
   const status = running ? "running" : runtime?.phase === "interrupted" ? "interrupted" : "idle";
@@ -134,6 +135,7 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
     linkedWorkItem: source.linkedWorkItem,
     needsInput: session ? sessionNeedsInput(session) : retained?.summary.needsInput ?? false,
     draft: row.draft,
+    ...(work && { background: work.length }),
   };
   const entry: HubEntry = { summary, contentKey: retained?.contentKey ?? contentKey(chat) };
   if (includeContent && session) {
@@ -147,7 +149,6 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
       ...message, attachments: message.attachments.map(persistableAttachment),
     }));
     const { jobs: _jobs, modelRuns: _runs, ...rest } = session;
-    const work = workFor(chat);
     const earlier = earlierBlocks(session.blocks, blocks);
     entry.content = { ...meta, session: {
       ...rest, blocks, queuedMessages, ...(work && { running: work }), ...(earlier && { earlier }),

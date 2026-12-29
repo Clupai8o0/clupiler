@@ -119,6 +119,8 @@ data class SessionSummary(
     val repo: String? = null,
     val draft: Boolean = false,
     val runtimeMode: String? = null,
+    val background: Int = 0,
+    val line: String = "",
 )
 
 /** What waits for an answer in a chat, small enough to give it from the list. */
@@ -158,6 +160,7 @@ data class ChatRow(
     /** What the agent is doing now, or the start of what it said last. */
     val line: String = "",
     val request: ChatRequest? = null,
+    val background: Int = 0,
 ) {
     val running: Boolean get() = status == "running"
 }

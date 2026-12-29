@@ -691,7 +691,7 @@ function SidebarComponent({
       : activeSessionId;
   const hostBusy = (list: readonly HostSessionSummary[]) =>
     list
-      .filter((session) => session.status === "running" && !session.needsInput)
+      .filter((session) => !session.needsInput && (session.status === "running" || (session.background ?? 0) > 0))
       .map((session) => session.id);
   const hostNeeds = (list: readonly HostSessionSummary[]) =>
     list.filter((session) => session.needsInput).map((session) => session.id);

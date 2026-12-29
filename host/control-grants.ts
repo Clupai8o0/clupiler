@@ -12,7 +12,7 @@ export class ControlGrants {
   private sessions = new Map<string, { app: string; control?: string }>();
   private tokens = new Map<string, { sessionId: string; namespace: ControlNamespace }>();
 
-  constructor(private readonly allowed: (id: string, namespace: ControlNamespace) => boolean) {}
+  constructor(private readonly allowed: (id: string, namespace: ControlNamespace, action?: string) => boolean) {}
 
   prepare(id: string, lead: boolean): { app: string; control?: string } {
     let grant = this.sessions.get(id);
@@ -28,7 +28,7 @@ export class ControlGrants {
     return { ...grant };
   }
 
-  resolve(namespace: string, token: string): string {
+  resolve(namespace: string, token: string, action?: string): string {
     if (namespace !== "control" && namespace !== "app") {
       throw new Error("Unknown control namespace");
     }
@@ -36,7 +36,7 @@ export class ControlGrants {
     if (!grant || grant.namespace !== namespace) {
       throw new Error("Connection revoked or unauthorized");
     }
-    if (!this.allowed(grant.sessionId, namespace)) {
+    if (!this.allowed(grant.sessionId, namespace, action)) {
       throw new Error(namespace === "app" ? APP_TURN_INACTIVE : "Connection revoked or unauthorized");
     }
     return grant.sessionId;

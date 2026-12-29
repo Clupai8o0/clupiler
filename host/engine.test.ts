@@ -79,7 +79,7 @@ describe("phone background jobs", () => {
     const run = { id: "r", route: "cursor:gpt-6.3-astra", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
     store.save({ ...previous, revision: previous.revision + 1, session: { ...previous.session, modelRuns: [run] } }, {});
     for (const revision of [undefined, previous.revision]) {
-      const sync = store.sync(id, revision, []);
+      const sync = store.sync(id, revision);
       expect(sync).not.toHaveProperty("value.session.running");
       expect(sync).not.toHaveProperty("value.session.modelRuns");
     }
@@ -121,6 +121,74 @@ describe("phone background jobs", () => {
     expect(store.session(id).status).toBe("idle");
     return { ...h, watcher, unwatch, send };
   }
+
+  it("lists the idle provider's jobs, waking list watchers without moving the chat", async () => {
+    const { engine, id, store, project, watcher } = await parked();
+    const { updatedAt, revision } = store.session(id);
+    expect(store.summaries(project.id)[0]).toMatchObject({ status: "idle", background: 1 });
+    expect(store.recentSummaries(1)[0]).toMatchObject({ background: 1, line: "Started." });
+    const position = engine.listPosition();
+    const watch = engine.watch({ ...position, known: {}, timeoutMs: 500 }, new AbortController().signal);
+    watcher.jobs([]);
+    expect((await watch).listRevision).toBeGreaterThan(position.listRevision);
+    expect(store.recentSummaries(1)[0]).toMatchObject({ status: "idle", updatedAt, revision: revision + 1 });
+    expect(store.summaries(project.id)[0]).not.toHaveProperty("background");
+    expect(engine.sync(id, revision)).not.toHaveProperty("value.session.running");
+  });
+
+  it("forgets both kinds of work on restart, including at a reader's last revision", async () => {
+    const { engine, store, id, provider, directory } = await parked();
+    engine.reportRun(id, { action: "start", id: "outside", route: "grok:grok-4.7" });
+    const [row] = store.recentSummaries(1);
+    expect(row.background).toBe(2);
+    const saved = store.db.prepare("SELECT summary, snapshot FROM sessions WHERE id=?").get(id);
+    expect(JSON.stringify(saved)).not.toMatch(/background|modelRuns|grok-4.7|Check types/);
+    await engine.close();
+    const reopened = new HostStore(join(directory, "host.db"));
+    const next = new HostEngine(reopened, { claude: provider });
+    cleanups.push(async () => { await next.close(); reopened.close(); });
+    expect(reopened.recentSummaries(1)[0]).not.toHaveProperty("background");
+    expect(next.sync(id, row.revision)).toMatchObject({ kind: "delta", value: { updatedAt: row.updatedAt } });
+    expect(next.sync(id)).not.toHaveProperty("value.session.running");
+  });
+
+  it("expires outside runs without a reader or provider and never blocks settings", async () => {
+    const { engine, store, id } = setup();
+    vi.useFakeTimers();
+    cleanups.push(() => { vi.useRealTimers(); });
+    const start = { action: "start" as const, id: "x", route: "agy:claude-opus-5-5-high", ttlSec: 30 };
+    engine.reportRun(id, start);
+    engine.reportRun(id, { ...start, id: "y", ttlSec: 60 });
+    expect(engine.busyCount).toBe(0);
+    engine.command({ type: "configure", commandId: "change", sessionId: id, model: "codex:test",
+      modelSettings: {}, runtimeMode: "supervised" });
+    const { revision, updatedAt } = store.session(id);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const watch = engine.watch({ ...engine.listPosition(), known: { [id]: revision }, timeoutMs: 15_000 },
+      new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await watch).changed).toEqual([{ id, revision: revision + 1 }]);
+    expect(store.recentSummaries(1)[0]).toMatchObject({ background: 1, updatedAt });
+    expect(engine.sync(id, revision)).toMatchObject({ kind: "delta", value: { session: { running: [{ id: "y" }] } } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.recentSummaries(1)[0]).not.toHaveProperty("background");
+    expect(engine.sync(id)).not.toHaveProperty("value.session.running");
+  });
+
+  it.each(["archive", "delete", "move"])("drops model reports and revokes the token on %s", kind => {
+    const { engine, id } = setup();
+    const { app } = engine.control.grants.prepare(id, false);
+    engine.reportRun(id, { action: "start", id: "r", route: "codex" });
+    if (kind === "delete") engine.deleteSession(id);
+    else if (kind === "move") engine.command({ type: "retire", commandId: "move", sessionId: id,
+      movedTo: { machine: "Mac", machineId: "mac", sessionId: "new", at: 1 } });
+    else {
+      engine.updateSession(id, { archived: true });
+      engine.updateSession(id, { archived: false });
+    }
+    expect(() => engine.control.grants.resolve("app", app, "runs.report")).toThrow(/revoked/);
+    if (kind !== "delete") expect(engine.sync(id)).not.toHaveProperty("value.session.running");
+  });
 
   it("refuses to tighten permissions until the parked full-access process is gone", async () => {
     const { engine, id, watcher, turns } = await parked(false, true);

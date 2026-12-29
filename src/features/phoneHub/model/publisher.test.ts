@@ -201,6 +201,7 @@ it.each(["end", "refresh"])("rechecks a run on %s without delaying other chats d
   expect(publish).toHaveBeenCalledTimes(1);
   expect(publish.mock.calls[0][0].sessions.map(entry => entry.summary.id)).toEqual([row.id, other.id]);
   expect(publish.mock.calls[0][0].sessions[0].content!.session.running).toBeUndefined();
+  expect(publish.mock.calls[0][0].sessions[0].summary).not.toHaveProperty("background");
   hub.stop();
 });
 
@@ -216,6 +217,7 @@ it("removes an expired model while another transcript loads", async () => {
   await tick();
   expect(publish).toHaveBeenCalledTimes(1);
   expect(publish.mock.calls[0][0].sessions[0].content!.session.running).toBeUndefined();
+  expect(publish.mock.calls[0][0].sessions[0].summary).not.toHaveProperty("background");
   hub.stop();
 });
 

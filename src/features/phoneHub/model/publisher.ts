@@ -548,8 +548,9 @@ export function startPublisher(options: Options) {
       // A run can end during another chat's disk read. Only remove rows here
       // so the batch still fits and unrelated chats can always make progress.
       for (const { row, detached, session } of chats) {
-        const outgoing = entries.get(row.id)?.content?.session;
-        if (!outgoing?.running?.some(job => job.task)) continue;
+        const entry = entries.get(row.id);
+        const outgoing = entry?.content?.session;
+        if (!entry || !outgoing?.running?.some(job => job.task)) continue;
         const original = (detached ?? session)?.modelRuns;
         const runs = options.currentRuns ? options.currentRuns(row.id) : original;
         const now = Date.now();
@@ -558,6 +559,8 @@ export function startPublisher(options: Options) {
           run.task === job.task && run.route === original?.find(item => item.id === job.id)?.route));
         if (live.length === outgoing.running.length) continue;
         outgoing.running = live.length ? live : undefined;
+        if (live.length) entry.summary.background = live.length;
+        else delete entry.summary.background;
         dirty = true;
       }
       const targets = new Map(looks.map(({ cwd }) => [encodeURIComponent(projectKey(cwd)), cwd]));

@@ -50,7 +50,6 @@ import {
   type ModelTarget,
   type PlanBuildTarget,
   type RuntimeMode,
-  type Session,
   type WorkspaceMode,
   type ComposerTurnOptions,
 } from "../model/session";
@@ -156,7 +155,7 @@ import { isRemoteProjectPath } from "../../projects/model/recents";
 import type { HostSession } from "../../connections/model/protocol";
 
 export type SessionPaneProps = {
-  session: Session;
+  session: HostSession["session"];
   workspaceSwitchingSessionId?: string;
   reviewUndoLocked?: boolean;
   visible: boolean;
@@ -792,7 +791,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   // Stop, since this computer's runtime cannot reach them.
   const jobsStrip = (
     <JobsStrip
-      jobs={session.jobs}
+      jobs={remoteSession ? session.running ?? session.jobs : session.jobs}
       runs={session.modelRuns}
       onStopJob={
         onStopJob && !remoteSession

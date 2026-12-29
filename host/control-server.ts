@@ -82,7 +82,10 @@ export async function startControlServer(
           !value.requestId || Buffer.byteLength(value.requestId as string) > 128) {
           throw new Error("Invalid input or request ID");
         }
-        const sessionId = grants.resolve(value.namespace as string, value.token as string);
+        const sessionId = grants.resolve(value.namespace as string, value.token as string, value.action as string);
+        if (value.action === "runs.report" && value.sessionId !== undefined && value.sessionId !== sessionId) {
+          throw new Error("Connection revoked or unauthorized");
+        }
         if (pending >= 24) {
           throw new Error("Too many pending control requests");
         }

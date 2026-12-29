@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useRemoteProjectSessions } from "./connections";
+import { cachedRemoteSessionSummary, useRemoteProjectSessions } from "./connections";
 import { rememberRemoteProject } from "./remoteProjects";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -56,7 +56,7 @@ it("retries a failed list read without another watch event or reconnect", async 
     if (command === "remote_machines") return [{ id: "remote", environmentId: "env" }];
     if ((input as { method: string }).method !== "sessions.list") throw new Error("Unexpected request");
     if (++reads === 1) throw new Error("Temporary error");
-    return [{ id: "new" }];
+    return [{ id: "new", background: 1 }];
   });
   let list: ReturnType<typeof useRemoteProjectSessions>;
   function Probe() {
@@ -66,7 +66,8 @@ it("retries a failed list read without another watch event or reconnect", async 
   await act(async () => root.render(createElement(Probe)));
   expect(list!.loaded).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-  expect(list!).toMatchObject({ loaded: true, sessions: [{ id: "new" }] });
+  expect(list!).toMatchObject({ loaded: true, sessions: [{ id: "new", background: 1 }] });
+  expect(cachedRemoteSessionSummary(key, "new")).toEqual({ id: "new" });
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
   expect(reads).toBe(2);
 });

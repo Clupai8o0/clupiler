@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { addAccount } from "./accounts";
 import { orchestrationFixture, git } from "./orchestration.testkit";
 import { APP_TURN_INACTIVE, CONTROL_ENV } from "./control-grants";
+import { request } from "./control-client.testkit";
 import { clientSeatCwd, setClientSeatConfig } from "../src/features/providers/model/autoAccount";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -15,6 +16,45 @@ afterEach(async () => {
 });
 
 describe("background Operator", () => {
+  it("lets the child's app token report only its own runs, even after provider shutdown", async () => {
+    const f = await orchestrationFixture(true);
+    cleanups.push(() => f.close());
+    const id = f.create();
+    const other = f.create();
+    f.send(id, "[[fake:hang]]");
+    await f.running(id);
+    const { MONOCODE_APP_ENDPOINT: endpoint, MONOCODE_APP_TOKEN: token } = f.envs()[0].env;
+    const call = (input: object, action = "runs.report", key = token) =>
+      request(endpoint, { token: key, namespace: "app", requestId: "123-456-start", action, input });
+    const start = { action: "start", id: "123-456", route: "agy:claude-opus-5-5-high", task: "review", ttlSec: 30 };
+    const end = { action: "end", id: start.id };
+    expect(await call({ ...start, ttlSec: 1 })).toMatchObject({ ok: false });
+    expect(await call(start)).toMatchObject({ ok: true, result: { runs: [{ id: start.id }] } });
+    await f.engine.stopSession(id);
+    const { updatedAt, revision } = f.store.session(id);
+    expect(f.engine.sync(id)).toMatchObject({ value: { status: "idle", session: {
+      running: [{ id: start.id, harness: "claude", task: "review", name: "Claude Opus 5.5" }],
+    } } });
+    expect(await call({}, "sessions.list")).toMatchObject({ ok: false, error: APP_TURN_INACTIVE });
+    const otherToken = f.engine.control.childEnv(other).MONOCODE_APP_TOKEN;
+    expect(await call({ ...end, sessionId: id }, "runs.report", otherToken)).toMatchObject({ ok: false });
+    expect(await request(endpoint, { namespace: "app", token: otherToken, sessionId: id,
+      action: "runs.report", input: end, requestId: "foreign" })).toMatchObject({ ok: false });
+    expect(await call(end, "runs.report", otherToken)).toMatchObject({ ok: true, result: { runs: [] } });
+    expect(f.engine.sync(id, revision)).toEqual({ kind: "unchanged", revision });
+    expect(await call(end)).toMatchObject({ ok: true, result: { runs: [] } });
+    expect(f.engine.sync(id, revision)).not.toHaveProperty("value.session.running");
+    writeFileSync(f.policyPath, JSON.stringify({ projects: { [f.cwd]: { operator: false } } }));
+    expect(await call(start)).toMatchObject({ ok: true, result: { runs: [{ id: start.id }] } });
+    expect(f.engine.busyCount).toBe(0);
+    expect(f.store.session(id).updatedAt).toBe(updatedAt);
+    expect(JSON.stringify(f.store.events(id, 0))).not.toContain(start.route);
+    await f.restart();
+    expect(f.engine.sync(id)).not.toHaveProperty("value.session.running");
+    expect(await request(f.endpoint, { namespace: "app", token, action: "runs.report", input: start, requestId: "old" }))
+      .toMatchObject({ ok: false });
+  });
+
   it("refuses an explicitly requested client seat outside its folder", async () => {
     const f = await orchestrationFixture(false, true);
     cleanups.push(() => f.close());

@@ -209,18 +209,21 @@ describe("Mac mirror", () => {
       const active = { row, session: { ...session, modelRuns } };
       expect(needsContent(active, buildEntry(chat, true), new Set())).toBe(true);
       const entry = buildEntry(active, true);
-      expect(entry.summary).toMatchObject({ status: "idle", runId: null });
+      expect(entry.summary).toMatchObject({ status: "idle", runId: null, background: 2 });
+      expect(buildEntry(active, false).summary.background).toBe(2);
       expect(entry.content?.session.running).toHaveLength(2);
       expect(JSON.stringify(entry)).not.toContain(run.route);
       expect(needsContent(active, entry, new Set())).toBe(false);
       clock.mockReturnValue(run.expiresAt);
       expect(needsContent(active, entry, new Set())).toBe(true);
       const remaining = buildEntry(active, true);
+      expect(remaining.summary.background).toBe(1);
       expect(remaining.content?.session.running).toEqual([
         { id: "b", name: "GPT-6.3 Astra", startedAt: now, kind: "agent", harness: "codex", task: "review" },
       ]);
       expect(needsContent(chat, remaining, new Set())).toBe(true);
       const stale = buildEntry({ ...active, saved: true }, true);
+      expect(stale.summary).not.toHaveProperty("background");
       expect(stale.content?.session).not.toHaveProperty("modelRuns");
       expect(stale.content?.session).not.toHaveProperty("running");
     } finally {

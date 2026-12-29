@@ -40,6 +40,14 @@ function lastMessageAt(session: Session) {
   }
 }
 
+// A job or report replaces the session object but has its own content key.
+function sameExceptWork(before: Session, after: Session) {
+  if (before === after) return true;
+  if (before.jobs === after.jobs && before.modelRuns === after.modelRuns) return false;
+  return (Object.keys({ ...before, ...after }) as (keyof Session)[]).every(key =>
+    key === "jobs" || key === "modelRuns" || before[key] === after[key]);
+}
+
 // Deduplicate within one publication only. A symlink can be repointed while
 // the app stays open. Check the current destination again before dispatch.
 function pathCheck(clients: boolean, folders?: Map<string, string>) {
@@ -188,7 +196,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       const previous = live.get(id);
       const timestamp = stored?.updatedAt ?? lastMessageAt(session) ?? now;
       // Text-only batches bypass the React shell and can precede disk writes.
-      const updatedAt = previous?.session === session
+      const updatedAt = previous && sameExceptWork(previous.session, session)
         ? Math.max(previous.updatedAt, stored?.updatedAt ?? 0)
         : previous || session.busy || sessionNeedsInput(session)
           ? Math.max(now, (previous?.updatedAt ?? 0) + 1)

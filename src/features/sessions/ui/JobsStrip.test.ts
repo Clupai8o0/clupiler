@@ -60,6 +60,16 @@ const run: ModelRun = {
 };
 
 describe("JobsStrip", () => {
+  it("renders a host's read-only model label and logo without needing the raw route", () => {
+    act(() => root.render(createElement(JobsStrip, {
+      jobs: [{ id: "host", name: "Claude Opus 5.5", kind: "agent", startedAt: START, harness: "claude", task: "review" }],
+      onStopJob: vi.fn(),
+    })));
+    expect(rows()[0].textContent).toContain("Claude Opus 5.5 · reviewing");
+    expect(rows()[0].querySelector('[aria-label="Claude Code"] img')?.getAttribute("src")).toBe(HARNESS_ICONS.claude);
+    expect(rows()[0].querySelector("button")).toBeNull();
+  });
+
   it("shows runs alone with their route, task and elapsed time but no Stop", () => {
     render(undefined, vi.fn(), [run]);
     const row = container.querySelector('[data-model-run="task-1"]')!;

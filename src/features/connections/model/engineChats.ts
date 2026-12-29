@@ -14,6 +14,7 @@ export type EngineChat = Pick<LiveAgent, "id" | "cwd" | "title" | "harness"> & {
   /** The engine's `remote://` address of the folder, for opening the chat. */
   project: string;
   state: "running" | "needs" | "idle" | "interrupted";
+  background?: number;
   /** What waits for the user, when `state` is "needs". */
   asks?: EngineAsk;
   /** How the last turn ended, when `state` is "idle". */
@@ -61,6 +62,7 @@ export function engineChatsFrom(
       title: sessionDisplayTitle(row.title, row.harness),
       harness: row.harness,
       state: row.needsInput ? "needs" : row.status,
+      ...(row.background && { background: row.background }),
       ...(row.needsInput ? { asks: askOf(row) } : {}),
       ...(!row.needsInput && row.status === "idle" ? { said: { at: row.updatedAt, line: row.line ?? "" } } : {}),
     });
@@ -73,7 +75,8 @@ export function engineChatsFrom(
 export function engineChatReader(machineId: string, environmentId: string) {
   let rows = new Map<string, HostChat>();
   return async (): Promise<EngineChat[]> => {
-    const known = Object.fromEntries([...rows].map(([id, row]) => [id, row.revision]));
+    // Live work can disappear on a crash without changing the saved revision.
+    const known = Object.fromEntries([...rows].filter(([, row]) => !row.background).map(([id, row]) => [id, row.revision]));
     const answer = await remoteRequest<HostChats>(machineId, "chats.list", { known });
     const fresh = new Map(answer.chats.map((chat) => [chat.id, chat]));
     const next = new Map<string, HostChat>();
@@ -90,7 +93,7 @@ export function sameEngineChats(a: readonly EngineChat[], b: readonly EngineChat
   return a.length === b.length && a.every((chat, index) => {
     const other = b[index];
     return chat.id === other.id && chat.cwd === other.cwd && chat.title === other.title &&
-      chat.harness === other.harness && chat.state === other.state && chat.project === other.project &&
+      chat.harness === other.harness && chat.state === other.state && chat.background === other.background && chat.project === other.project &&
       chat.asks?.kind === other.asks?.kind && chat.asks?.requestId === other.asks?.requestId &&
       chat.asks?.runId === other.asks?.runId && chat.asks?.line === other.asks?.line &&
       chat.said?.at === other.said?.at && chat.said?.line === other.said?.line;
@@ -202,10 +205,10 @@ export function useEngineChatWork(
   return useMemo(() => {
     const agents: LiveAgent[] = [];
     const doneIds = new Set<string>();
-    for (const { state, asks, said: _said, project: _project, ...chat } of chats) {
-      const done = finished.has(chat.id);
-      if (!done && state !== "running" && state !== "needs") continue;
-      if (done) doneIds.add(chat.id);
+    for (const { state, asks, background, said: _said, project: _project, ...chat } of chats) {
+      if (finished.has(chat.id)) doneIds.add(chat.id);
+      const done = !background && finished.has(chat.id);
+      if (!done && !background && state !== "running" && state !== "needs") continue;
       agents.push({
         ...chat,
         activity: done ? "Done" : asks ? asks.line || "Waiting for you" : "Working",

@@ -85,6 +85,15 @@ class ChatTextTest
     }
 
     @Test
+    fun backgroundWorkOnlyFillsAnEmptyLine()
+    {
+        val jobs = row().copy(background = 2)
+        assertEquals("2 running in background", rowLine(chat(jobs), true))
+        assertEquals("Ready", rowLine(chat(jobs.copy(line = "Ready")), false))
+        assertEquals("monocode · Mac", rowLine(chat(jobs).copy(offline = true), true))
+    }
+
+    @Test
     fun aQuietRowSaysWhereOrWhoRunsIt()
     {
         assertEquals("monocode · Mac", rowLine(chat(row()), true))

@@ -48,6 +48,17 @@ class DiskCacheTest
         assertEquals(setOf(catalogFile, "last-pick.json"), dir.list()!!.toSet())
     }
 
+    @Test fun liveWorkIsNeverCachedAsPartOfEitherList()
+    {
+        val dir = folder.newFolder()
+        val cache = DiskCache(dir)
+        cache.putSessions("p", listOf(SessionSummary("s", "p", background = 2)))
+        cache.putChats(MachineChats(chats = listOf(ChatRow("s", "p", revision = 4, background = 2))))
+        assertTrue(dir.listFiles()!!.none { "background" in it.readText() })
+        assertEquals(0, cache.sessions("p")!!.single().background)
+        assertEquals(-1L, cache.chats()!!.chats.single().revision)
+    }
+
     @Test fun roundTripsTheChatList()
     {
         val dir = folder.newFolder()
