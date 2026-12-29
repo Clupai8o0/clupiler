@@ -1,7 +1,7 @@
 import { isMonoSession } from "../../monos/model/mono";
 import { findModel, modelEffortSetting, resolveModel } from "./models";
 import type { AgentModel } from "./models";
-import type { QueuedMessage, Session } from "./session";
+import { habitTurnForSubmit, type QueuedMessage, type Session } from "./session";
 import { cappedAutoOption } from "./effortCap";
 import {
   effortNeededFrom,
@@ -246,12 +246,20 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
   };
 }
 
-/**
- * This turn's send-on is already first in line, so it must not go in twice.
- * One further back belongs to an earlier turn and does not count.
- */
-function sendOnQueued(session: Pick<Session, "queuedMessages">): boolean {
-  return RESUME_TEXT.test(session.queuedMessages?.[0]?.text?.trim() ?? "");
+/** The send-on of this turn, by the message its line answers. */
+function resumeId(session: Pick<Session, "blocks" | "queuedMessages">): string {
+  return `continue:${session.blocks[replyStartIndex(session)]?.id ?? ""}`;
+}
+
+/** This turn's send-on already waits; one left from an earlier turn does not count. */
+function sendOnQueued(
+  session: Pick<Session, "blocks" | "queuedMessages">,
+): boolean {
+  if (!session.queuedMessages?.length) {
+    return false;
+  }
+  const id = resumeId(session);
+  return session.queuedMessages.some((message) => message.id === id);
 }
 
 /**
@@ -381,10 +389,12 @@ export function resumeMessage(
   level: string,
 ): QueuedMessage {
   return {
-    id: crypto.randomUUID(),
+    id: resumeId(session),
     text: resumeText(level),
     attachments: [],
     intent: resumeIntentFor(session),
+    // It carries the turn on, so it keeps that turn's limits.
+    habitTurn: habitTurnForSubmit(session, { continuation: true }),
   };
 }
 

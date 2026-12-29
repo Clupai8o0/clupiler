@@ -443,11 +443,17 @@ describe("resumeLevelFor", () => {
       queuedMessages: [resumeMessage(s, "xhigh"), queued],
     });
     expect(resumeLevelFor(waiting, effortChangeFor(waiting))).toBeNull();
-    // One left over from an earlier turn, further back, is not this turn's.
+    // One left over from an earlier turn, wherever it waits, is not this turn's.
     const older = session(stopped, {
-      queuedMessages: [queued, resumeMessage(s, "xhigh")],
+      queuedMessages: [{ ...resumeMessage(s, "xhigh"), id: "continue:old" }, queued],
     });
     expect(resumeLevelFor(older, effortChangeFor(older))).toBe("xhigh");
+  });
+
+  it("keeps the turn's limits on a queued send-on", () => {
+    const habitTurn = { runtimeMode: "supervised", clientOnly: true } as const;
+    expect(resumeMessage(session(stopped, { habitTurn }), "xhigh").habitTurn).toEqual(habitTurn);
+    expect(resumeMessage(session(stopped), "xhigh").habitTurn).toBeUndefined();
   });
 
   it("does not send on when the model did the work anyway", () => {

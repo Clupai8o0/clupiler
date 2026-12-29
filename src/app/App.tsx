@@ -1345,6 +1345,17 @@ function chatRuntime(sessionId: string, session: Session | undefined) {
   return owningRuntime(sessionId, !!session && runtimeEligible(session));
 }
 
+/**
+ * Whether a turn that stopped for more effort is sent on. An orchestrator
+ * worker's turn is settled by its run, and a remote host takes settings only
+ * from its picker, so a send-on there would run at the old level.
+ */
+function takesSendOn(session: Session): boolean {
+  return (
+    !orchestrator.submissionError(session.id) && !remoteProjectFor(session.cwd)
+  );
+}
+
 function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
   if (a.size !== b.size) return false;
   for (const value of a) {
@@ -10465,7 +10476,11 @@ function Workspace({
           }
           // Settling this turn can start the next queued message immediately.
           const ended = sessionsRef.current.find((s) => s.id === sessionId);
-          const sentOn = ended && endedForEffortRaise(ended);
+          const sentOn =
+            ended &&
+            controlOutcome.status === "completed" &&
+            takesSendOn(ended) &&
+            endedForEffortRaise(ended);
           if (ended?.startedBy && !sentOn)
             postHandbackRef.current(
               ended,
@@ -13818,29 +13833,16 @@ function Workspace({
       );
     },
     (sessionId, text, intent) => {
-      // An orchestrator worker's turn is settled by its run: the new level
-      // applies to its next task, and nothing is sent on its behalf.
-      if (orchestrator.submissionError(sessionId)) {
-        console.info(`[effort] ${sessionId}: managed worker, not sending on`);
-        return;
-      }
-      // A remote host gets settings only from its picker: a send-on would
-      // run at the old level.
       const target = sessionsRef.current.find((s) => s.id === sessionId);
-      if (target && remoteProjectFor(target.cwd)) {
-        console.info(`[effort] ${sessionId}: remote session, not sending on`);
+      if (target && !takesSendOn(target)) {
+        console.info(`[effort] ${sessionId}: managed or remote, not sending on`);
         return;
       }
       onSubmit(sessionId, text, [], { intent, continuation: true });
     },
     (sessionId, message) => {
       const target = sessionsRef.current.find((s) => s.id === sessionId);
-      // Neither is sent on, as above.
-      if (
-        !target ||
-        orchestrator.submissionError(sessionId) ||
-        remoteProjectFor(target.cwd)
-      ) {
+      if (!target || !takesSendOn(target)) {
         return;
       }
       const runtime = chatRuntime(sessionId, target);
@@ -13855,6 +13857,10 @@ function Workspace({
             : s,
         ),
       );
+    },
+    (session) => {
+      const ending = chatRuntime(session.id, session)?.snapshot().lastEnding;
+      return !!ending && ending.status !== "completed";
     },
   );
 
@@ -14452,8 +14458,7 @@ function Workspace({
         applyLiveSettings(updated);
         emitEffortChange(sessionId, change);
       }
-      // A managed worker's turn is settled by its run: nothing is sent on.
-      if (drain?.resume && !orchestrator.submissionError(sessionId)) {
+      if (drain?.resume && takesSendOn(updated)) {
         console.info(`[effort] ${sessionId}: sending on before the queue (${drain.resume.text})`);
         runtimeFor(sessionId)?.dispatch({ type: "queue.first", message: drain.resume });
       }
@@ -14531,7 +14536,11 @@ function Workspace({
             : undefined;
           handler.turnEnded(result);
           if (!owned) return;
-          const sentOn = ended && endedForEffortRaise(ended);
+          const sentOn =
+            ended &&
+            result.status === "completed" &&
+            takesSendOn(ended) &&
+            endedForEffortRaise(ended);
           if (ended?.startedBy && !sentOn)
             postHandbackRef.current(
               ended,

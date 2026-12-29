@@ -7,6 +7,7 @@ import {
 } from "./useEffortAsks";
 import { withEffortChange } from "../model/effortAsk";
 import { setHarnessModels } from "../model/models";
+import { TurnNotReadyError } from "../runtime/runtimeTypes";
 import { projectRuntime } from "../runtime/appRuntimes";
 import { flush, setup } from "../runtime/sessionRuntime.testkit";
 
@@ -144,6 +145,39 @@ describe("effortSteps", () => {
     expect(effortSteps([held], paused).map((step) => step.kind)).toEqual(["change"]);
     const raised = { ...held, modelSettings: { [setting.id]: "high" } };
     expect(effortSteps([raised], paused).map((step) => step.kind)).toEqual(["send"]);
+  });
+
+  it("does not send on a turn that failed", () => {
+    for (const queueStatus of ["active", "paused"] as const) {
+      const state = newEffortAskState();
+      effortSteps([session("", true)], state);
+      const ended = {
+        ...session("Effort: low now, high needed (big)", false),
+        queuedMessages: [{ id: "q", text: "next", attachments: [] }],
+        queueStatus,
+      };
+      const steps = effortSteps([ended], state, () => true);
+      expect(steps.map((step) => step.kind)).toEqual(["change"]);
+      expect(state.resumes.size).toBe(0);
+    }
+  });
+
+  it("goes before a steer that misses the turn", async () => {
+    const { turns, steers, send, started, reply } = wired();
+    send("first");
+    turns[0].sink.accepted();
+    send("late", "steer");
+    expect(steers).toHaveLength(1);
+    reply("Effort: low now, high needed (big)");
+    turns[0].resolve({ status: "completed" });
+    await flush();
+    steers[0].reject(new TurnNotReadyError("over"));
+    await flush();
+    expect(started).toEqual(["first @low", "Continue at high effort. @high"]);
+    reply("Done.");
+    turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(started.slice(2)).toEqual(["late @high"]);
   });
 
   it("raises, then sends on once the new level is in the session", () => {

@@ -69,7 +69,8 @@ export function effortBeforeQueueDrain(
 ): BeforeQueueDrain | null {
   if (
     projected.busy ||
-    !projected.queuedMessages?.length ||
+    // A steer still on its way can miss the turn and start by itself.
+    !(projected.queuedMessages?.length || snapshot.steeringIds.length) ||
     !previous ||
     !BUSY_PHASES.has(previous.phase)
   ) {
@@ -84,10 +85,14 @@ export function effortBeforeQueueDrain(
   };
 }
 
-/** What to do after this sessions update. Updates `state`. */
+/**
+ * What to do after this sessions update. Updates `state`. `failed` says that a
+ * session's last turn failed or was cut off, so it is not sent on.
+ */
 export function effortSteps(
   sessions: readonly Session[],
   state: EffortAskState,
+  failed: (session: Session) => boolean = () => false,
 ): EffortStep[] {
   const steps: EffortStep[] = [];
   const busyNow = new Set<string>();
@@ -120,7 +125,9 @@ export function effortSteps(
       continue;
     }
     state.seen.set(session.id, key);
-    const { change, resume } = effortAfterTurn(session, { stopped });
+    const { change, resume } = effortAfterTurn(session, {
+      stopped: stopped || failed(session),
+    });
     if (change) {
       steps.push({ kind: "change", sessionId: session.id, change });
     }
@@ -161,14 +168,19 @@ export function useEffortAsks(
     intent?: "plan" | "orchestrate",
   ) => void,
   queueFirst: (sessionId: string, message: QueuedMessage) => void,
+  failed: (session: Session) => boolean,
 ): { noteStop: (sessionId: string) => void } {
   const state = useRef<EffortAskState | null>(null);
   state.current ??= newEffortAskState();
-  const handlers = useRef({ apply, send, queueFirst });
-  handlers.current = { apply, send, queueFirst };
+  const handlers = useRef({ apply, send, queueFirst, failed });
+  handlers.current = { apply, send, queueFirst, failed };
 
   useEffect(() => {
-    const steps = effortSteps(sessions, state.current!);
+    const steps = effortSteps(
+      sessions,
+      state.current!,
+      handlers.current.failed,
+    );
     for (const step of steps) {
       if (step.kind === "change") {
         console.info(
