@@ -27,14 +27,24 @@ export function workspaceTabCwd(
   tab: WorkspaceTab,
   sessions: readonly Pick<Session, "id" | "cwd">[],
 ): string | null {
+  const cwd = workspaceTabOwnCwd(tab, sessions);
+  return cwd && localFolderFor(cwd);
+}
+
+/** The same folder as the tab has it, `remote://` for a chat an engine runs.
+ * Keep this one when storing it: which local folder it is can change. */
+export function workspaceTabOwnCwd(
+  tab: WorkspaceTab,
+  sessions: readonly Pick<Session, "id" | "cwd">[],
+): string | null {
   for (const id of leafIds(tab.layout)) {
     const session = sessions.find((entry) => entry.id === id);
-    if (session?.cwd && session.cwd !== "~") return localFolderFor(session.cwd);
+    if (session?.cwd && session.cwd !== "~") return session.cwd;
   }
 
   const file = focusedFileTab(tab);
   const cwd = file?.projectCwd ?? file?.cwd;
-  if (cwd && cwd !== "~") return localFolderFor(cwd);
+  if (cwd && cwd !== "~") return cwd;
 
   return null;
 }

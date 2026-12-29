@@ -104,11 +104,13 @@ export class HostStore {
           summary=NULL
         WHERE EXISTS (SELECT 1 FROM projects WHERE origin='window')
           AND project_id IN (SELECT id FROM projects WHERE origin IS NOT 'cli')
-          AND json_type(snapshot, '$.createdAt')='integer'
-          AND json_extract(snapshot, '$.createdAt') >= (SELECT MIN(created_at) FROM phones)
-          AND json_extract(snapshot, '$.session.startedBy') IS NULL
-          AND json_extract(snapshot, '$.session.orchestrationLeadId') IS NULL
-          AND json_extract(snapshot, '$.session.automationId') IS NULL`);
+          AND CASE WHEN json_valid(snapshot) THEN
+            json_type(snapshot, '$.createdAt')='integer'
+            AND json_extract(snapshot, '$.createdAt') >= (SELECT MIN(created_at) FROM phones)
+            AND json_extract(snapshot, '$.session.startedBy') IS NULL
+            AND json_extract(snapshot, '$.session.orchestrationLeadId') IS NULL
+            AND json_extract(snapshot, '$.session.automationId') IS NULL
+          END`);
       this.db.exec("INSERT OR REPLACE INTO metadata (key, value) VALUES ('phoneChatsMarked', '1')");
     });
   }

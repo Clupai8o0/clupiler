@@ -98,6 +98,8 @@ it("marks earlier phone chats once, on a computer with a window of its own", () 
   add("worker", folder.id, paired + 1, { orchestrationLeadId: "phone" });
   add("odd", folder.id, "9" as never);
   first.db.exec("UPDATE sessions SET summary='' WHERE id='phone'");
+  // Deeper than SQLite reads, though not than JavaScript does.
+  add("deep", folder.id, paired + 1, { note: JSON.parse("[".repeat(1_500) + "]".repeat(1_500)) });
   first.db.exec("DELETE FROM metadata WHERE key='phoneChatsMarked'");
   first.close();
 

@@ -147,7 +147,7 @@ export function planProjectReturn({
   activeTabId,
   projectPath,
 }: ProjectReturnContext & { projectPath: string }): ProjectReturnDecision {
-  const target = pathKey(projectPath);
+  const target = pathKey(localFolderFor(projectPath));
   const byPane = paneProjects(tabs, sessions);
   const active = tabs.find((tab) => tab.id === activeTabId);
 

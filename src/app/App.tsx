@@ -719,6 +719,7 @@ import {
   planWorkspaceTabClose,
   switchSessionInTab,
   workspaceTabCwd,
+  workspaceTabOwnCwd,
   workspaceTabWorktree,
   focusedWorkspaceTabCwd,
 } from "../features/workspace/model/workspaceTabGroups";
@@ -2136,7 +2137,7 @@ function Workspace({
         tabs.flatMap((tab) => {
           const project = workspaceTabCwd(tab, sessions);
           return project && !isRemoteProjectPath(project)
-            ? [[tab.id, project] as const]
+            ? [[tab.id, workspaceTabOwnCwd(tab, sessions)!] as const]
             : [];
         }),
       ),
@@ -2145,10 +2146,10 @@ function Workspace({
   const tabWorkspace = useCallback(
     (tab: WorkspaceTab, list: readonly Session[]) => {
       const pinnedTab = workspacePins.current.get(tab.id);
-      if (pinnedTab) return pinnedTab;
+      if (pinnedTab) return localFolderFor(pinnedTab);
       for (const id of leafIds(tab.layout)) {
         const pinned = workspacePins.current.get(id);
-        if (pinned) return pinned;
+        if (pinned) return localFolderFor(pinned);
       }
       return workspaceTabWorktree(tab, list);
     },
@@ -16586,6 +16587,7 @@ function Workspace({
         if (currentIsRemote && !wasOpen) {
           rememberRemoteSession(focusedId);
           rememberRemotePendingWorktree(focusedId);
+          lastRemoteSnapshot.current.delete(focusedId);
           setSessions((prev) => prev.filter((entry) => entry.id !== focusedId));
         }
         setComposerFocused(true);
@@ -16641,6 +16643,9 @@ function Workspace({
           (tab) => tab.id === activeTabId,
         );
         if (currentTab?.focusedId !== focusedId) return;
+        // One shell can move on to another host chat while this one loads.
+        if (currentIsRemote && remoteSessionFor(focusedId) !== navigationId)
+          return;
         swapIn(next);
         const linkedUpdate = linkedSessionUpdatesRef.current.get(next);
         if (linkedUpdate) revealLinkedSessionUpdate(next, linkedUpdate);

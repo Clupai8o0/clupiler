@@ -130,6 +130,16 @@ it("closes it too when the folder was opened through a symlink", async () => {
   expect(shown()).not.toContain(tabs[1].id);
 }, 30_000);
 
+it("joins the strip once the folder's symlink is known", async () => {
+  const link = "/tmp/link";
+  localStorage.removeItem("monocode.recentProjects");
+  rememberProject(link);
+  const { tabs } = await open(link);
+  railFolders.set(remoteProjectKey("mac", project), link);
+  await press("]", { shiftKey: true });
+  expect(shown()).toEqual([tabs[0].id, tabs[1].id]);
+}, 30_000);
+
 it("steps between a phone chat and a Mac chat inside one tab", async () => {
   const { tabs, phone, mac } = await open();
   // With only the phone chat's tab open, no tab may be added or switched to.
