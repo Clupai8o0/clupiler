@@ -468,6 +468,7 @@ class FakePhoneModel(
 
     override fun unpair()
     {
+        skipSetup()
         picks.clear()
         drafts.clear()
         deleteContents(demoImages)
@@ -625,6 +626,20 @@ class FakePhoneModel(
     private var under: Screen? = null
 
     override val feed = MutableStateFlow(demoFeed(now))
+    override val setupGuide = MutableStateFlow<SetupGuide?>(null)
+
+    override fun showSetup()
+    {
+        setupGuide.value = feed.value.connectedGuide()
+    }
+
+    override fun skipSetup()
+    {
+        setupGuide.value = null
+    }
+
+    override fun openStarter(starter: SetupStarter) = fillStarter(starter)
+
     private val _search = MutableStateFlow(ChatSearch())
     override val search = _search.asStateFlow()
 
@@ -705,6 +720,9 @@ class FakePhoneModel(
                 pinned = before.pinned.filterNot(::belongs),
                 earlier = before.earlier.filterNot(::belongs),
             )
+        }
+        if (setupGuide.value != null) {
+            showSetup()
         }
         searchChats(search.value.query)
     }
@@ -795,7 +813,7 @@ class FakePhoneModel(
     {
         val firstClaudeId = sampleCatalog.models["claude"]!!.first().id
         _newSession.value = NewSessionState(
-            draftKey = "new-chat",
+            draftKey = NEW_CHAT,
             project = project,
             catalog = sampleCatalog,
             harnesses = listOf("claude", "codex", "opencode"),
@@ -859,6 +877,7 @@ class FakePhoneModel(
             draft.complete()
         }
         _newSession.value = null
+        skipSetup()
         under = _screen.value
         _screen.value = Screen.Chat(
             projectId = summary.projectId,

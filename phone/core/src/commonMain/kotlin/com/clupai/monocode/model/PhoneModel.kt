@@ -59,6 +59,11 @@ interface PhoneModel
 
     /** Every machine's chats and projects. Stays empty on a phone that shows one machine at a time. */
     val feed: StateFlow<Feed>
+    val setupGuide: StateFlow<SetupGuide?>
+    fun skipSetup()
+    fun showSetup()
+    fun openStarter(starter: SetupStarter)
+
     val search: StateFlow<ChatSearch>
     fun searchChats(query: String)
     fun renameChat(chat: FeedChat, title: String)

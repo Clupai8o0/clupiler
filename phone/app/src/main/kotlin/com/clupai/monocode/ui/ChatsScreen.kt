@@ -97,6 +97,12 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
 {
     val model = ui.model
     val feed by model.feed.collectAsState()
+    val setup by model.setupGuide.collectAsState()
+    val guide = setup
+    if (guide?.connected != null) {
+        SetupGuidePage(ui, guide, machineNotes(feed.machines), bottom)
+        return
+    }
     val search by model.search.collectAsState()
     val prompt = rememberChatPrompt(model)
     val now = rememberMinute()
@@ -232,7 +238,7 @@ internal fun machineNotes(machines: List<FeedMachine>): List<String> = buildList
 }.distinct()
 
 @Composable
-private fun NoteCard(text: String, open: () -> Unit)
+internal fun NoteCard(text: String, open: () -> Unit)
 {
     Box(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).fillMaxWidth()

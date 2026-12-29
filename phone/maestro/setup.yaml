@@ -1,0 +1,76 @@
+# Fresh install just paired with ./dev.sh host, with one project and no chats.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- runFlow: open.yaml
+- extendedWaitUntil:
+    visible:
+      id: "setup-guide"
+    timeout: 20000
+- assertVisible: "Done, Connected to .+"
+- assertVisible: "Done, 1 project ready"
+- tapOn:
+    id: "setup-starter-0"
+- assertVisible:
+    id: "new-chat-sheet"
+- assertVisible:
+    id: "new-chat-message"
+    text: "Explain what this project does and how it is laid out\\. Don't change anything\\."
+- tapOn:
+    id: "close"
+    childOf:
+      id: "new-chat-sheet"
+- tapOn:
+    id: "setup-starter-1"
+- extendedWaitUntil:
+    visible:
+      id: "new-chat-model"
+    timeout: 20000
+- assertVisible:
+    id: "new-chat-message"
+    text: "Look for one small bug or rough edge worth fixing\\. Tell me what you found before you change anything\\."
+# A real folder can also be named proj. Pick the dev host's fake agent before starting.
+- assertVisible: "Project: proj"
+- tapOn:
+    id: "new-chat-model"
+- tapOn:
+    id: "harness-codex"
+- tapOn:
+    id: "model-codex:fake-codex"
+- tapOn:
+    id: "close"
+    childOf:
+      id: "model-sheet"
+- extendedWaitUntil:
+    visible: "Model: Fake Codex.*"
+    timeout: 5000
+- tapOn:
+    id: "new-chat-start"
+- extendedWaitUntil:
+    visible:
+      id: "composer"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Look for one small bug or rough edge worth fixing\\. Tell me what you found before you change anything\\."
+    timeout: 15000
+- tapOn:
+    id: "back"
+- extendedWaitUntil:
+    visible:
+      id: "chat-row-.*"
+    timeout: 10000
+- assertVisible:
+    id: "chats-list"
+- assertNotVisible:
+    id: "setup-guide"
+- tapOn:
+    id: "tab-more"
+- tapOn:
+    id: "setup-show"
+- assertVisible:
+    id: "setup-guide"
+- tapOn:
+    id: "setup-skip"
+- assertVisible:
+    id: "chats-list"
+- assertNotVisible:
+    id: "setup-guide"

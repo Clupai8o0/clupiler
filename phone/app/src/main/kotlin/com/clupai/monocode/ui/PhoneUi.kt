@@ -136,6 +136,7 @@ class PhoneUi(
     folder: OpenFolder? = null,
     terminal: ShellPlace? = null,
     play: OpenPlay? = null,
+    projectFromSetup: Boolean = false,
 )
 {
     var tab by mutableStateOf(tab)
@@ -148,6 +149,8 @@ class PhoneUi(
     var addingMachine by mutableStateOf(addingMachine)
     /** The page that puts a project on a machine is up. */
     var addingProject by mutableStateOf(addingProject)
+        private set
+    internal var projectFromSetup = addingProject && projectFromSetup
         private set
     /** The changes and files a chat works on, open over that chat. */
     var folder by mutableStateOf(folder)
@@ -171,7 +174,7 @@ class PhoneUi(
     internal fun prepareForAlert()
     {
         addingMachine = false
-        addingProject = false
+        dismissProject()
         machinesOpen = false
         coursesOpen = false
         play = null
@@ -191,6 +194,7 @@ class PhoneUi(
             return
         }
         (model as? RealPhoneModel)?.cancelAlert()
+        dismissProject()
         this.tab = tab
         when (tab) {
             HomeTab.Chats -> model.openTab(Screen.Chats)
@@ -238,23 +242,51 @@ class PhoneUi(
         }
     }
 
+    fun showSetup()
+    {
+        model.showSetup()
+        select(HomeTab.Chats)
+    }
+
+    fun addSetupProject()
+    {
+        if (model.screen.value == Screen.Chats && tab == HomeTab.Chats) {
+            select(HomeTab.Projects)
+            addProject()
+            projectFromSetup = addingProject
+        }
+    }
+
     fun addProject()
     {
         if (model.screen.value == Screen.Projects) {
+            projectFromSetup = false
             addingProject = true
         }
     }
 
-    fun closeNewProject()
+    private fun dismissProject()
     {
         addingProject = false
+        projectFromSetup = false
     }
 
-    /** The project is on its machine: its page takes the place of the one that asked for it. */
+    fun closeNewProject()
+    {
+        if (projectFromSetup) {
+            select(HomeTab.Chats)
+        } else {
+            dismissProject()
+        }
+    }
+
     fun added(project: FeedProject)
     {
-        if (addingProject) {
-            addingProject = false
+        if (projectFromSetup) {
+            closeNewProject()
+            model.refresh()
+        } else if (addingProject) {
+            dismissProject()
             open(project)
         }
     }
@@ -317,14 +349,14 @@ class PhoneUi(
                 machinesOpen = false
                 coursesOpen = false
                 addingMachine = false
-                addingProject = false
+                dismissProject()
                 project = null
             }
             Screen.Chats, Screen.Projects -> {
                 coursesOpen = false
                 if (screen == Screen.Chats) {
                     // The page lies over Projects. An app that was closed for memory comes back on Chats without it.
-                    addingProject = false
+                    dismissProject()
                 }
                 if (tab != HomeTab.More) {
                     tab = if (screen == Screen.Chats) HomeTab.Chats else HomeTab.Projects
@@ -335,7 +367,7 @@ class PhoneUi(
                 // A chat can open from a link or a new chat while one of these is up.
                 machinesOpen = false
                 coursesOpen = false
-                addingProject = false
+                dismissProject()
             }
         }
     }
@@ -353,7 +385,7 @@ class PhoneUi(
                     addingMachine = false
                 }
             }
-            addingProject -> addingProject = false
+            addingProject -> closeNewProject()
             model.newSession.value != null -> model.closeNewSession()
             terminal != null -> terminal = null
             folder != null -> folder = null
@@ -407,19 +439,18 @@ internal fun OpenPlay?.saved(): String? = this?.let { it.game?.id.orEmpty() }
 internal fun playFrom(saved: String?): OpenPlay? =
     saved?.let { id -> OpenPlay(GAMES.firstOrNull { it.id == id }) }
 
+internal fun PhoneUi.saved(): List<Any?> =
+    listOf(tab.name, machinesOpen, coursesOpen, addingMachine, addingProject, folder.saved(), terminal.saved(),
+        play.saved(), projectFromSetup)
+
+internal fun phoneUiFrom(model: PhoneModel, saved: List<Any?>): PhoneUi =
+    PhoneUi(model, HomeTab.valueOf(saved[0] as String), saved[1] as Boolean, saved[2] as Boolean, saved[3] as Boolean,
+        // A cold start lands on Chats, without the project page or its return path.
+        saved[4] as Boolean && model.screen.value == Screen.Projects, folderFrom(saved[5] as List<Any?>),
+        terminalFrom(saved[6] as List<Any?>), playFrom(saved.getOrNull(7) as String?), saved.getOrNull(8) == true)
+
 @Composable
 fun rememberPhoneUi(model: PhoneModel): PhoneUi = rememberSaveable(
     model,
-    saver = listSaver<PhoneUi, Any?>(
-        save = {
-            listOf(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine, it.addingProject, it.folder.saved(),
-                it.terminal.saved(), it.play.saved())
-        },
-        restore = {
-            PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
-                // An app that was closed for memory comes back on Chats, where this page doesn't belong.
-                it[4] as Boolean && model.screen.value == Screen.Projects, folderFrom(it[5] as List<Any?>),
-                terminalFrom(it[6] as List<Any?>), playFrom(it.getOrNull(7) as String?))
-        },
-    ),
+    saver = listSaver<PhoneUi, Any?>(save = { it.saved() }, restore = { phoneUiFrom(model, it) }),
 ) { PhoneUi(model) }

@@ -31,7 +31,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -122,7 +121,9 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
 {
     val feed by model.feed.collectAsState()
     val haptics = LocalHapticFeedback.current
-    var text by rememberSaveable(state.draftKey) { mutableStateOf(model.draft(state.draftKey)) }
+    // The sheet can reopen with another starter before its closing slide finishes.
+    val saved = model.draft(state.draftKey)
+    var text by remember(state.draftKey, saved) { mutableStateOf(saved) }
     val draft = model.attachments(state.draftKey)
     val files by draft.state.collectAsState()
     var pickingModel by remember { mutableStateOf(false) }

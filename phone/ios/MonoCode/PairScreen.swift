@@ -16,11 +16,16 @@ struct PairScreen: View {
     @LocalState private var scanning = false
     @LocalState private var scanned: String?
     @LocalState private var manual = false
+    @LocalState private var firstRun: Bool?
     @LocalState private var address = ""
     @LocalState private var token = ""
     @LocalState private var name = "Phone"
     @LocalState private var revealToken = false
     @FocusState private var focus: Field?
+
+    private var setup: Bool {
+        !adding && (firstRun ?? (state.setupGuide != nil))
+    }
 
     private var baseURL: String {
         var result = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -86,10 +91,14 @@ struct PairScreen: View {
                             .accessibilityIdentifier("pair-close")
                     }
                 }
-                Text(adding ? "Connect another machine" : "Connect a machine")
+                Text(setup ? "Set up Clupiler" : adding ? "Connect another machine" : "Connect a machine")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("pair-needed")
+                if setup {
+                    SetupIntro()
+                    SetupHeading(title: "Connect your computer")
+                }
                 if manual {
                     addressForm
                 } else {
@@ -103,6 +112,10 @@ struct PairScreen: View {
                 .foregroundStyle(Mono.textMuted)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityIdentifier("pair-manual")
+                if setup {
+                    SetupHeading(title: "Open a project", muted: true)
+                    SetupHeading(title: "Send a first message", muted: true)
+                }
             }
             .font(.subheadline)
             .padding(.horizontal, 20)
@@ -110,6 +123,8 @@ struct PairScreen: View {
             .padding(.bottom, 16)
         }
         .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier(setup ? "setup-guide" : "pair")
+        .onAppear { if firstRun == nil { firstRun = setup } }
         .background(Mono.background)
         .foregroundStyle(Mono.text)
         .fullScreenCover(isPresented: $scanning, onDismiss: useScanned) {
@@ -157,6 +172,16 @@ struct PairScreen: View {
         Text("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run \(code("monocode-host connect")).")
             .lineSpacing(2)
             .foregroundStyle(Mono.textMuted)
+        if setup, let site = URL(string: "https://clupiler.clupai.com") {
+            SwiftUI.Link(destination: site) {
+                Text("No Clupiler on your computer yet? Get it at clupiler.clupai.com")
+                    .foregroundStyle(Mono.textMuted)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("setup-get")
+        }
         if CodeScanner.isSupported {
             Button("Scan the code", action: scan)
                 .buttonStyle(PrimaryButtonStyle())

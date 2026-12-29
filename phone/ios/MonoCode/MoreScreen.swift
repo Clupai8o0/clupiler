@@ -33,6 +33,11 @@ struct MoreScreen: View {
                 alertsRow
                     .padding(.horizontal, 20)
                     .padding(.top, 24)
+                if state.setupGuide == nil {
+                    setupRow
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                }
                 shortcuts
                     .padding(.horizontal, 16)
                     .padding(.top, 24)
@@ -42,6 +47,30 @@ struct MoreScreen: View {
         .scrollIndicators(.hidden)
         .refreshable { [state] in await state.refresh() }
         .accessibilityIdentifier("more-list")
+    }
+
+    private var setupRow: some View {
+        Button(action: state.showSetup) {
+            HStack(spacing: 14) {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 21))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Setup guide").font(.headline)
+                    Text("Show it again").font(.subheadline).foregroundStyle(Mono.textMuted)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .foregroundStyle(Mono.textMuted)
+                    .accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(Mono.text)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChatButtonStyle())
+        .accessibilityIdentifier("setup-show")
     }
 
     private var alertsRow: some View {

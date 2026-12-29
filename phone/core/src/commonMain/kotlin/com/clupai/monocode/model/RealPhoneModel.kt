@@ -174,6 +174,21 @@ class RealPhoneModel(
         null
     }
     override val feed: StateFlow<Feed> = board?.state ?: MutableStateFlow(Feed())
+    private val setup: SetupProgress?
+    override val setupGuide: StateFlow<SetupGuide?>
+
+    override fun skipSetup()
+    {
+        setup?.finish()
+    }
+
+    override fun showSetup()
+    {
+        setup?.show(feed.value)
+    }
+
+    override fun openStarter(starter: SetupStarter) = fillStarter(starter)
+
     val canSendAlerts = alerts.canSend
     val alertsEnabled: Boolean get() = alerts.enabled
     fun watchAlerts() = alerts.watch()
@@ -379,6 +394,9 @@ class RealPhoneModel(
             screen.value = home
         }
         showMachines()
+        setup = if (board == null) null else SetupProgress(prefs, saved != null)
+        setup?.read(feed.value)
+        setupGuide = setup?.guide ?: MutableStateFlow(null)
         val savedIds = kept
         oldFilesRemoved = scope.launch(cacheThread) {
             for (id in savedIds) {
@@ -388,6 +406,7 @@ class RealPhoneModel(
         if (board != null) {
             scope.launch {
                 board.state.collect {
+                    setup?.read(it)
                     alerts.keep(it.machines)
                     val first = projects.value == null
                     projects.value = board.projects(cacheId)
@@ -924,6 +943,7 @@ class RealPhoneModel(
             notice.value = "Couldn't remove the pairing."
             return
         }
+        setup?.afterClear()
         gone?.let { alerts.leave(it.id, it.pairing) }
         dropNewSession()
         unanswered.clear()
@@ -1483,7 +1503,9 @@ class RealPhoneModel(
         if (board == null || newSession.value?.starting == true) {
             return
         }
-        if (project == null && feed.value.machines.any { !it.loaded && it.link == Link.Connecting }) {
+        // Setup offers starters as soon as one machine has a project.
+        if (project == null && setupGuide.value?.projects == null &&
+            feed.value.machines.any { !it.loaded && it.link == Link.Connecting }) {
             notice.value = "Projects are still loading."
             return
         }
@@ -1717,6 +1739,7 @@ class RealPhoneModel(
             stopLoops()
             session.value = null
             screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
+            setup?.finish()
             startLoops()
             if (message.isNotEmpty() || hasFiles) {
                 send(message)
@@ -2049,8 +2072,6 @@ class RealPhoneModel(
     {
         /** Folder name used while unpaired; nothing is written there. */
         const val NO_CACHE = "none"
-        /** The draft key of a sheet that can move between projects. */
-        const val NEW_CHAT = "new-chat"
         const val ICONS = "icons"
     }
 }

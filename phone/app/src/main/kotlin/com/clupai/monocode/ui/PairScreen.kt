@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -83,6 +84,8 @@ private fun scan(context: Context, model: PhoneModel)
 internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
 {
     val busy by model.pairingBusy.collectAsState()
+    // Keep the heading still while the page fades away after pairing.
+    val setup = remember(model, close == null) { close == null && model.setupGuide.value != null }
     var manual by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
@@ -103,6 +106,7 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
 
     Box(
         Modifier.fillMaxSize().background(Mono.Background)
+            .then(if (setup) Modifier.testTag("setup-guide") else Modifier)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -118,14 +122,22 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
                 }
             }
             Text(
-                if (close == null) "Connect a machine" else "Connect another machine",
+                when {
+                    setup -> "Set up Clupiler"
+                    close == null -> "Connect a machine"
+                    else -> "Connect another machine"
+                },
                 Modifier.testTag("pair-needed").semantics { heading() },
                 style = Type.Title2.semibold,
             )
+            if (setup) {
+                SetupIntro()
+                SetupHeading("Connect your computer")
+            }
             if (manual) {
                 AddressForm(model, busy)
             } else {
-                CodeForm(model, busy)
+                CodeForm(model, busy, setup)
             }
             TextTap(
                 if (manual) "Use a code instead" else "Use an address and a token",
@@ -136,6 +148,10 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
                 Modifier.fillMaxWidth().testTag("pair-manual"),
                 Mono.TextMuted,
             )
+            if (setup) {
+                SetupHeading("Open a project", muted = true)
+                SetupHeading("Send a first message", muted = true)
+            }
         }
     }
 }
@@ -154,7 +170,7 @@ private fun AppMark()
 }
 
 @Composable
-private fun CodeForm(model: PhoneModel, busy: Boolean)
+private fun CodeForm(model: PhoneModel, busy: Boolean, setup: Boolean)
 {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -172,6 +188,14 @@ private fun CodeForm(model: PhoneModel, busy: Boolean)
 
     Help("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run ",
         "monocode-host connect", ".")
+    if (setup) {
+        val browser = LocalUriHandler.current
+        Hint("No Clupiler on your computer yet? Get it at clupiler.clupai.com",
+            Modifier.fillMaxWidth().testTag("setup-get").tap {
+                runCatching { browser.openUri("https://clupiler.clupai.com") }
+                    .onFailure { model.showNotice("Couldn't open the browser.") }
+            }.heightIn(min = 48.dp).padding(vertical = 8.dp), style = Type.Subheadline)
+    }
     PrimaryButton("Scan the code", !busy, {
         focus.clearFocus()
         model.dismissNotice()

@@ -56,6 +56,7 @@ final class AppState: ObservableObject {
     let search: ChatSearchState
     let projectImages = ProjectImages()
     @Published private(set) var screen: any Screen
+    @Published private(set) var setupGuide: SetupGuide?
     @Published private(set) var projects: [HostProject]?
     @Published private(set) var sessions: [SessionSummary]?
     @Published private(set) var hostName: String
@@ -144,6 +145,7 @@ final class AppState: ObservableObject {
         board = FeedState(model.feed.value)
         search = ChatSearchState(model.search.value)
         screen = model.screen.value
+        setupGuide = model.setupGuide.value
         projects = model.projects.value
         hostName = model.host.value?.name.nonBlank ?? "Clupiler"
         machines = model.machines.value
@@ -159,6 +161,7 @@ final class AppState: ObservableObject {
         if let list = screen as? ScreenSessions { project = known(list.project) }
 
         observe(model.screen) { $0.show($1) }
+        observe(model.setupGuide) { $0.setupGuide = $1 }
         collectors.append(Task { [projectImages] in
             for await icons in model.icons {
                 await projectImages.update(icons)
@@ -282,6 +285,13 @@ final class AppState: ObservableObject {
         }
     }
 
+    func showSetup()
+    {
+        model.showSetup()
+        setupGuide = model.setupGuide.value
+        select(.chats)
+    }
+
     func prepareForAlert()
     {
         // While its chat is still the open one.
@@ -322,8 +332,11 @@ final class AppState: ObservableObject {
     /// The sheet has to be gone before its project can open.
     func added(_ project: FeedProject)
     {
-        newProject = project
+        guard addingProject else { return }
+        // Setup opens the same sheet over Chats and stays there for the first message.
+        newProject = tab == .projects ? project : nil
         addingProject = false
+        if tab == .chats { model.refresh() }
     }
 
     func openAdded()

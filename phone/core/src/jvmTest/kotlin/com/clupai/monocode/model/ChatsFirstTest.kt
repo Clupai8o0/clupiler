@@ -97,7 +97,7 @@ class ChatsFirstTest
         override fun clear() = saved.clear()
     }
 
-    private class Machine(val name: String) : AutoCloseable
+    internal class Machine(val name: String) : AutoCloseable
     {
         @Volatile var rows = emptyList<ChatRow>()
         @Volatile var revision = 1L

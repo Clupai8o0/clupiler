@@ -72,6 +72,7 @@ internal fun machineActivity(machine: FeedMachine, feed: Feed): String
 fun MoreScreen(ui: PhoneUi, bottom: Dp)
 {
     val feed by ui.model.feed.collectAsState()
+    val setup by ui.model.setupGuide.collectAsState()
     val recall by ui.model.recall.collectAsState()
     Refreshable(ui.model, Modifier.fillMaxSize()) {
         LazyVerticalGrid(
@@ -95,6 +96,23 @@ fun MoreScreen(ui: PhoneUi, bottom: Dp)
                 }
             }
             item("alerts", span = { GridItemSpan(maxLineSpan) }) { AlertsRow(ui.model is RealPhoneModel) }
+            if (setup == null) {
+                item("setup", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        Modifier.fillMaxWidth().testTag("setup-show").tap(onClick = ui::showSetup)
+                            .heightIn(min = 52.dp).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        MonoIcon(R.drawable.ic_page, 22.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Setup guide", style = Type.Headline)
+                            Hint("Show it again")
+                        }
+                        MonoIcon(R.drawable.ic_forward, 20.dp)
+                    }
+                }
+            }
             item("learn", span = { GridItemSpan(maxLineSpan) }) {
                 CardPair(Modifier.padding(top = 8.dp), first = { modifier ->
                     MoreCard("Learn", dueText(recall), ui.model::openRecall, modifier.testTag("recall")) {
