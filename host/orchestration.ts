@@ -16,10 +16,11 @@ import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
 import { accountEnv, listAccounts } from "./accounts";
+import { worktreeProject } from "./access";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
 import { buildRunModelRoles } from "../src/features/orchestration/model/runModelRoles";
-import { CLIENT_HARNESSES } from "../src/features/orchestration/model/modelRoles";
+import { CLIENT_HARNESSES, clientHarnessError } from "../src/features/orchestration/model/modelRoles";
 import { freshReading, meterCandidate, parseRoutingSettings } from "../src/features/orchestration/model/routingPolicy";
 import { pickAccount } from "../src/features/providers/model/accountPick";
 import {
@@ -135,8 +136,9 @@ function canonicalPath(path: string): string {
 }
 
 function clientWorkspace(policy: OperatorPolicy, project: string, checkout: string): boolean {
-  return operatorProjectClientSync(policy, project, canonicalPath) ||
-    (checkout !== project && operatorProjectClientSync(policy, checkout, canonicalPath));
+  // A client's worktree can sit anywhere, and be opened as a project of its own.
+  const paths = [project, checkout].flatMap((path) => [path, worktreeProject(path) ?? path]);
+  return [...new Set(paths)].some((path) => operatorProjectClientSync(policy, path, canonicalPath));
 }
 
 export type EngineControlOptions = {
@@ -189,7 +191,9 @@ export class EngineOrchestrationHost implements OrchestrationHost {
     }, signal);
   }
   taskDiff(...args: Parameters<NonNullable<OrchestrationHost["taskDiff"]>>) { return this.worktrees.diff(...args); }
-  runReview(run: Parameters<NonNullable<OrchestrationHost["runReview"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runReview"]>>[1], reviewer: Parameters<NonNullable<OrchestrationHost["runReview"]>>[2], prompt: string, signal: AbortSignal) {
+  async runReview(run: Parameters<NonNullable<OrchestrationHost["runReview"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runReview"]>>[1], reviewer: Parameters<NonNullable<OrchestrationHost["runReview"]>>[2], prompt: string, signal: AbortSignal) {
+    // The project can become a client's while an earlier reviewer is still reading.
+    this.control.checkClientHarness(reviewer.harness, orchestrationProjectCwd(run), orchestrationCheckoutCwd(run));
     const usage = this.control.modelUsage(orchestrationProjectCwd(run), this.control.policy.read());
     return this.engine.runTextPrompt(reviewer.harness, {
       providerAccountId: usage.accountFor(reviewer.harness),
@@ -202,10 +206,7 @@ export class EngineOrchestrationHost implements OrchestrationHost {
       throw new Error("Host is stopping");
     }
     // Retained tasks can predate the current project policy.
-    if (!CLIENT_HARNESSES.includes(task.harness) &&
-      clientWorkspace(this.control.policy.read(), orchestrationProjectCwd(run), orchestrationCheckoutCwd(run))) {
-      throw new Error(`Harness "${task.harness}" is not allowed in a client project.`);
-    }
+    this.control.checkClientHarness(task.harness, orchestrationProjectCwd(run), orchestrationCheckoutCwd(run));
     const prepared = await this.worktrees.prepare(run, task);
     const lead = this.engine.session(run.leadId)!;
     const inherited = task.harness === lead.session.harness ? lead.accountId : undefined;
@@ -253,6 +254,13 @@ export class EngineOrchestrationHost implements OrchestrationHost {
 }
 
 export class EngineControl {
+  /** A client project's work goes to Claude and Codex only, whoever started the chat. */
+  checkClientHarness(harness: HarnessId, project: string, checkout: string) {
+    if (!CLIENT_HARNESSES.includes(harness) && clientWorkspace(this.policy.read(), project, checkout)) {
+      throw new Error(clientHarnessError(harness));
+    }
+  }
+
   /** Explicit and resumed logins can bypass Auto and its quota snapshot. */
   checkClientSeat(harness: string, id: string | undefined, projectId: string) {
     if (harness !== "codex" || !id || id === "default") return;
@@ -354,16 +362,14 @@ export class EngineControl {
     const value = this.engine.session(id)!;
     this.checkClientSeat(value.session.harness, value.session.providerAccountId ?? value.accountId, value.projectId);
     const run = this.orchestrator.run(id);
-    const client = (value.orchestrate || value.session.lead) &&
-      clientWorkspace(this.policy.read(), this.engine.store.project(value.projectId).cwd, value.session.cwd);
-    if (client && !CLIENT_HARNESSES.includes(value.session.harness)) {
-      throw new Error(`Harness "${value.session.harness}" is not allowed in a client project.`);
-    }
+    const project = this.engine.store.project(value.projectId).cwd;
+    this.checkClientHarness(value.session.harness, project, value.session.cwd);
     // A new owner-authenticated send is an explicit resume; boot alone never replays work.
     if (value.orchestrate && (!run || (run.status === "paused" && ownerSend))) {
       this.startingLeads.add(id);
       try {
         const requested = value.orchestrate.allowedHarnesses ?? this.available;
+        const client = clientWorkspace(this.policy.read(), project, value.session.cwd);
         const allowed = client ? requested.filter((harness) => CLIENT_HARNESSES.includes(harness)) : requested;
         await this.orchestrator.start(id, allowed, value.orchestrate.maxWorkers ?? 3);
       } finally {

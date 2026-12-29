@@ -6,6 +6,7 @@ import type {
 } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { transferProviderSession } from "./child";
+import { checkProjectWall } from "./projectWall";
 import { TurnNotReadyError } from "./types";
 import type { GeneratedSessionTitle } from "../../../features/sessions/model/sessionTitle";
 import type { PrContent } from "../../../features/source-control/model/gitText";
@@ -166,6 +167,28 @@ const sessionOperationTails = new Map<string, Promise<void>>();
 const sessionSteerTails = new Map<string, Promise<void>>();
 const activeTurnSessions = new Set<string>();
 
+/** The send or compaction each chat is on, from before its checks until it ends. */
+type SessionTurn = { stopped: boolean };
+const sessionTurns = new Map<string, SessionTurn>();
+
+/** Lets a Stop land while a turn is still being checked and has no child to stop. */
+async function withSessionTurn(sessionId: string, run: (turn: SessionTurn) => Promise<void>): Promise<void> {
+  const turn: SessionTurn = { stopped: false };
+  sessionTurns.set(sessionId, turn);
+  try {
+    await run(turn);
+  } finally {
+    sessionTurns.delete(sessionId);
+  }
+}
+
+function stopStartingTurn(sessionId: string): void {
+  const turn = sessionTurns.get(sessionId);
+  if (turn) {
+    turn.stopped = true;
+  }
+}
+
 function queueSessionOperation<T>(
   sessionId: string,
   operation: () => Promise<T>,
@@ -296,12 +319,14 @@ export function listHarnesses(): HarnessAdapter[] {
 }
 
 export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
-  return queueSessionOperation(input.sessionId, async () => {
+  return queueSessionOperation(input.sessionId, () => withSessionTurn(input.sessionId, async (turn) => {
     if (input.signal?.aborted) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);
     }
+    await checkProjectWall(input.harness, input.cwd, input.sessionId);
+    if (turn.stopped || input.signal?.aborted) return;
     cancelIdlePark(input.sessionId);
     const controlled = typeof isTauri === "function" && isTauri();
     if (controlled)
@@ -315,6 +340,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
     sessionSteerTails.delete(input.sessionId);
     activeTurnSessions.add(input.sessionId);
     try {
+      if (turn.stopped) return;
       await adapter.sendTurn({
         ...input,
         onAccepted: () => {
@@ -328,7 +354,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
         await invoke("control_turn_finished", { sessionId: input.sessionId });
       scheduleIdlePark(input.harness, input.sessionId);
     }
-  });
+  }));
 }
 
 export function canCompactHarnessContext(id: HarnessId): boolean {
@@ -339,7 +365,7 @@ export function canCompactHarnessContext(id: HarnessId): boolean {
 export function compactHarnessContext(
   input: CompactContextInput & { harness: HarnessId },
 ): Promise<void> {
-  return queueSessionOperation(input.sessionId, async () => {
+  return queueSessionOperation(input.sessionId, () => withSessionTurn(input.sessionId, async (turn) => {
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);
@@ -347,13 +373,15 @@ export function compactHarnessContext(
     if (!adapter.compactContext) {
       throw new Error(`${input.harness} does not support manual compaction`);
     }
+    await checkProjectWall(input.harness, input.cwd, input.sessionId);
+    if (turn.stopped) return;
     cancelIdlePark(input.sessionId);
     try {
       await adapter.compactContext(input);
     } finally {
       scheduleIdlePark(input.harness, input.sessionId);
     }
-  });
+  }));
 }
 
 export function canSteerHarness(id: HarnessId): boolean {
@@ -396,6 +424,12 @@ export function steerHarnessTurn(
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);
     }
+    const turn = sessionTurns.get(input.sessionId);
+    await checkProjectWall(input.harness, input.cwd, input.sessionId);
+    // The turn this message was for can end during the check, and the next one start.
+    if (sessionTurns.get(input.sessionId) !== turn || (canSend && !canSend())) {
+      throw new TurnNotReadyError("The original turn has ended");
+    }
     cancelIdlePark(input.sessionId);
     await adapter.steerTurn(input);
   });
@@ -407,6 +441,7 @@ export async function cancelHarnessTurn(
 ): Promise<void> {
   const adapter = getHarness(harness);
   if (!adapter?.live) return;
+  stopStartingTurn(sessionId);
   cancelIdlePark(sessionId);
   await adapter.cancelTurn(sessionId);
   scheduleIdlePark(harness, sessionId);
@@ -481,6 +516,7 @@ export async function forgetHarnessSession(
   harness: HarnessId,
   sessionId: string,
 ): Promise<void> {
+  stopStartingTurn(sessionId);
   cancelIdlePark(sessionId);
   const adapter = getHarness(harness);
   if (!adapter) return;
@@ -588,6 +624,7 @@ export async function generateHarnessTitle(
 ): Promise<GeneratedSessionTitle | null> {
   const adapter = getHarness(harness);
   if (!adapter?.generateTitle) return null;
+  await checkProjectWall(harness, input.cwd, input.sessionId);
   return adapter.generateTitle(input);
 }
 
@@ -601,6 +638,7 @@ export async function generateHarnessCommitMessage(
   if (!adapter.generateCommitMessage) {
     throw new Error(`${harness} does not support commit message generation`);
   }
+  await checkProjectWall(harness, cwd);
   signal?.throwIfAborted();
   return paths === undefined
     ? adapter.generateCommitMessage(cwd, signal)
@@ -613,6 +651,7 @@ export async function generateHarnessPrContent(
 ): Promise<(PrContent & { base: string; head: string }) | null> {
   const adapter = getHarness(harness);
   if (!adapter?.generatePrContent) return null;
+  await checkProjectWall(harness, cwd);
   return adapter.generatePrContent(cwd);
 }
 
@@ -623,6 +662,7 @@ export async function generateHarnessBranchName(
 ): Promise<string | null> {
   const adapter = getHarness(harness);
   if (!adapter?.generateBranchName) return null;
+  await checkProjectWall(harness, cwd);
   return adapter.generateBranchName(cwd, message);
 }
 
@@ -682,6 +722,10 @@ export async function runHarnessTextPrompt(
   }
 
   const signal = input.signal;
+  if (signal?.aborted) {
+    throw cancelledTextPrompt();
+  }
+  await checkProjectWall(input.harness, input.cwd);
   if (signal?.aborted) {
     throw cancelledTextPrompt();
   }

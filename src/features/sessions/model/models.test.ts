@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { registerProjectWall } from "../../../integrations/harness/core/projectWall";
 import { newSession, type HarnessId } from "./session";
 import {
   MODELS,
@@ -343,6 +344,19 @@ describe("provider defaults", () => {
       harness: "claude",
       model: "claude:opus-5",
     });
+  });
+
+  it("starts a client project's chats on a provider its wall lets in", () => {
+    const unregister = registerProjectWall({
+      check: async () => {},
+      blocks: (harness, cwd) => cwd === "/clients/acme" && harness !== "claude" && harness !== "codex",
+    });
+    try {
+      expect(["claude", "codex"]).toContain(firstEnabledHarness("/clients/acme", "cursor"));
+      expect(firstEnabledHarness("/repo/a", "cursor")).toBe("cursor");
+    } finally {
+      unregister();
+    }
   });
 
   it("keeps a provider the project still allows", () => {

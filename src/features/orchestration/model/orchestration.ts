@@ -6,6 +6,7 @@ import { pendingApprovalForSession } from "../../notifications/model/approvalToa
 import { checkCompletedTask, taskCheckSummary, type VerifyOutcome } from "./orchestrationVerify";
 import {
   CLIENT_HARNESSES,
+  clientHarnessError,
   pickForRole,
   rolePickNote,
   WORKER_ROLES,
@@ -1529,7 +1530,7 @@ export class Orchestrator {
 
   private async checkProjectHarness(run: OrchestrationRun, harness: HarnessId) {
     if (!CLIENT_HARNESSES.includes(harness) && (await this.host?.modelRoles?.(run))?.availability.client)
-      throw new Error(`Harness "${harness}" is not allowed in a client project.`);
+      throw new Error(clientHarnessError(harness));
   }
 
   /** Slot 8b: the worker for `role`, with the rows skipped on the way. */

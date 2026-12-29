@@ -1077,6 +1077,7 @@ export class HostEngine {
         }
         accountEnv(this.store.directory, command.harness, command.accountId);
         this.control.checkClientSeat(command.harness, command.accountId, project.id);
+        this.control.checkClientHarness(command.harness, project.cwd, cwd);
         this.store.adoptProject(project.id);
         const now = Date.now();
         value = {
@@ -1231,8 +1232,9 @@ export class HostEngine {
             // Choosing a message releases a held queue once this turn ends well.
             value = { ...value, session: active ? { ...session, queueStatus: "active", queueStopped: undefined } : session };
           } else {
-            // This message joins the running turn, so it skips beforeTurn's check.
+            // This message joins the running turn, so it skips beforeTurn's checks.
             this.control.checkClientSeat(value.session.harness, value.session.providerAccountId ?? value.accountId, value.projectId);
+            this.control.checkClientHarness(value.session.harness, this.store.project(value.projectId).cwd, value.session.cwd);
             value = { ...value, unconfirmedSteers: [...(value.unconfirmedSteers ?? []), messageId] };
             effect = saved => this.steer(active, saved, provider, message);
           }

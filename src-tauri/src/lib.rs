@@ -442,6 +442,7 @@ pub fn run() {
             operator_policy::operator_policy_load,
             operator_policy::operator_policy_save,
             operator_policy::operator_path_canonical,
+            operator_policy::operator_worktree_project,
             operator_policy::operator_verify_run,
             operator_policy::operator_verify_cancel,
             learn_exercise::learn_exercise_open,

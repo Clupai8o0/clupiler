@@ -103,6 +103,50 @@ pub fn operator_path_canonical(path: String) -> String {
     canonical(&path)
 }
 
+/// The project a linked worktree belongs to, or `None` when the folder is not
+/// in one. A client's worktree can sit anywhere, so the wall asks for this. A
+/// link that cannot be read is an error, so it never passes for "no project".
+#[tauri::command]
+pub fn operator_worktree_project(path: String) -> Result<Option<String>, String> {
+    worktree_project(&path)
+}
+
+fn worktree_project(path: &str) -> Result<Option<String>, String> {
+    if path.is_empty() || path.starts_with("remote://") {
+        return Ok(None);
+    }
+    let unread = |file: &Path, error: std::io::Error| format!("Could not read {}: {error}", file.display());
+    let missing = |error: &std::io::Error| {
+        matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+    };
+    for folder in resolve(Path::new(path)).ancestors() {
+        let dot = folder.join(".git");
+        match std::fs::metadata(&dot) {
+            Ok(meta) if meta.is_dir() => return Ok(None),
+            Ok(_) => {}
+            Err(error) if missing(&error) => continue,
+            Err(error) => return Err(unread(&dot, error)),
+        }
+        let link = std::fs::read_to_string(&dot).map_err(|error| unread(&dot, error))?;
+        let Some(target) = link.lines().find_map(|line| line.strip_prefix("gitdir:")) else {
+            return Ok(None);
+        };
+        let home = resolve(&folder.join(target.trim()));
+        let shared = match std::fs::read_to_string(home.join("commondir")) {
+            Ok(common) => resolve(&home.join(common.trim())),
+            // The repository was moved or deleted. The link still names it.
+            Err(error) if missing(&error) => match home.parent() {
+                Some(trees) if trees.ends_with("worktrees") => trees.parent().unwrap_or(trees).to_path_buf(),
+                _ => return Ok(None),
+            },
+            Err(error) => return Err(unread(&home, error)),
+        };
+        let project = if shared.ends_with(".git") { shared.parent().unwrap_or(&shared) } else { &shared };
+        return Ok(Some(project.to_string_lossy().into_owned()));
+    }
+    Ok(None)
+}
+
 fn canonical(path: &str) -> String {
     if path.is_empty() || path.starts_with("remote://") {
         return path.to_string();
@@ -205,6 +249,48 @@ fn save_at(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_worktree_names_the_project_it_belongs_to() {
+        let dir = std::env::temp_dir().join(format!("monocode-worktree-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let ask = |path: &Path| worktree_project(path.to_str().unwrap());
+        let acme = dir.join("clients/acme");
+        let home = acme.join(".git/worktrees/fix");
+        let tree = dir.join("trees/fix");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        std::fs::write(home.join("commondir"), "../..\n").unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", home.display())).unwrap();
+        let project = Some(acme.to_string_lossy().into_owned());
+        assert_eq!(ask(&tree), Ok(project.clone()));
+        assert_eq!(ask(&tree.join("src")), Ok(project.clone()));
+        assert_eq!(ask(&acme), Ok(None));
+
+        // A submodule is a repository of its own.
+        let module = acme.join("lib");
+        std::fs::create_dir_all(acme.join(".git/modules/lib")).unwrap();
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join(".git"), "gitdir: ../.git/modules/lib\n").unwrap();
+        assert_eq!(ask(&module), Ok(None));
+        assert_eq!(worktree_project("remote://host/x"), Ok(None));
+
+        // With the repository gone, its link still says whose work this is.
+        std::fs::remove_dir_all(&acme).unwrap();
+        assert_eq!(ask(&tree), Ok(project));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tree.join(".git"), std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Root reads it anyway.
+            if std::fs::read(tree.join(".git")).is_err() {
+                assert!(ask(&tree).is_err());
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn canonical_resolves_symlinks_and_keeps_unknown_paths() {

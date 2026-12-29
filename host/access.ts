@@ -205,6 +205,23 @@ export function checkout(path: string): Checkout | undefined {
   }
 }
 
+/** The project a linked worktree belongs to, or nothing when `path` is not in one. */
+export function worktreeProject(path: string): string | undefined {
+  const at = checkout(real(path));
+  if (!at?.home || !at.shared) {
+    return undefined;
+  }
+  let { shared } = at;
+  if (shared === at.home) {
+    if (basename(dirname(shared)) !== "worktrees") {
+      return undefined;
+    }
+    // The repository was moved or deleted. The link still names it.
+    shared = dirname(dirname(shared));
+  }
+  return basename(shared) === ".git" ? dirname(shared) : shared;
+}
+
 /** A worktree's own folder says where the repository's is. */
 function sharedBy(home: string): string {
   try {

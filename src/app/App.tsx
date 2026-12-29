@@ -565,6 +565,8 @@ import {
   saveAutoHandoffTried,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
+import { createClientWall } from "../features/agent-app/data/clientWall";
+import { registerProjectWall } from "../integrations/harness/core/projectWall";
 import { registerContinueHost } from "../features/sessions/model/continueHost";
 import {
   isProviderHidden,
@@ -2371,6 +2373,18 @@ function Workspace({
       unsubscribe();
     };
   }, []);
+  useEffect(
+    () =>
+      registerProjectWall(
+        createClientWall({
+          policy: () => operatorPolicyRef.current,
+          place: (cwd, sessionId) =>
+            sessionsRef.current.find((item) => item.id === sessionId) ??
+            sessionsRef.current.find((item) => item.worktreeCwd === cwd),
+        }),
+      ),
+    [],
+  );
   const editedResends = useRef(createEditedResendCoordinator()).current;
   const lastPersisted = useRef(new Map<string, string>());
   const lastBoundProvider = useRef(new Map<string, string>());
@@ -9672,7 +9686,7 @@ function Workspace({
           const branchMessage =
             harnessText || attachments.map((file) => file.name).join(", ");
           void generateHarnessBranchName(
-            pickTextHarness(current.harness),
+            pickTextHarness(current.harness, current.cwd),
             workCwd,
             branchMessage,
           )

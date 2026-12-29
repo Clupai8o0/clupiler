@@ -24,10 +24,19 @@ import {
   watchHarnessSession,
   stopHarnessJob,
   applyHarnessSettings,
+  cancelHarnessTurn,
+  forgetHarnessSession,
   sendHarnessTurn,
   steerHarnessTurn,
+  generateHarnessBranchName,
+  generateHarnessCommitMessage,
+  generateHarnessPrContent,
+  generateHarnessTitle,
   type HarnessAdapter,
 } from "./registry";
+import { registerProjectWall } from "./projectWall";
+import { pickTextHarness } from "./textHarness";
+import { setHarnessAvailability } from "./availabilityState";
 import type { SendTurnInput, SteerTurnInput } from "./types";
 import { registerBuiltinHarnesses } from "./register";
 
@@ -221,11 +230,11 @@ describe("harness registry", () => {
       prompt: "read-only question",
       signal: controller.signal,
     });
+    await vi.waitFor(() => expect(runTextPrompt).toHaveBeenCalledOnce());
 
     controller.abort();
 
     await expect(request).rejects.toThrow("By-the-way request cancelled");
-    expect(runTextPrompt).toHaveBeenCalledOnce();
     expect(stopTextPrompt).not.toHaveBeenCalled();
   });
 
@@ -247,6 +256,7 @@ describe("harness registry", () => {
       prompt: "second",
       signal: second.signal,
     });
+    await vi.waitFor(() => expect(runTextPrompt).toHaveBeenCalledTimes(2));
     first.abort();
     await expect(firstRequest).rejects.toThrow("By-the-way request cancelled");
     expect(stopTextPrompt).not.toHaveBeenCalled();
@@ -603,6 +613,121 @@ describe("harness registry", () => {
       "start:s1",
       "end:s1",
     ]);
+  });
+
+  it("asks the project wall before anything leaves for an agent", async () => {
+    const reached = vi.fn(async () => null as never);
+    registerHarness(stub("cursor", {
+      sendTurn: reached, steerTurn: reached, compactContext: reached, runTextPrompt: reached,
+      generateTitle: reached, generateCommitMessage: reached, generatePrContent: reached, generateBranchName: reached,
+    }));
+    const check = vi.fn(async () => { throw new Error("walled"); });
+    const unregister = registerProjectWall({ check, blocks: () => true });
+    const turn = {
+      harness: "cursor" as const, sessionId: "walled", cwd: "/clients/acme", model: "cursor:auto",
+      runtimeMode: "supervised" as const, text: "Client detail", onEvent: () => undefined,
+    };
+    try {
+      for (const attempt of [
+        () => sendHarnessTurn(turn),
+        () => steerHarnessTurn(turn),
+        () => compactHarnessContext(turn),
+        () => runHarnessTextPrompt({ harness: "cursor", cwd: turn.cwd, prompt: "Client detail" }),
+        () => generateHarnessTitle("cursor", { sessionId: "walled", cwd: turn.cwd, message: "Client detail" }),
+        () => generateHarnessCommitMessage("cursor", turn.cwd),
+        () => generateHarnessPrContent("cursor", turn.cwd),
+        () => generateHarnessBranchName("cursor", turn.cwd, "Client detail"),
+      ]) {
+        await expect(attempt()).rejects.toThrow("walled");
+      }
+      expect(check).toHaveBeenCalledTimes(8);
+      expect(check).toHaveBeenCalledWith("cursor", "/clients/acme", "walled");
+      expect(reached).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it.each([
+    ["a Stop", () => cancelHarnessTurn("cursor", "starting")],
+    ["a deleted chat", () => forgetHarnessSession("cursor", "starting")],
+  ])("does not start a turn after %s during its wall check", async (_name, stop) => {
+    const reached = vi.fn(async () => {});
+    registerHarness(stub("cursor", { sendTurn: reached, compactContext: reached }));
+    let pass!: () => void;
+    const check = vi.fn(() => new Promise<void>(resolve => { pass = resolve; }));
+    const unregister = registerProjectWall({ check, blocks: () => false });
+    const turn = {
+      harness: "cursor" as const, sessionId: "starting", cwd: "/repo", model: "cursor:auto",
+      runtimeMode: "supervised" as const, text: "Go", onEvent: () => undefined,
+    };
+    try {
+      for (const start of [() => sendHarnessTurn(turn), () => compactHarnessContext(turn)]) {
+        check.mockClear();
+        const starting = start();
+        await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+        await stop();
+        pass();
+        await starting;
+        expect(reached).not.toHaveBeenCalled();
+      }
+      const next = sendHarnessTurn(turn);
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      pass();
+      await next;
+      expect(reached).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("keeps a steer out of the turn that starts during its wall check", async () => {
+    const steerTurn = vi.fn(async () => {});
+    const ends: (() => void)[] = [];
+    registerHarness(stub("cursor", { steerTurn, sendTurn: () => new Promise<void>(resolve => { ends.push(resolve); }) }));
+    const turn = {
+      harness: "cursor" as const, sessionId: "steered", cwd: "/repo", model: "cursor:auto",
+      runtimeMode: "supervised" as const, text: "Go", onEvent: () => undefined,
+    };
+    const first = sendHarnessTurn(turn);
+    await vi.waitFor(() => expect(ends).toHaveLength(1));
+    let pass!: () => void;
+    let held = true;
+    const unregister = registerProjectWall({
+      check: () => held ? new Promise<void>(resolve => { held = false; pass = resolve; }) : Promise.resolve(),
+      blocks: () => false,
+    });
+    try {
+      const steer = steerHarnessTurn(turn);
+      const refused = expect(steer).rejects.toThrow("The original turn has ended");
+      await vi.waitFor(() => expect(held).toBe(false));
+      ends[0]();
+      await first;
+      const second = sendHarnessTurn(turn);
+      await vi.waitFor(() => expect(ends).toHaveLength(2));
+      pass();
+      await refused;
+      expect(steerTurn).not.toHaveBeenCalled();
+      ends[1]();
+      await second;
+    } finally {
+      unregister();
+    }
+  });
+
+  it("writes a client project's commit messages with an agent its wall lets in", () => {
+    setHarnessAvailability({ claude: true, cursor: true } as Record<HarnessId, boolean>);
+    const unregister = registerProjectWall({
+      check: async () => {},
+      blocks: (harness, cwd) => cwd === "/clients/acme" && harness === "cursor",
+    });
+    try {
+      expect(pickTextHarness("cursor", "/clients/acme")).toBe("claude");
+      expect(pickTextHarness("cursor", "/repo")).toBe("cursor");
+    } finally {
+      unregister();
+      setHarnessAvailability({} as Record<HarnessId, boolean>);
+    }
   });
 
   it("binds a restored session and forwards its task panels", () => {

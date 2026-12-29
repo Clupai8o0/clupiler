@@ -1323,6 +1323,86 @@ describe("headless session ownership", () => {
     expect(engine.control.orchestrator.run(id)).toBeUndefined();
   });
 
+  it("blocks an ordinary chat in a client project before the provider or title helper sees its prompt", async () => {
+    const { engine, project, policyPath, provider, store, id } = setup("grok");
+    provider.generateTitle = vi.fn(async () => null);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Read the plan" });
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(store.session(id).session.blocks.at(-1)?.text).toBe("Grok Build is not allowed in a client project. Use Claude or Codex here.");
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(provider.generateTitle).not.toHaveBeenCalled();
+  });
+
+  it("refuses to create an ordinary outside chat in a client project", () => {
+    const { directory, engine, project, policyPath, store } = setup();
+    const before = store.sessions().length;
+    const create = (harness: "grok" | "antigravity" | "claude" | "codex") => engine.command({
+      type: "create", commandId: `create-${harness}`, projectId: project.id, harness, model: `${harness}:test`, runtimeMode: "supervised",
+    });
+    writeFileSync(policyPath, JSON.stringify({ projects: { [join(directory, "elsewhere")]: { client: true } } }));
+    create("grok");
+    writeFileSync(policyPath, JSON.stringify({ projects: { [project.cwd]: { client: true } } }));
+    expect(() => create("antigravity")).toThrow(/Antigravity is not allowed in a client project/);
+    create("claude");
+    create("codex");
+    expect(store.sessions()).toHaveLength(before + 3);
+  });
+
+  it("keeps a queued message out of an outside chat whose project became private mid-turn", async () => {
+    const { engine, project, policyPath, provider, store, turns, id } = setup("grok");
+    provider.steer = vi.fn(async () => {});
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Start" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    engine.command({ type: "send", commandId: "second", sessionId: id, text: "Client detail" });
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    expect(() => engine.command({ type: "sendQueued", commandId: "now", sessionId: id, messageId: "second" })).toThrow(/not allowed in a client project/);
+    expect(provider.steer).not.toHaveBeenCalled();
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).session.blocks.at(-1)?.text).toMatch(/not allowed in a client project/));
+    expect(provider.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("walls a client's worktree opened as a project of its own", async () => {
+    const { directory, engine, project, policyPath, provider, store, id } = setup("grok");
+    const client = join(directory, "clients", "acme");
+    const home = join(client, ".git", "worktrees", "fix");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "commondir"), "../..\n");
+    writeFileSync(join(project.cwd, ".git"), `gitdir: ${home}\n`);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [join(directory, "clients")] }));
+    const ask = async (commandId: string) => {
+      engine.command({ type: "send", commandId, sessionId: id, text: "Read the plan" });
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      expect(store.session(id).session.blocks.at(-1)?.text).toMatch(/not allowed in a client project/);
+      expect(provider.send).not.toHaveBeenCalled();
+    };
+    await ask("first");
+    rmSync(client, { recursive: true });
+    await ask("second");
+  });
+
+  it("sends no diff to an outside reviewer once the project is a client's", async () => {
+    const { engine, project, policyPath, id } = setup("codex", true);
+    await engine.control.beforeTurn(id, "Coordinate");
+    const run = engine.control.orchestrator.run(id)!;
+    const host = new EngineOrchestrationHost(engine, engine.control);
+    const prompt = vi.spyOn(engine, "runTextPrompt").mockResolvedValue("No findings.");
+    const review = () => host.runReview(run, {} as never, { harness: "grok", model: "grok:test" }, "The diff", new AbortController().signal);
+    expect(await review()).toBe("No findings.");
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    await expect(review()).rejects.toThrow(/not allowed in a client project/);
+    expect(prompt).toHaveBeenCalledOnce();
+  });
+
+  it("still runs Claude and Codex in a client project when the policy file is broken", async () => {
+    const { engine, policyPath, provider, store, id } = setup("claude");
+    writeFileSync(policyPath, "{ not json");
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Hello" });
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(1));
+    expect(store.session(id).status).toBe("running");
+  });
+
   it("rechecks an active lead when its project becomes restricted", async () => {
     const { engine, project, policyPath, id } = setup("grok", true);
     await engine.control.beforeTurn(id, "Coordinate");

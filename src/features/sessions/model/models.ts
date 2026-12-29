@@ -7,6 +7,7 @@ import {
   hasProbedHarnessAvailability,
   isHarnessAvailable,
 } from "../../../integrations/harness/core/availabilityState";
+import { projectWallBlocks } from "../../../integrations/harness/core/projectWall";
 import { isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
 
 export type ModelSettingChoice = {
@@ -940,9 +941,10 @@ export function preferredModelId(harness: HarnessId): string {
 }
 
 /**
- * `preferred` unless the project hides it, in which case the first provider the
- * project still allows. Falls back to `preferred` when a project has hidden
- * everything, so a conversation always has a provider.
+ * `preferred` unless the project hides it, or is a client project that keeps it
+ * out, in which case the first provider the project still allows. Falls back to
+ * `preferred` when a project has hidden everything, so a conversation always has
+ * a provider.
  */
 export function firstEnabledHarness(
   cwd: string | undefined,
@@ -951,6 +953,7 @@ export function firstEnabledHarness(
   const hidden = new Set(loadProjectProviderSettings(cwd).hidden ?? []);
   const enabled = (id: HarnessId) =>
     !hidden.has(id) &&
+    !projectWallBlocks(id, cwd) &&
     showProviderInModelPicker(
       id,
       isHarnessAvailable(id),

@@ -36,6 +36,10 @@ export const MODEL_ROLE_LABEL: Record<ModelRole, string> = {
 /** Client projects may only run these harnesses. */
 export const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
 
+export function clientHarnessError(harness: HarnessId): string {
+  return `${HARNESS_TITLE[harness]} is not allowed in a client project. Use Claude or Codex here.`;
+}
+
 export const DEFAULT_WEIGHT = 50;
 
 export type ModelRoleEntry = {
