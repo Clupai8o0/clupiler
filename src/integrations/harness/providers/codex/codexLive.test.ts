@@ -627,6 +627,16 @@ describe("codex live turn sequence", () => {
     await turn;
   });
 
+  it.each([false, true])(
+    "passes automatic effort eligibility at spawn (ephemeral: %s)",
+    async (ephemeral) => {
+      const { turn } = await startTurn("codex-live", { ephemeral });
+      expect(spawnChild.mock.calls[0][8]).toBe(!ephemeral);
+      notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+      await turn;
+    },
+  );
+
   it("persists Monos privately and resumes the same native thread after parking", async () => {
     const first = await startTurn("codex-live", { codexStore: "mono" });
     expect(spawnChild.mock.calls[0][6]).toBe("mono");
