@@ -746,6 +746,13 @@ function ConnectedRemoteSession({
   // A message meant for the running turn: once the host has it, also when that
   // took a resend, it is handed over instead of waiting.
   const steerOnReceipt = useRef<string>(undefined);
+  const steerAccepted = (command: HostCommand) => {
+    // It may already have gone out, if the turn has just ended. Leaving the
+    // chat before the receipt doesn't change what was asked.
+    if (command.type !== "send" || steerOnReceipt.current !== command.commandId) return;
+    steerOnReceipt.current = undefined;
+    void changeQueue({ type: "sendQueued", messageId: command.commandId }, true, command.sessionId);
+  };
   const run = async (
     command: HostCommand,
     optimistic?: OptimisticTurn,
@@ -802,12 +809,7 @@ function ConnectedRemoteSession({
         machine.environmentId,
         command.commandId,
       );
-      // It may already have gone out, if the turn has just ended. Leaving the
-      // chat before the receipt doesn't change what was asked.
-      if (command.type === "send" && steerOnReceipt.current === command.commandId) {
-        steerOnReceipt.current = undefined;
-        void changeQueue({ type: "sendQueued", messageId: command.commandId }, true, command.sessionId);
-      }
+      steerAccepted(command);
       if (!alive.current || version !== bindingVersion.current) return receipt;
       if (command.type === "draft") {
         // Accepted drafts are actionable before the next snapshot arrives.
@@ -1053,6 +1055,7 @@ function ConnectedRemoteSession({
     try {
       const receipt = await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command);
       clearPendingRemoteCommand(project.key, machine.environmentId, command.commandId);
+      steerAccepted(command);
       return receipt;
     } catch {
       return undefined;
@@ -1462,17 +1465,18 @@ function ConnectedRemoteSession({
             label: "Try again",
             run: () => {
               const turn = { ...starting, failed: false };
+              const version = bindingVersion.current;
+              const current = () => alive.current && version === bindingVersion.current;
               setStarting(turn);
               preparingRef.current = true;
               if (!sessionId) void startSession(turn);
               else
                 void dispatchTurn(sessionId, turn)
                   .then((sent) => {
-                    if (alive.current)
-                      if (!sent) setStarting({ ...turn, failed: true });
+                    if (current() && !sent) setStarting({ ...turn, failed: true });
                   })
                   .catch((reason) => {
-                    if (alive.current) {
+                    if (current()) {
                       setError(String(reason));
                       setStarting({ ...turn, failed: true });
                     }
@@ -1531,7 +1535,7 @@ function ConnectedRemoteSession({
 
   // A message on its way to the queue must not hold up Stop or an answer.
   const control = (command: HostCommand) => {
-    if (!sendingRef.current) {
+    if (!sendingRef.current && !preparingRef.current) {
       void run(command);
       return;
     }

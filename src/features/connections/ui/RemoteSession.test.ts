@@ -1400,6 +1400,7 @@ it("keeps a changed message's buttons off until the change shows", async () => {
 });
 
 it("still sends a message whose file was uploading when the tab moved to another chat", async () => {
+  localStorage.setItem("monocode.followUpBehavior", "steer");
   await renderRunning();
   const original = vi.mocked(invoke).getMockImplementation()!;
   let uploaded!: () => void;
@@ -1424,7 +1425,10 @@ it("still sends a message whose file was uploading when the tab moved to another
   await act(async () => rememberRemoteSession("shell", "different-session"));
   await act(async () => uploaded());
   await settle();
-  expect(commands).toMatchObject([{ type: "send", text: "Read this", sessionId: "host-session" }]);
+  expect(commands).toMatchObject([
+    { type: "send", text: "Read this", sessionId: "host-session" },
+    { type: "sendQueued", sessionId: "host-session" },
+  ]);
   expect(Object.keys(localStorage).filter((key) => localStorage.getItem(key)?.includes("Read this"))).toEqual([]);
 });
 
