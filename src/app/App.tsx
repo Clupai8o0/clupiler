@@ -721,7 +721,7 @@ import {
   workspaceTabCwd,
   workspaceTabOwnCwd,
   workspaceTabWorktree,
-  focusedWorkspaceTabCwd,
+  focusedWorkspaceTabOwnCwd,
 } from "../features/workspace/model/workspaceTabGroups";
 import { applyAddToChatRequest } from "../features/sessions/model/addChatToWorkspace";
 import { newWorkspaceSession } from "./model/newWorkspaceSession";
@@ -1046,6 +1046,7 @@ import { useCliEngineProjects } from "../features/connections/model/cliProjects"
 import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
+import { onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1541,6 +1542,10 @@ function Workspace({
   );
   // A chat the local engine runs, such as one started on a phone, is part of
   // its folder on this computer: opening it keeps the folder's tabs in place.
+  const railFolderChanges = useSyncExternalStore(
+    onRailFoldersChange,
+    railFolderRevision,
+  );
   const projectCwd = localFolderFor(openedProject);
   const [recents, setRecents] = useState(() =>
     resumed?.projectCwd && looksLikeProject(resumed.projectCwd)
@@ -3673,10 +3678,12 @@ function Workspace({
         const focusedTab = nextFocusedId
           ? { ...tab, focusedId: nextFocusedId }
           : tab;
-        const cwd = focusedWorkspaceTabCwd(focusedTab, sessionsRef.current);
-        if (cwd && looksLikeProject(cwd)) {
+        const cwd = focusedWorkspaceTabOwnCwd(focusedTab, sessionsRef.current);
+        if (cwd && looksLikeProject(localFolderFor(cwd))) {
           const normalized = normalizeProjectPath(cwd);
-          if (!sameProjectPath(normalized, projectCwdRef.current)) {
+          if (
+            !sameProjectPath(localFolderFor(normalized), projectCwdRef.current)
+          ) {
             setProjectCwd(normalized);
             setRecents(rememberRailProject(normalized));
           }
@@ -4913,13 +4920,17 @@ function Workspace({
         const cwd = localFolderFor(oldSession.cwd);
         const focus = worktreeFocus(cwd);
         const session = {
-          ...newSession(
-            oldSession.harness,
-            cwd,
-            oldSession.model,
-            oldSession.runtimeMode,
-            oldSession.modelSettings,
-          ),
+          // The engine's chat had its own permissions and models; neither
+          // carries over to a chat that runs here.
+          ...(cwd !== oldSession.cwd
+            ? newDefaultSession(cwd)
+            : newSession(
+                oldSession.harness,
+                cwd,
+                oldSession.model,
+                oldSession.runtimeMode,
+                oldSession.modelSettings,
+              )),
           ...(workspace && !sameProjectPath(workspace, cwd)
             ? {
                 worktreeCwd: workspace,
@@ -5291,7 +5302,7 @@ function Workspace({
       stats.set(key, entry);
     }
     return stats;
-  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision, busySessionIds]);
+  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision, busySessionIds, railFolderChanges]);
   const deckProjectTabs = useMemo(() => {
     // A projectless session belongs to no project, so it stands on its own
     // rather than trailing the last project's tabs.
@@ -5312,6 +5323,7 @@ function Workspace({
     projectWorktree?.path,
     tabWorkspace,
     workspaceNavigation.revision,
+    railFolderChanges,
   ]);
 
   const onNext = useCallback(() => {
@@ -16596,9 +16608,6 @@ function Workspace({
       if (remoteProject) {
         if (!inCurrentTab) {
           onSelectRemoteSession(remoteProject, next);
-        } else if (sameProjectPath(current.cwd, remoteProject)) {
-          rememberRemoteSession(current.id, next);
-          setComposerFocused(true);
         } else {
           const open = findRemoteSessionTab(
             tabsRef.current,
@@ -16608,6 +16617,11 @@ function Workspace({
           );
           if (open) {
             swapIn(open.shellId);
+            return;
+          }
+          if (sameProjectPath(current.cwd, remoteProject)) {
+            rememberRemoteSession(current.id, next);
+            setComposerFocused(true);
             return;
           }
           const shell = newDefaultSession(remoteProject);

@@ -1,6 +1,6 @@
 import { takeNewCliProjects } from "./cliProjects";
 import type { HostProject } from "./protocol";
-import { localFolderFor, railFolders } from "./localFolder";
+import { localFolderFor, railFolders, setRailFolder } from "./localFolder";
 import { rememberRemoteProject, remoteProjectKey } from "./remoteProjects";
 import {
   loadSessionFolders,
@@ -55,7 +55,7 @@ export async function mergeLocalEngineProjects(
   for (const recent of local) realOf.set(recent.path, await canonical(recent.path));
   const added: string[] = [];
   const listed = new Set(projects.map((project) => remoteProjectKey(environmentId, project.cwd)));
-  for (const key of railFolders.keys()) if (!listed.has(key)) railFolders.delete(key);
+  for (const key of [...railFolders.keys()]) if (!listed.has(key)) setRailFolder(key, undefined);
   for (const project of projects) {
     rememberRemoteProject(environmentId, project);
     const real = await canonical(project.cwd);
@@ -65,8 +65,7 @@ export async function mergeLocalEngineProjects(
       same[0]
     )?.path;
     const key = remoteProjectKey(environmentId, project.cwd);
-    if (existing) railFolders.set(key, existing);
-    else railFolders.delete(key);
+    setRailFolder(key, existing);
     // Opened before this folder's rail entry was known: fold it in now.
     if (guessed.delete(pathKey(project.cwd)) && existing && !sameProjectPath(existing, project.cwd) &&
       // Not if it left the rail while the folders were being read.

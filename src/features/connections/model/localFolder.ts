@@ -20,6 +20,26 @@ let localEnvironment = savedEnvironment();
  * from the engine's path when the folder was opened through a symlink. */
 export const railFolders = new Map<string, string>();
 
+let folderRevision = 0;
+const folderListeners = new Set<() => void>();
+
+/** Records the rail's path for an engine folder; `undefined` forgets it. */
+export function setRailFolder(key: string, path: string | undefined): void {
+  if (railFolders.get(key) === path) return;
+  if (path === undefined) railFolders.delete(key);
+  else railFolders.set(key, path);
+  folderRevision += 1;
+  for (const listener of folderListeners) listener();
+}
+
+/** Changes when `localFolderFor` may answer differently for an open chat. */
+export const railFolderRevision = (): number => folderRevision;
+
+export function onRailFoldersChange(listener: () => void): () => void {
+  folderListeners.add(listener);
+  return () => folderListeners.delete(listener);
+}
+
 /** Records which environment is this computer's own engine. */
 export function setLocalEngineEnvironment(environmentId: string | undefined): void {
   if (localEnvironment === environmentId) return;

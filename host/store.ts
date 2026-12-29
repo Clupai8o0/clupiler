@@ -96,9 +96,11 @@ export class HostStore {
    * another chat. The last is left out, and so is the CLI's own project; a
    * plain CLI chat in a shared folder leaves no trace and gets the mark too. */
   private markPhoneChats(): void {
-    const done = this.db.prepare("SELECT 1 FROM metadata WHERE key='phoneChatsMarked'").get();
-    if (done) return;
+    const done = () => this.db.prepare("SELECT 1 FROM metadata WHERE key='phoneChatsMarked'").get();
+    if (done()) return;
     this.transaction(() => {
+      // Another process may have done it while this one waited for the lock.
+      if (done()) return;
       this.db.exec(`UPDATE sessions SET
           snapshot=json_set(snapshot, '$.startedOn', 'phone'),
           summary=NULL

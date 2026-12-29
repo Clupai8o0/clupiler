@@ -78,10 +78,20 @@ export function focusedWorkspaceTabCwd(
   tab: WorkspaceTab,
   sessions: readonly Pick<Session, "id" | "cwd">[],
 ): string | null {
+  const cwd = focusedWorkspaceTabOwnCwd(tab, sessions);
+  return cwd && localFolderFor(cwd);
+}
+
+/** The path as stored, which for a chat the local engine runs names the
+ * engine. Use it to remember a project: its folder may not be known yet. */
+export function focusedWorkspaceTabOwnCwd(
+  tab: WorkspaceTab,
+  sessions: readonly Pick<Session, "id" | "cwd">[],
+): string | null {
   const session = sessions.find((entry) => entry.id === tab.focusedId);
   const file = focusedFileTab(tab);
   const cwd = session?.cwd ?? file?.projectCwd ?? file?.cwd;
-  return cwd ? localFolderFor(cwd) : workspaceTabCwd(tab, sessions);
+  return cwd || workspaceTabOwnCwd(tab, sessions);
 }
 
 export function workspaceTabProject(
