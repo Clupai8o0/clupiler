@@ -450,6 +450,17 @@ describe("resumeLevelFor", () => {
     expect(resumeLevelFor(older, effortChangeFor(older))).toBe("xhigh");
   });
 
+  it("does not send on a turn that reported an error", () => {
+    const [ask, ...reply] = stopped;
+    const failed = session([
+      ask,
+      block("system", "Connection lost", { notice: "error" }),
+      ...reply,
+    ]);
+    expect(resumeLevelFor(session(stopped), effortChangeFor(session(stopped)))).toBe("xhigh");
+    expect(resumeLevelFor(failed, effortChangeFor(failed))).toBeNull();
+  });
+
   it("keeps the turn's limits on a queued send-on", () => {
     const habitTurn = { runtimeMode: "supervised", clientOnly: true } as const;
     expect(resumeMessage(session(stopped, { habitTurn }), "xhigh").habitTurn).toEqual(habitTurn);

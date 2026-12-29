@@ -288,6 +288,10 @@ export function resumeLevelFor(
   if (!line || !setting || !stoppedAtRange(blocks, start + 1, blocks.length)) {
     return null;
   }
+  // An agent that reported an error failed the turn, whatever it wrote after.
+  if (blocks.slice(start + 1).some((block) => block.notice === "error")) {
+    return null;
+  }
   const now = effortRank(line.now);
   if (now < 0 || effortRank(line.needed) <= now) {
     return null;
