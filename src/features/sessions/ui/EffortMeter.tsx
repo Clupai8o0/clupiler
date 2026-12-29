@@ -19,13 +19,12 @@ import type { HarnessId } from "../model/session";
 import "./EffortMeter.css";
 
 /**
- * Five bars beside a Claude or Codex session's effort control, filled to its
- * effort: the two whose model can change it (see effortAuto at their spawn).
+ * Five bars beside a session's effort control, filled to its effort, for every
+ * agent whose model has effort levels: the model can change it itself.
  * They fill or drain a step at a time, and a chip says when the model was the
  * one that changed it. Clicking opens the effort menu.
  */
 
-const METERED: ReadonlySet<HarnessId> = new Set<HarnessId>(["claude", "codex"]);
 const STEPS = ["low", "medium", "high", "xhigh", "max"];
 const STEP_HEIGHTS = ["40%", "55%", "70%", "85%", "100%"];
 const NO_DELAYS = [0, 0, 0, 0, 0];
@@ -34,7 +33,9 @@ const CHIP_MS = 1800;
 
 /** How many bars this effort fills, or null for one the meter cannot show. */
 export function effortMeterLevel(value: string | undefined): number | null {
-  const index = value ? STEPS.indexOf(value.toLowerCase()) : -1;
+  const name = value?.toLowerCase();
+  // Cursor's older GPT models call Extra High `extra-high`.
+  const index = name ? STEPS.indexOf(name === "extra-high" ? "xhigh" : name) : -1;
   return index < 0 ? null : index + 1;
 }
 
@@ -59,9 +60,6 @@ function lookupEffortModel(
   harness: HarnessId,
   model: string,
 ): AgentModel | undefined {
-  if (!METERED.has(harness)) {
-    return undefined;
-  }
   const found = findModel(model);
   if (found) {
     return found;
@@ -123,7 +121,7 @@ export function EffortMeter({
     };
   }, [sessionId]);
 
-  if (!METERED.has(harness) || !resolved || level === null) {
+  if (!resolved || level === null) {
     return null;
   }
   return (

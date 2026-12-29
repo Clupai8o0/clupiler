@@ -34,6 +34,7 @@ const CURSOR_DEFAULT_MODELS = [
   { id: "composer-2.5", name: "Composer 2.5" },
   { id: "auto", name: "Auto" },
   { id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+  { id: "gemini-4-neon", name: "Gemini Neon" },
 ];
 
 const DEFAULT_MODELS = {
@@ -354,14 +355,24 @@ function buildConfigOptions(session) {
       currentValue: session.model,
       options: modelOptions(flavor),
     },
-    {
-      id: "thinking",
-      name: "Thinking",
-      category: "thought_level",
-      currentValue: session.effort,
-      options: EFFORT_OPTIONS,
-    },
+    effortOption(session.model, session.effort),
   ];
+}
+
+// Cursor's Gemini models name it `reasoning_effort`.
+function namesReasoningEffort(model) {
+  return flavor === "cursor" && String(model).startsWith("gemini");
+}
+
+function effortOption(model, currentValue) {
+  const named = namesReasoningEffort(model);
+  return {
+    id: named ? "reasoning_effort" : "thinking",
+    name: named ? "Effort" : "Thinking",
+    category: "thought_level",
+    currentValue,
+    options: EFFORT_OPTIONS,
+  };
 }
 
 function buildModelsState(session) {
@@ -463,7 +474,14 @@ const emit = createWire(async (frame) => {
   }
 
   if (flavor === "cursor" && frame.method === "cursor/list_available_models") {
-    respond({ models: modelOptions(flavor) });
+    respond({
+      models: modelOptions(flavor).map((model) => ({
+        ...model,
+        ...(namesReasoningEffort(model.value)
+          ? { configOptions: [effortOption(model.value, launchEffort)] }
+          : {}),
+      })),
+    });
     return;
   }
 
@@ -500,6 +518,7 @@ const emit = createWire(async (frame) => {
     } else if (
       (configId === "thinking" ||
         configId === "effort" ||
+        configId === "reasoning_effort" ||
         configId === "reasoning") &&
       typeof params.value === "string"
     ) {

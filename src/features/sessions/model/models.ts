@@ -631,6 +631,8 @@ const EFFORT_SETTING_IDS = new Set([
   "effort",
   "reasoning",
   "reasoningEffort",
+  // Cursor names it differently per model: Gemini and newer Claude use this.
+  "reasoning_effort",
   // Pi and OMP expose their reasoning level as a `thinking` select.
   "thinking",
   // OpenCode exposes reasoning levels as `variant`; treat it as effort so the

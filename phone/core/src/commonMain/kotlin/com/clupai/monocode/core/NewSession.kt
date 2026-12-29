@@ -145,11 +145,11 @@ object NewSessionPicker
         return pick.copy(runtimeMode = mode)
     }
 
-    /** The model's reasoning setting: the first "select" setting with id effort, reasoningEffort or reasoning (case
+    /** The model's reasoning setting: the first "select" setting with id effort, reasoningEffort, reasoning_effort or reasoning (case
      * insensitive), else the first "select" whose label is Reasoning or Effort (case insensitive), else null. */
     fun effortSetting(model: HostModel): ModelSetting?
     {
-        val effortIds = setOf("effort", "reasoningeffort", "reasoning")
+        val effortIds = setOf("effort", "reasoningeffort", "reasoning_effort", "reasoning")
         model.settings.firstOrNull { it.kind == "select" && it.id.lowercase() in effortIds }?.let { return it }
         val effortLabels = setOf("reasoning", "effort")
         return model.settings.firstOrNull { it.kind == "select" && it.label.lowercase() in effortLabels }

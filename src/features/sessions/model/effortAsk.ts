@@ -122,7 +122,7 @@ export function resumeText(value: string): string {
   return `Continue at ${value} effort.`;
 }
 
-const RESUME_TEXT = /^Continue at [\w-]+ effort\.$/;
+export const RESUME_TEXT = /^Continue at [\w-]+ effort\.$/;
 
 /**
  * The model's option for a level: that level, else the nearest one above it
@@ -169,6 +169,40 @@ function optionFor(
   return (
     ranked.find((option) => option.rank >= want) ?? ranked[ranked.length - 1]!
   ).value;
+}
+
+/** The session's level and the levels its effort line can switch it to. */
+export type EffortLevels = {
+  current: string;
+  /** Low to Extra High, lowest first. */
+  choices: string[];
+  /** Whether one of them is above the current level. */
+  canRaise: boolean;
+};
+
+/** Null when the model has no effort, or nothing to switch it to. */
+export function effortLevelsOf(session: Session): EffortLevels | null {
+  const model = sessionModel(session);
+  const setting = model && modelEffortSetting(model);
+  if (!setting) {
+    return null;
+  }
+  const current = session.modelSettings[setting.id] ?? setting.value;
+  const now = effortRank(current);
+  const lowest = effortRank("low");
+  const highest = effortRank("xhigh");
+  const ranked = setting.options
+    .map((option) => ({ value: option.value, rank: effortRank(option.value) }))
+    .filter((option) => option.rank >= lowest && option.rank <= highest)
+    .sort((a, b) => a.rank - b.rank);
+  if (now < 0 || !ranked.some((option) => option.rank !== now)) {
+    return null;
+  }
+  return {
+    current,
+    choices: ranked.map((option) => option.value),
+    canRaise: ranked[ranked.length - 1]!.rank > now,
+  };
 }
 
 function eligible(session: Session): boolean {

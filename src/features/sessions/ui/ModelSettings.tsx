@@ -45,6 +45,7 @@ export function ModelSettings({
       "effort",
       "sidekick",
       "reasoning",
+      "reasoning_effort",
       "thinking",
       "fast",
       "context",

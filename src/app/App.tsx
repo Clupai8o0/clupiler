@@ -82,6 +82,7 @@ import {
   formatTaskPatch,
   TASK_PATCH_LIMIT,
 } from "../features/orchestration/model/orchestrationPatch";
+import { effortNote } from "../features/sessions/model/effortNote";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
 import {
   forgetHtmlPreviewRules,
@@ -10180,6 +10181,22 @@ function Workspace({
           const htmlRulesEpoch = htmlPreviewRulesEpoch(sessionId);
           if (tellHtmlRules) {
             appContext.push(HTML_PREVIEW_RULES);
+          }
+          // Last, so it is the freshest thing the model reads. A proposal is
+          // parsed as a whole and its line is never read.
+          if (!rawCommand && !proposalDraft) {
+            const latest =
+              sessionsRef.current.find((s) => s.id === sessionId) ?? current;
+            const note = effortNote(current, {
+              text: options?.ciRepair?.prompt ?? promptText,
+              hasAttachments: attachments.length > 0,
+              sentOn:
+                !latest.queuedMessages?.length &&
+                !orchestrator.submissionError(sessionId),
+            });
+            if (note) {
+              appContext.push(note);
+            }
           }
           // A Mono reads who it is ahead of the message, so it never takes it
           // for something the user pasted. A command must stay first.
