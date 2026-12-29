@@ -297,6 +297,16 @@ describe("stoppedAtEffortLine and workedPastEffortLine", () => {
     expect(
       stoppedAtEffortLine([block("assistant", `${stop} All fixed.`)]),
     ).toBe(false);
+    const nested = "Effort: low now, high needed (debug foo(bar(1)))";
+    expect(stoppedAtEffortLine([block("assistant", nested)])).toBe(true);
+    expect(stoppedAtEffortLine([block("assistant", `${nested}.`)])).toBe(true);
+    for (const answered of [
+      `${nested} Done (see foo()).`,
+      "Effort: low now, high needed (debug foo(",
+      "Effort: low now, high needed No findings.",
+    ]) {
+      expect(stoppedAtEffortLine([block("assistant", answered)])).toBe(false);
+    }
   });
 
   it("continues when commentary and final repeat the bare effort raise", () => {

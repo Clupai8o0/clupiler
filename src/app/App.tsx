@@ -10191,8 +10191,10 @@ function Workspace({
               text: options?.ciRepair?.prompt ?? promptText,
               hasAttachments: attachments.length > 0,
               // Whoever waits for this turn gets its outcome when it ends, so
-              // an automation's or CI repair's work has to be done in it.
+              // an automation's or CI repair's work has to be done in it. A
+              // plan is marked built when its turn ends, so its build does too.
               sentOn:
+                intent !== "build" &&
                 !options?.onSettled &&
                 !options?.ciRepair &&
                 !latest.queuedMessages?.length &&
