@@ -1191,6 +1191,25 @@ it("keeps old pins after requests for input and searches beyond 100 without fetc
   expect(spy).not.toHaveBeenCalled();
 });
 
+it("sends live work in every list and search, even with known revisions", async () => {
+  const { engine, folder, phone, chat } = setup();
+  const { id: projectId } = await engine.openProject(folder("repo"));
+  const id = await chat(projectId);
+  engine.updateSession(id, { title: "Garden" });
+  const { call } = phone();
+  const [before] = (await call("chats.list")).result.chats;
+  engine.reportRun(id, { action: "start", id: "r", route: "grok" });
+  const expected = { id, status: "idle", background: 1, updatedAt: before.updatedAt };
+  const [now] = (await call("chats.list", { known: { [id]: before.revision } })).result.chats;
+  expect(now).toMatchObject(expected);
+  expect((await call("sessions.list", { projectId })).result).toMatchObject([expected]);
+  expect((await call("chats.search", { query: "garden" })).result.chats).toMatchObject([expected]);
+  engine.reportRun(id, { action: "end", id: "r" });
+  const [after] = (await call("chats.list", { known: { [id]: now.revision } })).result.chats;
+  expect(after).toMatchObject({ id, status: "idle", updatedAt: before.updatedAt });
+  expect(after).not.toHaveProperty("background");
+});
+
 it("leaves out what the phone already has, until it changes", async () => {
   const { store, engine, folder, phone, chat } = setup();
   const project = await engine.openProject(folder("a"));

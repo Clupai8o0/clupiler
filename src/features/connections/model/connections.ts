@@ -470,10 +470,12 @@ export function useRemoteProjectSessions(
           if (disposed) return;
           if (!Array.isArray(next)) throw new Error("Invalid session list");
           delay = 2_000;
-          setSessions(next);
+          const saved = next.map(({ background: _, ...row }) => row);
+          // An answer can arrive after the link dropped. It can't vouch for live work.
+          setSessions(link.state().online ? next : saved);
           setLoaded(true);
           try {
-            localStorage.setItem(historyKey(project), JSON.stringify(next));
+            localStorage.setItem(historyKey(project), JSON.stringify(saved));
             window.dispatchEvent(new Event(REMOTE_HISTORY_UPDATED));
           } catch (reason) {
             console.debug("[monocode] remote session list cache", reason);
@@ -494,6 +496,7 @@ export function useRemoteProjectSessions(
     const unlist = link.onListChange(() => void load());
     const unstate = link.onState((state) => {
       if (state.online && !wasOnline) void load();
+      if (!state.online && wasOnline) setSessions((rows) => rows.map(({ background: _, ...row }) => row));
       wasOnline = state.online;
     });
     void load();

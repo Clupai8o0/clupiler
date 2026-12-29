@@ -21,7 +21,7 @@ extension FeedProject {
                                    harness: summary.harness, model: summary.model, status: summary.status,
                                    revision: summary.revision, runId: summary.runId, updatedAt: summary.updatedAt,
                                    pinned: summary.pinned, needsInput: summary.needsInput, draft: summary.draft,
-                                   runtimeMode: summary.runtimeMode, line: "", request: nil)
+                                   runtimeMode: summary.runtimeMode, line: summary.line, request: nil, background: summary.background)
         return chat(row, canChange: canChange)
     }
 
@@ -198,7 +198,7 @@ struct FeedChatRow: View {
             return row.request.flatMap { $0.question?.prompt.nonBlank ?? $0.title.nonBlank } ?? "Needs you"
         }
         if row.running && chat.offline { return Self.away(chat.machine) }
-        if let line = row.line.nonBlank { return line }
+        if let line = chat.preview { return line }
         if row.draft { return "Draft" }
         if row.status == "interrupted" { return "Stopped" }
         return showsProject ? chat.place : modelName?.nonBlank ?? DisplayNames.agent(row.harness)

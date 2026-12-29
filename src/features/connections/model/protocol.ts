@@ -206,6 +206,8 @@ export type RunningJob = {
   name: string;
   kind: "shell" | "agent" | "other";
   startedAt: number;
+  harness?: string;
+  task?: "review" | "build" | "ask";
 };
 
 export type HostSession = {
@@ -272,6 +274,8 @@ export type HostSessionSummary = Omit<
   worktreeCwd?: string;
   repo?: string;
   draft?: boolean;
+  /** Live work in the open chat's running list. Turn controls still follow status. */
+  background?: number;
   /** What the agent is doing now, or the start of what it said last. One line, "" when there is nothing to say. */
   line?: string;
   /** What waits for the person's answer, when a card can show all of it. */
@@ -287,7 +291,7 @@ export type HostChatRequest =
 
 /** One row of `chats.list`. */
 export type HostChat = Pick<HostSessionSummary, "id" | "projectId" | "title" | "harness" | "model" | "status" |
-  "revision" | "runId" | "updatedAt" | "pinned" | "needsInput" | "draft" | "runtimeMode" | "line" | "request">;
+  "revision" | "runId" | "updatedAt" | "pinned" | "needsInput" | "draft" | "runtimeMode" | "line" | "request" | "background">;
 
 /** Answers `chats.list {known?, only?}`: this machine's newest chats of every project, those that need the person first.
  * `known` maps chat ids to revisions the caller has; `chats` leaves those out. `ids` is the whole list, in order.

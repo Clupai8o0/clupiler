@@ -9,6 +9,8 @@ import {
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
+import { applyModelRunOp, type ModelRunOp } from "../src/features/sessions/model/modelRuns";
+import { runningWork } from "../src/features/phoneHub/model/running";
 import { composeNoteMessage, noteCardMeta } from "../src/features/notes/notes";
 import { handoffTurnCard, wrapHandoffPrompt } from "../src/features/sessions/model/handoff";
 import { isVisionImage } from "../src/features/sessions/model/attachments";
@@ -26,6 +28,7 @@ import {
   formatSessionTitle,
   titleFromPrompt,
   type Attachment,
+  type ModelRun,
   type QueuedMessage,
   type Session,
 } from "../src/features/sessions/model/session";
@@ -449,17 +452,9 @@ export class HostEngine {
   private listRevision = 1;
   private revisions = new Map<string, number>();
   private watches = new SessionWatches();
+  private reports = new Map<string, { runs: ModelRun[]; timer: NodeJS.Timeout }>();
   private work = new BackgroundWork(
-    id => {
-      // Only a revision marker goes to disk. A job-only change wakes an open chat.
-      const live = this.live.get(id);
-      if (live) {
-        live.events.push({ type: "background" });
-        this.scheduledFlush(id, this.provider(live.value.session.harness));
-      } else if (this.revisions.has(id)) {
-        this.save(this.store.session(id), { type: "background" });
-      }
-    },
+    id => this.backgroundChanged(id),
     id => this.running.has(id),
     id => {
       if (!this.closing && this.revisions.has(id)) this.bindProvider(this.store.session(id));
@@ -536,7 +531,51 @@ export class HostEngine {
   }
 
   sync(id: string, revision?: number) {
-    return this.store.sync(id, revision, this.work.get(id), this.running.get(id)?.providerStart);
+    return this.store.sync(id, revision);
+  }
+
+  private backgroundChanged(id: string) {
+    // Only a revision marker goes to disk. Don't move the chat up the list.
+    const live = this.live.get(id);
+    if (live) {
+      live.events.push({ type: "background" });
+      this.scheduledFlush(id, this.provider(live.value.session.harness));
+    } else if (this.revisions.has(id)) {
+      const value = this.store.session(id);
+      this.save(value, { type: "background" }, value.updatedAt);
+    }
+  }
+
+  private clearReports(id: string) {
+    clearTimeout(this.reports.get(id)?.timer);
+    this.reports.delete(id);
+  }
+
+  /** Reports belong to the chat, independently of the provider and its turn. */
+  reportRun(id: string, op: ModelRunOp) {
+    const value = this.session(id);
+    if (this.closing || !value || value.archived || value.movedTo) throw new Error("Session unavailable");
+    const previous = this.reports.get(id)?.runs;
+    const now = Date.now();
+    const runs = applyModelRunOp(previous, op, now);
+    const unchanged = op.action !== "start" && runs.length === (previous?.length ?? 0);
+    if (unchanged && op.action === "end") return runs;
+    this.clearReports(id);
+    if (runs.length) {
+      const expires = Math.min(...runs.map(run => run.expiresAt));
+      const timer = setTimeout(() => {
+        if (!this.closing) {
+          try {
+            this.reportRun(id, { action: "prune" });
+          } catch (error) {
+            console.error("Could not expire model reports:", error);
+          }
+        }
+      }, Math.ceil(expires - now)).unref();
+      this.reports.set(id, { runs, timer });
+    }
+    if (!unchanged) this.backgroundChanged(id);
+    return runs;
   }
 
   sessions(): HostSession[] {
@@ -566,7 +605,7 @@ export class HostEngine {
       }
     } else if (this.work.get(id)) {
       this.work.release(id);
-      this.save(value, { type: "background" });
+      this.backgroundChanged(id);
       await this.work.ready(id);
     } else {
       await this.provider(value.session.harness).stop(id);
@@ -760,11 +799,11 @@ export class HostEngine {
     provider.bind(session.id, session.providerSessionId, session.cwd, owner);
   }
 
-  private save(value: HostSession, event: unknown): HostSession {
+  private save(value: HostSession, event: unknown, updatedAt = Date.now()): HostSession {
     const previous = this.store.session(value.session.id);
     const saved = this.store.transaction(() => {
       const saved = this.store.save(
-        { ...value, revision: value.revision + 1, updatedAt: Date.now() },
+        { ...value, revision: value.revision + 1, updatedAt },
         event,
       );
       const batch = event as { type?: string; events?: HarnessEvent[] };
@@ -778,15 +817,25 @@ export class HostEngine {
   }
 
   private changed(value: HostSession, previous?: HostSession): void {
-    this.revisions.set(value.session.id, value.revision);
+    const { id } = value.session;
+    this.revisions.set(id, value.revision);
+    const removed = value.archived || value.movedTo;
+    const jobs = this.work.get(id);
+    const modelRuns = this.reports.get(id)?.runs;
+    const work = !removed && (jobs || modelRuns)
+      ? runningWork({ ...value.session, modelRuns }, !!jobs && value.status === "running", jobs ?? [], this.running.get(id)?.providerStart)
+      : undefined;
+    const workChanged = this.store.setRunning(id, work);
     // The list shows each session's summary; any change in it but the
     // revision and time stamp (status, title, needs-you, draft ...) is a list change.
-    const removed = this.mirror.removalTime(value.projectId);
+    const removedAt = this.mirror.removalTime(value.projectId);
     const row = summary(value);
     if (!previous || listKey(summary(previous)) !== listKey(row) ||
-      (removed !== undefined && previous.updatedAt <= removed && value.updatedAt > removed)) {
+      (removedAt !== undefined && previous.updatedAt <= removedAt && value.updatedAt > removedAt)) {
       this.listRevision++;
       this.push.changed(row.id, row.needsInput && !row.archived ? row : undefined);
+    } else if (workChanged) {
+      this.listRevision++;
     }
     this.watches.notify();
   }
@@ -856,6 +905,7 @@ export class HostEngine {
       throw new Error("Stop orchestration before deleting its lead or workers");
     }
     this.store.deleteSession(id);
+    this.clearReports(id);
     this.work.release(id);
     this.control.grants.revoke(id);
     this.revisions.delete(id);
@@ -879,6 +929,8 @@ export class HostEngine {
     const live = this.live.get(id);
     if (live) live.value = this.store.session(id);
     if (patch.archived) {
+      this.clearReports(id);
+      this.control.grants.revoke(id);
       if (this.session(id)?.status === "running") {
         void this.stopSession(id).catch((error) => console.error("Could not stop archived session:", error));
       } else {
@@ -896,7 +948,8 @@ export class HostEngine {
     live.timer = undefined;
     if (!live.events.length) return;
     const events = live.events;
-    live.value = this.save(live.value, { type: "events", events });
+    live.value = this.save(live.value, { type: "events", events },
+      events.every(event => event.type === "background") ? live.value.updatedAt : undefined);
     live.events = [];
   }
 
@@ -1068,7 +1121,11 @@ export class HostEngine {
           if (value.status === "running") {
             throw new Error("Stop the turn before moving this session");
           }
-          effect = () => this.work.release(command.sessionId);
+          effect = () => {
+            this.work.release(command.sessionId);
+            this.clearReports(command.sessionId);
+            this.control.grants.revoke(command.sessionId);
+          };
           value = {
             ...value,
             movedTo: command.movedTo,
@@ -1893,7 +1950,13 @@ export class HostEngine {
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
+    const activeWork = new Set([...this.work.ids, ...this.reports.keys()]);
     await this.work.close();
+    for (const id of activeWork) {
+      this.clearReports(id);
+      // Invalidate revisions still held by a connected reader across a restart.
+      if (this.store.setRunning(id)) this.backgroundChanged(id);
+    }
     await this.control.close();
     await copies;
     // Title and branch helpers run outside a turn; a pending one would keep

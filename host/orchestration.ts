@@ -284,15 +284,17 @@ export class EngineControl {
     this.policy = new HostOperatorPolicy(options.operatorPolicyPath);
     this.orchestrator = new Orchestrator(orchestrationStorage(engine.store.directory, options.cliPath));
     this.orchestrator.bind(new EngineOrchestrationHost(engine, this));
-    this.grants = new ControlGrants((id, namespace) => {
+    this.grants = new ControlGrants((id, namespace, action) => {
       const session = engine.session(id);
-      if (!session || session.movedTo) {
+      if (!session || session.movedTo || session.archived || this.stopping) {
         return false;
       }
       if (namespace === "control") {
         return !session.session.orchestrationLeadId && !!this.orchestrator.run(id);
       }
-      if (session.status !== "running" || this.stopping) {
+      // A child can outlive its turn. Only its own display reports remain available.
+      if (action === "runs.report") return true;
+      if (session.status !== "running") {
         return false;
       }
       try {

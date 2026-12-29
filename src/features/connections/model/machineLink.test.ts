@@ -137,7 +137,7 @@ describe("MachineLink", () => {
     link.stop();
   });
 
-  it("fires list callbacks on change, not on the first answer", async () => {
+  it("fires list callbacks on the first answer and on each change", async () => {
     const h = harness();
     const link = h.link();
     const cb = vi.fn();
@@ -145,10 +145,14 @@ describe("MachineLink", () => {
     await online(h, link);
     h.last().resolve(watchResult({ listRevision: 1 }));
     await h.flush();
-    expect(cb).not.toHaveBeenCalled();
-    h.last().resolve(watchResult({ listRevision: 2 }));
+    // A run can end between the list read and this answer.
+    expect(cb).toHaveBeenCalledTimes(1);
+    h.last().resolve(watchResult({ listRevision: 1 }));
     await h.flush();
     expect(cb).toHaveBeenCalledTimes(1);
+    h.last().resolve(watchResult({ listRevision: 2 }));
+    await h.flush();
+    expect(cb).toHaveBeenCalledTimes(2);
     link.stop();
   });
 

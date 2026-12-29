@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { useModelRunExpiry } from "../../../app/hooks/useModelRunExpiry";
+import { WindowModelRuns } from "../../sessions/data/sessionCache";
 import type { HostCommand, RemoteMachine, WindowCommand } from "../../connections/model/protocol";
 import { rememberRemoteProject } from "../../connections/model/remoteProjects";
 import { archiveProject, loadArchivedProjects, loadRecents, rememberProject, savePinnedProjects } from "../../projects/model/recents";
@@ -12,7 +14,7 @@ import { ensureRuntime, loadRuntimeState, resetRuntimes, type AppTurnHooks } fro
 import type { TurnSink } from "../../sessions/runtime/runtimeTypes";
 import { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import type { Session } from "../../sessions/model/session";
-import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
+import { flushSessionWrites, listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { PhoneHubSettings } from "../ui/PhoneHubSettings";
 import { usePhoneHub } from "./usePhoneHub";
 import { configurePhoneHub } from "./settings";
@@ -23,7 +25,7 @@ vi.mock("../../../platform/tauri/platform", () => ({
   IS_MAC: true, IS_WIN: false, IS_LINUX: false, MOD: "⌘", ALT: "⌥", SHIFT: "⇧",
 }));
 vi.mock("../../sessions/data/sessionStore", () => ({
-  listSessionsByProject: vi.fn(), peekSession: vi.fn(),
+  flushSessionWrites: vi.fn(), listSessionsByProject: vi.fn(), peekSession: vi.fn(),
 }));
 const local = { id: "local-engine", name: "Local", endpoint: "", environmentId: "local" };
 const hub = { id: "hub", name: "Vivobook", endpoint: "", environmentId: "remote" };
@@ -42,6 +44,7 @@ let history: SessionSummary[];
 let machines: RemoteMachine[];
 let publications: { nodeId: string; sessions: HubEntry[]; looks: { cwd: string; name?: string }[]; seen?: string[] }[];
 let failNextPublish: boolean;
+let seesClients: boolean;
 let aliases: Set<string>;
 let deliver: (result: { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] }) => void;
 const dispatchQueue = vi.fn(() => ({ accepted: true }));
@@ -49,8 +52,10 @@ const runtimeRemoved = vi.fn();
 const remove = vi.fn((path: string, _options: { purgeData: false }) => archiveProject(path));
 const archive = (path: string) => archiveFromPhone(path, store.snapshot(), remove);
 const updateSession = vi.fn(async () => ({ accepted: true }));
-function Workspace() {
-  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive, updateSession, runtimeRemoved);
+const removed = new Set<string>();
+const runSourceRemoved = (id: string) => removed.has(id);
+function Workspace({ reported }: { reported?: Session[] }) {
+  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive, updateSession, runtimeRemoved, reported, runSourceRemoved);
   return createElement(PhoneHubSettings, { machines, loaded: true });
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
@@ -67,6 +72,7 @@ const click = async () => {
   await act(async () => toggle().click());
 };
 beforeEach(() => {
+  removed.clear();
   dispatchQueue.mockClear();
   runtimeRemoved.mockClear();
   vi.useFakeTimers();
@@ -81,6 +87,7 @@ beforeEach(() => {
   history = [row];
   publications = [];
   failNextPublish = false;
+  seesClients = false;
   aliases = new Set(["/alias"]);
   store = new SessionStateStore([chat]);
   vi.mocked(invoke).mockImplementation(async (cmd, input) => {
@@ -106,7 +113,7 @@ beforeEach(() => {
         failNextPublish = false;
         throw new Error("Hub unavailable");
       }
-      return { need: [] };
+      return { need: [], clients: seesClients };
     }
     if (method === "node.commands") return new Promise(resolve => { deliver = resolve; });
     if (method === "node.ack") return { ok: true };
@@ -380,6 +387,255 @@ it("publishes stored and live chats, observes text-only changes and persists the
   // Switching off sends one last, empty list. Closing the window did not.
   expect(publications).toHaveLength(4);
   expect(publications[3]).toMatchObject({ nodeId: first.nodeId, projects: [], sessions: [] });
+});
+
+it("keeps the final idle blocks when a model report arrives before the pane's last write", async () => {
+  store.update([{ ...chat, busy: true }]);
+  await render();
+  await click();
+  const updated = { ...chat, blocks: [...chat.blocks, { id: "new", role: "assistant" as const, text: "Done" }] };
+  vi.mocked(listSessionsByProject).mockResolvedValue([row]);
+  vi.mocked(peekSession).mockResolvedValue(chat);
+  vi.mocked(flushSessionWrites).mockImplementationOnce(async id => {
+    expect(id).toBe(chat.id);
+    vi.mocked(peekSession).mockResolvedValue(updated);
+  });
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+  store.update([]);
+  for (const reported of [[{ ...chat, blocks: [], modelRuns: [run] }], []]) {
+    await act(async () => root.render(createElement(Workspace, { reported })));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    const latest = publications.at(-1)!.sessions.find(entry => entry.summary.id === chat.id)!;
+    expect(latest.summary.status).toBe("idle");
+    expect(latest.summary.background ?? 0).toBe(reported.length);
+    expect(latest.content!.session.blocks).toEqual(updated.blocks);
+    expect(latest.content!.session.running?.length ?? 0).toBe(reported.length);
+  }
+});
+
+it("updates an attached chat's jobs and reports without changing its place", async () => {
+  await render();
+  await click();
+  const latest = () => publications.at(-1)!.sessions.find(entry => entry.summary.id === chat.id)!;
+  const { updatedAt } = latest().summary;
+  const jobs = [{ id: "shell", kind: "shell" as const, startedAt: 1, description: "Build" }];
+  const modelRuns = [{ id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 }];
+  for (const next of [{ ...chat, jobs, modelRuns }, { ...chat, jobs }, chat]) {
+    await act(async () => {
+      store.update([next]);
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(latest().summary).toMatchObject({ status: "idle", updatedAt });
+    expect(latest().summary.background ?? 0).toBe((next.jobs?.length ?? 0) + (next.modelRuns?.length ?? 0));
+  }
+});
+
+it("keeps a newly archived detached chat out of stale sidebar history", async () => {
+  store.update([]);
+  vi.mocked(listSessionsByProject).mockImplementation(async cwd => cwd === row.cwd ? [{ ...row, archived: true }] : [saved]);
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+  await act(async () => root.render(createElement(Workspace, { reported: [{ ...chat, modelRuns: [run] }] })));
+  await click();
+  expect(publications[0].sessions.map(entry => entry.summary.id)).toEqual([saved.id]);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(publications.at(-1)!.sessions.map(entry => entry.summary.id)).toEqual([saved.id]);
+});
+
+it("checks a private sidebar worktree even when the detached report and disk are public", async () => {
+  store.update([]);
+  history = [{ ...row, worktreeCwd: "/alias" }];
+  vi.mocked(listSessionsByProject).mockImplementation(async cwd => cwd === row.cwd ? [row] : [saved]);
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+  await act(async () => root.render(createElement(Workspace, { reported: [{ ...chat, modelRuns: [run] }] })));
+  await click();
+  expect(publications[0].sessions.map(entry => entry.summary.id)).toEqual([saved.id]);
+});
+
+it.each(["archive", "purge", "external archive"])("omits a detached transcript during a pending %s before sending it", async action => {
+  store.update([]);
+  vi.mocked(listSessionsByProject).mockImplementation(async cwd => cwd === row.cwd ? [row] : [saved]);
+  const pending = Promise.withResolvers<Session>();
+  vi.mocked(peekSession).mockImplementation(async id => id === row.id ? pending.promise : { ...chat, ...saved });
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+  await act(async () => root.render(createElement(Workspace, { reported: [{ ...chat, modelRuns: [run] }] })));
+  await click();
+  expect(peekSession).toHaveBeenCalledWith(row.id);
+  if (action === "purge") removed.add(row.id);
+  else if (action === "external archive") {
+    vi.mocked(listSessionsByProject).mockResolvedValue([{ ...row, archived: true }]);
+  } else history = [{ ...row, archived: true }];
+  await render();
+  await act(async () => pending.resolve(chat));
+  expect(publications[0].sessions.map(entry => entry.summary.id)).toEqual([saved.id]);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(publications.at(-1)!.sessions.map(entry => entry.summary.id)).toEqual([saved.id]);
+});
+
+it("checks a detached report's worktree even when history and disk still say it is public", async () => {
+  const runs = new WindowModelRuns();
+  runs.remember({ ...chat, ...saved, worktreeCwd: "/alias", modelRuns: [
+    { id: "r", route: "codex", task: "ask", startedAt: 1, expiresAt: Date.now() + 60_000 },
+  ] });
+  await act(async () => root.render(createElement(Workspace, { reported: [...runs.values()] })));
+  await click();
+  expect(publications[0].sessions.map(entry => entry.summary.id)).toEqual([chat.id]);
+});
+
+it("holds a chat back while only its report names a private worktree, even when one phone may see those", async () => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  store.update([]);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [row, client];
+  vi.mocked(peekSession).mockImplementation(async id => ({ ...chat, ...(id === "client" ? client : saved) }));
+  const report = { ...chat, ...saved, worktreeCwd: "/alias", modelRuns: [
+    { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 },
+  ] };
+  await act(async () => root.render(createElement(Workspace, { reported: [report] })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  const ids = publications.at(-1)!.sessions.map(entry => entry.summary.id);
+  expect(ids).toContain("client");
+  expect(ids).not.toContain(saved.id);
+  vi.mocked(listSessionsByProject).mockResolvedValue([{ ...saved, worktreeCwd: "/alias" }]);
+  vi.mocked(peekSession).mockImplementation(async id =>
+    ({ ...chat, ...(id === "client" ? client : { ...saved, worktreeCwd: "/alias" }) }));
+  await act(async () => vi.advanceTimersByTimeAsync(40_000));
+  const entry = publications.at(-1)!.sessions.find(item => item.summary.id === saved.id);
+  expect(entry?.summary.worktreeCwd).toBe("/alias");
+});
+
+it("holds a chat back while only the sidebar names its private worktree, even when one phone may see those", async () => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  store.update([]);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [{ ...row, worktreeCwd: "/alias" }, client];
+  vi.mocked(listSessionsByProject).mockImplementation(async cwd => cwd === row.cwd ? [row] : [saved]);
+  vi.mocked(peekSession).mockImplementation(async id =>
+    ({ ...chat, ...(id === "client" ? client : id === row.id ? row : saved) }));
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 };
+  await act(async () => root.render(createElement(Workspace, { reported: [{ ...chat, modelRuns: [run] }] })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  const ids = publications.at(-1)!.sessions.map(entry => entry.summary.id);
+  expect(ids).toContain("client");
+  expect(ids).not.toContain(row.id);
+});
+
+it.each(["sidebar", "report"])("holds an open chat back while only its %s names a private worktree, even when one phone may see those", async source => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [source === "sidebar" ? { ...row, worktreeCwd: "/alias" } : row, client];
+  vi.mocked(peekSession).mockImplementation(async id => ({ ...chat, ...(id === "client" ? client : saved) }));
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 };
+  const reported = source === "report" ? [{ ...chat, worktreeCwd: "/alias", modelRuns: [run] }] : [];
+  await act(async () => root.render(createElement(Workspace, { reported })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  const ids = publications.at(-1)!.sessions.map(entry => entry.summary.id);
+  expect(ids).toContain("client");
+  expect(ids).not.toContain(row.id);
+});
+
+it("holds a chat back when its report's worktree turns private while the transcript loads", async () => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  store.update([]);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [client];
+  vi.mocked(listSessionsByProject).mockResolvedValue([]);
+  vi.mocked(peekSession).mockImplementation(async id => {
+    if (id === saved.id) aliases.add("/tree");
+    return { ...chat, ...(id === "client" ? client : saved) };
+  });
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 };
+  const reported = [{ ...chat, ...saved, worktreeCwd: "/tree", modelRuns: [run] }];
+  await render();
+  // The hub has said by now that one phone may see private projects.
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(publications.at(-1)!.sessions.map(entry => entry.summary.id)).toEqual(["client"]);
+  vi.mocked(listSessionsByProject).mockResolvedValue([saved]);
+  await act(async () => root.render(createElement(Workspace, { reported })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(peekSession).toHaveBeenCalledWith(saved.id);
+  expect(publications.flatMap(item => item.sessions).map(entry => entry.summary.id)).not.toContain(saved.id);
+});
+
+it("rechecks the saved worktree when a detached report arrives", async () => {
+  await render();
+  await click();
+  vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: "/alias" });
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+  const reported = [{ ...chat, ...saved, blocks: [], modelRuns: [run] }];
+  await act(async () => root.render(createElement(Workspace, { reported })));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(publications.at(-1)!.sessions.map(entry => entry.summary.id)).toEqual([chat.id]);
+});
+
+it.each([row.cwd, saved.cwd, "/off-rail"])("rechecks recovered work in %s until archive or deletion", async cwd => {
+  const other = { ...row, cwd, id: "other" };
+  vi.mocked(listSessionsByProject).mockImplementation(async path => path === cwd ? [other] : []);
+  vi.mocked(peekSession).mockResolvedValue({ ...chat, ...other });
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 60_000 };
+  const reported = [{ ...chat, ...other, cwd: cwd + "/", blocks: [], modelRuns: [run] }];
+  await act(async () => root.render(createElement(Workspace, { reported })));
+  await click();
+  const latest = () => publications.at(-1)!.sessions.find(entry => entry.summary.id === other.id);
+  expect(latest()?.content?.session.running).toHaveLength(1);
+  vi.mocked(listSessionsByProject).mockRejectedValueOnce(new Error("Try again"));
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(publications.at(-1)!.sessions.map(entry => entry.summary.id)).toEqual([chat.id]);
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(latest()!.content!.session.running).toBeUndefined();
+  vi.mocked(listSessionsByProject).mockResolvedValue(cwd === saved.cwd ? [{ ...other, archived: true }] : []);
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(latest()).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(latest()).toBeUndefined();
+});
+
+it("publishes detached runs without replacing the transcript or reviving saved jobs", async () => {
+  let windowRuns!: WindowModelRuns;
+  function DetachedWorkspace() {
+    const [reported, setReported] = useState<Session[]>([]);
+    const [runs] = useState(() => new WindowModelRuns(setReported));
+    windowRuns = runs;
+    useModelRunExpiry(reported, id => runs.prune(id, Date.now()));
+    return createElement(Workspace, { reported });
+  }
+  const stored = { ...chat, ...saved, jobs: [{ id: "stale", description: "Old", kind: "shell" as const, startedAt: 1 }] };
+  vi.mocked(listSessionsByProject).mockResolvedValueOnce([]);
+  vi.mocked(peekSession).mockResolvedValue(stored);
+  await act(async () => root.render(createElement(DetachedWorkspace)));
+  await click();
+  const latest = () => publications.at(-1)!.sessions.find(entry => entry.summary.id === saved.id)!;
+  expect(latest()).toBeUndefined();
+  const run = { id: "r", route: "agy:claude-opus-5-5-high", task: "review" as const,
+    startedAt: Date.now(), expiresAt: Date.now() + 20_000 };
+  const start = () => act(() => windowRuns.remember({ ...stored, modelRuns: [run] }));
+  const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  start();
+  await tick(1000);
+  expect(latest().content?.session.blocks).toEqual(chat.blocks);
+  expect(latest().content?.session.running).toEqual([
+    { id: "r", name: "Claude Opus 5.5", kind: "agent", harness: "claude", task: "review", startedAt: run.startedAt },
+  ]);
+  expect(JSON.stringify(latest())).not.toContain(run.route);
+  await tick(15_000);
+  expect(latest().content).toBeUndefined();
+  expect(latest().summary).toMatchObject({ status: "idle", background: 1 });
+  expect(listSessionsByProject).toHaveBeenCalledTimes(5);
+  act(() => windowRuns.forget(saved.id));
+  await tick(1000);
+  expect(latest().content!.session.running).toBeUndefined();
+  start();
+  await tick(1000);
+  expect(latest().content!.session.running).toHaveLength(1);
+  await tick(2000);
+  expect(windowRuns.get(saved.id)).toBeUndefined();
+  expect(latest().content!.session.running).toBeUndefined();
+  expect(latest().summary).not.toHaveProperty("background");
 });
 
 it("takes its chats off the old hub when another is chosen", async () => {

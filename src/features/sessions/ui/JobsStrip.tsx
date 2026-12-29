@@ -1,6 +1,8 @@
 import { useEffect, useReducer, useState } from "react";
-import type { AgentJob, ModelRun } from "../model/session";
-import { liveModelRuns, modelRunLabel } from "../model/modelRuns";
+import { HARNESSES, HARNESS_TITLE, type AgentJob, type HarnessId, type ModelRun } from "../model/session";
+import type { RunningJob } from "../../connections/model/protocol";
+import { liveModelRuns, modelRunHarness, modelRunLabel } from "../model/modelRuns";
+import { HarnessIcon } from "./HarnessIcon";
 import { formatJobElapsed } from "../model/usageMeters";
 import { powerTimer } from "../../power/model/powerTimers";
 import {
@@ -32,13 +34,25 @@ const TASK_LABEL = {
   ask: "working",
 } as const;
 
+function ModelIcon({ harness }: { harness?: HarnessId }) {
+  return (
+    <span
+      role="img"
+      aria-label={harness ? HARNESS_TITLE[harness] : "Model"}
+      className="grid shrink-0 text-content/70"
+    >
+      {harness ? <HarnessIcon harness={harness} /> : <Sparkles aria-hidden className="size-3.5" />}
+    </span>
+  );
+}
+
 /** Provider jobs can be stopped. Outside models only report their status. */
 export function JobsStrip({
   jobs = [],
   runs,
   onStopJob,
 }: {
-  jobs?: readonly AgentJob[];
+  jobs?: readonly (AgentJob | RunningJob)[];
   runs?: readonly ModelRun[];
   onStopJob?: (jobId: string) => void;
 }) {
@@ -51,7 +65,7 @@ function JobsList({
   runs,
   onStopJob,
 }: {
-  jobs: readonly AgentJob[];
+  jobs: readonly (AgentJob | RunningJob)[];
   runs?: readonly ModelRun[];
   onStopJob?: (jobId: string) => void;
 }) {
@@ -102,6 +116,10 @@ function JobsList({
         </div>
         {jobs.map((job) => {
           const Icon = KIND_ICON[job.kind] ?? CircleDot;
+          const remote = "name" in job;
+          const description = remote ? job.name : job.description;
+          const harness = remote ? HARNESSES.find((id) => id === job.harness) : undefined;
+          const task = remote ? job.task : undefined;
           const stoppedAt = stopping.get(job.id);
           const isStopping =
             stoppedAt !== undefined && now - stoppedAt < JOB_STOP_RETRY_MS;
@@ -111,18 +129,23 @@ function JobsList({
               data-job-row={job.id}
               className="flex min-h-7 items-center gap-2.5 text-[12px]"
             >
-              <span
-                role="img"
-                aria-label={KIND_LABEL[job.kind] ?? KIND_LABEL.other}
-                className="grid shrink-0 text-content/35"
-              >
-                <Icon className="size-3.5" />
-              </span>
+              {harness || task ? (
+                <ModelIcon harness={harness} />
+              ) : (
+                <span
+                  role="img"
+                  aria-label={KIND_LABEL[job.kind] ?? KIND_LABEL.other}
+                  className="grid shrink-0 text-content/35"
+                >
+                  <Icon className="size-3.5" />
+                </span>
+              )}
               <span
                 className="min-w-0 flex-1 truncate text-content/75"
-                title={job.description}
+                title={description}
               >
-                {job.description}
+                {description}
+                {task && <span className="text-content/40"> · {TASK_LABEL[task]}</span>}
               </span>
               <span
                 data-job-elapsed
@@ -130,10 +153,10 @@ function JobsList({
               >
                 {formatJobElapsed(now - job.startedAt)}
               </span>
-              {onStopJob ? (
+              {onStopJob && !remote ? (
                 <button
                   type="button"
-                  aria-label={`Stop ${job.description}`}
+                  aria-label={`Stop ${description}`}
                   title={isStopping ? "Stopping this job" : "Stop this job"}
                   disabled={isStopping}
                   onClick={() => stop(job.id)}
@@ -152,13 +175,7 @@ function JobsList({
             data-model-run={run.id}
             className="flex min-h-7 items-center gap-2.5 text-[12px]"
           >
-            <span
-              role="img"
-              aria-label="Model"
-              className="grid shrink-0 text-content/35"
-            >
-              <Sparkles className="size-3.5" />
-            </span>
+            <ModelIcon harness={modelRunHarness(run.route)} />
             <span
               className="min-w-0 flex-1 truncate text-content/75"
               title={run.route}

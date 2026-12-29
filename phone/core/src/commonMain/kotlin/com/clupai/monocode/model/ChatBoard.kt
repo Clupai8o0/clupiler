@@ -56,7 +56,7 @@ data class FeedChat(
     val machine: String,
     val project: HostProject?,
     val row: ChatRow,
-    /** It stopped working and wasn't opened on this phone since. */
+    /** The turn ended and wasn't opened on this phone since. */
     val finished: Boolean,
     /** Nothing the phone sends arrives now. */
     val offline: Boolean,
@@ -72,8 +72,9 @@ data class FeedChat(
         this(machineId, machine, project, row, finished, offline, answering, canChange = false)
 
     val id: String get() = "$machineId/${row.id}"
-    /** It writes now. A machine that went off in the middle of a turn never says that the turn ended. */
-    val working: Boolean get() = row.running && !offline
+    val working: Boolean get() = (row.running || row.background > 0) && !offline
+    val preview: String? get() = row.line.takeIf { it.isNotBlank() }
+        ?: if (!offline && row.background > 0) "${row.background} running in background" else null
 }
 
 /** What the phone may do in a project, besides its chats. A machine seen through another one only shares those. */

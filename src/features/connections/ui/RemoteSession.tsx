@@ -350,10 +350,14 @@ function ConnectedRemoteSession({
     );
   }, [project.key, machine.environmentId, sessionId]);
 
-  const hostSession =
-    snapshot && snapshot.session.id === sessionId
-      ? snapshot.session
-      : undefined;
+  // Out of reach, the host can't vouch for the work it last listed.
+  const outOfReach = !online && link?.error !== undefined;
+  const hostSession = useMemo(() => {
+    if (snapshot?.session.id !== sessionId) return undefined;
+    return outOfReach && snapshot?.session.running
+      ? { ...snapshot.session, running: undefined }
+      : snapshot?.session;
+  }, [snapshot, sessionId, outOfReach]);
   const movedTo = hostSession ? snapshot?.movedTo : undefined;
   useEffect(() => {
     if (hostSession) rememberRemotePendingWorktree(shell.id);
@@ -441,6 +445,7 @@ function ConnectedRemoteSession({
       try {
         do {
           again = false;
+          const reconnected = !described;
           if (!described) {
             const host = requireHostDescriptor(
               await remoteRequest<HostDescriptor>(
@@ -463,7 +468,8 @@ function ConnectedRemoteSession({
               ? snapshotRef.current
               : undefined;
           const next = sessionId
-            ? await loadRemoteSession(machine.id, sessionId, known)
+            // A host that crashed comes back at the same revision without its live work.
+            ? await loadRemoteSession(machine.id, sessionId, reconnected && known?.session.running ? undefined : known)
             : undefined;
           if (stale()) return;
           if (next && next.projectId !== project.projectId)
@@ -479,6 +485,8 @@ function ConnectedRemoteSession({
             link.setKnown(sessionId, next.revision);
           }
           setSnapshot(next);
+          // The next pass can start before a render carries this over.
+          snapshotRef.current = next;
           if (next) onSnapshot?.(shell.id, next);
         } while (again && !stale());
       } catch (reason) {
@@ -532,8 +540,11 @@ function ConnectedRemoteSession({
     // Only a recovery from a failure reloads; the first time the link comes
     // up the mount load above is already on its way.
     let reloadOnProbe = !link.state().online && link.state().error !== undefined;
+    let restartSeen = link.state().restart?.noticedAt;
     const applyState = (state: LinkState) => {
       if (stale()) return;
+      const restarted = state.restart !== undefined && state.restart.noticedAt !== restartSeen;
+      if (state.restart) restartSeen = state.restart.noticedAt;
       if (state.online && resendAfterProbe.current) {
         resendAfterProbe.current = false;
         queueMicrotask(() => void retryLatest.current());
@@ -545,6 +556,10 @@ function ConnectedRemoteSession({
         described = false;
         // A catalog request that failed while offline is retried on recovery.
         setCatalogRefresh((value) => value + 1);
+        void load();
+      } else if (restarted) {
+        // It can restart between two probes without ever looking offline.
+        described = false;
         void load();
       }
       reloadOnProbe = !state.online && state.error !== undefined;
@@ -1252,7 +1267,7 @@ function ConnectedRemoteSession({
   // one copy per id. Other failures wait for Retry.
   const retryLatest = useRef(retryPending);
   retryLatest.current = retryPending;
-  const down = !online && link?.error !== undefined;
+  const down = outOfReach;
   const wasDown = useRef(false);
   useEffect(() => {
     if (down) {

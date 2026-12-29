@@ -92,10 +92,11 @@ internal fun rowLine(chat: FeedChat, showsProject: Boolean, modelName: String? =
 {
     chat.match.nonBlank()?.let { return it }
     val row = chat.row
+    val preview = chat.preview
     return when {
         row.needsInput -> row.request?.let { it.question?.prompt.nonBlank() ?: it.title.nonBlank() } ?: "Needs you"
         row.running && chat.offline -> awayText(chat.machine)
-        row.line.isNotBlank() -> row.line
+        preview != null -> preview
         row.draft -> "Draft"
         row.status == "interrupted" -> "Stopped"
         showsProject -> chat.place

@@ -10,7 +10,7 @@ import { listAccounts, accountEnv } from "./accounts";
 
 const ACTIONS = new Set([
   "models.list", "sessions.list", "sessions.read", "sessions.send", "sessions.draft",
-  "sessions.start", "sessions.stop", "sessions.archive",
+  "sessions.start", "sessions.stop", "sessions.archive", "runs.report",
 ]);
 const unavailable = (action: string): never => {
   throw new Error(`${action} is not available in background sessions yet`);
@@ -105,6 +105,7 @@ export async function handleEngineApp(
   });
   const host: AgentAppHost = {
     isMono: () => false,
+    reportRun: (id, op) => engine.reportRun(id, op),
     policy: async () => policy,
     modelUsage,
     modelCatalog() {

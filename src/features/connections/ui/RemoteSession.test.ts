@@ -1215,6 +1215,74 @@ it("sends a message written while the machine is offline exactly once when it is
   expect(container.textContent).not.toContain("is offline");
 }, 12_000);
 
+it("drops running work when the host is out of reach and doesn't bring it back after a crash", async () => {
+  host = {
+    projectId: "project", revision: 1, status: "idle", updatedAt: 0,
+    session: {
+      ...shell(), id: "remote-work", cwd: "/worktree",
+      running: [{ id: "r", name: "GPT Test", kind: "agent", startedAt: Date.now(), task: "review" }],
+    },
+  };
+  rememberRemoteSession("shell", host.session.id);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    const request = input as { method?: string; params?: { revision?: number } } | undefined;
+    if (request?.method === "sessions.sync" && request.params?.revision === host?.revision)
+      return { kind: "unchanged", revision: host!.revision };
+    return original(command, input);
+  });
+  const row = () => container.querySelector('[data-job-row="r"]');
+  await render();
+  await vi.waitFor(() => expect(row()).not.toBeNull());
+
+  offline = true;
+  machineLink(machine.id).wake("test crash");
+  await vi.waitFor(() => expect(container.textContent).toContain("is offline"), { timeout: 4_000 });
+  expect(row()).toBeNull();
+
+  host = { ...host, session: { ...host.session, running: undefined } };
+  offline = false;
+  await vi.waitFor(() => expect(container.textContent).not.toContain("is offline"), { timeout: 4_000 });
+  await settle();
+  expect(row()).toBeNull();
+}, 12_000);
+
+it("drops running work when the host crashes and is back before the next check", async () => {
+  host = {
+    projectId: "project", revision: 1, status: "idle", updatedAt: 0,
+    session: {
+      ...shell(), id: "remote-restart", cwd: "/worktree",
+      running: [{ id: "r", name: "GPT Test", kind: "agent", startedAt: Date.now(), task: "review" }],
+    },
+  };
+  rememberRemoteSession("shell", host.session.id);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let bootId = "boot-a";
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string; params?: { revision?: number } } | undefined;
+    if (request?.method === "sessions.sync" && request.params?.revision === host?.revision)
+      return { kind: "unchanged", revision: host!.revision };
+    const result = await original(command, input);
+    return request?.method === "environment.describe"
+      ? { ...(result as HostDescriptor), boot: { bootId, startedAt: 2 } }
+      : result;
+  });
+  const row = () => container.querySelector('[data-job-row="r"]');
+  await render();
+  await vi.waitFor(() => expect(row()).not.toBeNull());
+  await vi.waitFor(() => expect(machineLink(machine.id).state().boot?.bootId).toBe("boot-a"), { timeout: 4_000 });
+
+  bootId = "boot-b";
+  host = { ...host, session: { ...host.session, running: undefined } };
+  machineLink(machine.id).wake("test crash");
+  await vi.waitFor(() => expect(machineLink(machine.id).state().restart).toBeDefined(), { timeout: 4_000 });
+  await settle();
+  expect(row()).toBeNull();
+}, 12_000);
+
 it("says the machine is offline even while an earlier restart notice is up", async () => {
   const original = vi.mocked(invoke).getMockImplementation()!;
   let bootId = "boot-a";

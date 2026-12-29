@@ -98,6 +98,40 @@ class ChatFeedTest
 
     private fun ids(feed: ChatFeed) = feed.state.value?.chats?.map { it.id }
 
+    @Test fun oldAndNewRowsKeepTurnStatusIndependentOfBackgroundWork()
+    {
+        val old = """{"id":"a","projectId":"p"}"""
+        assertEquals(0, HostJson.decodeFromString<ChatRow>(old).background)
+        assertEquals(0, HostJson.decodeFromString<SessionSummary>(old).background)
+        val next = """{"id":"a","projectId":"p","background":2,"future":true}"""
+        val chat = HostJson.decodeFromString<ChatRow>(next)
+        assertEquals(2, chat.background)
+        assertFalse(chat.running)
+        assertEquals(2, HostJson.decodeFromString<SessionSummary>(next).background)
+        assertEquals(old, HostJson.encodeToString(chat.copy(background = 0)))
+    }
+
+    @Test fun aReadyReplyIsFinishedOnceWhileItsBackgroundWorkStaysWatched() = runBlocking {
+        list(1, row("a", "running"))
+        val feed = feed()
+        feed.start()
+        until { calls("sessions.watch").size == 1 }
+        list(2, row("a", revision = 2).copy(background = 1))
+        watched(2)
+        feed.refresh()
+        until { calls("sessions.watch").size == 3 }
+        assertEquals(json("""{"a":2}"""), calls("sessions.watch").last()["known"])
+        assertEquals(setOf("a"), feed.state.value!!.finished)
+        feed.show("a")
+        feed.show(null)
+        list(3, row("a", revision = 3))
+        feed.refresh()
+        until { feed.state.value!!.chats.single().revision == 3L }
+        assertEquals(json("{}"), calls("chats.list").last()["known"])
+        assertTrue(feed.state.value!!.finished.isEmpty())
+        feed.stop()
+    }
+
     @Test fun theSavedListShowsAtOnceAndItsRevisionsAreSentAsKnown() = runBlocking {
         val saved = MachineChats(chats = listOf(row("kept", revision = 3), row("gone", revision = 4), row("new", revision = 5)))
         list(1, row("new", revision = 6), ids = listOf("new", "kept"))

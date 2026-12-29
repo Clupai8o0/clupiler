@@ -27,6 +27,7 @@ const project: HostProject = {
 let root: Root;
 let container: HTMLDivElement;
 let listChanged: () => void;
+let linkOnline: boolean;
 let stateChanged: (state: LinkState) => void;
 const unlist = vi.fn();
 const unstate = vi.fn();
@@ -43,6 +44,7 @@ const projectReads = () =>
   vi.mocked(remoteRequest).mock.calls.filter(([, method]) => method === "projects.list").length;
 
 beforeEach(() => {
+  linkOnline = false;
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
@@ -50,7 +52,7 @@ beforeEach(() => {
   vi.mocked(remoteRequest).mockResolvedValue([]);
   vi.mocked(holdMachineLink).mockReturnValue({
     link: {
-      state: () => ({ online: false, legacy: false }),
+      state: () => ({ online: linkOnline, legacy: false }),
       onListChange: (cb: () => void) => { listChanged = cb; return unlist; },
       onState: (cb: (state: LinkState) => void) => { stateChanged = cb; return unstate; },
     } as unknown as ReturnType<typeof holdMachineLink>["link"],
@@ -165,6 +167,24 @@ it("returns the engine's own chats, asks only for changed ones, and forgets them
   answer = { ...answer, ids: [], chats: [] };
   await act(async () => listChanged());
   expect(chats).toEqual([]);
+});
+
+it("stops showing background work when the engine is out of reach", async () => {
+  let answer = Promise.resolve({
+    projects: [{ ...project, machine: { id: "local-env", name: "Mac", online: true } }], ids: ["c1"],
+    chats: [{ id: "c1", projectId: "p1", title: "Reviews", harness: "codex", status: "idle", revision: 1, updatedAt: 1, background: 2 }],
+  });
+  vi.mocked(remoteRequest).mockImplementation(async (_machine, method) => method === "chats.list" ? answer : [project]);
+  await act(async () => root.render(createElement(Probe, { onAdd: vi.fn() })));
+  await act(async () => { linkOnline = true; stateChanged({ online: true, legacy: false }); });
+  expect(chats).toMatchObject([{ id: "c1", background: 2 }]);
+  await act(async () => { linkOnline = false; stateChanged({ online: false, legacy: false }); });
+  expect(chats[0]).not.toHaveProperty("background");
+  await act(async () => listChanged());
+  expect(chats[0]).not.toHaveProperty("background");
+  answer = answer.then(value => ({ ...value, chats: [{ ...value.chats[0], background: 1 }] }));
+  await act(async () => { linkOnline = true; stateChanged({ online: true, legacy: false }); });
+  expect(chats).toMatchObject([{ id: "c1", background: 1 }]);
 });
 
 it("tries a failed chat read again while the link works", async () => {

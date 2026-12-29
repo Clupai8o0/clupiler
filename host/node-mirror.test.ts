@@ -83,9 +83,29 @@ function setup() {
 }
 
 describe("phone hub mirror", () => {
+  it("forwards only known logos and tasks, keeping legacy rows and dropping raw routes", async () => {
+    const { rpc } = setup();
+    const job = { id: "a", name: "Review", kind: "agent", startedAt: 42 };
+    const running = [
+      { ...job, harness: "grok", task: "review", route: "private" },
+      { ...job, id: "b", harness: "unknown", task: "build" },
+      { ...job, id: "c", harness: "claude", task: "other" },
+      { ...job, id: "d", harness: 42, task: [] },
+      { ...job, id: "e" },
+    ];
+    const session = { ...content.session, running, modelRuns: [{ route: "private" }] };
+    await rpc("node.publish", { ...publish, sessions: [{ ...entry, content: { ...content, session } }] });
+    const result = (await rpc("sessions.sync", { sessionId })).value.session;
+    expect(result.running).toEqual([
+      { ...job, harness: "grok", task: "review" }, { ...job, id: "b", task: "build" },
+      { ...job, id: "c", harness: "claude" }, { ...job, id: "d" }, { ...job, id: "e" },
+    ]);
+    expect(result).not.toHaveProperty("modelRuns");
+  });
+
   it("wakes on work alone, forgets idle jobs on expiry and never restores them from disk", async () => {
     vi.useFakeTimers();
-    const { rpc, restart } = setup();
+    const { rpc, restart, store } = setup();
     const running = [{ id: "a", name: "Build", kind: "agent", startedAt: 42 }];
     const idle = { ...summary, status: "idle", runId: null, needsInput: false };
     const next = { summary: idle, contentKey: "jobs", content: {
@@ -101,16 +121,32 @@ describe("phone hub mirror", () => {
     const { changed } = await watch;
     expect(changed).toMatchObject([{ id: sessionId }]);
     const revision = changed[0].revision;
+    expect(await rpc("sessions.list", { projectId })).toMatchObject([{ background: 1, status: "idle" }]);
+    expect((await rpc("chats.list")).chats).toMatchObject([{ background: 1, updatedAt: summary.updatedAt }]);
+    expect(readFileSync(join(store.directory, "node-mirror.json"), "utf8")).not.toMatch(/"background"|"Build"/);
     expect((await rpc("sessions.sync", { sessionId, revision: before })).value.session.running).toEqual(running);
     await vi.advanceTimersByTimeAsync(45_001);
     const offline = (await rpc("sessions.sync", { sessionId, revision })).value.session;
     expect(offline.running).toBeUndefined();
+    expect((await rpc("chats.list", { known: { [sessionId]: revision } })).chats[0]).not.toHaveProperty("background");
     expect(offline.blocks).toEqual(content.session.blocks);
     expect(await rpc("node.publish", { ...publish, sessions: [{ ...next, content: undefined }] }))
       .toMatchObject({ need: [summary.id] });
     await rpc("node.publish", update);
     await restart();
     expect((await rpc("sessions.sync", { sessionId })).value.session.running).toBeUndefined();
+    expect((await rpc("sessions.list", { projectId }))[0]).not.toHaveProperty("background");
+  });
+
+  it("bounds summary-only counts and prefers validated jobs when available", async () => {
+    const { rpc } = setup();
+    for (const background of ["4", -2, 0, 1.2, 4, 55]) {
+      await rpc("node.publish", { ...publish, sessions: [{ summary: { ...summary, background }, contentKey: "missing" }] });
+      const [row] = await rpc("sessions.list", { projectId });
+      expect(row.background).toBe(background === 55 ? 50 : background === 4 ? 4 : undefined);
+    }
+    await rpc("node.publish", { ...publish, sessions: [{ ...entry, summary: { ...summary, background: 9 } }] });
+    expect((await rpc("sessions.list", { projectId }))[0]).not.toHaveProperty("background");
   });
 
   const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";

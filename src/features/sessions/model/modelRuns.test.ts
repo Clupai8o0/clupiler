@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyModelRunOp, liveModelRuns, modelRunLabel, sessionWorking } from "./modelRuns";
+import { applyModelRunOp, liveModelRuns, modelRunHarness, modelRunLabel, sessionWorking } from "./modelRuns";
 import type { ModelRun } from "./session";
 
 describe("sessionWorking", () => {
@@ -27,6 +27,32 @@ describe("sessionWorking", () => {
   it("excludes an idle session", () => {
     expect(sessionWorking({}, 0)).toBe(false);
     expect(sessionWorking({ jobs: [], modelRuns: [] }, 0)).toBe(false);
+  });
+});
+
+describe("modelRunHarness", () => {
+  it.each([
+    ["agy:claude-opus-5-5-high", "claude"],
+    ["cursor:gpt-6.3-astra", "codex"],
+    ["opencode:openrouter/x-ai/grok-4.7", "grok"],
+    ["opencode:composer-2.5", "cursor"],
+    ["other:google/gemini-4-neon", "antigravity"],
+    ["opencode:openrouter/z-ai/glm-5.4", "opencode"],
+    ["cursor:auto", "cursor"],
+    ["claude", "claude"],
+    ["codex", "codex"],
+    ["grok", "grok"],
+    ["agy", "antigravity"],
+    ["vertex:auto", "antigravity"],
+    ["dsh:deepseek-flash", undefined],
+    ["kimi:kimi-k3", undefined],
+    ["", undefined],
+    ["agy:---", undefined],
+    ["codex:gpt:extra", undefined],
+    [":claude", undefined],
+    ["opencode:openrouter/", undefined],
+  ])("selects the model first, then the route for %j", (route, harness) => {
+    expect(modelRunHarness(route!)).toBe(harness);
   });
 });
 

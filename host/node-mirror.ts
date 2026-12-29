@@ -238,6 +238,14 @@ function checkEntry(entry: Entry, projects: Set<string>, clients: boolean): void
   if (content.session.worktreeCwd !== undefined) checkPath(content.session.worktreeCwd, clients);
 }
 
+/** An offline transcript cannot vouch for live work. A matching heartbeat must refill it. */
+function withoutWork(row: Row): Row {
+  const { background, ...summary } = row.summary;
+  if (!background && !row.content?.session.running) return row;
+  const content = row.content && { ...row.content, session: { ...row.content.session, running: undefined } };
+  return { ...row, summary, content, contentKey: "", revision: 0 };
+}
+
 function offlineMessage(node: NodeState): string {
   if (node.here) return "This chat needs the Clupiler window, which is closed on this computer";
   const date = new Date(node.lastSeenAt);
@@ -386,7 +394,7 @@ export class NodeMirror {
     const saved: SavedMirror = {
       revision: this.revision,
       archived: this.archived,
-      nodes: [...this.nodes.values()].map((node) => ({ ...node, sessions: [...node.sessions.values()] })),
+      nodes: [...this.nodes.values()].map((node) => ({ ...node, sessions: [...node.sessions.values()].map(withoutWork) })),
       receipts: [...this.receipts.values()],
     };
     const temporary = `${this.path}.${randomUUID()}.tmp`;
@@ -420,19 +428,14 @@ export class NodeMirror {
     const waiting: string[] = [];
     if (!node) return waiting;
     for (const [id, row] of node.sessions) {
-      const { summary, content } = row;
+      const quiet = withoutWork(row);
+      const { summary } = quiet;
       const interrupt = node.here && (summary.status === "running" || summary.needsInput);
-      const work = content?.session.running?.length;
-      if (!interrupt && !work) continue;
+      if (!interrupt && quiet === row && row.revision !== 0) continue;
       if (interrupt && summary.needsInput) waiting.push(prefix(node.nodeId, id));
       node.sessions.set(id, {
-        ...row,
+        ...quiet,
         summary: interrupt ? { ...summary, status: "interrupted", runId: null, needsInput: false } : summary,
-        // Offline transcripts stay readable. Only a fresh publish can vouch for live jobs.
-        ...(work && content ? {
-          contentKey: "",
-          content: { ...content, session: { ...content.session, running: undefined } },
-        } : {}),
         revision: ++this.revision,
       });
     }
@@ -454,12 +457,22 @@ export class NodeMirror {
     const edits: Edit[] = [];
     for (const entry of params.sessions as Entry[]) {
       checkEntry(entry, ids, clients);
-      const { summary, contentKey } = entry;
+      const { contentKey } = entry;
+      const { background, ...fields } = entry.summary;
+      const summary: HostSessionSummary = fields;
       const id = summary.id;
       if (sessions.has(id)) throw new Error("Duplicate session ID");
       const old = previous?.sessions.get(id);
       const matches = old?.contentKey === contentKey && old.summary.projectId === summary.projectId;
-      const content = entry.content ?? (matches ? old.content : undefined);
+      let content = matches ? old.content : undefined;
+      if (entry.content) {
+        const { jobs: _jobs, modelRuns: _runs, running, ...session } = entry.content.session;
+        content = { ...entry.content, session: { ...session, running: publishedWork(running) } };
+      }
+      // Prefer the validated rows, even for a publisher predating the count.
+      if (content?.session.running?.length) summary.background = content.session.running.length;
+      else if (!content && typeof background === "number" && Number.isSafeInteger(background) && background > 0)
+        summary.background = Math.min(50, background);
       const places = entry.content
         ? [entry.content.session.cwd, entry.content.session.worktreeCwd].filter((cwd): cwd is string => !!cwd)
         : old?.places;
@@ -923,7 +936,7 @@ export class NodeMirror {
         },
       } };
     }
-    const { jobs: _legacy, running, ...session } = content.session;
+    const { jobs: _legacy, modelRuns: _runs, running, ...session } = content.session;
     return { kind: "snapshot", value: {
       ...content, status: summary.status, runId: summary.runId, projectId, revision, pinned: summary.pinned,
       session: { ...session, id, title: summary.title, running: publishedWork(running) },

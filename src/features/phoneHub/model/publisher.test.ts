@@ -185,6 +185,42 @@ it("publishes work-only changes, then clears the list when only saved history re
   hub.stop();
 });
 
+it.each(["end", "refresh"])("rechecks a run on %s without delaying other chats during a disk read", async change => {
+  const run = { id: "r-agy:claude", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 10_000 };
+  const { start, read, publish } = setup(options => startPublisher({
+    ...options, currentRuns: () => change === "end" ? [] : [{ ...run, route: "agy:claude" }],
+  }));
+  const other = { ...row, id: "other" };
+  read.mockResolvedValueOnce({ name: "Mac", chats: [{ row, session: { ...session, modelRuns: [run] } }, { row: other }] });
+  const load = Promise.withResolvers<Session>();
+  const hub = start(() => load.promise);
+  await tick();
+  hub.changed();
+  load.resolve({ ...session, id: other.id });
+  await tick();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[0][0].sessions.map(entry => entry.summary.id)).toEqual([row.id, other.id]);
+  expect(publish.mock.calls[0][0].sessions[0].content!.session.running).toBeUndefined();
+  expect(publish.mock.calls[0][0].sessions[0].summary).not.toHaveProperty("background");
+  hub.stop();
+});
+
+it("removes an expired model while another transcript loads", async () => {
+  const { start, read, publish } = setup();
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: Date.now(), expiresAt: Date.now() + 10 };
+  const other = { ...row, id: "other" };
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session: { ...session, modelRuns: [run] } }, { row: other }] });
+  const hub = start(async () => {
+    vi.setSystemTime(run.expiresAt);
+    return { ...session, id: other.id };
+  });
+  await tick();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[0][0].sessions[0].content!.session.running).toBeUndefined();
+  expect(publish.mock.calls[0][0].sessions[0].summary).not.toHaveProperty("background");
+  hub.stop();
+});
+
 it("checks live editing and delivery state before dispatching queue changes to the runtime", async () => {
   const { start, commands, dispatch, runtime, ack } = setup();
   const queue = ["open", "free"].map(id => ({ id, text: id, attachments: [] }));
