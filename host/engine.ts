@@ -503,6 +503,7 @@ export class HostEngine {
     for (const value of sessions) {
       this.revisions.set(value.session.id, value.revision);
       store.indexChat(value);
+      store.restorePhoneMark(value);
     }
     for (const value of sessions) {
       if (value.status === "running") {
@@ -1025,6 +1026,8 @@ export class HostEngine {
     managed?: boolean;
     agent?: boolean;
     queuedId?: string;
+    /** The caller is a paired phone. Never read from the request itself. */
+    phone?: boolean;
   }): CommandReceipt {
     if (this.closing) throw new Error("Host is stopping");
     const request = parseCommand(raw);
@@ -1089,6 +1092,7 @@ export class HostEngine {
           status: "idle",
           createdAt: now,
           updatedAt: now,
+          ...(internal?.phone ? { startedOn: "phone" as const } : {}),
           session: {
             title: "New remote session",
             ...internal?.sessionPatch,

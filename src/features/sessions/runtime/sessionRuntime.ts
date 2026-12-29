@@ -853,6 +853,22 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       case "approve":
       case "answer":
         return answer(command);
+      case "queue.first": {
+        const first = immutable(command.message);
+        frontOrder.set(first.id, 0);
+        change(
+          {
+            queue: [first, ...state.queue],
+            holds: holding(state.holds, { type: "added", id: first.id }),
+          },
+          "queued to go first",
+        );
+        // From a listener the turn end is still being told: its own pump,
+        // or this one, runs once every listener has heard it.
+        if (notifying) queueMicrotask(pump);
+        else pump();
+        break;
+      }
       case "queue.pause":
         change(
           {

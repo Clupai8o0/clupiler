@@ -11,6 +11,7 @@ import {
   parseEffortNeeded,
   resumeIntentFor,
   resumeLevelFor,
+  resumeMessage,
   resumeText,
   stoppedAtEffortLine,
   subscribeEffortChanges,
@@ -291,6 +292,24 @@ describe("withEffortChange", () => {
 });
 
 describe("stoppedAtEffortLine and workedPastEffortLine", () => {
+  it("reads a reason that holds brackets of its own as a stop", () => {
+    const stop = "Effort: low now, high needed (fix the parse() regression)";
+    expect(stoppedAtEffortLine([block("assistant", stop)])).toBe(true);
+    expect(
+      stoppedAtEffortLine([block("assistant", `${stop} All fixed.`)]),
+    ).toBe(false);
+    const nested = "Effort: low now, high needed (debug foo(bar(1)))";
+    expect(stoppedAtEffortLine([block("assistant", nested)])).toBe(true);
+    expect(stoppedAtEffortLine([block("assistant", `${nested}.`)])).toBe(true);
+    for (const answered of [
+      `${nested} Done (see foo()).`,
+      "Effort: low now, high needed (debug foo(",
+      "Effort: low now, high needed No findings.",
+    ]) {
+      expect(stoppedAtEffortLine([block("assistant", answered)])).toBe(false);
+    }
+  });
+
   it("continues when commentary and final repeat the bare effort raise", () => {
     const blocks = [
       block("assistant", LINE),
@@ -416,11 +435,45 @@ describe("resumeLevelFor", () => {
     expect(resumeLevelFor(s, effortChangeFor(s))).toBeNull();
   });
 
-  it("does not send on when the user already queued a message", () => {
-    const s = session(stopped, {
-      queuedMessages: [{ blockId: "other" }] as Session["queuedMessages"],
+  it("sends on with a message queued, but never twice", () => {
+    const queued = { id: "q", text: "next", attachments: [] };
+    const s = session(stopped, { queuedMessages: [queued] });
+    expect(resumeLevelFor(s, effortChangeFor(s))).toBe("xhigh");
+    const waiting = session(stopped, {
+      queuedMessages: [resumeMessage(s, "xhigh"), queued],
     });
-    expect(resumeLevelFor(s, effortChangeFor(s))).toBeNull();
+    expect(resumeLevelFor(waiting, effortChangeFor(waiting))).toBeNull();
+    // One left over from an earlier turn, wherever it waits, is not this turn's.
+    const older = session(stopped, {
+      queuedMessages: [{ ...resumeMessage(s, "xhigh"), id: "continue:old" }, queued],
+    });
+    expect(resumeLevelFor(older, effortChangeFor(older))).toBe("xhigh");
+  });
+
+  it("does not send on a turn that reported an error", () => {
+    const [ask, ...reply] = stopped;
+    const failed = session([
+      ask,
+      block("system", "Connection lost", { notice: "error" }),
+      ...reply,
+    ]);
+    expect(resumeLevelFor(session(stopped), effortChangeFor(session(stopped)))).toBe("xhigh");
+    expect(resumeLevelFor(failed, effortChangeFor(failed))).toBeNull();
+    expect(endedForEffortRaise(session(stopped))).toBe(true);
+    expect(endedForEffortRaise(failed)).toBe(false);
+    const steered = session([
+      ...failed.blocks.slice(0, 2),
+      block("user", "also this", { sentAt: 2 }),
+      ...reply,
+    ]);
+    expect(resumeLevelFor(steered, effortChangeFor(steered))).toBeNull();
+    expect(endedForEffortRaise(steered)).toBe(false);
+  });
+
+  it("keeps the turn's limits on a queued send-on", () => {
+    const habitTurn = { runtimeMode: "supervised", clientOnly: true } as const;
+    expect(resumeMessage(session(stopped, { habitTurn }), "xhigh").habitTurn).toEqual(habitTurn);
+    expect(resumeMessage(session(stopped), "xhigh").habitTurn).toBeUndefined();
   });
 
   it("does not send on when the model did the work anyway", () => {
@@ -563,14 +616,14 @@ describe("endedForEffortRaise", () => {
     ).toBe(false);
   });
 
-  it("is false when queued messages hold the send-on back", () => {
+  it("is true with a message queued: the send-on goes before it", () => {
     expect(
       endedForEffortRaise(
         session(stopped, {
           queuedMessages: [{ blockId: "other" }] as Session["queuedMessages"],
         }),
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("is false for a model without an effort setting, which is never sent on", () => {

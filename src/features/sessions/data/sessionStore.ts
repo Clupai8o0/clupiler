@@ -95,6 +95,8 @@ export type SessionSummary = {
   draft?: boolean;
   linkedWorkItem?: LinkedWorkItem;
   automationId?: string;
+  /** Set when a paired phone created the chat. */
+  startedOn?: "phone";
 };
 
 type SessionRecord = {

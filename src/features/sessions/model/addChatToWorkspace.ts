@@ -1,3 +1,4 @@
+import { localFolderFor } from "../../connections/model/localFolder";
 import { composerSeedForAddToChat, type AddToChatMode } from "./quoteDraft";
 import { newDefaultSession, newSessionLike, type Session } from "./session";
 import {
@@ -98,7 +99,7 @@ export function applyAddToChatRequest({
   const file = focusedFileTab(tab);
   const session = createdSession ?? {
     ...newDefaultSession(cwd, defaultRuntimeMode),
-    ...(file?.projectCwd ? { worktreeCwd: file.cwd } : {}),
+    ...(file?.projectCwd ? { worktreeCwd: localFolderFor(file.cwd) } : {}),
     composerSeed,
   };
 

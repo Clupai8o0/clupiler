@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
-import type { Session } from "../model/session";
+import type { QueuedMessage, Session } from "../model/session";
 import { BUSY_PHASES, type RuntimeSnapshot } from "../runtime/runtimeTypes";
 import {
   effortAfterTurn,
-  effortChangeFor,
   emitEffortChange,
   resumeIntentFor,
+  resumeMessage,
   resumeText,
   type EffortChange,
 } from "../model/effortAsk";
@@ -51,29 +51,48 @@ function turnKey(session: Session): string {
 
 export type EffortStep =
   | { kind: "change"; sessionId: string; change: EffortChange }
-  | { kind: "send"; sessionId: string; text: string; intent?: "plan" | "orchestrate" };
+  | { kind: "send"; sessionId: string; text: string; intent?: "plan" | "orchestrate" }
+  /** Goes to the front of the queue: the stopped task is finished first. */
+  | { kind: "queue"; sessionId: string; message: QueuedMessage };
 
-/** The runtime can start a queued turn before React sees the idle snapshot.
- * A queued message takes the place of a send-on, so only change the setting. */
+export type BeforeQueueDrain = {
+  change: EffortChange | null;
+  /** Sends the stopped turn on; it goes ahead of what the user queued. */
+  resume: QueuedMessage | null;
+};
+
+/** The runtime can start a queued turn before React sees the idle snapshot. */
 export function effortBeforeQueueDrain(
   projected: Session,
+  snapshot: RuntimeSnapshot,
   previous: RuntimeSnapshot | undefined,
-): EffortChange | null {
+): BeforeQueueDrain | null {
   if (
     projected.busy ||
-    !projected.queuedMessages?.length ||
+    // A steer still on its way can miss the turn and start by itself.
+    !(projected.queuedMessages?.length || snapshot.steeringIds.length) ||
     !previous ||
     !BUSY_PHASES.has(previous.phase)
   ) {
     return null;
   }
-  return effortChangeFor(projected);
+  const { change, resume } = effortAfterTurn(projected, {
+    stopped: snapshot.lastEnding?.status !== "completed",
+  });
+  return {
+    change,
+    resume: resume ? resumeMessage(projected, resume) : null,
+  };
 }
 
-/** What to do after this sessions update. Updates `state`. */
+/**
+ * What to do after this sessions update. Updates `state`. `failed` says that a
+ * session's last turn failed or was cut off, so it is not sent on.
+ */
 export function effortSteps(
   sessions: readonly Session[],
   state: EffortAskState,
+  failed: (session: Session) => boolean = () => false,
 ): EffortStep[] {
   const steps: EffortStep[] = [];
   const busyNow = new Set<string>();
@@ -106,12 +125,21 @@ export function effortSteps(
       continue;
     }
     state.seen.set(session.id, key);
-    const { change, resume } = effortAfterTurn(session, { stopped });
+    const { change, resume } = effortAfterTurn(session, {
+      stopped: stopped || failed(session),
+    });
     if (change) {
       steps.push({ kind: "change", sessionId: session.id, change });
     }
     if (resume) {
-      if (change) {
+      // A paused queue starts nothing by itself, so there it is sent directly.
+      if (session.queuedMessages?.length && session.queueStatus !== "paused") {
+        steps.push({
+          kind: "queue",
+          sessionId: session.id,
+          message: resumeMessage(session, resume),
+        });
+      } else if (change) {
         // Sent once the new level is in the session, so it runs at it.
         state.resumes.set(session.id, {
           settingId: change.settingId,
@@ -139,14 +167,20 @@ export function useEffortAsks(
     text: string,
     intent?: "plan" | "orchestrate",
   ) => void,
+  queueFirst: (sessionId: string, message: QueuedMessage) => void,
+  failed: (session: Session) => boolean,
 ): { noteStop: (sessionId: string) => void } {
   const state = useRef<EffortAskState | null>(null);
   state.current ??= newEffortAskState();
-  const handlers = useRef({ apply, send });
-  handlers.current = { apply, send };
+  const handlers = useRef({ apply, send, queueFirst, failed });
+  handlers.current = { apply, send, queueFirst, failed };
 
   useEffect(() => {
-    const steps = effortSteps(sessions, state.current!);
+    const steps = effortSteps(
+      sessions,
+      state.current!,
+      handlers.current.failed,
+    );
     for (const step of steps) {
       if (step.kind === "change") {
         console.info(
@@ -154,6 +188,11 @@ export function useEffortAsks(
         );
         handlers.current.apply(step.sessionId, step.change);
         emitEffortChange(step.sessionId, step.change);
+      } else if (step.kind === "queue") {
+        console.info(
+          `[effort] ${step.sessionId}: sending on before the queue (${step.message.text})`,
+        );
+        handlers.current.queueFirst(step.sessionId, step.message);
       } else {
         console.info(`[effort] ${step.sessionId}: sending on (${step.text})`);
         handlers.current.send(step.sessionId, step.text, step.intent);

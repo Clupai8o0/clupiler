@@ -77,3 +77,64 @@ it("wakes a watch once for a new project, keeping known projects quiet", async (
   expect(quiet.timedOut).toBe(true);
   expect(quiet.listRevision).toBe(woke.listRevision);
 });
+
+it("marks earlier phone chats once, on a computer with a window of its own", () => {
+  const { path } = setup();
+  const first = new HostStore(path);
+  const folder = first.addProject("/demo", "demo");
+  const cli = first.addProject("/cli", "cli", "cli");
+  first.windowProject("/window", "window");
+  first.usePhoneCode(first.addPhoneCode(["chat"]).secret, "key", "Phone");
+  const paired = Date.now();
+  const add = (id: string, projectId: string, createdAt: number, session = {}) =>
+    first.save({
+      projectId, revision: 1, status: "idle", createdAt, updatedAt: createdAt,
+      session: { id, cwd: "/demo", title: id, harness: "codex", model: "m", blocks: [], ...session },
+    } as never, {});
+  add("phone", folder.id, paired + 1);
+  add("before", folder.id, paired - 60_000);
+  add("cli", cli.id, paired + 1);
+  add("agent", folder.id, paired + 1, { startedBy: "phone" });
+  add("worker", folder.id, paired + 1, { orchestrationLeadId: "phone" });
+  add("odd", folder.id, "9" as never);
+  first.db.exec("UPDATE sessions SET summary='' WHERE id='phone'");
+  // Deeper than SQLite reads, though not than JavaScript does.
+  add("deep", folder.id, paired + 1, { note: JSON.parse("[".repeat(1_500) + "]".repeat(1_500)) });
+  first.db.exec("DELETE FROM metadata WHERE key='phoneChatsMarked'");
+  first.close();
+
+  const second = new HostStore(path);
+  const marks = (store: HostStore) =>
+    store.sessions().filter((value) => value.startedOn).map((value) => value.session.id);
+  expect(marks(second)).toEqual(["phone"]);
+  expect(second.summaries(folder.id).filter((row) => row.startedOn).map((row) => row.id)).toEqual(["phone"]);
+  second.save({ ...second.session("before"), revision: 2, createdAt: paired + 5 }, {});
+  second.close();
+
+  const third = new HostStore(path);
+  cleanups.push(() => third.close());
+  expect(marks(third)).toEqual(["phone"]);
+  // An older build saved the row again, without the mark.
+  third.db.exec("UPDATE sessions SET summary=json_remove(summary, '$.startedOn') WHERE id='phone'");
+  const marked = () => third.summaries(folder.id).filter((row) => row.startedOn).map((row) => row.id);
+  expect(marked()).toEqual([]);
+  for (const value of third.sessions()) third.restorePhoneMark(value);
+  expect(marked()).toEqual(["phone"]);
+});
+
+it("leaves chats alone on a machine without a window, such as a hub", () => {
+  const { path } = setup();
+  const first = new HostStore(path);
+  const folder = first.addProject("/demo", "demo");
+  first.usePhoneCode(first.addPhoneCode(["chat"]).secret, "key", "Phone");
+  const at = Date.now() + 1;
+  first.save({
+    projectId: folder.id, revision: 1, status: "idle", createdAt: at, updatedAt: at,
+    session: { id: "chat", cwd: "/demo", title: "chat", harness: "codex", model: "m", blocks: [] },
+  } as never, {});
+  first.db.exec("DELETE FROM metadata WHERE key='phoneChatsMarked'");
+  first.close();
+  const second = new HostStore(path);
+  cleanups.push(() => second.close());
+  expect(second.session("chat").startedOn).toBeUndefined();
+});

@@ -17,6 +17,7 @@ import {
   X,
   Zap,
 } from "../../shared/ui/icons";
+import { StartedOnPhone } from "../../shared/ui/StartedOnPhone";
 import {
   memo,
   useCallback,
@@ -91,6 +92,8 @@ export type Tab = {
   project: string;
   /** Focused conversation title; empty for a fresh session. */
   title: string;
+  /** The focused conversation was started on a phone. */
+  startedOnPhone?: boolean;
   /** Other conversation titles in this tab, focused session omitted. */
   more: string[];
   sessionCount: number;
@@ -478,6 +481,9 @@ function TitleTabItem({
             >
               {headline}
             </TabLabel>
+            {tab.startedOnPhone ? (
+              <StartedOnPhone className="size-3 opacity-60" />
+            ) : null}
             {tab.dirty ? (
               <span
                 className="size-1.5 shrink-0 rounded-full bg-content/70"

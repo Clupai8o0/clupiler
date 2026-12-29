@@ -347,7 +347,11 @@ function resolveSettingConfigId(
     : [];
   const exact = options.find((option) => option.id.toLowerCase() === needle);
   if (exact) return exact.id;
-  if (needle === "effort" || needle === "reasoning") {
+  if (
+    needle === "effort" ||
+    needle === "reasoning" ||
+    needle === "reasoning_effort"
+  ) {
     return options.find(
       (option) =>
         option.id === "effort" ||

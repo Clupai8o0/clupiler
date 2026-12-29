@@ -15,6 +15,7 @@ import type { WorkspaceTab } from "../../features/workspace/model/layout";
 import {
   filterTabsForProject,
   workspaceTabCwd,
+  workspaceTabOwnCwd,
 } from "../../features/workspace/model/workspaceTabGroups";
 import { pathKey } from "../../shared/lib/paths";
 
@@ -240,8 +241,12 @@ export function useWorkspaceNavigation(options: Options) {
     const project = workspaceTabCwd(tab, view.sessions);
     if (!project || project === "~" || isRemoteProjectPath(project)) return;
     const path = worktreeFocus(project)?.path ?? project;
-    if (view.pins.get(tab.id) !== path) {
-      view.pins.set(tab.id, path);
+    // An engine chat keeps its own path: its folder here can still change.
+    const pin = worktreeFocus(project)
+      ? path
+      : (workspaceTabOwnCwd(tab, view.sessions) ?? path);
+    if (view.pins.get(tab.id) !== pin) {
+      view.pins.set(tab.id, pin);
       refreshPins((value) => value + 1);
     }
     memory.current.set(workspaceKey(project, path), tab.id);

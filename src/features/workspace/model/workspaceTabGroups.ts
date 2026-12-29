@@ -14,12 +14,26 @@ import {
 } from "./layout";
 import { projectName } from "../../../shared/lib/paths";
 import { sameProjectPath } from "../../projects/model/recents";
+import { localFolderFor } from "../../connections/model/localFolder";
 import {
   sessionWorkCwd,
   type Session,
 } from "../../sessions/model/session";
 
+/** Project folder a tab belongs to. A chat this computer's engine runs (one
+ * started on a phone or in the CLI) belongs to its folder here, so it shares
+ * the tab strip with the project's other chats. */
 export function workspaceTabCwd(
+  tab: WorkspaceTab,
+  sessions: readonly Pick<Session, "id" | "cwd">[],
+): string | null {
+  const cwd = workspaceTabOwnCwd(tab, sessions);
+  return cwd && localFolderFor(cwd);
+}
+
+/** The same folder as the tab has it, `remote://` for a chat an engine runs.
+ * Keep this one when storing it: which local folder it is can change. */
+export function workspaceTabOwnCwd(
   tab: WorkspaceTab,
   sessions: readonly Pick<Session, "id" | "cwd">[],
 ): string | null {
@@ -43,10 +57,11 @@ export function workspaceTabWorktree(
 ): string | null {
   for (const id of leafIds(tab.layout)) {
     const session = sessions.find((entry) => entry.id === id);
-    if (session?.cwd && session.cwd !== "~") return sessionWorkCwd(session);
+    if (session?.cwd && session.cwd !== "~")
+      return localFolderFor(sessionWorkCwd(session));
   }
   const cwd = focusedFileTab(tab)?.cwd;
-  return cwd && cwd !== "~" ? cwd : null;
+  return cwd && cwd !== "~" ? localFolderFor(cwd) : null;
 }
 
 /** Tabs without a working copy show in every worktree. */
@@ -63,11 +78,20 @@ export function focusedWorkspaceTabCwd(
   tab: WorkspaceTab,
   sessions: readonly Pick<Session, "id" | "cwd">[],
 ): string | null {
+  const cwd = focusedWorkspaceTabOwnCwd(tab, sessions);
+  return cwd && localFolderFor(cwd);
+}
+
+/** The path as stored, which for a chat the local engine runs names the
+ * engine. Use it to remember a project: its folder may not be known yet. */
+export function focusedWorkspaceTabOwnCwd(
+  tab: WorkspaceTab,
+  sessions: readonly Pick<Session, "id" | "cwd">[],
+): string | null {
   const session = sessions.find((entry) => entry.id === tab.focusedId);
   const file = focusedFileTab(tab);
-  return (
-    session?.cwd ?? file?.projectCwd ?? file?.cwd ?? workspaceTabCwd(tab, sessions)
-  );
+  const cwd = session?.cwd ?? file?.projectCwd ?? file?.cwd;
+  return cwd || workspaceTabOwnCwd(tab, sessions);
 }
 
 export function workspaceTabProject(

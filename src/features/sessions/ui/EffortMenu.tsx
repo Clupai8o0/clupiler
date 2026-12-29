@@ -21,7 +21,9 @@ export function isEffortSetting(setting: ModelSetting): boolean {
 }
 
 export function settingLabel(setting: ModelSetting): string {
-  return setting.id === "effort" || setting.id === "reasoning"
+  return setting.id === "effort" ||
+    setting.id === "reasoning" ||
+    setting.id === "reasoning_effort"
     ? "Effort"
     : setting.label;
 }

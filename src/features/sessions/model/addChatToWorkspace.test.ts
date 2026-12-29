@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { leafIds, newFileTab, newTab, type WorkspaceTab } from "../../workspace/model/layout";
 import type { Session } from "./session";
+import { setLocalEngineEnvironment } from "../../connections/model/localFolder";
 import { applyAddToChatRequest } from "./addChatToWorkspace";
 
 function session(id: string, cwd: string, overrides: Partial<Session> = {}): Session {
@@ -28,6 +29,18 @@ function fileOnlyTab(id: string, cwd: string): WorkspaceTab {
 function newChat(result: NonNullable<ReturnType<typeof applyAddToChatRequest>>): Session {
   return result.sessions.find((s) => s.id === result.sessionId)!;
 }
+
+it("keeps a worktree of this computer's engine as its local folder", () => {
+  setLocalEngineEnvironment("mac");
+  try {
+    const tab = { ...fileOnlyTab("tab", "remote://mac/repo-worktrees/a"), focusedId: "pane" };
+    tab.editorPanes[0].files[0].projectCwd = "remote://mac/repo";
+    const result = applyAddToChatRequest({ sessions: [], tabs: [tab], projectCwd: "/repo", text: "code" });
+    expect(newChat(result!)).toMatchObject({ cwd: "/repo", worktreeCwd: "/repo-worktrees/a" });
+  } finally {
+    setLocalEngineEnvironment(undefined);
+  }
+});
 
 describe("applyAddToChatRequest: zero-tab fallback", () => {
   it("creates exactly one seeded session hosted by exactly one pane", () => {

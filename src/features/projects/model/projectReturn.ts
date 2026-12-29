@@ -2,6 +2,7 @@ import { leafIds, type WorkspaceTab } from "../../workspace/model/layout";
 import type { Session } from "../../sessions/model/session";
 import { pathKey } from "../../../shared/lib/paths";
 import { isRemoteProjectPath, sameProjectPath } from "./recents";
+import { localFolderFor } from "../../connections/model/localFolder";
 
 export type ProjectReturnMemory = ReadonlyMap<string, string>;
 
@@ -40,21 +41,21 @@ function paneProjects(
     for (const paneId of leafIds(tab.layout)) {
       const cwd = cwdBySession.get(paneId);
       if (cwd && cwd !== "~") {
-        result.set(paneId, pathKey(cwd));
+        result.set(paneId, pathKey(localFolderFor(cwd)));
       }
     }
 
     for (const pane of tab.editorPanes) {
       const active = pane.files.find((file) => file.id === pane.activeFileId);
       if (active && active.cwd !== "~") {
-        result.set(pane.id, pathKey(active.projectCwd ?? active.cwd));
+        result.set(pane.id, pathKey(localFolderFor(active.projectCwd ?? active.cwd)));
       }
     }
 
     for (const pane of tab.terminalPanes ?? []) {
       const active = pane.files.find((file) => file.id === pane.activeFileId);
       if (active && active.cwd !== "~") {
-        result.set(pane.id, pathKey(active.projectCwd ?? active.cwd));
+        result.set(pane.id, pathKey(localFolderFor(active.projectCwd ?? active.cwd)));
       }
     }
   }
@@ -146,7 +147,7 @@ export function planProjectReturn({
   activeTabId,
   projectPath,
 }: ProjectReturnContext & { projectPath: string }): ProjectReturnDecision {
-  const target = pathKey(projectPath);
+  const target = pathKey(localFolderFor(projectPath));
   const byPane = paneProjects(tabs, sessions);
   const active = tabs.find((tab) => tab.id === activeTabId);
 

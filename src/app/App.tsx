@@ -82,6 +82,7 @@ import {
   formatTaskPatch,
   TASK_PATCH_LIMIT,
 } from "../features/orchestration/model/orchestrationPatch";
+import { effortNote } from "../features/sessions/model/effortNote";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
 import {
   forgetHtmlPreviewRules,
@@ -720,8 +721,9 @@ import {
   planWorkspaceTabClose,
   switchSessionInTab,
   workspaceTabCwd,
+  workspaceTabOwnCwd,
   workspaceTabWorktree,
-  focusedWorkspaceTabCwd,
+  focusedWorkspaceTabOwnCwd,
 } from "../features/workspace/model/workspaceTabGroups";
 import { applyAddToChatRequest } from "../features/sessions/model/addChatToWorkspace";
 import { newWorkspaceSession } from "./model/newWorkspaceSession";
@@ -1047,6 +1049,8 @@ import { useCliEngineProjects } from "../features/connections/model/cliProjects"
 import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
+import { hostChatDraftKey, moveComposerDraft } from "../features/sessions/model/draftCache";
+import { onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1344,6 +1348,20 @@ function chatRuntime(sessionId: string, session: Session | undefined) {
   return owningRuntime(sessionId, !!session && runtimeEligible(session));
 }
 
+/**
+ * Whether a turn that stopped for more effort is sent on. An orchestrator
+ * worker's turn is settled by its run, and a remote host takes settings only
+ * from its picker, so a send-on there would run at the old level.
+ */
+function takesSendOn(session: Session): boolean {
+  return (
+    !orchestrator.submissionError(session.id) &&
+    !remoteProjectFor(session.cwd) &&
+    // Stop was pressed as the turn finished by itself: the stop wins.
+    chatRuntime(session.id, session)?.snapshot().phase !== "stopping"
+  );
+}
+
 function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
   if (a.size !== b.size) return false;
   for (const value of a) {
@@ -1433,6 +1451,16 @@ function openSessionIds(tabs: WorkspaceTab[]): Set<string> {
   return ids;
 }
 
+/** Chats that can be using a folder. A host chat's shell stays in memory after
+ * its tab closes but no longer follows the chat, so it says nothing. */
+function chatsInUse(sessions: Session[], tabs: WorkspaceTab[]): Session[] {
+  const open = openSessionIds(tabs);
+  const used = sessions.filter(
+    (session) => !isRemoteProjectPath(session.cwd) || open.has(session.id),
+  );
+  return used.length === sessions.length ? sessions : used;
+}
+
 function openSessionHarnesses(sessions: readonly Session[]): HarnessId[] {
   return [...new Set(sessions.map((session) => session.harness))];
 }
@@ -1465,6 +1493,7 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
       tab.mono?.status === other.mono?.status &&
       tab.project === other.project &&
       tab.title === other.title &&
+      tab.startedOnPhone === other.startedOnPhone &&
       tab.sessionCount === other.sessionCount &&
       tab.dirty === other.dirty &&
       tab.more.join("\u0000") === other.more.join("\u0000") &&
@@ -1532,13 +1561,20 @@ function Workspace({
   historyCwd: bootHistoryCwd = null,
 }: AppProps) {
   const onboarding = useOnboarding();
-  const [projectCwd, setProjectCwd] = useState(
+  const [openedProject, setProjectCwd] = useState(
     () =>
       windowTransfer?.projectCwd ??
       resumed?.projectCwd ??
       lastProjectPath() ??
       "~",
   );
+  // A chat the local engine runs, such as one started on a phone, is part of
+  // its folder on this computer: opening it keeps the folder's tabs in place.
+  const railFolderChanges = useSyncExternalStore(
+    onRailFoldersChange,
+    railFolderRevision,
+  );
+  const projectCwd = localFolderFor(openedProject);
   const [recents, setRecents] = useState(() =>
     resumed?.projectCwd && looksLikeProject(resumed.projectCwd)
       ? resumeRailProject(resumed.projectCwd)
@@ -2135,7 +2171,7 @@ function Workspace({
         tabs.flatMap((tab) => {
           const project = workspaceTabCwd(tab, sessions);
           return project && !isRemoteProjectPath(project)
-            ? [[tab.id, project] as const]
+            ? [[tab.id, workspaceTabOwnCwd(tab, sessions)!] as const]
             : [];
         }),
       ),
@@ -2144,10 +2180,10 @@ function Workspace({
   const tabWorkspace = useCallback(
     (tab: WorkspaceTab, list: readonly Session[]) => {
       const pinnedTab = workspacePins.current.get(tab.id);
-      if (pinnedTab) return pinnedTab;
+      if (pinnedTab) return localFolderFor(pinnedTab);
       for (const id of leafIds(tab.layout)) {
         const pinned = workspacePins.current.get(id);
-        if (pinned) return pinned;
+        if (pinned) return localFolderFor(pinned);
       }
       return workspaceTabWorktree(tab, list);
     },
@@ -2255,6 +2291,10 @@ function Workspace({
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
   const sessionNavigationIdsRef = useRef<readonly string[]>([]);
+  /** The host project a listed chat runs in; none for this app's own chats. */
+  const remoteProjectOfListedRef = useRef<(id: string) => string | undefined>(
+    () => undefined,
+  );
   const filePickerOpenRef = useRef(filePickerOpen);
   filePickerOpenRef.current = filePickerOpen;
   const whatsNewVersionRef = useRef(whatsNewVersion);
@@ -2910,19 +2950,18 @@ function Workspace({
     sidebarCwdKey != null &&
     !loadedProjects.has(sidebarCwdKey) &&
     !historyFailed;
-  const gitCwd =
+  const ownGitCwd =
     activeFile?.cwd ?? (active ? sessionWorkCwd(active) : sidebarCwd);
-  const terminalCwd = newTerminalCwd({
-    activeFile,
-    session: active,
-    fallback: sidebarCwd,
-  });
+  const gitCwd = localFolderFor(ownGitCwd);
+  const terminalCwd = localFolderFor(
+    newTerminalCwd({ activeFile, session: active, fallback: sidebarCwd }),
+  );
   const gitCwdBranches = useProjectBranches(
     gitCwd,
     Boolean(gitCwd) && gitCwd !== "~" && !isRemoteProjectPath(sidebarCwd),
   );
   const explorerRootLabel =
-    active?.worktreeCwd && sameProjectPath(gitCwd, sessionWorkCwd(active))
+    active?.worktreeCwd && sameProjectPath(gitCwd, localFolderFor(sessionWorkCwd(active)))
       ? active.branch || gitCwdBranches?.current || undefined
       : undefined;
   const remoteFilesProject = remoteProjectFor(sidebarCwd);
@@ -2953,6 +2992,19 @@ function Workspace({
     : gitCwd;
   const gitCwdRef = useRef(gitRootCwd);
   gitCwdRef.current = gitRootCwd;
+  const ownGitCwdRef = useRef(ownGitCwd);
+  ownGitCwdRef.current = ownGitCwd;
+  /** The folder a file opens in. A chat the local engine runs links its files
+   * by the engine's path, and those only match the engine's folder. */
+  const openCwdFor = useCallback(
+    (path?: string) =>
+      path &&
+      isRemoteProjectPath(path) &&
+      localFolderFor(ownGitCwdRef.current) !== ownGitCwdRef.current
+        ? ownGitCwdRef.current
+        : gitCwdRef.current,
+    [],
+  );
   const projectBranches = useProjectBranches(
     sidebarCwd,
     Boolean(sidebarCwd) && sidebarCwd !== "~",
@@ -3679,10 +3731,12 @@ function Workspace({
         const focusedTab = nextFocusedId
           ? { ...tab, focusedId: nextFocusedId }
           : tab;
-        const cwd = focusedWorkspaceTabCwd(focusedTab, sessionsRef.current);
-        if (cwd && looksLikeProject(cwd)) {
+        const cwd = focusedWorkspaceTabOwnCwd(focusedTab, sessionsRef.current);
+        if (cwd && looksLikeProject(localFolderFor(cwd))) {
           const normalized = normalizeProjectPath(cwd);
-          if (!sameProjectPath(normalized, projectCwdRef.current)) {
+          if (
+            !sameProjectPath(localFolderFor(normalized), projectCwdRef.current)
+          ) {
             setProjectCwd(normalized);
             setRecents(rememberRailProject(normalized));
           }
@@ -3727,7 +3781,7 @@ function Workspace({
       cwd?: string,
     ) =>
       insertTabBesideActive(prev, tab, anchorId, (id) =>
-        id === tab.id ? (cwd ? projectName(cwd) : undefined) : projectOfTab(id),
+        id === tab.id ? (cwd ? projectName(localFolderFor(cwd)) : undefined) : projectOfTab(id),
       ),
     [projectOfTab],
   );
@@ -3896,6 +3950,7 @@ function Workspace({
       const shell = newDefaultSession(project);
       const session = worker ? remoteSessionState(shell, worker.snapshot, worker.project) : shell;
       const tab = newTab(session.id);
+      moveComposerDraft(hostChatDraftKey(remoteSessionId), session.id);
       rememberRemoteSession(session.id, remoteSessionId);
       setSessions((prev) => [...prev, session]);
       appendTab(tab, project);
@@ -3918,8 +3973,9 @@ function Workspace({
         setAutomationsViewOpen(false);
         setLearnViewOpen(false);
         setPlayViewOpen(false);
-        const cwd =
-          item.projectPath || active?.cwd || sessionDefaults?.cwd || projectCwd;
+        const cwd = localFolderFor(
+          item.projectPath || active?.cwd || sessionDefaults?.cwd || projectCwd,
+        );
         setSidebarTab("sessions", cwd);
         const ref =
           item.provider === "linear" || item.provider === "jira"
@@ -3997,13 +4053,14 @@ function Workspace({
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
       setPlayViewOpen(false);
-      const cwd =
+      const cwd = localFolderFor(
         (card.sourceCwd && looksLikeProject(card.sourceCwd)
           ? card.sourceCwd
           : undefined) ||
-        active?.cwd ||
-        sessionDefaults?.cwd ||
-        projectCwd;
+          active?.cwd ||
+          sessionDefaults?.cwd ||
+          projectCwd,
+      );
       setSidebarTab("sessions", cwd);
       const title = card.title.trim();
       const session = {
@@ -4130,7 +4187,9 @@ function Workspace({
     (dir: SplitDir) => {
       closeMonoView();
       if (!activeTab) return;
-      const session = newDefaultSession(sessionDefaults?.cwd ?? projectCwd);
+      const session = newDefaultSession(
+        localFolderFor(sessionDefaults?.cwd ?? projectCwd),
+      );
       setSessions((prev) => [...prev, session]);
       setTabs((prev) =>
         prev.map((t) => {
@@ -4187,7 +4246,7 @@ function Workspace({
 
   const onOpenTerminal = useCallback(
     (cwd: string, asWorkspaceTab = false, occupySessionId?: string) => {
-      const workdir = cwd || terminalCwd;
+      const workdir = localFolderFor(cwd || terminalCwd);
       if (!isLocalProject(projectCwdRef.current) || !isLocalProject(workdir))
         return;
       if (openProjectTerminal(workdir)) return;
@@ -4283,7 +4342,7 @@ function Workspace({
       );
       const projectPath = projectCwdRef.current;
       if (!session || session.worktreeRemoved) return false;
-      const cwd = sessionWorkCwd(session);
+      const cwd = localFolderFor(sessionWorkCwd(session));
       if (!isLocalProject(projectPath) || !isLocalProject(cwd)) return false;
       const dockNow = () =>
         findProjectTerminal(projectTerminalsRef.current, projectPath);
@@ -4911,16 +4970,22 @@ function Workspace({
         // The blank replacement stays in the tab's worktree, so clearing the
         // last tab there does not switch the workspace back to the project.
         const workspace = tabWorkspace(tab, sessionsRef.current);
-        const focus = worktreeFocus(oldSession.cwd);
+        // After a chat the local engine runs, the blank one is this app's own.
+        const cwd = localFolderFor(oldSession.cwd);
+        const focus = worktreeFocus(cwd);
         const session = {
-          ...newSession(
-            oldSession.harness,
-            oldSession.cwd,
-            oldSession.model,
-            oldSession.runtimeMode,
-            oldSession.modelSettings,
-          ),
-          ...(workspace && !sameProjectPath(workspace, oldSession.cwd)
+          // The engine's chat had its own permissions and models; neither
+          // carries over to a chat that runs here.
+          ...(cwd !== oldSession.cwd
+            ? newDefaultSession(cwd)
+            : newSession(
+                oldSession.harness,
+                cwd,
+                oldSession.model,
+                oldSession.runtimeMode,
+                oldSession.modelSettings,
+              )),
+          ...(workspace && !sameProjectPath(workspace, cwd)
             ? {
                 worktreeCwd: workspace,
                 branch:
@@ -4928,7 +4993,10 @@ function Workspace({
                     ? focus.branch
                     : undefined) ??
                   (oldSession.worktreeCwd &&
-                  sameProjectPath(oldSession.worktreeCwd, workspace)
+                  sameProjectPath(
+                    localFolderFor(oldSession.worktreeCwd),
+                    workspace,
+                  )
                     ? oldSession.branch
                     : undefined) ??
                   undefined,
@@ -5288,7 +5356,7 @@ function Workspace({
       stats.set(key, entry);
     }
     return stats;
-  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision, busySessionIds]);
+  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision, busySessionIds, railFolderChanges]);
   const deckProjectTabs = useMemo(() => {
     // A projectless session belongs to no project, so it stands on its own
     // rather than trailing the last project's tabs.
@@ -5309,6 +5377,7 @@ function Workspace({
     projectWorktree?.path,
     tabWorkspace,
     workspaceNavigation.revision,
+    railFolderChanges,
   ]);
 
   const onNext = useCallback(() => {
@@ -5440,7 +5509,7 @@ function Workspace({
       options?: { exact?: boolean },
     ) => {
       void (async () => {
-        const diffCwd = session?.cwd ?? gitCwdRef.current;
+        const diffCwd = session?.cwd ?? openCwdFor(path);
         const diffProjectCwd = session
           ? sessionsRef.current.find((entry) => entry.id === session.sessionId)
               ?.cwd
@@ -6621,7 +6690,7 @@ function Workspace({
     assertWorktreeFilesClosed(path, [
       ...filesInWorkspaceTabs(tabsRef.current),
       ...projectTerminalsRef.current.flatMap((dock) => dock.pane.files),
-    ]);
+    ], chatsInUse(sessionsRef.current, tabsRef.current));
   }, []);
 
   const onCheckWorktreeRemoval = useCallback(
@@ -6658,7 +6727,10 @@ function Workspace({
           (entry) => pathKey(entry.path) === pathKey(path),
         );
         if (!tree) throw new Error("This worktree is no longer available.");
-        const ids = worktreeSessionIds(tree, sessionsRef.current);
+        const ids = worktreeSessionIds(
+          tree,
+          chatsInUse(sessionsRef.current, tabsRef.current),
+        );
         if (!keepSessions && ids.length) {
           throw new Error(
             "Move or delete the sessions using this worktree first.",
@@ -6900,9 +6972,10 @@ function Workspace({
               !tree.isMain &&
               !tree.locked &&
               tree.branch &&
-              worktreeSessionIds(tree, sessionsRef.current).every(
-                (id) => id === sessionId,
-              )
+              worktreeSessionIds(
+                tree,
+                chatsInUse(sessionsRef.current, tabsRef.current),
+              ).every((id) => id === sessionId)
             )
               unusedWorktree = tree.path;
           } catch {
@@ -7892,6 +7965,15 @@ function Workspace({
     (path: string, options: { purgeData: boolean }) => {
       const normalized = normalizeProjectPath(path);
       const wasCurrent = sameProjectPath(projectCwdRef.current, normalized);
+      // Before the rail lets go of the folder: it is what ties an engine
+      // chat's path to a folder opened through a symlink.
+      const tabs = tabsRef.current;
+      const sessions = sessionsRef.current;
+      const projectTabs = filterTabsForProject(tabs, sessions, normalized);
+      const projectTabIds = new Set(projectTabs.map((tab) => tab.id));
+      const projectSessions = sessions.filter((session) =>
+        sameProjectPath(localFolderFor(session.cwd), normalized),
+      );
       const remaining = options.purgeData
         ? forgetProject(normalized)
         : archiveProject(normalized);
@@ -7906,16 +7988,22 @@ function Workspace({
       }
       setRecents(remaining);
 
-      const tabs = tabsRef.current;
-      const sessions = sessionsRef.current;
-      const projectTabs = filterTabsForProject(tabs, sessions, normalized);
-      const projectTabIds = new Set(projectTabs.map((tab) => tab.id));
-      const projectSessions = sessions.filter((session) =>
-        sameProjectPath(session.cwd, normalized),
-      );
       const projectSessionIds = new Set(
         projectSessions.map((session) => session.id),
       );
+      // A host's chat keeps running there. Only its tab closes here.
+      const hostShells = new Set(
+        projectSessions
+          .filter((session) => isRemoteProjectPath(session.cwd))
+          .map((session) => session.id),
+      );
+      const ownSessions = projectSessions.filter(
+        (session) => !hostShells.has(session.id),
+      );
+      for (const shellId of hostShells) {
+        rememberRemoteSession(shellId);
+        rememberRemotePendingWorktree(shellId);
+      }
 
       if (options.purgeData) {
         const key = pathKey(normalized);
@@ -7937,7 +8025,7 @@ function Workspace({
         for (const sessionId of cachedOrLoading) {
           invalidateLoadedSession(sessionId);
         }
-        for (const session of projectSessions) {
+        for (const session of ownSessions) {
           pendingPersist.current.delete(session.id);
           if (session.busy) {
             turnGen.current.set(
@@ -7955,7 +8043,7 @@ function Workspace({
         }
         void removeProjectData(normalized).finally(() => purgingProjects.current.delete(key));
       } else {
-        for (const session of projectSessions) {
+        for (const session of ownSessions) {
           if (session.busy) continue;
           if (shouldPersistSession(session)) {
             rememberLoadedSession(loadedSessionCache.current, session);
@@ -7971,7 +8059,9 @@ function Workspace({
       let nextTabs = tabs.filter((tab) => !projectTabIds.has(tab.id));
       let nextSessions = sessions.filter((session) => {
         if (!projectSessionIds.has(session.id)) return true;
-        return !options.purgeData && session.busy;
+        return (
+          !options.purgeData && session.busy && !hostShells.has(session.id)
+        );
       });
       let nextActiveTabId = activeTabIdRef.current;
 
@@ -8174,7 +8264,7 @@ function Workspace({
     (path, navigation, options) => {
       closeMonoView();
       void (async () => {
-        const fileCwd = gitCwdRef.current;
+        const fileCwd = openCwdFor(path);
         const fileProjectCwd = sidebarCwdRef.current;
         const resolved = await resolveFileOpenRequest(fileCwd, path, options);
         if (folderBeingRemoved(resolved)) return;
@@ -10196,6 +10286,25 @@ function Workspace({
           if (tellHtmlRules) {
             appContext.push(HTML_PREVIEW_RULES);
           }
+          // Last, so it is the freshest thing the model reads. A proposal is
+          // parsed as a whole and its line is never read.
+          if (!rawCommand && !proposalDraft) {
+            const note = effortNote(current, {
+              text: options?.ciRepair?.prompt ?? promptText,
+              hasAttachments: attachments.length > 0,
+              // Whoever waits for this turn gets its outcome when it ends, so
+              // an automation's or CI repair's work has to be done in it. A
+              // plan is marked built when its turn ends, so its build does too.
+              sentOn:
+                intent !== "build" &&
+                !options?.onSettled &&
+                !options?.ciRepair &&
+                !orchestrator.submissionError(sessionId),
+            });
+            if (note) {
+              appContext.push(note);
+            }
+          }
           // A Mono reads who it is ahead of the message, so it never takes it
           // for something the user pasted. A command must stay first.
           if (mono && !rawCommand) sendText = monoTurn(sendText, appContext);
@@ -10385,7 +10494,11 @@ function Workspace({
           }
           // Settling this turn can start the next queued message immediately.
           const ended = sessionsRef.current.find((s) => s.id === sessionId);
-          const sentOn = ended && endedForEffortRaise(ended);
+          const sentOn =
+            ended &&
+            controlOutcome.status === "completed" &&
+            takesSendOn(ended) &&
+            endedForEffortRaise(ended);
           if (ended?.startedBy && !sentOn)
             postHandbackRef.current(
               ended,
@@ -13738,20 +13851,34 @@ function Workspace({
       );
     },
     (sessionId, text, intent) => {
-      // An orchestrator worker's turn is settled by its run: the new level
-      // applies to its next task, and nothing is sent on its behalf.
-      if (orchestrator.submissionError(sessionId)) {
-        console.info(`[effort] ${sessionId}: managed worker, not sending on`);
-        return;
-      }
-      // A remote host gets settings only from its picker: a send-on would
-      // run at the old level.
       const target = sessionsRef.current.find((s) => s.id === sessionId);
-      if (target && remoteProjectFor(target.cwd)) {
-        console.info(`[effort] ${sessionId}: remote session, not sending on`);
+      if (target && !takesSendOn(target)) {
+        console.info(`[effort] ${sessionId}: managed or remote, not sending on`);
         return;
       }
       onSubmit(sessionId, text, [], { intent, continuation: true });
+    },
+    (sessionId, message) => {
+      const target = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!target || !takesSendOn(target)) {
+        return;
+      }
+      const runtime = chatRuntime(sessionId, target);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.first", message });
+        return;
+      }
+      updateSessionState(sessionsRef, setSessions, (prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? { ...s, queuedMessages: [message, ...(s.queuedMessages ?? [])] }
+            : s,
+        ),
+      );
+    },
+    (session) => {
+      const ending = chatRuntime(session.id, session)?.snapshot().lastEnding;
+      return !!ending && ending.status !== "completed";
     },
   );
 
@@ -14335,17 +14462,23 @@ function Workspace({
         return;
       }
       const projected = projectRuntime(current, snapshot);
-      const change = effortBeforeQueueDrain(projected, previous);
+      const drain = effortBeforeQueueDrain(projected, snapshot, previous);
+      const change = drain?.change;
       const updated = change ? withEffortChange(projected, change) : projected;
-      if (updated === current) return;
-      const next = sessionsRef.current.map((s) =>
-        s.id === sessionId ? updated : s,
-      );
-      sessionsRef.current = next;
-      setSessions(next);
+      if (updated !== current) {
+        const next = sessionsRef.current.map((s) =>
+          s.id === sessionId ? updated : s,
+        );
+        sessionsRef.current = next;
+        setSessions(next);
+      }
       if (change) {
         applyLiveSettings(updated);
         emitEffortChange(sessionId, change);
+      }
+      if (drain?.resume && takesSendOn(updated)) {
+        console.info(`[effort] ${sessionId}: sending on before the queue (${drain.resume.text})`);
+        runtimeFor(sessionId)?.dispatch({ type: "queue.first", message: drain.resume });
       }
     },
     canStart: (sessionId) => {
@@ -14419,9 +14552,13 @@ function Workspace({
           const ended = owned
             ? sessionsRef.current.find((s) => s.id === sessionId)
             : undefined;
+          const sentOn =
+            ended &&
+            result.status === "completed" &&
+            takesSendOn(ended) &&
+            endedForEffortRaise(ended);
           handler.turnEnded(result);
           if (!owned) return;
-          const sentOn = ended && endedForEffortRaise(ended);
           if (ended?.startedBy && !sentOn)
             postHandbackRef.current(
               ended,
@@ -16505,9 +16642,16 @@ function Workspace({
     );
   }, []);
 
-  const onSessionNavigationOrder = useCallback((ids: readonly string[]) => {
-    sessionNavigationIdsRef.current = ids;
-  }, []);
+  const onSessionNavigationOrder = useCallback(
+    (
+      ids: readonly string[],
+      remoteProjectOf: (id: string) => string | undefined,
+    ) => {
+      sessionNavigationIdsRef.current = ids;
+      remoteProjectOfListedRef.current = remoteProjectOf;
+    },
+    [],
+  );
 
   const onNavigateSessionList = useCallback(
     (delta: number, inCurrentTab = false) => {
@@ -16519,8 +16663,8 @@ function Workspace({
         (session) => session.id === activeWorkspace.focusedId,
       );
       if (!current) return;
-      const remoteProject = isRemoteProjectPath(current.cwd);
-      const navigationId = remoteProject
+      const currentIsRemote = isRemoteProjectPath(current.cwd);
+      const navigationId = currentIsRemote
         ? remoteSessionFor(current.id)
         : current.id;
       if (!navigationId) return;
@@ -16531,12 +16675,46 @@ function Workspace({
         delta,
       );
       if (!next || next === navigationId) return;
+      // A folder's list mixes this app's chats with ones its engine runs, such
+      // as those started on a phone, so the next chat decides how it opens.
+      const remoteProject = remoteProjectOfListedRef.current(next);
+      const activeTabId = activeWorkspace.id;
+      const focusedId = current.id;
+      const swapIn = (sessionId: string) => {
+        const wasOpen = openSessionIds(tabsRef.current).has(sessionId);
+        setTabs(
+          (prev) =>
+            switchSessionInTab(prev, activeTabId, focusedId, sessionId) ?? prev,
+        );
+        // A host chat's shell has no use outside a tab. The chat stays listed.
+        if (currentIsRemote && !wasOpen) {
+          moveComposerDraft(focusedId, hostChatDraftKey(navigationId));
+          rememberRemoteSession(focusedId);
+          rememberRemotePendingWorktree(focusedId);
+          lastRemoteSnapshot.current.delete(focusedId);
+          setSessions((prev) => prev.filter((entry) => entry.id !== focusedId));
+        }
+        setComposerFocused(true);
+      };
       if (remoteProject) {
-        if (inCurrentTab) {
-          rememberRemoteSession(current.id, next);
-          setComposerFocused(true);
+        if (!inCurrentTab) {
+          onSelectRemoteSession(remoteProject, next);
         } else {
-          onSelectRemoteSession(current.cwd, next);
+          const open = findRemoteSessionTab(
+            tabsRef.current,
+            sessionsRef.current,
+            remoteProject,
+            next,
+          );
+          if (open) {
+            swapIn(open.shellId);
+            return;
+          }
+          const shell = newDefaultSession(remoteProject);
+          moveComposerDraft(hostChatDraftKey(next), shell.id);
+          rememberRemoteSession(shell.id, next);
+          setSessions((prev) => [...prev, shell]);
+          swapIn(shell.id);
         }
         return;
       }
@@ -16548,14 +16726,17 @@ function Workspace({
           next,
           delta,
         );
-        if (ahead && ahead !== current.id) onPrefetchHistorySession(ahead);
+        if (
+          ahead &&
+          ahead !== current.id &&
+          !remoteProjectOfListedRef.current(ahead)
+        )
+          onPrefetchHistorySession(ahead);
       };
       if (!inCurrentTab) {
         void onSelectHistorySession(next).then(prefetchAhead);
         return;
       }
-      const activeTabId = activeWorkspace.id;
-      const focusedId = current.id;
       void ensureOpenSession(next).then((session) => {
         prefetchAhead();
         if (!session || session.inboxAsk) return;
@@ -16564,11 +16745,7 @@ function Workspace({
           (tab) => tab.id === activeTabId,
         );
         if (currentTab?.focusedId !== focusedId) return;
-        setTabs(
-          (prev) =>
-            switchSessionInTab(prev, activeTabId, focusedId, next) ?? prev,
-        );
-        setComposerFocused(true);
+        swapIn(next);
         const linkedUpdate = linkedSessionUpdatesRef.current.get(next);
         if (linkedUpdate) revealLinkedSessionUpdate(next, linkedUpdate);
       });
@@ -18058,6 +18235,7 @@ function Workspace({
     () => recents.map((recent) => recent.path),
     [recents],
   );
+  const liveChats = useMemo(() => chatsInUse(sessions, tabs), [sessions, tabs]);
   const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
   const needsControls = useMemo(
     () => (
@@ -18844,7 +19022,7 @@ function Workspace({
                       recents={recents}
                       cwd={sidebarCwd}
                       sessions={sidebarHistory}
-                      liveSessions={sessions}
+                      liveSessions={liveChats}
                       onRemoveWorktree={onRemoveWorktree}
                       onCheckWorktreeRemoval={onCheckWorktreeRemoval}
                       onDeleteWorktreeSessions={onDeleteWorktreeSessions}
@@ -19029,7 +19207,7 @@ function Workspace({
           ) : null}
           <ProjectHomeHost
             onOpenMono={onOpenMono}
-            liveSessions={sessions}
+            liveSessions={liveChats}
             onOpenSession={onOpenApprovalSession}
             onNewChat={onNewChatWithPrompt}
           />
@@ -19064,13 +19242,16 @@ function Workspace({
     </HealthSignInProvider>
   );
 }
-function conversationTitle(session: Session): string {
+/** The listed host chat a tab shows; none for this app's own chats. */
+function hostChatOf(session: Session) {
   const hostId = isRemoteProjectPath(session.cwd)
     ? remoteSessionFor(session.id)
     : undefined;
-  const remote = hostId
-    ? cachedRemoteSessionSummary(session.cwd, hostId)
-    : undefined;
+  return hostId ? cachedRemoteSessionSummary(session.cwd, hostId) : undefined;
+}
+
+function conversationTitle(session: Session): string {
+  const remote = hostChatOf(session);
   const title = sessionDisplayTitle(
     remote?.title ?? session.title,
     remote?.harness ?? session.harness,
@@ -19220,11 +19401,12 @@ function toTitleTab(
   return {
     id: tab.id,
     project: focused
-      ? projectName(focused.cwd)
+      ? projectName(localFolderFor(focused.cwd))
       : focusedFile
         ? projectName(focusedFile.projectCwd ?? focusedFile.cwd)
         : "~",
     title: focused ? conversationTitle(focused) : "",
+    startedOnPhone: !!focused && hostChatOf(focused)?.startedOn === "phone",
     more,
     sessionCount: tabSessions.length,
     harnesses,

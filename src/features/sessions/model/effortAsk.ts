@@ -1,7 +1,8 @@
 import { isMonoSession } from "../../monos/model/mono";
 import { findModel, modelEffortSetting, resolveModel } from "./models";
 import type { AgentModel } from "./models";
-import type { Session } from "./session";
+import { habitTurnForSubmit, type QueuedMessage, type Session } from "./session";
+import { SEND_ON_ID } from "./messageQueue";
 import { cappedAutoOption } from "./effortCap";
 import {
   effortNeededFrom,
@@ -122,7 +123,7 @@ export function resumeText(value: string): string {
   return `Continue at ${value} effort.`;
 }
 
-const RESUME_TEXT = /^Continue at [\w-]+ effort\.$/;
+export const RESUME_TEXT = /^Continue at [\w-]+ effort\.$/;
 
 /**
  * The model's option for a level: that level, else the nearest one above it
@@ -171,6 +172,40 @@ function optionFor(
   ).value;
 }
 
+/** The session's level and the levels its effort line can switch it to. */
+export type EffortLevels = {
+  current: string;
+  /** Low to Extra High, lowest first. */
+  choices: string[];
+  /** Whether one of them is above the current level. */
+  canRaise: boolean;
+};
+
+/** Null when the model has no effort, or nothing to switch it to. */
+export function effortLevelsOf(session: Session): EffortLevels | null {
+  const model = sessionModel(session);
+  const setting = model && modelEffortSetting(model);
+  if (!setting) {
+    return null;
+  }
+  const current = session.modelSettings[setting.id] ?? setting.value;
+  const now = effortRank(current);
+  const lowest = effortRank("low");
+  const highest = effortRank("xhigh");
+  const ranked = setting.options
+    .map((option) => ({ value: option.value, rank: effortRank(option.value) }))
+    .filter((option) => option.rank >= lowest && option.rank <= highest)
+    .sort((a, b) => a.rank - b.rank);
+  if (now < 0 || !ranked.some((option) => option.rank !== now)) {
+    return null;
+  }
+  return {
+    current,
+    choices: ranked.map((option) => option.value),
+    canRaise: ranked[ranked.length - 1]!.rank > now,
+  };
+}
+
 function eligible(session: Session): boolean {
   return (
     !isMonoSession(session.id) && !session.ephemeral && !session.pendingSwitch
@@ -212,6 +247,32 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
   };
 }
 
+/** The send-on of this turn, by the message its line answers. */
+function resumeId(session: Pick<Session, "blocks" | "queuedMessages">): string {
+  return `${SEND_ON_ID}${session.blocks[replyStartIndex(session)]?.id ?? ""}`;
+}
+
+/** This turn's send-on already waits; one left from an earlier turn does not count. */
+function sendOnQueued(
+  session: Pick<Session, "blocks" | "queuedMessages">,
+): boolean {
+  if (!session.queuedMessages?.length) {
+    return false;
+  }
+  const id = resumeId(session);
+  return session.queuedMessages.some((message) => message.id === id);
+}
+
+/** An agent that reported an error failed the turn, whatever it wrote after. */
+function reportedError(
+  session: Pick<Session, "blocks" | "queuedMessages">,
+): boolean {
+  // From the turn's start: a follow-up during it does not clear the error.
+  return session.blocks
+    .slice(turnStartIndex(session) + 1)
+    .some((block) => block.notice === "error");
+}
+
 /**
  * The level to send a turn on at, when the model stopped on a line asking for
  * more than it was told it had. Judged by the line, not by the session: the
@@ -223,7 +284,7 @@ export function resumeLevelFor(
   session: Session,
   change: EffortChange | null,
 ): string | null {
-  if (!eligible(session) || session.queuedMessages?.length) {
+  if (!eligible(session) || sendOnQueued(session)) {
     return null;
   }
   const start = replyStartIndex(session);
@@ -236,6 +297,9 @@ export function resumeLevelFor(
   const model = sessionModel(session);
   const setting = model && modelEffortSetting(model);
   if (!line || !setting || !stoppedAtRange(blocks, start + 1, blocks.length)) {
+    return null;
+  }
+  if (reportedError(session)) {
     return null;
   }
   const now = effortRank(line.now);
@@ -295,10 +359,6 @@ export function endedForEffortRaise(session: Session): boolean {
   if (justSentOn(session)) {
     return true;
   }
-  // Queued messages hold the send-on back, so this is a real stop.
-  if (session.queuedMessages?.length) {
-    return false;
-  }
   const start = replyStartIndex(session);
   if (start < 0) {
     return false;
@@ -315,7 +375,11 @@ export function endedForEffortRaise(session: Session): boolean {
   const noted = end < blocks.length;
   const lineAt = lastEffortLine(blocks, start + 1, end);
   const line = lineAt >= 0 ? parseEffortLine(blocks[lineAt].text) : null;
-  if (!line || !stoppedAtRange(blocks, start + 1, end)) {
+  if (
+    !line ||
+    reportedError(session) ||
+    !stoppedAtRange(blocks, start + 1, end)
+  ) {
     return false;
   }
   const now = effortRank(line.now);
@@ -335,6 +399,21 @@ export function resumeIntentFor(
 ): "plan" | "orchestrate" | undefined {
   const start = turnStartIndex(session);
   return start < 0 ? undefined : session.blocks[start].intent;
+}
+
+/** The send-on as a queued message, for when others are already waiting. */
+export function resumeMessage(
+  session: Session,
+  level: string,
+): QueuedMessage {
+  return {
+    id: resumeId(session),
+    text: resumeText(level),
+    attachments: [],
+    intent: resumeIntentFor(session),
+    // It carries the turn on, so it keeps that turn's limits.
+    habitTurn: habitTurnForSubmit(session, { continuation: true }),
+  };
 }
 
 /** The session with the change applied and a note left in its transcript. */

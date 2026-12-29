@@ -3,7 +3,7 @@ import type { CatalogModel, ModelPick, ModelSetting } from "./types";
 // The desktop's reading of a model's settings (EFFORT_SETTING_IDS and
 // modelEffortSetting in models.ts, the fast toggle in QuickModelSelector).
 
-const EFFORT_IDS = new Set(["effort", "reasoning", "reasoningEffort", "thinking", "variant"]);
+const EFFORT_IDS = new Set(["effort", "reasoning", "reasoningEffort", "reasoning_effort", "thinking", "variant"]);
 
 /** The setting the effort slider moves, if the model has one. */
 export function effortSetting(model: CatalogModel | undefined): ModelSetting | undefined {

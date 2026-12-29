@@ -1,6 +1,7 @@
 import { takeNewCliProjects } from "./cliProjects";
 import type { HostProject } from "./protocol";
-import { parseRemotePath, rememberRemoteProject, remoteProjectKey } from "./remoteProjects";
+import { localFolderFor, railFolders, setRailFolder } from "./localFolder";
+import { rememberRemoteProject, remoteProjectKey } from "./remoteProjects";
 import {
   loadSessionFolders,
   saveSessionFolders,
@@ -17,6 +18,8 @@ import {
   type RecentProject,
 } from "../../projects/model/recents";
 import { pathKey } from "../../../shared/lib/paths";
+
+export { localFolderFor, setLocalEngineEnvironment } from "./localFolder";
 
 /** Resolves a folder to its real path (symlinks, trailing slashes). */
 export type Canonical = (path: string) => Promise<string>;
@@ -52,7 +55,7 @@ export async function mergeLocalEngineProjects(
   for (const recent of local) realOf.set(recent.path, await canonical(recent.path));
   const added: string[] = [];
   const listed = new Set(projects.map((project) => remoteProjectKey(environmentId, project.cwd)));
-  for (const key of railFolders.keys()) if (!listed.has(key)) railFolders.delete(key);
+  for (const key of [...railFolders.keys()]) if (!listed.has(key)) setRailFolder(key, undefined);
   for (const project of projects) {
     rememberRemoteProject(environmentId, project);
     const real = await canonical(project.cwd);
@@ -62,8 +65,7 @@ export async function mergeLocalEngineProjects(
       same[0]
     )?.path;
     const key = remoteProjectKey(environmentId, project.cwd);
-    if (existing) railFolders.set(key, existing);
-    else railFolders.delete(key);
+    setRailFolder(key, existing);
     // Opened before this folder's rail entry was known: fold it in now.
     if (guessed.delete(pathKey(project.cwd)) && existing && !sameProjectPath(existing, project.cwd) &&
       // Not if it left the rail while the folders were being read.
@@ -84,49 +86,9 @@ export async function mergeLocalEngineProjects(
   return added;
 }
 
-const ENVIRONMENT_KEY = "monocode.local-engine-environment.v1";
-
-function savedEnvironment(): string | undefined {
-  try {
-    return localStorage.getItem(ENVIRONMENT_KEY) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Saved, so a chat restored at launch is matched before the engine answers. */
-let localEnvironment = savedEnvironment();
-
-/** The rail's own path for an engine folder, by `remote://` key. It differs
- * from the engine's path when the folder was opened through a symlink. */
-const railFolders = new Map<string, string>();
 /** Engine folders put on the rail by an opened chat, not yet matched to an
  * entry the rail may have under another path. */
 const guessed = new Set<string>();
-
-/** Records which environment is this computer's own engine. */
-export function setLocalEngineEnvironment(environmentId: string | undefined): void {
-  if (localEnvironment === environmentId) return;
-  localEnvironment = environmentId;
-  try {
-    if (environmentId) localStorage.setItem(ENVIRONMENT_KEY, environmentId);
-    else localStorage.removeItem(ENVIRONMENT_KEY);
-  } catch {
-    // Without storage, the engine's answer sets it again at each launch.
-  }
-}
-
-/** A `remote://<local engine>/<folder>` path is the folder on this computer:
- * views keyed by project (the sidebar) show the local folder for it. */
-export function localFolderFor(path: string): string {
-  const parsed = localEnvironment ? parseRemotePath(path) : undefined;
-  if (!parsed || parsed.environmentId !== localEnvironment) return path;
-  const known = railFolders.get(remoteProjectKey(parsed.environmentId, parsed.hostPath));
-  // A folder taken off the rail since the last merge no longer counts.
-  return known && loadRecents().some((recent) => sameProjectPath(recent.path, known))
-    ? known
-    : parsed.hostPath;
-}
 
 /** Remembers an opened project on the rail. A chat the local engine runs (one
  * started on a phone or in the CLI) counts as its folder on this computer, so

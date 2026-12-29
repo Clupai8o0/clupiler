@@ -1,0 +1,149 @@
+{
+  "name": "effort-queue-cursor",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"cursor\", \"model\": \"cursor:gemini-4-neon\"}",
+      "monocode.providerBinaryPaths.v1": "{\"cursor\": \"{{repo}}/tests/fake-agent/bin/cursor-agent\"}",
+      "monocode.lastModelSettings": "{\"reasoning_effort\": \"low\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Cursor\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label=\"Model and settings\"] [role=\"menuitem\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder=\"Search models\"]",
+      "text": "Gemini Neon"
+    },
+    {
+      "do": "waitFor",
+      "text": "Gemini Neon",
+      "timeout": 20000
+    },
+    {
+      "do": "press",
+      "selector": "input[placeholder=\"Search models\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-effort-meter][data-level=\"low\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say secs=4 text=\"Effort: low now, high needed (a wide refactor)\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-queued"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Send now",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-queued"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Continue at high effort.",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "after-queued",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "effort=high told=nothing",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "effort=high told=high"
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "text": "Send now",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-task-then-queue"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

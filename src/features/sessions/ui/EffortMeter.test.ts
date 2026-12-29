@@ -154,19 +154,51 @@ describe("EffortMeter component", () => {
     );
   });
 
-  it("renders nothing for agents that cannot change their effort or models without an effort setting", () => {
+  it.each([
+    ["cursor", "cursor:gemini-4-neon", "reasoning_effort", "high", "high"],
+    ["cursor", "cursor:gpt-5.5", "reasoning", "extra-high", "xhigh"],
+    ["antigravity", "antigravity:gemini-4-neon", "effort", "medium", "medium"],
+    ["grok", "grok:grok-4.7", "effort", "low", "low"],
+    ["opencode", "opencode:z-ai/glm-5.4", "variant", "max", "max"],
+    ["pi", "pi:some-model", "thinking", "medium", "medium"],
+  ] as const)("shows the level of %s on %s", (harness, model, id, value, level) => {
+    setHarnessModels(harness, [
+      {
+        id: model,
+        harness,
+        name: model,
+        settings: [
+          {
+            id: "thinking",
+            label: "Thinking",
+            kind: "toggle",
+            value: "true",
+            options: [
+              { value: "false", label: "Off" },
+              { value: "true", label: "On" },
+            ],
+          },
+          {
+            id,
+            label: "Effort",
+            kind: "select",
+            value,
+            options: [{ value, label: value }],
+          },
+        ],
+      },
+    ]);
     act(() =>
       root.render(
-        createElement(EffortMeter, {
-          sessionId: "s1",
-          harness: "grok",
-          model: "grok:grok-4.6",
-          values: { effort: "high" },
-        }),
+        createElement(EffortMeter, { sessionId: "s1", harness, model }),
       ),
     );
-    expect(container.querySelector("[data-effort-meter]")).toBeNull();
+    expect(
+      container.querySelector("[data-effort-meter]")?.getAttribute("data-level"),
+    ).toBe(level);
+  });
 
+  it("renders nothing for models without an effort setting", () => {
     act(() =>
       root.render(
         createElement(EffortMeter, {
