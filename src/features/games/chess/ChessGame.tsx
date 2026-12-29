@@ -360,8 +360,10 @@ function ChessTable({ active }: { active: boolean }) {
       const start = dragStart.current;
       dragStart.current = null;
       setDrag(null);
-      // A fast drag can lift before any move is reported.
-      if (start && (start.moved || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 5)) {
+      // On the phone, a fast drag can lift before any move is reported.
+      const flicked = start?.pointerId !== undefined
+        && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 5;
+      if (start && (start.moved || flicked)) {
         const to = squareFromPoint(event.clientX, event.clientY);
         if (to < 0 || !tryMoveRef.current(start.from, to)) {
           setSelected(-1);
