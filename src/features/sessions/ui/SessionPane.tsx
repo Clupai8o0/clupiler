@@ -232,6 +232,8 @@ export type SessionPaneProps = {
   ) => void | Promise<boolean>;
   onQueuedMessageEditingChange: (sessionId: string, messageId?: string) => void;
   onSteerQueuedMessage: (sessionId: string, messageId: string) => void;
+  /** The conversation the queue belongs to, when the tab can switch between several. */
+  queueKey?: string;
   onMoveQueuedMessage?: (
     sessionId: string,
     messageId: string,
@@ -407,6 +409,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onEditQueuedMessage,
   onQueuedMessageEditingChange,
   onSteerQueuedMessage,
+  queueKey,
   onMoveQueuedMessage,
   onResumeQueue,
   onStopJob,
@@ -926,6 +929,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       queuedMessages={session.queuedMessages}
       queueStatus={session.queueStatus}
       sendingQueuedMessageId={session.sendingQueuedMessageId}
+      queueKey={queueKey}
       onDeleteQueuedMessage={(messageId) =>
         onDeleteQueuedMessage(session.id, messageId)
       }

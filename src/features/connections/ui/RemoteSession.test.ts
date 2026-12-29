@@ -1315,6 +1315,92 @@ it.each(["while typing", "on save"])("keeps an edit whose message goes out first
   await vi.waitFor(() => expect(composerText()).toBe("Half a thought\n\nOne, reworded"), { timeout: 4_000 });
 });
 
+/** Runs `step` for one kind of command before the host answers it. */
+function intercept(type: HostCommand["type"], step: (deliver: () => Promise<unknown>, id: string) => Promise<unknown>) {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, input) =>
+    (input as { params?: HostCommand } | undefined)?.params?.type === type
+      ? step(() => original(command, input) as Promise<unknown>, (input as { params: HostCommand }).params.commandId)
+      : original(command, input));
+}
+
+it("puts a lost edit in the composer that is open by then", async () => {
+  await renderRunning(["One"]);
+  await type("Half a thought");
+  await editRow("One, reworded");
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  intercept("editQueued", async () => {
+    await held;
+    throw new Error("Host rejected request: That message was already sent or removed");
+  });
+  await click(queueButton("Save queued message"));
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render();
+  await act(async () => answer());
+  await settle();
+  expect(composerText()).toBe("Half a thought\n\nOne, reworded");
+});
+
+it.each(["while typing", "on save"])("doesn't carry an edit into another chat (%s)", async (when) => {
+  await renderRunning(["One"]);
+  await editRow("One, reworded");
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  intercept("editQueued", async () => {
+    await held;
+    throw new Error("Host rejected request: That message was already sent or removed");
+  });
+  if (when === "on save") await click(queueButton("Save queued message"));
+  await act(async () => rememberRemoteSession("shell", "different-session"));
+  await act(async () => answer());
+  await settle();
+  expect(composerText()).toBe("");
+});
+
+it("asks again when the answer to an edit is lost, instead of offering the text twice", async () => {
+  await renderRunning(["One"]);
+  await editRow("One, reworded");
+  const ids: string[] = [];
+  intercept("editQueued", async (deliver, id) => {
+    if (ids.push(id) > 1) return deliver();
+    throw new Error("The host request did not complete");
+  });
+  await click(queueButton("Save queued message"));
+  await vi.waitFor(() => expect(queueRows()).toEqual(["One, reworded"]), { timeout: 4_000 });
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).toBe(ids[0]);
+  expect(composerText()).toBe("");
+});
+
+it("still hands a message to the running turn when the pane closes first", async () => {
+  localStorage.setItem("monocode.followUpBehavior", "steer");
+  await renderRunning();
+  let release!: () => void;
+  dispatchDelay = new Promise((resolve) => { release = resolve; });
+  await send("Right now");
+  await act(async () => root.unmount());
+  release();
+  dispatchDelay = undefined;
+  await vi.waitFor(() => expect(commands.map((command) => command.type)).toEqual(["send", "sendQueued"]));
+  root = createRoot(container);
+});
+
+it("stops the turn while a message is still on its way to the queue", async () => {
+  await renderRunning();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  intercept("send", async (deliver) => { await held; return deliver(); });
+  const stopped: string[] = [];
+  intercept("cancel", async () => { stopped.push("cancel"); return { revision: host!.revision }; });
+  await send("Next thing");
+  await click(container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!);
+  expect(stopped).toEqual(["cancel"]);
+  release();
+  await settle();
+});
+
 it("resumes a paused queue with its next message", async () => {
   await renderRunning(["One", "Two"], { busy: false, queueStatus: "paused" });
   const resume = [...container.querySelectorAll("button")].find((button) => button.textContent === "Resume")!;

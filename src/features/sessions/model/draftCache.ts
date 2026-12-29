@@ -94,3 +94,24 @@ export function clearComposerDraft(sessionId: string): void {
   drafts.delete(sessionId);
   mcpTags.delete(sessionId);
 }
+
+const openComposers = new Map<string, (text: string) => void>();
+
+/** Hands text that comes back late to the composer open for its session now. */
+export function takeReturnedText(sessionId: string, take: (text: string) => void): () => void {
+  openComposers.set(sessionId, take);
+  return () => {
+    if (openComposers.get(sessionId) === take) openComposers.delete(sessionId);
+  };
+}
+
+/** Puts text after what is typed, in the open composer or in the kept draft. */
+export function returnToComposer(sessionId: string, text: string): void {
+  const take = openComposers.get(sessionId);
+  if (take) {
+    take(text);
+    return;
+  }
+  const typed = getComposerDraft(sessionId);
+  setComposerDraft(sessionId, typed?.trim() ? `${typed}\n\n${text}` : text);
+}

@@ -800,12 +800,13 @@ function ConnectedRemoteSession({
         machine.environmentId,
         command.commandId,
       );
-      if (!alive.current || version !== bindingVersion.current) return receipt;
-      // It may already have gone out, if the turn has just ended.
-      if (steerOnReceipt.current === command.commandId) {
+      // It may already have gone out, if the turn has just ended. Leaving the
+      // chat before the receipt doesn't change what was asked.
+      if (command.type === "send" && steerOnReceipt.current === command.commandId) {
         steerOnReceipt.current = undefined;
-        void changeQueue({ type: "sendQueued", messageId: command.commandId }, true);
+        void changeQueue({ type: "sendQueued", messageId: command.commandId }, true, command.sessionId);
       }
+      if (!alive.current || version !== bindingVersion.current) return receipt;
       if (command.type === "draft") {
         // Accepted drafts are actionable before the next snapshot arrives.
         setSnapshot((current) => ({
@@ -885,8 +886,9 @@ function ConnectedRemoteSession({
       | { type: "sendQueued" | "moveQueued" | "removeQueued"; messageId: string }
       | { type: "editQueued"; messageId: string; text: string },
     quiet = false,
+    id = hostSession?.id,
   ): Promise<boolean> => {
-    if (!hostSession || movedTo || !online) return Promise.resolve(false);
+    if (!id || movedTo || !online) return Promise.resolve(false);
     const edits = change.type === "editQueued" || change.type === "removeQueued";
     if (!descriptor?.capabilities.includes(edits ? "sessions.queueEdit" : "sessions.queue")) {
       setError(`Update Clupiler on ${machine.name} to change waiting messages.`);
@@ -894,22 +896,29 @@ function ConnectedRemoteSession({
     }
     const version = bindingVersion.current;
     const current = () => alive.current && version === bindingVersion.current;
-    const id = hostSession.id;
+    const command = { ...change, commandId: crypto.randomUUID(), sessionId: id } satisfies HostCommand;
     const result = queueChain.current.then(async () => {
       if (current()) setChangingMessage(change.messageId);
       try {
-        await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", {
-          ...change,
-          commandId: crypto.randomUUID(),
-          sessionId: id,
-        } satisfies HostCommand);
-        return true;
+        for (;;) {
+          try {
+            await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command);
+            return true;
+          } catch (reason) {
+            // The host may have done it and only its answer got lost. It does
+            // one ID once, so asking again is how to find out.
+            if (!current() || !isTransportFailure(String(reason).replace(/^Error: /, ""))) throw reason;
+            machineLink(machine.id).wake("queue change failed");
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+          }
+        }
       } catch (reason) {
         const message = String(reason).replace(/^Error: /, "").replace(/^Host rejected request: /, "");
         // Removing a message that has just left the queue is no failure to report.
         const gone = change.type === "removeQueued" && /already sent or removed/.test(message);
         if (current() && !quiet && !gone) setError(message);
-        return false;
+        // The composer now belongs to another chat: this text isn't for it.
+        return version !== bindingVersion.current;
       } finally {
         if (alive.current) setChangingMessage(undefined);
         if (current()) setRefresh((value) => value + 1);
@@ -1492,12 +1501,26 @@ function ConnectedRemoteSession({
   };
 
   const stopTurn = () => {
-    if (hostSession?.busy && snapshot?.runId)
-      void run({
-        type: "cancel",
-        commandId: crypto.randomUUID(),
-        sessionId: hostSession.id,
-        runId: snapshot.runId,
+    if (!hostSession?.busy || !snapshot?.runId) return;
+    const command: HostCommand = {
+      type: "cancel",
+      commandId: crypto.randomUUID(),
+      sessionId: hostSession.id,
+      runId: snapshot.runId,
+    };
+    if (!sendingRef.current) {
+      void run(command);
+      return;
+    }
+    // A message on its way to the queue must not hold up Stop.
+    const version = bindingVersion.current;
+    void remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", command)
+      .catch((reason) => {
+        if (alive.current && version === bindingVersion.current)
+          setError(String(reason).replace(/^Error: /, ""));
+      })
+      .finally(() => {
+        if (alive.current) setRefresh((value) => value + 1);
       });
   };
   const approve = (
@@ -1632,6 +1655,7 @@ function ConnectedRemoteSession({
     // The host doesn't hold a message while it is edited here. If it goes out
     // first, the queue hands the edit to the composer.
     onQueuedMessageEditingChange: noop,
+    queueKey: activeSessionId,
     onSteerQueuedMessage: (_, messageId) => void changeQueue({ type: "sendQueued", messageId }),
     onMoveQueuedMessage: (_, messageId) => void changeQueue({ type: "moveQueued", messageId }),
     // The next message goes out now; the rest follow once its turn ends well.

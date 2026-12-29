@@ -205,7 +205,7 @@ import {
   taggedMcpServers,
   type McpTag,
 } from "../model/mcpPicker";
-import { getComposerDraft, getComposerMcpTags, setComposerMcpTags } from "../model/draftCache";
+import { getComposerMcpTags, returnToComposer, setComposerMcpTags, takeReturnedText } from "../model/draftCache";
 import { type McpConnection } from "../../settings/model/mcp";
 import {
   getCachedMcpSettings,
@@ -276,6 +276,8 @@ type Props = {
   queuedMessages?: QueuedMessage[];
   queueStatus?: MessageQueueStatus;
   sendingQueuedMessageId?: string;
+  /** An edit under way is dropped when this changes. */
+  queueKey?: string;
   usageLimit?: UsageLimit;
   /** Slot 6: the limit notice's Hand off button. */
   usageLimitHandOff?: {
@@ -418,6 +420,7 @@ export function Composer({
   queuedMessages = [],
   queueStatus,
   sendingQueuedMessageId,
+  queueKey,
   usageLimit,
   usageLimitHandOff,
   accountPick,
@@ -1305,6 +1308,14 @@ export function Composer({
     [onDraftChange, syncHasValue],
   );
 
+  useEffect(() => {
+    if (!sessionId) return;
+    return takeReturnedText(sessionId, (text) => {
+      const typed = ref.current?.value ?? "";
+      restoreDraft(typed.trim() ? `${typed}\n\n${text}` : text, attachmentsRef.current);
+    });
+  }, [sessionId, restoreDraft]);
+
   const exitEditMode = useCallback(() => {
     draftRevisionRef.current += 1;
     pasteGenerationRef.current += 1;
@@ -2018,6 +2029,7 @@ export function Composer({
       ) : null}
       <RuntimeNotice sessionId={sessionId} hasUsageLimit={Boolean(usageLimit)} />
       <MessageQueue
+        key={queueKey}
         messages={queuedMessages}
         status={queueStatus}
         sendingId={sendingQueuedMessageId}
@@ -2025,9 +2037,7 @@ export function Composer({
         onDelete={onDeleteQueuedMessage}
         onEdit={onEditQueuedMessage}
         onEditLost={(text) => {
-          // The pane may have closed while the edit was being saved.
-          const typed = ref.current?.value ?? (sessionId && getComposerDraft(sessionId)) ?? "";
-          restoreDraft(typed.trim() ? `${typed}\n\n${text}` : text, attachmentsRef.current);
+          if (sessionId) returnToComposer(sessionId, text);
         }}
         onEditingChange={onQueuedMessageEditingChange}
         onSteer={onSteerQueuedMessage}
