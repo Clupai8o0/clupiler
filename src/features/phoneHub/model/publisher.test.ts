@@ -185,6 +185,69 @@ it("publishes work-only changes, then clears the list when only saved history re
   hub.stop();
 });
 
+it("checks live editing and delivery state before dispatching queue changes to the runtime", async () => {
+  const { start, commands, dispatch, runtime, ack } = setup();
+  const queue = ["open", "free"].map(id => ({ id, text: id, attachments: [] }));
+  runtime.mockReturnValue({ dispatch, snapshot: () => ({
+    phase: "running", turn: { seq: 2 }, queue, editingId: "open", steeringIds: ["busy"],
+  }) });
+  const edit = { type: "editQueued", sessionId: "chat", text: "changed", commandId: "edit", messageId: "free" } as const;
+  const remove = { type: "removeQueued", sessionId: "chat", commandId: "remove", messageId: "free" } as const;
+  commands.mockResolvedValueOnce({ commands: [
+    { ...edit, commandId: "blank", text: " " }, { ...remove, commandId: "busy", messageId: "busy" },
+    { ...edit, commandId: "open", messageId: "open" }, edit, remove, remove,
+  ] });
+  const hub = start();
+  await tick();
+  expect(dispatch.mock.calls).toEqual([[{ type: "queue.edit", id: "free", text: "changed" }], [{ type: "queue.remove", id: "free" }]]);
+  expect(ack.mock.calls.map(([params]) => params)).toMatchObject([
+    { receipt: { error: "Invalid prompt" } }, { receipt: { error: "This message is already being sent" } },
+    { receipt: { error: "This message is being edited on the Mac" } },
+    { receipt: { accepted: true } }, { receipt: { accepted: true } }, { receipt: { accepted: true } },
+  ]);
+  hub.stop();
+});
+
+it("remembers successful window edits and deletes without a pending send reservation", async () => {
+  const dispatchQueue = vi.fn(() => ({ accepted: true }));
+  const commands: HostCommand[] = [
+    { type: "editQueued", commandId: "edit", sessionId: "chat", messageId: "q", text: "fixed" },
+    { type: "removeQueued", commandId: "delete", sessionId: "chat", messageId: "q" },
+  ];
+  for (let i = 0; i < 2; i++) {
+    const h = setup();
+    h.commands.mockResolvedValueOnce({ commands });
+    const hub = startPublisher({
+      ...h, machineId: "hub", nodeId: "mac", load: async () => session, runtime: () => ({ dispatchQueue }),
+    });
+    await tick();
+    expect(h.ack.mock.calls.map(([params]) => params)).toEqual(commands.map(({ commandId }) =>
+      ({ commandId, nodeId: "mac", receipt: { accepted: true } })));
+    hub.stop();
+  }
+  expect(dispatchQueue).toHaveBeenCalledTimes(2);
+});
+
+it.each<HostCommand>([
+  { type: "editQueued", commandId: "one", sessionId: "chat", messageId: "q", text: "fixed" },
+  { type: "removeQueued", commandId: "one", sessionId: "chat", messageId: "q" },
+])("doesn't report $type as done when the window died before doing it", async (command) => {
+  const run = async (dispatchQueue: () => Promise<{ accepted: boolean }>) => {
+    const h = setup();
+    h.commands.mockResolvedValueOnce({ commands: [command] });
+    const hub = startPublisher({
+      ...h, machineId: "hub", nodeId: "mac", load: async () => session, runtime: () => ({ dispatchQueue }),
+    });
+    await tick();
+    hub.stop();
+    return h.ack.mock.calls.map(([params]) => params);
+  };
+  await run(() => new Promise(() => {}));
+  const again = vi.fn(async () => ({ accepted: true }));
+  expect(await run(again)).toMatchObject([{ receipt: { accepted: false } }]);
+  expect(again).not.toHaveBeenCalled();
+});
+
 it("explains queue refusals and replays the first reply after a lost acknowledgement", async () => {
   const { start, commands, dispatch, ack } = setup();
   const now: HostCommand = { type: "sendQueued", sessionId: "chat", commandId: "now", messageId: "x" };

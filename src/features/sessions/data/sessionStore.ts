@@ -59,7 +59,7 @@ import type {
 
 import { HARNESSES, RUNTIME_MODES, restoreHabitDelegation } from "../model/session";
 import { steeringMessage } from "../model/steeringMark";
-import { UNCONFIRMED } from "../model/messageQueue";
+import { pausedForRowErrors, UNCONFIRMED } from "../model/messageQueue";
 
 import { restoreOrchestrationProposal } from "../../orchestration/model/orchestrationPlan";
 
@@ -334,6 +334,11 @@ export function isPersistableId(value: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(value);
 }
 
+// Row errors already persist. Save a separate pause only when Resume is required.
+function savedQueueStatus(session: Session): MessageQueueStatus {
+  return pausedForRowErrors(session) ? "active" : session.queueStatus ?? "active";
+}
+
 function persistableMeta(
   session: Session,
   includeQueue = true,
@@ -354,7 +359,7 @@ function persistableMeta(
     ...(queuedMessages.length
       ? {
           queuedMessages,
-          queueStatus: session.queueStatus ?? "active",
+          queueStatus: savedQueueStatus(session),
         }
       : {}),
     ...(session.providerSessionId && isPersistableId(session.providerSessionId)
@@ -693,7 +698,7 @@ export function persistFingerprint(session: Session): string {
     }
     return token;
   });
-  return `${JSON.stringify(persistableMeta(session, false))}|${queue.length ? (session.queueStatus ?? "active") : ""}:${queue.join(",")}|${session.orchestrationLeadId ?? ""}|${session.blocks
+  return `${JSON.stringify(persistableMeta(session, false))}|${queue.length ? savedQueueStatus(session) : ""}:${queue.join(",")}|${session.orchestrationLeadId ?? ""}|${session.blocks
     .map(blockToken)
     .join(",")}`;
 }
@@ -1824,6 +1829,7 @@ export function recordToSession(record: SessionRecord): Session {
   const steering = queuedMessages.length ? steeringMessage(record.id) : undefined;
   const pending = queuedMessages.find(row => row.id === steering);
   if (pending) pending.error ??= UNCONFIRMED;
+  const stopped = restoredQueueStatus(record, pending) === "paused";
   const usageTotals = sanitizeUsageTotals(record.usageTotals);
   const worktreeMeta =
     record.worktreeMeta && typeof record.worktreeMeta === "object"
@@ -1848,7 +1854,11 @@ export function recordToSession(record: SessionRecord): Session {
     title: record.title,
     blocks,
     ...(queuedMessages.length
-      ? { queuedMessages, queueStatus: restoredQueueStatus(record, pending) }
+      ? {
+          queuedMessages,
+          queueStatus: stopped || queuedMessages.every(row => row.error) ? "paused" : "active",
+          ...(stopped ? { queueStopped: true as const } : {}),
+        }
       : {}),
     ...(record.monoTranscript ? { monoTranscript: record.monoTranscript } : {}),
     busy: false,

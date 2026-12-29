@@ -2,14 +2,14 @@ import { projectKey } from "../../../shared/lib/paths";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { WindowCommand, HostSession, HostSessionSummary, PublishReceipt, UpdateSessionCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
-import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt } from "../../sessions/runtime/runtimeTypes";
+import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt, type RuntimeSnapshot } from "../../sessions/runtime/runtimeTypes";
 import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
 import { createLooks } from "./looks";
 import { phoneAttachments } from "./phoneAttachments";
 import { uploadRemoteAttachments } from "../../connections/model/remoteAttachments";
 import { sessionFile } from "../../connections/model/sessionFile";
 import {
-  buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable,
+  buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable, windowQueueError,
   type HubChat, type HubEntry, type PublishedEntry,
 } from "./phoneHub";
 
@@ -20,9 +20,10 @@ type Receipt = { accepted: boolean; error?: string };
 type FileRequest = { sessionId: string; id: string; request?: string };
 type Runtime = {
   dispatch(command: RuntimeCommand): RuntimeReceipt;
-  snapshot(): { phase: RuntimePhase; turn?: { seq: number } };
+  snapshot(): { phase: RuntimePhase; turn?: { seq: number } } &
+    Partial<Pick<RuntimeSnapshot, "queue" | "editingId" | "steeringIds" | "pendingSteers">>;
 };
-export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" | "send" }>;
+export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" | "queue.edit" | "queue.remove" | "send" }>;
 export type QueueReceipt = Receipt | Promise<Receipt>;
 type Target = Runtime | { dispatchQueue(command: QueueCommand): QueueReceipt };
 type Options = {
@@ -34,6 +35,7 @@ type Options = {
     name: string; chats: HubChat[]; rail?: string[]; seen?: (omitted: string[]) => string[];
   }>;
   onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
+  onRuntimeQueueRemoved?: (messageId: string) => void;
   archive?: (cwd: string, clients: boolean, signal: AbortSignal, expired: () => boolean) => Promise<Receipt | undefined>;
   updateSession?: (command: UpdateSessionCommand, chat: PublishedChat, clients: boolean, signal: AbortSignal,
     expired: () => boolean) => Promise<Receipt | undefined>;
@@ -204,30 +206,45 @@ export function startPublisher(options: Options) {
         return { accepted: false, error: command.type === "cancel" ? "That turn has ended" : "That request has ended" };
       }
     }
+    if ("snapshot" in runtime && (mapped.type === "queue.remove" || mapped.type === "queue.edit")) {
+      const { queue, editingId, steeringIds, pendingSteers } = runtime.snapshot();
+      const sending = steeringIds?.includes(mapped.id) || pendingSteers?.some(row => row.id === mapped.id);
+      const error = windowQueueError(mapped, queue, editingId, !!sending);
+      if (error) return { accepted: false, error };
+    }
     // The window may die after the runtime acts but before node.ack. Reserve
     // the id synchronously first. A failed write must prevent dispatch.
-    const windowSend = "dispatchQueue" in runtime && mapped.type !== "queue.move";
-    recordReceipt(key, windowSend
+    // A phone drops an edit's text once it is accepted, and a deleted message must not run, so those have to be true.
+    const unsure = mapped.type === "queue.edit" || mapped.type === "queue.remove" ||
+      ("dispatchQueue" in runtime && (mapped.type === "queue.sendNow" || mapped.type === "send"));
+    recordReceipt(key, unsure
       ? { accepted: false, error: "The Mac hasn't confirmed delivery. Check the chat before trying again." }
       : { accepted: true });
+    const confirm = (receipt: Receipt) => {
+      if (!unsure || !receipt.accepted) return;
+      try {
+        recordReceipt(key, receipt);
+      } catch (error) {
+        // Already done. Keep the reservation so a retry cannot do it again.
+        console.warn("[phoneHub] Could not save the Mac's confirmation", error);
+      }
+    };
     try {
       if ("dispatchQueue" in runtime) {
-        if (mapped.type !== "queue.move" && mapped.type !== "queue.sendNow" && mapped.type !== "send") {
+        if (mapped.type !== "queue.move" && mapped.type !== "queue.edit" && mapped.type !== "queue.remove" &&
+          mapped.type !== "queue.sendNow" && mapped.type !== "send") {
           return { accepted: false, error: "Open it on the Mac to answer this chat" };
         }
         const receipt = await runtime.dispatchQueue(mapped);
-        if (windowSend && receipt.accepted) {
-          try {
-            recordReceipt(key, receipt);
-          } catch (error) {
-            // Already sent. Keep the reservation so a retry cannot send it again.
-            console.warn("[phoneHub] Could not save the Mac's confirmation", error);
-          }
-        }
+        confirm(receipt);
         return receipt;
       }
       const result = runtime.dispatch(mapped);
-      if (result.accepted) return { accepted: true };
+      if (result.accepted) {
+        if (mapped.type === "queue.remove") options.onRuntimeQueueRemoved?.(mapped.id);
+        confirm({ accepted: true });
+        return { accepted: true };
+      }
       if (result.reason === "unknown-message")
         return { accepted: false, error: "This message was already sent or removed" };
       if (result.reason === "held")

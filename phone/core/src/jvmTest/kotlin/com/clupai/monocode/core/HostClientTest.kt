@@ -236,6 +236,8 @@ class HostClientTest
             """{"type":"send","commandId":"c","sessionId":"s","text":"hello"}""",
             """{"type":"sendQueued","commandId":"c","sessionId":"s","messageId":"m"}""",
             """{"type":"moveQueued","commandId":"c","sessionId":"s","messageId":"m"}""",
+            """{"type":"removeQueued","commandId":"c","sessionId":"s","messageId":"m"}""",
+            """{"type":"editQueued","commandId":"c","sessionId":"s","messageId":"m","text":" fixed "}""",
             """{"type":"cancel","commandId":"c","sessionId":"s","runId":"r"}""",
             """{"type":"approve","commandId":"c","sessionId":"s","runId":"r","requestId":1,"decision":"allow"}""",
             """{"type":"approve","commandId":"c","sessionId":"s","runId":"r","requestId":1,"decision":"deny"}""",
@@ -246,6 +248,8 @@ class HostClientTest
         assertEquals(CommandReceipt("c", "s", 2), client.send("s", "hello", "c"))
         client.sendQueued("s", "m", "c")
         client.moveQueued("s", "m", "c")
+        client.removeQueued("s", "m", "c")
+        client.editQueued("s", "m", " fixed ", "c")
         client.cancel("s", "r", "c")
         client.approve("s", "r", 1, Decision.Allow, "c")
         client.approve("s", "r", 1, Decision.Deny, "c")

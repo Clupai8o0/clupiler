@@ -41,8 +41,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
@@ -301,6 +304,9 @@ class RealPhoneModel(
     override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
     private val sending = mutableSetOf<ReplyKey>()
     private val asking = mutableSetOf<Triple<String, String, String>>()
+    override val queueEdits = combine(screen, host) { page, descriptor ->
+        page is Screen.Chat && descriptor?.capabilities?.contains("sessions.queueEdit") == true
+    }.stateIn(scope, SharingStarted.Eagerly, false)
     override val pendingQueued = MutableStateFlow<Set<String>>(emptySet())
     private class QueueAction(
         val machine: String,
@@ -1230,9 +1236,13 @@ class RealPhoneModel(
         }
     }
 
-    override fun sendQueued(messageId: String) = actOnQueue(messageId, move = false)
+    override fun sendQueued(messageId: String) = actOnQueue(messageId, QueueOp.Send)
 
-    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, move = true)
+    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, QueueOp.Up)
+
+    override fun removeQueued(messageId: String) = actOnQueue(messageId, QueueOp.Remove)
+
+    override fun editQueued(messageId: String, text: String) = actOnQueue(messageId, QueueOp.Edit(text))
 
     private fun QueueAction.here() = machine == cacheId && chat == openSessionId()
 
@@ -1248,36 +1258,56 @@ class RealPhoneModel(
         }
     }
 
-    private fun actOnQueue(messageId: String, move: Boolean)
+    private fun actOnQueue(messageId: String, op: QueueOp)
     {
         val id = openSessionId() ?: return
-        val chat = session.value?.takeIf { it.meta.id == id } ?: return
-        val project = projects.value?.find { it.id == chat.projectId }
-        if (link.value != Link.Online || project?.machine?.online == false || messageId in pendingQueued.value) {
+        if (messageId in pendingQueued.value) {
             return
         }
-        val change = chat.queueChange(messageId, move) ?: return
+        val chat = session.value?.takeIf { it.meta.id == id }
+        if (op is QueueOp.Edit && chat?.meta?.queuedMessages?.find { it.id == messageId }?.text == op.text) {
+            return
+        }
+        val project = projects.value?.find { it.id == chat?.projectId }
+        val change = chat?.queueChange(messageId, op, queueEdits.value)
+        if (change == null || link.value != Link.Online || project?.machine?.online == false) {
+            // The message can leave the queue while its editor is still open.
+            if (op is QueueOp.Edit) {
+                drafts.refusedEdit(id, op.text)
+            }
+            return
+        }
         val machine = project?.machine?.name ?: current()?.label ?: "this machine"
         val action = QueueAction(cacheId, machine, id, change)
         queueActions.add(action)
         showPendingQueue()
-        command(
-            if (move) "Couldn't move it up" else "Couldn't send it now",
-            queued = action,
-        ) { host ->
-            val receipt = if (move) {
-                host.moveQueued(id, messageId)
-            } else {
-                host.sendQueued(id, messageId)
-            }
-            action.receipt = receipt.revision
-            if (action in queueActions && action.here()) {
-                if (session.value?.let { change.shown(it, receipt.revision) } == true) {
-                    finish(action)
-                } else {
-                    liveChat?.afterNextSync { finish(action) }
+        val current = client
+        val own = if (op is QueueOp.Edit) drafts else null
+        val commandId = HostClient.newCommandId()
+        fun dispatch()
+        {
+            command(op.failure, current, onFailed = { own?.finish(commandId, refused = true) }, queued = action) { host ->
+                val receipt = when (op) {
+                    QueueOp.Send -> host.sendQueued(id, messageId, commandId)
+                    QueueOp.Up -> host.moveQueued(id, messageId, commandId)
+                    QueueOp.Remove -> host.removeQueued(id, messageId, commandId)
+                    is QueueOp.Edit -> host.editQueued(id, messageId, op.text, commandId)
+                }
+                own?.finish(commandId, refused = false)
+                action.receipt = receipt.revision
+                if (action in queueActions && action.here()) {
+                    if (session.value?.let { change.shown(it, receipt.revision) } == true) {
+                        finish(action)
+                    } else {
+                        liveChat?.afterNextSync { finish(action) }
+                    }
                 }
             }
+        }
+        if (op is QueueOp.Edit && own != null) {
+            own.sending(commandId, id, op.text, edit = true, ready = ::dispatch)
+        } else {
+            dispatch()
         }
     }
 
@@ -1679,14 +1709,15 @@ class RealPhoneModel(
                     liveChat?.refresh()
                 }
             } catch (error: HostError) {
+                // A vanished row ends its spinner but does not confirm an edit.
+                onFailed()
                 if (queued != null) {
                     // A late timeout mustn't suggest resending a message the watch already showed as delivered.
-                    if (queued !in queueActions) {
+                    if (queued !in queueActions && queued.change.op !is QueueOp.Edit) {
                         return@launch
                     }
                     finish(queued)
                 }
-                onFailed()
                 if (client !== current) {
                     return@launch
                 }
@@ -1896,6 +1927,18 @@ class RealPhoneModel(
                 live.start(session.value)
                 mirror = scope.launch {
                     launch { live.link.collect(::showLink) }
+                    launch {
+                        // A restored relay pairing can sync with just its environment ID.
+                        live.link.first { it == Link.Online }
+                        val descriptor = current.description ?: try {
+                            current.describe()
+                        } catch (_: HostError) {
+                            return@launch
+                        }
+                        if (isActive && client === current) {
+                            host.value = descriptor
+                        }
+                    }
                     launch {
                         // Archived or deleted there, or no longer shared, such as an old chat that was unpinned.
                         live.gone.first { it }

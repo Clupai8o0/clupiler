@@ -5,16 +5,17 @@ import UIKit
 @testable import MonoCode
 
 nonisolated final class InputTests: XCTestCase {
+    private func messages() -> [QueuedMessage]
+    {
+        ["first", " second "].map {
+            QueuedMessage(id: $0, text: $0, attachments: [], error: nil, intent: nil,
+                          monoSessionCompletion: nil, noteCard: nil, handoffCard: nil)
+        }
+    }
+
     @MainActor func testQueueIgnoresStreamingAndKeepsTheSharedButtonRules() throws
     {
         let state = QueueState()
-        func messages() -> [QueuedMessage]
-        {
-            ["first", " second "].map {
-                QueuedMessage(id: $0, text: $0, attachments: [], error: nil, intent: nil,
-                              monoSessionCompletion: nil, noteCard: nil, handoffCard: nil)
-            }
-        }
         state.update(messages: messages(), status: "paused", harness: "grok", working: true)
         let first = try XCTUnwrap(state.rows.first)
         XCTAssertEqual(state.heading, "Paused · 2 waiting")
@@ -50,12 +51,33 @@ nonisolated final class InputTests: XCTestCase {
         model.send(text: "second")
         model.send(text: "third")
         let third = try XCTUnwrap(model.session.value?.meta.queuedMessages.last)
-        state.actOnQueue(third.id, move: true)
+        state.actOnQueue(third.id, .moveUp)
         XCTAssertEqual(model.session.value?.meta.queuedMessages.first?.text, "third")
-        state.actOnQueue(third.id, move: false)
+        state.actOnQueue(third.id, .send)
         XCTAssertEqual(model.session.value?.meta.queuedMessages.map(\.text), ["second"])
         XCTAssertEqual(model.session.value?.blocks.last?.text, "third")
+        let second = try XCTUnwrap(model.session.value?.meta.queuedMessages.first)
+        state.actOnQueue(second.id, .edit("second, better"))
+        XCTAssertEqual(model.session.value?.meta.queuedMessages.map(\.text), ["second, better"])
+        XCTAssertEqual(model.session.value?.meta.queuedMessages.first?.id, second.id)
+        state.actOnQueue(second.id, .remove)
+        XCTAssertEqual(model.session.value?.meta.queuedMessages.count, 0)
         XCTAssertEqual(model.draft(sessionId: chat.sessionId), "still typing")
+        // Sent while its editor was open: the text comes back to the message box.
+        state.actOnQueue(second.id, .edit("too late"))
+        XCTAssertEqual(model.takeUnsent(sessionId: chat.sessionId), "too late")
+    }
+
+    @MainActor func testOnlyAComputerThatKnowsEditingOffersIt()
+    {
+        let state = QueueState()
+        state.update(messages: messages(), status: nil, harness: "claude", working: true)
+        XCTAssertFalse(state.rows.contains { $0.edit || $0.remove })
+        state.editable = true
+        XCTAssertTrue(state.rows.allSatisfy { $0.edit && $0.remove })
+        XCTAssertEqual(state.rows.last?.text, " second ")
+        state.editable = false
+        XCTAssertFalse(state.rows.contains { $0.edit || $0.remove })
     }
 
     @MainActor func testTerminalRepliesUseSevenBitControlsAndKeepUTF8()

@@ -438,6 +438,24 @@ const photo = {
 };
 const upload = { id: photo.id, size: 3, offset: 0, data: "YWJj" };
 
+it("advertises queue editing and replays the Mac's receipt for each change", async () => {
+  const { window, phone, folder } = setup();
+  const { capabilities } = await phone("environment.describe");
+  expect(capabilities[capabilities.indexOf("sessions.queue") + 1]).toBe("sessions.queueEdit");
+  const cwd = folder("shop");
+  await window("node.publish", shared(cwd));
+  for (const fields of [{ type: "editQueued", text: "new" }, { type: "removeQueued" }]) {
+    const command = { ...fields, sessionId: "node:here:chat", commandId: fields.type, messageId: "q" };
+    const answer = phone("commands.dispatch", command);
+    expect((await window("node.commands", { nodeId: "here" })).commands).toEqual([{ ...command, sessionId: "chat" }]);
+    await window("node.ack", { nodeId: "here", commandId: command.commandId, receipt: { accepted: true } });
+    expect(await phone("commands.dispatch", command)).toEqual(await answer);
+  }
+  await window("phones.hide", { folder: cwd, hidden: true });
+  await expect(phone("commands.dispatch", { type: "removeQueued", commandId: "hidden", sessionId: "node:here:chat",
+    messageId: "q" })).rejects.toThrow(/not found/i);
+});
+
 it("reserves file redelivery for a replacement publisher and records its late refusal", async () => {
   vi.useFakeTimers();
   const { window, phone, folder, engine } = setup();

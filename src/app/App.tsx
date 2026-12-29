@@ -13,6 +13,7 @@ import { isChatAction, type ChatSummary } from "../features/agent-app/model/agen
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
+import { windowQueueError } from "../features/phoneHub/model/phoneHub";
 import { archiveFromPhone, runningOnMac } from "../features/phoneHub/model/projectArchive";
 import type { QueueCommand } from "../features/phoneHub/model/publisher";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
@@ -777,8 +778,10 @@ import {
   canDispatchQueuedHead,
   canSteerQueuedHead,
   dequeueQueuedMessage,
+  editQueuedMessage,
   moveQueuedMessage,
   needsOwnTurn,
+  pausedForRowErrors,
   queuedHead,
   queuedMessageForSubmit,
   selectQueuedSteer,
@@ -2043,6 +2046,7 @@ function Workspace({
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
   const queueDispatchingRef = useRef(new Set<string>());
+  const repairedIdleQueues = useRef(new Set<string>());
   // Chats whose Continue after a quit was refused: their follow-ups stop
   // waiting for it.
   const continueRefused = useRef(new Set<string>());
@@ -8686,9 +8690,10 @@ function Workspace({
       if (options?.queuedMessageId) {
         const mode =
           options.followUpBehavior === "steer" ? "steer" : "dispatch";
-        if (!queuedMessageForSubmit(current, options.queuedMessageId, mode)) {
-          return false;
-        }
+        const queued = queuedMessageForSubmit(current, options.queuedMessageId, mode);
+        if (!queued) return false;
+        // Project sync may have waited through a phone edit.
+        text = queued.text;
       }
       const noteCard =
         options && "noteCard" in options ? options.noteCard : current.noteCard;
@@ -11587,6 +11592,12 @@ function Workspace({
     const scheduled = new Set<string>();
     for (const session of sessions) {
       const next = queuedHead(session);
+      // Repairing a refused message from the phone isn't a request to start a turn.
+      if (session.busy || !next || session.sendingQueuedMessageId || session.queueStatus !== "active") {
+        repairedIdleQueues.current.delete(session.id);
+      } else if (repairedIdleQueues.current.has(session.id)) {
+        continue;
+      }
       if (!session.queuedMessages?.length || session.sendingQueuedMessageId) continue;
       // The session's runtime sends its own queue.
       if (chatRuntime(session.id, session)) continue;
@@ -11661,8 +11672,9 @@ function Workspace({
                   : entry,
               ),
             );
+          let accepted = false;
           try {
-            const accepted = await submitSession(
+            accepted = await submitSession(
               session.id,
               head.text,
               head.attachments,
@@ -11714,12 +11726,10 @@ function Workspace({
                 );
               }
             }
-            if (accepted || steering)
-              setQueueDispatchVersion((value) => value + 1);
           } catch (error) {
             setSessions((prev) =>
               prev.map((entry) =>
-                entry.id === session.id
+                entry.id === session.id && queuedHead(entry) === head
                   ? {
                       ...entry,
                       queueStatus: "paused",
@@ -11740,6 +11750,10 @@ function Workspace({
             );
           } finally {
             queueDispatchingRef.current.delete(session.id);
+            // The head can change while project sync holds the dispatch lock.
+            const current = sessionsRef.current.find((entry) => entry.id === session.id);
+            if (accepted || steering || (current && queuedHead(current) !== head))
+              setQueueDispatchVersion((value) => value + 1);
             if (steering)
               setSessions((prev) =>
                 prev.map((entry) =>
@@ -11795,6 +11809,12 @@ function Workspace({
     [queueRuntime],
   );
 
+  const onRuntimeQueueRemoved = useCallback((messageId: string) => {
+    const options = runtimeSubmitOptions.current.get(messageId);
+    runtimeSubmitOptions.current.delete(messageId);
+    options?.onSettled?.({ status: "cancelled", text: "" });
+  }, []);
+
   const onDeleteQueuedMessage = useCallback(
     (sessionId: string, messageId: string) => {
       const runtime = queueRuntime(sessionId);
@@ -11803,11 +11823,7 @@ function Workspace({
           type: "queue.remove",
           id: messageId,
         });
-        const options = runtimeSubmitOptions.current.get(messageId);
-        if (receipt.accepted && options) {
-          runtimeSubmitOptions.current.delete(messageId);
-          options.onSettled?.({ status: "cancelled", text: "" });
-        }
+        if (receipt.accepted) onRuntimeQueueRemoved(messageId);
         return;
       }
       setSessions((prev) =>
@@ -11818,7 +11834,7 @@ function Workspace({
         ),
       );
     },
-    [queueRuntime],
+    [queueRuntime, onRuntimeQueueRemoved],
   );
 
   const onQueuedMessageEditingChange = useCallback(
@@ -11844,22 +11860,14 @@ function Workspace({
       const runtime = queueRuntime(sessionId);
       if (runtime) {
         runtime.dispatch({ type: "queue.edit", id: messageId, text });
-        runtime.dispatch({ type: "queue.editing", id: undefined });
+        if (runtime.snapshot().editingId === messageId) {
+          runtime.dispatch({ type: "queue.editing", id: undefined });
+        }
         return;
       }
       setSessions((prev) =>
         prev.map((session) =>
-          session.id === sessionId
-            ? {
-                ...session,
-                queuedMessages: session.queuedMessages?.map((message) =>
-                  message.id === messageId
-                    ? { ...message, text, error: undefined }
-                    : message,
-                ),
-                editingQueuedMessageId: undefined,
-              }
-            : session,
+          session.id === sessionId ? editQueuedMessage(session, messageId, text) : session,
         ),
       );
     },
@@ -11916,6 +11924,18 @@ function Workspace({
           ? { accepted: true }
           : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
       }
+      if (command.type === "queue.edit" || command.type === "queue.remove") {
+        const error = windowQueueError(command, session.queuedMessages, session.editingQueuedMessageId,
+          session.sendingQueuedMessageId === command.id);
+        if (error) return { accepted: false, error };
+        if (command.type === "queue.remove") {
+          onDeleteQueuedMessage(session.id, command.id);
+        } else {
+          if (!session.busy && pausedForRowErrors(session)) repairedIdleQueues.current.add(session.id);
+          onEditQueuedMessage(session.id, command.id, command.text);
+        }
+        return { accepted: true };
+      }
       if (!session.queuedMessages?.some(row => row.id === command.id))
         return { accepted: false, error: "This message was already sent or removed" };
       if (session.sendingQueuedMessageId === command.id)
@@ -11927,7 +11947,7 @@ function Workspace({
       }
       return { accepted: true };
     },
-    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, queueRuntime],
+    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, onDeleteQueuedMessage, onEditQueuedMessage, queueRuntime],
   );
   const archivePhoneProject = useCallback(
     (path: string) => {
@@ -11970,7 +11990,8 @@ function Workspace({
     () => [...collectRailProjects(recents, localFolderFor(projectCwd), []).values()],
     [recents, projectCwd],
   );
-  usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject, updatePhoneSession);
+  usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject,
+    updatePhoneSession, onRuntimeQueueRemoved);
 
   const onResumeQueue = useCallback(
     (sessionId: string) => {
@@ -12012,7 +12033,7 @@ function Workspace({
       setSessions((prev) =>
         prev.map((entry) =>
           entry.id === sessionId
-            ? { ...entry, queueStatus: "resuming" }
+            ? { ...entry, queueStatus: "resuming", queueStopped: undefined }
             : entry,
         ),
       );
@@ -12428,7 +12449,7 @@ function Workspace({
             const pause = (list: Session[]) =>
               list.map((session) =>
                 session.id === sessionId && session.queuedMessages?.length
-                  ? { ...session, queueStatus: "paused" as const }
+                  ? { ...session, queueStatus: "paused" as const, queueStopped: true as const }
                   : session,
               );
             sessionsRef.current = pause(sessionsRef.current);
@@ -13635,7 +13656,7 @@ function Workspace({
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
           return ready.queuedMessages?.length
-            ? { ...ready, queueStatus: "paused" }
+            ? { ...ready, queueStatus: "paused", queueStopped: true }
             : ready;
         }),
       );

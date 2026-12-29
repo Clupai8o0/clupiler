@@ -63,6 +63,7 @@ const names = {
     folder: "Folder01Icon",
     more_grid: "DashboardSquare01Icon",
     pencil: "PencilEdit02Icon",
+    delete: "Delete02Icon",
     forward: "ArrowRight01Icon",
     back: "ArrowLeft01Icon",
     down: "ArrowDown01Icon",

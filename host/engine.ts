@@ -9,6 +9,8 @@ import {
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
+import { composeNoteMessage, noteCardMeta } from "../src/features/notes/notes";
+import { handoffTurnCard, wrapHandoffPrompt } from "../src/features/sessions/model/handoff";
 import { isVisionImage } from "../src/features/sessions/model/attachments";
 import {
   TurnNotReadyError,
@@ -31,11 +33,14 @@ import { namedWorktreeBranch } from "../src/features/source-control/model/worktr
 import {
   canDispatchQueuedHead,
   dequeueQueuedMessage,
+  editQueuedMessage,
   moveQueuedMessage,
   needsOwnTurn,
+  queueEditError,
   queuedHead,
   STEER_GRACE_MS,
   UNCONFIRMED,
+  validQueueText,
 } from "../src/features/sessions/model/messageQueue";
 import {
   hostInterruptedMessage,
@@ -122,6 +127,10 @@ function accountId(value: unknown): string {
 }
 
 export function parseCommand(input: unknown): HostCommand {
+  return parseRequest(input);
+}
+
+function parseRequest(input: unknown, queued?: QueuedMessage): HostCommand {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("Invalid command");
   const v = input as Record<string, unknown>;
@@ -208,8 +217,12 @@ export function parseCommand(input: unknown): HostCommand {
     };
   }
   if (v.type === "compact") return { type: "compact", commandId, sessionId };
-  if (v.type === "sendQueued" || v.type === "moveQueued") {
+  if (v.type === "sendQueued" || v.type === "moveQueued" || v.type === "removeQueued" || v.type === "editQueued") {
     const messageId = text(v.messageId, "message ID", 200);
+    if (v.type === "editQueued") {
+      if (!validQueueText(v.text)) throw new Error("Invalid prompt");
+      return { type: v.type, commandId, sessionId, messageId, text: v.text };
+    }
     return { type: v.type, commandId, sessionId, messageId };
   }
   if (v.type === "send" || v.type === "draft") {
@@ -220,6 +233,7 @@ export function parseCommand(input: unknown): HostCommand {
       v.text.includes("\0") ||
       (!v.text.trim() &&
         attachments.length === 0 &&
+        !queued?.noteCard && !queued?.handoffCard &&
         !(v.type === "send" && v.draftBlockId !== undefined))
     )
       throw new Error("Invalid prompt");
@@ -350,8 +364,20 @@ function moveQueued(session: Session, message: QueuedMessage, index: number | "u
   return { ...session, queuedMessages: moveQueuedMessage(session.queuedMessages!, message, index) };
 }
 
-function queuedSend(sessionId: string, message: QueuedMessage, commandId: string) {
+function queuedPrompt({ text, noteCard, handoffCard }: QueuedMessage) {
+  const prompt = noteCard ? composeNoteMessage(noteCard, text) : text;
+  return handoffCard ? wrapHandoffPrompt(handoffCard.brief, handoffCard.from, prompt) : prompt;
+}
+
+function queuedCards({ noteCard, handoffCard }: QueuedMessage) {
   return {
+    ...(noteCard ? { noteCard: noteCardMeta(noteCard) } : {}),
+    ...(handoffCard ? { secondOpinion: handoffTurnCard(handoffCard) } : {}),
+  };
+}
+
+function queuedSend(sessionId: string, message: QueuedMessage, commandId: string) {
+  return parseRequest({
     type: "send",
     commandId,
     sessionId,
@@ -359,7 +385,7 @@ function queuedSend(sessionId: string, message: QueuedMessage, commandId: string
     // Only the refs cross the command boundary. The queue owns the host paths.
     attachments: message.attachments.map(({ id, name, mimeType, kind, size }) => ({ id, name, mimeType, kind, size })),
     intent: message.intent,
-  };
+  }, message);
 }
 
 type ActiveTurn = {
@@ -962,7 +988,7 @@ export class HostEngine {
       }
     }
     const command = selected && request.type === "sendQueued"
-      ? parseCommand(queuedSend(request.sessionId, selected, request.commandId))
+      ? queuedSend(request.sessionId, selected, request.commandId)
       : request;
     const queuedId = selected?.id ?? internal?.queuedId;
     if ((command.type === "send" || command.type === "sendQueued" || command.type === "compact") && !internal?.managed) {
@@ -1022,7 +1048,7 @@ export class HostEngine {
       } else {
         value = this.store.session(command.sessionId);
         previous = value;
-        if (value.movedTo && ["send", "sendQueued", "moveQueued", "draft", "compact", "configure", "retire"].includes(command.type)) {
+        if (value.movedTo && ["send", "sendQueued", "moveQueued", "removeQueued", "editQueued", "draft", "compact", "configure", "retire"].includes(command.type)) {
           throw new Error(movedMessage(value.movedTo));
         }
         if (
@@ -1121,18 +1147,25 @@ export class HostEngine {
               ),
             },
           };
-        } else if (command.type === "sendQueued" || command.type === "moveQueued") {
+        } else if (command.type === "sendQueued" || command.type === "moveQueued" ||
+          command.type === "removeQueued" || command.type === "editQueued") {
           const { sessionId, messageId } = command;
           const message = waitingMessage(value.session, messageId);
           const active = this.running.get(sessionId);
           if (value.unconfirmedSteers?.includes(messageId)) throw new Error("This message is already being sent");
-          if (command.type === "moveQueued") {
+          if (command.type === "removeQueued") {
+            value = { ...value, session: dequeueQueuedMessage(value.session, messageId) };
+          } else if (command.type === "editQueued") {
+            const error = queueEditError(message, command.text);
+            if (error) throw new Error(error);
+            value = { ...value, session: editQueuedMessage(value.session, messageId, command.text) };
+          } else if (command.type === "moveQueued") {
             value = { ...value, session: moveQueued(value.session, message, "up") };
           } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message) ||
             (active.providerStart != null && !this.work.pendingTurn(sessionId))) {
             const session = moveQueued(value.session, { ...message, error: undefined }, 0);
             // Choosing a message releases a held queue once this turn ends well.
-            value = { ...value, session: active ? { ...session, queueStatus: "active" } : session };
+            value = { ...value, session: active ? { ...session, queueStatus: "active", queueStopped: undefined } : session };
           } else {
             // This message joins the running turn, so it skips beforeTurn's check.
             this.control.checkClientSeat(value.session.harness, value.session.providerAccountId ?? value.accountId, value.projectId);
@@ -1173,6 +1206,7 @@ export class HostEngine {
                     },
                   ],
                   queueStatus: "active",
+                  queueStopped: undefined,
                 },
               };
             }
@@ -1206,12 +1240,11 @@ export class HostEngine {
               plan.plan?.status === "built")
           )
             throw new Error("Plan is not ready to build");
-          const queued =
-            command.type === "send"
-              ? value.session.queuedMessages?.find(
-                  (message) => message.id === (queuedId ?? command.commandId),
-                )
-              : undefined;
+          // The row in this transaction owns the text, even for a prepared follow-up.
+          const queued = queuedId ? waitingMessage(value.session, queuedId)
+            : command.type === "send" ? value.session.queuedMessages?.find(message => message.id === command.commandId)
+            : undefined;
+          const prompt = command.type === "send" ? queued?.text ?? command.text : "/compact";
           const attachments =
             command.type === "send"
               ? (draft?.attachments ??
@@ -1250,7 +1283,7 @@ export class HostEngine {
               title:
                 firstTurn && placeholderTitle
                   ? titleFromPrompt(
-                      command.text,
+                      prompt,
                       value.session.harness,
                       attachments,
                     )
@@ -1273,7 +1306,8 @@ export class HostEngine {
                 {
                   id: queued?.id ?? command.commandId,
                   role: "user",
-                  text: command.type === "compact" ? "/compact" : command.text,
+                  text: prompt,
+                  ...(queued ? queuedCards(queued) : {}),
                   ...(command.type === "compact" ? { compaction: true } : {}),
                   ...(attachments.length ? { attachments } : {}),
                   startedAt: Date.now(),
@@ -1292,7 +1326,7 @@ export class HostEngine {
           effect = (saved) => {
             this.run(
               saved,
-              command.type === "compact" ? null : command.text,
+              command.type === "compact" ? null : queued ? queuedPrompt(queued) : prompt,
               command.type === "send"
                 ? (command.intent ??
                   (queued?.intent === "plan" || queued?.intent === "build" ? queued.intent : undefined))
@@ -1464,7 +1498,7 @@ export class HostEngine {
     const { id, cwd, model, modelSettings } = session;
     active.missedSteers.delete(message.id);
     const deliver = async () => provider.steer!({
-      sessionId: id, cwd, model, modelSettings, text: message.text,
+      sessionId: id, cwd, model, modelSettings, text: queuedPrompt(message),
       attachments: prepareAttachments(message.attachments),
     });
     const finish = (rejection?: { reason: unknown }) => {
@@ -1477,7 +1511,8 @@ export class HostEngine {
       const remaining = value.unconfirmedSteers!.filter(key => key !== message.id);
       let next = value.session;
       if (!rejection) {
-        next = appendSteerUser(dequeueQueuedMessage(next, message.id), message.text, message.attachments, { id: message.id });
+        next = appendSteerUser(dequeueQueuedMessage(next, message.id), message.text, message.attachments,
+          { id: message.id, ...queuedCards(message) });
       } else if (rejection.reason instanceof TurnNotReadyError) {
         // Insert after earlier submissions wherever they are now, even after a Move up.
         const queue = next.queuedMessages!.filter(row => row.id !== message.id);
@@ -1485,7 +1520,7 @@ export class HostEngine {
         active.missedSteers.set(message.id, revision);
         queue.splice(after + 1, 0, { ...message, error: undefined });
         // Choosing it releases a held queue, like a Send next with no live turn.
-        next = { ...next, queuedMessages: queue, queueStatus: "active" };
+        next = { ...next, queuedMessages: queue, queueStatus: "active", queueStopped: undefined };
       } else {
         const reason = rejection.reason;
         const error = (reason instanceof Error ? reason.message : String(reason)) || "Could not send this message";
@@ -1663,6 +1698,7 @@ export class HostEngine {
           if (queue?.length) {
             const held = providerStarted && next.session.queueStatus === "paused";
             next.session.queueStatus = clean && !held && queue.some(row => !row.error) ? "active" : "paused";
+            next.session.queueStopped = !clean || (held && next.session.queueStopped) ? true : undefined;
           }
           const settled = this.save(next, { type: "settled", error, cancelled: active.cancelled });
           // A user stop or failed turn keeps follow-ups queued; only a clean
@@ -1768,7 +1804,7 @@ export class HostEngine {
     // send gets its own command id; its user block keeps the queued id.
     try {
       const commandId = `queued-send:${createHash("sha256").update(head.id).digest("hex")}`;
-      this.command(queuedSend(sessionId, head, commandId), { queuedId: head.id });
+      this.command({ type: "sendQueued", sessionId, messageId: head.id, commandId }, { queuedId: head.id });
     } catch (error) {
       console.error("Queued follow-up could not be sent:", error instanceof Error ? error.message : error);
     }
@@ -1821,7 +1857,10 @@ export class HostEngine {
       session.queuedMessages = session.queuedMessages?.map(row =>
         uncertain.has(row.id) ? { ...row, error: UNCONFIRMED } : row);
     }
-    if (status === "interrupted" && session.queuedMessages?.length) session.queueStatus = "paused";
+    if (status === "interrupted" && session.queuedMessages?.length) {
+      session.queueStatus = "paused";
+      session.queueStopped = true;
+    }
     return { ...value, status, session, unconfirmedSteers: undefined };
   }
 

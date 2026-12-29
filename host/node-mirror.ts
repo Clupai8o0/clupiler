@@ -1037,7 +1037,7 @@ export class NodeMirror {
 
   async dispatch(params: Params, wanted: () => boolean = () => true): Promise<CommandReceipt> {
     if (this.closed) throw new Error("Host is stopping");
-    if (!["send", "sendQueued", "moveQueued", "cancel", "approve", "answer"].includes(String(params.type))) throw new Error(OPEN_ON_MAC);
+    if (!["send", "sendQueued", "moveQueued", "removeQueued", "editQueued", "cancel", "approve", "answer"].includes(String(params.type))) throw new Error(OPEN_ON_MAC);
     const sessionId = String(params.sessionId);
     const key = splitId(sessionId);
     if (!key) throw new Error("Invalid node session ID");

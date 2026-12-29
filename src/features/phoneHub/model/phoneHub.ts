@@ -5,7 +5,8 @@ import type {
 import { isLocalProject } from "../../projects/model/recents";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { persistableAttachment } from "../../sessions/model/attachments";
-import { sessionNeedsInput, type Attachment, type Session } from "../../sessions/model/session";
+import { queueEditError } from "../../sessions/model/messageQueue";
+import { sessionNeedsInput, type Attachment, type QueuedMessage, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
 import { earlierBlocks } from "./earlier";
@@ -162,12 +163,29 @@ export function lookPaths(rail: string[], projects: HostProject[]) {
   return [...paths.values()];
 }
 
+export function windowQueueError(
+  command: Extract<RuntimeCommand, { type: "queue.remove" | "queue.edit" }>,
+  queue: readonly QueuedMessage[] | undefined,
+  editingId: string | undefined,
+  sending: boolean,
+): string | undefined {
+  if (sending) return "This message is already being sent";
+  const message = queue?.find(row => row.id === command.id);
+  if (!message) return "This message was already sent or removed";
+  if (editingId === command.id) return "This message is being edited on the Mac";
+  if (command.type === "queue.edit") return queueEditError(message, command.text);
+}
+
 export function phoneCommand(command: HostCommand, files: Attachment[] = []): RuntimeCommand | undefined {
   switch (command.type) {
     case "sendQueued":
       return { type: "queue.sendNow", id: command.messageId };
     case "moveQueued":
       return { type: "queue.move", id: command.messageId, index: "up" };
+    case "removeQueued":
+      return { type: "queue.remove", id: command.messageId };
+    case "editQueued":
+      return { type: "queue.edit", id: command.messageId, text: command.text };
     case "approve":
       // Codex converts allow/deny to accept/decline at the provider boundary.
       return { type: "approve", requestId: command.requestId, decision: command.decision };

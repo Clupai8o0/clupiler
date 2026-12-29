@@ -57,11 +57,13 @@ class RealPhoneModelTest
         }
     }
 
-    private fun withChat(check: suspend (RealPhoneModel, MockWebServer) -> Unit) = runBlocking {
+    private val editable = DESCRIPTOR.replace("\"sessions\"", "\"sessions\",\"sessions.queueEdit\"")
+
+    private fun withChat(descriptor: String = DESCRIPTOR, check: suspend (RealPhoneModel, MockWebServer) -> Unit) = runBlocking {
         Dispatchers.setMain(main)
         try {
             MockWebServer().use { server ->
-                server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
+                server.enqueue(MockResponse().setBody(result(descriptor)))
                 val phone = RealPhoneModel(store, folder.root.path)
                 phone.pair(server.url("/").toString(), token, "Phone")
                 awaitIo { phone.screen.value == Screen.Projects }
@@ -89,6 +91,111 @@ class RealPhoneModelTest
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         phone.resume()
         awaitIo { phone.link.value == Link.Online && phone.session.value != null && server.requestCount == 3 }
+    }
+
+    @Test fun olderMachinesCannotRemoveOrEdit() = withChat { phone, server ->
+        openQueue(phone, server)
+        assertFalse(phone.queueEdits.value)
+        phone.removeQueued("b")
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        assertEquals(3, server.requestCount)
+        pauseAndWait(phone)
+    }
+
+    @Test fun anEditKeepsTheDraftAndRecoversInTheOriginalChatAfterLeaving() = withChat(editable) { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        assertTrue(phone.queueEdits.value)
+        phone.saveDraft("s", "in progress")
+        phone.editQueued("a", "a")
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        val edit = " first\n" + "a".repeat(25_000) + " change "
+        phone.editQueued("a", edit)
+        phone.editQueued("a", edit)
+        phone.removeQueued("a")
+        assertEquals(setOf("a"), phone.pendingQueued.value)
+        phone.openSession(SessionSummary("other", "p"))
+        awaitIo { server.requestCount == 4 }
+        repeat(3) { server.takeRequest() }
+        val params = parseObject(server.takeRequest().body.readUtf8()).params()
+        assertEquals("editQueued", params.text("type"))
+        assertEquals(edit, params.text("text"))
+        assertEquals("s", params.text("sessionId"))
+        assertEquals("in progress", phone.draft("s"))
+        assertEquals(edit, restart().takeUnsent("s"))
+        server.enqueue(MockResponse().setBody("""{"error":"This message was already sent or removed"}"""))
+        awaitIo { "s" in phone.unsent.value }
+        assertNull(phone.takeUnsent("other"))
+        assertNull(phone.notice.value)
+        phone.openSession(SessionSummary("s", "p"))
+        val back = phone.takeUnsent("s")
+        assertEquals(edit, back)
+        assertNull(phone.takeUnsent("s"))
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        phone.saveDraft("s", "$back\n\n${phone.draft("s")}")
+        phone.saveDraft("s", phone.draft("s") + "!")
+        pauseAndWait(phone)
+        assertEquals("$edit\n\nin progress!", restart().draft("s"))
+    }
+
+    @Test fun aLongEditThatCameBackStaysWholeWhenSentAsANewMessage() = withChat(editable) { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        val edit = "a".repeat(25_000) + " end"
+        phone.editQueued("gone", edit)
+        assertEquals(edit, phone.takeUnsent("s"))
+        phone.saveDraft("s", edit)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.saveDraft("s", "")
+        phone.send(edit)
+        awaitIo { server.requestCount == 4 }
+        assertEquals(edit, restart().takeUnsent("s"))
+    }
+
+    @Test fun queueFailuresGiveBackOnlyEditsAndNeverSendOffline() = withChat(editable) { phone, server ->
+        openQueue(phone, server)
+        pauseAndWait(phone)
+        server.enqueue(MockResponse().setBody("""{"error":"busy"}"""))
+        phone.removeQueued("b")
+        phone.removeQueued("b")
+        awaitIo { phone.notice.value != null }
+        assertEquals("Couldn't delete it: busy", phone.notice.value)
+        assertTrue(phone.unsent.value.isEmpty())
+        phone.dismissNotice()
+        server.enqueue(MockResponse().setBody("""{"error":"denied"}"""))
+        phone.editQueued("b", "fix")
+        awaitIo { phone.notice.value != null }
+        assertEquals("Couldn't save the change: denied", phone.notice.value)
+        assertEquals("fix", phone.takeUnsent("s"))
+        phone.editQueued("gone", "already delivered")
+        assertEquals("already delivered", phone.takeUnsent("s"))
+        phone.link.value = Link.Offline("offline")
+        phone.editQueued("b", "keep this")
+        assertEquals("keep this", phone.takeUnsent("s"))
+        phone.link.value = Link.Online
+        phone.projects.value = listOf(HostProject("p", "/p", "Project", ProjectMachine("mac", "Studio", false)))
+        phone.removeQueued("a")
+        phone.editQueued("b", "also this")
+        assertEquals("also this", phone.takeUnsent("s"))
+        assertTrue(phone.pendingQueued.value.isEmpty())
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test fun aSuccessfulEditAndRemovalSettleOnceWithoutRestoringText() = withChat(editable) { phone, server ->
+        openQueue(phone, server)
+        server.enqueue(receipt())
+        server.enqueue(queuedSnapshot(2))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.editQueued("b", "updated")
+        awaitIo { phone.pendingQueued.value.isEmpty() && server.requestCount == 6 }
+        server.enqueue(receipt())
+        server.enqueue(queuedSnapshot(3, "a"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        phone.removeQueued("b")
+        awaitIo { phone.pendingQueued.value.isEmpty() && phone.session.value?.revision == 3L }
+        assertNull(phone.takeUnsent("s"))
+        pauseAndWait(phone)
+        assertNull(restart().takeUnsent("s"))
     }
 
     @Test fun aMoveWaitsForItsReceiptEvenWhenAnotherClientChangesTheOrder() = withChat { phone, server ->

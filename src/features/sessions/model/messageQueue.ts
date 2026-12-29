@@ -15,6 +15,33 @@ export function queuedHead(session: Session): QueuedMessage | undefined {
   return session.queuedMessages?.find(row => !row.error);
 }
 
+export function validQueueText(text: unknown): text is string {
+  return typeof text === "string" && text.length <= 256_000 && !text.includes("\0");
+}
+
+export function queueEditError(message: QueuedMessage, text: string): string | undefined {
+  if (message.monoSessionCompletion) return "This message can't be edited";
+  if (!validQueueText(text) || (!text.trim() && !message.attachments.length && !message.noteCard && !message.handoffCard)) {
+    return "Invalid prompt";
+  }
+}
+
+export function pausedForRowErrors(session: Session): boolean {
+  return session.queueStatus === "paused" && !session.queueStopped &&
+    !session.queueHolds?.length && !session.usageLimit && !!session.queuedMessages?.every(row => row.error);
+}
+
+export function editQueuedMessage(session: Session, id: string, text: string): Session {
+  const queue = session.queuedMessages;
+  if (!queue?.some(message => message.id === id)) return session;
+  return {
+    ...session,
+    queuedMessages: queue.map(message => message.id === id ? { ...message, text, error: undefined } : message),
+    queueStatus: pausedForRowErrors(session) ? "active" : session.queueStatus,
+    editingQueuedMessageId: session.editingQueuedMessageId === id ? undefined : session.editingQueuedMessageId,
+  };
+}
+
 /** Resolve a phone's Move up against the queue at the time of the edit. */
 export function moveQueuedMessage(
   queue: readonly QueuedMessage[],
@@ -30,7 +57,7 @@ export function moveQueuedMessage(
 /** Send now lifts the previous pause at selection time. Stop or failure
  * during preparation can then pause the queue again without being undone. */
 export function selectQueuedSteer(session: Session, message: QueuedMessage): Session {
-  return { ...session, sendingQueuedMessageId: message.id, queueStatus: "active" };
+  return { ...session, sendingQueuedMessageId: message.id, queueStatus: "active", queueStopped: undefined };
 }
 
 export function sendQueuedNext(session: Session, message: QueuedMessage): Session {
@@ -39,6 +66,7 @@ export function sendQueuedNext(session: Session, message: QueuedMessage): Sessio
   return {
     ...session,
     queueStatus: session.sendingQueuedMessageId === message.id ? session.queueStatus : "active",
+    queueStopped: session.sendingQueuedMessageId === message.id ? session.queueStopped : undefined,
     queuedMessages: [{ ...message, error: undefined }, ...queue.filter(row => row !== message)],
   };
 }
@@ -61,6 +89,8 @@ export function dequeueQueuedMessage(
     queuedMessages: queuedMessages.length > 0 ? queuedMessages : undefined,
     queueStatus: !queuedMessages.length ? undefined
       : queuedMessages.every(row => row.error) ? "paused" : session.queueStatus,
+    queueStopped: queuedMessages.length && session.queueStatus === "paused" && !pausedForRowErrors(session)
+      ? true : undefined,
     editingQueuedMessageId:
       session.editingQueuedMessageId === messageId
         ? undefined

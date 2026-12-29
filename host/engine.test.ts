@@ -724,8 +724,8 @@ async function runningQueue(...ids: string[]) {
 describe("phone queue commands", () => {
   it("validates a message id without needing an index or run id", () => {
     const base = { commandId: "cmd", sessionId: "chat", messageId: "q".repeat(200) };
-    for (const type of ["sendQueued", "moveQueued"]) {
-      const command = { ...base, type };
+    for (const type of ["sendQueued", "moveQueued", "removeQueued", "editQueued"]) {
+      const command = { ...base, type, ...(type === "editQueued" ? { text: "next" } : {}) };
       expect(parseCommand(command)).toEqual(command);
       for (const messageId of [" ", "x\0", "a".repeat(201), 1, undefined]) {
         expect(() => parseCommand({ ...command, messageId })).toThrow("Invalid message ID");
@@ -733,9 +733,9 @@ describe("phone queue commands", () => {
     }
   });
 
-  it.each(["moveQueued", "sendQueued"])("requires chat access for %s and hides client chats", type => {
+  it.each(["moveQueued", "sendQueued", "removeQueued", "editQueued"])("requires chat access for %s and hides client chats", type => {
     const { engine, store, id } = setup();
-    const params = { type, sessionId: id, messageId: "m", commandId: "cmd" };
+    const params = { type, sessionId: id, messageId: "m", commandId: "cmd", text: "new" };
     const check = (rights: ("chat" | "clients")[]) =>
       new PhoneAccess(store, engine.mirror, rights).check("commands.dispatch", params);
     expect(() => check([])).toThrow(/not allowed/);
@@ -745,6 +745,124 @@ describe("phone queue commands", () => {
       session: { ...current.session, cwd: "/Users/me/Documents/projects/upwork/acme" } }, {});
     expect(() => check(["chat"])).toThrow("Session not found on this machine");
     expect(check(["chat", "clients"])).toEqual(params);
+  });
+
+  it("checks edit text before dispatch and requires content on the row for blank edits", async () => {
+    const { engine, id, session } = await runningQueue("q");
+    const edit = { type: "editQueued", sessionId: id, commandId: "edit", messageId: "q" };
+    for (const text of [undefined, 3, "a\0", "a".repeat(256_001)]) {
+      expect(() => parseCommand({ ...edit, text })).toThrow("Invalid prompt");
+    }
+    expect(parseCommand({ ...edit, text: "a".repeat(256_000) })).toHaveProperty("text.length", 256_000);
+    expect(() => engine.command({ ...edit, text: " \n " })).toThrow("Invalid prompt");
+    expect(session().queuedMessages?.[0].text).toBe("q");
+  });
+
+  it("fixes a refused row without sending it, then drains the edited text after the turn", async () => {
+    const { engine, id, now, refuse, session, turns, steer } = await runningQueue("q");
+    now("q");
+    const edit = { type: "editQueued", sessionId: id, commandId: "edit", messageId: "q", text: " fixed " };
+    const remove = { type: "removeQueued", sessionId: id, commandId: "remove", messageId: "q" };
+    for (const command of [edit, remove]) {
+      expect(() => engine.command(command)).toThrow("This message is already being sent");
+    }
+    refuse(new Error("Refused"));
+    await setImmediate();
+    expect(session()).toMatchObject({ queueStatus: "paused", queuedMessages: [{ error: "Refused" }] });
+    const receipt = engine.command(edit);
+    expect(engine.command(edit)).toEqual(receipt);
+    expect(() => engine.command({ ...edit, text: "different" })).toThrow(/different payload/);
+    expect(session().queuedMessages).toEqual([{ id: "q", text: " fixed ", attachments: [] }]);
+    expect(session().queueStatus).toBe("active");
+    expect(turns).toHaveLength(1);
+    expect(steer).toHaveBeenCalledOnce();
+    turns[0].finish();
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1].input.text).toBe(" fixed ");
+    expect(engine.command(edit)).toEqual(receipt);
+    expect(() => engine.command(remove)).toThrow("This message was already sent or removed");
+  });
+
+  it("unblocks the last refused row in an idle chat without starting a turn", async () => {
+    const { engine, id, now, refuse, session, turns } = await runningQueue("q");
+    now("q");
+    refuse(new Error("Refused"));
+    await setImmediate();
+    turns[0].finish();
+    await vi.waitFor(() => expect(session()).toMatchObject({ busy: false, queueStatus: "paused" }));
+    engine.command({ type: "editQueued", sessionId: id, commandId: "edit", messageId: "q", text: "fixed" });
+    await setImmediate();
+    expect(session().queueStatus).toBe("active");
+    expect(turns).toHaveLength(1);
+    now("q", "retry");
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1].input.text).toBe("fixed");
+  });
+
+  it("keeps files, cards and intent, respects a pause, and clears status after the last delete", () => {
+    const { engine, id, store, turns } = setup();
+    const value = store.session(id);
+    const file = { id: "photo", kind: "image" as const, name: "photo.png", mimeType: "image/png", size: 1, path: "/saved/photo.png" };
+    const row = { id: "q", text: "before", attachments: [file], intent: "plan" as const };
+    const card = { id: "card", text: "before", attachments: [],
+      handoffCard: { from: "codex" as const, to: "claude" as const, brief: "handoff" } };
+    const completion = { id: "done", text: "report", attachments: [],
+      monoSessionCompletion: { sessionId: "job", title: "Report", status: "completed" as const } };
+    store.save({ ...value, revision: value.revision + 1, session: { ...value.session, queueStatus: "paused",
+      queuedMessages: [row, card, completion] } }, {});
+    const session = () => store.session(id).session;
+    const edit = (messageId: string) => engine.command({ type: "editQueued", sessionId: id, messageId, text: "",
+      commandId: "edit-" + messageId });
+    const remove = (messageId: string) => engine.command({ type: "removeQueued", sessionId: id, messageId,
+      commandId: "delete-" + messageId });
+    edit("q");
+    edit("card");
+    expect(() => edit("done")).toThrow("This message can't be edited");
+    expect(session().queuedMessages).toEqual([{ ...row, text: "" }, { ...card, text: "" }, completion]);
+    const receipt = remove("done");
+    expect(remove("done")).toEqual(receipt);
+    remove("q");
+    expect(session().queueStatus).toBe("paused");
+    remove("card");
+    expect(session().queuedMessages).toBeUndefined();
+    expect(session().queueStatus).toBeUndefined();
+    expect(turns).toHaveLength(0);
+  });
+
+  it("sends card-only edits without putting the card body in the transcript", async () => {
+    const { engine, id, store, turns } = setup();
+    const value = store.session(id);
+    const noteCard = { id: "n", slug: "note", title: "Note", body: "note context" };
+    const handoffCard = { from: "codex" as const, to: "claude" as const, brief: "handoff context" };
+    const queue = [{ id: "a", text: "before", attachments: [], noteCard },
+      { id: "b", text: "before", attachments: [], handoffCard }];
+    store.save({ ...value, revision: value.revision + 1, session: { ...value.session,
+      queuedMessages: queue, queueStatus: "active" } }, {});
+    for (const { id: messageId } of queue) {
+      engine.command({ type: "editQueued", sessionId: id, messageId, text: "", commandId: "edit-" + messageId });
+    }
+    engine.command({ type: "sendQueued", sessionId: id, messageId: "a", commandId: "now" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0].input.text).toContain("note context");
+    turns[0].finish();
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1].input.text).toContain("handoff context");
+    expect(store.session(id).session.blocks.filter(block => block.role === "user")).toMatchObject([
+      { text: "", noteCard: { id: "n" } }, { text: "", secondOpinion: { kind: "handoff" } },
+    ]);
+  });
+
+  it("uses the latest text even when a queued send was prepared before the edit", async () => {
+    const { engine, id, store, turns } = setup();
+    const value = store.session(id);
+    store.save({ ...value, revision: value.revision + 1, session: { ...value.session,
+      queuedMessages: [{ id: "q", text: "before", attachments: [] }] } }, {});
+    const prepared = { type: "send", sessionId: id, commandId: "queued-send:prepared", text: "before" };
+    engine.command({ type: "editQueued", sessionId: id, messageId: "q", text: "after", commandId: "edit" });
+    engine.command(prepared, { queuedId: "q" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0].input.text).toBe("after");
+    expect(store.session(id).session.blocks[0]).toMatchObject({ id: "q", text: "after" });
   });
 
   it("moves up once and reports messages that left the queue", async () => {
@@ -992,6 +1110,9 @@ describe("phone queue commands", () => {
         retire();
         expect(() => now("a", "after")).toThrow(/moved/);
         expect(() => move("b")).toThrow(/moved/);
+        for (const type of ["editQueued", "removeQueued"]) {
+          expect(() => engine.command({ type, commandId: type, sessionId: id, messageId: "a", text: "new" })).toThrow(/moved/);
+        }
       }
       if (action === "retry") now("a", "retry");
       accept();

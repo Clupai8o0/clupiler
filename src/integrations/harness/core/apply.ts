@@ -195,6 +195,7 @@ export function applyHarnessEvent(
             session.usageLimit ??
             limitWithQueueState(session, usageLimitFromError(event.message)),
           // Do not drain remaining messages into the same failed connection.
+          queueStopped: session.queuedMessages?.length ? true : undefined,
           queueStatus: session.queuedMessages?.length
             ? "paused"
             : session.queueStatus,

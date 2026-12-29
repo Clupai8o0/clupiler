@@ -1245,6 +1245,21 @@ describe("a queue read back after a restart", () => {
     expect(reload("paused").queueStatus).toBe("paused");
   });
 
+  it("distinguishes Stop from a queue of refused rows after a restart", () => {
+    const session = newSession("cursor", "/tmp/project");
+    session.queuedMessages = [{ id: "q", text: "Next", attachments: [], error: "Refused" }];
+    session.queueStatus = "paused";
+    const saved = () => recordToSession(JSON.parse(JSON.stringify({
+      ...sanitizeSessionForPersist(session), createdAt: 1, updatedAt: Date.now(),
+    })));
+    expect(saved().queueStatus).toBe("paused");
+    expect(saved().queueStopped).toBeUndefined();
+    const fingerprint = persistFingerprint(session);
+    session.queueStopped = true;
+    expect(persistFingerprint(session)).not.toBe(fingerprint);
+    expect(saved().queueStopped).toBe(true);
+  });
+
   it("waits for Resume when nobody touched the chat for over a day", () => {
     expect(reload("active", STALE_QUEUE_MS + 1_000).queueStatus).toBe("paused");
     expect(reload("active", STALE_QUEUE_MS - 60_000).queueStatus).toBe("active");

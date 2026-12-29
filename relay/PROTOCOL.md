@@ -166,6 +166,13 @@ With `chat`, `commands.dispatch` accepts `sendQueued {sessionId, messageId, comm
 `moveQueued {sessionId, messageId, commandId}` to move up one place in the engine or Mac window's current queue.
 The first message stays first. A retry with the same `commandId` acts once.
 
+When `environment.describe` lists `sessions.queueEdit`, `chat` also allows
+`removeQueued {sessionId, messageId, commandId}` and `editQueued {sessionId, messageId, text, commandId}`.
+Editing keeps the message ID, attachments, cards and intent and clears the previous error. Text may contain at most
+256,000 characters and no NUL. Only messages with attachments or a note or handoff card may be blank.
+A completion can only be removed. Both commands use the same receipts as Move up.
+Older engines omit the capability and reply `Unsupported command` (or `Open it on the Mac` for a window chat).
+
 A phone loses answers often. `git.action`, `projects.clone`, `projects.create` and a new `terminal.open` take a `commandId`:
 asked again with the same one within a day, the machine doesn't do it again but gives the same answer.
 

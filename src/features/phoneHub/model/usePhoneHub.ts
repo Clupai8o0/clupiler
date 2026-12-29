@@ -231,6 +231,7 @@ export function usePhoneHub(
   dispatchQueue?: Workspace["dispatchQueue"],
   archiveProject?: Workspace["archiveProject"],
   updateSession?: Workspace["updateSession"],
+  onRuntimeQueueRemoved?: (messageId: string) => void,
 ) {
   const config = usePhoneHubConfig();
   const enabled = mainWindow && IS_MAC && config.enabled;
@@ -250,7 +251,7 @@ export function usePhoneHub(
     const hub = startPublisher({
       machineId: config.machineId, nodeId: config.nodeId, request: remoteRequest,
       ...workspaceSource(store, () => workspace.current, localEnvironment),
-      saving: powerSaving, status: updateHubStatus,
+      saving: powerSaving, status: updateHubStatus, onRuntimeQueueRemoved,
     });
     publisher.current = hub;
     const stopSessions = store.observe(hub.changed);
@@ -280,5 +281,5 @@ export function usePhoneHub(
       stopRegistry();
       for (const stop of watches) stop();
     };
-  }, [store, enabled, paired, config.machineId, config.nodeId, localEnvironment]);
+  }, [store, enabled, paired, config.machineId, config.nodeId, localEnvironment, onRuntimeQueueRemoved]);
 }

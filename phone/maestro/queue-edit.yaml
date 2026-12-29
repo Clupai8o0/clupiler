@@ -1,0 +1,49 @@
+# The debug demo: fix one waiting message and delete another, on both phones.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- scrollUntilVisible:
+    element: "Week view drops the last day.*"
+    centerElement: true
+- tapOn: "Week view drops the last day.*"
+- extendedWaitUntil:
+    visible:
+      id: "transcript"
+    timeout: 5000
+- tapOn: "Skip"
+- tapOn:
+    id: "composer"
+- inputText: "Run the tests agian"
+- tapOn:
+    id: "send"
+- tapOn:
+    id: "composer"
+- inputText: "Merge it when green"
+- tapOn:
+    id: "send"
+- hideKeyboard
+- waitForAnimationToEnd
+- tapOn: "Run the tests agian"
+- waitForAnimationToEnd
+- takeScreenshot: edit-01-menu
+- tapOn: "Edit"
+- waitForAnimationToEnd
+- takeScreenshot: edit-02-sheet
+- eraseText: 5
+- inputText: "again, then the build"
+- takeScreenshot: edit-03-changed
+- tapOn: "Save"
+- assertVisible: "Run the tests again, then the build"
+- waitForAnimationToEnd
+- takeScreenshot: edit-04-saved
+- tapOn: "Merge it when green"
+- tapOn: "Delete"
+- waitForAnimationToEnd
+- assertNotVisible: "Merge it when green"
+- takeScreenshot: edit-05-deleted

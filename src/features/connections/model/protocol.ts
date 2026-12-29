@@ -415,6 +415,8 @@ export type HostCommand =
   | { type: "compact"; commandId: string; sessionId: string }
   | { type: "sendQueued"; commandId: string; sessionId: string; messageId: string }
   | { type: "moveQueued"; commandId: string; sessionId: string; messageId: string }
+  | { type: "removeQueued"; commandId: string; sessionId: string; messageId: string }
+  | { type: "editQueued"; commandId: string; sessionId: string; messageId: string; text: string }
   | {
       type: "send";
       commandId: string;

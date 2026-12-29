@@ -598,6 +598,8 @@ export type Session = {
   queuedMessages?: QueuedMessage[];
   /** Paused after user stops current turn; resuming waits for continued turn. */
   queueStatus?: MessageQueueStatus;
+  /** Stop or a failed turn still requires Resume after the last row error is fixed. */
+  queueStopped?: true;
   /** App holds (handoff launch, waiting continuation) on a queue the app
    * drains itself. Not saved: they end with the app (spec continue-in-harness,
    * "Queue holds"). */

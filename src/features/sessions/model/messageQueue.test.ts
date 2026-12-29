@@ -4,6 +4,7 @@ import {
   canDispatchQueuedHead,
   canSteerQueuedHead,
   dequeueQueuedMessage,
+  editQueuedMessage,
   isEditingQueuedHead,
   queuedHead,
   queuedMessageForSubmit,
@@ -26,6 +27,22 @@ function chat(patch: Partial<Session> = {}): Session {
 }
 
 describe("queuedHead", () => {
+  it("releases only an error pause and leaves another message's editor open", () => {
+    const failed = { ...queued("a"), error: "Refused" };
+    const blocked = chat({ queuedMessages: [failed], queueStatus: "paused" });
+    const fixed = editQueuedMessage(blocked, "a", "fixed");
+    expect(canDispatchQueuedHead(fixed)).toBe(true);
+    expect(fixed.queuedMessages).toEqual([queued("a", "fixed")]);
+    const hold = { owner: "user" as const, key: "user", ids: ["a"], seq: 1 };
+    expect(editQueuedMessage({ ...blocked, queueHolds: [hold] }, "a", "fixed").queueStatus).toBe("paused");
+    const stopped = chat({ queueStatus: "paused", queuedMessages: [queued("b"), failed] });
+    const remaining = dequeueQueuedMessage(stopped, "b");
+    expect(editQueuedMessage(remaining, "a", "fixed").queueStatus).toBe("paused");
+    expect(dequeueQueuedMessage(remaining, "a").queueStopped).toBeUndefined();
+    const paused = chat({ queueStatus: "paused", editingQueuedMessageId: "b" });
+    expect(editQueuedMessage(paused, "a", "fixed")).toMatchObject({ queueStatus: "paused", editingQueuedMessageId: "b" });
+  });
+
   it("runs the explicit selection next from a paused queue and skips failed rows", () => {
     const failed = { ...queued("a"), error: "Try again" };
     const selected = { ...queued("c"), error: "Try again" };

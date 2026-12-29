@@ -13,6 +13,11 @@ data class QueuedRow(
     val moveUp: Boolean,
     val send: Boolean,
     val sendNext: Boolean,
+    val edit: Boolean,
+    val remove: Boolean,
+    val text: String,
+    /** Files or a card go along, so it needs no text. */
+    val canBeBlank: Boolean,
 )
 {
     val sendLabel: String get() = if (sendNext) "Send next" else "Send now"
@@ -21,7 +26,7 @@ data class QueuedRow(
 fun queueTitle(count: Int, status: String?): String =
     if (status == "paused") "Paused · $count waiting" else "$count waiting"
 
-fun queuedRows(messages: List<QueuedMessage>, harness: String, working: Boolean): List<QueuedRow>
+fun queuedRows(messages: List<QueuedMessage>, harness: String, working: Boolean, editable: Boolean): List<QueuedRow>
 {
     val waits = harness == "grok" || harness == "devin" || harness == "fx" || harness == "antigravity"
     return messages.mapIndexed { index, message ->
@@ -38,11 +43,22 @@ fun queuedRows(messages: List<QueuedMessage>, harness: String, working: Boolean)
         val changesMode = !message.intent.isNullOrEmpty() && message.intent != "default"
         val next = working && (waits || changesMode || slashCommand.containsMatchIn(text))
         val send = completion == null && (!next || index > 0)
-        QueuedRow(message.id, label, message.error?.takeIf { it.isNotBlank() }, index > 0, send, next)
+        val card = message.noteCard != null || message.handoffCard != null
+        QueuedRow(message.id, label, message.error?.takeIf { it.isNotBlank() }, index > 0, send, next,
+            edit = editable && completion == null && !(card && text.isEmpty() && count == 0), remove = editable,
+            text = message.text, canBeBlank = count > 0 || card)
     }
 }
 
-internal class QueueChange(val message: QueuedMessage, val move: Boolean, val index: Int, val target: Int?)
+internal sealed class QueueOp(val failure: String)
+{
+    data object Send : QueueOp("Couldn't send it now")
+    data object Up : QueueOp("Couldn't move it up")
+    data object Remove : QueueOp("Couldn't delete it")
+    class Edit(val text: String) : QueueOp("Couldn't save the change")
+}
+
+internal class QueueChange(val message: QueuedMessage, val op: QueueOp, val index: Int, val target: Int?)
 {
     // Another client can produce the same order. Only trust a reorder at or past our receipt.
     fun shown(chat: HostSession, receipt: Long?): Boolean
@@ -56,26 +72,35 @@ internal class QueueChange(val message: QueuedMessage, val move: Boolean, val in
         if (position < 0) {
             return true
         }
-        val error = messages[position].error
-        if (!move && !error.isNullOrBlank() && error != message.error) {
-            return true
+        val row = messages[position]
+        return when (op) {
+            QueueOp.Remove -> false
+            is QueueOp.Edit -> receipt != null && row.text == op.text
+            QueueOp.Up -> receipt != null && position == target
+            QueueOp.Send -> (!row.error.isNullOrBlank() && row.error != message.error) ||
+                (receipt != null && position == target)
         }
-        return position == target && receipt != null
     }
 }
 
 /** Resolve again at tap time: another phone may have moved this message since the row was drawn. */
-internal fun HostSession.queueChange(messageId: String, move: Boolean): QueueChange?
+internal fun HostSession.queueChange(messageId: String, op: QueueOp, editable: Boolean): QueueChange?
 {
-    val rows = queuedRows(meta.queuedMessages, meta.harness, status == "running" || meta.busy)
+    val rows = queuedRows(meta.queuedMessages, meta.harness, status == "running" || meta.busy, editable)
     val index = rows.indexOfFirst { it.id == messageId }
     val row = rows.getOrNull(index) ?: return null
-    if (move && !row.moveUp || !move && !row.send) {
+    val allowed = when (op) {
+        QueueOp.Send -> row.send
+        QueueOp.Up -> row.moveUp
+        QueueOp.Remove -> row.remove
+        is QueueOp.Edit -> row.edit && op.text != row.text
+    }
+    if (!allowed) {
         return null
     }
-    return QueueChange(meta.queuedMessages[index], move, index, when {
-        move -> index - 1
-        row.sendNext -> 0
+    return QueueChange(meta.queuedMessages[index], op, index, when {
+        op == QueueOp.Up -> index - 1
+        op == QueueOp.Send && row.sendNext -> 0
         else -> null
     })
 }

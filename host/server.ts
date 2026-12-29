@@ -532,6 +532,7 @@ export function createHostRpc(
             "sessions.draft",
             "sessions.plan",
             "sessions.queue",
+            "sessions.queueEdit",
             // Leads call back through the app's CLI, so only an engine
             // started with --cli-path (the app's own) can run them.
             ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),

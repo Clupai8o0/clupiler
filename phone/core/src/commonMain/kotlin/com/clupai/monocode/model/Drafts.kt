@@ -30,7 +30,9 @@ internal fun cutDraft(text: String): String
 }
 
 @Serializable
-private data class Message(val id: String, val text: String, val refused: Boolean, val outgoing: Boolean = false)
+private data class Message(
+    val id: String, val text: String, val refused: Boolean, val outgoing: Boolean = false, val edit: Boolean = false,
+)
 
 /**
  * One machine's typed and unsent messages. Main-thread edits. Only immutable snapshots and the machine's directory travel
@@ -46,6 +48,8 @@ internal class Drafts(
     private var timer: Job? = null
     private var serial = 0L
     private val drafts = linkedMapOf<String, Message>()
+    // take() and save() bracket the composer's merge of returned text with its current draft.
+    private val returnedEdits = mutableSetOf<String>()
     private val picks = mutableMapOf<String, DraftPicks>()
     /** Sends without a receipt, by command, in the order they were sent. A refusal keeps its place. */
     private val sends = linkedMapOf<String, Message>()
@@ -70,7 +74,7 @@ internal class Drafts(
             }
             Json.decodeFromString<List<Message>>(readCacheFile(file) ?: return)
         }.getOrNull() ?: return
-        if (saved.size > MAX_ENTRIES || saved.any { it.text.length > MAX_TEXT }) {
+        if (saved.size > MAX_ENTRIES || saved.any { !it.edit && it.text.length > MAX_TEXT }) {
             return
         }
         for (message in saved) {
@@ -86,6 +90,7 @@ internal class Drafts(
     fun reset(next: Path?)
     {
         drafts.clear()
+        returnedEdits.clear()
         picks.clear()
         sends.clear()
         unsent = emptyMap()
@@ -98,15 +103,25 @@ internal class Drafts(
 
     fun picks(id: String): DraftPicks = picks.getOrPut(id, ::DraftPicks)
 
-    fun sending(commandId: String, id: String, text: String, ready: () -> Unit)
+    fun sending(commandId: String, id: String, text: String, edit: Boolean = false, ready: () -> Unit)
     {
-        drafts.remove(id)
-        sends[commandId] = Message(id, text, refused = false, outgoing = true)
+        // A returned edit that is sent as a new message stays whole too.
+        val whole = edit || drafts.remove(id)?.edit == true || returnedEdits.remove(id)
+        sends[commandId] = Message(id, text, refused = false, outgoing = true, edit = whole)
         flush {
             // A removed or renewed pairing dropped it meanwhile.
             if (commandId in sends) {
                 ready()
             }
+        }
+    }
+
+    fun refusedEdit(id: String, text: String)
+    {
+        if (text.isNotEmpty()) {
+            sends["edit-${++serial}"] = Message(id, text, refused = true, edit = true)
+            publish(id)
+            flush()
         }
     }
 
@@ -131,6 +146,9 @@ internal class Drafts(
     fun take(id: String): String?
     {
         val text = unsent[id]?.text ?: return null
+        if (sends.values.any { it.id == id && it.refused && it.edit }) {
+            returnedEdits.add(id)
+        }
         sends.values.removeAll { it.id == id && it.refused }
         unsent -= id
         flushSoon()
@@ -139,9 +157,13 @@ internal class Drafts(
 
     fun save(id: String, text: String)
     {
-        drafts.remove(id)
+        val previous = drafts.remove(id)
+        val edit = returnedEdits.remove(id) || previous?.edit == true
         if (text.isNotEmpty()) {
-            drafts[id] = Message(id, text, refused = false)
+            drafts[id] = Message(id, text, refused = false, edit = edit)
+        } else if (edit) {
+            // The box empties just before its text is sent.
+            returnedEdits.add(id)
         }
         flushSoon()
     }
@@ -182,12 +204,22 @@ internal class Drafts(
         SystemFileSystem.createDirectories(dir)
         check(excludeDraftsFromBackup(dir))
         val limited = snapshot.map {
-            if (it.text.length <= MAX_TEXT) it else it.copy(text = cutDraft(it.text))
+            if (it.edit || it.text.length <= MAX_TEXT) it else it.copy(text = cutDraft(it.text))
         }
         // A retyped draft stays live, but recovering the identical send already restores it.
         val pending = limited.filter { it.outgoing }.mapTo(mutableSetOf()) { it.copy(outgoing = false) }
-        val json = Json.encodeToString(limited.filterNot { it in pending }.takeLast(MAX_ENTRIES))
-        check(json.encodeToByteArray().size <= MAX_BYTES)
+        // Saved edits can be longer than composer drafts. Keep the newest sends within the same file budget.
+        var remaining = MAX_BYTES - 2
+        val records = limited.asReversed().asSequence().filterNot { it in pending }
+            .map { Json.encodeToString(it) }.filter {
+                val size = it.encodeToByteArray().size + 1
+                if (size > remaining) {
+                    return@filter false
+                }
+                remaining -= size
+                true
+            }.take(MAX_ENTRIES).toList()
+        val json = records.asReversed().joinToString(",", "[", "]")
         writeCacheFile(dir, FILE, json)
     }
 }

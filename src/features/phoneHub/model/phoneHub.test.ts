@@ -5,7 +5,7 @@ import type { Block, Session } from "../../sessions/model/session";
 import { projectRuntime } from "../../sessions/runtime/appRuntimes";
 import { flush, setup } from "../../sessions/runtime/sessionRuntime.testkit";
 import {
-  buildEntry, lookPaths, needsContent, phoneCommand, pickSessions, projectsFor,
+  buildEntry, lookPaths, needsContent, phoneCommand, pickSessions, projectsFor, windowQueueError,
   type HubChat,
 } from "./phoneHub";
 
@@ -214,6 +214,38 @@ describe("Mac mirror", () => {
 
 describe("phone commands", () => {
   const ids = { commandId: "abc", sessionId: "chat", requestId: 9, runId: "other" };
+  it("edits and removes only the requested row without closing a different editor", () => {
+    const h = setup();
+    h.send("turn");
+    h.send("a");
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.editing", id: "a" });
+    const target = { ...ids, messageId: "b" };
+    const edit = phoneCommand({ ...target, type: "editQueued", text: " revised " })!;
+    const remove = phoneCommand({ ...target, type: "removeQueued" })!;
+    expect(edit).toEqual({ type: "queue.edit", id: "b", text: " revised " });
+    expect(remove).toEqual({ type: "queue.remove", id: "b" });
+    h.runtime.dispatch(edit);
+    expect(h.runtime.snapshot()).toMatchObject({ editingId: "a", queue: [{ id: "a" }, { id: "b", text: " revised " }] });
+    h.runtime.dispatch(remove);
+    expect(h.runtime.snapshot()).toMatchObject({ editingId: "a", queue: [{ id: "a" }] });
+  });
+
+  it("checks the window's live queue before accepting phone changes", () => {
+    const row = { id: "q", text: "old", attachments: [] };
+    const edit = { type: "queue.edit", id: "q", text: " " } as const;
+    for (const command of [edit, { type: "queue.remove", id: "q" } as const]) {
+      expect(windowQueueError(command, [row], "q", false)).toBe("This message is being edited on the Mac");
+      expect(windowQueueError(command, [row], undefined, true)).toBe("This message is already being sent");
+      expect(windowQueueError(command, [], undefined, false)).toBe("This message was already sent or removed");
+    }
+    expect(windowQueueError(edit, [row], "other", false)).toBe("Invalid prompt");
+    expect(windowQueueError(edit, [{ ...row, handoffCard: { from: "codex", to: "claude", brief: "go" } }],
+      "other", false)).toBeUndefined();
+    expect(windowQueueError(edit, [{ ...row, monoSessionCompletion: { sessionId: "s", title: "job", status: "failed" } }],
+      undefined, false)).toBe("This message can't be edited");
+  });
+
   it("moves up from the runtime's current position after earlier messages leave", () => {
     const h = setup();
     h.send("turn");

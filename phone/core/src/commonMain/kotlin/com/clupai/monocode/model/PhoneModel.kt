@@ -107,10 +107,13 @@ interface PhoneModel
     /** Sends [text] at once in the open chat. The draft and its files stay put. A failure only shows a notice. */
     fun ask(text: String)
     fun attachments(sessionId: String): AttachmentDraft
-    /** Waiting messages in the open chat with a send or move still on its way. */
+    val queueEdits: StateFlow<Boolean>
+    /** Waiting messages in the open chat with a change still on its way. */
     val pendingQueued: StateFlow<Set<String>>
     fun sendQueued(messageId: String)
     fun moveQueuedUp(messageId: String)
+    fun removeQueued(messageId: String)
+    fun editQueued(messageId: String, text: String)
 
     /*
      * The actions below carry the runId the screen showed when the user tapped, never the latest one, so a tap on

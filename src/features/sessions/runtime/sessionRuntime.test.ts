@@ -333,6 +333,51 @@ describe("SessionRuntime", () => {
     await flush();
     expect(h.turns).toHaveLength(1);
   });
+  it.each([false, true])("repairs a refused steer without sending or releasing a user pause (%s)", async paused => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("s", "steer");
+    h.send("other", "steer");
+    h.steers[0].reject(new Error("refused"));
+    h.steers[1].reject(new Error("also refused"));
+    await flush();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    if (paused) h.runtime.dispatch({ type: "queue.pause" });
+    if (paused) h.runtime.dispatch({ type: "queue.editing", id: "s" });
+    h.runtime.dispatch({ type: "queue.edit", id: "s", text: "fixed" });
+    expect(h.runtime.snapshot().editingId).toBeUndefined();
+    h.runtime.dispatch({ type: "queue.remove", id: "other" });
+    expect(h.runtime.snapshot().queuePaused).toBe(paused);
+    expect(h.runtime.snapshot().queue[0].error).toBeUndefined();
+    expect(h.turns).toHaveLength(1);
+    h.send("next");
+    expect(h.turns[1].request.text).toBe(paused ? "next" : "fixed");
+  });
+  it("goes on when the message open for editing is deleted", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b", "queue");
+    h.send("c", "queue");
+    h.runtime.dispatch({ type: "queue.editing", id: "b" });
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    h.runtime.dispatch({ type: "queue.remove", id: "b" });
+    expect(h.turns[1].request.id).toBe("c");
+  });
+  it("does not tie a repaired message to another one's refusal after a restart", () => {
+    const h = setup({ restore: {
+      sessionId: "test", phase: "idle", queue: [message("fixed"), { ...message("bad"), error: "refused" }], queuePaused: true,
+      savedAt: 1, holds: [{ owner: "failure", key: "refused:bad", ids: ["bad"], seq: 1 }],
+    } });
+    h.runtime.dispatch({ type: "queue.edit", id: "bad", text: "better" });
+    expect(h.runtime.snapshot().heldIds).toEqual(["fixed"]);
+    h.runtime.dispatch({ type: "queue.resume" });
+    expect(h.turns[0].request.id).toBe("fixed");
+  });
   it("stops once, holds what waited at Stop and runs what was sent after it", async () => {
     const h = setup();
     h.send("a");

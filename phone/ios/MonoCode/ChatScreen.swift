@@ -283,6 +283,7 @@ private struct ChatComposer: View {
             WaitingTray(queue: state.queue, background: state.background,
                         online: closed == nil && app.link is LinkOnline, available: available, act: state.actOnQueue)
                 .task { await state.watchQueue() }
+                .task { await state.watchQueueEdits() }
             Composer(state: state, closed: closed)
                 .onChange(of: closed, initial: true) { _, text in
                     if replies.away != (text != nil) { replies.away = text != nil }

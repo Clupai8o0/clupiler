@@ -45,11 +45,12 @@ let failNextPublish: boolean;
 let aliases: Set<string>;
 let deliver: (result: { commands: WindowCommand[]; images?: { sessionId: string; id: string }[] }) => void;
 const dispatchQueue = vi.fn(() => ({ accepted: true }));
+const runtimeRemoved = vi.fn();
 const remove = vi.fn((path: string, _options: { purgeData: false }) => archiveProject(path));
 const archive = (path: string) => archiveFromPhone(path, store.snapshot(), remove);
 const updateSession = vi.fn(async () => ({ accepted: true }));
 function Workspace() {
-  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive, updateSession);
+  usePhoneHub(store, history, recents, loaded, true, dispatchQueue, archive, updateSession, runtimeRemoved);
   return createElement(PhoneHubSettings, { machines, loaded: true });
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
@@ -67,6 +68,7 @@ const click = async () => {
 };
 beforeEach(() => {
   dispatchQueue.mockClear();
+  runtimeRemoved.mockClear();
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class {
@@ -186,6 +188,11 @@ it("passes a remote photo to the agent once and serves only requested pictures o
   expect(loadRuntimeState(chat.id)?.turn?.request.attachments).toEqual([{ ...file, path: "/pasted" }]);
   await act(async () => deliver({ commands: [{ ...command, commandId: "queued" }] }));
   expect(loadRuntimeState(chat.id)?.queue.at(-1)?.attachments).toEqual([{ ...file, path: "/pasted" }]);
+  const messageId = loadRuntimeState(chat.id)!.queue.at(-1)!.id;
+  const deletion = { type: "removeQueued" as const, commandId: "delete", sessionId: chat.id, messageId };
+  await act(async () => deliver({ commands: [deletion, deletion] }));
+  expect(loadRuntimeState(chat.id)?.queue).toHaveLength(0);
+  expect(runtimeRemoved).toHaveBeenCalledExactlyOnceWith(messageId);
   store.update([{ ...chat, blocks: [{ id: "a", role: "user", text: "", attachments: [{ ...file, data: "YWJj" }] }] }]);
   const images = [{ sessionId: chat.id, id: "photo" }, { sessionId: chat.id, id: "missing" }];
   await act(async () => deliver({ commands: [], images }));
@@ -206,18 +213,24 @@ it("routes sends and queue actions to a Grok window once and rechecks its folder
   await click();
   const now: HostCommand = { type: "sendQueued", commandId: "now", sessionId: chat.id, messageId: "q" };
   const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: chat.id, messageId: "q" };
+  const edit: HostCommand = { ...move, type: "editQueued", commandId: "edit", text: "changed" };
+  const remove: HostCommand = { ...move, type: "removeQueued", commandId: "remove" };
   await act(async () => {
-    deliver({ commands: [move, now, now, { type: "send", commandId: "new", sessionId: chat.id, text: "Hello" }] });
+    deliver({ commands: [move, now, now, { type: "send", commandId: "new", sessionId: chat.id, text: "Hello" },
+      edit, edit, remove, remove] });
   });
-  expect(dispatchQueue).toHaveBeenCalledTimes(3);
+  expect(dispatchQueue).toHaveBeenCalledTimes(5);
+  expect(dispatchQueue).toHaveBeenNthCalledWith(4, grok, { type: "queue.edit", id: "q", text: "changed" });
+  expect(dispatchQueue).toHaveBeenNthCalledWith(5, grok, { type: "queue.remove", id: "q" });
   expect(dispatchQueue).toHaveBeenNthCalledWith(3, grok, expect.objectContaining({ type: "send" }));
   expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: "up" });
   expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q" });
   aliases.add(chat.cwd);
   await act(async () => {
-    deliver({ commands: [{ ...now, commandId: "private" }] });
+    deliver({ commands: [{ ...now, commandId: "private" }, { ...edit, commandId: "private-edit" },
+      { ...remove, commandId: "private-remove" }] });
   });
-  expect(dispatchQueue).toHaveBeenCalledTimes(3);
+  expect(dispatchQueue).toHaveBeenCalledTimes(5);
 });
 
 it("archives a published project through the rail once, keeps history off the wire and allows restore", async () => {

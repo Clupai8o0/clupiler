@@ -893,11 +893,17 @@ class FakePhoneModel(
         )
     }
 
-    override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
+    override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
+    override val queueEdits = MutableStateFlow(true)
     override val pendingReplies: StateFlow<Set<ReplyKey>> = MutableStateFlow(emptySet())
     override val pendingQueued: StateFlow<Set<String>> = MutableStateFlow(emptySet())
 
-    override fun takeUnsent(sessionId: String): String? = null
+    override fun takeUnsent(sessionId: String): String?
+    {
+        val text = unsent.value[sessionId]?.text ?: return null
+        unsent.value -= sessionId
+        return text
+    }
 
     private val picks = mutableMapOf<String, DraftPicks>()
     private val drafts = mutableMapOf<String, String>()
@@ -956,26 +962,45 @@ class FakePhoneModel(
         _session.value = current.copy(blocks = current.blocks + nextBlock)
     }
 
-    override fun sendQueued(messageId: String) = actOnQueue(messageId, move = false)
+    override fun sendQueued(messageId: String) = actOnQueue(messageId, QueueOp.Send)
 
-    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, move = true)
+    override fun moveQueuedUp(messageId: String) = actOnQueue(messageId, QueueOp.Up)
 
-    private fun actOnQueue(messageId: String, move: Boolean)
+    override fun removeQueued(messageId: String) = actOnQueue(messageId, QueueOp.Remove)
+
+    override fun editQueued(messageId: String, text: String) = actOnQueue(messageId, QueueOp.Edit(text))
+
+    private fun actOnQueue(messageId: String, op: QueueOp)
     {
         val current = _session.value ?: return
-        if (_link.value != Link.Online || _projects.value?.find { it.id == current.projectId }?.machine?.online == false) {
+        val meta = current.meta
+        val change = current.queueChange(messageId, op, queueEdits.value)
+        if (change == null || _link.value != Link.Online || _projects.value?.find { it.id == current.projectId }?.machine?.online == false) {
+            if (op is QueueOp.Edit && meta.queuedMessages.find { it.id == messageId }?.text != op.text) {
+                unsent.value += meta.id to Unsent(op.text, current.revision)
+            }
             return
         }
-        val change = current.queueChange(messageId, move) ?: return
-        val messages = current.meta.queuedMessages.toMutableList()
+        val messages = meta.queuedMessages.toMutableList()
         val message = messages.removeAt(change.index)
         var blocks = current.blocks
-        if (change.target != null) {
-            messages.add(change.target, message)
-        } else {
-            blocks = blocks + Block(message.id, "user", message.text)
+        when (op) {
+            QueueOp.Remove -> Unit
+            is QueueOp.Edit -> messages.add(change.index, message.copy(text = op.text, error = null))
+            QueueOp.Up -> messages.add(change.index - 1, message)
+            QueueOp.Send -> if (change.target != null) {
+                messages.add(change.target, message.copy(error = null))
+            } else {
+                blocks = blocks + Block(message.id, "user", message.text)
+            }
         }
-        _session.value = current.copy(meta = current.meta.copy(queuedMessages = messages), blocks = blocks,
+        val status = when {
+            messages.isEmpty() -> null
+            messages.all { !it.error.isNullOrBlank() } -> "paused"
+            op is QueueOp.Edit && meta.queuedMessages.all { !it.error.isNullOrBlank() } -> "active"
+            else -> meta.queueStatus
+        }
+        _session.value = current.copy(meta = meta.copy(queuedMessages = messages, queueStatus = status), blocks = blocks,
             revision = current.revision + 1)
     }
 

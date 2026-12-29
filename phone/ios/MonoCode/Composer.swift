@@ -154,6 +154,14 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         }
     }
 
+    func watchQueueEdits() async
+    {
+        for await editable in model.queueEdits {
+            guard !Task.isCancelled, current else { continue }
+            queue.editable = editable.boolValue
+        }
+    }
+
     func watchAttachments() async
     {
         for await next in files.state {
@@ -163,15 +171,20 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         }
     }
 
-    func actOnQueue(_ id: String, move: Bool)
+    func actOnQueue(_ id: String, _ tap: QueueTap)
     {
         guard current, !model.pendingQueued.value.contains(id) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if move {
-            model.moveQueuedUp(messageId: id)
-        } else {
+        switch tap {
+        case .send:
             model.sendQueued(messageId: id)
             feed.followEnd()
+        case .moveUp:
+            model.moveQueuedUp(messageId: id)
+        case .remove:
+            model.removeQueued(messageId: id)
+        case .edit(let text):
+            model.editQueued(messageId: id, text: text)
         }
     }
 

@@ -429,6 +429,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           patch.holds = holding(state.holds, {
             type: "hold",
             owner: turn.stopping ? "stop" : "failure",
+            key: turn.stopping || turn.failed ? undefined : `refused:${message.id}`,
             ids: [message.id],
           });
         }
@@ -912,7 +913,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             attachments: command.attachments ?? message.attachments,
             error: undefined,
           };
-          change({ queue }, "queue message edited");
+          // A correction releases only this steer's refusal. A failed turn or Stop still holds it.
+          const holds = holding(state.holds, { type: "release", owner: "failure", key: `refused:${message.id}` });
+          const editingId = message.error && state.editingId === message.id ? undefined : state.editingId;
+          change({ queue, holds, editingId }, "queue message edited");
+          return undefined;
         } else if (command.type === "queue.move") {
           const visibleQueue = moveQueuedMessage(state.visibleQueue ?? queue, message, command.index);
           const waiting = new Set(queue.map(m => m.id));
@@ -932,7 +937,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
               frontOrder.set(message.id, 0);
               change({ ...selection, queue: [selected, ...queue] }, "queued to send next");
             } else begin(selected, "queue send now", queue);
-          } else change(selection, "queue message removed");
+          } else {
+            // Its open editor may have held the next message back.
+            const blocked = state.editingId === message.id;
+            change(selection, "queue message removed");
+            if (!blocked) return undefined;
+          }
         }
         pump();
       }
@@ -973,8 +983,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           type: "hold",
           owner: saved?.owner ?? "quit",
           // The kept hold is only for what an earlier restart must not
-          // send; newer rows go on with Continue.
-          key: saved?.key === KEPT_QUIT_HOLD ? undefined : saved?.key,
+          // send, and a refusal only for its own row; newer rows go on with Continue.
+          key: saved?.key === KEPT_QUIT_HOLD || saved?.key?.startsWith("refused:") ? undefined : saved?.key,
           ids: free,
         }),
       },

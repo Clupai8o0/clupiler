@@ -458,6 +458,7 @@ describe("phone hub mirror", () => {
   it.each([
     { type: "send", text: "go" }, { type: "cancel", runId: "run" },
     { type: "sendQueued", messageId: "row" }, { type: "moveQueued", messageId: "row" },
+    { type: "editQueued", messageId: "row", text: " revised " }, { type: "removeQueued", messageId: "row" },
     { type: "answer", runId: "run", requestId: 42, reply: { kind: "skipped" } },
   ])("queues $type and passes the node's refusal back to the phone", async (fields) => {
     const { rpc } = setup();
@@ -496,6 +497,8 @@ describe("phone hub mirror", () => {
       { type: "send", text: "go" },
       { type: "sendQueued", messageId: "row" },
       { type: "moveQueued", messageId: "row" },
+      { type: "editQueued", messageId: "row", text: "new" },
+      { type: "removeQueued", messageId: "row" },
     ].map(fields => expect(rpc("commands.dispatch", { ...fields, sessionId, commandId: fields.type }))
       .rejects.toThrow(/Session not found/));
     await setImmediate();

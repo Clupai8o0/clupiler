@@ -37,6 +37,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -116,7 +117,10 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val haptics = LocalHapticFeedback.current
     val machine = machines.firstOrNull { it.current }
     val field = key(machine?.id, chat.sessionId) {
-        rememberSaveable { mutableStateOf(model.draft(chat.sessionId)) }
+        // A refused edit can bring a very large message back to the composer.
+        rememberSaveable(stateSaver = Saver<String, String>(
+            save = { it.takeIf { text -> text.length <= 20_000 } }, restore = { it },
+        )) { mutableStateOf(model.draft(chat.sessionId)) }
     }
     val draft = remember(model, chat, field) { ChatDraft(model, chat, field) }
 
@@ -131,8 +135,9 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val meta = session?.meta
     val online = link == Link.Online && away == null
     val jobs = if (online) meta?.running.orEmpty() else emptyList()
-    val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, meta?.pendingQuestion, working) {
-        MessageQueue(meta, working)
+    val editable by model.queueEdits.collectAsState()
+    val queue = remember(meta?.queuedMessages, meta?.queueStatus, meta?.harness, meta?.pendingQuestion, working, editable) {
+        MessageQueue(meta, working, editable)
     }
     val blocks = remember(session?.blocks) {
         session?.blocks?.filter { !it.internal && it.visible }?.distinctBy { it.id }.orEmpty()
@@ -245,7 +250,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                 Modifier.fillMaxWidth().padding(start = 12.dp, top = ComposerTop, end = 12.dp, bottom = ComposerBottom)
                     .panel(Mono.ComposerShape),
             ) {
-                key(chat.sessionId) {
+                key(machine?.id, chat.sessionId) {
                     WaitingTray(queue, jobs, model, draft, online, limit)
                 }
                 Composer(
