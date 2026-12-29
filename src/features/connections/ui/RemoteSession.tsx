@@ -349,10 +349,14 @@ function ConnectedRemoteSession({
     );
   }, [project.key, machine.environmentId, sessionId]);
 
-  const hostSession =
-    snapshot && snapshot.session.id === sessionId
-      ? snapshot.session
-      : undefined;
+  // Out of reach, the host can't vouch for the work it last listed.
+  const outOfReach = !online && link?.error !== undefined;
+  const hostSession = useMemo(() => {
+    if (snapshot?.session.id !== sessionId) return undefined;
+    return outOfReach && snapshot?.session.running
+      ? { ...snapshot.session, running: undefined }
+      : snapshot?.session;
+  }, [snapshot, sessionId, outOfReach]);
   const movedTo = hostSession ? snapshot?.movedTo : undefined;
   useEffect(() => {
     if (hostSession) rememberRemotePendingWorktree(shell.id);
@@ -440,6 +444,7 @@ function ConnectedRemoteSession({
       try {
         do {
           again = false;
+          const reconnected = !described;
           if (!described) {
             const host = requireHostDescriptor(
               await remoteRequest<HostDescriptor>(
@@ -462,7 +467,8 @@ function ConnectedRemoteSession({
               ? snapshotRef.current
               : undefined;
           const next = sessionId
-            ? await loadRemoteSession(machine.id, sessionId, known)
+            // A host that crashed comes back at the same revision without its live work.
+            ? await loadRemoteSession(machine.id, sessionId, reconnected && known?.session.running ? undefined : known)
             : undefined;
           if (stale()) return;
           if (next && next.projectId !== project.projectId)
@@ -1250,7 +1256,7 @@ function ConnectedRemoteSession({
   // one copy per id. Other failures wait for Retry.
   const retryLatest = useRef(retryPending);
   retryLatest.current = retryPending;
-  const down = !online && link?.error !== undefined;
+  const down = outOfReach;
   const wasDown = useRef(false);
   useEffect(() => {
     if (down) {

@@ -65,6 +65,11 @@ export function takeNewCliProjects(environmentId: string, projects: readonly Hos
   return added;
 }
 
+/** Out of reach, the engine can't vouch for the work it last counted. */
+function withoutWork(chats: readonly EngineChat[]): readonly EngineChat[] {
+  return chats.some((chat) => chat.background) ? chats.map(({ background: _, ...chat }) => chat) : chats;
+}
+
 /** Keeps the rail at one entry per folder for the local engine's projects;
  * `onChange` runs after each pass so the caller reloads its recents. Returns
  * the chats the engine runs in those folders. */
@@ -121,7 +126,8 @@ export function useCliEngineProjects(onChange: () => void): readonly EngineChat[
             if (disposed) {
               return;
             }
-            setChats((current) => (sameEngineChats(current, next) ? current : next));
+            const seen = link.state().online ? next : withoutWork(next);
+            setChats((current) => (sameEngineChats(current, seen) ? current : seen));
             delay = RETRY_MS;
           } catch (reason) {
             console.debug("[monocode] cli projects", reason);
@@ -140,6 +146,8 @@ export function useCliEngineProjects(onChange: () => void): readonly EngineChat[
     const unstate = link.onState((state) => {
       if (state.online && !wasOnline) {
         void load();
+      } else if (!state.online && wasOnline) {
+        setChats(withoutWork);
       }
       wasOnline = state.online;
     });
