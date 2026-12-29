@@ -406,6 +406,7 @@ describe("fake ACP CLI subcommands", () => {
       "composer-2.5 - Composer 2.5 (default)",
       "auto - Auto",
       "gpt-6.3-astra - GPT-6.3 Astra",
+      "gemini-4-neon - Gemini Neon",
       "composer-9-fake - composer-9-fake",
     ]);
   });
@@ -496,6 +497,23 @@ describe("fake ACP stdio protocol", () => {
         { value: "composer-2.5", name: "Composer 2.5" },
         { value: "auto", name: "Auto" },
         { value: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+        {
+          value: "gemini-4-neon",
+          name: "Gemini Neon",
+          configOptions: [
+            {
+              id: "reasoning_effort",
+              name: "Effort",
+              category: "thought_level",
+              currentValue: "high",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
       ],
     });
   });

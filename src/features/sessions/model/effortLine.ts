@@ -2,9 +2,30 @@ import type { Block } from "./session";
 
 const EFFORT_LINE = /^effort\s*:\s*([\w-]+)\s+now\s*,\s*([\w-]+)\s+needed\b/i;
 
-/** The line and nothing else, not even an answer on the same line. */
-const BARE_LINE =
-  /^effort\s*:\s*[\w-]+\s+now\s*,\s*[\w-]+\s+needed\s*(\([^)\n]*\))?\s*\.?$/i;
+/** The line up to its reason: what is left is the reason, or an answer. */
+const LINE_HEAD =
+  /^effort\s*:\s*[\w-]+\s+now\s*,\s*[\w-]+\s+needed(?![\w-])\s*/i;
+
+/**
+ * The line and nothing else, not even an answer on the same line. The reason
+ * may hold brackets of its own: "(fix the parse() regression)".
+ */
+function isBareLine(line: string): boolean {
+  const head = LINE_HEAD.exec(line);
+  if (!head) {
+    return false;
+  }
+  const rest = line.slice(head[0].length);
+  let depth = 0;
+  let end = 0;
+  if (rest.startsWith("(")) {
+    do {
+      const char = rest[end++];
+      depth += char === "(" ? 1 : char === ")" ? -1 : 0;
+    } while (depth > 0 && end < rest.length);
+  }
+  return depth === 0 && /^\s*\.?$/.test(rest.slice(end));
+}
 
 /**
  * The first non-empty line, with emphasis markers removed. Only the opening
@@ -110,13 +131,13 @@ function onlyEffortLines(text: string): boolean {
     const parsed = parseEffortLine(line);
     if (!first) {
       first = parsed;
-      if (!first || !BARE_LINE.test(line)) {
+      if (!first || !isBareLine(line)) {
         return false;
       }
       continue;
     }
     if (
-      !BARE_LINE.test(line) ||
+      !isBareLine(line) ||
       parsed?.now !== first.now ||
       parsed.needed !== first.needed
     ) {
@@ -151,7 +172,7 @@ function continuedPastEffortLine(text: string): boolean {
       if (!first) {
         return false;
       }
-      if (!BARE_LINE.test(line)) {
+      if (!isBareLine(line)) {
         bare = false;
       }
       continue;
@@ -159,7 +180,7 @@ function continuedPastEffortLine(text: string): boolean {
     extra = true;
     const parsed = parseEffortLine(line);
     if (
-      !BARE_LINE.test(line) ||
+      !isBareLine(line) ||
       parsed?.now !== first.now ||
       parsed.needed !== first.needed
     ) {

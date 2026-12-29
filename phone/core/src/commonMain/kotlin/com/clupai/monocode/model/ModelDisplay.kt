@@ -41,8 +41,9 @@ fun sessionEffort(settings: Map<String, String>): String?
     return EFFORT_IDS.firstNotNullOfOrNull { id -> values[id]?.takeIf { it.isNotBlank() && it !in SWITCH_VALUES } }
 }
 
-/** `EFFORT_SETTING_IDS` in the Mac's `models.ts`: Pi and OMP say `thinking`, OpenCode says `variant`. */
-private val EFFORT_IDS = listOf("effort", "reasoningeffort", "reasoning", "thinking", "variant")
+/** `EFFORT_SETTING_IDS` in the Mac's `models.ts`: Cursor's Gemini says `reasoning_effort`, Pi and OMP
+ * say `thinking`, OpenCode says `variant`. */
+private val EFFORT_IDS = listOf("effort", "reasoningeffort", "reasoning_effort", "reasoning", "thinking", "variant")
 
 /** Claude and Cursor also have an on/off setting called `thinking`, which is not an effort. */
 private val SWITCH_VALUES = setOf("true", "false")
