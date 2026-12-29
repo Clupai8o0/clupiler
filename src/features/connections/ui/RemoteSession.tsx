@@ -484,6 +484,8 @@ function ConnectedRemoteSession({
             link.setKnown(sessionId, next.revision);
           }
           setSnapshot(next);
+          // The next pass can start before a render carries this over.
+          snapshotRef.current = next;
           if (next) onSnapshot?.(shell.id, next);
         } while (again && !stale());
       } catch (reason) {
@@ -537,8 +539,11 @@ function ConnectedRemoteSession({
     // Only a recovery from a failure reloads; the first time the link comes
     // up the mount load above is already on its way.
     let reloadOnProbe = !link.state().online && link.state().error !== undefined;
+    let restartSeen = link.state().restart?.noticedAt;
     const applyState = (state: LinkState) => {
       if (stale()) return;
+      const restarted = state.restart !== undefined && state.restart.noticedAt !== restartSeen;
+      if (state.restart) restartSeen = state.restart.noticedAt;
       if (state.online && resendAfterProbe.current) {
         resendAfterProbe.current = false;
         queueMicrotask(() => void retryLatest.current());
@@ -550,6 +555,10 @@ function ConnectedRemoteSession({
         described = false;
         // A catalog request that failed while offline is retried on recovery.
         setCatalogRefresh((value) => value + 1);
+        void load();
+      } else if (restarted) {
+        // It can restart between two probes without ever looking offline.
+        described = false;
         void load();
       }
       reloadOnProbe = !state.online && state.error !== undefined;

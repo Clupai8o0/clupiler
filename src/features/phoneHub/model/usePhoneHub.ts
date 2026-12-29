@@ -219,11 +219,14 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       const source = session ?? savedPaths.get(row.id);
       const previous = published.get(row.id)?.paths;
       const sidebar = sidebarRows.get(row.id);
+      const report = detached ?? reportedSessions.find(item => item.id === row.id);
       // The hub decides per phone from the folders it is sent. If those are open to every
-      // phone, a private one that only a report or the sidebar names yet holds the chat back.
-      const checkUnsent = clients && await open(row) && (!source || await open(source)) ? open : checkPath;
-      return await checkPath(row) && (!source || await checkPath(source)) && (!previous || await checkPath(previous)) &&
-        (!detached || await checkUnsent(detached)) && (!sidebar || sidebar === row || await checkUnsent(sidebar));
+      // phone, a private one that only another record names holds the chat back.
+      const sent = session ? [session] : source ? [row, source] : [row];
+      const sentOpen = clients && (await Promise.all(sent.map(open))).every(Boolean);
+      const known = [row, source, report, sidebar].filter(item => item !== undefined);
+      const checks = await Promise.all(known.map(sentOpen ? open : checkPath));
+      return checks.every(Boolean) && (!previous || await checkPath(previous));
     }
     const safe = await Promise.all(eligible.map(chat => verifiedChat(chat, allowed)));
     // Only the project list includes the archive flag. Check once per

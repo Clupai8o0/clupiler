@@ -522,6 +522,21 @@ it("holds a chat back while only the sidebar names its private worktree, even wh
   expect(ids).not.toContain(row.id);
 });
 
+it.each(["sidebar", "report"])("holds an open chat back while only its %s names a private worktree, even when one phone may see those", async source => {
+  seesClients = true;
+  configurePhoneHub(local.id, true);
+  const client = { ...row, id: "client", cwd: "/alias" };
+  history = [source === "sidebar" ? { ...row, worktreeCwd: "/alias" } : row, client];
+  vi.mocked(peekSession).mockImplementation(async id => ({ ...chat, ...(id === "client" ? client : saved) }));
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 1, expiresAt: Date.now() + 600_000 };
+  const reported = source === "report" ? [{ ...chat, worktreeCwd: "/alias", modelRuns: [run] }] : [];
+  await act(async () => root.render(createElement(Workspace, { reported })));
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  const ids = publications.at(-1)!.sessions.map(entry => entry.summary.id);
+  expect(ids).toContain("client");
+  expect(ids).not.toContain(row.id);
+});
+
 it("rechecks the saved worktree when a detached report arrives", async () => {
   await render();
   await click();
