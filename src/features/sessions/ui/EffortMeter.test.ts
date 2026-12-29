@@ -109,7 +109,52 @@ describe("EffortMeter component", () => {
     );
   });
 
-  it("renders nothing for non-Claude sessions or models without an effort setting", () => {
+  it("shows a Codex session's level and its model's own change", () => {
+    setHarnessModels("codex", [
+      {
+        id: "codex:gpt-6.3-astra",
+        harness: "codex",
+        name: "GPT-6.3-Astra",
+        settings: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            kind: "select",
+            value: "medium",
+            options: [
+              { value: "medium", label: "Medium" },
+              { value: "high", label: "High" },
+            ],
+          },
+        ],
+      },
+    ]);
+    act(() =>
+      root.render(
+        createElement(EffortMeter, {
+          sessionId: "s1",
+          harness: "codex",
+          model: "codex:gpt-6.3-astra",
+          values: { reasoningEffort: "high" },
+        }),
+      ),
+    );
+    expect(
+      container.querySelector("[data-effort-meter]")?.getAttribute("data-level"),
+    ).toBe("high");
+    act(() => {
+      emitEffortChange("s1", {
+        settingId: "reasoningEffort",
+        value: "high",
+        direction: "raised",
+      });
+    });
+    expect(container.querySelector(".effort-meter-chip")?.textContent).toBe(
+      "↑ high",
+    );
+  });
+
+  it("renders nothing for agents that cannot change their effort or models without an effort setting", () => {
     act(() =>
       root.render(
         createElement(EffortMeter, {
