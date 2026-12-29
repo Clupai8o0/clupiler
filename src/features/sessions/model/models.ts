@@ -296,6 +296,15 @@ export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length > 0) saveCatalog(harness, models);
 }
 
+/** For when the last model is known to be gone. An empty discovery is ignored instead, since it can be a failed look. */
+export function clearHarnessModels(harness: HarnessId) {
+  const { [harness]: _gone, ...defaults } = overlayDefaults;
+  overlays = { ...overlays, [harness]: [] };
+  overlayDefaults = defaults;
+  saveCatalog(harness, []);
+  emit();
+}
+
 /** Install a cached or forwarded list without recording a new CLI discovery. */
 export function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length === 0) return;

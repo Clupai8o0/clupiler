@@ -25,7 +25,7 @@ import {
   REAL_AGENT_NAMES,
   REAL_PRODUCT,
 } from "./smoke-lib.mjs";
-import { existsSync, mkdtempSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -134,7 +134,12 @@ async function main() {
     console.log(`${loadedScript.name}: SKIP (needs --real-agents)`);
     process.exit(0);
   }
-  const { realAgentsOnly: _realOnly, ...input } = loadedScript;
+  const { realAgentsOnly: _realOnly, realOpenCode, ...input } = loadedScript;
+  const openCode = realOpenCode && !realAgents ? realOpenCodePath(loadedScript) : null;
+  if (realOpenCode && !realAgents && !openCode) {
+    console.log(`${loadedScript.name}: SKIP (needs OpenCode, here or in SMOKE_OPENCODE)`);
+    process.exit(0);
+  }
   const routed = routeMcpSteps(input);
   const { script } = routed;
   const outDir = resolve(
@@ -192,9 +197,13 @@ async function main() {
   const timeoutMs = Number(script.timeoutMs) > 0 ? Number(script.timeoutMs) : 120_000;
   // The background engine finds agents on PATH, so the fake agents must come
   // first or a smoke run would start a real, billed agent.
-  const fakeAgents = realAgents ? realAgentDir() : join(repoRoot, "tests", "fake-agent", "bin");
+  const fakeBin = join(repoRoot, "tests", "fake-agent", "bin");
+  const fakeAgents = realAgents ? realAgentDir() : openCode ? agentDirWithOpenCode(fakeBin, openCode) : fakeBin;
   const env = {
-    ...process.env,
+    // The real OpenCode would use, and pay with, the keys in this shell.
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !openCode || !/_(API_KEY|TOKEN)$/.test(name)),
+    ),
     ...(script.env && typeof script.env === "object" ? script.env : {}),
     PATH: realAgents ? process.env.PATH : [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
     MONOCODE_SMOKE: appScript,
@@ -274,17 +283,45 @@ function realScript(raw, project) {
   return { script: parseScript(expandTemplate(text, { project, appData: "" })), project };
 }
 
+/** For `realOpenCode` scripts: OpenCode itself costs nothing to start, but it
+ * must keep its keys and settings in the run's own folders. */
+function realOpenCodePath(script) {
+  for (const name of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) {
+    if (!script.env?.[name]) {
+      throw new Error(`realOpenCode needs its own ${name} in the script's env`);
+    }
+  }
+  return process.env.SMOKE_OPENCODE || commandPath("opencode");
+}
+
+/** The fake agents plus the real OpenCode, in one folder. */
+function agentDirWithOpenCode(fakeBin, openCode) {
+  const dir = mkdtempSync(join(tmpdir(), "monocode-smoke-agents-"));
+  for (const name of readdirSync(fakeBin)) {
+    // The fakes find their scripts next to themselves, so no links.
+    writeFileSync(join(dir, name), `#!/bin/sh\nexec "${join(fakeBin, name)}" "$@"\n`, { mode: 0o755 });
+  }
+  symlinkSync(openCode, join(dir, "opencode"));
+  return dir;
+}
+
+function commandPath(name) {
+  try {
+    const path = execFileSync("/bin/zsh", ["-lc", `command -v ${name}`], { encoding: "utf8" }).trim();
+    return path.startsWith("/") ? path : "";
+  } catch {
+    return "";
+  }
+}
+
 /** A folder of links to the real agent CLIs, used in place of the fakes. */
 function realAgentDir() {
   const dir = mkdtempSync(join(tmpdir(), "monocode-real-agents-"));
   for (const name of REAL_AGENT_NAMES) {
-    let target = "";
-    try {
-      target = execFileSync("/bin/zsh", ["-lc", `command -v ${name}`], { encoding: "utf8" }).trim();
-    } catch {
-      continue;
+    const target = commandPath(name);
+    if (target) {
+      symlinkSync(target, join(dir, name));
     }
-    if (target.startsWith("/")) symlinkSync(target, join(dir, name));
   }
   return dir;
 }

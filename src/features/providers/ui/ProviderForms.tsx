@@ -513,6 +513,7 @@ export function EndpointForm({
       await api.saveEndpoint(
         { id, name: shown, url: at, models: chosen },
         key.trim() ? key : undefined,
+        endpoint,
       );
       onSaved(id);
     });

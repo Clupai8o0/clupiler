@@ -1,6 +1,7 @@
 {
   "name": "model-providers",
   "timeoutMs": 420000,
+  "realOpenCode": true,
   "project": { "git": true, "files": { "a.txt": "one\n" } },
   "env": {
     "XDG_DATA_HOME": "{{project}}-oc/data",
@@ -47,7 +48,7 @@
     { "do": "click", "selector": "form[aria-label=\"Add your own server\"] button[type=\"submit\"]" },
     { "do": "waitFor", "selector": "button[aria-label=\"Remove Smoke box\"]", "timeout": 30000 },
     { "do": "waitFor", "text": "http://127.0.0.1:18797/v1 · 2 models", "timeout": 30000 },
-    { "do": "scroll", "selector": "#connected-providers", "to": "top" },
+    { "do": "scroll", "selector": "[data-setting-id=\"connected-providers\"]", "to": "top" },
     { "do": "snapshot", "name": "04-connected" },
 
     { "do": "press", "key": "Escape" },

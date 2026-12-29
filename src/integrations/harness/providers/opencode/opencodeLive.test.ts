@@ -267,6 +267,23 @@ it("starts a fresh 1.x server, and keeps the chat, once a provider was added", a
   expect(spawnChild).toHaveBeenCalledTimes(2);
 });
 
+it("starts a fresh 1.x server once the store can be read, when it could not at the start", async () => {
+  const next = async () => {
+    harnessHttp.mockClear();
+    const { done } = await startTurn([]);
+    idle();
+    await done;
+  };
+  stamp = undefined;
+  await next();
+  await next();
+  expect(spawnChild).toHaveBeenCalledOnce();
+  stamp = "first";
+  await next();
+  await next();
+  expect(spawnChild).toHaveBeenCalledTimes(2);
+});
+
 it("ends a 1.x turn on session.status, not the deprecated session.idle", async () => {
   const events: HarnessEvent[] = [];
   const { done } = await startTurn(events);

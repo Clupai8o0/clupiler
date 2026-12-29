@@ -1,4 +1,5 @@
 import { ask } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   useCallback,
   useEffect,
@@ -8,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  CLI,
   getHarnessAvailabilitySnapshot,
   harnessUnavailableHint,
   isHarnessAvailable,
@@ -170,14 +172,23 @@ export function ModelProvidersPage({
               ? `OpenCode is a free agent that can run models from almost any provider. ${harnessUnavailableHint("opencode")}`
               : page.error}
           </p>
-          <SecondaryButton
-            onClick={() => {
-              void probeHarnessAvailability({ force: true });
-              setTries((count) => count + 1);
-            }}
-          >
-            Try again
-          </SecondaryButton>
+          <div className="flex items-center gap-2">
+            {missing ? (
+              <SecondaryButton
+                onClick={() => void openUrl(CLI.opencode.page).catch(() => undefined)}
+              >
+                Get OpenCode
+              </SecondaryButton>
+            ) : null}
+            <SecondaryButton
+              onClick={() => {
+                void probeHarnessAvailability({ force: true });
+                setTries((count) => count + 1);
+              }}
+            >
+              Try again
+            </SecondaryButton>
+          </div>
         </div>
       </Group>
     );
@@ -425,12 +436,16 @@ function Providers({
         onAdd={(app, models, existing) =>
           act(app.id, async () => {
             const id = existing?.id ?? endpointId(app.id, taken);
-            await api.saveEndpoint({
-              id,
-              name: existing?.name ?? app.name,
-              url: existing?.url ?? app.url,
-              models,
-            });
+            await api.saveEndpoint(
+              {
+                id,
+                name: existing?.name ?? app.name,
+                url: existing?.url ?? app.url,
+                models,
+              },
+              undefined,
+              existing,
+            );
             await added(id);
           })
         }

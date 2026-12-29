@@ -1199,6 +1199,9 @@ describe("model picker", () => {
     // Focus stays on the first row while arrows move the highlight.
     options[0].focus();
     keyDown(options[0], "ArrowDown");
+    // A long list drops that row once it scrolls away, so the search box keeps the keys.
+    expect(document.activeElement?.tagName).toBe("INPUT");
+    options[0].focus();
     keyDown(options[0], "Enter");
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith("cursor", "cursor:second");

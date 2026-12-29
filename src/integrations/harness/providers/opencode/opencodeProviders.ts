@@ -8,12 +8,15 @@ import {
   readOpenCodeConfig,
   resolveOpenCodeBinary,
   spawnChild,
+  unwatchChild,
   watchChild,
   writeOpenCodeConfig,
+  type OpenCodeConfigFiles,
 } from "../../core/child";
 import {
   readEndpoints,
   removeEndpointEdit,
+  sameEndpoint,
   saveEndpointEdit,
   type ConfigEdit,
   type OwnEndpoint,
@@ -34,6 +37,8 @@ import { resolveOpenCodeV2Service } from "./opencodeService";
  * keeps, logs or returns one. */
 
 const CHILD_ID = "monocode-opencode-providers";
+let opened = 0;
+const PAGE_CLOSED = "The Providers page was closed.";
 const SERVER_START_TIMEOUT_MS = 30_000;
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 const SETTLE_TIMEOUT_MS = 6_000;
@@ -289,6 +294,10 @@ type Server = { url: string; password?: string };
 export class OpenCodeProviders {
   private server: Promise<Server> | null = null;
   private closed = false;
+  /** The servers as this page last saved them, for a second try after a failed key. */
+  private readonly written = new Map<string, OwnEndpoint>();
+  /** Its own name, so an old page that is still closing can't stop a new page's server. */
+  private readonly childId = `${CHILD_ID}-${(opened += 1)}`;
 
   private constructor(
     readonly generation: OpenCodeApiGeneration,
@@ -457,35 +466,52 @@ export class OpenCodeProviders {
     return readEndpoints(await readOpenCodeConfig());
   }
 
-  /** `key` undefined keeps the stored one, "" removes it. */
-  async saveEndpoint(endpoint: OwnEndpoint, key?: string): Promise<void> {
-    await this.edit((files) => saveEndpointEdit(files, endpoint));
-    if (key !== undefined) {
-      await this.forgetKey(endpoint.id);
-      const secret = key.trim();
-      if (secret && this.generation === "v2") {
-        // A custom endpoint is not one of version 2's integrations, so its key
-        // goes in as a plain credential.
-        await this.call(
-          "POST",
-          "/api/credential",
-          {
-            integrationID: endpoint.id,
-            label: endpoint.name,
-            value: { type: "key", key: secret },
-            activate: true,
-          },
-          secret,
-        );
-      } else if (secret) {
-        await this.storeV1Key(endpoint.id, secret);
+  /** `key` undefined keeps the stored one, "" removes it. `before` is the
+   * server as the form opened it, none for a new one. */
+  async saveEndpoint(endpoint: OwnEndpoint, key?: string, before?: OwnEndpoint): Promise<void> {
+    const secret = key?.trim();
+    const change = (files: OpenCodeConfigFiles) => {
+      const now = readEndpoints(files).find((item) => item.id === endpoint.id);
+      const known = [before, endpoint, this.written.get(endpoint.id)];
+      if (now && !known.some((item) => sameEndpoint(now, item))) {
+        throw new Error(`${now.name} was changed somewhere else. Close this and open it again.`);
       }
+      return saveEndpointEdit(files, endpoint);
+    };
+    if (secret === "" || (secret && before && before.url !== endpoint.url)) {
+      // Refused before the key goes, not after. A key never meets an address it wasn't meant for.
+      change(await readOpenCodeConfig());
+      await this.forgetKey(endpoint.id);
+    }
+    await this.edit(change);
+    this.written.set(endpoint.id, endpoint);
+    if (secret && this.generation === "v2") {
+      const old = await this.credentialIds(endpoint.id);
+      // A custom endpoint is not one of version 2's integrations, so its key
+      // goes in as a plain credential.
+      await this.call(
+        "POST",
+        "/api/credential",
+        {
+          integrationID: endpoint.id,
+          label: endpoint.name,
+          value: { type: "key", key: secret },
+          activate: true,
+        },
+        secret,
+      );
+      await this.forgetCredentials(old);
+    } else if (secret) {
+      await this.storeV1Key(endpoint.id, secret);
     }
     await this.settle(endpoint.id, true);
   }
 
   async removeEndpoint(id: string): Promise<void> {
-    await this.edit((files) => removeEndpointEdit(files, id));
+    // Both settings files can hold it, and the one left would bring it back.
+    while (await this.edit((files) => removeEndpointEdit(files, id))) {
+      continue;
+    }
     await this.forgetKey(id);
     await this.settle(id, false);
   }
@@ -504,30 +530,40 @@ export class OpenCodeProviders {
       await this.call("DELETE", `/auth/${encodeURIComponent(id)}`);
       return;
     }
+    await this.forgetCredentials(await this.credentialIds(id));
+  }
+
+  /** OpenCode 2's names for the keys it holds for one provider. */
+  private async credentialIds(id: string): Promise<string[]> {
     // This reply carries every stored key, so only the ids are read.
     const stored = await this.pick("/api/credential", ["data", "id", "integrationID"]);
-    for (const value of Array.isArray(stored) ? stored : []) {
+    return (Array.isArray(stored) ? stored : []).flatMap((value) => {
       const credential = asRecord(value);
       const credentialId = stringField(credential, "id");
-      if (credentialId && stringField(credential, "integrationID") === id) {
-        await this.call("DELETE", `/api/credential/${encodeURIComponent(credentialId)}`);
-      }
+      return credentialId && stringField(credential, "integrationID") === id ? [credentialId] : [];
+    });
+  }
+
+  private async forgetCredentials(ids: string[]): Promise<void> {
+    for (const id of ids) {
+      await this.call("DELETE", `/api/credential/${encodeURIComponent(id)}`);
     }
   }
 
+  /** False when there was nothing to change. */
   private async edit(
-    change: (files: Awaited<ReturnType<typeof readOpenCodeConfig>>) => ConfigEdit | null,
-  ): Promise<void> {
+    change: (files: OpenCodeConfigFiles) => ConfigEdit | null,
+  ): Promise<boolean> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const next = change(await readOpenCodeConfig());
       if (!next) {
-        return;
+        return false;
       }
       if (await writeOpenCodeConfig(next.file, next.expected, next.text)) {
         // Version 1 reads this file only when it starts; the next call starts
         // a fresh one. Version 2 watches it.
         await this.stopServer();
-        return;
+        return true;
       }
     }
     throw new Error("Another program is changing your OpenCode settings. Try again in a moment.");
@@ -593,7 +629,7 @@ export class OpenCodeProviders {
 
   private ready(): Promise<Server> {
     if (this.closed) {
-      return Promise.reject(new Error("The Providers page was closed."));
+      return Promise.reject(new Error(PAGE_CLOSED));
     }
     if (!this.server) {
       const starting =
@@ -617,7 +653,7 @@ export class OpenCodeProviders {
       url = parseServerUrlFromOutput(line) ?? url;
     };
     watchChild(
-      CHILD_ID,
+      this.childId,
       read,
       () => {
         exited = true;
@@ -626,8 +662,12 @@ export class OpenCodeProviders {
       read,
     );
     const port = await freeHarnessPort();
+    if (this.closed) {
+      unwatchChild(this.childId);
+      throw new Error(PAGE_CLOSED);
+    }
     await spawnChild(
-      CHILD_ID,
+      this.childId,
       this.path,
       ["serve", "--hostname=127.0.0.1", `--port=${port}`],
       this.cwd,
@@ -639,7 +679,7 @@ export class OpenCodeProviders {
       await wait(50);
     }
     if (!url || this.closed) {
-      await killChild(CHILD_ID).catch(() => undefined);
+      await killChild(this.childId).catch(() => undefined);
       throw new Error("OpenCode didn't start. Open it once in a terminal to see why.");
     }
     return { url: url.replace(/\/+$/, "") };
@@ -649,7 +689,7 @@ export class OpenCodeProviders {
     const started = this.server;
     this.server = null;
     if (started && this.generation === "v1") {
-      await killChild(CHILD_ID).catch(() => undefined);
+      await killChild(this.childId).catch(() => undefined);
     }
   }
 }

@@ -1928,6 +1928,8 @@ function ModelFlyout({
         }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
+          // A long list drops the rows that scroll away, and the keys would go with a focused one.
+          searchRef.current?.focus();
           const direction = event.key === "ArrowDown" ? 1 : -1;
           onActive(
             Math.min(models.length - 1, Math.max(0, active + direction)),

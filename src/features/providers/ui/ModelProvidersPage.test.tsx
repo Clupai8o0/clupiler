@@ -24,10 +24,13 @@ vi.mock("../../../integrations/harness/providers/opencode/opencodeCatalog", () =
   reloadOpenCodeCatalog: vi.fn(async () => {}),
   dropOpenCodeProviderModels: vi.fn(),
 }));
+const installed = vi.hoisted(() => ({ opencode: true }));
 vi.mock("../../../integrations/harness/core/availability", () => ({
+  CLI: { opencode: { page: "https://opencode.ai" } },
+  harnessUnavailableHint: () => "OpenCode CLI not found.",
   getHarnessAvailabilitySnapshot: () => 0,
   subscribeHarnessAvailability: () => () => {},
-  isHarnessAvailable: () => true,
+  isHarnessAvailable: () => installed.opencode,
   probeHarnessAvailability: async () => {},
 }));
 vi.mock("../../sessions/model/models", () => ({
@@ -359,7 +362,7 @@ describe("own server", () => {
     expect(input("API key").value).toBe("");
     type(input("Name"), "Workshop");
     await click("Save");
-    expect(api.saveEndpoint).toHaveBeenCalledWith({ ...lab, name: "Workshop" }, undefined);
+    expect(api.saveEndpoint).toHaveBeenCalledWith({ ...lab, name: "Workshop" }, undefined, lab);
   });
 
   it("requires fresh consent for both actions before sending a key over public HTTP", async () => {
@@ -413,7 +416,7 @@ describe("local apps", () => {
       { ...endpoint, id: "home", name: "Home", url: "http://localhost:11434/v1" },
     ]);
     await click("Add Ollama");
-    expect(api.saveEndpoint).toHaveBeenCalledWith(endpoint);
+    expect(api.saveEndpoint).toHaveBeenCalledWith(endpoint, undefined, undefined);
     expect(local.textContent).toMatch(/Ollama\s*Added/);
     expect(findButton("Add Ollama")).toBeUndefined();
   });
@@ -478,6 +481,21 @@ describe("opening and closing the page", () => {
     expect(api.close).not.toHaveBeenCalled();
     act(() => root.render(null));
     expect(api.close).toHaveBeenCalledOnce();
+  });
+
+  it("says what OpenCode is and where to get it when it isn't installed", async () => {
+    installed.opencode = false;
+    try {
+      open.mockRejectedValueOnce(new Error("spawn failed"));
+      await render();
+      expect(container.textContent).toContain("OpenCode is a free agent");
+      expect(container.textContent).not.toContain("spawn failed");
+      vi.mocked(openUrl).mockResolvedValue(undefined);
+      await click("Get OpenCode");
+      expect(openUrl).toHaveBeenCalledWith("https://opencode.ai");
+    } finally {
+      installed.opencode = true;
+    }
   });
 
   it("closes an API that arrives after unmount without querying providers", async () => {

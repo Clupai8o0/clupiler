@@ -41,6 +41,8 @@ const empty = { status: 204, body: "" };
 class FakeOpenCode {
   files: OpenCodeConfigFiles = { json: '{"theme":"dark"}', jsonc: null };
   keys = new Map<string, string>();
+  /** Version 2 gives every stored key a name of its own. */
+  names = new Map<string, string>();
   env = false;
   needsAuth = false;
   url = "https://github.com/login/device";
@@ -64,7 +66,12 @@ class FakeOpenCode {
   }
 
   settings() {
-    return Object.keys(JSON.parse(this.files.json ?? "{}").provider ?? {});
+    return [this.files.json, this.files.jsonc].flatMap((text) =>
+      Object.keys(JSON.parse(text ?? "{}").provider ?? {}));
+  }
+
+  credential(id: string) {
+    return this.names.get(id) ?? "cred_" + id;
   }
 
   live() {
@@ -87,7 +94,7 @@ class FakeOpenCode {
     }
     if (this.v2 && path === "/api/credential") {
       const credentials = Array.from(this.keys, ([integrationID, key]) => ({
-        id: "cred_" + integrationID, integrationID, value: { type: "key", key },
+        id: this.credential(integrationID), integrationID, value: { type: "key", key },
       }));
       return this.reply(credentials, 200, keep);
     }
@@ -103,7 +110,7 @@ class FakeOpenCode {
         : [{ type: "key", label: "API key" }, { type: "env", names: env }],
       connections: [
         ...(this.keys.has(id) ? [{
-          type: "credential", id: "cred_" + id, label: "x", method: id === copilot ? "oauth" : "key",
+          type: "credential", id: this.credential(id), label: "x", method: id === copilot ? "oauth" : "key",
           status: this.needsAuth ? { status: "needs_auth" } : undefined,
         }] : []),
         ...(this.env && id === "groq" ? [{ type: "env", name: env[0] }] : []),
@@ -140,11 +147,16 @@ class FakeOpenCode {
       return this.v2 ? empty : this.reply(true);
     }
     if (route === "POST /api/credential") {
+      if (data.value.key === "bad-key") {
+        return this.reply({ message: "Rejected" }, 400);
+      }
       this.keys.set(data.integrationID, data.value.key);
+      this.names.set(data.integrationID, `cred_${data.integrationID}_${this.names.size + 1}_${data.value.key}`);
       return empty;
     }
-    if (route.startsWith("DELETE /auth/") || route.startsWith("DELETE /api/credential/cred_")) {
-      this.keys.delete(path.slice(this.v2 ? "/api/credential/cred_".length : "/auth/".length));
+    if (route.startsWith("DELETE /auth/") || route.startsWith("DELETE /api/credential/")) {
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      this.keys.delete(this.v2 ? [...this.keys.keys()].find((id) => this.credential(id) === name) ?? "" : name);
       return this.v2 ? empty : this.reply(true);
     }
     if (route === "POST /provider/github-copilot/oauth/authorize") {
@@ -203,17 +215,20 @@ const writeOpenCodeConfig = vi.fn<Child["writeOpenCodeConfig"]>(async (file, exp
   return true;
 });
 
+const freeHarnessPort = vi.fn(async () => 4096);
+
 vi.mock("../../../../platform/tauri/fs", () => ({ homeDir: async () => "/home/test" }));
 vi.mock("./opencodeService", () => ({ resolveOpenCodeV2Service: async () => service }));
 vi.mock("../../core/child", () => ({
   execChild: async () => server.v2 ? "opencode 2.0.15" : "opencode 1.14.19",
-  freeHarnessPort: async () => 4096,
+  freeHarnessPort,
   harnessHttp,
   harnessHttpPick,
   killChild,
   readOpenCodeConfig: async () => ({ ...server.files }),
   resolveOpenCodeBinary: async () => ({ path: "/fake/opencode" }),
   spawnChild,
+  unwatchChild: () => {},
   watchChild: (_id: string, stdout: (line: string) => void) => {
     server.stdout = stdout;
   },
@@ -438,6 +453,91 @@ describe.each(["v1", "v2"])("OpenCode %s providers", (version) => {
     expect((await page.list()).map((item) => item.id)).not.toContain("lab");
     expect([...server.keys]).toEqual([["groq", "keep-me"]]);
     expect(JSON.parse(server.files.json!)).toEqual({ theme: "dark" });
+  });
+
+  it("drops the old key before a changed address is written, and keeps it while the address stays", async () => {
+    await page.list();
+    await page.saveEndpoint(endpoint, "old-key");
+    const moved = { ...endpoint, url: "http://other.local/v1" };
+    const held: (string | undefined)[] = [];
+    writeOpenCodeConfig.mockImplementationOnce(async (file, _expected, text) => {
+      held.push(server.keys.get("lab"));
+      server.files[file] = text;
+      return true;
+    });
+    await page.saveEndpoint(moved, "new-key", endpoint);
+    expect(held).toEqual([undefined]);
+    expect(server.keys.get("lab")).toBe("new-key");
+
+    await expect(page.saveEndpoint(moved, "bad-key", moved)).rejects.toThrow("Rejected");
+    expect(server.keys.get("lab")).toBe("new-key");
+    await page.saveEndpoint(moved, "newest-key", moved);
+    expect(server.keys.get("lab")).toBe("newest-key");
+  });
+
+  it("takes a second try from the same form after the key was refused", async () => {
+    await page.list();
+    await page.saveEndpoint(endpoint, "old-key");
+    const moved = { ...endpoint, url: "http://other.local/v1" };
+    await expect(page.saveEndpoint(moved, "bad-key", endpoint)).rejects.toThrow("Rejected");
+    const again = { ...moved, name: "Desk" };
+    await page.saveEndpoint(again, "good-key", endpoint);
+    expect(await page.endpoints()).toEqual([again]);
+    expect(server.keys.get("lab")).toBe("good-key");
+  });
+
+  it("refuses a form that is behind the settings file, and loses nothing", async () => {
+    await page.list();
+    await page.saveEndpoint(endpoint, "lab-key");
+    server.files.json = server.files.json!.replace("gpu.local", "elsewhere.local");
+    const files = { ...server.files };
+    const mine = { ...endpoint, url: "http://mine.local/v1" };
+    for (const key of [undefined, "", "new-key"]) {
+      await expect(page.saveEndpoint(mine, key, endpoint)).rejects.toThrow("Lab was changed somewhere else");
+    }
+    expect(server.files).toEqual(files);
+    expect(server.keys.get("lab")).toBe("lab-key");
+  });
+
+  it("changes the settings file that wins, and clears both on removal", async () => {
+    await page.list();
+    const holding = (baseURL: string) => JSON.stringify({
+      provider: { lab: { npm: "@ai-sdk/openai-compatible", name: "Lab", options: { baseURL }, models: { mini: {} } } },
+    });
+    server.files = { json: holding("http://old.local/v1"), jsonc: holding(endpoint.url) };
+    expect(await page.endpoints()).toEqual([endpoint]);
+    const moved = { ...endpoint, url: "http://other.local/v1" };
+    await page.saveEndpoint(moved, undefined, endpoint);
+    expect(await page.endpoints()).toEqual([moved]);
+    expect(server.files.json).toBe(holding("http://old.local/v1"));
+
+    await page.removeEndpoint("lab");
+    expect(await page.endpoints()).toEqual([]);
+    expect(server.settings()).toEqual([]);
+  });
+
+  it.runIf(!v2)("starts nothing when the page closes while it looks for a port", async () => {
+    let found: ((port: number) => void) | undefined;
+    freeHarnessPort.mockImplementationOnce(() => new Promise<number>((resolve) => {
+      found = resolve;
+    }));
+    const listed = expect(page.list()).rejects.toThrow("closed");
+    await vi.waitFor(() => expect(found).toBeDefined());
+    const closing = page.close();
+    found!(4096);
+    await closing;
+    await listed;
+    expect(spawnChild).not.toHaveBeenCalled();
+  });
+
+  it.runIf(!v2)("gives each page a server of its own name", async () => {
+    await page.list();
+    await page.close();
+    page = await OpenCodeProviders.open();
+    await page.list();
+    const [first, second] = spawnChild.mock.calls.map(([id]) => id);
+    expect(second).not.toBe(first);
+    expect(server.child).toBe(second);
   });
 
   it("keeps concurrent settings changes on retry and restarts only its own server", async () => {

@@ -102,6 +102,10 @@ export function readEndpoints(files: OpenCodeConfigFiles): OwnEndpoint[] {
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+export function sameEndpoint(a: OwnEndpoint, b: OwnEndpoint | undefined): boolean {
+  return !!b && a.name === b.name && a.url === b.url && a.models.join("\n") === b.models.join("\n");
+}
+
 /** A short id from the name, never one that is already in use. */
 export function endpointId(name: string, taken: Iterable<string>): string {
   const used = new Set(taken);
@@ -136,10 +140,11 @@ function refuse(text: string): never {
 }
 
 /** The file to change: the one already holding the entry, else one that can
- * be rewritten without losing a comment, else one that doesn't exist yet. */
+ * be rewritten without losing a comment, else one that doesn't exist yet.
+ * When both hold it, opencode.jsonc is the one OpenCode goes by. */
 function fileFor(files: OpenCodeConfigFiles, id: string): keyof OpenCodeConfigFiles {
   const order = ["json", "jsonc"] as const;
-  const owner = order.find((file) => holds(files[file], id));
+  const owner = (["jsonc", "json"] as const).find((file) => holds(files[file], id));
   if (owner) {
     if (!parseStrict(files[owner]!)) {
       refuse(files[owner]!);

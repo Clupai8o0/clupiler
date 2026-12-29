@@ -393,9 +393,10 @@ export function bindOpenCodeSession(
 /** OpenCode 1 reads keys and settings once, when its server starts, so a
  * provider added since then needs a new one. OpenCode 2 keeps up by itself. */
 async function hasNewProviders(live: Live): Promise<boolean> {
-  if (!live.stamp || live.activeTurn) {
+  if (live.client.generation !== "v1" || live.activeTurn) {
     return false;
   }
+  // Without a stamp from its start there is no telling what this server read, so the first one we get restarts it.
   const stamp = await openCodeStamp();
   return stamp !== undefined && stamp !== live.stamp && !live.activeTurn;
 }
