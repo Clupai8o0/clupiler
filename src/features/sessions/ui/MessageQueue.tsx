@@ -46,6 +46,7 @@ export function MessageQueue({
   status,
   onDelete,
   onEdit,
+  onEditLost,
   onEditingChange,
   onSteer,
   onMove,
@@ -57,7 +58,10 @@ export function MessageQueue({
   messages: QueuedMessage[];
   status?: MessageQueueStatus;
   onDelete?: (messageId: string) => void;
-  onEdit?: (messageId: string, text: string) => void;
+  /** Answers false when the message had already gone out. */
+  onEdit?: (messageId: string, text: string) => void | Promise<boolean>;
+  /** An edit whose message left the queue first, so its words aren't lost. */
+  onEditLost?: (text: string) => void;
   onEditingChange?: (messageId?: string) => void;
   onSteer?: (messageId: string) => void;
   /** Move a message to a new position (0 sends first). */
@@ -80,6 +84,21 @@ export function MessageQueue({
       if (editingIdRef.current) onEditingChangeRef.current?.();
     };
   }, []);
+  const editedFrom = useRef({ text: "", sessionId });
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const editGone = !!editingId && !messages.some((message) => message.id === editingId);
+  useEffect(() => {
+    if (!editGone) return;
+    const from = editedFrom.current;
+    setEditingId(undefined);
+    setEditDraft("");
+    onEditingChangeRef.current?.();
+    if (editDraft.trim() && editDraft !== from.text && from.sessionId === sessionIdRef.current) {
+      // After this commit's effects: the composer restores its own draft in one.
+      queueMicrotask(() => onEditLost?.(editDraft));
+    }
+  }, [editGone]);
   if (messages.length === 0) return null;
   const paused = status === "paused";
   const failed = messages.some((message) => message.error);
@@ -87,6 +106,7 @@ export function MessageQueue({
   const startEdit = (message: QueuedMessage) => {
     setEditingId(message.id);
     setEditDraft(message.text);
+    editedFrom.current = { text: message.text, sessionId };
     onEditingChange?.(message.id);
   };
   const cancelEdit = () => {
@@ -96,7 +116,11 @@ export function MessageQueue({
   };
   const saveEdit = (message: QueuedMessage) => {
     if (!editDraft.trim() && message.attachments.length === 0) return;
-    onEdit?.(message.id, editDraft);
+    void Promise.resolve(onEdit?.(message.id, editDraft)).then((saved) => {
+      if (saved === false && editDraft !== message.text && sessionIdRef.current === sessionId) {
+        onEditLost?.(editDraft);
+      }
+    });
     setEditingId(undefined);
     setEditDraft("");
   };

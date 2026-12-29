@@ -11,6 +11,8 @@ import type {
   PlanBuildTarget,
 } from "../../sessions/model/session";
 import { uploadRemoteAttachments } from "../model/remoteAttachments";
+import { queuedHead } from "../../sessions/model/messageQueue";
+import { loadFollowUpBehavior } from "../../settings/model/settings";
 import { endOnboarding } from "../../onboarding/model/onboarding";
 import { temporaryWorktreeBranchName } from "../../source-control/model/worktrees";
 import type { AgentModel } from "../../sessions/model/models";
@@ -315,6 +317,8 @@ function ConnectedRemoteSession({
       | "draftBlockId"
     > & {
       sessionId: string;
+      /** The host revision that recorded it, once accepted. */
+      revision?: number;
     }
   >();
   // A first message waits here while its session is created on the host.
@@ -368,18 +372,20 @@ function ConnectedRemoteSession({
     online,
   );
   const activeSessionId = hostSession?.id ?? sessionId;
-  const hasHostBlock = (commandId: string) =>
-    !!hostSession?.blocks.some((block) => block.id === commandId);
+  // A message sent during a turn is on the host as a waiting message.
+  const onHost = (commandId: string) =>
+    !!hostSession?.blocks.some((block) => block.id === commandId) ||
+    !!hostSession?.queuedMessages?.some((message) => message.id === commandId);
   const unseenActive =
     !!unseenSend &&
     unseenSend.sessionId === activeSessionId &&
-    !hasHostBlock(unseenSend.commandId);
+    !onHost(unseenSend.commandId);
   const startingActive =
-    !!starting && !starting.failed && !hasHostBlock(starting.commandId);
+    !!starting && !starting.failed && !onHost(starting.commandId);
   const pendingSendActive =
     (pending?.type === "send" || pending?.type === "compact") &&
     pending.sessionId === activeSessionId &&
-    !hasHostBlock(pending.commandId);
+    !onHost(pending.commandId);
   const busy =
     !!hostSession?.busy || unseenActive || (startingActive && !starting?.draft) || pendingSendActive;
   // An older host has no push; it is read faster while this turn runs.
@@ -393,7 +399,7 @@ function ConnectedRemoteSession({
   // the transcript never drops it for a moment in between. A turn whose first
   // try failed but whose resend reached the host is done too.
   useEffect(() => {
-    if (starting && hasHostBlock(starting.commandId))
+    if (starting && onHost(starting.commandId))
       setStarting(undefined);
   }, [hostSession, starting]);
   // A draft being removed leaves the transcript at once, as it does locally,
@@ -407,14 +413,21 @@ function ConnectedRemoteSession({
       setRemovingDraft(undefined);
   }, [hostSession, removingDraft]);
   useEffect(() => {
+    // A waiting message can be removed on another device before this tab ever
+    // shows it, so the revision that recorded it counts as seen too.
     if (
       unseenSend &&
       hostSession?.id === unseenSend.sessionId &&
-      hostSession.blocks.some((block) => block.id === unseenSend.commandId)
-    )
+      (onHost(unseenSend.commandId) ||
+        (unseenSend.revision !== undefined && snapshot!.revision >= unseenSend.revision))
+    ) {
       setUnseenSend((current) =>
         current?.commandId === unseenSend.commandId ? undefined : current,
       );
+      setStarting((current) =>
+        current?.commandId === unseenSend.commandId ? undefined : current,
+      );
+    }
   }, [hostSession, unseenSend]);
 
   useEffect(() => {
@@ -728,6 +741,9 @@ function ConnectedRemoteSession({
     turnModel: selectedTurnModel(),
   });
 
+  // A message meant for the running turn: once the host has it, also when that
+  // took a resend, it is handed over instead of waiting.
+  const steerOnReceipt = useRef<string>(undefined);
   const run = async (
     command: HostCommand,
     optimistic?: OptimisticTurn,
@@ -767,6 +783,11 @@ function ConnectedRemoteSession({
         command,
       );
       if (command.type === "send") endOnboarding("finished");
+      setUnseenSend((current) =>
+        current?.commandId === command.commandId
+          ? { ...current, revision: receipt.revision }
+          : current,
+      );
       if (command.type === "create") {
         const next = pendingRemoteFollowup(project.key, machine.environmentId, command.commandId);
         if (next && next.type !== "create")
@@ -780,6 +801,11 @@ function ConnectedRemoteSession({
         command.commandId,
       );
       if (!alive.current || version !== bindingVersion.current) return receipt;
+      // It may already have gone out, if the turn has just ended.
+      if (steerOnReceipt.current === command.commandId) {
+        steerOnReceipt.current = undefined;
+        void changeQueue({ type: "sendQueued", messageId: command.commandId }, true);
+      }
       if (command.type === "draft") {
         // Accepted drafts are actionable before the next snapshot arrives.
         setSnapshot((current) => ({
@@ -847,6 +873,50 @@ function ConnectedRemoteSession({
       sendingRef.current = false;
       if (alive.current) setSending(false);
     }
+  };
+
+  const canQueue = !!descriptor?.capabilities.includes("sessions.queue");
+  // Changes to waiting messages go one at a time, beside `run`: they are never
+  // kept for a resend, so they can't hold up the next message.
+  const queueChain = useRef<Promise<unknown>>(Promise.resolve());
+  const [changingMessage, setChangingMessage] = useState<string>();
+  const changeQueue = (
+    change:
+      | { type: "sendQueued" | "moveQueued" | "removeQueued"; messageId: string }
+      | { type: "editQueued"; messageId: string; text: string },
+    quiet = false,
+  ): Promise<boolean> => {
+    if (!hostSession || movedTo || !online) return Promise.resolve(false);
+    const edits = change.type === "editQueued" || change.type === "removeQueued";
+    if (!descriptor?.capabilities.includes(edits ? "sessions.queueEdit" : "sessions.queue")) {
+      setError(`Update Clupiler on ${machine.name} to change waiting messages.`);
+      return Promise.resolve(false);
+    }
+    const version = bindingVersion.current;
+    const current = () => alive.current && version === bindingVersion.current;
+    const id = hostSession.id;
+    const result = queueChain.current.then(async () => {
+      if (current()) setChangingMessage(change.messageId);
+      try {
+        await remoteRequest<CommandReceipt>(machine.id, "commands.dispatch", {
+          ...change,
+          commandId: crypto.randomUUID(),
+          sessionId: id,
+        } satisfies HostCommand);
+        return true;
+      } catch (reason) {
+        const message = String(reason).replace(/^Error: /, "").replace(/^Host rejected request: /, "");
+        // Removing a message that has just left the queue is no failure to report.
+        const gone = change.type === "removeQueued" && /already sent or removed/.test(message);
+        if (current() && !quiet && !gone) setError(message);
+        return false;
+      } finally {
+        if (alive.current) setChangingMessage(undefined);
+        if (current()) setRefresh((value) => value + 1);
+      }
+    });
+    queueChain.current = result;
+    return result;
   };
 
   // A conversation that was only a draft goes with it, as a local one does,
@@ -1073,7 +1143,11 @@ function ConnectedRemoteSession({
       sending ||
       preparingRef.current ||
       pending ||
-      busy ||
+      // The host queues a message sent during a turn it already shows. A draft
+      // or an approved plan starts a turn of its own.
+      (busy &&
+        (!hostSession?.busy || unseenActive || startingActive || asDraft ||
+          !!options?.draftBlockId || !!planBlockId)) ||
       (!text.trim() && !attachments.length)
     )
       return false;
@@ -1094,6 +1168,13 @@ function ConnectedRemoteSession({
       options?.draftBlockId,
       planBlockId,
     );
+    if (hostSession?.busy && changes) {
+      setError("Your model or permission change applies when this turn ends. Send this after that.");
+      return false;
+    }
+    // The host puts it in the queue first, then hands it to the running turn.
+    steerOnReceipt.current = hostSession?.busy && canQueue && intent === "default" &&
+      loadFollowUpBehavior() === "steer" ? turn.commandId : undefined;
     preparingRef.current = true;
     setStarting(turn);
     if (!hostSession) {
@@ -1226,6 +1307,10 @@ function ConnectedRemoteSession({
               turnModel: starting.turnModel,
             }
           : undefined;
+  // During a turn the host already shows, the next message waits in the queue.
+  const waiting = unconfirmed && !unconfirmed.draft && hostSession?.busy
+    ? unconfirmed
+    : undefined;
   const session: Session = {
     ...(hostSession ?? {
       title: shell.title,
@@ -1245,7 +1330,16 @@ function ConnectedRemoteSession({
     modelSettings: configuration.settings,
     runtimeMode: configuration.mode,
     busy,
-    blocks: unconfirmed ? [...blocks, unconfirmed] : blocks,
+    blocks: unconfirmed && !waiting ? [...blocks, unconfirmed] : blocks,
+    ...(waiting && {
+      queuedMessages: [
+        ...(hostSession?.queuedMessages ?? []),
+        { id: waiting.id, text: waiting.text, attachments: waiting.attachments ?? [] },
+      ],
+    }),
+    // Its buttons wait until the host has it, or has answered the last change.
+    sendingQueuedMessageId: waiting?.id ?? changingMessage ??
+      (hostSession ? snapshot?.unconfirmedSteers?.[0] : undefined),
   };
 
   const catalogProblem = catalog?.errors[configuration.harness] ?? catalogError;
@@ -1533,11 +1627,18 @@ function ConnectedRemoteSession({
       return true;
     },
     onPlaceSessionInFolder: noop,
-    onDeleteQueuedMessage: noop,
-    onEditQueuedMessage: noop,
+    onDeleteQueuedMessage: (_, messageId) => void changeQueue({ type: "removeQueued", messageId }),
+    onEditQueuedMessage: (_, messageId, text) => changeQueue({ type: "editQueued", messageId, text }),
+    // The host doesn't hold a message while it is edited here. If it goes out
+    // first, the queue hands the edit to the composer.
     onQueuedMessageEditingChange: noop,
-    onSteerQueuedMessage: noop,
-    onResumeQueue: noop,
+    onSteerQueuedMessage: (_, messageId) => void changeQueue({ type: "sendQueued", messageId }),
+    onMoveQueuedMessage: (_, messageId) => void changeQueue({ type: "moveQueued", messageId }),
+    // The next message goes out now; the rest follow once its turn ends well.
+    onResumeQueue: () => {
+      const next = hostSession && (queuedHead(hostSession) ?? hostSession.queuedMessages?.[0]);
+      if (next && !busy) void changeQueue({ type: "sendQueued", messageId: next.id });
+    },
     onUsageLimitResume: noop,
     onUsageLimitResumeAtReset: noop,
     onUsageLimitDismiss: noop,

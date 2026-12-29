@@ -205,7 +205,7 @@ import {
   taggedMcpServers,
   type McpTag,
 } from "../model/mcpPicker";
-import { getComposerMcpTags, setComposerMcpTags } from "../model/draftCache";
+import { getComposerDraft, getComposerMcpTags, setComposerMcpTags } from "../model/draftCache";
 import { type McpConnection } from "../../settings/model/mcp";
 import {
   getCachedMcpSettings,
@@ -275,6 +275,7 @@ type Props = {
   lastTurnRecall?: LastTurnRecall | null;
   queuedMessages?: QueuedMessage[];
   queueStatus?: MessageQueueStatus;
+  sendingQueuedMessageId?: string;
   usageLimit?: UsageLimit;
   /** Slot 6: the limit notice's Hand off button. */
   usageLimitHandOff?: {
@@ -323,7 +324,7 @@ type Props = {
   onCompactContext?: () => boolean;
   onPlaceInFolder?: (target: SessionFolderTarget) => void;
   onDeleteQueuedMessage?: (messageId: string) => void;
-  onEditQueuedMessage?: (messageId: string, text: string) => void;
+  onEditQueuedMessage?: (messageId: string, text: string) => void | Promise<boolean>;
   onQueuedMessageEditingChange?: (messageId?: string) => void;
   onSteerQueuedMessage?: (messageId: string) => void;
   onMoveQueuedMessage?: (messageId: string, index: number) => void;
@@ -416,6 +417,7 @@ export function Composer({
   lastTurnRecall = null,
   queuedMessages = [],
   queueStatus,
+  sendingQueuedMessageId,
   usageLimit,
   usageLimitHandOff,
   accountPick,
@@ -2018,9 +2020,15 @@ export function Composer({
       <MessageQueue
         messages={queuedMessages}
         status={queueStatus}
+        sendingId={sendingQueuedMessageId}
         sessionId={sessionId}
         onDelete={onDeleteQueuedMessage}
         onEdit={onEditQueuedMessage}
+        onEditLost={(text) => {
+          // The pane may have closed while the edit was being saved.
+          const typed = ref.current?.value ?? (sessionId && getComposerDraft(sessionId)) ?? "";
+          restoreDraft(typed.trim() ? `${typed}\n\n${text}` : text, attachmentsRef.current);
+        }}
         onEditingChange={onQueuedMessageEditingChange}
         onSteer={onSteerQueuedMessage}
         onMove={onMoveQueuedMessage}

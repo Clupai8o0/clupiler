@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { getComposerDraft } from "../../sessions/model/draftCache";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import {
   SessionPane,
   type SessionPaneProps,
 } from "../../sessions/ui/SessionPane";
-import type { Block, Session } from "../../sessions/model/session";
+import type { Block, QueuedMessage, Session } from "../../sessions/model/session";
 import type { AgentModel } from "../../sessions/model/models";
 import { rememberRemoteProject } from "../model/remoteProjects";
 import { ONBOARDING_KEY, showOnboarding } from "../../onboarding/model/onboarding";
@@ -272,6 +273,19 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function changeQueue(update: (queue: QueuedMessage[]) => QueuedMessage[]) {
+  const queue = update(host!.session.queuedMessages ?? []);
+  host = {
+    ...host!,
+    revision: host!.revision + 1,
+    session: {
+      ...host!.session,
+      queuedMessages: queue.length ? queue : undefined,
+      queueStatus: queue.length ? "active" : undefined,
+    },
+  };
+}
+
 /** A minimal host engine: persists commands the way the real one does. */
 function dispatch(command: HostCommand) {
   commands.push(command);
@@ -304,6 +318,20 @@ function dispatch(command: HostCommand) {
         runtimeMode: command.runtimeMode,
       },
     };
+  } else if (host && command.type === "send" && host.session.busy) {
+    changeQueue((queue) => [...queue, { id: command.commandId, text: command.text, attachments: [] }]);
+  } else if (host && "messageId" in command) {
+    const { messageId } = command;
+    const waiting = host.session.queuedMessages?.find((row) => row.id === messageId);
+    if (!waiting) throw new Error("Host rejected request: This message was already sent or removed");
+    changeQueue((queue) => {
+      const rest = queue.filter((row) => row !== waiting);
+      if (command.type === "removeQueued") return rest;
+      if (command.type === "editQueued")
+        return queue.map((row) => row === waiting ? { ...row, text: command.text } : row);
+      const at = command.type === "sendQueued" ? 0 : Math.max(0, queue.indexOf(waiting) - 1);
+      return [...rest.slice(0, at), waiting, ...rest.slice(at)];
+    });
   } else if (host && command.type === "send") {
     host = {
       ...host,
@@ -405,7 +433,10 @@ async function type(text: string) {
 }
 async function send(text: string) {
   await type(text);
-  await act(async () => byLabel("Send")!.click());
+  // A waiting message has its own Send now.
+  const button = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Send"]')]
+    .find((item) => !item.closest("[data-message-queue-card]"))!;
+  await act(async () => button.click());
   await settle();
 }
 async function chooseEffort(label: string) {
@@ -1119,6 +1150,200 @@ it("holds a settings change during a running turn and applies it afterwards", as
       }),
     { timeout: 4_000 },
   );
+});
+
+/** A chat whose turn is running on the host, as one started on a phone. */
+async function renderRunning(queued: string[] = [], patch: Partial<Session> = {}) {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const answer = await original(command, input);
+    return (input as { method?: string } | undefined)?.method === "environment.describe"
+      ? { ...(answer as HostDescriptor), capabilities: [
+          ...(answer as HostDescriptor).capabilities, "sessions.queue", "sessions.queueEdit",
+        ] }
+      : answer;
+  });
+  await render();
+  await send("First");
+  host = {
+    ...host!,
+    revision: host!.revision + 1,
+    status: "running",
+    runId: "run",
+    session: {
+      ...host!.session,
+      busy: true,
+      ...(queued.length ? {
+        queuedMessages: queued.map((text) => ({ id: text, text, attachments: [] })),
+        queueStatus: "active" as const,
+      } : {}),
+      ...patch,
+    },
+  };
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render();
+  await vi.waitFor(() => expect(
+    container.querySelectorAll("[data-message-queue-card] button.text-left").length).toBe(queued.length));
+  commands = [];
+}
+const queueRows = () =>
+  [...container.querySelectorAll("[data-message-queue-card] button.text-left")].map((row) => row.textContent);
+const queueButton = (label: string, row = 0) =>
+  container.querySelectorAll<HTMLButtonElement>(`[data-message-queue-card] button[aria-label="${label}"]`)[row]!;
+async function click(button: HTMLButtonElement) {
+  await act(async () => button.click());
+  await settle();
+}
+async function editRow(text: string) {
+  await click(queueButton("Edit queued message"));
+  const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit queued message"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const composerText = () =>
+  container.querySelector<HTMLTextAreaElement>('textarea:not([aria-label="Edit queued message"])')!.value;
+
+it("queues messages sent while the host runs a turn", async () => {
+  await renderRunning();
+  let release!: () => void;
+  dispatchDelay = new Promise((resolve) => { release = resolve; });
+  await send("Next thing");
+  // It waits in the queue at once, not in the transcript.
+  expect(queueRows()).toEqual(["Next thing"]);
+  expect(queueButton("Remove queued message").disabled).toBe(true);
+  expect(transcriptItems("Next thing")).toHaveLength(0);
+  release();
+  dispatchDelay = undefined;
+  await settle();
+  expect(composerText()).toBe("");
+  expect(queueButton("Remove queued message").disabled).toBe(false);
+  await send("And another");
+  expect(commands).toMatchObject([
+    { type: "send", text: "Next thing", sessionId: "host-session" },
+    { type: "send", text: "And another", sessionId: "host-session" },
+  ]);
+  expect(queueRows()).toEqual(["Next thing", "And another"]);
+});
+
+it("hands the message to the running turn when follow-ups steer", async () => {
+  localStorage.setItem("monocode.followUpBehavior", "steer");
+  await renderRunning(["Waiting"]);
+  await send("Right now");
+  const sent = commands[0] as Extract<HostCommand, { type: "send" }>;
+  expect(commands).toMatchObject([
+    { type: "send", text: "Right now" },
+    { type: "sendQueued", messageId: sent.commandId },
+  ]);
+});
+
+it("still hands it to the running turn when the send needed a second try", async () => {
+  localStorage.setItem("monocode.followUpBehavior", "steer");
+  await renderRunning();
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let lost = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (!lost && (input as { params?: HostCommand } | undefined)?.params?.type === "send") {
+      lost = true;
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    }
+    return original(command, input);
+  });
+  await send("Right now");
+  await vi.waitFor(() => expect(commands).toHaveLength(2), { timeout: 4_000 });
+  const sent = commands[0] as Extract<HostCommand, { type: "send" }>;
+  expect(commands).toMatchObject([
+    { type: "send", text: "Right now" },
+    { type: "sendQueued", messageId: sent.commandId },
+  ]);
+});
+
+it("keeps the typed text when a lost edit comes back after the pane closed", async () => {
+  await renderRunning(["One"]);
+  await type("Half a thought");
+  await editRow("One, reworded");
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if ((input as { params?: HostCommand } | undefined)?.params?.type === "editQueued") {
+      await held;
+      throw new Error("Host rejected request: That message was already sent or removed");
+    }
+    return original(command, input);
+  });
+  await click(queueButton("Save queued message"));
+  await act(async () => root.unmount());
+  answer();
+  await settle();
+  expect(getComposerDraft("shell")).toBe("Half a thought\n\nOne, reworded");
+  root = createRoot(container);
+});
+
+it("edits, moves, sends and removes the host's waiting messages", async () => {
+  await renderRunning(["One", "Two"]);
+  await click(queueButton("Move queued message up"));
+  expect(commands.at(-1)).toMatchObject({ type: "moveQueued", messageId: "Two" });
+  expect(queueRows()).toEqual(["Two", "One"]);
+  await editRow("Two, better");
+  await click(queueButton("Save queued message"));
+  expect(commands.at(-1)).toMatchObject({ type: "editQueued", messageId: "Two", text: "Two, better" });
+  expect(queueRows()).toEqual(["Two, better", "One"]);
+  await click(queueButton("Send during the current turn instead of waiting", 1));
+  expect(commands.at(-1)).toMatchObject({ type: "sendQueued", messageId: "One" });
+  await click(queueButton("Remove queued message"));
+  expect(commands.at(-1)).toMatchObject({ type: "removeQueued", messageId: "One" });
+  expect(queueRows()).toEqual(["Two, better"]);
+});
+
+it.each(["while typing", "on save"])("keeps an edit whose message goes out first (%s)", async (when) => {
+  await renderRunning(["One"]);
+  await type("Half a thought");
+  await editRow("One, reworded");
+  if (when === "on save") {
+    const queued = host!;
+    changeQueue(() => []);
+    const save = click(queueButton("Save queued message"));
+    await save;
+    expect(queued.session.queuedMessages).toHaveLength(1);
+  } else {
+    changeQueue(() => []);
+  }
+  await vi.waitFor(() => expect(container.querySelector("[data-message-queue-card]")).toBeNull(), { timeout: 4_000 });
+  await vi.waitFor(() => expect(composerText()).toBe("Half a thought\n\nOne, reworded"), { timeout: 4_000 });
+});
+
+it("resumes a paused queue with its next message", async () => {
+  await renderRunning(["One", "Two"], { busy: false, queueStatus: "paused" });
+  const resume = [...container.querySelectorAll("button")].find((button) => button.textContent === "Resume")!;
+  await click(resume);
+  expect(commands).toMatchObject([{ type: "sendQueued", messageId: "One" }]);
+});
+
+it("takes the next message after one was removed elsewhere before this tab saw it", async () => {
+  await renderRunning();
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const answer = await original(command, input);
+    if ((input as { params?: HostCommand } | undefined)?.params?.type === "send" && commands.length === 1)
+      changeQueue(() => []);
+    return answer;
+  });
+  await send("Removed on the phone");
+  expect(queueRows()).toEqual([]);
+  await send("Still works");
+  expect(queueRows()).toEqual(["Still works"]);
+});
+
+it("says why a message has to wait for a changed model, and keeps it", async () => {
+  await renderRunning();
+  await chooseEffort("Low");
+  await send("With low effort");
+  expect(commands).toEqual([]);
+  expect(composerText()).toBe("With low effort");
+  expect(container.textContent).toContain("applies when this turn ends");
 });
 
 it.each([false, true])("retries a lost create response without duplicating the first turn (remount: %s)", async (remount) => {

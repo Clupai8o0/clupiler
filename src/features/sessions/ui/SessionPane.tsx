@@ -229,7 +229,7 @@ export type SessionPaneProps = {
     sessionId: string,
     messageId: string,
     text: string,
-  ) => void;
+  ) => void | Promise<boolean>;
   onQueuedMessageEditingChange: (sessionId: string, messageId?: string) => void;
   onSteerQueuedMessage: (sessionId: string, messageId: string) => void;
   onMoveQueuedMessage?: (
@@ -925,6 +925,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       onPlaceInFolder={(target) => onPlaceSessionInFolder(session.id, target)}
       queuedMessages={session.queuedMessages}
       queueStatus={session.queueStatus}
+      sendingQueuedMessageId={session.sendingQueuedMessageId}
       onDeleteQueuedMessage={(messageId) =>
         onDeleteQueuedMessage(session.id, messageId)
       }

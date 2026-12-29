@@ -11623,8 +11623,9 @@ function Workspace({
         continue;
       }
       if (!session.queuedMessages?.length || session.sendingQueuedMessageId) continue;
-      // The session's runtime sends its own queue.
-      if (chatRuntime(session.id, session)) continue;
+      // The session's runtime sends its own queue, and so does the host of a
+      // chat it runs: sending here as well would run the message twice.
+      if (chatRuntime(session.id, session) || remoteProjectFor(session.cwd)) continue;
       // A chat cut off by a quit picks its turn up first (auto-continue
       // below); its follow-ups go after that.
       if (
