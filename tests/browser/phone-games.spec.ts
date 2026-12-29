@@ -344,3 +344,30 @@ for (const [width, height] of [[360, 560], [390, 700], [430, 850]]) {
     });
   });
 }
+
+// Android split screen can leave a game less than half the phone. The page scrolls there, so nothing has to fit.
+test.describe("in a short window", () => {
+  test.use({ viewport: { width: 360, height: 400 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+
+  test("Pac-man keeps a maze that can be played", async ({ page }) => {
+    await freeze(page);
+    await page.addInitScript(() => { Math.random = () => 0.05; });
+    await page.goto(`${url}#pacman&bottom=${bottom}`);
+    await page.clock.runFor(250);
+    const score = page.locator("header strong").first();
+    for (const name of ["Left", "Up", "Right", "Down"]) {
+      await page.getByRole("button", { name }).tap();
+      await page.clock.runFor(320);
+    }
+    await expect(score).not.toHaveText("0");
+  });
+
+  test("Poker's controls can be scrolled to and used", async ({ page }) => {
+    await page.goto(`${url}#poker&bottom=${bottom}`);
+    // A tap here scrolls even a hidden overflow, which a finger can't. Only the page itself may overflow.
+    expect(await page.locator(".poker-game").evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true);
+    expect(await page.locator("body").evaluate(el => getComputedStyle(el).overflowY)).toBe("auto");
+    await page.locator("[data-action=deal]").tap();
+    await page.locator("[data-action=fold]").tap();
+  });
+});

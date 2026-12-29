@@ -23,6 +23,17 @@ html[data-phone], body, main {
   touch-action: manipulation;
 }
 
+/* Half a split screen is too short for a board and its controls: keep a playable height and scroll. */
+@media (max-height: 479px) {
+  body {
+    overflow-y: auto;
+  }
+
+  main {
+    height: 480px;
+  }
+}
+
 button, [data-sol], [data-drop], [data-arcade], input {
   touch-action: none;
 }
