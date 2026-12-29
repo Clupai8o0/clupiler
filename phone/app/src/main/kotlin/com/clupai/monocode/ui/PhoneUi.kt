@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.clupai.monocode.AlertId
 import com.clupai.monocode.core.ChatFolder
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.SessionSummary
@@ -15,6 +16,7 @@ import com.clupai.monocode.model.FeedChat
 import com.clupai.monocode.model.FeedProject
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.ProjectRights
+import com.clupai.monocode.model.RealPhoneModel
 import com.clupai.monocode.model.Screen
 
 enum class HomeTab
@@ -142,9 +144,31 @@ class PhoneUi(
     internal val page: Page get() = pageFor(model.screen.value, machinesOpen, coursesOpen, folder, terminal)
 
     private var project: FeedProject? = null
+    internal var closeReader: (() -> Unit)? = null
+
+    internal fun showingAlert(id: AlertId): Boolean =
+        !addingMachine && !addingProject && closeReader == null && page is Page.Chat &&
+            (model as? RealPhoneModel)?.showingAlert(id.machine, id.chat) == true
+
+    internal fun prepareForAlert()
+    {
+        addingMachine = false
+        addingProject = false
+        machinesOpen = false
+        coursesOpen = false
+        terminal = null
+        folder = null
+        project = null
+        tab = HomeTab.Chats
+        closeReader?.invoke()
+        model.pairingConfirmation.value?.respond?.invoke(false)
+        model.discardRecall.value?.invoke(false)
+        model.closeNewSession()
+    }
 
     fun select(tab: HomeTab)
     {
+        (model as? RealPhoneModel)?.cancelAlert()
         this.tab = tab
         when (tab) {
             HomeTab.Chats -> model.openTab(Screen.Chats)
@@ -156,6 +180,7 @@ class PhoneUi(
     fun openMachines()
     {
         if (atHome) {
+            (model as? RealPhoneModel)?.cancelAlert()
             machinesOpen = true
         }
     }
@@ -280,6 +305,7 @@ class PhoneUi(
 
     fun back()
     {
+        (model as? RealPhoneModel)?.cancelAlert()
         when {
             addingMachine -> {
                 if (!model.pairingBusy.value) {

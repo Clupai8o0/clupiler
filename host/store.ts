@@ -500,7 +500,7 @@ export class HostStore {
   }
 
   // Keep push credentials out of HostDevice, even on the phone's own connection.
-  registerPush(device: string, token: string, environment: "development" | "production"): void {
+  registerPush(device: string, token: string, environment: "development" | "production" | "google"): void {
     // A token refresh keeps a continuous subscription. Unregistering or removing
     // the phone ends it, even when a later pairing uses the same device id.
     // Replacing the address also clears its alert receipts. An identical registration keeps them.
@@ -533,7 +533,7 @@ export class HostStore {
     return row && { registration, token: String(row.token), environment: String(row.environment), rights: rightsFromRow(row) };
   }
 
-  /** Only a digest and the registration Apple accepted, never another copy of the token. */
+  /** Only a digest and the accepted registration, never another copy of the token. */
   pushAccepted(address: PushAddress, request: string, done: boolean) {
     if (done) {
       // A newer address may hold its own alert for the same question.

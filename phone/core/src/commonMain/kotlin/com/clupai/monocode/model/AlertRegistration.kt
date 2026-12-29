@@ -32,6 +32,7 @@ private fun Pairing.samePhone(other: Pairing?): Boolean
 internal class AlertRegistration(
     private val store: PhoneStore,
     private val scope: CoroutineScope,
+    private val kind: String = APPLE,
     private val connect: (Pairing) -> HostClient = ::HostClient,
 ) {
     private class Connection(val client: HostClient, val environment: String?, val pairing: Pairing?)
@@ -39,13 +40,23 @@ internal class AlertRegistration(
         var capable: Boolean? = null
     }
 
+    private val capability: String? = when (kind) {
+        APPLE -> "push"
+        GOOGLE -> "push.google"
+        else -> null
+    }
     private val online = mutableMapOf<String, Connection>()
     // An in-flight command can outlive a pause or a lost watch. Its successor must still wait for it.
     private val sending = mutableMapOf<String, Job>()
     private var version = 0L
     private val available = MutableStateFlow(false)
     val canSend = available.asStateFlow()
-    val enabled: Boolean get() = store.get("alertToken") != null
+    val enabled: Boolean
+        get() {
+            val token = store.get("alertToken") ?: return false
+            val environment = store.get("alertEnvironment") ?: return false
+            return valid(token, environment)
+        }
     // The machines that may have this phone's token. Written before they get it, dropped once they say it is gone.
     private var holders = saved<Set<String>>("alertHolders").orEmpty()
     // Taken off this phone while they may have it. Each pairing is kept only to have the token removed.
@@ -53,7 +64,7 @@ internal class AlertRegistration(
     private var watching = enabled || holders.isNotEmpty()
     private var telling: Job? = null
 
-    /** The iPhone also looks for capable machines before it has permission to send alerts. */
+    /** The phone also looks for capable machines before it has permission to send alerts. */
     fun watch()
     {
         if (!watching) {
@@ -159,10 +170,15 @@ internal class AlertRegistration(
         available.value = online.values.any { it.capable == true }
     }
 
+    private fun valid(token: String, environment: String): Boolean = when (kind) {
+        APPLE -> (environment == "development" || environment == "production") && APPLE_TOKEN.matches(token)
+        GOOGLE -> environment == GOOGLE && GOOGLE_TOKEN.matches(token)
+        else -> false
+    }
+
     fun set(token: String, environment: String): Boolean
     {
-        if (!token.matches(Regex("[a-fA-F0-9]{32,200}")) ||
-            environment != "development" && environment != "production") {
+        if (!valid(token, environment)) {
             return false
         }
         if (store.get("alertToken") == token && store.get("alertEnvironment") == environment) {
@@ -171,7 +187,8 @@ internal class AlertRegistration(
         return change(token, environment)
     }
 
-    fun off(): Boolean = !enabled || change(null, null)
+    fun off(): Boolean =
+        store.get("alertToken") == null && store.get("alertEnvironment") == null || change(null, null)
 
     private fun change(token: String?, environment: String?): Boolean
     {
@@ -186,13 +203,27 @@ internal class AlertRegistration(
         return true
     }
 
-    private fun send(id: String, connection: Connection)
+    /** A token can rotate with the app asleep. Only reconnect machines that already had it. */
+    suspend fun renew(machines: List<SavedMachine>)
+    {
+        withTimeoutOrNull(12_000) {
+            for (machine in machines) {
+                if (machine.id in holders && machine.id !in online && machine.environment != null) {
+                    val client = connect(machine.pairing)
+                    send(machine.id, Connection(client, machine.environment, machine.pairing), this)
+                }
+            }
+        }
+    }
+
+    private fun send(id: String, connection: Connection, temporary: CoroutineScope? = null)
     {
         val before = sending[id]
         val wish = version
-        fun current() = online[id] === connection && wish == version
+        fun connected() = if (temporary == null) online[id] === connection else id in holders && id !in online
+        fun current() = connected() && wish == version
         // Never let a slow register land after an unregister. Coalesce changes queued behind it.
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        val job = (temporary ?: scope).launch(start = CoroutineStart.LAZY) {
             try {
                 before?.join()
                 if (!current()) {
@@ -201,11 +232,11 @@ internal class AlertRegistration(
                 val client = connection.client
                 if (connection.capable == null) {
                     val host = client.describe()
-                    if (online[id] !== connection ||
+                    if (!connected() ||
                         connection.environment != null && host.environmentId != connection.environment) {
                         return@launch
                     }
-                    connection.capable = "push" in host.capabilities
+                    connection.capable = capability != null && capability in host.capabilities
                     publish()
                 }
                 if (!current()) {
@@ -213,7 +244,7 @@ internal class AlertRegistration(
                 }
                 val token = store.get("alertToken")
                 val environment = store.get("alertEnvironment")
-                if (token != null && environment != null && connection.capable == true) {
+                if (token != null && environment != null && valid(token, environment) && connection.capable == true) {
                     // Paired again after it was taken off: a late goodbye would end the new registration.
                     if (leaving.any { it.samePhone(connection.pairing) }) {
                         telling?.join()
@@ -233,6 +264,9 @@ internal class AlertRegistration(
             } catch (_: Exception) {
                 // No host error or token goes to the UI or logs. The next connection tries again.
             } finally {
+                if (temporary != null) {
+                    connection.client.rest()
+                }
                 if (sending[id] === coroutineContext[Job]) {
                     sending.remove(id)
                 }
@@ -240,5 +274,13 @@ internal class AlertRegistration(
         }
         sending[id] = job
         job.start()
+    }
+
+    internal companion object
+    {
+        const val APPLE = "apple"
+        const val GOOGLE = "google"
+        private val APPLE_TOKEN = Regex("[a-fA-F0-9]{32,200}")
+        private val GOOGLE_TOKEN = Regex("[A-Za-z0-9_:.~%-]{32,4096}")
     }
 }

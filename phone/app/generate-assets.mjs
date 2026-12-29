@@ -81,6 +81,7 @@ const names = {
     close: "Cancel01Icon",
     check: "Tick02Icon",
     alert: "AlertCircleIcon",
+    bell: "Notification02Icon",
     brain: "BrainIcon",
     paperclip: "PaperclipIcon",
     picture: "Image01Icon",
@@ -194,12 +195,11 @@ const creature = [
     ".########.",
 ];
 
-function mark(color)
+function mark(color, size = 108, cell = 4.5)
 {
     // A launcher may cut the icon to a circle 66 wide, so the creature stays inside that.
-    const cell = 4.5;
-    const left = 54 - 5 * cell;
-    const top = 54 - 4.5 * cell;
+    const left = size / 2 - 5 * cell;
+    const top = size / 2 - 4.5 * cell;
     return Object.entries(markColors).map(([key, own]) => {
         const runs = creature.flatMap((row, y) => [...row.matchAll(new RegExp(`${key}+`, "g"))].map((run) => {
             const width = run[0].length * cell;
@@ -214,6 +214,7 @@ function mark(color)
 writeFileSync(join(drawable, "ic_launcher_foreground.xml"), vector(108, [108, 108], mark()));
 // Themed icons only use how solid each spot is.
 writeFileSync(join(drawable, "ic_launcher_monochrome.xml"), vector(108, [108, 108], mark("FFFFFFFF")));
+writeFileSync(join(drawable, "ic_notification.xml"), vector(24, [24, 24], mark("FFFFFFFF", 24, 2)));
 mkdirSync(join(res, "mipmap-anydpi"), { recursive: true });
 writeFileSync(join(res, "mipmap-anydpi/ic_launcher.xml"), `${NOTE}
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">

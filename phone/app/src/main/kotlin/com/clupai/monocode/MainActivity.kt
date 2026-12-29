@@ -1,5 +1,6 @@
 package com.clupai.monocode
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
@@ -9,11 +10,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.lifecycleScope
 import com.clupai.monocode.model.FakePhoneModel
 import com.clupai.monocode.model.Screen
 import com.clupai.monocode.ui.AppRoot
 import com.clupai.monocode.ui.Locked
+import com.clupai.monocode.ui.PhoneUi
 import com.clupai.monocode.ui.receive
+import com.clupai.monocode.ui.rememberPhoneUi
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity()
 {
@@ -23,6 +30,11 @@ class MainActivity : ComponentActivity()
     /** A link that came while the keystore was closed; it is opened after "Try again". */
     private var waiting: Uri? = null
     private var locked = false
+    private val app get() = application as MonoApp
+    private var pending: AlertId? = null
+    private var ui: PhoneUi? = null
+    private var active = false
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { checkAlerts() }
 
     override fun onCreate(savedInstanceState: Bundle?)
     {
@@ -37,6 +49,11 @@ class MainActivity : ComponentActivity()
         if (!demo) {
             // From the recent apps comes the link that once started it, long used.
             val old = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+            pending = when {
+                savedInstanceState != null -> savedInstanceState.getBundle(ALERT)?.let { AlertId.read(it::getString) }
+                old -> null
+                else -> app.notifications.tapped(intent)
+            }
             handle(when {
                 savedInstanceState != null -> savedInstanceState.getString(WAITING)?.let(Uri::parse)
                 old -> null
@@ -49,11 +66,32 @@ class MainActivity : ComponentActivity()
         if (!locked) {
             handle(waiting)
         }
+        if (!demo && !locked && app.alerts.settings.configured) {
+            model?.let { real ->
+                real.watchAlerts()
+                lifecycleScope.launch { real.canSendAlerts.collect { checkAlerts() } }
+                lifecycleScope.launch { real.machines.collect { app.notifications.removeUnpaired(real) } }
+            }
+        }
         setContent {
             if (phone == null) {
                 Locked(onRetry = { recreate() })
             } else {
-                AppRoot(phone, onExit = { finish() })
+                val state = rememberPhoneUi(phone)
+                DisposableEffect(state) {
+                    ui = state
+                    if (active && !demo) {
+                        app.alerts.visible = state
+                        openPending()
+                    }
+                    onDispose {
+                        if (app.alerts.visible === state) {
+                            app.alerts.visible = null
+                        }
+                        ui = null
+                    }
+                }
+                AppRoot(state, onExit = { finish() })
             }
         }
     }
@@ -62,7 +100,12 @@ class MainActivity : ComponentActivity()
     {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (!demo) {
+        if (!demo && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            app.notifications.tapped(intent)?.let {
+                waiting = null
+                pending = it
+                openPending()
+            }
             handle(intent.data)
             // The keystore opened since: show what the link asks.
             if (locked && model != null) {
@@ -71,17 +114,57 @@ class MainActivity : ComponentActivity()
         }
     }
 
+    private fun openPending()
+    {
+        val id = pending ?: return
+        val state = ui ?: return
+        if (active) {
+            pending = null
+            state.prepareForAlert()
+            model?.openAlert(id.machine, id.chat)
+        }
+    }
+
+    private fun checkAlerts()
+    {
+        if (active && !demo && !locked) {
+            model?.let { app.alerts.check(it) { permission.launch(Manifest.permission.POST_NOTIFICATIONS) } }
+        }
+    }
+
+    override fun onResume()
+    {
+        super.onResume()
+        active = true
+        if (!demo && !locked) {
+            app.alerts.visible = ui
+            openPending()
+            checkAlerts()
+            model?.let { app.notifications.removeEnded(it, lifecycleScope) }
+        }
+    }
+
+    override fun onPause()
+    {
+        active = false
+        app.alerts.visible = null
+        super.onPause()
+    }
+
     override fun onStart()
     {
         super.onStart()
-        if (!demo) {
-            model?.resume()
+        if (!demo && !locked) {
+            model?.let {
+                app.alerts.beforeResume(it)
+                it.resume()
+            }
         }
     }
 
     override fun onStop()
     {
-        if (!demo) {
+        if (!demo && !locked) {
             model?.pause()
         }
         super.onStop()
@@ -91,6 +174,7 @@ class MainActivity : ComponentActivity()
     {
         super.onSaveInstanceState(outState)
         outState.putString(WAITING, waiting?.toString())
+        outState.putBundle(ALERT, pending?.bundle())
     }
 
     private fun handle(data: Uri?)
@@ -111,5 +195,6 @@ class MainActivity : ComponentActivity()
     private companion object
     {
         const val WAITING = "link-waiting"
+        const val ALERT = "alert-waiting"
     }
 }

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,7 +8,8 @@ import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
 import { HostEngine } from "./engine";
-import { apnsSender, type PushSender } from "./push";
+import { apnsSender, setupGooglePush, type PushSender } from "./push";
+import type { GooglePost } from "./push-google";
 import { createHostRpc } from "./server";
 import { HostStore, type PhoneRight } from "./store";
 
@@ -21,6 +22,14 @@ const line = "Classified output";
 const projectName = "Project Canary";
 const machineName = "Confidential laptop";
 const question = "Should we continue?";
+const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const project = "p" + crypto.randomUUID().slice(0, 12);
+const googleKey = {
+  project_id: project, client_email: crypto.randomUUID() + "@" + project + ".iam.gserviceaccount.com",
+  private_key: rsa.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+};
+const google = { environment: "google", token: crypto.randomUUID() + "Aa_:.~%-" };
+const grant = () => ({ status: 200, data: { access_token: crypto.randomUUID(), expires_in: 3600 } });
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -35,13 +44,18 @@ function temporary() {
   return path;
 }
 
-function setup(file: string | null = JSON.stringify(config)) {
+function setup(file: string | null = JSON.stringify(config), android = false) {
   vi.useFakeTimers();
   const directory = temporary();
   const cwd = join(directory, "PrivateFolder");
   mkdirSync(cwd);
   const path = join(directory, "push.json");
   if (file !== null) writeFileSync(path, file, { mode: 0o600 });
+  const googlePath = join(directory, "push-google.json");
+  if (android) writeFileSync(googlePath, JSON.stringify(googleKey), { mode: 0o600 });
+  const oauth = vi.fn<GooglePost>().mockImplementation(async () => grant());
+  const fcm = vi.fn<GooglePost>().mockResolvedValue({ status: 200 });
+  const googlePost: GooglePost = (...args) => args[1].authorization ? fcm(...args) : oauth(...args);
   const store = new HostStore(join(directory, "host.db"));
   cleanups.push(() => store.close());
   const sender = { send: vi.fn<PushSender["send"]>().mockResolvedValue({ status: 200 }), close: vi.fn() };
@@ -55,7 +69,7 @@ function setup(file: string | null = JSON.stringify(config)) {
         input.onAccepted?.();
       }),
       cancel: async () => finish(), stop: async () => finish(), bind() {}, approve() {}, answer() {},
-    } }, undefined, { pushSender: sender });
+    } }, undefined, { pushSender: sender, googlePost });
     const rpc = createHostRpc(engine, ["codex"]);
     const call = async (id: string | null, method: string, params: unknown = {}) => {
       const answer = await rpc({ version: 1, environmentId: store.environmentId, method, params },
@@ -90,10 +104,222 @@ function setup(file: string | null = JSON.stringify(config)) {
   }
   const pair = (rights: PhoneRight[] = []) => store.usePhoneCode(
     store.addPhoneCode(rights).secret, crypto.randomUUID(), "Phone")!.id;
-  return { directory, cwd, path, store, sender, pair, phone: pair(), start, ...start() };
+  return { directory, cwd, path, googlePath, oauth, fcm, store, sender, pair, phone: pair(), start, ...start() };
 }
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+it("installs only the Google service account fields and keeps the Apple configuration", () => {
+  const { directory, path, googlePath, engine } = setup();
+  const source = join(directory, "source.json");
+  const account = { type: "service_account", ...googleKey, token_uri: crypto.randomUUID() };
+  writeFileSync(source, JSON.stringify(account));
+  const run = () => execFileSync(process.execPath, [resolve("build/host/monocode-host.mjs"), "push-setup",
+    "--data-dir", directory, "--google", source], { encoding: "utf8", stdio: "pipe" });
+  expect(JSON.parse(run())).toEqual({ projectId: project });
+  if (process.platform !== "win32") expect(statSync(googlePath).mode & 0o777).toBe(0o600);
+  const weak = generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ format: "pem", type: "pkcs8" });
+  for (const bad of [{ type: "other" }, { client_email: project }, { project_id: project + "/" },
+    { project_id: project.toUpperCase() }, { private_key: key }, { private_key: weak.toString() }]) {
+    writeFileSync(source, JSON.stringify({ ...account, ...bad }));
+    expect(() => setupGooglePush(directory, source)).toThrow(/^Could not set up push\. Check the Google service account key\.$/);
+  }
+  expect(readFileSync(googlePath, "utf8") === JSON.stringify(googleKey)).toBe(true);
+  expect(readFileSync(path, "utf8") === JSON.stringify(config)).toBe(true);
+  engine.push.reload("google");
+  expect(engine.push.appleEnabled && engine.push.googleEnabled).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("refuses a shared, symlinked or oversized Google file", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { directory, googlePath, engine } = setup(null, true);
+  chmodSync(googlePath, 0o640);
+  engine.push.reload();
+  expect(engine.push.enabled).toBe(false);
+  rmSync(googlePath);
+  const source = join(directory, "key.json");
+  writeFileSync(source, JSON.stringify(googleKey), { mode: 0o600 });
+  symlinkSync(source, googlePath);
+  engine.push.reload();
+  expect(engine.push.enabled).toBe(false);
+  rmSync(googlePath);
+  writeFileSync(googlePath, JSON.stringify(googleKey) + " ".repeat(16_384), { mode: 0o600 });
+  engine.push.reload();
+  expect(engine.push.enabled).toBe(false);
+  expect(warn.mock.calls).toEqual(Array(3).fill(["Push disabled. Check push-google.json."]));
+});
+
+it("advertises just the configured providers to phones and keeps one registration when paired twice", async () => {
+  const { phone, call, pair, store, path, engine, googlePath } = setup(null, true);
+  const capabilities = async (id: string | null) => (await call(id, "environment.describe")).result.capabilities;
+  expect(await capabilities(null)).not.toContain("push.google");
+  expect(await capabilities(phone)).toContain("push.google");
+  expect(await capabilities(phone)).not.toContain("push");
+  expect(await call(phone, "push.register", registration)).toMatchObject({ status: 400, error: "Push is not configured" });
+  for (const token of [null, "a".repeat(31), "b".repeat(4097), google.token + "/", google.token + "\n"]) {
+    expect((await call(phone, "push.register", { ...google, token })).status).toBe(400);
+  }
+  for (const token of ["X".repeat(32), "y".repeat(4096), google.token]) {
+    expect((await call(phone, "push.register", { ...google, token })).status).toBe(200);
+  }
+  const other = pair();
+  await call(other, "push.register", google);
+  expect(store.pushTargets().map(row => row.device)).toEqual([other]);
+  writeFileSync(path, JSON.stringify(config), { mode: 0o600 });
+  engine.push.reload("apple");
+  expect(await capabilities(phone)).toEqual(expect.arrayContaining(["push", "push.google"]));
+  await call(other, "push.register", registration);
+  expect(store.pushAddress(store.pushTargets()[0], "", false)).toMatchObject(registration);
+  rmSync(googlePath);
+  engine.push.reload("google");
+  expect(await call(phone, "push.register", google)).toMatchObject({ status: 400, error: "Push is not configured" });
+});
+
+it("shares the deadline and sends only ids to Google, then withdraws the same alert on both providers", async () => {
+  const { phone, pair, call, publish, sender, fcm, store } = setup(undefined, true);
+  await call(phone, "push.register", google);
+  await call(pair(), "push.register", registration);
+  publish(7);
+  await advance(4999);
+  expect(fcm).not.toHaveBeenCalled();
+  await advance(1);
+  const [url, , body] = fcm.mock.calls[0];
+  expect(new URL(url).hostname).toBe("fcm.googleapis.com");
+  expect(new URL(url).pathname).toBe("/v1/projects/" + project + "/messages:send");
+  const data = { m: store.environmentId, s: "node:n1:chat", r: "turn-1", q: "7" };
+  expect(JSON.parse(body)).toEqual({ message: { token: google.token, data, android: { priority: "HIGH", ttl: "3600s" } } });
+  await call(phone, "push.register", google);
+  publish();
+  await advance(1);
+  expect(JSON.parse(fcm.mock.calls[1][2])).toEqual({ message: { token: google.token, data: { ...data, done: "true" },
+    android: { priority: "NORMAL", ttl: "3600s" } } });
+  expect(sender.send).toHaveBeenCalledTimes(2);
+});
+
+it("shares one signed Google grant and refreshes five minutes early", async () => {
+  const { phone, pair, call, publish, oauth, fcm } = setup(null, true);
+  await call(phone, "push.register", google);
+  await call(pair(), "push.register", { ...google, token: crypto.randomUUID() });
+  publish(1);
+  await advance(5000);
+  expect(oauth).toHaveBeenCalledOnce();
+  const [url, , form] = oauth.mock.calls[0];
+  expect(new URL(url).hostname).toBe("oauth2.googleapis.com");
+  const [header, payload, signature] = new URLSearchParams(form).get("assertion")!.split(".");
+  expect(JSON.parse(Buffer.from(header, "base64url").toString()).alg).toBe("RS256");
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+  const iat = Math.floor(Date.now() / 1000);
+  expect(claims).toEqual({ iss: googleKey.client_email, aud: url, iat, exp: iat + 3600,
+    scope: "https://www.googleapis.com/auth/firebase.messaging" });
+  expect(verify("sha256", Buffer.from(header + "." + payload), rsa.publicKey, Buffer.from(signature, "base64url"))).toBe(true);
+  expect(fcm).toHaveBeenCalledTimes(2);
+  await advance(55 * 60_000 - 5000);
+  publish(2);
+  await advance(1);
+  expect(oauth).toHaveBeenCalledOnce();
+  await advance(4999);
+  expect(oauth).toHaveBeenCalledTimes(2);
+});
+
+it("resumes an interrupted grant after a Google reload without moving the original deadline", async () => {
+  const { phone, call, publish, engine, oauth, fcm } = setup(null, true);
+  await call(phone, "push.register", google);
+  oauth.mockImplementationOnce((_url, _headers, _body, _allowed, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve({ status: 0 }));
+  }));
+  publish(1);
+  await advance(5000);
+  engine.push.reload("google");
+  await advance(1000);
+  expect(oauth).toHaveBeenCalledTimes(2);
+  expect(fcm).toHaveBeenCalledOnce();
+});
+
+it("refreshes only once on repeated 401 and drops the last rejected token", async () => {
+  const { phone, call, publish, oauth, fcm } = setup(null, true);
+  await call(phone, "push.register", google);
+  fcm.mockResolvedValue({ status: 401 });
+  publish(1);
+  await advance(130_000);
+  expect(oauth).toHaveBeenCalledTimes(2);
+  expect(fcm).toHaveBeenCalledTimes(2);
+  expect(fcm.mock.calls[0][1].authorization).not.toBe(fcm.mock.calls[1][1].authorization);
+  fcm.mockResolvedValue({ status: 200 });
+  publish(2);
+  await advance(5000);
+  expect(oauth).toHaveBeenCalledTimes(3);
+});
+
+it("keeps the replacement registration after a late Google rejection and retries a lost answer", async () => {
+  const { phone, call, publish, fcm, store } = setup(null, true);
+  await call(phone, "push.register", google);
+  const pending = Promise.withResolvers<Awaited<ReturnType<GooglePost>>>();
+  fcm.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error());
+  publish(1);
+  await advance(5000);
+  const next = { ...google, token: crypto.randomUUID() };
+  await call(phone, "push.register", next);
+  pending.resolve({ status: 404, data: { error: { details: [{ errorCode: "UNREGISTERED" }] } } });
+  await advance(10_999);
+  expect(fcm).toHaveBeenCalledTimes(2);
+  expect(store.pushTargets()).toHaveLength(1);
+  await advance(1);
+  expect(JSON.parse(fcm.mock.calls[2][2]).message.token).toBe(next.token);
+});
+
+it.each([
+  [404, { errorCode: "UNREGISTERED" }, 0],
+  [403, { errorCode: "SENDER_ID_MISMATCH" }, 0],
+  [400, { fieldViolations: [{ field: "message.token" }] }, 0],
+  [400, { fieldViolations: [{ field: "message.data" }] }, 1],
+  [403, {}, 1],
+] as const)("only forgets a bad Google registration on %i with %o", async (status, detail, left) => {
+  const { phone, call, publish, store, fcm } = setup(null, true);
+  await call(phone, "push.register", google);
+  fcm.mockResolvedValue({ status, data: { error: { details: [detail] } } });
+  publish(1);
+  await advance(5000);
+  expect(store.pushTargets()).toHaveLength(left);
+});
+
+it("honours Retry-After within the deadline and does not retry a late answer", async () => {
+  const { phone, call, publish, fcm } = setup(null, true);
+  await call(phone, "push.register", google);
+  fcm.mockResolvedValueOnce({ status: 429, retryAfter: "12" }).mockResolvedValue({ status: 503, retryAfter: "120" });
+  publish(1);
+  await advance(16_999);
+  expect(fcm).toHaveBeenCalledOnce();
+  await advance(1);
+  expect(fcm).toHaveBeenCalledTimes(2);
+  await advance(130_000);
+  expect(fcm).toHaveBeenCalledTimes(2);
+});
+
+it("keeps client projects off Google and rechecks after OAuth and again at the socket", async () => {
+  const { phone, call, store, directory, publish, fcm, oauth } = setup(null, true);
+  store.setPhoneRights(phone, ["clients", "chat"]);
+  await call(phone, "push.register", google);
+  const client = join(directory, "Documents", "projects", "upwork", "private");
+  mkdirSync(client, { recursive: true });
+  publish(1, "turn-1", client);
+  await advance(5000);
+  expect(oauth).not.toHaveBeenCalled();
+  const gate = Promise.withResolvers<ReturnType<typeof grant>>();
+  oauth.mockReturnValueOnce(gate.promise);
+  publish(2);
+  await advance(5000);
+  expect(oauth).toHaveBeenCalledOnce();
+  publish(3);
+  gate.resolve(grant());
+  await advance(1);
+  expect(fcm).not.toHaveBeenCalled();
+  fcm.mockReturnValueOnce(new Promise(() => {}));
+  await advance(5000);
+  const allowed = fcm.mock.calls[0][3];
+  expect(allowed()).toBe(true);
+  store.setPhoneRights(phone, []);
+  expect(allowed()).toBe(false);
+});
 
 it("offers push only to phones with a configured sender and registers only the caller", async () => {
   const { phone, store, call } = setup();

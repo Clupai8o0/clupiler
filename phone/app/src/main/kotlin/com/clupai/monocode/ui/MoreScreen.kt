@@ -1,5 +1,7 @@
 package com.clupai.monocode.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -31,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -40,11 +44,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.AlertSettings
+import com.clupai.monocode.MonoApp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.model.Feed
 import com.clupai.monocode.model.FeedMachine
 import com.clupai.monocode.model.RecallState
+import com.clupai.monocode.model.RealPhoneModel
 import com.clupai.monocode.ui.Type.semibold
 
 private val tileShape = RoundedCornerShape(17.dp)
@@ -87,7 +94,42 @@ fun MoreScreen(ui: PhoneUi, bottom: Dp)
                     }
                 }
             }
+            item("alerts", span = { GridItemSpan(maxLineSpan) }) { AlertsRow(ui.model is RealPhoneModel) }
             item("learn", span = { GridItemSpan(maxLineSpan) }) { Learn(recall, ui.model::openRecall) }
+        }
+    }
+}
+
+@Composable
+private fun AlertsRow(real: Boolean)
+{
+    val context = LocalContext.current
+    val alerts = (context.applicationContext as MonoApp).alerts
+    val state = if (real) alerts.settings else AlertSettings(configured = alerts.settings.configured)
+    val open = {
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    }
+    Row(
+        Modifier.fillMaxWidth().testTag("alerts-row").heightIn(min = 52.dp)
+            .then(if (state.denied) Modifier.tap(onClick = open) else Modifier).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        MonoIcon(R.drawable.ic_bell, 22.dp)
+        Column(Modifier.weight(1f)) {
+            Text("Alerts", style = Type.Headline)
+            state.detail?.let { Hint(it) }
+        }
+        if (state.denied) {
+            MonoIcon(R.drawable.ic_forward, 20.dp)
+        } else {
+            Switch(
+                checked = state.enabled,
+                onCheckedChange = alerts::setEnabled,
+                enabled = state.configured && (state.capable || state.enabled),
+                modifier = Modifier.testTag("alerts-switch").semantics { contentDescription = "Alerts" },
+            )
         }
     }
 }

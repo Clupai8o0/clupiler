@@ -162,6 +162,11 @@ Clupiler window shares client chats only with the engine on its own computer.
 
 Taking `full` away, or removing the phone, ends its terminals and running copies.
 
+Only phones see the configured alert capabilities in `environment.describe`. With `push`, `push.register {token, environment}`
+accepts `development` or `production` and 32–200 hex characters. With `push.google` it accepts `google` and a case-sensitive
+token matching `^[A-Za-z0-9_:.~%-]{32,4096}$`. A new registration replaces the phone's old one. `push.unregister {}` removes it.
+Both use read access. Neither provider receives chat text or alerts for client projects.
+
 With `chat`, `commands.dispatch` accepts `sendQueued {sessionId, messageId, commandId}` to send now or run next, and
 `moveQueued {sessionId, messageId, commandId}` to move up one place in the engine or Mac window's current queue.
 The first message stays first. A retry with the same `commandId` acts once.

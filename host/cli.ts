@@ -24,7 +24,7 @@ import { HostStore } from "./store";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
 import { acquireHostOwner, holdMaintenanceLock } from "./owner";
 import { HostEngine } from "./engine";
-import { setupPush } from "./push";
+import { setupGooglePush, setupPush } from "./push";
 import { hostProviders } from "./providers";
 import { createHostRpc, createHostServer } from "./server";
 import { answerRelayCommand, runConnect, runRelay } from "./relay/commands";
@@ -127,6 +127,7 @@ async function main() {
     [--join <key>] [--name <this computer>] [--allow read,chat,files,edit,full] [--json]
   relay status|on|off   Show or switch the connection phones use
   push-setup --key FILE.p8 --key-id ID --team-id ID --topic BUNDLE_ID
+  push-setup --google FILE.json
   hide <folder>         Keep a folder off every phone (hidden, unhide <folder>)
   accounts list         Print named host accounts (JSON)
   accounts add <id> --provider claude|codex --home <dir> [--label <text>]
@@ -143,12 +144,14 @@ Connect another computer using an SSH forward to the loopback port.`);
   if (process.platform === "win32") await protectWindowsDirectory(directory);
   else chmodSync(directory, 0o700);
   if (command === "push-setup") {
-    const installed = setupPush(directory, option("key", ""), {
+    const google = args.includes("--google");
+    const installed = google ? setupGooglePush(directory, option("google", "")) : setupPush(directory, option("key", ""), {
       keyId: option("key-id", ""), teamId: option("team-id", ""), topic: option("topic", ""),
     });
     const state = readRunning();
     if (state) {
-      const answer = await askHost(state, { action: "push.reload" }).catch(() => "");
+      // Older hosts only know the Apple command and would acknowledge it even with an extra field.
+      const answer = await askHost(state, { action: google ? "push.reload.google" : "push.reload" }).catch(() => "");
       if (answer !== "true") throw new Error("Push settings saved. Restart the host to load them.");
     }
     console.log(JSON.stringify(installed));
@@ -520,9 +523,10 @@ Connect another computer using an SSH forward to the loopback port.`);
             response.end(JSON.stringify(answer));
             return;
           }
-          if (action === "push.reload") {
-            engine?.push.reload();
-            response.end(JSON.stringify(!!engine?.push.enabled));
+          if (action === "push.reload" || action === "push.reload.google") {
+            const google = action === "push.reload.google";
+            engine?.push.reload(google ? "google" : "apple");
+            response.end(JSON.stringify(!!(google ? engine?.push.googleEnabled : engine?.push.appleEnabled)));
             return;
           }
           if (action === "busy") {

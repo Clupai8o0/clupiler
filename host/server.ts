@@ -536,7 +536,8 @@ export function createHostRpc(
             // started with --cli-path (the app's own) can run them.
             ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
             ...(options.phones ? ["phones"] : []),
-            ...(device.rights && engine.push.enabled ? ["push"] : []),
+            ...(device.rights && engine.push.appleEnabled ? ["push"] : []),
+            ...(device.rights && engine.push.googleEnabled ? ["push.google"] : []),
             "projects.clone",
             ...(TERMINALS_WORK ? ["terminal"] : []),
           ],
@@ -655,11 +656,17 @@ export function createHostRpc(
         if (!access) throw new NotAllowed("Only a paired phone can change alerts");
         if (method === "push.register") {
           const { token, environment } = params;
-          if (typeof token !== "string" || !/^[a-f0-9]{32,200}$/i.test(token) ||
-            (environment !== "development" && environment !== "production")) throw new Error("Invalid push registration");
-          if (!engine.push.enabled) throw new Error("Push is not configured");
+          const google = environment === "google";
+          if (!google && environment !== "development" && environment !== "production") {
+            throw new Error("Invalid push registration");
+          }
+          const pattern = google ? /^[A-Za-z0-9_:.~%-]{32,4096}$/ : /^[a-f0-9]{32,200}$/i;
+          if (typeof token !== "string" || !pattern.test(token)) {
+            throw new Error("Invalid push registration");
+          }
+          if (!(google ? engine.push.googleEnabled : engine.push.appleEnabled)) throw new Error("Push is not configured");
           try {
-            engine.store.registerPush(device.id, token.toLowerCase(), environment);
+            engine.store.registerPush(device.id, google ? token : token.toLowerCase(), environment);
           } catch {
             throw new Error("Could not save push registration");
           }

@@ -58,6 +58,7 @@ import type { HostProvider } from "./providers";
 import { HostStore, summary } from "./store";
 import { SecretResolver } from "./secrets";
 import { PhonePush, type PushSender } from "./push";
+import type { GooglePost } from "./push-google";
 import { MAX_REMOTE_ATTACHMENT_BYTES, parseRemoteAttachments, resolveAttachments, sweepUploads } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror, readLooks, withoutClients } from "./node-mirror";
@@ -451,9 +452,9 @@ export class HostEngine {
     readonly store: HostStore,
     private readonly providers: Partial<Record<RemoteProvider, HostProvider>>,
     readonly boot: HostBoot = { bootId: randomUUID(), startedAt: Date.now() },
-    { pushSender, ...controlOptions }: EngineControlOptions & { pushSender?: PushSender } = {},
+    { pushSender, googlePost, ...controlOptions }: EngineControlOptions & { pushSender?: PushSender; googlePost?: GooglePost } = {},
   ) {
-    this.push = new PhonePush(this, pushSender);
+    this.push = new PhonePush(this, pushSender, googlePost);
     this.mirror = new NodeMirror(store.db.location() ? store.directory : undefined, waiting => {
       this.listRevision++;
       this.watches.notify();
