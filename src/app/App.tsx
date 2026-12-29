@@ -1046,6 +1046,7 @@ import { useCliEngineProjects } from "../features/connections/model/cliProjects"
 import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
+import { hostChatDraftKey, moveComposerDraft } from "../features/sessions/model/draftCache";
 import { onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
 import {
   buildRemotePlan,
@@ -2910,9 +2911,9 @@ function Workspace({
     sidebarCwdKey != null &&
     !loadedProjects.has(sidebarCwdKey) &&
     !historyFailed;
-  const gitCwd = localFolderFor(
-    activeFile?.cwd ?? (active ? sessionWorkCwd(active) : sidebarCwd),
-  );
+  const ownGitCwd =
+    activeFile?.cwd ?? (active ? sessionWorkCwd(active) : sidebarCwd);
+  const gitCwd = localFolderFor(ownGitCwd);
   const terminalCwd = localFolderFor(
     newTerminalCwd({ activeFile, session: active, fallback: sidebarCwd }),
   );
@@ -2952,6 +2953,17 @@ function Workspace({
     : gitCwd;
   const gitCwdRef = useRef(gitRootCwd);
   gitCwdRef.current = gitRootCwd;
+  const ownGitCwdRef = useRef(ownGitCwd);
+  ownGitCwdRef.current = ownGitCwd;
+  /** The folder a file opens in. A chat the local engine runs links its files
+   * by the engine's path, and those only match the engine's folder. */
+  const openCwdFor = useCallback(
+    (path?: string) =>
+      path && isRemoteProjectPath(path) && isRemoteProjectPath(ownGitCwdRef.current)
+        ? ownGitCwdRef.current
+        : gitCwdRef.current,
+    [],
+  );
   const projectBranches = useProjectBranches(
     sidebarCwd,
     Boolean(sidebarCwd) && sidebarCwd !== "~",
@@ -3728,7 +3740,7 @@ function Workspace({
       cwd?: string,
     ) =>
       insertTabBesideActive(prev, tab, anchorId, (id) =>
-        id === tab.id ? (cwd ? projectName(cwd) : undefined) : projectOfTab(id),
+        id === tab.id ? (cwd ? projectName(localFolderFor(cwd)) : undefined) : projectOfTab(id),
       ),
     [projectOfTab],
   );
@@ -3897,6 +3909,7 @@ function Workspace({
       const shell = newDefaultSession(project);
       const session = worker ? remoteSessionState(shell, worker.snapshot, worker.project) : shell;
       const tab = newTab(session.id);
+      moveComposerDraft(hostChatDraftKey(remoteSessionId), session.id);
       rememberRemoteSession(session.id, remoteSessionId);
       setSessions((prev) => [...prev, session]);
       appendTab(tab, project);
@@ -5455,7 +5468,7 @@ function Workspace({
       options?: { exact?: boolean },
     ) => {
       void (async () => {
-        const diffCwd = session?.cwd ?? gitCwdRef.current;
+        const diffCwd = session?.cwd ?? openCwdFor(path);
         const diffProjectCwd = session
           ? sessionsRef.current.find((entry) => entry.id === session.sessionId)
               ?.cwd
@@ -8206,7 +8219,7 @@ function Workspace({
     (path, navigation, options) => {
       closeMonoView();
       void (async () => {
-        const fileCwd = gitCwdRef.current;
+        const fileCwd = openCwdFor(path);
         const fileProjectCwd = sidebarCwdRef.current;
         const resolved = await resolveFileOpenRequest(fileCwd, path, options);
         if (folderBeingRemoved(resolved)) return;
@@ -16598,6 +16611,7 @@ function Workspace({
         );
         // A host chat's shell has no use outside a tab. The chat stays listed.
         if (currentIsRemote && !wasOpen) {
+          moveComposerDraft(focusedId, hostChatDraftKey(navigationId));
           rememberRemoteSession(focusedId);
           rememberRemotePendingWorktree(focusedId);
           lastRemoteSnapshot.current.delete(focusedId);
@@ -16625,6 +16639,7 @@ function Workspace({
             return;
           }
           const shell = newDefaultSession(remoteProject);
+          moveComposerDraft(hostChatDraftKey(next), shell.id);
           rememberRemoteSession(shell.id, next);
           setSessions((prev) => [...prev, shell]);
           swapIn(shell.id);

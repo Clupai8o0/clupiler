@@ -90,6 +90,18 @@ export function setComposerMcpTags(sessionId: string, tags: McpTag[]): void {
   }
 }
 
+/** Keeps an unsent message when its chat gets another session id. */
+export function moveComposerDraft(from: string, to: string): void {
+  const draft = drafts.get(from);
+  const tags = mcpTags.get(from);
+  clearComposerDraft(from);
+  if (draft?.text) drafts.set(to, draft);
+  if (tags) mcpTags.set(to, tags);
+}
+
+/** Holds a host chat's draft while no tab shows the chat. */
+export const hostChatDraftKey = (hostSessionId: string): string => `host-chat:${hostSessionId}`;
+
 export function clearComposerDraft(sessionId: string): void {
   drafts.delete(sessionId);
   mcpTags.delete(sessionId);

@@ -9,10 +9,17 @@ import { rememberRemoteProject, remoteProjectKey } from "../features/connections
 import { openProjectSettings } from "../features/projects/model/projectSettingsOpen";
 import { loadRecents, rememberProject } from "../features/projects/model/recents";
 import { setProjectFullAccess } from "../features/sessions/model/projectProviders";
+import { getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
 import { newSession, type Session } from "../features/sessions/model/session";
 import { leafIds, newTab } from "../features/workspace/model/layout";
 
-type Pane = { visible: boolean; layout: unknown; sessions: Session[] };
+type Pane = {
+  visible: boolean;
+  layout: unknown;
+  sessions: Session[];
+  editorPanes: { files: { path: string; cwd: string }[] }[];
+  onOpenDiff: (path: string, session?: undefined, kind?: undefined, pin?: boolean, options?: { exact: boolean }) => void;
+};
 const panes = vi.hoisted(() => ({ latest: undefined as unknown }));
 vi.mock("../features/workspace/ui/PaneTree", () => ({
   PaneTree: (props: Pane) => {
@@ -160,6 +167,7 @@ it("steps between a phone chat and a Mac chat inside one tab", async () => {
     expect(list).toContain("Onboarding flow");
     expect(list).toContain("New session");
   }, 10_000);
+  setComposerDraft(phone.id, "half a thought");
   await press("ArrowDown");
   await vi.waitFor(() => expect(onScreen()?.id).toBe(mac.id), 10_000);
   expect(document.querySelector("[data-title-tab-id] [data-started-on=phone]")).toBeNull();
@@ -169,6 +177,7 @@ it("steps between a phone chat and a Mac chat inside one tab", async () => {
   await press("ArrowUp");
   await vi.waitFor(() => expect(remoteSessionFor(onScreen()!.id)).toBe("host-chat"), 10_000);
   expect(onScreen()?.cwd).toBe(engineProject);
+  expect(getComposerDraft(onScreen()!.id)).toBe("half a thought");
   expect(shown()).toEqual([tabs[1].id]);
 }, 30_000);
 
@@ -202,4 +211,13 @@ it("leaves a blank chat of the folder's own after closing every tab", async () =
   expect(onScreen()?.worktreeCwd).toBeUndefined();
   // The phone chat's full access ends with it.
   expect(onScreen()?.runtimeMode).toBe("supervised");
+}, 30_000);
+
+it("opens a phone chat's changed file against the folder its path names", async () => {
+  const { tabs } = await open();
+  await act(async () => (panes.latest as Pane).onOpenDiff(
+    `${engineProject}/a.ts`, undefined, undefined, true, { exact: true }));
+  const [file] = (panes.latest as Pane).editorPanes.flatMap((pane) => pane.files);
+  expect(file.cwd).toBe(engineProject);
+  expect(shown()).toEqual([tabs[0].id, tabs[1].id]);
 }, 30_000);
