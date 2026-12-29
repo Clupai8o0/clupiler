@@ -170,7 +170,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
     val sent = { follow = true }
     val readOnly = feed.machines.any { it.id == machine?.id && !it.chat }
-    ChatPage(model, chat, machine?.id, place, queue, jobs.isNotEmpty(), draft, everything, online, readOnly,
+    ChatPage(ui, chat, machine?.id, place, queue, jobs.isNotEmpty(), draft, everything, online, readOnly,
         sent) { composer, showFiles ->
         PageBar(
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
@@ -269,7 +269,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
 
 @Composable
 private fun ChatPage(
-    model: PhoneModel,
+    ui: PhoneUi,
     chat: Screen.Chat,
     machineId: String?,
     place: WorkPlace?,
@@ -283,6 +283,7 @@ private fun ChatPage(
     content: @Composable ColumnScope.(Modifier, () -> Unit) -> Unit,
 )
 {
+    val model = ui.model
     val mayRead = place?.rights?.files == true
     // What was sent in the chat opens without a folder.
     val cwd = if (mayRead) place?.cwd else null
@@ -337,6 +338,22 @@ private fun ChatPage(
         }
     }
     val file = files?.state?.collectAsState()?.value?.file
+    if (listOpen || picture != null || file != null || site != null) {
+        DisposableEffect(draft) {
+            val close = {
+                files?.closeFile()
+                listOpen = false
+                picture = null
+                site = null
+            }
+            ui.closeReader = close
+            onDispose {
+                if (ui.closeReader === close) {
+                    ui.closeReader = null
+                }
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalOpenFile provides open,

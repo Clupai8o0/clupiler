@@ -79,8 +79,16 @@ class RealPhoneModel(
     cacheRoot: String,
     private val phoneName: String = "Phone",
     chatsFirst: Boolean = false,
+    alertKind: String,
 ) : PhoneModel
 {
+    constructor(
+        store: PhoneStore,
+        cacheRoot: String,
+        phoneName: String = "Phone",
+        chatsFirst: Boolean = false,
+    ) : this(store, cacheRoot, phoneName, chatsFirst, AlertRegistration.APPLE)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = store
     /**
@@ -123,7 +131,7 @@ class RealPhoneModel(
         cache = DiskCache(cachePath(id))
     }
 
-    private val alerts = AlertRegistration(store, scope)
+    private val alerts = AlertRegistration(store, scope, alertKind)
     private val board = if (chatsFirst) {
         ChatBoard(
             scope,
@@ -161,8 +169,13 @@ class RealPhoneModel(
     fun setAlerts(token: String, environment: String): Boolean = alerts.set(token, environment)
     fun alertsOff(): Boolean = alerts.off()
 
+    @Throws(Exception::class)
+    suspend fun renewAlerts() = alerts.renew(savedMachines())
+
     private fun savedMachines() = others + listOfNotNull(current())
     private fun machineId(environment: String) = savedMachines().singleOrNull { it.environment == environment }?.id
+
+    fun hasAlertMachine(machine: String) = machineId(machine) != null
 
     fun showingAlert(machine: String, chatId: String): Boolean =
         cacheId == machineId(machine) && openSessionId() == chatId
@@ -194,9 +207,17 @@ class RealPhoneModel(
                 starting.join()
                 openTab(Screen.Chats)
             }
-            val chat = awaitAlert(id, chatId) ?: return@launch
-            if (machineId(machine) == id) {
-                openChat(chat)
+            val chat = awaitAlert(id, chatId) {
+                // An older chat may have fallen out of a full list.
+                val lookup = ChatAlerts(prefs)
+                try {
+                    lookup.row(machine, chatId)
+                } finally {
+                    lookup.close()
+                }
+            } ?: return@launch
+            if (machineId(machine) == id && switchTo(id, screen.value)) {
+                openChat(chat.projectId, chat.id, chat.title)
             }
         }
     }

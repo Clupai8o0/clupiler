@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { createServer, type AddressInfo } from "node:net";
 import {
@@ -92,6 +93,17 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
       expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });
       // An idle stop read after its asker stopped waiting is refused, and so is one that says no time at all.
       const running = JSON.parse(readFileSync(join(directory, "running.json"), "utf8"));
+      if (!runtime) {
+        const projectId = "p" + randomUUID().slice(0, 8);
+        const file = join(directory, "service.json");
+        const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+        writeFileSync(file, JSON.stringify({
+          type: "service_account", project_id: projectId, client_email: randomUUID() + "@" + projectId + ".iam.gserviceaccount.com",
+          private_key: privateKey.export({ format: "pem", type: "pkcs8" }),
+        }));
+        expect(JSON.parse((await run("push-setup", "--google", file)).stdout)).toEqual({ projectId });
+        expect(await askHost(running, { action: "push.reload.google" })).toBe("true");
+      }
       for (const before of [Date.now() - 1, undefined]) {
         const late = await askHost(running, { action: "stop", reason: "update", ifIdle: true, before });
         expect(JSON.parse(late)).toEqual({ late: true });

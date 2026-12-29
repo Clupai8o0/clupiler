@@ -1,6 +1,7 @@
 .gradle/
 build/
 local.properties
+firebase.properties
 .idea/
 *.iml
 *.apk

@@ -75,11 +75,19 @@ class AlertsTest
         environment = "b"))
     private val token = "a".repeat(64)
 
+    private fun googleToken(fill: Char = 'A', length: Int = 64): String
+    {
+        val prefix = "${fill}z0_:.~%-"
+        return prefix + fill.toString().repeat(length - prefix.length)
+    }
+
     private inner class Host(val name: String) : HubTransport
     {
         var row: ChatRow? = chat
+        var full = false
         var rights = setOf("chat")
         var push = true
+        var googlePush = false
         var fail: String? = null
         var away = false
         var hold: CompletableDeferred<Unit>? = null
@@ -113,9 +121,15 @@ class AlertsTest
             }
             val reply = when (method) {
                 "environment.describe" -> HostJson.encodeToString(HostDescriptor(1, name, name,
-                    capabilities = if (push) listOf("push") else emptyList()))
-                "chats.list" -> HostJson.encodeToString(ChatsAnswer("boot", 1, ids = listOfNotNull(row?.id),
-                    chats = listOfNotNull(row), rights = rights))
+                    capabilities = listOfNotNull("push".takeIf { push }, "push.google".takeIf { googlePush })))
+                "chats.list" -> {
+                    val rows = if (full && "only" !in request.params()) {
+                        List(100) { chat.copy(id = "other-$it") }
+                    } else {
+                        listOfNotNull(row)
+                    }
+                    HostJson.encodeToString(ChatsAnswer("boot", 1, ids = rows.map { it.id }, chats = rows, rights = rights))
+                }
                 "commands.dispatch" -> """{"commandId":"sent","sessionId":"s","revision":2}"""
                 "push.register", "push.unregister" -> """{"ok":true}"""
                 else -> error(method)
@@ -417,6 +431,13 @@ class AlertsTest
                 phone.refresh()
                 until { phone.feed.value.chats.firstOrNull()?.row?.id == "s" }
                 assertEquals(Screen.Projects, phone.screen.value)
+                first.full = true
+                phone.openTab(Screen.Chats)
+                phone.refresh()
+                until { phone.feed.value.chats.size == 100 }
+                phone.openAlert("a", "s")
+                until { phone.showingAlert("a", "s") }
+                assertTrue(first.params("chats.list").any { it["only"] == JsonPrimitive("s") })
                 phone.alertsOff()
                 until { store.get("alertHolders") == null }
                 var paused = false
@@ -430,5 +451,135 @@ class AlertsTest
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test fun lookupDistinguishesAnAnswerFromNoConnection() = runBlocking {
+        assertFalse(alerts.lookup("removed", "s", "run", 7)!!.paired)
+        assertTrue(first.calls.isEmpty())
+        assertEquals(true, alerts.check("a", "s", "run", 7))
+        first.row = null
+        assertNull(alerts.lookup("a", "s", "run", 7)!!.text)
+        assertEquals(false, alerts.check("a", "s", "run", 7))
+        assertTrue(first.params("chats.list").all { it["only"] == JsonPrimitive("s") })
+        first.away = true
+        assertNull(alerts.lookup("a", "s", "run", 7))
+        assertNull(alerts.check("a", "s", "run", 7))
+    }
+
+    @Test fun googleChecksCapabilityBeforeATokenAndPreservesCase() = runBlocking {
+        val registration = AlertRegistration(store, this, "google")
+        val register = "push.register"
+        registration.watch()
+        registration.connected(current, "a")
+        waitFor { first.params("environment.describe").size == 1 }
+        delay(30)
+        assertFalse(registration.canSend.value)
+        second.push = false
+        second.googlePush = true
+        registration.connected(other, "b")
+        waitFor { registration.canSend.value }
+        val mixed = googleToken('A', 32)
+        assertFalse(registration.set(token, "production"))
+        assertFalse(registration.set(token, "development"))
+        assertFalse(registration.set(mixed, "production"))
+        assertFalse(registration.set(googleToken('A', 31), "google"))
+        assertFalse(registration.set(googleToken('A', 4097), "google"))
+        for (bad in listOf("/", "+", "=", " ", "\n")) {
+            assertFalse(registration.set(mixed + bad, "google"))
+        }
+        assertFalse(registration.enabled)
+        val apple = AlertRegistration(store, this)
+        assertFalse(apple.set(mixed, "google"))
+        assertFalse(apple.set(token, "google"))
+        assertFalse(apple.set(mixed, "production"))
+        assertTrue(registration.set(mixed, "google"))
+        assertTrue(registration.enabled)
+        assertTrue(registration.set(mixed, "google"))
+        waitFor { second.params(register).size == 1 }
+        assertTrue(first.params(register).isEmpty())
+        assertEquals(parseObject("""{"token":"$mixed","environment":"google"}"""), second.params(register).single())
+        assertEquals("""["two"]""", store.get("alertHolders"))
+        val lower = mixed.lowercase()
+        assertTrue(registration.set(lower, "google"))
+        waitFor { second.params(register).size == 2 }
+        assertEquals(JsonPrimitive(lower), second.params(register).last()["token"])
+        val longest = googleToken('Z', 4096)
+        assertTrue(registration.set(longest, "google"))
+        waitFor { second.params(register).size == 3 }
+        assertEquals(JsonPrimitive(longest), second.params(register).last()["token"])
+    }
+
+    @Test fun savedTokensAreNeverSentToTheWrongCapability() = runBlocking {
+        store.put(mapOf("alertToken" to googleToken(), "alertEnvironment" to "google"))
+        val apple = AlertRegistration(store, this)
+        assertFalse(apple.enabled)
+        apple.watch()
+        apple.connected(current, "a")
+        waitFor { apple.canSend.value }
+        assertTrue(first.params("push.register").isEmpty())
+
+        store.put(mapOf("alertToken" to token, "alertEnvironment" to "production"))
+        second.googlePush = true
+        val google = AlertRegistration(store, this, "google")
+        assertFalse(google.enabled)
+        google.watch()
+        google.connected(other, "b")
+        waitFor { google.canSend.value }
+        assertTrue(second.params("push.register").isEmpty())
+        assertNull(store.get("alertHolders"))
+    }
+
+    @Test fun aRotatedTokenReachesExistingHoldersWithoutStartingTheBoard() = runBlocking {
+        val start = AlertRegistration(store, this, "google")
+        second.googlePush = true
+        start.set(googleToken(), "google")
+        start.connected(other, "b", relay)
+        waitFor { second.params("push.register").size == 1 }
+        val cold = AlertRegistration(store, this, "google") { if (it == relay) other.client else current.client }
+        cold.set(googleToken('R'), "google")
+        cold.renew(listOf(SavedMachine("two", relay), SavedMachine("one", direct, HostDescriptor(1, "a", "A"))))
+        assertEquals(JsonPrimitive(googleToken('R')), second.params("push.register").last()["token"])
+        assertTrue(first.calls.isEmpty())
+        assertEquals(1, second.rests)
+        assertFalse(cold.canSend.value)
+    }
+
+    @Test fun googleOrdersRegistrationRemovalAndPairingAgain() = runBlocking {
+        fun registration() = AlertRegistration(store, this, "google") { other.client }
+        second.push = false
+        second.googlePush = true
+        val gate = CompletableDeferred<Unit>()
+        second.registrationGate = gate
+        val start = registration()
+        assertTrue(start.set(googleToken(), "google"))
+        start.connected(other, "b", relay)
+        try {
+            waitFor { second.params("push.register").size == 1 }
+            assertEquals("""["two"]""", store.get("alertHolders"))
+            assertTrue(start.set(googleToken('S'), "google"))
+            second.away = true
+            start.leave("two", relay)
+            assertFalse(start.canSend.value)
+            delay(40)
+            assertTrue(second.params("push.unregister").isEmpty())
+        } finally {
+            gate.complete(Unit)
+        }
+        waitFor { second.params("push.unregister").size == 1 }
+        assertEquals(1, second.params("push.register").size)
+        assertNull(store.get("alertHolders"))
+        assertNotNull(store.get("alertLeaving"))
+
+        val restarted = registration()
+        second.away = false
+        restarted.connected(BoardMachine("three", "B", other.client), "b", relay.copy(name = "Again"))
+        waitFor { second.params("push.register").size == 2 }
+        assertEquals(JsonPrimitive(googleToken('S')), second.params("push.register").last()["token"])
+        assertNull(store.get("alertLeaving"))
+        assertEquals("""["three"]""", store.get("alertHolders"))
+        restarted.tellLeft()
+        assertTrue(restarted.off())
+        waitFor { store.get("alertHolders") == null }
+        assertEquals(2, second.params("push.unregister").size)
     }
 }

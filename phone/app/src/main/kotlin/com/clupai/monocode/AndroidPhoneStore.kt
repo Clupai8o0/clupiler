@@ -23,12 +23,13 @@ private const val TRIES = 3
 private const val TRY_AGAIN_MS = 100L
 
 /** The values that hold a token or this phone's own key. The others are names and ids. */
-private val SECRET = setOf("pairing", "others")
+private val SECRET = setOf("pairing", "others", "alertToken", "alertLeaving")
 
 /** Saved values. The secret ones are encrypted with a key that can't leave this phone's keystore. */
 internal class AndroidPhoneStore(context: Context) : PhoneStore
 {
     private val prefs = context.getSharedPreferences("pairing", Context.MODE_PRIVATE)
+    val registered get() = prefs.contains("alertToken") && prefs.contains("pairing")
 
     override fun get(key: String): String?
     {

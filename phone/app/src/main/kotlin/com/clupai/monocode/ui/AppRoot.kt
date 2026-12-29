@@ -92,19 +92,19 @@ private fun change(from: Page, to: Page): ContentTransform
 }
 
 @Composable
-fun AppRoot(model: PhoneModel, onExit: () -> Unit)
+fun AppRoot(ui: PhoneUi, onExit: () -> Unit)
 {
-    val images by projectImages(model)
+    val images by projectImages(ui.model)
     CompositionLocalProvider(LocalProjectImages provides images) {
-        AppContent(model, onExit)
+        AppContent(ui, onExit)
     }
 }
 
 @Composable
-private fun AppContent(model: PhoneModel, onExit: () -> Unit)
+private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
 {
     MonoTheme {
-        val ui = rememberPhoneUi(model)
+        val model = ui.model
         val screen by model.screen.collectAsState()
         val newSession by model.newSession.collectAsState()
         val notice by model.notice.collectAsState()

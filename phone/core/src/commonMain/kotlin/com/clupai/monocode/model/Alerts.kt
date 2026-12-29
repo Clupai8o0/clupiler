@@ -1,6 +1,7 @@
 package com.clupai.monocode.model
 
 import com.clupai.monocode.core.ChatsAnswer
+import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostDescriptor
@@ -23,14 +24,18 @@ import kotlinx.serialization.json.put
 internal val SavedMachine.environment: String?
     get() = pairing.relay?.environment?.ifBlank { null } ?: host?.environmentId
 
-internal suspend fun RealPhoneModel.awaitAlert(machineId: String, chatId: String): FeedChat? =
+internal suspend fun RealPhoneModel.awaitAlert(machineId: String, chatId: String, lookup: suspend () -> ChatRow?): ChatRow? =
     withTimeoutOrNull(10_000) {
         val before = machines.value.firstOrNull { it.current }?.id
         val stopped = { screen.value != Screen.Chats || newSession.value != null ||
             machines.value.firstOrNull { it.current }?.id != before }
-        val chat = combine(feed, screen, newSession, machines) { rows, _, _, _ ->
-            rows.chats.firstOrNull { it.machineId == machineId && it.row.id == chatId }
-        }.first { it != null || stopped() }
+        val chats = combine(feed, screen, newSession, machines) { rows, _, _, _ ->
+            rows.chats.filter { it.machineId == machineId }
+        }.first { stopped() || it.size >= 100 || it.any { chat -> chat.row.id == chatId } }
+        if (stopped()) {
+            return@withTimeoutOrNull null
+        }
+        val chat = chats.firstOrNull { it.row.id == chatId }?.row ?: lookup()
         chat?.takeUnless { stopped() }
     }
 
@@ -44,17 +49,44 @@ private fun PhoneStore.savedMachines(): List<SavedMachine>
 
 class AlertText(val title: String, val text: String, val kind: String, val canAnswer: Boolean)
 
+/** A successful lookup can tell us that somebody already answered. */
+class AlertLookup(val text: AlertText?, val paired: Boolean = true)
+
+fun stillWaiting(rows: List<ChatRow>, chatId: String, runId: String, requestId: Long): Boolean
+{
+    // A full list can leave chats out.
+    val row = rows.firstOrNull { it.id == chatId } ?: return rows.size >= 100
+    if (!row.needsInput) {
+        return false
+    }
+    val request = row.request ?: return true
+    return request.runId == runId && request.requestId.toLong() == requestId
+}
+
 /** A single operation at a time, using only the pairings. No board, disk cache or watch. */
 class ChatAlerts internal constructor(private val store: PhoneStore, private val connect: (Pairing) -> HostClient)
 {
     constructor(store: PhoneStore) : this(store, ::HostClient)
+
+    internal suspend fun row(machine: String, chatId: String): ChatRow? =
+        use(machine) { it.only(chatId).chats.singleOrNull { row -> row.id == chatId } }
 
     private val mutex = Mutex()
     private val closed = CompletableDeferred<Unit>()
 
     @Throws(Exception::class)
     suspend fun fetch(machine: String, chatId: String, runId: String, requestId: Int): AlertText? =
-        use(machine) { it.waiting(chatId, runId, requestId) }
+        lookup(machine, chatId, runId, requestId)?.text
+
+    @Throws(Exception::class)
+    suspend fun lookup(machine: String, chatId: String, runId: String, requestId: Int?): AlertLookup? =
+        use(machine, missing = AlertLookup(null, paired = false)) { client ->
+            requestId?.let { AlertLookup(client.waiting(chatId, runId, it)) }
+        }
+
+    @Throws(Exception::class)
+    suspend fun check(machine: String, chatId: String, runId: String, requestId: Long): Boolean? =
+        use(machine) { stillWaiting(it.only(chatId).chats, chatId, runId, requestId) }
 
     @Throws(Exception::class)
     suspend fun answer(
@@ -79,7 +111,7 @@ class ChatAlerts internal constructor(private val store: PhoneStore, private val
         closed.complete(Unit)
     }
 
-    private suspend fun <T> use(machine: String, action: suspend (HostClient) -> T?): T?
+    private suspend fun <T> use(machine: String, missing: T? = null, action: suspend (HostClient) -> T?): T?
     {
         if (machine.isBlank() || closed.isCompleted) {
             return null
@@ -93,7 +125,7 @@ class ChatAlerts internal constructor(private val store: PhoneStore, private val
                         mutex.withLock {
                             ensureActive()
                             val saved = store.savedMachines().singleOrNull { it.environment == machine }
-                                ?: return@withLock null
+                                ?: return@withLock missing
                             val client = connect(saved.pairing)
                             try {
                                 // A direct address may have been reassigned since the phone paired.
@@ -117,12 +149,15 @@ class ChatAlerts internal constructor(private val store: PhoneStore, private val
         }
     }
 
+    private suspend fun HostClient.only(chatId: String) =
+        ask("chats.list", ChatsAnswer.serializer(), buildJsonObject { put("only", chatId) })
+
     private suspend fun HostClient.waiting(chatId: String, runId: String, requestId: Int): AlertText?
     {
         if (chatId.isBlank() || runId.isBlank() || requestId < 0) {
             return null
         }
-        val list = ask("chats.list", ChatsAnswer.serializer(), buildJsonObject { put("only", chatId) })
+        val list = only(chatId)
         val row = list.chats.singleOrNull { it.id == chatId && it.needsInput } ?: return null
         val request = row.request ?: return null
         if (request.runId != runId || request.requestId != requestId || row.runId != null && row.runId != runId) {
