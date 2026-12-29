@@ -1352,7 +1352,10 @@ function chatRuntime(sessionId: string, session: Session | undefined) {
  */
 function takesSendOn(session: Session): boolean {
   return (
-    !orchestrator.submissionError(session.id) && !remoteProjectFor(session.cwd)
+    !orchestrator.submissionError(session.id) &&
+    !remoteProjectFor(session.cwd) &&
+    // Stop was pressed as the turn finished by itself: the stop wins.
+    chatRuntime(session.id, session)?.snapshot().phase !== "stopping"
   );
 }
 
