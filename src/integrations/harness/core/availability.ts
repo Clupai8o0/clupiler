@@ -35,29 +35,54 @@ export {
  * We only ever check whether the binary exists, never whether it is
  * authenticated, so the hint must not blame a login.
  */
-const CLI: Record<HarnessId, { name: string; install?: string }> = {
-  claude: { name: "Claude Code CLI" },
-  codex: { name: "Codex CLI" },
-  cursor: { name: "Cursor CLI" },
+export const CLI: Record<HarnessId, {
+  name: string;
+  page: string;
+  install?: string;
+  windowsInstall?: string;
+  signIn?: string;
+}> = {
+  claude: {
+    name: "Claude Code CLI",
+    page: "https://claude.com/product/claude-code",
+    install: "curl -fsSL https://claude.ai/install.sh | bash",
+  },
+  codex: {
+    name: "Codex CLI",
+    page: "https://developers.openai.com/codex/cli",
+    install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+  },
+  cursor: {
+    name: "Cursor CLI",
+    page: "https://cursor.com/cli",
+    install: "curl https://cursor.com/install -fsS | bash",
+  },
   grok: {
     name: "Grok Build CLI",
+    page: "https://docs.x.ai/build/overview",
     install: "curl -fsSL https://x.ai/cli/install.sh | bash",
   },
-  opencode: { name: "OpenCode CLI" },
-  pi: { name: "Pi CLI", install: "npm i -g @earendil-works/pi-coding-agent" },
-  omp: { name: "omp CLI", install: "curl -fsSL https://omp.sh/install | sh" },
-  fx: { name: "fx CLI", install: "curl -fsSL https://fx.sh/setup.sh | bash" },
+  opencode: { name: "OpenCode CLI", page: "https://opencode.ai", signIn: "opencode auth login" },
+  pi: { name: "Pi CLI", page: "https://pi.dev/", install: "npm i -g @earendil-works/pi-coding-agent", signIn: "pi" },
+  omp: { name: "omp CLI", page: "https://omp.sh", install: "curl -fsSL https://omp.sh/install | sh", signIn: "omp" },
+  fx: { name: "fx CLI", page: "https://fx.sh", install: "curl -fsSL https://fx.sh/setup.sh | bash" },
   hermes: {
     name: "Hermes Agent CLI",
-    install:
-      "Install from hermes-agent.nousresearch.com, then run hermes model",
+    page: "https://github.com/NousResearch/hermes-agent",
+    install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+    signIn: "hermes model",
   },
-  antigravity: { name: "Antigravity (agy)" },
+  antigravity: {
+    name: "Antigravity (agy)",
+    page: "https://antigravity.google/docs/cli-install",
+    install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    signIn: "agy",
+  },
   devin: {
     name: "Devin CLI",
-    install: IS_WIN
-      ? "irm https://static.devin.ai/cli/setup.ps1 | iex"
-      : "curl -fsSL https://cli.devin.ai/install.sh | bash",
+    page: "https://docs.devin.ai/cli",
+    windowsInstall: "irm https://static.devin.ai/cli/setup.ps1 | iex",
+    install: "curl -fsSL https://cli.devin.ai/install.sh | bash",
   },
 };
 
@@ -75,8 +100,9 @@ export function harnessUnavailableHint(id: HarnessId): string {
   if (id === "antigravity") {
     return "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.";
   }
-  const { name, install } = CLI[id];
-  const how = install ? ` (\`${install}\`)` : "";
+  const { name, install, windowsInstall } = CLI[id];
+  const command = IS_WIN ? windowsInstall : install;
+  const how = command ? ` (\`${command}\`)` : "";
   return `${name} not found${how}. Install it, or restart Clupiler if it is already installed.`;
 }
 

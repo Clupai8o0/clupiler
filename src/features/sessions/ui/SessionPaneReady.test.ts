@@ -10,7 +10,16 @@ const probes = vi.hoisted(() => ({
   transcript: vi.fn(),
   runs: [],
 }));
-vi.mock("./Composer", () => ({ Composer: () => null }));
+vi.mock("./Composer", () => ({ Composer: () => createElement("textarea") }));
+vi.mock("../../onboarding/ui/useSetupAgents", () => ({
+  useSetupAgents: () => ({
+    installed: [{ harness: "codex", signIn: "in", accountId: "default" }],
+    missing: [],
+  }),
+  useCheckOnFocus: () => {},
+}));
+vi.mock("../../projectHome/ui/ProjectHomeSections", () => ({ ProjectHomeSections: () => null }));
+vi.mock("../../terminal/ui/TerminalGridBackground", () => ({ TerminalGridBackground: () => null }));
 vi.mock("../../projectHome/ui/ReadyCard", () => ({
   ReadyCard: () => createElement("div", { "data-test-ready-card": "" }),
 }));
@@ -44,7 +53,7 @@ vi.mock("../../orchestration/model/orchestration", async (original) => ({
 }));
 vi.mock("../../monos/model/mono", async (original) => ({
   ...(await original<typeof import("../../monos/model/mono")>()),
-  monoForSession: () => ({
+  monoForSession: (id: string) => id !== "chat" ? undefined : ({
     id: "mono",
     sessionId: "chat",
     name: "Captain",
@@ -153,4 +162,26 @@ it("shows the Ready card and checklist pane in a Mono chat", () => {
   render(props());
   expect(container.querySelector("[data-test-ready-card]")).not.toBeNull();
   expect(container.querySelector("[data-test-checklist]")).not.toBeNull();
+});
+
+it("keeps the split input mounted when setup follows focus or closes", async () => {
+  const pane = props();
+  pane.session = { ...pane.session, id: "split", blocks: [] };
+  pane.inSplit = true;
+  pane.onSetupPickProject = noop;
+  await act(async () => {
+    root.render(createElement(SessionPane, pane));
+    await import("../../onboarding/ui/SetupGuide");
+  });
+  const input = container.querySelector("textarea")!;
+  expect(input.closest("[data-session-composer]")?.textContent).toContain("Explain this project");
+  expect(container.querySelector("[data-test-ready-card]")).toBeNull();
+  render({ ...pane, focused: false });
+  expect(container.querySelector("[data-setup-guide]")).toBeNull();
+  expect(container.querySelector("textarea")).toBe(input);
+  render(pane);
+  expect(container.querySelector("[data-setup-guide]")).not.toBeNull();
+  render({ ...pane, onSetupPickProject: undefined });
+  expect(container.querySelector("textarea")).toBe(input);
+  expect(container.querySelector("[data-test-ready-card]")).not.toBeNull();
 });

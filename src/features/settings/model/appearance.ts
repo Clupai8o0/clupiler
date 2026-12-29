@@ -513,7 +513,7 @@ export function applyStoredTheme() {
   applyThemePreference(loadThemePreference());
 }
 
-export function initAppearance() {
+export function initAppearance(onSettingsStorage?: (event: StorageEvent) => void) {
   document.documentElement.classList.toggle("is-mac", IS_MAC);
   applyStoredTheme();
   watchSystemColorScheme();
@@ -521,6 +521,7 @@ export function initAppearance() {
   // hear about it through the storage event, which never fires in the
   // window that wrote the value.
   window.addEventListener("storage", (event) => {
+    onSettingsStorage?.(event);
     if (event.key === null || THEME_KEYS.has(event.key)) applyStoredTheme();
   });
   applySidebarOpacity(loadSidebarOpacity());

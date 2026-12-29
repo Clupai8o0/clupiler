@@ -200,6 +200,7 @@ import { recheckHealth } from "../features/accountHealth/model/healthStore";
 import { NewLayoutNotice } from "./shell/NewLayoutNotice";
 import { WhatsNewDialog } from "./shell/WhatsNewDialog";
 import { MoveInOffer } from "../features/moveIn/ui/MoveIn";
+import { onMessageAcceptance, onRuntimeMessage, showOnboarding, useOnboarding } from "../features/onboarding/model/onboarding";
 import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDialog";
 import {
   MonoViewActions,
@@ -1527,6 +1528,7 @@ function Workspace({
   history: bootHistory = [],
   historyCwd: bootHistoryCwd = null,
 }: AppProps) {
+  const onboarding = useOnboarding();
   const [projectCwd, setProjectCwd] = useState(
     () =>
       windowTransfer?.projectCwd ??
@@ -7745,6 +7747,7 @@ function Workspace({
         sessions: sessionsRef.current,
         activeTabId: activeTabIdRef.current,
         paths,
+        protectDraft: onboarding,
       });
       const last = steps[steps.length - 1];
       if (!last) return;
@@ -7810,7 +7813,7 @@ function Workspace({
       // Every project opened is remembered, the one chosen last most recently.
       for (const step of steps) setRecents(rememberRailProject(step.path));
     },
-    [activateTab, insertBeside, onCwdChange, readProjectReturnMemory],
+    [activateTab, insertBeside, onCwdChange, readProjectReturnMemory, onboarding],
   );
 
   const onSelectProject = useCallback(
@@ -10613,19 +10616,27 @@ function Workspace({
     },
     [submitSession],
   );
+  const submitSessionRef = useRef(submitSession);
+  submitSessionRef.current = submitSession;
+  const submitUserMessage = useCallback<Submit>((...args) => {
+    const result = submitSessionRef.current(...args);
+    // Remote sends have their own acceptance receipt from the host.
+    if (!args[3]?.continuation && !remoteSessionActions(args[0])) onMessageAcceptance(result);
+    return result;
+  }, []);
   // Interactive callers use the immediate result to clear their composer. The
   // queued-launch receiver uses submitSession to await the actual acceptance.
   const onSubmit = useCallback(
     (...args: Parameters<Submit>): boolean => {
       // Reject before async preparation can make the composer clear its draft.
       if (workspaceNavigation.isSwitching(args[0])) return false;
-      const result = submitSession(...args);
+      const result = submitUserMessage(...args);
       if (typeof result === "boolean") return result;
       // Deferred errors have already been displayed by submitAfterProjectSync.
       void result.catch(() => undefined);
       return true;
     },
-    [submitSession],
+    [submitUserMessage],
   );
 
   // onApproval is created once; it reaches the current helper through this.
@@ -11189,7 +11200,10 @@ function Workspace({
       ),
     [appendTab, submitSession, onSaveDraft],
   );
-  useQuickComposerLaunches(launchQuickSession);
+  useQuickComposerLaunches(async (launch, id) => {
+    await launchQuickSession(launch, id);
+    if (!launch.draft) onMessageAcceptance(true);
+  });
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
   // Slot 13: Start picked on project home or a chat's Ready card opens each
@@ -11287,8 +11301,6 @@ function Workspace({
       stopHealth?.();
     };
   }, []);
-  const submitSessionRef = useRef(submitSession);
-  submitSessionRef.current = submitSession;
   const saveDraftRef = useRef(onSaveDraft);
   saveDraftRef.current = onSaveDraft;
   const ensureOpenSessionRef = useRef(ensureOpenSession);
@@ -11322,7 +11334,7 @@ function Workspace({
         if (!existing) session.title = HARNESS_LABEL[session.harness];
         if (!sessionsRef.current.some(current => current.id === id))
           updateSessionState(sessionsRef, setSessions, (current) => [...current, session]);
-        if (!submitSessionRef.current(session.id, text, attachments, { appRequestId: commandId }))
+        if (!(await submitUserMessage(session.id, text, attachments, { appRequestId: commandId })))
           throw new Error("Desktop could not start this session");
         await upsertSession(sessionsRef.current.find((current) => current.id === session.id) ?? session);
         return { sessionId: session.id };
@@ -11415,7 +11427,7 @@ function Workspace({
         return { sessionId: session.id };
       const attachments = await mobileAttachments(params.attachments);
       // Mid-turn it steers or queues, as a message typed in the composer would.
-      if (!submitSessionRef.current(session.id, text, attachments, { appRequestId: commandId, followsUp: true }))
+      if (!(await submitUserMessage(session.id, text, attachments, { appRequestId: commandId, followsUp: true })))
         throw new Error("Desktop could not accept the message. Wait for the current turn to finish and try again.");
       await upsertSession(sessionsRef.current.find(current => current.id === session.id) ?? session);
       return { sessionId: session.id };
@@ -11920,7 +11932,7 @@ function Workspace({
         // Without a runtime a steer reports success before the agent has it. Queue
         // it instead: the phone clears its draft on this answer.
         const followUpBehavior = queueRuntime(session.id) ? undefined : "queue" as const;
-        return await submitSessionRef.current(session.id, text, attachments, { appRequestId: id, followsUp: true, intent, followUpBehavior })
+        return await submitUserMessage(session.id, text, attachments, { appRequestId: id, followsUp: true, intent, followUpBehavior })
           ? { accepted: true }
           : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
       }
@@ -11947,7 +11959,7 @@ function Workspace({
       }
       return { accepted: true };
     },
-    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, onDeleteQueuedMessage, onEditQueuedMessage, queueRuntime],
+    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, onDeleteQueuedMessage, onEditQueuedMessage, queueRuntime, submitUserMessage],
   );
   const archivePhoneProject = useCallback(
     (path: string) => {
@@ -14285,6 +14297,7 @@ function Workspace({
         : undefined;
     },
     changed: (sessionId, snapshot, previous) => {
+      onRuntimeMessage(snapshot, previous);
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
       // A runtime left from before a move to another provider must not touch
@@ -16293,7 +16306,8 @@ function Workspace({
 
   const onOpenSettings = useCallback(() => openSettings(), [openSettings]);
   useEffect(() => {
-    const openConnections = () => openSettings("connections");
+    const openConnections = (event: Event) =>
+      openSettings("connections", (event as CustomEvent<string>).detail);
     window.addEventListener(OPEN_CONNECTIONS_EVENT, openConnections);
     return () =>
       window.removeEventListener(OPEN_CONNECTIONS_EVENT, openConnections);
@@ -18214,7 +18228,7 @@ function Workspace({
             !!s.orchestrationLeadId || !!orchestrator.run(s.id),
         },
         (id, text, requestId) =>
-          submitSessionRef.current(id, text, [], { appRequestId: requestId }),
+          submitUserMessage(id, text, [], { appRequestId: requestId }),
         async (target, from) => {
           const origin = from ?? projectCwdRef.current;
           const walled = "Another project's walls keep it out";
@@ -18229,7 +18243,7 @@ function Workspace({
           return undefined;
         },
       ),
-    [],
+    [submitUserMessage],
   );
   const usageFooter =
     (chromeSurfaceOpen && !(insetLayout && activeAppView)) ||
@@ -18445,6 +18459,7 @@ function Workspace({
                                     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
                                       <PaneTree
                                         {...sessionPaneProps}
+                                        onSetupPickProject={onboarding && !chromeSurfaceOpen ? pickProject : undefined}
                                         onOpenMono={onOpenMono}
                                         visible={
                                           tab.id === activeTabId &&
@@ -18782,6 +18797,11 @@ function Workspace({
                   {settingsOpen ? (
                     <SettingsView
                       section={settingsSection}
+                      onShowSetup={() => {
+                        showOnboarding();
+                        setSettingsOpen(false);
+                        onNewChatWithPrompt(isLocalProject(sidebarCwd) ? sidebarCwd : "~", "");
+                      }}
                       anchor={settingsAnchor}
                       notificationProjectPath={notificationProjectPath}
                       notificationSettingsRequest={notificationSettingsRequest}

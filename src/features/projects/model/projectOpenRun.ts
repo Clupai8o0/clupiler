@@ -1,5 +1,7 @@
 import {
+  harnessSupportsAttachments,
   newSessionForProject,
+  retargetSessionToProject,
   type Session,
 } from "../../sessions/model/session";
 import { newTab, type WorkspaceTab } from "../../workspace/model/layout";
@@ -35,12 +37,14 @@ export function planProjectOpenRun({
   sessions,
   activeTabId,
   paths,
+  protectDraft = false,
 }: {
   memory: ProjectReturnMemory;
   tabs: WorkspaceTab[];
   sessions: Session[];
   activeTabId: string;
   paths: readonly string[];
+  protectDraft?: boolean;
 }): ProjectOpenStep[] {
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const seed =
@@ -79,7 +83,12 @@ export function planProjectOpenRun({
     }
     // Only the first folder can take the blank session; the rest would
     // otherwise overwrite it in turn.
-    if (decision.action === "reuse-blank" && !blankReused) {
+    // A setup draft can hold files before the first message exists. Keep its tab
+    // if the new project's default agent would discard them.
+    const dropsFiles = protectDraft && decision.action === "reuse-blank" && seed &&
+      harnessSupportsAttachments(seed.harness) &&
+      !harnessSupportsAttachments(retargetSessionToProject(seed, normalized).harness);
+    if (decision.action === "reuse-blank" && !blankReused && !dropsFiles) {
       blankReused = true;
       steps.push({
         action: "reuse-blank",

@@ -12,6 +12,7 @@ import {
 import type { Block, Session } from "../../sessions/model/session";
 import type { AgentModel } from "../../sessions/model/models";
 import { rememberRemoteProject } from "../model/remoteProjects";
+import { ONBOARDING_KEY, showOnboarding } from "../../onboarding/model/onboarding";
 import { loadRemoteWorker, preloadRemoteSession } from "./RemoteSession";
 import { remoteSessionState } from "../model/remoteSessionState";
 import { remoteSessionActions } from "../model/remoteSessionActions";
@@ -737,8 +738,10 @@ const transcriptItems = (text: string) =>
   );
 
 it("saves and sends a remote draft", async () => {
+  showOnboarding();
   await render();
   await saveDraft("Review this later");
+  expect(JSON.parse(localStorage.getItem(ONBOARDING_KEY)!)).toEqual({ state: "active" });
   expect(commands.map((command) => command.type)).toEqual(["create", "draft"]);
   expect(commands.at(-1)).toMatchObject({
     type: "draft",
@@ -752,6 +755,7 @@ it("saves and sends a remote draft", async () => {
     text: "Review this later",
     draftBlockId: commands[1].commandId,
   });
+  expect(JSON.parse(localStorage.getItem(ONBOARDING_KEY)!)).toEqual({ state: "done", reason: "finished" });
 });
 
 it("keeps a new draft on screen while the host confirms it", async () => {
