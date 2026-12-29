@@ -115,7 +115,10 @@ async function runSeed(seed: number) {
     ops.push(JSON.stringify(command));
     const before = h.runtime.snapshot();
     const receipt = h.runtime.dispatch(command);
-    if (receipt.accepted && command.type === "send") {
+    if (
+      receipt.accepted &&
+      (command.type === "send" || command.type === "queue.first")
+    ) {
       sent.add(command.message.id);
       expect(h.runtime.snapshot().heldIds).not.toContain(command.message.id);
     }
@@ -293,7 +296,7 @@ async function runSeed(seed: number) {
       const provTurn = activeProvider();
       const queued =
         s.queue[pick(Math.max(1, s.queue.length))]?.id ?? "missing";
-      const op = pick(36);
+      const op = pick(37);
       if (op <= 6) {
         command({
           type: "send",
@@ -523,6 +526,11 @@ async function runSeed(seed: number) {
             ? s.jobs[pick(s.jobs.length)].id
             : "missing-job";
         command({ type: "job.stop", id: target });
+      } else if (op === 36) {
+        command({
+          type: "queue.first",
+          message: message(`s${seed}-m${++nextId}`),
+        });
       }
       await flush();
       check();

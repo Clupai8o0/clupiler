@@ -202,6 +202,9 @@ export type RuntimeCommand =
    * cut off by Stop is held. Nothing is ever dropped.
    */
   | { type: "send"; message: QueuedMessage; mode?: FollowUpMode }
+  /** Put a message ahead of every waiting one, steers that miss their turn
+   * included. The app uses it to finish a turn that stopped for more effort. */
+  | { type: "queue.first"; message: QueuedMessage }
   /** Stop the running turn. Idle within `STOP_KILL_AFTER_MS` plus one tick. */
   | { type: "stop" }
   | { type: "queue.edit"; id: string; text: string; attachments?: QueuedMessage["attachments"] }

@@ -1,7 +1,7 @@
 import { isMonoSession } from "../../monos/model/mono";
 import { findModel, modelEffortSetting, resolveModel } from "./models";
 import type { AgentModel } from "./models";
-import type { Session } from "./session";
+import type { QueuedMessage, Session } from "./session";
 import { cappedAutoOption } from "./effortCap";
 import {
   effortNeededFrom,
@@ -246,6 +246,13 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
   };
 }
 
+/** The send-on already waits in the queue, so it must not go in twice. */
+function sendOnQueued(session: Pick<Session, "queuedMessages">): boolean {
+  return !!session.queuedMessages?.some((message) =>
+    RESUME_TEXT.test(message.text?.trim() ?? ""),
+  );
+}
+
 /**
  * The level to send a turn on at, when the model stopped on a line asking for
  * more than it was told it had. Judged by the line, not by the session: the
@@ -257,7 +264,7 @@ export function resumeLevelFor(
   session: Session,
   change: EffortChange | null,
 ): string | null {
-  if (!eligible(session) || session.queuedMessages?.length) {
+  if (!eligible(session) || sendOnQueued(session)) {
     return null;
   }
   const start = replyStartIndex(session);
@@ -329,10 +336,6 @@ export function endedForEffortRaise(session: Session): boolean {
   if (justSentOn(session)) {
     return true;
   }
-  // Queued messages hold the send-on back, so this is a real stop.
-  if (session.queuedMessages?.length) {
-    return false;
-  }
   const start = replyStartIndex(session);
   if (start < 0) {
     return false;
@@ -369,6 +372,19 @@ export function resumeIntentFor(
 ): "plan" | "orchestrate" | undefined {
   const start = turnStartIndex(session);
   return start < 0 ? undefined : session.blocks[start].intent;
+}
+
+/** The send-on as a queued message, for when others are already waiting. */
+export function resumeMessage(
+  session: Session,
+  level: string,
+): QueuedMessage {
+  return {
+    id: crypto.randomUUID(),
+    text: resumeText(level),
+    attachments: [],
+    intent: resumeIntentFor(session),
+  };
 }
 
 /** The session with the change applied and a note left in its transcript. */

@@ -11,6 +11,7 @@ import {
   parseEffortNeeded,
   resumeIntentFor,
   resumeLevelFor,
+  resumeMessage,
   resumeText,
   stoppedAtEffortLine,
   subscribeEffortChanges,
@@ -434,11 +435,14 @@ describe("resumeLevelFor", () => {
     expect(resumeLevelFor(s, effortChangeFor(s))).toBeNull();
   });
 
-  it("does not send on when the user already queued a message", () => {
-    const s = session(stopped, {
-      queuedMessages: [{ blockId: "other" }] as Session["queuedMessages"],
+  it("sends on with a message queued, but never twice", () => {
+    const queued = { id: "q", text: "next", attachments: [] };
+    const s = session(stopped, { queuedMessages: [queued] });
+    expect(resumeLevelFor(s, effortChangeFor(s))).toBe("xhigh");
+    const waiting = session(stopped, {
+      queuedMessages: [resumeMessage(s, "xhigh"), queued],
     });
-    expect(resumeLevelFor(s, effortChangeFor(s))).toBeNull();
+    expect(resumeLevelFor(waiting, effortChangeFor(waiting))).toBeNull();
   });
 
   it("does not send on when the model did the work anyway", () => {
@@ -581,14 +585,14 @@ describe("endedForEffortRaise", () => {
     ).toBe(false);
   });
 
-  it("is false when queued messages hold the send-on back", () => {
+  it("is true with a message queued: the send-on goes before it", () => {
     expect(
       endedForEffortRaise(
         session(stopped, {
           queuedMessages: [{ blockId: "other" }] as Session["queuedMessages"],
         }),
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("is false for a model without an effort setting, which is never sent on", () => {

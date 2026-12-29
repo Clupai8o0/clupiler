@@ -10260,8 +10260,6 @@ function Workspace({
           // Last, so it is the freshest thing the model reads. A proposal is
           // parsed as a whole and its line is never read.
           if (!rawCommand && !proposalDraft) {
-            const latest =
-              sessionsRef.current.find((s) => s.id === sessionId) ?? current;
             const note = effortNote(current, {
               text: options?.ciRepair?.prompt ?? promptText,
               hasAttachments: attachments.length > 0,
@@ -10272,7 +10270,6 @@ function Workspace({
                 intent !== "build" &&
                 !options?.onSettled &&
                 !options?.ciRepair &&
-                !latest.queuedMessages?.length &&
                 !orchestrator.submissionError(sessionId),
             });
             if (note) {
@@ -13836,6 +13833,29 @@ function Workspace({
       }
       onSubmit(sessionId, text, [], { intent, continuation: true });
     },
+    (sessionId, message) => {
+      const target = sessionsRef.current.find((s) => s.id === sessionId);
+      // Neither is sent on, as above.
+      if (
+        !target ||
+        orchestrator.submissionError(sessionId) ||
+        remoteProjectFor(target.cwd)
+      ) {
+        return;
+      }
+      const runtime = chatRuntime(sessionId, target);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.first", message });
+        return;
+      }
+      updateSessionState(sessionsRef, setSessions, (prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? { ...s, queuedMessages: [message, ...(s.queuedMessages ?? [])] }
+            : s,
+        ),
+      );
+    },
   );
 
   const onStop = useCallback(
@@ -14418,17 +14438,24 @@ function Workspace({
         return;
       }
       const projected = projectRuntime(current, snapshot);
-      const change = effortBeforeQueueDrain(projected, previous);
+      const drain = effortBeforeQueueDrain(projected, snapshot, previous);
+      const change = drain?.change;
       const updated = change ? withEffortChange(projected, change) : projected;
-      if (updated === current) return;
-      const next = sessionsRef.current.map((s) =>
-        s.id === sessionId ? updated : s,
-      );
-      sessionsRef.current = next;
-      setSessions(next);
+      if (updated !== current) {
+        const next = sessionsRef.current.map((s) =>
+          s.id === sessionId ? updated : s,
+        );
+        sessionsRef.current = next;
+        setSessions(next);
+      }
       if (change) {
         applyLiveSettings(updated);
         emitEffortChange(sessionId, change);
+      }
+      // A managed worker's turn is settled by its run: nothing is sent on.
+      if (drain?.resume && !orchestrator.submissionError(sessionId)) {
+        console.info(`[effort] ${sessionId}: sending on before the queue (${drain.resume.text})`);
+        runtimeFor(sessionId)?.dispatch({ type: "queue.first", message: drain.resume });
       }
     },
     canStart: (sessionId) => {

@@ -57,36 +57,93 @@ function session(text: string, busy: boolean, effort = "low"): Session {
 }
 
 describe("effortSteps", () => {
-  it("changes effort before the runtime starts a queued turn without a React render", async () => {
-    const { runtime, port, turns, send } = setup();
+  /** The App's wiring: a turn's end sets the effort and queues the send-on. */
+  function wired() {
+    const kit = setup();
+    const { runtime, port } = kit;
     let current = session("", false);
     let previous = runtime.snapshot();
+    const started: string[] = [];
     runtime.subscribe((snapshot) => {
       current = projectRuntime(current, snapshot);
-      const change = effortBeforeQueueDrain(current, previous);
-      if (change) current = withEffortChange(current, change);
+      const drain = effortBeforeQueueDrain(current, snapshot, previous);
       previous = snapshot;
+      if (drain?.change) current = withEffortChange(current, drain.change);
+      if (drain?.resume) {
+        runtime.dispatch({ type: "queue.first", message: drain.resume });
+      }
     });
     const start = port.start.getMockImplementation()!;
-    const efforts: string[] = [];
     port.start.mockImplementation((request, sink) => {
-      efforts.push(current.modelSettings.effort);
+      started.push(`${request.text} @${current.modelSettings.effort}`);
       return start(request, sink);
     });
+    const reply = (text: string) => {
+      current = { ...current, blocks: session(text, false).blocks };
+    };
+    return { ...kit, started, reply, session: () => current };
+  }
+
+  it("finishes the stopped task at the new effort, then runs the queue", async () => {
+    const { turns, send, started, reply, session: now, ids } = wired();
     send("first");
     turns[0].sink.accepted();
     send("next");
-    current = {
-      ...current,
-      busy: false,
-      blocks: session("Effort: low now, high needed (big)", false).blocks,
-    };
+    send("last");
+    reply("Effort: low now, high needed (big)");
     turns[0].resolve({ status: "completed" });
     await flush();
-    expect(efforts).toEqual(["low", "high"]);
-    expect(current.blocks.filter((block) => block.role === "system")).toHaveLength(1);
+    expect(started).toEqual(["first @low", "Continue at high effort. @high"]);
+    expect(ids()).toEqual(["next", "last"]);
+    expect(now().blocks.filter((block) => block.role === "system")).toHaveLength(1);
+    reply("Done.");
     turns[1].resolve({ status: "completed" });
     await flush();
+    expect(started.slice(2)).toEqual(["next @high"]);
+  });
+
+  it("goes straight to the queue when the task was done, stopped or failed", async () => {
+    for (const [text, stop, result] of [
+      ["Effort: low now, high needed (big)\n\nDone.", false, { status: "completed" }],
+      ["Effort: low now, high needed (big)", true, { status: "interrupted" }],
+      ["Effort: low now, high needed (big)", false, { status: "failed", error: "x" }],
+    ] as const) {
+      const { runtime, turns, send, started, reply } = wired();
+      send("first");
+      turns[0].sink.accepted();
+      send("next");
+      reply(text);
+      if (stop) runtime.dispatch({ type: "stop" });
+      turns[0].resolve(result);
+      await flush();
+      expect(started.some((entry) => entry.startsWith("Continue"))).toBe(false);
+    }
+  });
+
+  it("sends on before a queue the app drains, and past a paused one", () => {
+    const queued = [{ id: "q", text: "next", attachments: [] }];
+    const ended = {
+      ...session("Effort: low now, high needed (big)", false),
+      queuedMessages: queued,
+      queueStatus: "active" as const,
+    };
+    const state = newEffortAskState();
+    effortSteps([session("", true)], state);
+    expect(effortSteps([ended], state)).toEqual([
+      expect.objectContaining({ kind: "change" }),
+      expect.objectContaining({
+        kind: "queue",
+        message: expect.objectContaining({ text: "Continue at high effort." }),
+      }),
+    ]);
+    expect(effortSteps([ended], state)).toEqual([]);
+
+    const paused = newEffortAskState();
+    effortSteps([session("", true)], paused);
+    const held = { ...ended, queueStatus: "paused" as const };
+    expect(effortSteps([held], paused).map((step) => step.kind)).toEqual(["change"]);
+    const raised = { ...held, modelSettings: { [setting.id]: "high" } };
+    expect(effortSteps([raised], paused).map((step) => step.kind)).toEqual(["send"]);
   });
 
   it("raises, then sends on once the new level is in the session", () => {

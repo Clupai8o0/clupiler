@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flush, refused, setup } from "./sessionRuntime.testkit";
+import { flush, message, refused, setup } from "./sessionRuntime.testkit";
 import { TurnNotReadyError } from "./runtimeTypes";
 
 type Harness = ReturnType<typeof setup>;
@@ -227,5 +227,37 @@ const findings: [string, () => Promise<void>][] = [
 describe("SessionRuntime queue holds: open findings", () => {
   it.each(findings)("%s", async (_name, run) => {
     await run();
+  });
+
+  it("queue.first goes ahead of free rows, a user pause and missed steers", async () => {
+    const h = setup();
+    h.send("run");
+    h.turns[0].sink.accepted();
+    h.send("steer", "steer");
+    h.send("a");
+    h.runtime.dispatch({ type: "queue.pause" });
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.runtime.dispatch({ type: "queue.first", message: message("first") });
+    h.steers[0].reject(new TurnNotReadyError("late"));
+    await flush();
+    expect(h.turns[1].request.id).toBe("first");
+    expect(h.ids()).toEqual(["steer", "a"]);
+  });
+
+  it("queue.first waits with the rest while the app moves the queue", async () => {
+    const h = setup();
+    h.send("run");
+    h.turns[0].sink.accepted();
+    h.send("a");
+    h.runtime.dispatch({ type: "queue.hold", owner: "handoff", key: "k" });
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.runtime.dispatch({ type: "queue.first", message: message("first") });
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    expect(h.ids()).toEqual(["first", "a"]);
+    h.runtime.dispatch({ type: "queue.release", owner: "handoff", key: "k" });
+    expect(h.turns[1].request.id).toBe("first");
   });
 });
