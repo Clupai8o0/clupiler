@@ -1468,9 +1468,9 @@ it("resumes a paused queue with its next message", async () => {
   expect(commands).toMatchObject([{ type: "sendQueued", messageId: "One" }]);
 });
 
-it("retries the message that couldn't be sent, not the next one", async () => {
+it.each([false, true])("retries the message that couldn't be sent, not the next one (turn running: %s)", async (busy) => {
   await renderRunning(["One", "Two"], {
-    busy: false, queueStatus: "paused",
+    busy, queueStatus: "paused",
     queuedMessages: [
       { id: "One", text: "One", attachments: [], error: "No sign-in" },
       { id: "Two", text: "Two", attachments: [] },

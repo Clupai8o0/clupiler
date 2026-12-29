@@ -1700,7 +1700,7 @@ function ConnectedRemoteSession({
       // With a message that couldn't be sent, the button says Retry: that one.
       const next = hostSession && (hostSession.queuedMessages?.find((message) => message.error) ??
         queuedHead(hostSession));
-      if (next && !busy) void changeQueue({ type: "sendQueued", messageId: next.id });
+      if (next && (next.error || !busy)) void changeQueue({ type: "sendQueued", messageId: next.id });
     },
     onUsageLimitResume: noop,
     onUsageLimitResumeAtReset: noop,
