@@ -99,7 +99,7 @@ fn command_valid(command: &str) -> bool {
         || (bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
-            && [b'/', b'\\'].contains(&bytes[2]))
+            && b"/\\".contains(&bytes[2]))
         || (!bytes.is_empty()
             && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_')
             && bytes

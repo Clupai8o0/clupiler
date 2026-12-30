@@ -185,7 +185,7 @@ fn store_saves_replaces_limits_and_preserves_damaged_files() {
     assert!(store::load(dir.path()).unwrap().is_empty());
     assert_eq!(
         store::save(dir.path(), first.clone()).unwrap(),
-        [first.clone()]
+        std::slice::from_ref(&first)
     );
     let mut replacement = first.clone();
     replacement.name = "Changed".into();

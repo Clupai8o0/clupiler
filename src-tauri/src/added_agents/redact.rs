@@ -128,12 +128,21 @@ fn mask_json(needles: &[String], value: &mut Value, routing: bool) -> bool {
             *text = mask(needles, text);
             true
         }
-        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
-            mask_json(needles, item, false) || changed
-        }),
-        Value::Object(fields) => fields.iter_mut().fold(false, |changed, (key, field)| {
-            mask_json(needles, field, PROTOCOL_KEYS.contains(&key.as_str())) || changed
-        }),
+        // Every entry is masked, so this must not stop at the first one that changes.
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= mask_json(needles, item, false);
+            }
+            changed
+        }
+        Value::Object(fields) => {
+            let mut changed = false;
+            for (key, field) in fields {
+                changed |= mask_json(needles, field, PROTOCOL_KEYS.contains(&key.as_str()));
+            }
+            changed
+        }
         _ => false,
     }
 }
@@ -158,8 +167,8 @@ fn needles(values: Vec<String>) -> Vec<String> {
 /// The variables every agent gets: folders and languages, not keys.
 fn ordinary(name: &str) -> bool {
     let same = |known: &&str| *known == name || (cfg!(windows) && known.eq_ignore_ascii_case(name));
-    SAFE_ENV.iter().any(|known| same(&known))
-        || (cfg!(windows) && WINDOWS_ENV.iter().any(|known| same(&known)))
+    SAFE_ENV.iter().any(same)
+        || (cfg!(windows) && WINDOWS_ENV.iter().any(same))
         || [
             "LC_ALL",
             "LC_COLLATE",

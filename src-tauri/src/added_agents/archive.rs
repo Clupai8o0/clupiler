@@ -302,9 +302,7 @@ fn unpack_system(archive: &Path, tree: &Path) -> Result<(), String> {
     let names: Vec<_> = names.lines().collect();
     if names.len() > 20000
         || modes.len() != names.len()
-        || modes
-            .iter()
-            .any(|(c, _, _)| ![b'-', b'd', b'l', b'?'].contains(c))
+        || modes.iter().any(|(c, _, _)| !b"-dl?".contains(c))
     {
         return Err(UNPACK_ERROR.into());
     }

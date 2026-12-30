@@ -54,7 +54,7 @@ fn tar_unpack_rejects_traversal_and_outside_links() {
 #[test]
 fn tar_metadata_is_bounded_before_the_parser_allocates_it() {
     let dir = tempdir().unwrap();
-    for kind in [b'L', b'K', b'x', b'g'] {
+    for kind in *b"LKxg" {
         let mut header = tar::Header::new_gnu();
         header.set_path("metadata").unwrap();
         header.set_mode(0o600);
