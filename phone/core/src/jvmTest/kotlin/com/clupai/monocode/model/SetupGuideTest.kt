@@ -289,6 +289,9 @@ class SetupGuideTest
                         gate.countDown()
                     }
                     until { phone.setupGuide.value?.projects == "2 projects ready" }
+                    val other = phone.feed.value.projects.first { it.project.id == second.project && it.machine == "Pi" }
+                    phone.openStarter(SETUP_STARTERS.last(), other)
+                    assertEquals(other.machineId, phone.newSession.value?.project?.machineId)
                 }
             }
         }

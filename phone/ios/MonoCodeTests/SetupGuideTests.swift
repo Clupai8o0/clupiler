@@ -19,7 +19,7 @@ nonisolated final class SetupGuideTests: XCTestCase {
         XCTAssertTrue(model.screen.value is ScreenChats)
         XCTAssertTrue(app.path.isEmpty)
         let starter = SetupGuideKt.SETUP_STARTERS[0]
-        model.openStarter(starter: starter)
+        model.openStarter(starter: starter, project: nil)
         let sheet = try XCTUnwrap(model.newSession.value)
         XCTAssertEqual(model.draft(sessionId: sheet.draftKey), starter.message)
         XCTAssertTrue(model.screen.value is ScreenChats)

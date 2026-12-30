@@ -121,7 +121,7 @@ struct SetupGuidePage: View {
                     .font(.subheadline)
                     .foregroundStyle(Mono.textMuted)
                 ForEach(Array(SetupGuideKt.SETUP_STARTERS.enumerated()), id: \.offset) { index, starter in
-                    CardButton(title: starter.title) { state.model.openStarter(starter: starter) }
+                    CardButton(title: starter.title) { state.model.openStarter(starter: starter, project: nil) }
                         .accessibilityIdentifier("setup-starter-\(index)")
                 }
             }

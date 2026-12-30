@@ -63,7 +63,7 @@ interface PhoneModel
     val setupGuide: StateFlow<SetupGuide?>
     fun skipSetup()
     fun showSetup()
-    fun openStarter(starter: SetupStarter)
+    fun openStarter(starter: SetupStarter, project: FeedProject? = null)
 
     val search: StateFlow<ChatSearch>
     fun searchChats(query: String)

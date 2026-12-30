@@ -188,7 +188,7 @@ class RealPhoneModel(
         setup?.show(feed.value)
     }
 
-    override fun openStarter(starter: SetupStarter) = fillStarter(starter)
+    override fun openStarter(starter: SetupStarter, project: FeedProject?) = fillStarter(starter, project)
 
     val canSendAlerts = alerts.canSend
     val alertsEnabled: Boolean get() = alerts.enabled

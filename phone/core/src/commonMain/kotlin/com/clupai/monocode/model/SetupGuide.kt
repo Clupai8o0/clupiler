@@ -24,7 +24,7 @@ val SETUP_STARTERS: List<SetupStarter> = listOf(
 /** The first message belongs to the sheet, even when it moves between projects. */
 internal const val NEW_CHAT = "new-chat"
 
-internal fun PhoneModel.fillStarter(starter: SetupStarter)
+internal fun PhoneModel.fillStarter(starter: SetupStarter, project: FeedProject?)
 {
     if (newSession.value != null || feed.value.projects.isEmpty()) {
         return
@@ -33,7 +33,7 @@ internal fun PhoneModel.fillStarter(starter: SetupStarter)
     if (text.isBlank() || SETUP_STARTERS.any { it.message == text }) {
         saveDraft(NEW_CHAT, starter.message)
     }
-    openNewChat(null)
+    openNewChat(project)
 }
 
 internal fun Feed.connectedGuide(): SetupGuide?
