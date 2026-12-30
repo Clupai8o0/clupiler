@@ -1,0 +1,266 @@
+{
+  "name": "added-agents",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+,"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-settings-page=\"added-agents\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"added-agents\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "None yet. Add one below.",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-page"
+    },
+    {
+      "do": "click",
+      "text": "Add a command"
+    },
+    {
+      "do": "waitFor",
+      "selector": "form[aria-label=\"Add your own command\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "type",
+      "selector": "form[aria-label=\"Add your own command\"] input[placeholder=\"My agent\"]",
+      "text": "Paper"
+    },
+    {
+      "do": "type",
+      "selector": "form[aria-label=\"Add your own command\"] input[placeholder=\"my-agent --acp\"]",
+      "text": "{{repo}}/tests/fake-agent/bin/fake-any"
+    },
+    {
+      "do": "click",
+      "selector": "form[aria-label=\"Add your own command\"] button[type=\"submit\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[aria-label=\"Approve Paper\"]",
+      "text": "/tests/fake-agent/bin/fake-any",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-exact-command"
+    },
+    {
+      "do": "measure",
+      "name": "added-to-models",
+      "action": {
+        "do": "click",
+        "selector": "[aria-label=\"Approve Paper\"] button"
+      },
+      "selector": "button[aria-label=\"Remove Paper\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "text": " models · ",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-added"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"projects\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-setting-id=\"project-list\"] button[aria-label^=\"Open \"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-setting-id=\"project-list\"] button[aria-label^=\"Open \"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-keyshortcuts$=\".\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Model"
+    },
+    {
+      "do": "waitFor",
+      "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"Paper\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"Paper\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"option\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-menu"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"option\"]"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "expect",
+      "text": "Supervised"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "remember the word apple"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Echo: remember the word apple",
+      "timeout": 30000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "edit made.txt"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Allow",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-asks"
+    },
+    {
+      "do": "click",
+      "text": "Allow"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/made.txt",
+      "equals": "Written by fake-any.\n",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "edit refused.txt"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Deny",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Deny"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Echo: edit refused.txt",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "06-allowed-and-refused"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

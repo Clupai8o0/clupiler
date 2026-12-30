@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { acquireHarnessBridge, configureChildBackend } from "../../core/child";
 import { type HarnessEvent, type SendTurnInput, TurnNotReadyError } from "../../core/types";
-import { addedAgents, setAddedAgents } from "../../../../features/sessions/model/addedAgents";
+import { addedAgents, addedAgents, setAddedAgents } from "../../../../features/sessions/model/addedAgents";
 import { modelsFor, resetHarnessModelOverlays } from "../../../../features/sessions/model/models";
 import { acpAdapter, acpHostProvider } from "./acpAdapter";
 import { acpSignInMethods, signInAcpAgent } from "./acpAgent";
@@ -20,6 +20,7 @@ vi.setConfig({ testTimeout: 20_000 });
 const id = "acp-test";
 const chat = "thread";
 const launcher = resolve("tests/fake-agent/bin/fake-any");
+let program: string;
 const children = new Map<string, ChildProcessWithoutNullStreams>();
 const handlers = new Map<string, (event: { payload: unknown }) => void>();
 const sent: { method?: string; id?: number | string; params?: Record<string, unknown>; result?: unknown; error?: unknown }[] = [];
@@ -60,10 +61,10 @@ beforeAll(async () => {
       const sessionId = String(args.sessionId);
       if (command === "harness_spawn_agent") {
         expect(Object.keys(args).sort()).toEqual(["agent", "cwd", "sessionId"]);
-        expect([id, "acp-second"]).toContain(args.agent);
+        expect([id, "acp-second", "acp-third"]).toContain(args.agent);
         starts.push(sessionId);
         await holdStart;
-        const child = spawn(launcher, flags, { cwd: String(args.cwd), env: { PATH: process.env.PATH } });
+        const child = spawn(program, flags, { cwd: String(args.cwd), env: { PATH: process.env.PATH } });
         children.set(sessionId, child);
         for (const stream of ["stdout", "stderr"] as const) {
           createInterface({ input: child[stream] }).on("line", (line) => {
@@ -115,6 +116,7 @@ beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), "fake-any-"));
   sent.length = starts.length = events.length = 0;
   flags = [];
+  program = launcher;
   adapter = acpAdapter(id);
 });
 
@@ -257,7 +259,9 @@ it("uses opaque permission options and text request ids even with an immediate s
       adapter.respondApproval(chat, event.requestId, "allow");
     }
   } }));
-  expect(approval()?.requestId).toBeGreaterThanOrEqual(2 ** 40);
+  // The phones read it as a 32-bit number.
+  expect(approval()?.requestId).toBeGreaterThan(0);
+  expect(approval()?.requestId).toBeLessThan(2 ** 31);
   expect(sent).toContainEqual(expect.objectContaining({
     id: "permission-1", result: { outcome: { outcome: "selected", optionId: "once-yes" } },
   }));
@@ -654,6 +658,90 @@ it("asks again after a restart, even when the resumed chat leaves out its modes"
   await adapter.sendTurn(turn("recall"));
   expect(starts).toHaveLength(2);
   expect(calls("session/set_config_option").map((call) => call.params?.value)).toEqual(["careful", "careful"]);
+});
+
+it("finds out how an agent asks when nothing here has seen its modes", async () => {
+  flags = ["--free"];
+  await adapter.sendTurn(turn("hello"));
+  const session = events.find((event) => event.type === "session.providerBound")!;
+  const cold = acpAdapter("acp-third");
+  cold.bindSession(chat, session.providerSessionId, cwd);
+  omitOptions = true;
+  sent.length = starts.length = 0;
+  await cold.sendTurn(turn("recall", { model: "acp-third:default" }));
+  expect(calls("session/set_config_option").map((call) => call.params?.value)).toEqual(["careful"]);
+  expect(starts).toHaveLength(2);
+  // It looks once, not before every message.
+  await cold.sendTurn(turn("recall", { model: "acp-third:default" }));
+  expect(starts).toHaveLength(2);
+  await cold.forgetSession(chat);
+});
+
+it("passes on why an agent gave up while starting", async () => {
+  program = "/bin/sh";
+  flags = ["-c", "echo 'Unsupported version of glibc' >&2; exit 3"];
+  await expect(adapter.sendTurn(turn("hello"))).rejects.toThrow(
+    "Paper stopped unexpectedly. Unsupported version of glibc");
+  flags = ["-c", "echo 'Error: please log in' >&2; exit 1"];
+  await expect(adapter.sendTurn(turn("hello"))).rejects.toThrow("Paper is signed out.");
+  flags = ["-c", "exit 1"];
+  await expect(adapter.sendTurn(turn("hello"))).rejects.toThrow("Paper did not start. Check the command");
+});
+
+it("agrees to later requests only when the person is told so", async () => {
+  const pending = adapter.sendTurn(turn("edit hold.txt", { runtimeMode: "supervised" }));
+  await until(() => !!approval());
+  const sessionId = calls("session/prompt")[0].params?.sessionId;
+  const ask = (id: string, runtime: string) => emit("stdout", starts[0], { line: JSON.stringify({
+    id, method: "session/request_permission", params: {
+      sessionId, toolCall: { toolCallId: runtime, kind: "edit", title: "Write notes.txt" }, options: [
+        { kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "no" },
+      ],
+    },
+  }) });
+  ask("standing", "one");
+  await until(() => events.filter((event) => event.type === "approval.requested").length === 2);
+  const standing = events.filter((event) => event.type === "approval.requested")[1];
+  expect(standing.title).toBe("Write notes.txt (and later ones like it)");
+  adapter.respondApproval(chat, standing.requestId, "allow");
+  adapter.respondApproval(chat, approval()!.requestId, "deny");
+  await pending;
+  expect(sent).toContainEqual(expect.objectContaining({
+    id: "standing", result: { outcome: { outcome: "selected", optionId: "always" } },
+  }));
+});
+
+it("never picks a lasting yes by itself outside full access", async () => {
+  const pending = adapter.sendTurn(turn("edit held.txt run held", { runtimeMode: "auto-accept-edits" }));
+  await until(() => calls("session/prompt").length === 1);
+  const sessionId = calls("session/prompt")[0].params?.sessionId;
+  emit("stdout", starts[0], { line: JSON.stringify({ id: "lasting", method: "session/request_permission", params: {
+    sessionId, toolCall: { toolCallId: "lasting", kind: "edit", title: "Write notes.txt" }, options: [
+      { kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "no" },
+    ],
+  } }) });
+  const asked = () => events.filter((event) => event.type === "approval.requested");
+  expect(asked().map((event) => event.title)).toContain("Write notes.txt (and later ones like it)");
+  for (let i = 0; i < 100 && asked().length; i++) {
+    for (const event of asked()) {
+      adapter.respondApproval(chat, event.requestId, "deny");
+    }
+    await delay(5);
+  }
+  await pending;
+  expect(sent.find((frame) => frame.id === "lasting")?.result).toEqual({ outcome: { outcome: "selected", optionId: "no" } });
+});
+
+it("does not keep the models of a command that changed meanwhile", async () => {
+  let go!: () => void;
+  holdStart = new Promise((resolve) => { go = resolve; });
+  const pending = discoverAcpModels(id, cwd);
+  await until(() => starts.length === 1);
+  const now = addedAgents();
+  setAddedAgents([{ ...now[0], args: ["--other"] }]);
+  go();
+  await expect(pending).rejects.toThrow("This agent changed. Try again.");
+  setAddedAgents(now);
 });
 
 it("leaves an agent's own mode alone in a full access chat", async () => {

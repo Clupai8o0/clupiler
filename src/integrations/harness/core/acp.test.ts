@@ -8,17 +8,18 @@ describe("AcpClient", () => {
   it("round trips text ids, including numeric strings, and keeps number ids", async () => {
     const requests: number[] = [];
     const client = new AcpClient("chat", { onRequest: (id) => { requests.push(id); } });
-    for (const id of [7, "007", "choice-a", 2 ** 40 + 2, "choice-b", 2 ** 40]) {
+    for (const id of [7, "007", "choice-a", 2 ** 30 + 2, "choice-b", 2 ** 40]) {
       client.pushLine(JSON.stringify({ id, method: "session/request_permission" }));
     }
-    expect(requests.slice(0, 4)).toEqual([7, 2 ** 40, 2 ** 40 + 1, 2 ** 40 + 2]);
-    expect(requests.every(Number.isSafeInteger)).toBe(true);
+    expect(requests.slice(0, 4)).toEqual([7, 2 ** 30, 2 ** 30 + 1, 2 ** 30 + 2]);
+    // The phones read these as 32-bit numbers.
+    expect(requests.every((id) => Number.isInteger(id) && id < 2 ** 31)).toBe(true);
     expect(new Set(requests).size).toBe(requests.length);
     for (const id of requests.reverse()) {
       await client.respond(id, {});
     }
     expect(vi.mocked(writeChild).mock.calls.map(([, line]) => JSON.parse(line).id))
-      .toEqual([2 ** 40, "choice-b", 2 ** 40 + 2, "choice-a", "007", 7]);
+      .toEqual([2 ** 40, "choice-b", 2 ** 30 + 2, "choice-a", "007", 7]);
   });
 
   it("returns the original id for method errors", async () => {

@@ -46,7 +46,6 @@ import { useModelSource, type ModelSource } from "./modelSource";
 import { RowWindow } from "./RowWindow";
 import { OPEN_MODEL_PROVIDERS_EVENT } from "../../providers/model/modelProviders";
 import {
-  everyHarness,
   HARNESSES,
   harnessTitle,
   type HarnessId,
@@ -425,7 +424,7 @@ export function ModelPicker({
     void availabilityVersion;
     void visibilityVersion;
     void projectVersion;
-    const shown = everyHarness().filter(
+    const shown = source.harnesses().filter(
       (id) =>
         (!allowedHarnesses || allowedHarnesses.includes(id)) &&
         showProviderInModelPicker(id, source.available(id), source.probed()),
@@ -468,8 +467,10 @@ export function ModelPicker({
     }).length > 0;
   const canContinue =
     !!sessionId && (continueHost()?.canContinue(sessionId) ?? false);
-  const visibleTab = coerceModelPickerTab(tab, (id) =>
-    pickerHarnesses.includes(id),
+  const visibleTab = coerceModelPickerTab(
+    tab,
+    (id) => pickerHarnesses.includes(id),
+    pickerHarnesses,
   );
   const searchingAll = visibleTab !== "favorites" && query.trim() !== "";
 
@@ -596,8 +597,10 @@ export function ModelPicker({
     if (!open) return;
     source.refresh([current.harness]);
     setTab(
-      coerceModelPickerTab(current.harness, (id) =>
-        pickerHarnesses.includes(id),
+      coerceModelPickerTab(
+        current.harness,
+        (id) => pickerHarnesses.includes(id),
+        pickerHarnesses,
       ),
     );
     setActive(0);

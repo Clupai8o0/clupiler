@@ -77,6 +77,9 @@ import type {
   SessionUsageTotals,
 } from "../model/session";
 import { harnessTitle, harnessSupportsAttachments } from "../model/session";
+import { isAddedHarness } from "../model/addedAgents";
+import { getModelSnapshot, subscribeModels } from "../model/models";
+import { useModelSource } from "./modelSource";
 import type {
   UserQuestionPrompt,
   UserQuestionReply,
@@ -566,9 +569,18 @@ export function Composer({
   const [createError, setCreateError] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const remote = remoteSession;
-  const orchestrateAvailable =
+  // An agent someone added never runs the app, and plans only when it says it can.
+  const added = isAddedHarness(harness);
+  const modelSource = useModelSource();
+  useSyncExternalStore(subscribeModels, getModelSnapshot, getModelSnapshot);
+  const planAvailable =
+    (!remote || !!remoteFeatures?.plan) &&
+    (!added || !!modelSource.modelsFor(harness)[0]?.can?.includes("plan"));
+  const operatorAvailable = !remote && !added;
+  const canOrchestrate =
     !hideTopBar &&
     (!remote || (!!remoteFeatures?.orchestrate && !remoteSessionStarted));
+  const orchestrateAvailable = canOrchestrate && !added;
   // Local indexes (files, skills) must never read a remote session's path.
   const localCwd = remote ? "" : executionCwd;
   // Inactive tabs stay mounted. Their composers let go of the project listing
@@ -634,15 +646,15 @@ export function Composer({
       remote
         ? [
             ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
-            ...(remoteFeatures?.plan ? [PLAN_COMMAND] : []),
+            ...(planAvailable ? [PLAN_COMMAND] : []),
             COMPACT_COMMAND,
           ]
         : [
             SESSION_FOLDER_COMMAND,
             MCP_COMMAND,
-            OPERATOR_COMMAND,
+            ...(operatorAvailable ? [OPERATOR_COMMAND] : []),
             ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
-            PLAN_COMMAND,
+            ...(planAvailable ? [PLAN_COMMAND] : []),
             ...(canSaveDraft && onSaveDraft ? [DRAFT_COMMAND] : []),
             COMPACT_COMMAND,
             ...(supportsBtwHarness(harness) ? [BTW_COMMAND] : []),
@@ -665,7 +677,9 @@ export function Composer({
       harness,
       skills,
       remote,
+      operatorAvailable,
       orchestrateAvailable,
+      planAvailable,
       remoteFeatures?.plan,
       canSaveDraft,
       onSaveDraft,
@@ -727,15 +741,20 @@ export function Composer({
 
   // A leading mode command in the text shows the same pill as picking the mode.
   const operatorActive =
-    operatorSelected || leadingMode?.name === OPERATOR_COMMAND.name;
+    operatorAvailable &&
+    (operatorSelected || leadingMode?.name === OPERATOR_COMMAND.name);
   const orchestrationActive =
     orchestrateAvailable &&
     (orchestrationSelected || leadingMode?.name === ORCHESTRATOR_COMMAND.name);
   useEffect(() => {
     if (!orchestrateAvailable) setOrchestrationSelected(false);
-  }, [orchestrateAvailable]);
+    if (!operatorAvailable) setOperatorSelected(false);
+    if (!planAvailable) setPlanSelected(false);
+  }, [operatorAvailable, orchestrateAvailable, planAvailable]);
   const draftActive = draftSelected || leadingMode?.name === DRAFT_COMMAND.name;
-  const planActive = planSelected || leadingMode?.name === PLAN_COMMAND.name;
+  const planActive =
+    planAvailable &&
+    (planSelected || leadingMode?.name === PLAN_COMMAND.name);
 
   /** Turning a mode off also drops its leading command from the text. */
   const clearLeadingMode = (name: string) => {
@@ -1499,7 +1518,7 @@ export function Composer({
         : value,
     );
     const orchestratorCommand =
-      orchestrateAvailable && !command.planning
+      canOrchestrate && !command.planning
         ? consumeOrchestratorCommand(command.text)
         : { text: command.text, matched: false };
     const text = isNativeCommandPrompt(orchestratorCommand.text, harness)
@@ -2398,7 +2417,7 @@ export function Composer({
                       </span>
                     </span>
                   </button>
-                  {!remote || remoteFeatures?.plan ? (
+                  {planAvailable ? (
                     <button
                       type="button"
                       aria-pressed={planActive}
@@ -2426,7 +2445,7 @@ export function Composer({
                       ) : null}
                     </button>
                   ) : null}
-                  {!remote ? (
+                  {operatorAvailable ? (
                     <button
                       type="button"
                       aria-pressed={operatorActive}

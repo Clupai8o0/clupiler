@@ -23,13 +23,14 @@ const FETCHES = /(?:^|[/\\])(?:npx|npm|pnpx|pnpm|yarn|bunx|uvx|uv|pipx|docker)(?
 const FETCH_START_MS = 4 * 60_000;
 const SLOW_START_MS = 10_000;
 const PROMPT_MS = 30 * 60_000;
-/** The modes each agent offered a new chat. Some leave them out when they resume one, and the chat
+/** The modes each agent offered a new chat, or none. Some leave them out when they resume one, and the chat
  * would then stay in a mode that acts without asking. */
 const offered = new Map<AddedHarness, SessionOptions>();
 /** Chats that already said their agent acts without asking. */
 const warned = new Set<string>();
 // Wire request ids can repeat after a restart or a switch to another agent.
-let nextApproval = 2 ** 40;
+// Never the number of an earlier run's request, and small enough for the phones' 32 bits.
+let nextApproval = 1 + (Date.now() % 2 ** 30);
 
 function failure(name: string, error: unknown, problem: string, advice = "Try again."): Error {
   if (error instanceof AgentError) {
@@ -48,6 +49,7 @@ class AgentProcess {
   readonly fetches: boolean;
   closed = false;
   private lastLine = "";
+  private stopped?: Error;
   private readonly key: string;
   private finish!: () => void;
   readonly ended = new Promise<void>((resolve) => { this.finish = resolve; });
@@ -68,6 +70,7 @@ class AgentProcess {
       unwatchChild(this.key);
       const advice = this.lastLine || "Send your message again.";
       const error = failure(this.name, this.lastLine, "stopped unexpectedly.", advice);
+      this.stopped = error;
       this.client.close(error);
       this.onExit?.(error, code);
     }, (line) => {
@@ -90,6 +93,9 @@ class AgentProcess {
         return this.client.request("initialize", initializeParams);
       });
       const hello = await Promise.race([started, this.ended, deadline]);
+      if (this.stopped && this.lastLine) {
+        throw new AgentError(this.stopped.message);
+      }
       const version = asRecord(hello)?.protocolVersion;
       if (typeof version !== "number") {
         throw new Error("Missing version");
@@ -194,18 +200,13 @@ type Live = {
 /** What an agent has said about one tool call so far. Later messages leave out what did not change. */
 type Call = { said: Record<string, unknown>; asked?: boolean };
 
-export function noteModes(id: AddedHarness, { mode, plan, legacyMode }: SessionOptions) {
-  if (mode) {
-    offered.set(id, { mode, plan, legacyMode, settings: new Map() });
-  }
+/** A copy, because a chat keeps its current mode in it. */
+function modesOf({ mode, plan, legacyMode }: SessionOptions): SessionOptions {
+  return { mode: mode && { ...mode }, plan, legacyMode: legacyMode && { ...legacyMode }, settings: new Map() };
 }
 
-/** A copy, because a chat keeps its current mode in it. */
-function offeredModes(id: AddedHarness): SessionOptions | undefined {
-  const known = offered.get(id);
-  return known && {
-    ...known, mode: known.mode && { ...known.mode }, legacyMode: known.legacyMode && { ...known.legacyMode },
-  };
+export function noteModes(id: AddedHarness, options: SessionOptions) {
+  offered.set(id, modesOf(options));
 }
 
 async function openSession(process: AgentProcess, saved?: Binding) {
@@ -292,8 +293,8 @@ function warnUnasked(live: Live, input: SendTurnInput, change: Record<string, un
   const { said, asked } = live.calls.get(String(change.toolCallId)) ?? {};
   const kind = String(said?.kind);
   const chat = live.process.id + "#" + input.sessionId;
-  // An agent that can ask may still run a harmless command on its own.
-  const acts = askMode(live.options.mode) ? /^(?:edit|delete|move)$/ : /^(?:edit|delete|move|execute)$/;
+  // An agent that can ask may still run a harmless command on its own. One that can't often calls a write "other".
+  const acts = askMode(live.options.mode) ? /^(?:edit|delete|move)$/ : /^(?:edit|delete|move|execute|other)$/;
   if (change.status === "completed" && !asked && acts.test(kind) && !warned.has(chat) &&
       !pickAutoOption(input.runtimeMode, kind, ["allow_once"])) {
     warned.add(chat);
@@ -351,6 +352,9 @@ function request(live: Live, id: number, method: string, params: unknown) {
     }
   }
   const choices = [...ids.keys()];
+  // Only full access may agree to later requests too, unless the person is told that is what they allow.
+  const once = choices.filter((choice) => !/always/i.test(choice));
+  const standing = !once.some((choice) => /allow/i.test(choice)) && choices.some((choice) => /allow/i.test(choice));
   const select = (decision: ApprovalDecision) => answer(ids.get(permissionOptionId(decision, choices)));
   if (call) {
     call.asked = true;
@@ -368,7 +372,7 @@ function request(live: Live, id: number, method: string, params: unknown) {
   }
   if (input.runtimeMode !== "supervised") {
     const auto = habitReadOption(input.habitAppCli, params)
-      ?? ids.get(pickAutoOption(input.runtimeMode, kind, choices) ?? "");
+      ?? ids.get(pickAutoOption(input.runtimeMode, kind, input.runtimeMode === "full-access" ? choices : once) ?? "");
     if (auto) {
       answer(auto);
       return;
@@ -384,7 +388,9 @@ function request(live: Live, id: number, method: string, params: unknown) {
     }
     input.onEvent({ type: "approval.resolved", requestId, decision });
   });
-  live.onEvent({ type: "approval.requested", requestId, title, kind, callId, preview });
+  live.onEvent({
+    type: "approval.requested", requestId, title: standing ? title + " (and later ones like it)" : title, kind, callId, preview,
+  });
 }
 
 async function setConfig(live: Live, change: object) {
@@ -561,13 +567,16 @@ async function discoverMissingOptions(live: Live, input: SendTurnInput, signal: 
   }
   const model = !live.options.model && (omitted.models || omitted.config) && input.model &&
     input.model !== live.process.id + ":default" && input.model !== "default";
-  const mode = !live.options.mode && (omitted.modes || omitted.config) && input.intent === "plan";
+  // Without its modes, an agent that starts out editing freely would never be told to ask.
+  const mode = !live.options.mode && (omitted.modes || omitted.config) && !offered.has(live.process.id) &&
+    (input.intent === "plan" || input.runtimeMode !== "full-access");
   const settings = omitted.config && Object.keys(input.modelSettings ?? {}).length > 0;
   if (!model && !mode && !settings) {
     return;
   }
   const fresh = await withAcpProbe(live.process.id, input.cwd, async (client, _, cwd) =>
     readOptions(await client.request("session/new", { cwd, mcpServers: [] }, SESSION_MS)), signal);
+  noteModes(live.process.id, fresh);
   // A probe supplies choices. Only use its default mode as a fallback for restoration.
   if (fresh.model) {
     fresh.model.current = "";
@@ -687,9 +696,9 @@ export class AcpChat {
         if (saved.options) {
           reuseOptions(live, saved.options, omitted);
         }
-        const known = offeredModes(this.id);
+        const known = offered.get(this.id);
         if (known) {
-          reuseOptions(live, { ...known, settings: live.options.settings }, omitted);
+          reuseOptions(live, { ...modesOf(known), settings: live.options.settings }, omitted);
         }
         if (!saved.options) {
           live.binding.omitted = omitted;

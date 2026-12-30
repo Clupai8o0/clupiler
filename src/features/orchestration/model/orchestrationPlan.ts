@@ -150,7 +150,7 @@ export function validateOrchestrationSettings(
     );
   const choices = input.choices.map((value) => {
     const item = record(value);
-    const harness = required(item.harness, "a harness", 32) as HarnessId;
+    const harness = required(item.harness, "a harness", 64) as HarnessId;
     if (!isKnownHarness(harness)) throw new Error("Unknown worker harness");
     return {
       harness,
@@ -209,7 +209,7 @@ export function validateProposedTasks(
     const harness = required(
       missingHarness && harnesses.length === 1 ? harnesses[0] : task.harness,
       `a harness for ${label}; use an exact harness/model pair from the available catalog`,
-      32,
+      64,
     ) as HarnessId;
     if (
       !settings.choices.some(

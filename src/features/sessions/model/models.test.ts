@@ -490,6 +490,13 @@ describe("model picker tabs", () => {
     ]);
   });
 
+  it("lists another computer's agents, which this one may not have", () => {
+    const theirs: HarnessId[] = ["codex", "acp-paper"];
+    expect(modelPickerTabs(() => true, theirs)).toEqual(["favorites", "codex", "acp-paper"]);
+    expect(coerceModelPickerTab("acp-paper", () => true, theirs)).toBe("acp-paper");
+    expect(coerceModelPickerTab("acp-paper", () => true)).toBe("favorites");
+  });
+
   it("wraps left and right across favorites and providers", () => {
     expect(stepModelPickerTab("favorites", 1, available)).toBe("claude");
     expect(stepModelPickerTab("claude", 1, available)).toBe("cursor");

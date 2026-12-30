@@ -9,6 +9,7 @@ import {
   type OrchestrationHost,
   type OrchestrationRun,
   shellPath,
+  leadError,
 } from "./orchestration";
 import { newSession } from "../../sessions/model/session";
 import type { OrchestrationProposal } from "./orchestrationPlan";
@@ -1692,6 +1693,18 @@ describe("local orchestration", () => {
     await expect(
       f.call("steer", { taskId: task.id, text: "Too late" }),
     ).rejects.toThrow(/Only a running agent can be steered.*message/s);
+  });
+  it("keeps the lead with an agent that can use the app's commands", async () => {
+    const f = setup();
+    const words = "Paper can't lead other agents. Pick a built-in agent for this.";
+    expect(leadError("acp-paper")).toBe(words);
+    expect(leadError("claude")).toBeNull();
+    expect(f.manager.switchError("lead", "acp-paper")).toBeNull();
+    await f.start();
+    expect(f.manager.switchError("lead", "acp-paper")).toBe(words);
+    expect(f.manager.switchError("lead", "codex")).toBeNull();
+    f.sessions.find((session) => session.id === "lead")!.harness = "acp-paper";
+    expect(f.manager.submissionError("lead")).toBe(words);
   });
   it("blocks ordinary sessions while a run owns their checkout", async () => {
     const f = setup();

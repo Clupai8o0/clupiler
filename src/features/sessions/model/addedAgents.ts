@@ -34,7 +34,6 @@ export const OPEN_ADDED_AGENTS_EVENT = "monocode:open-added-agents";
 let agents: readonly AddedAgent[] = [];
 /** Names of agents that only another computer has. */
 const names = new Map<string, string>();
-const abilities = new Map<string, readonly AgentAbility[]>();
 const listeners = new Set<() => void>();
 
 /** True for a well-formed id, on this computer or not: its chats still open. */
@@ -111,8 +110,19 @@ export function readAddedAgents(value: unknown): AddedAgent[] {
   });
 }
 
+/** Equal for two copies of the same approval, however their settings are ordered. */
+export function agentFingerprint({ id, name, command, args, env, vars, registry }: AddedAgent): string {
+  return JSON.stringify([
+    id, name, command, args, env, Object.entries(vars ?? {}).sort(), registry?.id, registry?.version,
+  ]);
+}
+
+/** An agent that did not change stays the same object, so comparing objects tells whether it did. */
 export function setAddedAgents(next: readonly AddedAgent[]): void {
-  agents = next.filter((agent) => isAddedHarness(agent.id));
+  agents = next.filter((agent) => isAddedHarness(agent.id)).map((agent) => {
+    const known = addedAgent(agent.id);
+    return known && agentFingerprint(known) === agentFingerprint(agent) ? known : agent;
+  });
   notify();
 }
 
@@ -145,15 +155,6 @@ export function addedAgentName(id: string): string {
     id.replace(/^acp-/, "").split("-").filter(Boolean)
       .map((word) => word[0]!.toUpperCase() + word.slice(1)).join(" ")
   );
-}
-
-/** Kept from the agent's model list, so it is known before a chat starts. */
-export function noteAgentAbilities(id: AddedHarness, can: readonly AgentAbility[]): void {
-  abilities.set(id, can);
-}
-
-export function addedAgentCan(id: string, ability: AgentAbility): boolean {
-  return abilities.get(id)?.includes(ability) ?? false;
 }
 
 /** An id for a new agent, never one that is already in use. */

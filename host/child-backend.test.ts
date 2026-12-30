@@ -120,6 +120,49 @@ it("runs only the approved command and arguments under the guard, without grants
   }
 });
 
+it("masks a key given to an added agent in its command or its settings", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-arguments-"));
+  const file = join(directory, "example.cjs");
+  writeFileSync(file, `
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { said: [...process.argv.slice(2), process.env.SAMPLE_API_KEY, process.env.MODEL] } }));
+    process.stdin.once("data", () => process.exit(0));
+  `, { mode: 0o700 });
+  const backend = new HostChildBackend({}, directory);
+  const lines: string[] = [];
+  await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  setAddedAgents([{
+    ...example, command: file, env: [], vars: { SAMPLE_API_KEY: "sample-in-settings", MODEL: "example-model" },
+    args: ["--api-key", "sample-argument", "--token=sample-inline", "--model", "example-model", "--key", "--verbose"],
+  }]);
+  try {
+    await backend.invoke("harness_spawn_agent", { sessionId: "added", agent: example.id, cwd: directory });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(JSON.parse(lines[0]).result.said).toEqual([
+      "--api-key", "[redacted]", "--token=[redacted]", "--model", "example-model", "--key", "--verbose", "[redacted]", "example-model",
+    ]);
+  } finally {
+    setAddedAgents([]);
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("masks DeepSeek's own key in what it prints", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-deepseek-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(file, 'console.log("key " + process.env.DEEPSEEK_API_KEY); setInterval(() => {}, 1000);');
+  const backend = new HostChildBackend({ deepseek: file }, directory, undefined, { deepseek: "fixture-deepseek" });
+  const lines: string[] = [];
+  await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  try {
+    await backend.invoke("harness_spawn", { binaryProvider: "deepseek", command: file, args: [], cwd: directory, sessionId: "ds" });
+    await vi.waitFor(() => expect(lines).toEqual(["key [redacted]"]));
+  } finally {
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("resolves agy with ACP args for configured and discovered launchers", async () => {
   const fake = resolve("tests/fake-agent/bin");
   vi.stubEnv("MONOCODE_SMOKE", "test");

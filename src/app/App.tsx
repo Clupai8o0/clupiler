@@ -106,6 +106,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import {
   orchestrationCheckoutCwd,
+  leadError,
   orchestrationProjectCwd,
   orchestrator,
   shellPath,
@@ -8460,6 +8461,12 @@ function Workspace({
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
       if (isPreparingHandoff(current)) return;
+      const refused = orchestrator.switchError(sessionId, harness);
+      if (refused) {
+        enqueueHarnessEvent(sessionId, { type: "status", text: refused });
+        flushHarnessEvents();
+        return;
+      }
       const resolved = resolveModel(harness, model);
       saveRecentModelChoice(resolved.harness, resolved.id);
       saveLastUsedModel(resolved.harness, resolved.id);
@@ -8793,10 +8800,9 @@ function Workspace({
       const intent = options?.intent ?? "default";
       if (intent === "orchestrate") {
         try {
-          if (isAddedHarness(current.harness)) {
-            throw new Error(
-              `${harnessTitle(current.harness)} can't lead other agents. Pick a built-in agent for this.`,
-            );
+          const unfit = leadError(current.harness);
+          if (unfit) {
+            throw new Error(unfit);
           }
           const run = orchestrator.forSession(sessionId);
           if (run && ["active", "paused"].includes(run.status))
@@ -10122,8 +10128,9 @@ function Workspace({
               // A /operator user turn enables app access for this thread;
               // orchestration leads retain their separate control access.
               controlsAgents:
-                operatorAccess ||
-                orchestrator.run(sessionId)?.status === "active",
+                !outsider &&
+                (operatorAccess ||
+                  orchestrator.run(sessionId)?.status === "active"),
               appAccess: operatorAccess || defaultSessionAppAccess,
               habitAppCli,
               text,
@@ -11555,6 +11562,8 @@ function Workspace({
         // The phone's model sheet, through the same paths as the composer's
         // pickers, so a provider switch hands off on the next send as here.
         const choice = mobileChoice(params);
+        const refused = choice.harness && orchestrator.switchError(session.id, choice.harness);
+        if (refused) throw new Error(refused);
         if (choice.harness && choice.model && (choice.harness !== session.harness || choice.model !== session.model))
           onModelChange(session.id, choice.harness, choice.model);
         if (choice.modelSettings) {
@@ -13751,9 +13760,10 @@ function Workspace({
                 ? "mono"
                 : undefined,
             controlsAgents:
-              isMonoSession(sessionId) ||
-              operatorEnabledInThread(current.blocks) ||
-              orchestrator.run(sessionId)?.status === "active",
+              !isAddedHarness(current.harness) &&
+              (isMonoSession(sessionId) ||
+                operatorEnabledInThread(current.blocks) ||
+                orchestrator.run(sessionId)?.status === "active"),
             onEvent: (event) => {
               if (turnGen.current.get(sessionId) !== gen) return;
               enqueueTurnEvent(current, event);

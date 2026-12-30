@@ -125,6 +125,16 @@ describe("added agents", () => {
     await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
   });
 
+  it("does not let an added agent lead others", () => {
+    const { engine, store, project, provider } = setup();
+    setAddedAgents([agent]);
+    acpHostProvider.mockReturnValue(provider);
+    const before = store.sessions().length;
+    expect(() => engine.command({ ...create, projectId: project.id, orchestrate: {} })).toThrow(
+      "Example can't lead other agents. Pick a built-in agent for this.");
+    expect(store.sessions().length).toBe(before);
+  });
+
   it("does not pass the prompt to a replacement approved during turn preparation", async () => {
     const { engine, store, project, provider } = setup();
     setAddedAgents([agent]);

@@ -1264,6 +1264,7 @@ function ConnectedRemoteSession({
     const savedSettings = hostSession?.modelSettings ?? {};
     return {
       id: `remote:${machine.environmentId}`,
+      harnesses: () => providers,
       modelsFor: models,
       resolve: (harness, id = "") => {
         const provider = harness as RemoteProvider;

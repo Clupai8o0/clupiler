@@ -277,6 +277,7 @@ export function useMobileWorkspace(options: Options) {
                 {
                   projectId: String(payload.params.projectId ?? ""),
                   conversationId,
+                  addedAgents: payload.params.addedAgents === true,
                 },
                 current.current.sessions,
                 conversationId ? savedFor.current(conversationId) : undefined,

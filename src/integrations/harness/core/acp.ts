@@ -16,11 +16,14 @@ export type AcpHandlers = {
   ) => void | Promise<void>;
 };
 
+/** The phone apps keep a request's number in 32 bits. A larger one makes the whole chat unreadable there. */
+const MAX_REQUEST_ID = 2 ** 31 - 1;
+
 /** ACP JSON-RPC client — thin wrapper preserving the Cursor numeric-id API. */
 export class AcpClient {
   private readonly rpc: JsonRpcClient;
   private readonly requestIds = new Map<number, JsonRpcId>();
-  private nextLocalId = 2 ** 40;
+  private nextLocalId = 2 ** 30;
 
   constructor(
     sessionId: string,
@@ -35,9 +38,10 @@ export class AcpClient {
             .catch(() => undefined);
           return;
         }
-        // Keep numeric ids unless an outstanding text request already uses it.
+        // Keep a whole number that fits, unless an outstanding request already uses it.
         let local = id;
-        if (typeof local !== "number" || this.requestIds.has(local)) {
+        if (typeof local !== "number" || !Number.isInteger(local) ||
+          Math.abs(local) > MAX_REQUEST_ID || this.requestIds.has(local)) {
           while (this.requestIds.has(this.nextLocalId)) {
             this.nextLocalId++;
           }

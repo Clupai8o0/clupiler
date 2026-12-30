@@ -2,7 +2,7 @@ import { cappedStartSettings } from "./effortCap";
 import { loadCachedCatalogs, saveCatalog } from "./catalogCache";
 import type { BuiltInHarness, HarnessId } from "./session";
 import { everyHarness, isKnownHarness } from "./session";
-import { addedAgent, isAddedHarness, noteAgentAbilities, subscribeAddedAgents, type AgentAbility } from "./addedAgents";
+import { addedAgent, isAddedHarness, subscribeAddedAgents, type AgentAbility } from "./addedAgents";
 import { loadProjectProviderSettings } from "./projectProviders";
 import {
   hasProbedHarnessAvailability,
@@ -333,9 +333,6 @@ export function clearHarnessModels(harness: HarnessId) {
 /** Install a cached or forwarded list without recording a new CLI discovery. */
 export function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length === 0) return;
-  if (isAddedHarness(harness)) {
-    noteAgentAbilities(harness, models[0]!.can ?? []);
-  }
   overlays = { ...overlays, [harness]: models };
   overlayDefaults = {
     ...overlayDefaults,
@@ -922,15 +919,17 @@ export function showProviderInModelPicker(
 
 export function modelPickerTabs(
   available: (id: HarnessId) => boolean,
+  harnesses: readonly HarnessId[] = everyHarness(),
 ): ModelPickerTab[] {
-  return ["favorites", ...everyHarness().filter(available)];
+  return ["favorites", ...harnesses.filter(available)];
 }
 
 export function coerceModelPickerTab(
   tab: ModelPickerTab,
   available: (id: HarnessId) => boolean,
+  harnesses?: readonly HarnessId[],
 ): ModelPickerTab {
-  const tabs = modelPickerTabs(available);
+  const tabs = modelPickerTabs(available, harnesses);
   return tabs.includes(tab) ? tab : "favorites";
 }
 

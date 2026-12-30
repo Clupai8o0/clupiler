@@ -136,6 +136,16 @@ describe("More agents", () => {
     expect(button("Remove Kimi Code")).toBeDefined();
   });
 
+  it("keeps an agent another window added under the same name while the form was open", async () => {
+    await show();
+    await press("Add Kimi Code");
+    const other = { id: "acp-kimi-code" as const, name: "Kimi Code", command: "/opt/kimi", args: [], env: [] };
+    mine = [other];
+    await press("Add");
+    expect(mine.map(({ id }) => id)).toEqual(["acp-kimi-code", "acp-kimi-code-2"]);
+    expect(mine[0]).toBe(other);
+  });
+
   it("adds one from the public list with its exact version", async () => {
     await show();
     await press("Add Gemini CLI");

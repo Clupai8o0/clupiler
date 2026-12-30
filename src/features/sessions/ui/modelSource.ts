@@ -6,7 +6,7 @@ import {
   resolveModel,
   type AgentModel,
 } from "../model/models";
-import type { HarnessId } from "../model/session";
+import { everyHarness, type HarnessId } from "../model/session";
 import {
   hasProbedHarnessAvailability,
   isHarnessAvailable,
@@ -25,6 +25,8 @@ export {
 export type ModelSource = {
   /** Present only for non-local sources; local sources use global stores. */
   id?: string;
+  /** Every agent it could offer, in menu order. */
+  harnesses(): HarnessId[];
   modelsFor(harness: HarnessId): AgentModel[];
   resolve(harness: HarnessId, id?: string): AgentModel;
   find(id: string): AgentModel | undefined;
@@ -35,6 +37,7 @@ export type ModelSource = {
 };
 
 export const LOCAL_MODEL_SOURCE: ModelSource = {
+  harnesses: everyHarness,
   modelsFor,
   resolve: resolveModel,
   find: findModel,

@@ -90,6 +90,26 @@ describe("added agent protocol", () => {
     expect(askMode({ current: choices[0].value, choices })).toBe(expected);
   });
 
+  it.each([
+    ["Ask only before tool calls that write files", "Edits everything"],
+    ["Asks before every edit; does not run shell commands", "Edits everything"],
+  ])("settles for a mode that asks about some things: %s", (some, all) => {
+    const choices = [
+      { value: "free", label: "Free", description: all },
+      { value: "some", label: "Some", description: some },
+    ];
+    expect(askMode({ current: "free", choices })).toBe("some");
+    // One that asks about everything still comes first.
+    choices.push({ value: "each", label: "Each", description: "Asks for permission every time" });
+    expect(askMode({ current: "free", choices })).toBe("each");
+  });
+
+  it("never takes a mode that says it won't ask", () => {
+    const choices = ["Never asks for permission", "Edits without asking before a change", "Automatically confirms"]
+      .map((description, at) => ({ value: "m" + at, label: "Mode", description }));
+    expect(askMode({ current: "m0", choices })).toBeUndefined();
+  });
+
   it("leaves the agent's own choice of company to the agent", () => {
     const [model] = modelsFromSession(id, hello, { configOptions: [
       select("engine", "model", ["a"]), select("provider", "other", ["one", "two"]), select("theme", "other", ["light"]),
@@ -121,6 +141,8 @@ describe("added agent protocol", () => {
     expect(safeDetail("Failed. OTHER_VAR=sample token=sample")).toBe("Failed. [hidden] [hidden]");
     expect(safeDetail("clientSecret=sample private_value=sample token\x1b[0m=sample")).not.toContain("sample");
     expect(safeDetail("Invalid API key provided: sample")).not.toContain("sample");
+    expect(safeDetail("Sign-in failed: token is sample")).toBe("Sign-in failed: [hidden]");
+    expect(safeDetail("Your token is expired")).toBe("Your token is expired");
     expect(safeDetail("Failed. " + "word ".repeat(100)).length).toBeLessThanOrEqual(300);
   });
 

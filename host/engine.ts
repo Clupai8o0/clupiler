@@ -81,6 +81,7 @@ import { ProjectSources } from "./project-sources";
 import { Terminals } from "./terminals";
 import { Tunnels } from "./tunnels";
 import { runReviewText } from "./orchestration-review";
+import { leadError } from "../src/features/orchestration/model/orchestration";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import type { QuickLaunch } from "../src/features/quick-composer/model/quickComposer";
@@ -1100,6 +1101,10 @@ export class HostEngine {
         if (command.orchestrate && !this.control.options.cliPath) {
           throw new Error("Background orchestration requires serve --cli-path <path>");
         }
+        const unfit = command.orchestrate && leadError(command.harness);
+        if (unfit) {
+          throw new Error(unfit);
+        }
         accountEnv(this.store.directory, command.harness, command.accountId);
         this.control.checkClientSeat(command.harness, command.accountId, project.id);
         this.control.checkClientHarness(command.harness, project.cwd, cwd);
@@ -1742,7 +1747,7 @@ export class HostEngine {
               modelSettings: session.modelSettings,
               runtimeMode: session.runtimeMode,
               providerAccountId: session.providerAccountId,
-              controlsAgents: this.control.orchestrator.run(session.id)?.status === "active",
+              controlsAgents: !agent && this.control.orchestrator.run(session.id)?.status === "active",
               intent,
               onEvent: this.work.start(session.id, active, provider, event => this.event(session.id, runId!, event)),
             };

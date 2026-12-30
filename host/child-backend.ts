@@ -370,6 +370,8 @@ function proxySecrets(value: string): string[] {
   }
 }
 
+const SECRET_NAME = /(?:^|[_-])(?:key|pass(?:phrase|wd)?|credentials?)$|(?:apikey|token|secret|password)$/i;
+
 function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
   const key = (name: string) => process.platform === "win32" ? name.toUpperCase() : name;
   const plain = new Set([...SAFE_ENV, ...(process.platform === "win32" ? WINDOWS_ENV : [])].map(key));
@@ -386,10 +388,18 @@ function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
     const locale = /^LC_(ALL|COLLATE|CTYPE|MESSAGES|MONETARY|NUMERIC|TIME)$/.test(field);
     if (proxy.test(name)) {
       sensitive.push(...proxySecrets(value));
-    } else if (!fixed.has(field) && !plain.has(field) && !locale) {
+    } else if ((!fixed.has(field) || SECRET_NAME.test(name)) && !plain.has(field) && !locale) {
       sensitive.push(value);
     }
   }
+  // Someone may put a key in the command itself, as "--api-key x" or "--api-key=x".
+  agent.args.forEach((arg, at) => {
+    const [, flag, given] = /^--?([\w-]+)(?:=(.*))?$/s.exec(arg) ?? [];
+    const value = given ?? agent.args[at + 1];
+    if (flag && value && SECRET_NAME.test(flag) && !(given === undefined && value.startsWith("-"))) {
+      sensitive.push(value);
+    }
+  });
   const diagnostics = secretRedactor([...values, ...sensitive]);
   const protocol = secretRedactor(sensitive);
   const stdout = (line: string) => {
@@ -824,6 +834,9 @@ export class HostChildBackend implements ChildBackend {
       stored.add(childEnv.OPENROUTER_API_KEY);
     }
     const values = Object.values(secrets);
+    if (args.binaryProvider === "deepseek" && childEnv.DEEPSEEK_API_KEY) {
+      values.push(childEnv.DEEPSEEK_API_KEY);
+    }
     const redact = isOpenCode ? launchRedactor(values, stored) : secretRedactor(values);
     const port = isOpenCode && commandArgs[0] === "serve"
       ? commandArgs.find((arg) => arg.startsWith("--port="))?.slice(7)

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  addedAgentCan,
   addedAgentName,
+  addedAgents,
   addedHarnessId,
   isAddedHarness,
   nameAddedAgents,
@@ -90,17 +90,13 @@ describe("reading an added agent", () => {
   });
 });
 
-describe("what an agent can do", () => {
-  afterEach(() => resetHarnessModelOverlays());
-
-  it("comes from its model list, and is no until the agent says so", () => {
-    expect(addedAgentCan("acp-made-up", "images")).toBe(false);
-    applyHarnessModels("acp-made-up", [
-      { id: "acp-made-up:one", harness: "acp-made-up", name: "One", can: ["images"] },
-    ]);
-    expect(addedAgentCan("acp-made-up", "images")).toBe(true);
-    expect(addedAgentCan("acp-made-up", "plan")).toBe(false);
-    applyHarnessModels("acp-made-up", [{ id: "acp-made-up:one", harness: "acp-made-up", name: "One" }]);
-    expect(addedAgentCan("acp-made-up", "images")).toBe(false);
+describe("the list", () => {
+  it("keeps an unchanged agent the same object, so a changed one can be told apart", () => {
+    setAddedAgents([{ ...agent, vars: { A: "1", B: "2" } }]);
+    const [before] = addedAgents();
+    setAddedAgents([{ ...agent, vars: { B: "2", A: "1" } }]);
+    expect(addedAgents()[0]).toBe(before);
+    setAddedAgents([{ ...agent, vars: { A: "1", B: "3" } }]);
+    expect(addedAgents()[0]).not.toBe(before);
   });
 });

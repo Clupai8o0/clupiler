@@ -60,6 +60,7 @@ import {
   type RuntimeMode,
   type Session,
 } from "../../sessions/model/session";
+import { isAddedHarness } from "../../sessions/model/addedAgents";
 import { launchedSessionState } from "../../monos/model/monoSpawnedSessions";
 import {
   isPickerProviderVisible,
@@ -322,13 +323,17 @@ export async function mobileConversation(
  * conversation, or a new session in a project, would run with now.
  */
 export async function mobileModels(
-  params: { projectId?: string; conversationId?: string },
+  params: { projectId?: string; conversationId?: string; addedAgents?: boolean },
   live: readonly Session[],
   saved?: Map<string, Session>,
   runtimeMode?: RuntimeMode,
 ) {
+  // A phone that knows about added agents says so. An older one gets the list it can read.
   const harnesses = everyHarness().filter(
-    (id) => isHarnessAvailable(id) && isPickerProviderVisible(id),
+    (id) =>
+      isHarnessAvailable(id) &&
+      isPickerProviderVisible(id) &&
+      (params.addedAgents || !isAddedHarness(id)),
   );
   let current: Session | undefined;
   if (params.conversationId) {

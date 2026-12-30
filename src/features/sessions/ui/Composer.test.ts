@@ -43,7 +43,9 @@ import {
   clearMcpSettingsCache,
   loadMcpSettings,
 } from "../../settings/model/mcpSettingsCache";
-import type { ComposerTurnOptions, Attachment } from "../model/session";
+import type { ComposerTurnOptions, Attachment, HarnessId } from "../model/session";
+import { setAddedAgents } from "../model/addedAgents";
+import { applyHarnessModels, resetHarnessModelOverlays } from "../model/models";
 import {
   clearComposerDraft,
   getComposerDraft,
@@ -153,7 +155,7 @@ describe("Composer question focus", () => {
     ) => boolean | void,
     onSubmit: (text: string, attachments: Attachment[]) => void = () => {},
     sessionId?: string,
-    harness: "claude" | "codex" = "claude",
+    harness: HarnessId = "claude",
   ) {
     await act(async () =>
       root.render(
@@ -847,6 +849,29 @@ describe("Composer question focus", () => {
     expect(onSubmit).toHaveBeenLastCalledWith("sketch the refactor", [], {
       intent: "plan",
     });
+  });
+
+  it("offers an added agent only what it can do", async () => {
+    const id = "acp-paper";
+    setAddedAgents([{ id, name: "Paper", command: "paper", args: [], env: [] }]);
+    const commands = async (can: ("images" | "plan")[]) => {
+      act(() => applyHarnessModels(id, [{ id: `${id}:default`, harness: id, name: "Default", can }]));
+      await renderComposer(undefined, vi.fn(), false, 0, "/", undefined, undefined, undefined, id);
+      const textarea = container.querySelector("textarea")!;
+      await act(async () => textarea.dispatchEvent(new Event("input", { bubbles: true })));
+      return Array.from(container.querySelectorAll('[role="option"]'), (item) => item.textContent ?? "").join("\n");
+    };
+    try {
+      const some = await commands(["images"]);
+      expect(some).toContain("/compact");
+      expect(some).not.toMatch(/\/(?:plan|operator|orchestrator)/);
+      expect(await commands(["plan"])).toContain("/plan");
+    } finally {
+      act(() => {
+        setAddedAgents([]);
+        resetHarnessModelOverlays();
+      });
+    }
   });
 
   it("keeps a picked /plan in the text beside its pill and submits with the plan intent", async () => {

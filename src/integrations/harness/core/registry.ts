@@ -498,12 +498,18 @@ export async function applyHarnessSettings(input: HarnessSessionInput & { harnes
 /** An answer or a go-ahead reaches the agent too. If the project became a client's
  * since the turn began, the turn stops instead. */
 async function mayAnswer(harness: HarnessId, sessionId: string): Promise<boolean> {
+  const turn = sessionTurns.get(sessionId);
+  // The turn this answer was for can end during the check, and the next one
+  // can ask under the same number.
+  const current = () => sessionTurns.get(sessionId) === turn && !turn?.stopped;
   try {
-    await checkProjectWall(harness, sessionTurns.get(sessionId)?.cwd ?? "", sessionId);
-    return true;
+    await checkProjectWall(harness, turn?.cwd ?? "", sessionId);
+    return current();
   } catch (error) {
     console.warn("[monocode] answer kept from the agent", error);
-    await cancelHarnessTurn(harness, sessionId).catch(() => undefined);
+    if (current()) {
+      await cancelHarnessTurn(harness, sessionId).catch(() => undefined);
+    }
     return false;
   }
 }

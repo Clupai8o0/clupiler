@@ -5,6 +5,7 @@ import {
   type Session,
 } from "../../sessions/model/session";
 import { pathKey } from "../../../shared/lib/paths";
+import { addedAgentName, isAddedHarness } from "../../sessions/model/addedAgents";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import { pendingApprovalForSession } from "../../notifications/model/approvalToast";
 import { checkCompletedTask, taskCheckSummary, type VerifyOutcome } from "./orchestrationVerify";
@@ -301,6 +302,13 @@ const listed = (values: string[], max = 12) =>
   values.length > max
     ? `${values.slice(0, max).join(", ")} (+${values.length - max} more)`
     : values.join(", ");
+
+/** A lead gives work out through the app's own commands, which an added agent never gets. */
+export function leadError(harness: HarnessId | undefined): string | null {
+  return isAddedHarness(harness)
+    ? `${addedAgentName(harness)} can't lead other agents. Pick a built-in agent for this.`
+    : null;
+}
 
 export class Orchestrator {
   private runs: OrchestrationRun[] = [];
@@ -621,6 +629,11 @@ export class Orchestrator {
       throw error;
     }
   }
+  /** Why this chat can't change to that agent: it leads a run the agent couldn't. */
+  switchError(leadId: string, harness: HarnessId): string | null {
+    const status = this.run(leadId)?.status;
+    return status === "active" || status === "paused" ? leadError(harness) : null;
+  }
   async start(
     leadId: string,
     allowedHarnesses: HarnessId[],
@@ -742,6 +755,8 @@ export class Orchestrator {
   ) {
     const lead = this.host?.session(leadId);
     if (!lead) throw new Error("The orchestration lead is unavailable");
+    const unfit = leadError(lead.harness);
+    if (unfit) throw new Error(unfit);
     if (lead.busy)
       throw new Error(
         this.run(leadId)?.status === "paused"
@@ -860,6 +875,9 @@ export class Orchestrator {
     this.sync();
   }
   submissionError(id: string, managed = false): string | null {
+    const unfit = this.run(id)?.status === "active" &&
+      leadError(this.host?.session(id)?.harness);
+    if (unfit) return unfit;
     if (managed) return null;
     const session = this.host?.session(id);
     if (!session) return null;

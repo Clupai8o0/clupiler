@@ -5,7 +5,13 @@ import {
   LOCAL_ENGINE_MACHINE_ID,
   LOCAL_ENGINE_STATUS_EVENT,
 } from "../../connections/model/localEngine";
-import { addedAgents, setAddedAgents, type AddedAgent } from "../../sessions/model/addedAgents";
+import {
+  addedAgent,
+  addedAgents,
+  agentFingerprint,
+  setAddedAgents,
+  type AddedAgent,
+} from "../../sessions/model/addedAgents";
 import { clearHarnessModels, setHarnessModels } from "../../sessions/model/models";
 import type { AddedHarness } from "../../sessions/model/session";
 import { approvedAgents, machineAgents } from "./agentsApi";
@@ -20,10 +26,14 @@ export async function loadAddedAgents(): Promise<void> {
 }
 
 function take(next: AddedAgent[]) {
-  const gone = addedAgents().filter((agent) => !next.some((entry) => entry.id === agent.id));
+  const before = addedAgents();
   setAddedAgents(next);
-  for (const { id } of gone) {
-    clearHarnessModels(id);
+  for (const agent of before) {
+    const now = addedAgent(agent.id);
+    // Another command, or another account for it, may offer other models. A new name does not.
+    if (!now || agentFingerprint({ ...now, name: agent.name }) !== agentFingerprint(agent)) {
+      clearHarnessModels(agent.id);
+    }
   }
 }
 
@@ -50,9 +60,6 @@ export async function readAgentModels(id: AddedHarness): Promise<number> {
   return models.length;
 }
 
-const fingerprint = (agent: AddedAgent) =>
-  JSON.stringify({ ...agent, vars: Object.entries(agent.vars ?? {}).sort() });
-
 let copying: Promise<void> = Promise.resolve();
 
 /** The background engine on this computer runs phone and background chats. It is the
@@ -76,7 +83,7 @@ async function copyNow() {
   }
   for (const agent of mine) {
     const same = theirs.agents.find((entry) => entry.id === agent.id);
-    if (!same || fingerprint(same) !== fingerprint(agent)) {
+    if (!same || agentFingerprint(same) !== agentFingerprint(agent)) {
       await engine.save(agent);
     }
   }

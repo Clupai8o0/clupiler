@@ -69,7 +69,10 @@ export function ApproveAgent({
     setBusy(true);
     setError(null);
     try {
-      const agent = readAddedAgent({ ...draft, id: draft.id ?? addedHarnessId(draft.name, taken) });
+      // Another window may have added one with this name while the form was open.
+      const id = draft.id ??
+        addedHarnessId(draft.name, [...taken, ...(await api.list()).agents.map((entry) => entry.id)]);
+      const agent = readAddedAgent({ ...draft, id });
       onSaved(await api.save(agent), agent.id);
     } catch (cause) {
       setError(errorText(cause));

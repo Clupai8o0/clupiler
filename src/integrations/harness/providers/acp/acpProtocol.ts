@@ -101,10 +101,13 @@ export function askMode(mode?: Selector): string | undefined {
   const asks = /\b(?:asks?|requires?|prompts?|requests?|confirms?)\b[^.]*\b(?:approv|permission|confirm|before\b)/i;
   const partly = /\b(?:not|never|without|only|unless|decides?|skips?|bypass\w*|auto\w*)\b|n['’]t\b/i;
   const usual = /^(?:default|approve|manual|supervised|always[ _-]?ask|confirm)$/i;
+  const free = /\b(?:not|never|without|skips?|bypass\w*|auto\w*)\b|n['’]t\b/i;
   const plan = planMode(mode);
   const open = (mode?.choices ?? []).filter(({ value }) => value !== plan);
   return (open.find(({ description = "" }) => asks.test(description) && !partly.test(description))
-    ?? open.find(({ value, description = "" }) => usual.test(value) && !partly.test(description)))?.value;
+    ?? open.find(({ value, description = "" }) => usual.test(value) && !partly.test(description))
+    // Asking about some things still beats a mode that asks about nothing.
+    ?? open.find(({ description = "" }) => description.split(/[.;]/).some((part) => asks.test(part) && !free.test(part))))?.value;
 }
 
 function settingFor(option: Record<string, unknown>, id: string, values: Choice[]): Setting {
@@ -265,7 +268,7 @@ export function safeDetail(raw: string): string {
   return masked
     .replace(/\b(?:[a-z_]\w*["']?\s*=|(?:\w*(?:secret|key|token|password)|\w+_\w+)["']?\s*:)\s*(?:"[^"]*"|'[^']*'|\S+)/gi, "[hidden]")
     .replace(/(?:https?:\/\/)[^\s/]+@|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\S+|[\w+/=-]{32,}/gi, "[hidden]")
-    .replace(/\b(?:api[ _-]?key|token|password|secret|bearer)\s+\S+/gi, "[hidden]")
+    .replace(/\b(?:api[ _-]?key|token|password|secret|bearer)\s+(?:(?:is|was)\s+)?(?!(?:is|was|not|missing|required|invalid|expired|empty)\b)\S+/gi, "[hidden]")
     .replace(/\s+/g, " ").trim().slice(0, 300);
 }
 

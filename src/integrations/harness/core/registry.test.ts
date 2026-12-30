@@ -775,6 +775,51 @@ describe("harness registry", () => {
     }
   });
 
+  it("drops an answer whose turn ended while the wall was checked", async () => {
+    const ends: (() => void)[] = [];
+    const respondApproval = vi.fn();
+    const cancelTurn = vi.fn();
+    registerHarness(stub("cursor", {
+      respondApproval, cancelTurn, sendTurn: () => new Promise<void>(resolve => { ends.push(resolve); }),
+    }));
+    let held: { pass(): void; fail(error: Error): void } | undefined;
+    let hold = false;
+    const check = vi.fn(() => hold
+      ? new Promise<void>((pass, fail) => { held = { pass, fail }; })
+      : Promise.resolve());
+    const unregister = registerProjectWall({ check, limits: () => true, blocks: () => false });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const start = () => sendHarnessTurn({
+      harness: "cursor", sessionId: "late", cwd: "/repo", model: "cursor:auto",
+      runtimeMode: "supervised", text: "Go", onEvent: () => undefined,
+    });
+    try {
+      for (const outcome of ["pass", "fail"] as const) {
+        hold = false;
+        const first = start();
+        const at = ends.length;
+        await vi.waitFor(() => expect(ends).toHaveLength(at + 1));
+        hold = true;
+        respondHarnessApproval("cursor", "late", 1, "allow");
+        ends.at(-1)!();
+        await first;
+        hold = false;
+        const second = start();
+        await vi.waitFor(() => expect(ends).toHaveLength(at + 2));
+        // The next turn may ask under the same number.
+        held![outcome](new Error("walled"));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(respondApproval).not.toHaveBeenCalled();
+        expect(cancelTurn).not.toHaveBeenCalled();
+        ends.at(-1)!();
+        await second;
+      }
+    } finally {
+      unregister();
+      warn.mockRestore();
+    }
+  });
+
   it("answers Claude and Codex at once, without asking the wall", () => {
     const respondApproval = vi.fn();
     const respondQuestion = vi.fn(() => undefined);

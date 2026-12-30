@@ -57,6 +57,17 @@ it("loads the list, and drops the models of an agent that is gone", async () => 
   expect(modelsFor("acp-two")).toHaveLength(1);
 });
 
+it("drops the models of an agent that starts with another command now, not of a renamed one", async () => {
+  vi.mocked(approvedAgents).mockResolvedValue([agent("one"), agent("two")]);
+  await loadAddedAgents();
+  setHarnessModels("acp-one", [model("one")]);
+  setHarnessModels("acp-two", [model("two")]);
+  vi.mocked(approvedAgents).mockResolvedValue([agent("one", { args: ["new"] }), agent("two", { name: "Second" })]);
+  await loadAddedAgents();
+  expect(modelsFor("acp-one")[0]?.nativeId).toBeUndefined();
+  expect(modelsFor("acp-two")).toEqual([model("two")]);
+});
+
 it("puts the agent's own models in the menu", async () => {
   setAddedAgents([agent("one")]);
   vi.mocked(discoverAcpModels).mockResolvedValue([model("one")]);
