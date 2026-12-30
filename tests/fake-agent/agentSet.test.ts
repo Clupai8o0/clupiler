@@ -222,6 +222,35 @@ describe("the checked-in set", () => {
     }
   });
 
+  it("leaves seconds, not a fraction of one, to queue a message while the turn runs", () => {
+    const { steps } = json("queue.json") as { steps: Array<Record<string, unknown>> };
+    const sent = steps.filter((step) => step.do === "type" && /\[\[fake:long/.test(String(step.text)));
+    expect(sent).toHaveLength(2);
+    for (const step of sent) {
+      expect(Number(/secs=(\d+)/.exec(String(step.text))?.[1])).toBeGreaterThanOrEqual(4);
+    }
+    // The long stream prints four steps a second: wait for one in its first second.
+    const waits = steps.filter((step) => /^Streaming step \d+\.$/.test(String(step.text)));
+    expect(waits).toHaveLength(2);
+    for (const step of waits) {
+      expect(Number(/\d+/.exec(String(step.text))?.[0])).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("times the queued message leaving the queue, apart from the agent's own answer", () => {
+    const { steps } = json("queue.json") as { steps: Array<Record<string, unknown>> };
+    const measures = steps.filter((step) => step.do === "measure");
+    expect(measures.map((step) => step.name)).toEqual([
+      "queued-leave-1",
+      "queued-answer-1",
+      "queued-leave-2",
+      "queued-answer-2",
+    ]);
+    for (const step of measures.filter((entry) => String(entry.name).startsWith("queued-leave"))) {
+      expect(step).toMatchObject({ in: "[data-message-queue]", gone: true });
+    }
+  });
+
   it("measures how long Stop takes, in the stop and hung cases", () => {
     for (const entry of agents) {
       for (const name of ["stop", "hung"]) {

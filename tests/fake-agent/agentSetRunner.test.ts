@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -68,8 +68,9 @@ describe("agent set runner with a simulated child process", () => {
         }
         if (!calls.length) {
           expect(readFileSync(join(out, "scripts", "agent-added-hung.json"), "utf8")).toContain("deaf-stop-to-idle");
-          writeFileSync(join(dir, "result.json"), JSON.stringify({ timings: { "stop-to-idle-1": 125 } }));
         }
+        const timings = calls.length ? {} : { "stop-to-idle-1": 125 };
+        writeFileSync(join(dir, "result.json"), JSON.stringify({ ok: true, timings }));
         calls.push(name);
         return 0;
       });
@@ -92,12 +93,43 @@ describe("agent set runner with a simulated child process", () => {
         expect(args).toContain("--no-build");
         const name = JSON.parse(readFileSync(args[0], "utf8")).name;
         calls.push(name);
-        return name.endsWith("-quit-a") ? 1 : 0;
+        const failed = name.endsWith("-quit-a");
+        writeFileSync(join(args[2], "result.json"), JSON.stringify({ ok: !failed }));
+        return failed ? 1 : 0;
       });
       expect(calls).toEqual(["agent-added-stop", "agent-added-queue", "agent-added-quit-a", "agent-added-hung"]);
       expect(result.ok).toBe(false);
       expect(result.problems).toHaveLength(1);
       expect(result.rows[2]).toMatchObject({ case: "quit", state: "fail" });
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("does not pass a part that ends cleanly without a result of its own saying it passed", () => {
+    const out = mkdtempSync(join(tmpdir(), "agent-set-"));
+    try {
+      // A reused --out still holds the last run's passing results.
+      for (const name of ["stop", "queue", "quit-a", "quit-b", "hung"]) {
+        const dir = join(out, `agent-added-${name}`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "result.json"), JSON.stringify({ ok: true, timings: { old: 1 } }));
+      }
+      const options = parseAgentArgs(["--agent", "added", "--no-build", "--out", out]);
+      const result = runSet(options, (args: string[]) => {
+        const name = JSON.parse(readFileSync(args[0], "utf8")).name;
+        if (name.endsWith("-queue")) {
+          // The app's own checks failed, though the process ended cleanly.
+          writeFileSync(join(args[2], "result.json"), JSON.stringify({ ok: false, timings: { late: 2 } }));
+        } else if (name.endsWith("-hung")) {
+          writeFileSync(join(args[2], "result.json"), JSON.stringify({ ok: true, timings: { fresh: 3 } }));
+        }
+        // stop and quit-a write nothing: the app left before it finished.
+        return 0;
+      });
+      expect(result.rows.map((row: { state: string }) => row.state)).toEqual(["fail", "fail", "fail", "pass"]);
+      expect(result.rows.map((row: { timings: unknown }) => row.timings)).toEqual([{}, { late: 2 }, {}, { fresh: 3 }]);
+      expect(result.ok).toBe(false);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
