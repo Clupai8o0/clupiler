@@ -2,10 +2,26 @@
 use super::*;
 use crate::checkpoint::turn::review_comparison_path;
 
+#[derive(Clone, Copy)]
 pub(super) enum Boundary<'a> {
     Turn(&'a RecordedTurn),
     Undo(u64),
     Merge,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Current<'a> {
+    Tree(&'a str),
+    Paths(&'a scoped::Preview),
+}
+
+impl Current<'_> {
+    fn changes_to(&self, root: &Path, tree: &str) -> Result<Vec<Change>, String> {
+        match self {
+            Self::Tree(current) => tree_changes(root, current, tree, false),
+            Self::Paths(preview) => preview.changes(root, tree, true),
+        }
+    }
 }
 
 impl Boundary<'_> {
@@ -165,7 +181,7 @@ impl CheckpointStore {
         session: &str,
         root: &Path,
         boundary: Boundary<'_>,
-        current: &str,
+        current: Current<'_>,
         target: &str,
         head: Option<&str>,
     ) -> Result<bool, String> {
@@ -212,7 +228,7 @@ impl CheckpointStore {
             }
             let (_, reason) = capture_workspace_checked(&root, WorkspaceCapture::MergePreview, |current, tip| {
                 let head = tip.ok_or("Cannot merge: could not read the worktree's HEAD.")?;
-                store.shared_blocker(&root, others, boundary, current, head, Some(head))
+                store.shared_blocker(&root, others, boundary, Current::Tree(current), head, Some(head))
             })?;
             Ok(reason)
         })
@@ -264,7 +280,7 @@ impl CheckpointStore {
         root: &Path,
         mut others: Vec<OtherTurn>,
         boundary: Boundary<'_>,
-        current: &str,
+        current: Current<'_>,
         target: &str,
         head: Option<&str>,
     ) -> Result<Option<String>, String> {
@@ -276,14 +292,16 @@ impl CheckpointStore {
             Boundary::Merge => ("merge", None),
         };
         // Merge compares against HEAD, so every uncommitted path is at risk.
-        let mut at_risk: BTreeMap<_, _> = tree_changes(root, current, target, false)?
+        let mut at_risk: BTreeMap<_, _> = current
+            .changes_to(root, target)?
             .into_iter()
             .map(|change| (change.relative, (change.before, change.after)))
             .collect();
         // Committed work is safe: the branch keeps it whatever the folder holds.
         let mut committed = BTreeMap::new();
         if let Some(head) = head.filter(|head| *head != target) {
-            committed = tree_changes(root, current, head, false)?
+            committed = current
+                .changes_to(root, head)?
                 .into_iter()
                 .map(|change| (change.relative, change.after))
                 .collect();
@@ -337,11 +355,16 @@ impl CheckpointStore {
             };
             // Without a closing snapshot, everything since the turn began may
             // be its work.
-            let after = turn.after.as_deref().unwrap_or(current);
             // A deletion may have removed a nested chat's entire folder.
             // Its snapshots are still readable from the containing checkout.
             let base = if cwd.is_dir() { &cwd } else { root };
-            let changed = match tree_changes(base, before, after, false) {
+            let (base, changes) = match (turn.after.as_deref(), current) {
+                (Some(after), _) | (None, Current::Tree(after)) => {
+                    (base, tree_changes(base, before, after, false))
+                }
+                (None, Current::Paths(preview)) => (root, preview.changes(root, before, false)),
+            };
+            let changed = match changes {
                 Ok(changed) => changed,
                 // The folder is gone and so are its snapshots (it was its own
                 // repository), so nothing of this turn is left to protect here.

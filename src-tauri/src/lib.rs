@@ -735,6 +735,7 @@ pub fn run() {
             checkpoint::session_checkpoint_turn_diff,
             checkpoint::session_checkpoint_turn_file_diff,
             checkpoint::session_checkpoint_rewind,
+            checkpoint::session_checkpoint_rewinds,
             checkpoint::session_checkpoint_rewind_undo,
             checkpoint::session_checkpoint_prepare,
             checkpoint::session_checkpoint_capture,

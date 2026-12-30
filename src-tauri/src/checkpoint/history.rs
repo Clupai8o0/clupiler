@@ -401,6 +401,7 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
 
 pub(super) enum WorkspaceCapture<'a> {
     Checkpoint(&'a str),
+    Undo { reference: &'a str, paths: PathBuf },
     MergePreview,
 }
 
@@ -461,11 +462,24 @@ pub(super) fn capture_workspace_checked<T>(
         "core.fsyncMethod=fsync",
     ];
     run(&[durable.as_slice(), &["add", "-A", "--", "."]].concat())?;
+    if let WorkspaceCapture::Undo { paths, .. } = &capture {
+        // A new ignore rule may hide a file that Undo still has to remove.
+        // Include only the exact, present leaves that passed Undo's guard.
+        checked_output(
+            git_command(root, &durable)
+                .args(["update-index", "--add", "-z", "--stdin"])
+                .env("GIT_INDEX_FILE", &index.0)
+                .stdin(std::fs::File::open(paths).map_err(|e| e.to_string())?),
+        )?;
+    }
     let tree = String::from_utf8(run(&[durable.as_slice(), &["write-tree"]].concat())?)
         .map_err(|e| e.to_string())?;
     let checked = check(tree.trim(), head.as_deref())?;
-    let WorkspaceCapture::Checkpoint(reference) = capture else {
-        return Ok((tree.trim().to_string(), checked));
+    let reference = match capture {
+        WorkspaceCapture::Checkpoint(reference) | WorkspaceCapture::Undo { reference, .. } => {
+            reference
+        }
+        WorkspaceCapture::MergePreview => return Ok((tree.trim().to_string(), checked)),
     };
     let mut commit_args = durable.to_vec();
     commit_args.extend([
@@ -515,6 +529,10 @@ pub(super) fn tree_changes(
     }
     args.extend([before, after, "--", "."]);
     let diff = run_git(root, &args)?;
+    parse_tree_changes(&diff, line_counts)
+}
+
+pub(super) fn parse_tree_changes(diff: &[u8], line_counts: bool) -> Result<Vec<Change>, String> {
     // Git emits all raw header/path pairs before the line counts. Consume
     // paths in pairs since a literal filename can itself start with ':'.
     let mut records = diff
