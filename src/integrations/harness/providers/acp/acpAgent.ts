@@ -22,7 +22,6 @@ const START_MS = 45_000;
 const FETCHES = /(?:^|[/\\])(?:npx|npm|pnpx|pnpm|yarn|bunx|uvx|uv|pipx|docker)(?:\.\w+)?$/i;
 const FETCH_START_MS = 4 * 60_000;
 const SLOW_START_MS = 10_000;
-const PROMPT_MS = 30 * 60_000;
 /** The modes each agent offered a new chat, or none. Some leave them out when they resume one, and the chat
  * would then stay in a mode that acts without asking. */
 const offered = new Map<AddedHarness, SessionOptions>();
@@ -528,7 +527,8 @@ async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal) 
     }
     live.prompt = input;
     live.calls.clear();
-    const pending = client.request("session/prompt", { sessionId: live.binding.sessionId, prompt }, PROMPT_MS);
+    // No limit: a long task is normal, and Stop or a dead process ends it.
+    const pending = client.request("session/prompt", { sessionId: live.binding.sessionId, prompt });
     input.onAccepted?.();
     const result = asRecord(await pending);
     if (!signal.aborted && result?.stopReason !== "cancelled") {

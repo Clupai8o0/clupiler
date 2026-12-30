@@ -584,13 +584,25 @@ it("does not wait for a blocked write beyond the stop deadline", async () => {
   expect(reply()).toContain("Echo: next");
 });
 
+it("lets a task run for hours", async () => {
+  vi.useFakeTimers();
+  let settled = false;
+  const long = adapter.sendTurn(turn("edit hold.txt")).finally(() => { settled = true; });
+  await until(() => !!approval());
+  await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+  expect(settled).toBe(false);
+  adapter.respondApproval(chat, approval()!.requestId, "allow");
+  await long;
+  expect(reply()).toContain("Echo: edit hold.txt");
+});
+
 it("ends the turn if writing the permission reply fails", async () => {
   vi.useFakeTimers();
   failAnswer = true;
   const check = expect(adapter.sendTurn(turn("edit hold.txt"))).rejects.toThrow(/decision/);
   await until(() => !!approval());
   adapter.respondApproval(chat, approval()!.requestId, "allow");
-  await vi.advanceTimersByTimeAsync(30 * 60_000);
+  await vi.advanceTimersByTimeAsync(5_001);
   await check;
   expect(children.size).toBe(0);
 });
