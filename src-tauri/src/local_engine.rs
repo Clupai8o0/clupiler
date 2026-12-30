@@ -255,6 +255,20 @@ impl LocalEngineHost {
         Ok(self.peek_owned())
     }
 
+    /// Called as a start begins, under the lifecycle lock. An engine that
+    /// died, or that someone else replaced, is nothing a quit could stop, but
+    /// while it stays recorded the quit check would ask it, hear nothing, and
+    /// miss the replacement this start is about to bring up.
+    fn forget_lost_owner(&self, ops: &dyn EngineOps, dir: &Path) {
+        let mut owned = self.owned.lock().unwrap_or_else(|e| e.into_inner());
+        let live = owned.as_ref().is_some_and(|owned| owned.current(dir))
+            && read_json::<HostRunning>(&running_path(dir))
+                .is_some_and(|record| ops.is_engine_pid(record.pid, dir));
+        if !live {
+            *owned = None;
+        }
+    }
+
     /// How much engine work a quit would cut off. `count` asks one engine.
     /// Its answer only stands while that engine is still the one we would
     /// stop: our own restart can put a new one up mid-question, and that one
@@ -420,6 +434,7 @@ fn run_lifecycle_if(
     let remote = app.state::<RemoteConnections>();
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let ops = SystemEngineOps;
+    host.forget_lost_owner(&ops, &paths.data_dir);
     let booted = boot_or_reuse(
         &ops,
         &paths,

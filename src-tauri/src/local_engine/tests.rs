@@ -550,6 +550,39 @@ fn quit_asks_again_when_our_own_restart_replaced_the_engine_mid_count() {
 }
 
 #[test]
+fn quit_treats_recovery_from_a_dead_engine_as_a_start_under_way() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let mut host = super::LocalEngineHost::from_env();
+    host.disabled = false;
+    let dir = &fixture.root;
+    let brief = Duration::from_millis(30);
+    let record = running_path(dir);
+    std::fs::write(&record, r#"{"pid":4242,"port":5100}"#).unwrap();
+    *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+    ops.alive_pids.lock().unwrap().insert(4242);
+    let starting = host.lock_lifecycle();
+    // A start that finds our engine alive leaves it the one to ask.
+    host.forget_lost_owner(&ops, dir);
+    assert!(host.settled_owner(dir, brief).unwrap().unwrap().current(dir));
+    // It died. Its record still matches, but the replacement now starting
+    // is the engine a quit would stop, and nothing names it yet.
+    ops.alive_pids.lock().unwrap().clear();
+    host.forget_lost_owner(&ops, dir);
+    assert!(host.votes_on_exit(dir));
+    assert!(host.settled_owner(dir, brief).is_err());
+    assert_eq!(host.count_on_exit(dir, brief, |_| unreachable!()), 1);
+    drop(starting);
+    // An engine the CLI put in our place is forgotten too: not ours to stop.
+    *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+    std::fs::write(&record, r#"{"pid":4343,"port":5200}"#).unwrap();
+    ops.alive_pids.lock().unwrap().insert(4343);
+    host.forget_lost_owner(&ops, dir);
+    assert!(host.owned.lock().unwrap().is_none());
+    assert!(!host.votes_on_exit(dir));
+}
+
+#[test]
 fn quit_counts_an_engine_whose_start_has_not_recorded_ownership_yet() {
     let fixture = TempFixture::new();
     let ops = FakeEngineOps::new("v24.15.0", 5100);
