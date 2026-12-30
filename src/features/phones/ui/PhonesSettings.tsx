@@ -11,7 +11,8 @@ import {
   type HostPhones,
   type RemoteMachine,
 } from "../../connections/model/protocol";
-import { configurePhoneHub, readPhoneHubConfig, usePhoneHubConfig } from "../../phoneHub/model/settings";
+import { configurePhoneHub, usePhoneHubConfig } from "../../phoneHub/model/settings";
+import { pairingSetup, phonePaired } from "../model/pairing";
 import { allowOnOthers } from "../model/phoneMachines";
 import { DEFAULT_RELAY } from "../model/relay";
 import { phonesChanged, setConnectsAll, useConnectsAll } from "../model/usePhoneMachines";
@@ -238,17 +239,14 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   const connect = async () => {
     if (!phones || !chosen) return;
     setActionError("");
-    if (!phones.relay && !DEFAULT_RELAY) {
+    const params = pairingSetup(phones);
+    if (params === "address") {
       setNeedAddress(true);
       return;
     }
     setBusy(true);
     try {
-      if (!phones.relay && DEFAULT_RELAY) {
-        await setup(chosen, { relay: DEFAULT_RELAY, off: false });
-      } else if (phones.state === "off") {
-        await setup(chosen, { off: false });
-      }
+      if (params) await setup(chosen, params);
       if (!current(chosen)) return;
       // Another computer answering late must not take the dialog's place.
       setChoice(chosen);
@@ -339,24 +337,17 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   };
 
   const otherHub = IS_MAC && hub.enabled && hub.machineId !== LOCAL_ENGINE_MACHINE_ID;
+  const hubFailed = (reason: unknown) => {
+    console.warn("[phones] Could not save the phone settings", reason);
+    setActionError("Couldn’t save the change on this Mac.");
+  };
   const sendFromHere = () => {
     setActionError("");
     try {
       configurePhoneHub(LOCAL_ENGINE_MACHINE_ID, true);
     } catch (reason) {
-      console.warn("[phones] Could not save the phone settings", reason);
-      setActionError("Couldn’t save the change on this Mac.");
+      hubFailed(reason);
     }
-  };
-
-  const paired = (machineId: string) => {
-    if (machineId === LOCAL_ENGINE_MACHINE_ID && IS_MAC) {
-      const saved = readPhoneHubConfig();
-      // Another computer already sending is the person's choice.
-      if (!saved.enabled || saved.machineId === LOCAL_ENGINE_MACHINE_ID) sendFromHere();
-    }
-    refresh(machineId);
-    phonesChanged();
   };
 
   const others = machines.filter(item => item.id !== LOCAL_ENGINE_MACHINE_ID);
@@ -614,7 +605,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
             setDialog(null);
             connectRef.current?.focus();
           }}
-          onConnected={() => paired(chosen)}
+          onConnected={() => phonePaired(chosen, () => refresh(chosen), hubFailed)}
         />
       )}
     </section>

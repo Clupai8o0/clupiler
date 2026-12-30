@@ -169,6 +169,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
+  lazy,
   startTransition,
   Suspense,
   useCallback,
@@ -1549,6 +1550,8 @@ function currentWorkspace(project: string): string {
 function onStopJob(sessionId: string, jobId: string): void {
   runtimeFor(sessionId)?.dispatch({ type: "job.stop", id: jobId });
 }
+
+const SetupSentence = lazy(() => import("../features/onboarding/ui/SetupSentence"));
 
 export default function App(props: AppProps) {
   return (
@@ -18704,7 +18707,6 @@ function Workspace({
                                     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
                                       <PaneTree
                                         {...sessionPaneProps}
-                                        onSetupPickProject={onboarding && !chromeSurfaceOpen ? pickProject : undefined}
                                         onOpenMono={onOpenMono}
                                         visible={
                                           tab.id === activeTabId &&
@@ -19243,6 +19245,28 @@ function Workspace({
             onOpenSession={onOpenApprovalSession}
             onNewChat={onNewChatWithPrompt}
           />
+          {onboarding && (
+            <Suspense fallback={null}>
+              <SetupSentence
+                open={!!active && !chromeSurfaceOpen && !monoCovers &&
+                  activeTab?.focusedId === active.id && !isRemoteProjectPath(active.cwd) &&
+                  !monoForSession(active.id) && !active.inboxAsk && !active.ephemeral &&
+                  !active.blocks.length && !active.worktreeRemoved && !isPastMonoChat(active.id)}
+                sessionId={active?.id ?? ""}
+                cwd={active?.cwd ?? "~"}
+                selected={active?.harness ?? "claude"}
+                accountId={active?.providerAccountId}
+                onPickProject={pickProject}
+                onRuntimeModeChange={mode => active && onRuntimeModeChange(active.id, mode)}
+                onChoose={(id, model) => active && onModelChange(active.id, id, model)}
+                onFocusComposer={() => {
+                  setProjectTerminalFocused(false);
+                  setComposerFocused(true);
+                  setComposerFocusToken(token => token + 1);
+                }}
+              />
+            </Suspense>
+          )}
           <MoveInOffer onReload={onReload} />
           {whatsNewVersion ? (
             <WhatsNewDialog

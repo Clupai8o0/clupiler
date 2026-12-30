@@ -29,6 +29,7 @@ import type {
 } from "../model/protocol";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("../../projectHome/ui/ProjectHomeSections", () => ({ ProjectHomeSections: () => null }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
@@ -768,9 +769,10 @@ const transcriptItems = (text: string) =>
     (item) => item.textContent?.includes(text),
   );
 
-it("saves and sends a remote draft", async () => {
+it("keeps setup off a remote pane and finishes it only when the draft is sent", async () => {
   showOnboarding();
   await render();
+  expect(document.querySelector("[data-setup-sentence]")).toBeNull();
   await saveDraft("Review this later");
   expect(JSON.parse(localStorage.getItem(ONBOARDING_KEY)!)).toEqual({ state: "active" });
   expect(commands.map((command) => command.type)).toEqual(["create", "draft"]);
