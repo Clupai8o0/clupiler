@@ -137,8 +137,9 @@ describe("UndoRewindAction", () => {
       "Cannot undo this rewind: files changed since it (a.txt). Commit them first, then undo again.";
     show({ onUndoRewind: vi.fn().mockRejectedValue(reason) });
     await act(async () => undo()!.click());
-    expect(container.querySelector("[role='alert']")?.textContent).toContain(
-      reason,
+    // Said once: the reason already starts with "Cannot undo this rewind".
+    expect(container.querySelector("[role='alert']")?.textContent).toBe(
+      "Couldn’t undo the rewind: files changed since it (a.txt). Commit them first, then undo again.",
     );
     expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
     expect(undo()!.disabled).toBe(false);

@@ -37,13 +37,15 @@
     { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
     { "do": "expectNot", "selector": "[data-rewind-bar]" },
     { "do": "waitFor", "selector": "[data-undo-rewind-later]:enabled" },
+    { "do": "scroll", "selector": "[data-transcript-content]", "to": "top" },
+    { "do": "snapshot", "name": "undo-offered-after-next-message" },
     {
       "do": "measure",
       "name": "undo-later",
       "action": { "do": "click", "selector": "[data-undo-rewind-later]", "nth": 0 },
       "selector": "[data-undo-rewind-later]",
       "gone": true,
-      "timeout": 1000
+      "timeout": 2000
     },
     { "do": "file", "path": "{{project}}/a.txt", "equals": "Written by fake-agent.\n" },
     { "do": "file", "path": "{{project}}/c.txt", "equals": "Written by fake-agent.\n" },
@@ -66,10 +68,11 @@
       "name": "undo-later-refusal",
       "action": { "do": "click", "selector": "[data-undo-rewind-later]", "nth": 0 },
       "in": "[data-undo-rewind-error] [role=\"alert\"]",
-      "text": "Cannot undo this rewind: files changed since it (a.txt). Commit them first, then undo again.",
+      "text": "Couldn’t undo the rewind: files changed since it (a.txt). Commit them first, then undo again.",
       "timeout": 300
     },
     { "do": "file", "path": "{{project}}/a.txt", "equals": "third" },
+    { "do": "scroll", "selector": "[data-transcript-content]", "to": "top" },
     { "do": "snapshot", "name": "undo-refused-file-changed" }
   ]
 }

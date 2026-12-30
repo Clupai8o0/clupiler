@@ -165,11 +165,12 @@ export function afterUndo(
   messageNumber: number | undefined,
 ): RewindState {
   const pending = pendingRewindNotes(state);
-  const notes = pending.filter(
-    (note) => note.kind !== "rewind" || note.undoId !== undoId,
+  const unsent = pending.find(
+    (note) => note.kind === "rewind" && note.undoId === undoId,
   );
-  // Only tell the agent about an undo if it already heard of this rewind.
-  if (notes.length === pending.length && messageNumber !== undefined) {
+  const notes = pending.filter((note) => note !== unsent);
+  // Only tell the agent about an undo if it heard of this rewind, or may have.
+  if ((!unsent || unsent.maybeHeard) && messageNumber !== undefined) {
     notes.push({ kind: "undo", undoId, messageNumber });
   }
   return {
@@ -177,6 +178,27 @@ export function afterUndo(
       state.codeRewind?.undoId === undoId ? undefined : state.codeRewind,
     pendingRewindNotes: notes.length ? notes : undefined,
   };
+}
+
+/**
+ * A send that failed may never have reached the agent: its notes go out again
+ * with the next message, marked as possibly read already.
+ */
+export function keepRewindNotes(
+  state: RewindState,
+  sent: PendingRewindNote[],
+): PendingRewindNote[] | undefined {
+  const pending = pendingRewindNotes(state);
+  const again = sent
+    .filter(
+      (note) =>
+        !pending.some(
+          (other) => other.kind === note.kind && other.undoId === note.undoId,
+        ),
+    )
+    .map((note): PendingRewindNote => ({ ...note, maybeHeard: true }));
+  const notes = [...again, ...pending];
+  return notes.length ? notes : undefined;
 }
 
 export function takeRewindNotes(state: RewindState, text: string): string {

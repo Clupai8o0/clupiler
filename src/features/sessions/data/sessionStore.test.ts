@@ -677,7 +677,7 @@ describe("sanitizeSessionForPersist", () => {
     const before = persistFingerprint(session);
     session.pendingRewindNotes = [
       { kind: "undo", undoId: "u-1", messageNumber: 2 },
-      { kind: "rewind", undoId: "u-2", messageNumber: 1 },
+      { kind: "rewind", undoId: "u-2", messageNumber: 1, maybeHeard: true },
     ];
     expect(persistFingerprint(session)).not.toBe(before);
     const saved = sanitizeSessionForPersist(session);

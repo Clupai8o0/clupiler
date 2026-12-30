@@ -148,6 +148,13 @@ struct RestoreFile {
     parent_modes: Vec<(PathBuf, u32)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lets a test make the rollback after a failed restore fail as well.
+    pub(super) static FAIL_ROLLBACK: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 struct RestoreStage(PathBuf);
 
 impl RestoreStage {
@@ -264,9 +271,12 @@ impl CheckpointStore {
             };
             *count += 1;
             if *count > KEEP_POINTS {
-                let reference = format!("refs/monocode/rewinds/{session_id}/{id}");
-                if delete_refs(Path::new(&point.repo), &reference).is_ok() {
-                    let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+                // Forget the point first. A listed point whose refs are gone
+                // could name a snapshot Git has already dropped; refs left
+                // behind only cost space until the chat is deleted.
+                if std::fs::remove_file(dir.join(format!("{id}.json"))).is_ok() {
+                    let reference = format!("refs/monocode/rewinds/{session_id}/{id}");
+                    let _ = delete_refs(Path::new(&point.repo), &reference);
                 }
             }
         }
@@ -458,9 +468,19 @@ impl CheckpointStore {
                     let _ = delete_refs(root, &reference);
                     format!("Could not rewind: {error}. Nothing was changed.")
                 }
-                Err(undo_error) => format!(
-                    "Could not rewind: {error}. Undo also failed ({undo_error}); the previous state is saved as undo point {undo_id}."
-                ),
+                Err(undo_error) => {
+                    // The folder is now between two states, so the paths this
+                    // point expected to write no longer describe it. Keep it
+                    // as a plain point that restores the whole snapshot.
+                    point.turn_id = None;
+                    point.restored = None;
+                    point.head_after = None;
+                    point.index_after = None;
+                    let _ = write_json(&path, &point);
+                    format!(
+                        "Could not rewind: {error}. Undo also failed ({undo_error}); the previous state is saved as undo point {undo_id}."
+                    )
+                }
             });
         }
         if let Some((id, _)) = undo {

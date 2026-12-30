@@ -628,6 +628,7 @@ import { rewindTurnId } from "../features/sessions/ui/useSessionTurns";
 import {
   afterRewind,
   afterUndo,
+  keepRewindNotes,
   pendingRewindNotes,
   rewindSessionCode,
   takeRewindNotes,
@@ -787,6 +788,7 @@ import {
   type PlanStatus,
   type SecondOpinionMeta,
   type MonoSpawnedSession,
+  type PendingRewindNote,
   type Session,
   type UsageLimit,
   type WorkspaceMode,
@@ -8722,11 +8724,12 @@ function Workspace({
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
 
-  const takeRewindNoteRef = useRef<(sessionId: string, text: string) => string>(
-    (_sessionId, text) => text,
-  );
-  const takeRewindNote = (sessionId: string, text: string) =>
-    takeRewindNoteRef.current(sessionId, text);
+  const takeRewindNoteRef = useRef<
+    (
+      sessionId: string,
+      text: string,
+    ) => { text: string; notes: PendingRewindNote[] }
+  >((_sessionId, text) => ({ text, notes: [] }));
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -10052,6 +10055,26 @@ function Workspace({
           return;
         }
         let buildSucceeded = false;
+        // A send that fails may never reach the agent: its rewind and undo
+        // notes go out again with the next message.
+        let sentRewindNotes: PendingRewindNote[] = [];
+        const takeRewindNote = (_sessionId: string, text: string) => {
+          const taken = takeRewindNoteRef.current(sessionId, text);
+          sentRewindNotes = taken.notes;
+          return taken.text;
+        };
+        const keepRewindNotesOfFailedSend = () => {
+          const sent = sentRewindNotes;
+          sentRewindNotes = [];
+          if (!sent.length) return;
+          setSessions((prev) =>
+            prev.map((entry) =>
+              entry.id === sessionId
+                ? { ...entry, pendingRewindNotes: keepRewindNotes(entry, sent) }
+                : entry,
+            ),
+          );
+        };
         try {
           const prepared = await prepareAttachments(attachments);
           const prompt =
@@ -10448,6 +10471,7 @@ function Workspace({
         } catch (error: unknown) {
           recoverEditedResend();
           if (turnGen.current.get(sessionId) !== gen) return;
+          keepRewindNotesOfFailedSend();
           if (wrap) revealHandoff(wrap.text);
           const message =
             error instanceof Error
@@ -10475,6 +10499,7 @@ function Workspace({
             });
           }
           if (turnGen.current.get(sessionId) !== gen) return;
+          if (providerFailureSeen) keepRewindNotesOfFailedSend();
           flushHarnessEvents();
           controlOutcome = {
             status:
@@ -10636,7 +10661,9 @@ function Workspace({
   // Slot 3: code rewind and merge back. Dismissing the bar keeps the notes.
   takeRewindNoteRef.current = (sessionId: string, text: string) => {
     const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    if (!session?.codeRewind && !session?.pendingRewindNotes) return text;
+    if (!session?.codeRewind && !session?.pendingRewindNotes) {
+      return { text, notes: [] };
+    }
     setSessions((prev) =>
       prev.map((entry) =>
         entry.id === sessionId
@@ -10644,7 +10671,10 @@ function Workspace({
           : entry,
       ),
     );
-    return takeRewindNotes(session, text);
+    return {
+      text: takeRewindNotes(session, text),
+      notes: pendingRewindNotes(session),
+    };
   };
 
   const onRewindCode = useCallback(

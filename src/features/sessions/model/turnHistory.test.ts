@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterRewind,
   afterUndo,
+  keepRewindNotes,
   listRewinds,
   rewindNote,
   takeRewindNotes,
@@ -50,6 +51,25 @@ describe("notes on the next send", () => {
       `${undoRewindNote(4)}\n\n${rewindNote(2)}\n\nnext`,
     );
     expect(first.pendingRewindNotes).toHaveLength(2);
+  });
+
+  it("keeps the notes of a send that failed, once each", () => {
+    const sent = afterRewind({}, rewind).pendingRewindNotes!;
+    const kept = keepRewindNotes({}, sent);
+    expect(kept).toEqual([{ ...sent[0], maybeHeard: true }]);
+    expect(takeRewindNotes({ pendingRewindNotes: kept }, "next")).toBe(
+      `${rewindNote(2)}\n\nnext`,
+    );
+    expect(keepRewindNotes({ pendingRewindNotes: kept }, sent)).toEqual(kept);
+    expect(keepRewindNotes({}, [])).toBeUndefined();
+  });
+
+  it("reports an undo when a failed send may have delivered the rewind note", () => {
+    const sent = afterRewind({}, rewind).pendingRewindNotes!;
+    const failed = { pendingRewindNotes: keepRewindNotes({}, sent) };
+    expect(takeRewindNotes(afterUndo(failed, "r1", 2), "next")).toBe(
+      `${undoRewindNote(2)}\n\nnext`,
+    );
   });
 
   it("honours a saved bar from before the queue existed", () => {

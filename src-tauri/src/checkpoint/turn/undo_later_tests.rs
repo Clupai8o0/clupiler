@@ -247,3 +247,84 @@ fn an_undo_straight_after_the_rewind_still_moves_the_branch_back() {
     assert_eq!(run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap(), committed);
     assert_eq!(read(&f, "a.txt"), "committed\n");
 }
+
+/// When a rewind fails halfway and putting things back fails too, the error
+/// names a recovery point. That point has to work on the half-restored folder.
+#[cfg(unix)]
+#[test]
+fn the_recovery_point_of_a_half_failed_rewind_can_be_undone() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Unlock(PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            crate::checkpoint::rewind::FAIL_ROLLBACK.with(|fail| fail.set(false));
+        }
+    }
+
+    let f = Fixture::new();
+    f.write("locked/b.txt", "original\n");
+    run_git(&f.repo, &["add", "."]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "locked"]).unwrap();
+    turn(
+        &f,
+        "one",
+        &[("deep/er/a.txt", "edited\n"), ("locked/b.txt", "edited\n")],
+    );
+    let locked = Unlock(f.repo.join("locked"));
+    std::fs::set_permissions(&locked.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root can bypass mode bits; this test needs enforced permissions.
+    let probe = locked.0.join("probe");
+    if std::fs::write(&probe, "probe").is_ok() {
+        std::fs::remove_file(probe).unwrap();
+        return;
+    }
+    crate::checkpoint::rewind::FAIL_ROLLBACK.with(|fail| fail.set(true));
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+    crate::checkpoint::rewind::FAIL_ROLLBACK.with(|fail| fail.set(false));
+    std::fs::set_permissions(&locked.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The deeper file went first, so the folder is now half rewound.
+    assert!(!f.repo.join("deep/er/a.txt").exists(), "{error}");
+    assert_eq!(read(&f, "locked/b.txt"), "edited\n");
+    let id = error
+        .split("saved as undo point ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{error}"))
+        .trim_end_matches('.');
+
+    f.store.rewind_undo("mine", f.cwd(), id).unwrap();
+    assert_eq!(read(&f, "deep/er/a.txt"), "edited\n");
+    assert_eq!(read(&f, "locked/b.txt"), "edited\n");
+    // A failed rewind is not offered as a rewind to undo.
+    assert!(f.store.rewind_list("mine", f.cwd()).unwrap().is_empty());
+}
+
+/// A point leaves the list for good even when its Git refs cannot be removed:
+/// a listed point must never be one whose snapshot Git may have dropped.
+#[test]
+fn a_pruned_rewind_is_forgotten_even_if_its_refs_cannot_be_removed() {
+    let f = Fixture::new();
+    let mut made = Vec::new();
+    for round in 0..6 {
+        let id = format!("turn-{round}");
+        turn(&f, &id, &[("a.txt", &format!("round {round}\n"))]);
+        made.push(f.store.rewind("mine", f.cwd(), &id, false).unwrap().undo_id);
+        if round == 0 {
+            let path = f
+                .dir
+                .join(format!("checkpoints/mine/rewinds/{}.json", made[0]));
+            let mut point: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(point["repo"].is_string());
+            point["repo"] = f.dir.join("gone").to_str().unwrap().into();
+            std::fs::write(&path, serde_json::to_vec(&point).unwrap()).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    assert_eq!(undo_files(&f), 5);
+    assert!(!f
+        .dir
+        .join(format!("checkpoints/mine/rewinds/{}.json", made[0]))
+        .exists());
+}

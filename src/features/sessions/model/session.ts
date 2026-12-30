@@ -571,6 +571,8 @@ export type PendingRewindNote = {
   kind: "rewind" | "undo";
   undoId: string;
   messageNumber: number;
+  /** Its send failed, so the agent may or may not have read it. */
+  maybeHeard?: true;
 };
 
 export type Session = {

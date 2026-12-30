@@ -7,6 +7,9 @@ export type RewindCommitActions = {
   onAskChatsToCommit?: (chatIds: string[]) => number | void | Promise<number>;
 };
 
+/** How the store starts its own refusals of an Undo. */
+const SAID_ALREADY = /^Cannot undo (?:this|the) rewind: /;
+
 export function RewindFailure({
   error,
   undo,
@@ -31,7 +34,9 @@ export function RewindFailure({
         role="alert"
         className={`text-[11px] text-red-400${undo ? " pb-1" : ""}`}
       >
-        {undo ? `Couldn’t undo the rewind: ${error.message}` : error.message}
+        {undo
+          ? `Couldn’t undo the rewind: ${error.message.replace(SAID_ALREADY, "")}`
+          : error.message}
       </p>
       <AskChatsToCommit
         chatIds={ids}

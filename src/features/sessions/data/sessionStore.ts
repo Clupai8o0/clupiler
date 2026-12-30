@@ -1577,7 +1577,7 @@ function sanitizeRewindNotes(value: unknown): PendingRewindNote[] | undefined {
   const notes: PendingRewindNote[] = [];
   for (const note of value) {
     if (!note || typeof note !== "object") continue;
-    const { kind, undoId, messageNumber } = note;
+    const { kind, undoId, messageNumber, maybeHeard } = note;
     if (
       (kind === "rewind" || kind === "undo") &&
       typeof undoId === "string" &&
@@ -1585,7 +1585,12 @@ function sanitizeRewindNotes(value: unknown): PendingRewindNote[] | undefined {
       Number.isInteger(messageNumber) &&
       messageNumber > 0
     ) {
-      notes.push({ kind, undoId, messageNumber });
+      notes.push({
+        kind,
+        undoId,
+        messageNumber,
+        ...(maybeHeard === true ? { maybeHeard } : {}),
+      });
     }
   }
   return notes.length ? notes : undefined;

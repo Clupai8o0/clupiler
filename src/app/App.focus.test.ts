@@ -516,6 +516,36 @@ it.each(["message", "plan build"])("consumes the saved notes and bar on the next
   }
 }, 30_000);
 
+it("keeps the notes for the next message when the send fails", async () => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one", checkpointTurnId: "t1" }];
+  chat.codeRewind = { undoId: "latest", messageNumber: 1, files: 1 };
+  chat.pendingRewindNotes = [{ kind: "rewind", undoId: "latest", messageNumber: 1 }];
+  const props = () => pane.mock.lastCall![0];
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockRejectedValue(new Error("rate limited"));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => props().onSubmit(chat.id, "next", []));
+      expect(harness.mock.lastCall?.[0].text).toContain(`${rewindNote(1)}\n\nnext`);
+      await vi.waitFor(() => {
+        const session = props().sessions.find((s) => s.id === chat.id)!;
+        expect(session.pendingRewindNotes).toEqual([
+          { kind: "rewind", undoId: "latest", messageNumber: 1, maybeHeard: true },
+        ]);
+        expect(session.codeRewind).toBeUndefined();
+      });
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
+      if (cmd === "session_checkpoint_begin_turn") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
+  }
+}, 30_000);
+
 it("rechecks blocking chats before sending a commit request to another tab", async () => {
   const chat = (title: string): Session => ({
     ...newSession("codex", "/repo"),
