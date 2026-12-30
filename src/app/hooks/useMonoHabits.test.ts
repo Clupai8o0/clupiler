@@ -681,3 +681,106 @@ it("leaves a habit due when the scheduler stops during the policy check", async 
   expect(host.add).not.toHaveBeenCalled();
   expect(stored[0].nextRunAt).toBe(due.nextRunAt);
 });
+
+/** The next run asks for an approval and waits on `wait` before it answers. */
+function askOnce(host: ReturnType<typeof makeHost>, wait: Promise<void>, reply: string) {
+  host.run.mockImplementationOnce(async (id: string, prompt: string) => {
+    const run = host.sessions().find((session) => session.id === id)!;
+    run.blocks = [
+      { id: "u", role: "user", text: prompt },
+      {
+        id: "ask",
+        role: "approval",
+        text: "",
+        tool: { title: "git push" },
+        approval: { requestId: 7 },
+      },
+    ];
+    await wait;
+    run.blocks = [
+      run.blocks[0],
+      { ...run.blocks[1], approval: { requestId: 7, decided: "allow" } },
+      { id: "a", role: "assistant", text: reply },
+    ];
+    return { status: "completed" as const, text: reply };
+  });
+}
+
+it(
+  "lets the next habit run while another waits for an approval, and never starts the waiting one twice",
+  { timeout: 20_000 },
+  async () => {
+    const hold = deferred();
+    const host = setup("NOTHING_TO_REPORT", undefined, true);
+    askOnce(host, hold.promise, "Pushed the fix.");
+    try {
+      await vi.waitFor(() => expect(host.askApproval).toHaveBeenCalled(), {
+        timeout: 5_000,
+      });
+      // The second habit runs and finishes while the first still waits.
+      await vi.waitFor(() => expect(stored[1].lastOutcome).toBe("quiet"), {
+        timeout: 5_000,
+      });
+      expect(stored[0].lastOutcome).toBeUndefined();
+      expect(host.run).toHaveBeenCalledTimes(2);
+      // The waiting habit comes due again and "Run now" is pressed: it holds itself.
+      stored = stored.map((entry) =>
+        entry.id === "h1"
+          ? { ...entry, nextRunAt: Date.now() - 1_000, runRequested: true }
+          : entry,
+      );
+      checkHabitsNow();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(host.run).toHaveBeenCalledTimes(2);
+      expect(host.askApproval).toHaveBeenCalledTimes(1);
+      expect(host.askApproval.mock.calls[0][0]).toBe("mono");
+
+      hold.resolve();
+      await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"), {
+        timeout: 5_000,
+      });
+      expect(host.post.mock.calls[0][1].id).toBe("h1");
+      expect(stored[0].runs).toHaveLength(1);
+      expect(stored[1].runs).toHaveLength(1);
+    } finally {
+      hold.resolve();
+    }
+  },
+);
+
+it("records a habit it skipped because it came due too long ago, with the reason", async () => {
+  const host = makeHost("Should never run");
+  const due = Date.now() - 3 * 60 * 60 * 1000;
+  stored = [
+    {
+      id: "late",
+      name: "Morning CI check",
+      instructions: "Tell me if CI is red.",
+      schedule: { scheduleKind: "daily", time: "09:00", minute: 0, dayOfWeek: 1 },
+      enabled: true,
+      createdAt: 0,
+      nextRunAt: due,
+    },
+  ];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].runs![0]).toMatchObject({ at: due, outcome: "skipped" });
+  expect((stored[0].runs![0] as { reason?: string }).reason).toMatch(/^Missed/);
+  expect(stored[0].nextRunAt).toBeGreaterThan(Date.now());
+  expect(stored[0].lastOutcome).toBeUndefined();
+});
+
+it("records a run that broke after it was claimed, and lets the habit run again", async () => {
+  const host = setup("CI is red.");
+  host.add.mockImplementationOnce(() => {
+    throw new Error("no room for the run");
+  });
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toContain("no room for the run");
+  expect(host.run).not.toHaveBeenCalled();
+  stored = [{ ...stored[0], runRequested: true }];
+  checkHabitsNow();
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+});
