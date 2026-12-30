@@ -7,7 +7,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { subscribeReviewChanged } from "../model/checkpoint";
-import { listSessionTurns, type TurnSummary } from "../model/turnHistory";
+import {
+  listRewinds,
+  listSessionTurns,
+  type RewindEntry,
+  type TurnSummary,
+} from "../model/turnHistory";
 import type { RewindCommitActions } from "./RewindFailure";
 
 /**
@@ -18,12 +23,14 @@ import type { RewindCommitActions } from "./RewindFailure";
 export type SessionTurnsState = {
   /** Turns by id; null until the first load lands. */
   turns: ReadonlyMap<string, TurnSummary> | null;
+  rewinds?: ReadonlyMap<string, RewindEntry>;
   error: string | null;
 };
 
 const EMPTY: SessionTurnsState = { turns: null, error: null };
 
 type Entry = {
+  cwd: string;
   state: SessionTurnsState;
   listeners: Set<() => void>;
   scheduled: boolean;
@@ -33,12 +40,18 @@ type Entry = {
   unsubscribeReview: (() => void) | null;
 };
 
-const entries = new Map<string, Entry>();
+const entries = new Map<string, Map<string, Entry>>();
 
-function entryFor(sessionId: string): Entry {
-  let entry = entries.get(sessionId);
+function entryFor(sessionId: string, cwd: string): Entry {
+  let folders = entries.get(sessionId);
+  if (!folders) {
+    folders = new Map();
+    entries.set(sessionId, folders);
+  }
+  let entry = folders.get(cwd);
   if (!entry) {
     entry = {
+      cwd,
       state: EMPTY,
       listeners: new Set(),
       scheduled: false,
@@ -46,9 +59,26 @@ function entryFor(sessionId: string): Entry {
       dirty: false,
       unsubscribeReview: null,
     };
-    entries.set(sessionId, entry);
+    folders.set(cwd, entry);
   }
   return entry;
+}
+
+/** Read the target before undo triggers a refresh that removes this entry. */
+export function rewindTurnId(sessionId: string, cwd: string, undoId: string) {
+  const rewinds = entries.get(sessionId)?.get(cwd)?.state.rewinds;
+  for (const rewind of rewinds?.values() ?? []) {
+    if (rewind.undoId === undoId) return rewind.turnId;
+  }
+}
+
+function newestByTurn(rows: RewindEntry[]) {
+  const rewinds = new Map<string, RewindEntry>();
+  for (const row of rows) {
+    // The checkpoint store returns newest first, including its tie-breaks.
+    if (!rewinds.has(row.turnId)) rewinds.set(row.turnId, row);
+  }
+  return rewinds;
 }
 
 function publish(entry: Entry, state: SessionTurnsState) {
@@ -58,21 +88,25 @@ function publish(entry: Entry, state: SessionTurnsState) {
 
 function run(sessionId: string, entry: Entry) {
   entry.inFlight = true;
-  void listSessionTurns(sessionId)
-    .then(
-      (turns) => {
-        publish(entry, {
-          turns: new Map(turns.map((turn) => [turn.turnId, turn])),
-          error: null,
-        });
-      },
-      (caught: unknown) => {
-        publish(entry, {
-          turns: entry.state.turns,
-          error: caught instanceof Error ? caught.message : String(caught),
-        });
-      },
-    )
+  void Promise.allSettled([
+    listSessionTurns(sessionId),
+    entry.cwd ? listRewinds(sessionId, entry.cwd) : [],
+  ])
+    .then(([turns, rewinds]) => {
+      const error = turns.status === "rejected" ? turns.reason : null;
+      publish(entry, {
+        turns:
+          turns.status === "fulfilled"
+            ? new Map(turns.value.map((turn) => [turn.turnId, turn]))
+            : entry.state.turns,
+        rewinds:
+          rewinds.status === "fulfilled"
+            ? newestByTurn(rewinds.value)
+            : entry.state.rewinds,
+        error:
+          error === null ? null : error instanceof Error ? error.message : String(error),
+      });
+    })
     .finally(() => {
       entry.inFlight = false;
       if (entry.dirty) {
@@ -88,7 +122,12 @@ function run(sessionId: string, entry: Entry) {
  */
 export function refreshSessionTurns(sessionId: string) {
   if (!sessionId) return;
-  const entry = entryFor(sessionId);
+  for (const entry of entries.get(sessionId)?.values() ?? []) {
+    if (entry.listeners.size) schedule(sessionId, entry);
+  }
+}
+
+function schedule(sessionId: string, entry: Entry) {
   if (entry.scheduled) return;
   entry.scheduled = true;
   queueMicrotask(() => {
@@ -101,16 +140,20 @@ export function refreshSessionTurns(sessionId: string) {
   });
 }
 
-function subscribe(sessionId: string, listener: () => void): () => void {
-  const entry = entryFor(sessionId);
+function subscribe(
+  sessionId: string,
+  cwd: string,
+  listener: () => void,
+): () => void {
+  const entry = entryFor(sessionId, cwd);
   const first = entry.listeners.size === 0;
   entry.listeners.add(listener);
   if (first) {
     entry.unsubscribeReview = subscribeReviewChanged((changed) => {
-      if (!changed || changed === sessionId) refreshSessionTurns(sessionId);
+      if (!changed || changed === sessionId) schedule(sessionId, entry);
     });
     // The chat just opened: read its turns once.
-    refreshSessionTurns(sessionId);
+    schedule(sessionId, entry);
   }
   return () => {
     entry.listeners.delete(listener);
@@ -123,7 +166,9 @@ function subscribe(sessionId: string, listener: () => void): () => void {
 
 /** Test hook: forget every cached chat. */
 export function resetSessionTurnsForTest() {
-  for (const entry of entries.values()) entry.unsubscribeReview?.();
+  for (const folders of entries.values()) {
+    for (const entry of folders.values()) entry.unsubscribeReview?.();
+  }
   entries.clear();
 }
 
@@ -134,15 +179,16 @@ export function resetSessionTurnsForTest() {
 export function useSessionTurns(
   sessionId: string,
   busy: boolean,
+  cwd = "",
 ): SessionTurnsState {
   const subscribeEntry = useCallback(
     (listener: () => void) =>
-      sessionId ? subscribe(sessionId, listener) : () => undefined,
-    [sessionId],
+      sessionId ? subscribe(sessionId, cwd, listener) : () => undefined,
+    [sessionId, cwd],
   );
   const snapshot = useCallback(
-    () => (sessionId ? entryFor(sessionId).state : EMPTY),
-    [sessionId],
+    () => (sessionId ? entryFor(sessionId, cwd).state : EMPTY),
+    [sessionId, cwd],
   );
   const state = useSyncExternalStore(subscribeEntry, snapshot, snapshot);
 
@@ -160,8 +206,10 @@ export type TurnTools = RewindCommitActions & {
   sessionId: string;
   busy: boolean;
   turns: ReadonlyMap<string, TurnSummary> | null;
+  rewinds?: ReadonlyMap<string, RewindEntry>;
   /** Rewind the code to before this user message. Rejects with a reason. */
   onRewindCode?: (blockId: string) => Promise<void>;
+  onUndoRewind?: (undoId: string) => Promise<void>;
 };
 
 export const TurnToolsContext = createContext<TurnTools | null>(null);

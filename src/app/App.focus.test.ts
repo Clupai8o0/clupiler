@@ -8,6 +8,9 @@ import { formatSessionTitle, newSession, type Session } from "../features/sessio
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
 import { commitRequest } from "../features/sessions/model/rewindBlocked";
+import { buildPlanPrompt } from "../features/sessions/model/plan";
+import { rewindNote, undoRewindNote } from "../features/sessions/model/turnHistory";
+import { useSessionTurns } from "../features/sessions/ui/useSessionTurns";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { createProjectTerminal } from "../features/projects/model/projectTerminal";
 import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab,
@@ -427,6 +430,90 @@ it("reveals an open chat in another project from an approval over an app view", 
       });
     }
   });
+}, 30_000);
+
+it("undoes an older rewind by id without clearing a newer bar, then undoes the bar", async () => {
+  const chat = newSession("codex", "/repo");
+  chat.worktreeCwd = "/work";
+  chat.blocks = [
+    { id: "hidden", role: "user", text: "internal", internal: true },
+    { id: "first", role: "user", text: "one", checkpointTurnId: "t1" },
+    { id: "reply", role: "assistant", text: "ok" },
+    { id: "second", role: "user", text: "two", checkpointTurnId: "t2" },
+  ];
+  const props = () => pane.mock.lastCall![0];
+  const session = () => props().sessions.find((s) => s.id === chat.id)!;
+  const undos: unknown[] = [];
+  pane.mockImplementation(function Pane() {
+    useSessionTurns(chat.id, false, "/work");
+    return null;
+  });
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => props().onRewindCode!(chat.id, "second"));
+      await act(async () => props().onUndoRewind!(chat.id, "older"));
+      expect(undos).toEqual([{ sessionId: chat.id, cwd: "/work", undoId: "older" }]);
+      expect(session().codeRewind?.undoId).toBe("latest");
+      expect(session().pendingRewindNotes).toEqual([
+        { kind: "rewind", undoId: "latest", messageNumber: 2 },
+        { kind: "undo", undoId: "older", messageNumber: 1 },
+      ]);
+      await act(async () => props().onUndoRewind!(chat.id));
+      expect(undos[1]).toEqual({ sessionId: chat.id, cwd: "/work", undoId: "latest" });
+      expect(session().codeRewind).toBeUndefined();
+      expect(session().pendingRewindNotes).toEqual([
+        { kind: "undo", undoId: "older", messageNumber: 1 },
+      ]);
+    }, [], (cmd, args) => {
+      if (cmd === "session_checkpoint_turns") return [];
+      if (cmd === "session_checkpoint_rewinds") {
+        return undos.length ? [] : [{ undoId: "older", turnId: "t1", files: 1, createdAt: 1 }];
+      }
+      if (cmd === "session_checkpoint_rewind_undo") undos.push(args);
+      if (cmd === "session_checkpoint_rewind" || cmd === "session_checkpoint_rewind_undo") {
+        return { undoId: "latest", files: ["a.txt"], headMoved: false };
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    pane.mockImplementation(() => null);
+  }
+}, 30_000);
+
+it.each(["message", "plan build"])("consumes the saved notes and bar on the next %s", async (send) => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one", checkpointTurnId: "t1" }];
+  if (send === "plan build") chat.blocks.push({ id: "plan", role: "plan", text: "Fix it" });
+  chat.codeRewind = { undoId: "latest", messageNumber: 1, files: 1 };
+  chat.pendingRewindNotes = [
+    { kind: "undo", undoId: "older", messageNumber: 1 },
+    { kind: "rewind", undoId: "latest", messageNumber: 1 },
+  ];
+  const props = () => pane.mock.lastCall![0];
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockImplementation(() => new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => {
+        if (send === "plan build") props().onBuildPlan(chat.id, "plan");
+        else props().onSubmit(chat.id, "next", []);
+      });
+      const prompt = send === "plan build" ? buildPlanPrompt("Fix it") : "next";
+      expect(harness.mock.lastCall?.[0].text).toContain(
+        `${undoRewindNote(1)}\n\n${rewindNote(1)}\n\n${prompt}`,
+      );
+      const session = props().sessions.find((s) => s.id === chat.id)!;
+      expect(session.codeRewind).toBeUndefined();
+      expect(session.pendingRewindNotes).toBeUndefined();
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
+      if (cmd === "session_checkpoint_begin_turn") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
+  }
 }, 30_000);
 
 it("rechecks blocking chats before sending a commit request to another tab", async () => {

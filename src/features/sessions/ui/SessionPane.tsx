@@ -244,8 +244,8 @@ export type SessionPaneProps = {
   onStopJob?: (sessionId: string, jobId: string) => void;
   /** Slot 3: put the code back to before this user message. Rejects with a reason. */
   onRewindCode?: (sessionId: string, blockId: string) => Promise<void>;
-  /** Slot 3: undo the chat's last code rewind. */
-  onUndoRewind?: (sessionId: string) => Promise<void> | void;
+  /** Undo a message's rewind, or the one in the bar when no id is passed. */
+  onUndoRewind?: (sessionId: string, undoId?: string) => Promise<void>;
   /** Slot 3: hide the rewind bar, keeping the files as they are. */
   onDismissRewind?: (sessionId: string) => void;
   /** Slot 3: merge the chat's own worktree branch into its target. */
@@ -519,9 +519,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
   // Slot 3: turn chips and code rewind, for this computer's own chats.
   const turnToolsEnabled =
     !remote && !agent && !session.inboxAsk && !session.ephemeral;
+  const workCwd = sessionWorkCwd(session);
   const sessionTurns = useSessionTurns(
     turnToolsEnabled ? session.id : "",
     !!session.busy,
+    session.worktreeRemoved ? "" : workCwd,
   );
   const rewindCode = useMemo(
     () =>
@@ -547,7 +549,12 @@ const LocalSessionPane = memo(function LocalSessionPane({
             sessionId: session.id,
             busy: !!session.busy,
             turns: sessionTurns.turns,
+            rewinds: sessionTurns.rewinds,
             onRewindCode: session.worktreeRemoved ? undefined : rewindCode,
+            onUndoRewind:
+              onUndoRewind && !session.worktreeRemoved
+                ? (undoId) => onUndoRewind(session.id, undoId)
+                : undefined,
             getChatsToAsk,
             onAskChatsToCommit: onAskChatsToCommit
               ? (ids) => onAskChatsToCommit("rewind", ids)
@@ -560,7 +567,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
       session.busy,
       session.worktreeRemoved,
       sessionTurns.turns,
+      sessionTurns.rewinds,
       rewindCode,
+      onUndoRewind,
       getChatsToAsk,
       onAskChatsToCommit,
     ],
@@ -781,7 +790,6 @@ const LocalSessionPane = memo(function LocalSessionPane({
     window.addEventListener(ADD_TO_CHAT_EVENT, onAdd);
     return () => window.removeEventListener(ADD_TO_CHAT_EVENT, onAdd);
   }, [addSelectionToChat, addToChatTarget, session.id]);
-  const workCwd = sessionWorkCwd(session);
   const reviewHidden =
     remote ||
     !!session.inboxAsk ||

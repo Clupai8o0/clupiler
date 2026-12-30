@@ -672,6 +672,47 @@ describe("sanitizeSessionForPersist", () => {
     expect(plain).not.toHaveProperty("worktreeMeta");
   });
 
+  it("persists pending rewind and undo notes independently of the bar", () => {
+    const session = newSession("codex", "/tmp/project");
+    const before = persistFingerprint(session);
+    session.pendingRewindNotes = [
+      { kind: "undo", undoId: "u-1", messageNumber: 2 },
+      { kind: "rewind", undoId: "u-2", messageNumber: 1 },
+    ];
+    expect(persistFingerprint(session)).not.toBe(before);
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.pendingRewindNotes).toEqual(session.pendingRewindNotes);
+    expect(loaded.codeRewind).toBeUndefined();
+  });
+
+  it("drops malformed pending notes and ignores extra stored fields", () => {
+    const base = sanitizeSessionForPersist(newSession("codex", "/tmp/project"));
+    const load = (pendingRewindNotes: unknown) =>
+      recordToSession({
+        ...base,
+        worktreeMeta: { pendingRewindNotes },
+        createdAt: 1,
+        updatedAt: 1,
+      } as never).pendingRewindNotes;
+    const good = { kind: "undo", undoId: "u-1", messageNumber: 1 };
+    expect(
+      load([
+        null,
+        "bad",
+        { ...good, kind: "other" },
+        { ...good, undoId: "bad id" },
+        { ...good, messageNumber: 0 },
+        { ...good, messageNumber: 1.2 },
+        { ...good, extra: "ignore" },
+      ]),
+    ).toEqual([good]);
+    expect(load(good)).toBeUndefined();
+    expect(load([])).toBeUndefined();
+  });
+
   it("round-trips the list of earlier handoff links", () => {
     const session = newSession("claude", "/tmp/project");
     session.handedOffTo = { sessionId: "b", title: "B", reason: "switch", at: 2 };

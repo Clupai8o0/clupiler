@@ -624,9 +624,13 @@ import {
   nameRewindBlockers,
 } from "../features/sessions/model/rewindBlocked";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
+import { rewindTurnId } from "../features/sessions/ui/useSessionTurns";
 import {
-  rewindNote,
+  afterRewind,
+  afterUndo,
+  pendingRewindNotes,
   rewindSessionCode,
+  takeRewindNotes,
   undoRewind,
   userMessageNumber,
   withCheckpointTurnId,
@@ -10052,7 +10056,7 @@ function Workspace({
           const prepared = await prepareAttachments(attachments);
           const prompt =
             intent === "build" && approvedPlan
-              ? buildPlanPrompt(approvedPlan.text)
+              ? takeRewindNote(sessionId, buildPlanPrompt(approvedPlan.text))
               : await preparePrompt(takeRewindNote(sessionId, harnessText), {
                   harness: current.harness,
                   sessionId,
@@ -10629,23 +10633,18 @@ function Workspace({
   );
   submitAfterProjectSyncRef.current = submitSession;
 
-  // Slot 3: code rewind and merge back. Rewind notes wait here until the next
-  // turn starts, even when the bar was dismissed.
-  const pendingRewindNotes = useRef(new Map<string, number>());
+  // Slot 3: code rewind and merge back. Dismissing the bar keeps the notes.
   takeRewindNoteRef.current = (sessionId: string, text: string) => {
     const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    const number =
-      pendingRewindNotes.current.get(sessionId) ??
-      session?.codeRewind?.messageNumber;
-    pendingRewindNotes.current.delete(sessionId);
-    if (session?.codeRewind) {
-      setSessions((prev) =>
-        prev.map((entry) =>
-          entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
-        ),
-      );
-    }
-    return number === undefined ? text : `${rewindNote(number)}\n\n${text}`;
+    if (!session?.codeRewind && !session?.pendingRewindNotes) return text;
+    setSessions((prev) =>
+      prev.map((entry) =>
+        entry.id === sessionId
+          ? { ...entry, codeRewind: undefined, pendingRewindNotes: undefined }
+          : entry,
+      ),
+    );
+    return takeRewindNotes(session, text);
   };
 
   const onRewindCode = useCallback(
@@ -10675,17 +10674,16 @@ function Workspace({
           return other && sessionDisplayTitle(other.title, other.harness);
         });
       }
-      pendingRewindNotes.current.set(sessionId, messageNumber);
       setSessions((prev) =>
         prev.map((entry) =>
           entry.id === sessionId
             ? {
                 ...entry,
-                codeRewind: {
+                ...afterRewind(entry, {
                   undoId: result.undoId,
                   messageNumber,
                   files: result.files.length,
-                },
+                }),
               }
             : entry,
         ),
@@ -10695,33 +10693,54 @@ function Workspace({
     [],
   );
 
-  const onUndoRewind = useCallback(async (sessionId: string): Promise<void> => {
-    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    const rewind = session?.codeRewind;
-    if (!session || !rewind) return;
-    if (session.busy) throw new Error("Stop the running turn first.");
-    try {
-      await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
-    } catch (error) {
-      throw nameRewindBlockers(error, (id) => {
-        const other = sessionsRef.current.find((entry) => entry.id === id);
-        return other && sessionDisplayTitle(other.title, other.harness);
-      });
-    }
-    // Undone before the agent heard of it: nothing to tell it.
-    pendingRewindNotes.current.delete(sessionId);
-    setSessions((prev) =>
-      prev.map((entry) =>
-        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
-      ),
-    );
-    notifyGitChanged();
-  }, []);
+  const onUndoRewind = useCallback(
+    async (sessionId: string, undoId?: string): Promise<void> => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      const id = undoId ?? session?.codeRewind?.undoId;
+      if (!session || !id) return;
+      if (session.busy) throw new Error("Stop the running turn first.");
+      const cwd = sessionWorkCwd(session);
+      const turnId = rewindTurnId(sessionId, cwd, id);
+      const block =
+        turnId &&
+        session.blocks.find(
+          (entry) => entry.role === "user" && entry.checkpointTurnId === turnId,
+        );
+      const messageNumber = block
+        ? userMessageNumber(session.blocks, block.id)
+        : session.codeRewind?.undoId === id
+          ? session.codeRewind.messageNumber
+          : undefined;
+      try {
+        await undoRewind(sessionId, cwd, id);
+      } catch (error) {
+        throw nameRewindBlockers(error, (id) => {
+          const other = sessionsRef.current.find((entry) => entry.id === id);
+          return other && sessionDisplayTitle(other.title, other.harness);
+        });
+      }
+      setSessions((prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId
+            ? { ...entry, ...afterUndo(entry, id, messageNumber) }
+            : entry,
+        ),
+      );
+      notifyGitChanged();
+    },
+    [],
+  );
 
   const onDismissRewind = useCallback((sessionId: string) => {
     setSessions((prev) =>
       prev.map((entry) =>
-        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+        entry.id === sessionId
+          ? {
+              ...entry,
+              codeRewind: undefined,
+              pendingRewindNotes: pendingRewindNotes(entry),
+            }
+          : entry,
       ),
     );
   }, []);

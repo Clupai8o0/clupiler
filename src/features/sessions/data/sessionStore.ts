@@ -38,6 +38,7 @@ import type {
   BtwMessage,
   BtwThread,
   CodeRewind,
+  PendingRewindNote,
   HandedOffLink,
   GeneratedImageMeta,
   HarnessId,
@@ -164,6 +165,7 @@ type SessionUpsertPayload = {
 type WorktreeMeta = {
   mergeTarget?: string;
   codeRewind?: CodeRewind;
+  pendingRewindNotes?: PendingRewindNote[];
   handedOffTo?: HandedOffLink;
   handedOffEarlier?: HandedOffLink[];
   handedOffFrom?: HandedOffLink;
@@ -182,6 +184,9 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
   const meta: WorktreeMeta = {
     ...(session.mergeTarget ? { mergeTarget: session.mergeTarget } : {}),
     ...(session.codeRewind ? { codeRewind: session.codeRewind } : {}),
+    ...(session.pendingRewindNotes?.length
+      ? { pendingRewindNotes: session.pendingRewindNotes }
+      : {}),
     ...(session.handedOffTo ? { handedOffTo: session.handedOffTo } : {}),
     ...(session.handedOffEarlier?.length
       ? { handedOffEarlier: session.handedOffEarlier }
@@ -1567,6 +1572,25 @@ function sanitizeCodeRewind(value: unknown): CodeRewind | undefined {
   };
 }
 
+function sanitizeRewindNotes(value: unknown): PendingRewindNote[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const notes: PendingRewindNote[] = [];
+  for (const note of value) {
+    if (!note || typeof note !== "object") continue;
+    const { kind, undoId, messageNumber } = note;
+    if (
+      (kind === "rewind" || kind === "undo") &&
+      typeof undoId === "string" &&
+      CHECKPOINT_ID_RE.test(undoId) &&
+      Number.isInteger(messageNumber) &&
+      messageNumber > 0
+    ) {
+      notes.push({ kind, undoId, messageNumber });
+    }
+  }
+  return notes.length ? notes : undefined;
+}
+
 function sanitizeUsageTotals(value: unknown): SessionUsageTotals | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -1838,6 +1862,7 @@ export function recordToSession(record: SessionRecord): Session {
       : undefined;
   const mergeTarget = sanitizeMergeTarget(worktreeMeta?.mergeTarget);
   const codeRewind = sanitizeCodeRewind(worktreeMeta?.codeRewind);
+  const pendingRewindNotes = sanitizeRewindNotes(worktreeMeta?.pendingRewindNotes);
   const handoff = sanitizeHandoffMeta(
     worktreeMeta as Record<string, unknown> | undefined,
   );
@@ -1886,6 +1911,7 @@ export function recordToSession(record: SessionRecord): Session {
     ...(usageTotals ? { usageTotals } : {}),
     ...(mergeTarget ? { mergeTarget } : {}),
     ...(codeRewind ? { codeRewind } : {}),
+    ...(pendingRewindNotes ? { pendingRewindNotes } : {}),
     habitDelegation: restoreHabitDelegation(worktreeMeta?.habitDelegation),
     habitTurn: restoreHabitDelegation(worktreeMeta?.habitTurn),
     ...handoff,

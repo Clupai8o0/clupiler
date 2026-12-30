@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nameRewindBlockers } from "../model/rewindBlocked";
 import type { Block } from "../model/session";
 import type { TurnSummary } from "../model/turnHistory";
-import { RewindCodeAction } from "./RewindCodeConfirm";
+import { RewindCodeAction, UndoRewindAction } from "./RewindCodeConfirm";
 import { TurnToolsContext, type TurnTools } from "./useSessionTurns";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -35,7 +35,11 @@ const message = (extra: Partial<Block> = {}): Block => ({
   ...extra,
 });
 
-function render(block: Block, tools: Partial<TurnTools>) {
+function render(
+  block: Block,
+  tools: Partial<TurnTools>,
+  Action = RewindCodeAction,
+) {
   const value: TurnTools = {
     sessionId: "chat-1",
     busy: false,
@@ -48,7 +52,7 @@ function render(block: Block, tools: Partial<TurnTools>) {
       createElement(
         TurnToolsContext.Provider,
         { value },
-        createElement(RewindCodeAction, { block }),
+        createElement(Action, { block }),
       ),
     );
   });
@@ -73,6 +77,89 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+describe("UndoRewindAction", () => {
+  const entry = { turnId: "turn-1", undoId: "r1", createdAt: 1, files: 1 };
+  const undo = () =>
+    container.querySelector<HTMLButtonElement>("[data-undo-rewind-later]");
+  const show = (tools: Partial<TurnTools> = {}) =>
+    render(
+      message(),
+      {
+        rewinds: new Map([[entry.turnId, entry]]),
+        onUndoRewind: vi.fn(async () => undefined),
+        ...tools,
+      },
+      UndoRewindAction,
+    );
+
+  it("hides when this turn has no rewind or there is no handler", () => {
+    show();
+    expect(undo()).not.toBeNull();
+    show({ rewinds: new Map([["other", { ...entry, turnId: "other" }]]) });
+    expect(undo()).toBeNull();
+    show({ rewinds: undefined });
+    expect(undo()).toBeNull();
+    show({ onUndoRewind: undefined });
+    expect(undo()).toBeNull();
+  });
+
+  it("undoes the listed rewind in one click and disables while running", async () => {
+    let finish!: () => void;
+    const onUndoRewind = vi.fn(
+      () => new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    show({ onUndoRewind, turns: null });
+    const el = undo()!;
+    expect(el.title).toBe("Undo the rewind to here");
+    expect(el.getAttribute("aria-label")).toBe(el.title);
+    await act(async () => el.click());
+    expect(el.disabled).toBe(true);
+    expect(onUndoRewind).toHaveBeenCalledExactlyOnceWith("r1");
+    expect(document.querySelector("[data-rewind-confirm]")).toBeNull();
+    await act(async () => finish());
+    expect(el.disabled).toBe(false);
+  });
+
+  it("disables undo with a reason during a turn", () => {
+    const tools = show({ busy: true });
+    expect(undo()!.disabled).toBe(true);
+    expect(undo()!.title).toBe("Wait for the agent to finish this turn");
+    act(() => undo()!.click());
+    expect(tools.onUndoRewind).not.toHaveBeenCalled();
+  });
+
+  it("shows a changed-file refusal inline only for that rewind", async () => {
+    const reason =
+      "Cannot undo this rewind: files changed since it (a.txt). Commit them first, then undo again.";
+    show({ onUndoRewind: vi.fn().mockRejectedValue(reason) });
+    await act(async () => undo()!.click());
+    expect(container.querySelector("[role='alert']")?.textContent).toContain(
+      reason,
+    );
+    expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
+    expect(undo()!.disabled).toBe(false);
+    show({ rewinds: new Map([[entry.turnId, { ...entry, undoId: "r2" }]]) });
+    expect(container.querySelector("[role='alert']")).toBeNull();
+  });
+
+  it("can ask the blocking chat to commit after a shared-folder refusal", async () => {
+    const error = nameRewindBlockers("Cannot undo. [chats:b]", () => "Edit B");
+    const tools = show({
+      onUndoRewind: vi.fn().mockRejectedValue(error),
+      getChatsToAsk: (ids) => ids,
+      onAskChatsToCommit: vi.fn(),
+    });
+    await act(async () => undo()!.click());
+    act(() => button("Ask that chat to commit")!.click());
+    expect(tools.onAskChatsToCommit).toHaveBeenCalledExactlyOnceWith(["b"]);
+    expect(container.textContent).toContain(
+      "Asked. Undo again once the work is committed.",
+    );
+  });
 });
 
 describe("RewindCodeAction", () => {

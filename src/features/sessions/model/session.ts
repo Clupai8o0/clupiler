@@ -567,6 +567,12 @@ export type CodeRewind = {
   noteSent?: boolean;
 };
 
+export type PendingRewindNote = {
+  kind: "rewind" | "undo";
+  undoId: string;
+  messageNumber: number;
+};
+
 export type Session = {
   /** Saved and accessible by id, but omitted from the normal session sidebar. */
   sidebarHidden?: boolean;
@@ -671,6 +677,8 @@ export type Session = {
   mergeTarget?: string;
   /** Slot 3: the last code rewind, until undone or the next turn starts. */
   codeRewind?: CodeRewind;
+  /** Changes the next send must mention, even after dismissing the bar. */
+  pendingRewindNotes?: PendingRewindNote[];
   /** Base ref for a worktree that will be created on first send. */
   worktreeBase?: string;
   /** Internal guard while the first turn creates its selected worktree. */
