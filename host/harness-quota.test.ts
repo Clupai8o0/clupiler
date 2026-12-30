@@ -232,21 +232,22 @@ describe("slot 11c: engine quota skips", () => {
       }));
       const policy = join(dir, "operator-policy.json");
       write(80, now + 240 * hour);
-      const usage = engineModelUsage(policy);
+      const held = parseRoutingSettings({ reserve: { cursor: { keep: 50 } } });
+      const usage = engineModelUsage(policy, undefined, held);
       expect(usage.routing.stateOf("cursor")).toMatchObject({ reserve: true, unknown: false, left: 20 });
       // Everything else in an old snapshot still says nothing.
       expect(usage.routing.stateOf("claude")).toMatchObject({ unknown: true, burn: false });
       expect(usage.quotaUntil?.("claude")).toBeUndefined();
       write(30, now + 240 * hour);
-      expect(engineModelUsage(policy).routing.stateOf("cursor")).toMatchObject({ reserve: false, unknown: true });
+      expect(engineModelUsage(policy, undefined, held).routing.stateOf("cursor")).toMatchObject({ reserve: false, unknown: true });
       write(80, now - 1);
-      expect(engineModelUsage(policy).routing.stateOf("cursor")).toMatchObject({ reserve: false, unknown: true });
+      expect(engineModelUsage(policy, undefined, held).routing.stateOf("cursor")).toMatchObject({ reserve: false, unknown: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("uses Operator defaults when a snapshot disables Cursor reserve", () => {
+  it("takes the reserve from the saved rules, never from a snapshot", () => {
     const dir = mkdtempSync(join(tmpdir(), "monocode-routing-"));
     try {
       const now = Date.now();
@@ -256,8 +257,10 @@ describe("slot 11c: engine quota skips", () => {
           resetsAt: now + 3_600_000, windowMinutes: 43_200 }] },
       }));
       const policy = join(dir, "operator-policy.json");
-      expect(engineModelUsage(policy).routing.stateOf("cursor").reserve).toBe(true);
-      expect(engineModelUsage(policy, "/p", parseRoutingSettings({ reserve: {} })).routing.stateOf("cursor").reserve).toBe(false);
+      const held = parseRoutingSettings({ reserve: { cursor: { keep: 50 } } });
+      expect(engineModelUsage(policy, "/p", held).routing.stateOf("cursor").reserve).toBe(true);
+      // Nothing is held back until a person asks for it.
+      expect(engineModelUsage(policy, "/p").routing.stateOf("cursor").reserve).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

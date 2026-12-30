@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OperatorPolicy } from "../../agent-app/model/operatorPolicy";
 import { saveOperatorPolicy } from "../../agent-app/data/operatorPolicyStore";
+import { DEFAULT_ROUTING } from "../../orchestration/model/routingPolicy";
 import { clearFeatureSwitchTestOverride, forceAllFeaturesOn } from "../../switches/model/featureSwitches";
 import { ModelRolesSettings, ProjectModelRoles } from "./ModelRolesSettings";
 
@@ -141,8 +142,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const heldCursor = { ...DEFAULT_ROUTING, reserve: { cursor: { keep: 50 } } };
+
 describe("ModelRolesSettings", () => {
+  it("holds no plan back until one is added", async () => {
+    await render();
+    expect(container.querySelector('input[aria-label^="Keep "]')).toBeNull();
+    expect([...container.querySelectorAll('select[aria-label="Add to reserve"] option')].map((node) => node.textContent))
+      .toContain("Cursor");
+  });
+
   it("restores Cursor reserve to 50 when cleared and blurred", async () => {
+    store.policy = { ...store.policy!, routing: heldCursor };
     await render();
     const keep = container.querySelector<HTMLInputElement>('input[aria-label="Keep Cursor in reserve"]')!;
     act(() => keep.focus());
@@ -213,10 +224,10 @@ describe("ModelRolesSettings", () => {
     localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
       "codex:default": { plan: "Pro", usedPercent: 57, resetsAt: "+14h", windowMinutes: 10_080 },
     }));
+    store.policy = { ...store.policy!, routing: heldCursor };
     try {
       await render();
       const control = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-      expect(container.textContent).toContain("Grok access depends on Cursor usage");
       expect(container.textContent).toContain("Using up first");
       expect(control("Lead models").textContent).toContain("Codex first: 43% left, resets in 14h");
       await act(async () => control("Use up a plan before it resets").click());

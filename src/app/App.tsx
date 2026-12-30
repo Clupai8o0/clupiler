@@ -778,7 +778,7 @@ import {
   type UsageLimit,
   type WorkspaceMode,
 } from "../features/sessions/model/session";
-import { isAddedHarness } from "../features/sessions/model/addedAgents";
+import { isAddedHarness, OPEN_ADDED_AGENTS_EVENT } from "../features/sessions/model/addedAgents";
 
 import {
   canDispatchQueuedHead,
@@ -16531,6 +16531,13 @@ function Workspace({
     window.addEventListener(OPEN_MODEL_PROVIDERS_EVENT, onOpenProviders);
     return () =>
       window.removeEventListener(OPEN_MODEL_PROVIDERS_EVENT, onOpenProviders);
+  }, [openSettings]);
+
+  useEffect(() => {
+    const onOpenAgents = () => openSettings("added-agents");
+    window.addEventListener(OPEN_ADDED_AGENTS_EVENT, onOpenAgents);
+    return () =>
+      window.removeEventListener(OPEN_ADDED_AGENTS_EVENT, onOpenAgents);
   }, [openSettings]);
 
   const onOpenNotificationSettings = useCallback(

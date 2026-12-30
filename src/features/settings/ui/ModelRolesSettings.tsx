@@ -209,9 +209,6 @@ function Usage({
             </button>
           </div>
         ))}
-        {reserve.cursor && (
-          <p className="w-full text-right text-[12px] text-content/45">Grok access depends on Cursor usage</p>
-        )}
       </Row>
       {live.length > 0 && (
         <ul aria-label="Current usage" className="space-y-1.5 px-4 py-3.5 text-[12px] text-content/65">

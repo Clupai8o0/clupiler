@@ -262,11 +262,11 @@ describe("blockedReason and pickForRole", () => {
     const availability: ModelAvailability = {
       installed: baseInstalled, client: false,
       routing: {
-        settings: DEFAULT_ROUTING, now,
+        settings: { ...DEFAULT_ROUTING, reserve: { cursor: { keep: 50 } } }, now,
         stateOf: (h) => harnessState(h === "codex" ? [] : [{
           id: h, updatedAt: now, usedPercent: h === "cursor" ? 62 : 57, headroom: 38,
           resetsAt: now + 14 * 3_600_000, windowMinutes: 10_080,
-        }], DEFAULT_ROUTING.reserve[h]?.keep, DEFAULT_ROUTING, now),
+        }], h === "cursor" ? 50 : undefined, DEFAULT_ROUTING, now),
       },
     };
     const result = pickForRole(entries, availability);

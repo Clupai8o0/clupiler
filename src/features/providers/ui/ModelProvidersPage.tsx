@@ -292,7 +292,7 @@ function Providers({
       <Group
         id="connected-providers"
         title="Connected"
-        description="You pick these models under OpenCode in the model menu. Client projects stay on Claude and Codex, whatever you connect here."
+        description="You pick these models under OpenCode in the model menu. Private projects stay on Claude Code and Codex, whatever you connect here."
       >
         <div className="py-1.5">
           {endpoints.map((endpoint) => (

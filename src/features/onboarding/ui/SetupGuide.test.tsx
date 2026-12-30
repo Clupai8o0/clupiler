@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { OPEN_CONNECTIONS_EVENT, OPEN_REMOTE_PROJECT_EVENT } from "../../connections/model/connections";
+import { OPEN_MODEL_PROVIDERS_EVENT } from "../../providers/model/modelProviders";
+import { OPEN_ADDED_AGENTS_EVENT, setAddedAgents } from "../../sessions/model/addedAgents";
 import { registerContinueHost } from "../../sessions/model/continueHost";
 import { consumeQuoteRequest } from "../../sessions/model/quoteDraft";
 import type { HarnessId } from "../../sessions/model/session";
@@ -107,6 +109,32 @@ it("offers the three installs first, copies exactly one command and allows folde
   await act(async () => button("Open in terminal").click());
   expect(add).toHaveBeenCalledWith("curl -fsSL https://claude.ai/install.sh | bash");
   expect(prompt).not.toHaveBeenCalled();
+});
+
+it("offers both other ways in until an agent is ready, and takes an added agent as one", async () => {
+  await render("demo");
+  const opened = vi.fn();
+  for (const name of [OPEN_MODEL_PROVIDERS_EVENT, OPEN_ADDED_AGENTS_EVENT])
+    window.addEventListener(name, () => opened(name), { once: true });
+  act(() => button("an API key or a local model").click());
+  act(() => button("Add it yourself").click());
+  expect(opened.mock.calls.flat()).toEqual([OPEN_MODEL_PROVIDERS_EVENT, OPEN_ADDED_AGENTS_EVENT]);
+  try {
+    setAddedAgents([{ id: "acp-kimi-code", name: "Kimi Code", command: "kimi", args: ["acp"], env: [] }]);
+    fake.installed.set("acp-kimi-code", "unknown");
+    await render("demo");
+    expect(choose).toHaveBeenCalledWith("acp-kimi-code", expect.any(String));
+    act(() => root.render(null));
+    // Not in a private project, whatever else is installed.
+    const stop = registerContinueHost({ client: () => true, outText: vi.fn(), canContinue: vi.fn(), continueTo: vi.fn() });
+    choose.mockClear();
+    await render("demo");
+    expect(choose).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Kimi Code");
+    stop();
+  } finally {
+    setAddedAgents([]);
+  }
 });
 
 it("opens provider pages on Windows except for the documented PowerShell install", async () => {

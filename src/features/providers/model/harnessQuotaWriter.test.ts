@@ -132,6 +132,11 @@ describe("slot 11c: quota writer readings", () => {
     const hour = 3_600_000;
     const { startQuotaSnapshotSync, buildQuotaSnapshot, resetQuotaSnapshotSync } = await import("./harnessQuotaWriter");
     const { windowRouting } = await import("./routingMeters");
+    // The rules are read from disk while the snapshot is: the reserve has to be known before a reading is dropped.
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (command) => command === "operator_policy_load"
+      ? JSON.stringify({ version: 1, clientFolders: [], projects: {}, routing: { reserve: { cursor: { keep: 50 } } } })
+      : null);
     const cursor = (usedPercent: number) => ({ id: "cursor", usedPercent, headroom: 100 - usedPercent,
       updatedAt: now - 5 * hour, resetsAt: now + 240 * hour, windowMinutes: 43_200 });
     for (const [used, kept] of [[80, 1], [30, 0]] as const) {
@@ -155,6 +160,7 @@ describe("slot 11c: quota writer readings", () => {
         stop();
       }
     }
+    vi.mocked(invoke).mockImplementation(async () => null);
   });
 
   it("primes the seat before quota sync and keeps it through a remount", async () => {
@@ -173,7 +179,7 @@ describe("slot 11c: quota writer readings", () => {
       unwatch?.();
     }
     expect(clientSeatCwd()).toMatch(/\/sample$/);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("read_text_file", { path });
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "read_text_file")).toEqual([["read_text_file", { path }]]);
   });
 
   it("keeps the last folder while reloading and ignores a late read after an invalid one", async () => {
@@ -308,12 +314,12 @@ describe("slot 11c: quota writer readings", () => {
       const first = JSON.parse(saved[0]);
       expect(first.meters.codex[0]).toMatchObject({ ...weekly, headroom: 22 });
       expect(first.meters.cursor[0]).toMatchObject({ usedPercent: 62, windowMinutes: 43_200 });
-      expect(first.routing.reserve.cursor.keep).toBe(50);
+      expect(first.routing.reserve).toEqual({});
       await saveOperatorPolicy({
-        version: 1, clientFolders: [], projects: {}, routing: { ...cachedRoutingSettings(), reserve: {} },
+        version: 1, clientFolders: [], projects: {}, routing: { ...cachedRoutingSettings(), reserve: { cursor: { keep: 40 } } },
       }, await loadOperatorPolicy());
       await vi.advanceTimersByTimeAsync(1_500);
-      expect(JSON.parse(saved[1]).routing.reserve).toEqual({});
+      expect(JSON.parse(saved[1]).routing.reserve).toEqual({ cursor: { keep: 40 } });
     } finally {
       stop();
       localStorage.clear();

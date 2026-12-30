@@ -12,7 +12,7 @@ import { publicAccountLabel } from "../../accountHealth/model/accountHealth";
 import { recordSnapshotSave } from "../../accountHealth/model/healthInputs";
 import { currentHealth, currentSignIns, lastHealthCheck, subscribeHealth } from "../../accountHealth/model/healthStore";
 export { snapshotError } from "../../accountHealth/model/healthInputs";
-import { cachedRoutingSettings, subscribeRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
+import { cachedRoutingSettings, loadOperatorPolicy, subscribeRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
 import { watchFile } from "../../files/model/fileWatch";
 import { freshReading, MAX_CLOCK_SKEW_MS, meterState } from "../../orchestration/model/routingPolicy";
 import { cachedMeters, setCarriedMeters, subscribeRoutingMeters } from "./routingMeters";
@@ -258,9 +258,10 @@ export function startQuotaSnapshotSync(
   loaded = false;
   startedAt = Date.now();
   const stops = [subscribeRoutingMeters(schedule), subscribeRoutingSettings(schedule), subscribeHealth(schedule)];
-  // Read the last snapshot first, so a restart with empty caches keeps its readings.
-  void load()
-    .then((text) => {
+  // Read the last snapshot first, so a restart with empty caches keeps its readings. Which of them
+  // still matter depends on the plans held in reserve, so the saved rules are read as well.
+  void Promise.all([load(), loadOperatorPolicy().catch(() => undefined)])
+    .then(([text]) => {
       if (stopped) return;
       const old = parseQuotaSnapshot(text);
       const now = Date.now();

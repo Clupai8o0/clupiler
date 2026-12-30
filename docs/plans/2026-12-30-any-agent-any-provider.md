@@ -81,7 +81,7 @@ Done when:
 
 ### 3. Any agent
 
-- Settings, Agents: found on this computer, the registry list, and "Add your own command".
+- Settings, More agents: found on this computer, the registry list, and "Add your own command".
 - One shared ACP adapter.
 
 Done when:
@@ -93,8 +93,9 @@ Done when:
 
 ### 4. Release pass
 
-- Pi, omp, fx, Hermes and Devin show when installed. Today they are off by default.
-- Sam's own settings leave the defaults: Cursor is held back at 50% for everyone (`routingPolicy.ts`).
+- Pi, omp, fx, Hermes and Devin show when installed. They were off by default.
+- Sam's own settings leave the defaults: Cursor was held back at 50% for everyone (`routingPolicy.ts`). Now no plan is
+  held back until a person asks for it, in Models and roles.
 - Setup guide and `docs/providers.md` cover both doors.
 
 **After the release:** Claude Code and Codex pointed at a company gateway, Bedrock or Vertex, as an account type. Until
@@ -115,7 +116,8 @@ then those models are reachable through OpenCode. Anthropic supports Claude Code
   of its own, plus all configured secrets, to every agent it starts.
 - **Local network:** only fixed local addresses are looked up, and only while the page is open. A plain `http` address
   that isn't on this computer or private network shows a warning before a key is sent.
-- **Ids:** `HarnessId` becomes the built-in names or `acp:<slug>`. Replace `HARNESSES.includes` with one `isKnownHarness`,
+- **Ids:** `HarnessId` becomes the built-in names or `acp-<slug>`. A dash, not a colon: model ids and routes read
+  `agent:model`, so a colon in the agent's name would split in the wrong place. Replace `HARNESSES.includes` with one `isKnownHarness`,
   and the 27 `Record<HarnessId, …>` tables with a lookup that has a fallback. An uninstalled agent's chats still open,
   read-only.
 - **Never guess a feature.** Show a control only when the agent reports it at start-up.

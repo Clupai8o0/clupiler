@@ -4,6 +4,8 @@ import { supportsHarnessLogin } from "../../../integrations/harness/core/authSup
 import { IS_WIN } from "../../../platform/tauri/platform";
 import { Check } from "../../../shared/ui/icons";
 import { OPEN_CONNECTIONS_EVENT, OPEN_REMOTE_PROJECT_EVENT } from "../../connections/model/connections";
+import { OPEN_MODEL_PROVIDERS_EVENT } from "../../providers/model/modelProviders";
+import { OPEN_ADDED_AGENTS_EVENT } from "../../sessions/model/addedAgents";
 import { preferredModelId } from "../../sessions/model/models";
 import { loadProjectProviderSettings } from "../../sessions/model/projectProviders";
 import { harnessTitle, harnessSupportsAttachments, type HarnessId } from "../../sessions/model/session";
@@ -35,6 +37,7 @@ const prompts = [
   ["How do I run it?", "Work out how to run this project and its tests, and tell me the commands. Don't change anything."],
 ];
 const status = { in: "Ready", out: "Signed out", unknown: "Installed" };
+const link = "rounded-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent";
 const completed = "flex origin-left flex-wrap items-center gap-x-2 motion-safe:animate-[popover-open_150ms_ease-out]";
 
 export default function SetupGuide({
@@ -186,6 +189,19 @@ export default function SetupGuide({
           ) : null}
           {failed ? <span role="alert">Couldn’t check agents. Try again.</span> : null}
         </div>
+        {showAgents ? (
+          <p className="mt-2 text-content/70">
+            No plan? Use{" "}
+            <button type="button" className={link} onClick={() => window.dispatchEvent(new Event(OPEN_MODEL_PROVIDERS_EVENT))}>
+              an API key or a local model
+            </button>
+            . Another agent?{" "}
+            <button type="button" className={link} onClick={() => window.dispatchEvent(new Event(OPEN_ADDED_AGENTS_EVENT))}>
+              Add it yourself
+            </button>
+            .
+          </p>
+        ) : null}
       </section>
       <section
         onFocusCapture={() => { focus.current = "folder"; }}

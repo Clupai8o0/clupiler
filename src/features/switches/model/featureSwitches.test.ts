@@ -35,7 +35,10 @@ describe("featureSwitches", () => {
 
   it("uses catalog defaults when nothing is stored", () => {
     clearFeatureSwitchTestOverride();
-    expect(isFeatureOn("provider.devin")).toBe(false);
+    // Every agent shows once it is installed; the switch is only for hiding one.
+    for (const agent of ["devin", "fx", "hermes", "omp", "pi"] as const)
+      expect(isFeatureOn(`provider.${agent}`)).toBe(true);
+    expect(isFeatureOn("integration.jira")).toBe(false);
     expect(isFeatureOn("inbox")).toBe(true);
     expect(isFeatureOn("automations")).toBe(true);
     expect(isFeatureOn("games")).toBe(true);

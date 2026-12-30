@@ -14,8 +14,10 @@ export type RoutingSettings = {
 export const DEFAULT_ROUTING: RoutingSettings = {
   burn: { enabled: true, hours: 36, minLeft: 10 },
   pace: true,
-  reserve: { cursor: { keep: 50 } },
+  reserve: {},
 };
+/** What an agent put in reserve keeps when its saved share can't be read. */
+const DEFAULT_KEEP = 50;
 
 const HOUR = 3_600_000;
 export const METER_MAX_AGE_MS = HOUR;
@@ -41,13 +43,11 @@ export function parseRoutingSettings(raw: unknown): RoutingSettings {
   const input = record(raw);
   const burn = record(input?.burn);
   const defaults = DEFAULT_ROUTING.burn;
-  const entries = record(input?.reserve) ?? DEFAULT_ROUTING.reserve;
+  const entries = record(input?.reserve);
   const reserve: RoutingSettings["reserve"] = {};
   for (const harness of HARNESSES) {
-    if (!(harness in entries)) continue;
-    const entry = record(entries[harness]);
-    const fallback = DEFAULT_ROUTING.reserve[harness];
-    if (entry || fallback) reserve[harness] = { keep: percent(entry?.keep, fallback?.keep ?? 50) };
+    const entry = record(entries?.[harness]);
+    if (entry) reserve[harness] = { keep: percent(entry.keep, DEFAULT_KEEP) };
   }
   return {
     burn: {

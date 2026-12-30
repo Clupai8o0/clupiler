@@ -18,14 +18,15 @@ import {
 import {
   loadProjectProviderSettings, projectProvidersRevision, subscribeProjectProviders,
 } from "../../sessions/model/projectProviders";
-import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { everyHarness, type HarnessId } from "../../sessions/model/session";
 
 function enabledAgents(cwd: string, sessionId: string) {
-  const walls = pickerWalls(HARNESSES, {
+  const agents = everyHarness();
+  const walls = pickerWalls(agents, {
     client: looksLikeProject(cwd) && !!continueHost()?.client(cwd, sessionId),
     hidden: loadProjectProviderSettings(cwd).hidden ?? [],
   });
-  return HARNESSES.filter((id) =>
+  return agents.filter((id) =>
     isLiveHarness(id) && showProviderInModelPicker(id, true, true) &&
     !walls.some((wall) => wall.harness === id),
   );

@@ -9,10 +9,11 @@ import { harnessQuotaUntil } from "./autoAccount";
 import { errorRateLimits, idleRateLimits } from "./rateLimits";
 import { setCachedRateLimits, clearCachedRateLimits } from "./rateLimitsCache";
 import { pickForRole } from "../../orchestration/model/modelRoles";
-import { DEFAULT_ROUTING, meterState } from "../../orchestration/model/routingPolicy";
+import { DEFAULT_ROUTING, meterState, type RoutingSettings } from "../../orchestration/model/routingPolicy";
 
 const now = 1_800_000_000_000;
 const hour = 3_600_000;
+const heldCursor: RoutingSettings = { ...DEFAULT_ROUTING, reserve: { cursor: { keep: 50 } } };
 const short = { group: "Plan", label: "5h", usedPercent: 73, resetsAt: now + hour };
 
 it("does not freshen a long window after a failed refresh or lift a timed quota block", () => {
@@ -83,7 +84,7 @@ it("keeps successful Cursor and pool readings through a failed refresh at their 
     const fail = async () => { throw new Error("offline"); };
     setHarnessUsageFetchers({ grok: fail, antigravity: fail, opencode: fail });
     for (const h of harnesses) await loadHarnessUsage(h, true);
-    const live = windowRouting("/p");
+    const live = windowRouting("/p", undefined, heldCursor);
     expect(live.stateOf("cursor").reserve).toBe(true);
     for (const h of ["cursor", ...harnesses] as const) {
       expect(live.meters[h]?.[0]).toMatchObject({ updatedAt: now, usedPercent: 70 });
@@ -101,9 +102,9 @@ it("keeps Cursor in reserve when API is full but Auto still has room", async () 
   localStorage.setItem("monocode.smoke.cursorUsage", '{"planUsage":{"autoPercentUsed":60,"apiPercentUsed":100}}');
   try {
     await loadCursorUsage();
-    const routing = windowRouting("/project", at);
+    const routing = windowRouting("/project", at, heldCursor);
     const snapshot = { v: 1 as const, savedAt: at, meters: routing.meters, until: {}, pools: {} };
-    for (const usage of [routing, snapshotRouting(snapshot, at)]) {
+    for (const usage of [routing, snapshotRouting(snapshot, at, false, heldCursor)]) {
       expect(usage.stateOf("cursor")).toMatchObject({ reserve: true, left: 0 });
       const result = pickForRole([{ harness: "cursor", model: "a", weight: 80 }], {
         client: false, installed: [{ harness: "cursor", models: [{ id: "a" }] }],

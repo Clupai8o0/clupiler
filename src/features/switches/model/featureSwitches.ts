@@ -43,7 +43,7 @@ export const FEATURES: readonly FeatureDef[] = [
     label: "Devin",
     description: "Run Devin and see its usage.",
     group: "Providers",
-    defaultOn: false,
+    defaultOn: true,
     needsRestart: true,
   },
   {
@@ -51,7 +51,7 @@ export const FEATURES: readonly FeatureDef[] = [
     label: "fx",
     description: "Run fx.",
     group: "Providers",
-    defaultOn: false,
+    defaultOn: true,
     needsRestart: true,
   },
   {
@@ -59,7 +59,7 @@ export const FEATURES: readonly FeatureDef[] = [
     label: "Hermes",
     description: "Run Hermes Agent.",
     group: "Providers",
-    defaultOn: false,
+    defaultOn: true,
     needsRestart: true,
   },
   {
@@ -67,7 +67,7 @@ export const FEATURES: readonly FeatureDef[] = [
     label: "omp",
     description: "Run omp.",
     group: "Providers",
-    defaultOn: false,
+    defaultOn: true,
     needsRestart: true,
   },
   {
@@ -75,7 +75,7 @@ export const FEATURES: readonly FeatureDef[] = [
     label: "Pi",
     description: "Run Pi and see its usage.",
     group: "Providers",
-    defaultOn: false,
+    defaultOn: true,
     needsRestart: true,
   },
   {

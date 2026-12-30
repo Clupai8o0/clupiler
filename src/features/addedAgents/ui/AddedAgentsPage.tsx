@@ -258,7 +258,7 @@ function Agents({
       <Group
         id="added-agents"
         title="Added"
-        description="You pick these in the model menu like any other agent. They can't run Clupiler or lead other agents, and client projects stay on Claude and Codex."
+        description="You pick these in the model menu like any other agent. They can't run Clupiler or lead other agents, and private projects stay on Claude Code and Codex."
       >
         <div className="py-1.5">
           {list.agents.map((agent) => {

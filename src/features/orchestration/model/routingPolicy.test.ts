@@ -23,10 +23,12 @@ it("defaults bad fields, clamps numbers and accepts an empty reserve", () => {
   expect(parseRoutingSettings(null)).toEqual(DEFAULT_ROUTING);
   expect(parseRoutingSettings({ burn: [], pace: "no", reserve: 2 })).toEqual(DEFAULT_ROUTING);
   expect(parseRoutingSettings({ reserve: {} }).reserve).toEqual({});
+  // No plan is held back until a person asks for it.
+  expect(DEFAULT_ROUTING.reserve).toEqual({});
   expect(parseRoutingSettings({ burn: { hours: 1.5 } }).burn.hours).toBe(1.5);
   expect(parseRoutingSettings({
     burn: { enabled: false, hours: -2, minLeft: 101 }, pace: false,
-    reserve: { bad: { keep: 5 }, cursor: { keep: "oops" }, codex: { keep: 42.7 } },
+    reserve: { bad: { keep: 5 }, cursor: { keep: "oops" }, codex: { keep: 42.7 }, claude: 30 },
   })).toEqual({
     burn: { enabled: false, hours: 1, minLeft: 100 }, pace: false,
     reserve: { cursor: { keep: 50 }, codex: { keep: 43 } },

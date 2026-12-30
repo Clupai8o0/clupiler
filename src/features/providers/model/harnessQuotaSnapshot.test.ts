@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseRoutingSettings } from "../../orchestration/model/routingPolicy";
 import {
   inClientSeatFolder,
   parseClientSeatFolder,
@@ -85,7 +86,8 @@ describe("usage routing snapshot", () => {
     }));
     expect(snapshotRouting(snapshot, NOW).stateOf("codex").burn).toBe(false);
     expect(snapshotRouting(snapshot, reset).stateOf("codex").burn).toBe(true);
-    expect(snapshotRouting(snapshot, NOW + 3_600_001).settings.reserve.cursor?.keep).toBe(50);
+    const policy = parseRoutingSettings({ reserve: { cursor: { keep: 50 } } });
+    expect(snapshotRouting(snapshot, NOW + 3_600_001, false, policy).settings.reserve.cursor?.keep).toBe(50);
   });
 
   it("reopens a pool group once its short window resets between writes", () => {

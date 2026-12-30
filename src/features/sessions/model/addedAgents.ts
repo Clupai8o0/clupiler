@@ -28,6 +28,9 @@ const RESERVED_ENV = /^(?:MONOCODE_|CLUPILER_|OP_SERVICE_ACCOUNT_TOKEN$|DYLD_|LD
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 export const MAX_ADDED_AGENTS = 50;
 
+/** Asks the app to open Settings → More agents. */
+export const OPEN_ADDED_AGENTS_EVENT = "monocode:open-added-agents";
+
 let agents: readonly AddedAgent[] = [];
 /** Names of agents that only another computer has. */
 const names = new Map<string, string>();
