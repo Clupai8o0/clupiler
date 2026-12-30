@@ -126,7 +126,9 @@ export function markTurnCutOff(session: Session): Session {
 export function markTurnInterrupted(session: Session): Session {
   const text = interruptNote(session);
   const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
-  if (lastBlockIsInterrupt(sealed)) return sealed;
+  // A background job can outlive a limited turn. Adding a second resume
+  // instruction would make dismissing the limit send a continue.
+  if (sealed.usageLimit || lastBlockIsInterrupt(sealed)) return sealed;
   return {
     ...sealed,
     blocks: [
@@ -224,6 +226,7 @@ export function wasTurnInterrupted(session: Session): boolean {
 export function canAutoContinue(session: Session): boolean {
   return (
     !session.worktreeRemoved &&
+    !session.usageLimit &&
     !!session.providerSessionId &&
     !session.busy &&
     lastBlockIsInterrupt(session)

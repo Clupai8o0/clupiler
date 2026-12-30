@@ -835,6 +835,12 @@ import {
   withUsageLimitAccount,
 } from "../features/sessions/model/usageLimit";
 import {
+  ARMED_RESUMES_KEY,
+  dueArmedResumes,
+  nextArmedCheck,
+} from "../features/sessions/model/usageLimitResume";
+import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
+import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
 } from "../features/providers/model/rateLimitsFetch";
@@ -1284,6 +1290,7 @@ type SubmitOptions = ComposerTurnOptions & {
   appRequestId?: string;
   habitTurn?: Session["habitTurn"];
   continuation?: boolean;
+  resumeFromLimit?: boolean;
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
@@ -2139,6 +2146,9 @@ function Workspace({
   const mobileUsageActions = useRef<{ resume: (id: string) => Promise<boolean>; automatic: (id: string, enabled: boolean) => void } | null>(null);
   const mobileUsagePending = useRef(new Set<string>());
   const usageResumingRef = useRef(new Set<string>());
+  const loadingResumes = useRef(new Set<string>());
+  const recoveredLimits = useRef(new WeakSet<UsageLimit>());
+  const [armedResumes] = useState(createArmedResumeStore);
   const usageResetLookups = useRef(new WeakSet<UsageLimit>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -2170,16 +2180,18 @@ function Workspace({
   useEffect(() => startQuotaSnapshotSync(), []);
   // Slot 11c: remember when each harness last hit a usage limit, for meters
   // that have no usage source ("last limit 5m ago").
-  const limitSeenRef = useRef(new Set<string>());
+  const previouslyUnlimited = useRef(new Set<string>());
   useEffect(() => {
+    // Restoring a saved notice is not another encounter with the limit.
+    const unlimited = new Set<string>();
     for (const session of sessions) {
       if (!session.usageLimit) {
-        limitSeenRef.current.delete(session.id);
-      } else if (!limitSeenRef.current.has(session.id)) {
-        limitSeenRef.current.add(session.id);
+        unlimited.add(session.id);
+      } else if (previouslyUnlimited.current.has(session.id)) {
         recordHarnessLimit(session.harness);
       }
     }
+    previouslyUnlimited.current = unlimited;
   }, [sessions]);
 
   useLayoutEffect(() => {
@@ -2493,8 +2505,9 @@ function Workspace({
     removedRunSessionIds.current.has(id) || purgingProjects.current.has(pathKey(cwd)), []);
   const removeRunSource = useCallback((id: string) => {
     removedRunSessionIds.current.add(id);
+    armedResumes.forget(id);
     windowRuns.forget(id);
-  }, [windowRuns]);
+  }, [armedResumes, windowRuns]);
   const sessionLoads = useRef(new Map<string, Promise<Session | null>>());
   const sessionLoadEpochs = useRef(new Map<string, number>());
   const openingSessionIds = useRef(new Set<string>());
@@ -10682,6 +10695,11 @@ function Workspace({
               : controlOutcome,
           );
         });
+      // A continue may have waited for an outstanding steer. Release only
+      // once it starts, so it runs first and a new failure holds the queue again.
+      if (options?.runtimeTurn && options.resumeFromLimit) {
+        runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "failure" });
+      }
       return true;
     },
     [
@@ -12418,31 +12436,68 @@ function Workspace({
     [],
   );
 
+  const handoffStarting = useRef(new Map<string, Promise<void>>());
   const onUsageLimitResume = useCallback(
     async (sessionId: string): Promise<boolean> => {
       const session = sessionsRef.current.find((entry) => entry.id === sessionId);
       if (!session?.usageLimit || session.busy) return false;
-      if (isMonoSession(sessionId)) {
-        updateSessionState(sessionsRef, setSessions, (prev) =>
-          prev.map((entry) => entry.id === sessionId ? resumeMonoUsageLimit(entry) : entry),
-        );
-        return true;
-      }
-      onUsageLimitDismiss(sessionId);
+      const mono = isMonoSession(sessionId);
+      const stillLimited = () => {
+        const latest = sessionsRef.current.find((entry) => entry.id === sessionId);
+        return !latest?.busy && latest?.usageLimit === session.usageLimit;
+      };
       try {
+        // During a handoff or pending steer submitSession only confirms
+        // enqueueing. Wait before claiming the reset so we see a rejection.
+        const handoff = handoffStarting.current.get(sessionId);
+        if (handoff) {
+          await handoff;
+          if (!stillLimited()) return false;
+        }
+        const runtime = mono ? undefined : chatRuntime(sessionId, session);
+        if (runtime?.snapshot().steeringIds.length) {
+          await runtime.stopped();
+          if (!stillLimited()) return false;
+        }
+        // A manual Resume and another window's timer can race for the same reset.
+        const { resumeAtReset, resetsAt } = session.usageLimit;
+        if (resumeAtReset && resetsAt != null) {
+          const taken = await armedResumes.take(sessionId, resetsAt, stillLimited);
+          const recovered = recoveredLimits.current.delete(session.usageLimit);
+          if (!taken) {
+            // Another window continued this chat. Don't save our stale copy at quit.
+            if (recovered && stillLimited() && !openSessionIds(tabsRef.current).has(sessionId)) {
+              armedResumes.forget(sessionId);
+              updateSessionState(sessionsRef, setSessions, (prev) => prev.filter((s) => s.id !== sessionId));
+            }
+            return false;
+          }
+        }
+        if (mono) {
+          updateSessionState(sessionsRef, setSessions, (prev) =>
+            prev.map((entry) => entry.id === sessionId ? resumeMonoUsageLimit(entry) : entry),
+          );
+          return true;
+        }
+        onUsageLimitDismiss(sessionId);
         if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
           continuation: true,
+          resumeFromLimit: true,
           intent: freshHandoffIntent(session),
         })) return true;
       } catch { /* The submission path reports its desktop error. */ }
       // A rejected continuation previously cleared the limit entirely. Keep
       // that one-attempt scheduler behavior, but retain a manual retry notice.
+      if (!mono && session.usageLimit.resumeAtReset && continueElsewhereAuto()) {
+        autoHandoffTried.current.add(sessionId);
+        saveAutoHandoffTried(autoHandoffTried.current);
+      }
       updateSessionState(sessionsRef, setSessions, (prev) => prev.map((entry) =>
-        entry.id === sessionId && !entry.busy && !entry.usageLimit
+        entry.id === sessionId && !entry.busy && (!entry.usageLimit || entry.usageLimit === session.usageLimit)
           ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
       return false;
     },
-    [submitSession, onUsageLimitDismiss],
+    [armedResumes, submitSession, onUsageLimitDismiss],
   );
 
   mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
@@ -12453,7 +12508,6 @@ function Workspace({
   const [handoffPreparingId, setHandoffPreparingId] = useState<string | null>(
     null,
   );
-  const handoffStarting = useRef(new Set<string>());
   // Slot 11b: sessions an automatic continue has started from or created.
   // Kept across restarts, so a reopened limited session cannot move on again.
   const autoHandoffTried = useRef(loadAutoHandoffTried());
@@ -12630,7 +12684,10 @@ function Workspace({
           : handoffOffer(initial, handoffContextMark());
       if (!initial || !offer || handoffStarting.current.has(sessionId)) return;
       const originalTurn = turnGen.current.get(sessionId);
-      handoffStarting.current.add(sessionId);
+      let finishHandoff!: () => void;
+      handoffStarting.current.set(sessionId, new Promise<void>((resolve) => {
+        finishHandoff = resolve;
+      }));
       setHandoffPreparingId(sessionId);
       // Set once the hold is taken; every way out releases it.
       let releaseHold = () => {};
@@ -12657,6 +12714,7 @@ function Workspace({
         const current = sessionsRef.current.find((s) => s.id === sessionId);
         if (
           !current ||
+          (auto && current.usageLimit?.resumeAtReset) ||
           turnGen.current.get(sessionId) !== originalTurn ||
           !handoffStillValid(initial, current, offer)
         ) return;
@@ -12814,6 +12872,7 @@ function Workspace({
       } finally {
         releaseHold();
         handoffStarting.current.delete(sessionId);
+        finishHandoff();
         setHandoffPreparingId((id) => (id === sessionId ? null : id));
       }
     },
@@ -12834,6 +12893,7 @@ function Workspace({
     for (const session of sessions) {
       if (
         !session.usageLimit ||
+        session.usageLimit.resumeAtReset ||
         autoHandoffTried.current.has(session.id) ||
         pendingContinue.current.has(session.id)
       ) {
@@ -12990,10 +13050,39 @@ function Workspace({
 
   const [usageLimitTick, setUsageLimitTick] = useState(0);
   useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key !== ARMED_RESUMES_KEY) return;
+      armedResumes.refresh(sessionsRef.current, loadingResumes.current);
+      setUsageLimitTick((tick) => tick + 1);
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, [armedResumes]);
+  useEffect(() => {
     const now = Date.now();
     const timers: number[] = [];
     const scheduled = new Set<string>();
     let nextCheck = Number.POSITIVE_INFINITY;
+    const armed = armedResumes.sync(sessions);
+    // Only the main window recovers chats outside its workspace. Loading
+    // adds no tab, and the chat's own saved limit decides whether to send.
+    if (Object.keys(armed).length && getCurrentWindow().label === "main") {
+      const loaded = new Set(sessions.map((session) => session.id));
+      for (const id of loadingResumes.current) loaded.add(id);
+      for (const id of dueArmedResumes(armed, loaded, now)) {
+        loaded.add(id);
+        loadingResumes.current.add(id);
+        // A different window may have armed the chat after we cached it.
+        loadedSessionCache.current.delete(id);
+        void ensureOpenSession(id).catch(() => null).then((chat) => {
+          loadingResumes.current.delete(id);
+          openingSessionIds.current.delete(id);
+          if (!chat) armedResumes.forget(id);
+          else if (chat.usageLimit?.resumeAtReset) recoveredLimits.current.add(chat.usageLimit);
+        });
+      }
+      nextCheck = nextArmedCheck(armed, loaded, now) ?? nextCheck;
+    }
     for (const session of sessions) {
       const limit = session.usageLimit;
       if (!limit?.resumeAtReset || limit.resetsAt == null) continue;
@@ -13014,7 +13103,7 @@ function Workspace({
             (entry) => entry.id === session.id,
           );
           if (latest && usageLimitResumeDue(latest, Date.now())) {
-            onUsageLimitResume(session.id);
+            void onUsageLimitResume(session.id);
           }
         }, 0),
       );
@@ -13032,7 +13121,7 @@ function Workspace({
       for (const timer of timers) window.clearTimeout(timer);
       for (const id of scheduled) usageResumingRef.current.delete(id);
     };
-  }, [onUsageLimitResume, sessions, usageLimitTick]);
+  }, [armedResumes, ensureOpenSession, onUsageLimitResume, sessions, usageLimitTick]);
 
   // The stream does not always say when the limit resets; ask the provider.
   useEffect(() => {

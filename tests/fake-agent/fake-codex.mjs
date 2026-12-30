@@ -9,6 +9,7 @@ import {
   runShellCapture,
   fatal,
   FILE_CONTENT,
+  limitResetAt,
   longStream,
   OPTIONS,
   pendingReply,
@@ -446,7 +447,7 @@ async function run(thread, turn) {
         primary: {
           usedPercent: 100,
           windowDurationMins: 300,
-          resetsAt: 4102444800,
+          resetsAt: limitResetAt(scenario.reset),
         },
       },
     });

@@ -226,6 +226,8 @@ export type RuntimeCommand =
   /** Lets go of the hold a restart put on the saved queue; if idle-like, the
    * first free message sends at once. */
   | { type: "queue.release"; owner: "quit" }
+  /** A limit continuation releases the failed turn's hold, never a refused steer. */
+  | { type: "queue.release"; owner: "failure" }
   /** Send this queued message now: steer it if a turn runs, else start it.
    * Rejected with `held` while a handoff is copying it to another session. */
   | { type: "queue.sendNow"; id: string }

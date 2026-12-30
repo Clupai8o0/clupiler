@@ -429,7 +429,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           patch.holds = holding(state.holds, {
             type: "hold",
             owner: turn.stopping ? "stop" : "failure",
-            key: turn.stopping || turn.failed ? undefined : `refused:${message.id}`,
+            // Even after a failure, an unconfirmed steer may have arrived.
+            key: turn.stopping || missed ? undefined : `refused:${message.id}`,
             ids: [message.id],
           });
         }

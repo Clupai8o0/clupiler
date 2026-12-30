@@ -178,6 +178,7 @@ type WorktreeMeta = {
   lead?: LeadState;
   rolePickNote?: string;
   checklist?: Checklist;
+  usageLimit?: Session["usageLimit"];
 };
 
 function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
@@ -205,8 +206,21 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
     ...(session.lead ? { lead: session.lead } : {}),
     ...(session.rolePickNote ? { rolePickNote: session.rolePickNote } : {}),
     ...(session.checklist?.items.length ? { checklist: session.checklist } : {}),
+    ...(session.usageLimit ? { usageLimit: session.usageLimit } : {}),
   };
   return Object.keys(meta).length ? { worktreeMeta: meta } : {};
+}
+
+function restoreUsageLimit(value: unknown): Session["usageLimit"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { resetsAt, resumeAtReset, queueWasPaused } = value as Record<string, unknown>;
+  return {
+    ...(typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0
+      ? { resetsAt }
+      : {}),
+    ...(resumeAtReset === true ? { resumeAtReset } : {}),
+    ...(queueWasPaused === true ? { queueWasPaused } : {}),
+  };
 }
 
 /** Slot 13: a saved checklist, checked field by field. */
@@ -1922,6 +1936,7 @@ export function recordToSession(record: SessionRecord): Session {
     ...(pendingRewindNotes ? { pendingRewindNotes } : {}),
     habitDelegation: restoreHabitDelegation(worktreeMeta?.habitDelegation),
     habitTurn: restoreHabitDelegation(worktreeMeta?.habitTurn),
+    usageLimit: restoreUsageLimit(worktreeMeta?.usageLimit),
     ...handoff,
   };
 }

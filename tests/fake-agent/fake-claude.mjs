@@ -16,6 +16,7 @@ import {
   runShellCapture,
   fatal,
   FILE_CONTENT,
+  limitResetAt,
   longStream,
   OPTIONS,
   pendingReply,
@@ -380,6 +381,7 @@ async function run(turn) {
   const { signal } = turn.controller;
   let status = "completed";
   let error;
+  let scenario;
   async function say(text, seconds = 1, longSeconds, hang = false) {
     signal.throwIfAborted();
     const id = uniqueId("message");
@@ -447,7 +449,7 @@ async function run(turn) {
   }
   try {
     await abortable(startup, signal);
-    const scenario = scenarioFor(turn.origin ? "" : turn.prompt);
+    scenario = scenarioFor(turn.origin ? "" : turn.prompt);
     if (scenario.name === "slow-start" && scenario.explicit) {
       await delay(scenario.secs, signal);
     }
@@ -601,7 +603,7 @@ async function run(turn) {
       rate_limit_info: {
         status: "rejected",
         rateLimitType: "five_hour",
-        resetsAt: 4102444800,
+        resetsAt: limitResetAt(scenario.reset),
         isUsingOverage: false,
       },
     });

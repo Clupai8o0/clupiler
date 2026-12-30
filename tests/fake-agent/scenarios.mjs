@@ -114,6 +114,10 @@ export function scenarioFor(text = "") {
   return parsed;
 }
 
+export function limitResetAt(reset) {
+  return reset === undefined ? 4102444800 : Math.floor(Date.now() / 1000 + reset);
+}
+
 function parseScenario(text) {
   const match = text.match(token);
   const source = match?.[1] ?? process.env.FAKE_AGENT_SCENARIO ?? "reply";
@@ -140,12 +144,17 @@ function parseScenario(text) {
   if (!Number.isFinite(secs) || secs < 0) {
     throw new Error("secs must be a finite non-negative number");
   }
+  const reset = options.reset === undefined ? undefined : Number(options.reset);
+  if (reset !== undefined && (!Number.isFinite(reset) || reset < 0)) {
+    throw new Error("reset must be a finite non-negative number");
+  }
   if (options.ask !== undefined && options.ask !== "always") {
     throw new Error("ask must be always");
   }
   return {
     name,
     secs,
+    reset,
     path: options.path ?? "fake-agent.txt",
     // lines=N: N numbered lines of code, for the lead nudge (slot 8b).
     text:
