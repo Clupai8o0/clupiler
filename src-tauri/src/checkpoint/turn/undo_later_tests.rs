@@ -113,6 +113,31 @@ fn a_file_the_rewind_removed_blocks_undo_once_it_is_written_again() {
 }
 
 #[test]
+fn a_later_undo_goes_ahead_once_the_newer_work_is_committed() {
+    let f = Fixture::new();
+    turn(&f, "one", &[("a.txt", "edited\n"), ("b.txt", "added\n")]);
+    let rewind = f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    turn(&f, "two", &[("a.txt", "newer\n"), ("b.txt", "newer too\n")]);
+    assert!(f
+        .store
+        .rewind_undo("mine", f.cwd(), &rewind.undo_id)
+        .is_err());
+
+    // Committed work is safe in Git, so Undo may write over it.
+    run_git(&f.repo, &["add", "a.txt", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "newer work"]).unwrap();
+    let head = run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap();
+    f.store
+        .rewind_undo("mine", f.cwd(), &rewind.undo_id)
+        .unwrap();
+    assert_eq!(read(&f, "a.txt"), "edited\n");
+    assert_eq!(read(&f, "b.txt"), "added\n");
+    assert_eq!(run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    let show = run_git(&f.repo, &["show", "HEAD:a.txt"]).unwrap();
+    assert_eq!(show, b"newer\n");
+}
+
+#[test]
 fn an_undone_rewind_leaves_the_list() {
     let f = Fixture::new();
     turn(&f, "one", &[("a.txt", "edited\n")]);
