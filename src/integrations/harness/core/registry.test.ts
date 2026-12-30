@@ -16,6 +16,7 @@ import {
   compactHarnessContext,
   configureHarnessIdlePark,
   enforceHarnessIdleLimit,
+  parkIdleHarnessSession,
   isLiveHarness,
   listHarnesses,
   refreshHarnessCatalogs,
@@ -483,6 +484,26 @@ describe("harness registry", () => {
         runtimeMode: "supervised",
         onEvent: () => undefined,
       });
+
+    it("parks a hidden idle child once, preserving resume state and live work", async () => {
+      vi.useFakeTimers();
+      const stopSession = vi.fn(async () => undefined);
+      const forgetSession = vi.fn(async () => undefined);
+      let working = true;
+      registerHarness(stub("cursor", { stopSession, forgetSession, hasLiveWork: () => working }));
+      await turn("waiting");
+      await vi.advanceTimersByTimeAsync(250);
+      parkIdleHarnessSession("waiting");
+      expect(stopSession).not.toHaveBeenCalled();
+
+      working = false;
+      parkIdleHarnessSession("waiting");
+      expect(stopSession).toHaveBeenCalledExactlyOnceWith("waiting");
+      parkIdleHarnessSession("waiting");
+      await vi.advanceTimersByTimeAsync(HARNESS_IDLE_PARK_MS);
+      expect(stopSession).toHaveBeenCalledTimes(1);
+      expect(forgetSession).not.toHaveBeenCalled();
+    });
 
     it("parks the longest-idle child once too many are warm", async () => {
       vi.useFakeTimers();

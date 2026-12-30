@@ -9,9 +9,11 @@ export function useUnseenFinishedSessions(
   activeSessionId?: string,
   /** Changes when the user clears the bell's list: every mark goes. */
   clearToken = 0,
+  failedOrLimitedIds?: ReadonlySet<string>,
 ): Set<string> {
   const busyForDoneRef = useRef(busySessionIds);
   const focusedForDoneRef = useRef(activeSessionId);
+  const excludedRef = useRef(failedOrLimitedIds);
   const unseenFinishedRef = useRef<Set<string>>(new Set());
   const clearedRef = useRef(clearToken);
   if (clearedRef.current !== clearToken) {
@@ -20,21 +22,23 @@ export function useUnseenFinishedSessions(
   }
   if (
     busyForDoneRef.current !== busySessionIds ||
-    focusedForDoneRef.current !== activeSessionId
+    focusedForDoneRef.current !== activeSessionId ||
+    excludedRef.current !== failedOrLimitedIds
   ) {
+    const untrackedIds = new Set(failedOrLimitedIds);
+    for (const session of sessions) {
+      if (!isLiveAgentSession(session)) untrackedIds.add(session.id);
+    }
     unseenFinishedRef.current = nextUnseenFinishedSessions({
       previousBusyIds: busyForDoneRef.current,
       busyIds: busySessionIds,
       previousUnseenIds: unseenFinishedRef.current,
       focusedSessionId: activeSessionId,
-      untrackedIds: new Set(
-        sessions
-          .filter((session) => !isLiveAgentSession(session))
-          .map((session) => session.id),
-      ),
+      untrackedIds,
     });
     busyForDoneRef.current = busySessionIds;
     focusedForDoneRef.current = activeSessionId;
+    excludedRef.current = failedOrLimitedIds;
   }
   return unseenFinishedRef.current;
 }

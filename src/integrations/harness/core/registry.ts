@@ -270,19 +270,25 @@ export function configureHarnessIdlePark(policy: HarnessIdleParkPolicy) {
   idleParkPolicy = policy;
 }
 
+/** Stop a warm child once, keeping the provider binding for the next prompt. */
+export function parkIdleHarnessSession(sessionId: string): boolean {
+  const idle = idleParkTimers.get(sessionId);
+  if (!idle || sessionOperationTails.has(sessionId)) return false;
+  if (getHarness(idle.harness)?.hasLiveWork?.(sessionId)) return false;
+  void stopHarnessSession(idle.harness, sessionId);
+  return true;
+}
+
 /** Park the longest-idle children past the limit; also run when it drops. */
 export function enforceHarnessIdleLimit(): void {
   clearTimeout(idleLimitCheck);
   idleLimitCheck = undefined;
   const limit = Math.max(0, idleParkPolicy.limit());
   let excess = idleParkTimers.size - limit;
-  for (const [sessionId, { harness }] of [...idleParkTimers]) {
+  for (const sessionId of [...idleParkTimers.keys()]) {
     if (excess <= 0) return;
-    if (sessionOperationTails.has(sessionId)) continue;
-    if (getHarness(harness)?.hasLiveWork?.(sessionId)) continue;
     if (limit > 0 && idleParkPolicy.keep(sessionId)) continue;
-    excess -= 1;
-    void stopHarnessSession(harness, sessionId);
+    if (parkIdleHarnessSession(sessionId)) excess -= 1;
   }
 }
 

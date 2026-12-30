@@ -44,7 +44,7 @@ import {
 } from "../features/monos/model/monoSessionCompletion";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
-import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
+import { attachedSessionIds, hasScheduledResume, useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
 import { activitySnapshot, sessionActivity, workingHarnesses } from "./model/sessionActivity";
 import { HarnessEventQueue } from "./model/harnessFlush";
@@ -886,6 +886,7 @@ import {
   setWindowFocused,
 } from "../features/notifications/model/notifications";
 import { useNeedsYou } from "../features/needsYou/hooks/useNeedsYou";
+import { loadedWithoutTab, nextKeptNeeds } from "../features/needsYou/model/keepLoaded";
 import { useMovableControls } from "../features/needsYou/ui/MovableControls";
 import { NeedsYouControl } from "../features/needsYou/ui/NeedsYouControl";
 import {
@@ -3207,11 +3208,21 @@ function Workspace({
     clearNeedsYou();
     setDoneClearToken((token) => token + 1);
   }, [clearNeedsYou]);
+  // A reset must not resurrect a failed turn's done mark. Only remove the
+  // chat's own mark here, since a worker can also light up its lead.
+  const failedOrLimitedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of needs.items) {
+      if (item.kind === "failed" || item.kind === "limit") ids.add(item.sessionId);
+    }
+    return ids;
+  }, [needs.items]);
   const finishedIds = useUnseenFinishedSessions(
     sessions,
     busyTurnIds,
     activeSessionId,
     doneClearToken,
+    failedOrLimitedIds,
   );
   // A failed turn or a limit is not "done": it shows as its needs-you kind.
   const nextUnseenFinishedIds = useMemo(() => {
@@ -3230,6 +3241,32 @@ function Workspace({
     unseenFinishedRef.current = nextUnseenFinishedIds;
   }
   const unseenFinishedIds = unseenFinishedRef.current;
+  // Only count chats the workspace would otherwise unload.
+  const keptNeedsRef = useRef<readonly string[]>([]);
+  const keptNeeds = useMemo(() => {
+    if (!needs.bySession.size) return nextKeptNeeds(keptNeedsRef.current, needs.bySession);
+    const attached = attachedSessionIds(sessions, tabs, orchestrationRuns);
+    const idle = new Set(sessions.filter((s) => !s.busy && !hasScheduledResume(s)).map((s) => s.id));
+    // A worker can override its lead's row. Keep each chat for its own
+    // highest-priority alert, independent of what the row displays.
+    const candidates = new Map<string, NeedsKind>();
+    for (const { sessionId: id, kind } of needs.items) {
+      if (!needs.bySession.has(id) || candidates.has(id)) continue;
+      if (idle.has(id) && !attached.has(id) && !finishedIds.has(id)) {
+        candidates.set(id, kind);
+      }
+    }
+    return nextKeptNeeds(keptNeedsRef.current, candidates);
+  }, [needs.items, needs.bySession, sessions, tabs, orchestrationRuns, finishedIds]);
+  keptNeedsRef.current = keptNeeds;
+  const keepLoadedIds = useMemo(() => {
+    // A worker can hide its lead's done mark. The finished lead still has
+    // its own reason to stay loaded, leaving the alert place for the worker.
+    const kept = finishedIds.size === unseenFinishedIds.size
+      ? keptNeeds
+      : [...keptNeeds, ...finishedIds];
+    return loadedWithoutTab(unseenFinishedIds, kept);
+  }, [unseenFinishedIds, keptNeeds, finishedIds]);
   // A phone chat in a tab is listed once, under the chat's own id.
   const listedFinishedIds = useMemo(
     () => engineWork.doneIds.size
@@ -3731,7 +3768,8 @@ function Workspace({
     tabs,
     tabsRef,
     orchestrationRuns,
-    unseenFinishedIds,
+    keepLoadedIds,
+    keptNeeds,
     openingSessionIds,
     loadedSessionCache,
     skipForgetSessionIds,
