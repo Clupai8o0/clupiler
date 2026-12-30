@@ -77,6 +77,7 @@ import {
   WORKER_ROLES,
   type WorkerRole,
 } from "../../orchestration/model/modelRoles";
+import { leadError } from "../../orchestration/model/orchestration";
 import { buildRunModelRoles } from "../../orchestration/model/runModelRoles";
 import {
   CARD_FIELDS,
@@ -1026,12 +1027,12 @@ async function startLaunch(
   const accountProvider = supportsProviderAccounts(chosenHarness)
     ? chosenHarness
     : undefined;
-  if (
-    !accountProvider &&
-    (requestedAccount !== undefined ||
-      requestedRole === "lead" ||
-      requestedRole === "worker")
-  ) {
+  const unfit = requestedRole === "lead" ? leadError(chosenHarness) : null;
+  if (unfit) {
+    throw new Error(unfit);
+  }
+  // A worker takes whatever login its agent has. Only a lead and a named login need more than one.
+  if (!accountProvider && (requestedAccount !== undefined || requestedRole === "lead")) {
     throw new Error(`${chosenHarness} does not support provider accounts`);
   }
   const resolvedAccount = accountProvider

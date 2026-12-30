@@ -20,6 +20,7 @@ import {
   loadSessionFolders,
   saveSessionFolders,
 } from "../../sessions/model/sessionFolders";
+import { setAddedAgents } from "../../sessions/model/addedAgents";
 import type { Note } from "../../notes";
 import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
@@ -634,6 +635,24 @@ describe("agent app commands", () => {
       prompt: "Review the API",
       reveal: false,
     });
+  });
+
+  it("starts an added agent as a worker, never as a lead or on a named login", async () => {
+    const { source, host } = fixture();
+    const harness = "acp-paper";
+    availableHarnesses.add(harness);
+    setAddedAgents([{ id: harness, name: "Paper", command: "paper", args: [], env: [] }]);
+    const start = (input: object) =>
+      handleAgentApp(source, "paper", "sessions.start", { prompt: "Review", harness, ...input }, host);
+    try {
+      await expect(start({ role: "worker" })).resolves.toMatchObject({ submitted: true });
+      expect(host.start).toHaveBeenCalledWith(expect.objectContaining({ harness }), "app-lead-paper");
+      await expect(start({ role: "lead" })).rejects.toThrow("Paper can't lead other agents");
+      await expect(start({ role: "worker", account: "other" })).rejects.toThrow("does not support provider accounts");
+    } finally {
+      setAddedAgents([]);
+      availableHarnesses.delete(harness);
+    }
   });
 
   it("reports completion by default through split placement", async () => {

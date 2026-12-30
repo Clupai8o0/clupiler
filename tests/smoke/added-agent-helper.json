@@ -1,0 +1,154 @@
+{
+  "name": "added-agent-helper",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+,"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-settings-page=\"added-agents\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-settings-page=\"added-agents\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "None yet. Add one below.",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-page"
+    },
+    {
+      "do": "click",
+      "text": "Add a command"
+    },
+    {
+      "do": "waitFor",
+      "selector": "form[aria-label=\"Add your own command\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "type",
+      "selector": "form[aria-label=\"Add your own command\"] input[placeholder=\"My agent\"]",
+      "text": "Paper"
+    },
+    {
+      "do": "type",
+      "selector": "form[aria-label=\"Add your own command\"] input[placeholder=\"my-agent --acp\"]",
+      "text": "{{repo}}/tests/fake-agent/bin/fake-any"
+    },
+    {
+      "do": "click",
+      "selector": "form[aria-label=\"Add your own command\"] button[type=\"submit\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[aria-label=\"Approve Paper\"]",
+      "text": "/tests/fake-agent/bin/fake-any",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-exact-command"
+    },
+    {
+      "do": "measure",
+      "name": "added-to-models",
+      "action": {
+        "do": "click",
+        "selector": "[aria-label=\"Approve Paper\"] button"
+      },
+      "selector": "button[aria-label=\"Remove Paper\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"edit made.txt\",\"harness\":\"acp-paper\",\"title\":\"Paper helper\",\"role\":\"worker\"}']] lead asks Paper"
+    },
+    {
+      "do": "measure",
+      "name": "lead-to-started",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "App CLI sessions.start exit 0",
+      "timeout": 40000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-lead-started-paper"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handback-card]",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-result-back-with-the-lead"
+    },
+    {
+      "do": "click",
+      "text": "Open tab"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Echo: edit made.txt",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-helper-chat"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

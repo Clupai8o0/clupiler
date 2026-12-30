@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 describe("host orchestration", () => {
-  it("runs a worker with an agent added after the engine started", async () => {
+  it.each(["delegate", "sessions.start"])("runs a worker with an agent added after the engine started through %s", async (action) => {
     const f = await orchestrationFixture();
     cleanups.push(async () => {
       await f.close();
@@ -32,9 +32,16 @@ describe("host orchestration", () => {
       input.onEvent({ type: "message.delta", text: "Checked." });
     });
     acpHostProvider.mockReturnValue({ send, bind: vi.fn(), stop: async () => {}, cancel: async () => {} });
-    const lead = f.create(true);
+    const lead = f.create(action === "delegate");
     f.send(lead, "[[fake:hang]] coordinate");
     await f.running(lead);
+    if (action === "sessions.start") {
+      const start = { prompt: "Check", harness, role: "worker" };
+      const started = await f.call(lead, action, start, "app") as { id: string };
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ sessionId: started.id })));
+      await expect(f.call(lead, action, { ...start, role: "lead" }, "app")).rejects.toThrow("Worker can't lead other agents");
+      return;
+    }
     await f.call(lead, "delegate", { title: "Check", harness, model: "acp-worker:default", files: ["file.txt"], prompt: "Check" });
     await vi.waitFor(() => {
       expect(f.engine.control.orchestrator.run(lead)?.tasks[0]?.status).toBe("completed");
