@@ -101,3 +101,63 @@ fn a_turn_whose_starting_commit_is_gone_blocks_instead_of_failing() {
         .unwrap();
     assert!(reason.contains("(b.txt)"), "{reason}");
 }
+
+#[test]
+fn commits_made_before_the_turn_do_not_settle_it_when_they_arrive_later() {
+    let f = Fixture::new();
+    // Another branch once held the same contents and dropped them again.
+    run_git(&f.repo, &["checkout", "-b", "up"]).unwrap();
+    f.write("b.txt", "theirs\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "add"]).unwrap();
+    run_git(&f.repo, &["rm", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "drop"]).unwrap();
+    run_git(&f.repo, &["checkout", "-"]).unwrap();
+    // Commit times are whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    f.write("b.txt", "theirs\n");
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+    // Bringing that branch in adds its commits after the turn's start.
+    run_git(&f.repo, &["merge", "up"]).unwrap();
+
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+}
+
+#[test]
+fn rewritten_history_does_not_settle_work_written_before_the_rewrite() {
+    let f = Fixture::new();
+    f.write("b.txt", "theirs\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "add"]).unwrap();
+    f.write("b.txt", "replaced\n");
+    run_git(&f.repo, &["commit", "-am", "replace"]).unwrap();
+
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    f.write("b.txt", "theirs\n");
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+
+    // A rebase makes new copies of both commits, dated now.
+    let text = |args: &[&str]| {
+        String::from_utf8(run_git(&f.repo, args).unwrap())
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let add = text(&["commit-tree", "HEAD~1^{tree}", "-p", "HEAD~2", "-m", "add"]);
+    let replace = text(&["commit-tree", "HEAD^{tree}", "-p", &add, "-m", "replace"]);
+    run_git(&f.repo, &["update-ref", "HEAD", &replace]).unwrap();
+
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+}

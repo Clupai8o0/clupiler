@@ -28,8 +28,9 @@ struct OtherTurn {
 struct NetChange {
     before: Option<Blob>,
     after: Option<Blob>,
-    /// The branch tip when the turn that left `after` began.
+    /// The branch tip and the time when the turn that left `after` began.
     head: Option<String>,
+    started_at: Option<u64>,
 }
 
 pub(super) fn modified_ms(path: &Path) -> Result<u64, String> {
@@ -76,9 +77,14 @@ fn relative_to(root: &Path, cwd: &Path, path: &str) -> Option<String> {
 // replaced its result. Only count a commit that put this blob at this path:
 // --find-object also matches a commit that merely removed the blob. Only
 // commits made since the chat last changed the path count: an older commit of
-// the same contents says nothing about what it wrote afterwards.
+// the same contents says nothing about what it wrote afterwards. So the
+// commit must build on the tip that turn started from, and be dated no
+// earlier than the turn: a merge can bring in older commits, and a rebase
+// makes new copies of them.
 fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bool {
-    let (Some(start), Some(blob)) = (&change.head, &change.after) else {
+    let (Some(start), Some(started_at), Some(blob)) =
+        (&change.head, change.started_at, &change.after)
+    else {
         return false;
     };
     if start == tip {
@@ -90,13 +96,14 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bo
         root,
         &[
             "log",
-            "--format=",
+            "--format=%ct",
             "--raw",
             "-z",
             "--no-color",
             "--no-abbrev",
             "--no-renames",
             "--full-history",
+            "--ancestry-path",
             "-m",
             &format!("--find-object={}", blob.oid),
             "--end-of-options",
@@ -107,12 +114,25 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bo
     ) else {
         return false;
     };
-    // With renames off, each raw header is followed by exactly one path.
-    // A pathspec also matches children if this used to be a directory.
+    // Each commit prints its time, then raw headers. With renames off, each
+    // header is followed by exactly one path. A pathspec also matches
+    // children if this used to be a directory. Commit times are whole
+    // seconds, so a commit in the second the turn began counts.
+    let mut recent = false;
     let mut records = raw.split(|b| *b == 0);
-    while let (Some(header), Some(name)) = (records.next(), records.next()) {
-        let mut fields = header.split(|b| *b == b' ');
-        if name == path.as_bytes()
+    while let Some(record) = records.next() {
+        let record = record.strip_prefix(b"\n").unwrap_or(record);
+        if !record.starts_with(b":") {
+            let seconds = std::str::from_utf8(record)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok());
+            recent = seconds.is_some_and(|seconds| seconds >= started_at / 1000);
+            continue;
+        }
+        let name = records.next();
+        let mut fields = record.split(|b| *b == b' ');
+        if recent
+            && name == Some(path.as_bytes())
             && fields.nth(1) == Some(blob.mode.as_bytes())
             && fields.nth(1) == Some(blob.oid.as_bytes())
         {
@@ -342,12 +362,14 @@ impl CheckpointStore {
                             before: change.before,
                             after: change.after,
                             head: turn.head.clone(),
+                            started_at: turn.started_at,
                         });
                     }
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
                         let net = entry.get_mut();
                         net.after = change.after;
                         net.head = turn.head.clone();
+                        net.started_at = turn.started_at;
                     }
                 }
             }
