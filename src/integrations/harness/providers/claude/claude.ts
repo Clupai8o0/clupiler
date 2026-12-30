@@ -271,6 +271,7 @@ export function compactClaudeContext(
   input: CompactContextInput,
 ): Promise<void> {
   return queueClaudeTurn(input, async (live) => {
+    if (input.canStart?.() === false) return;
     live.manualCompaction = true;
     live.compactionConfirmed = false;
     try {
@@ -279,6 +280,9 @@ export function compactClaudeContext(
         modelSettings: undefined,
         text: "/compact",
         attachments: [],
+        onTurnResult: (result) => {
+          if (result.status !== "completed") live.compactionConfirmed = false;
+        },
       });
       if (!live.compactionConfirmed && !live.cancelled) {
         throw new Error("Claude Code did not confirm context compaction");
@@ -381,7 +385,8 @@ export function respondClaudeQuestion(
 export async function cancelClaudeTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    // A Stop before the registry starts Claude must not cancel the next send.
+    if (turnTails.has(sessionId)) cancelledThreads.add(sessionId);
     return;
   }
   live.cancelled = true;

@@ -19,6 +19,7 @@ import type { HarnessEvent } from "../../../integrations/harness/core/types";
 import {
   buildFailure,
   isProviderTurn,
+  placeholderRequest,
   stopProviderJob,
   watchProviderSession,
   type LiveTurn,
@@ -38,7 +39,10 @@ import {
   type RuntimeReceipt,
   type RuntimeSnapshot,
   type SessionRuntime,
+  type TurnSink,
 } from "./runtimeTypes";
+
+export { STOP_KILL_AFTER_MS };
 
 type Selection = Pick<RuntimeSnapshot, "queue" | "editingId" | "holds">;
 
@@ -107,6 +111,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     sessionId: deps.sessionId,
     revision: 0,
     phase: deps.restore?.phase ?? "idle",
+    compacting: false,
     turn: deps.restore?.turn,
     lastEnding: deps.restore?.lastEnding,
     failure: deps.restore?.failure,
@@ -377,11 +382,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     change(
       {
         phase: failure ? "failed" : "idle",
+        compacting: false,
         queue,
         holds: covered,
         pendingSteers: [],
         requests: [],
-        failure,
+        // A compaction failure holds the queue but has no message to retry.
+        failure: state.compacting ? undefined : failure,
         lastEnding: failure
           ? { status: "failed", at: now(), kind: failure.kind }
           : { status: status as "completed" | "stopped", at: now() },
@@ -589,11 +596,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   }
 
   function begin(
-    request: QueuedMessage,
+    request: QueuedMessage | undefined,
     reason: string,
     queue = state.queue,
   ): void {
-    const clean = { ...request, error: undefined };
     const turn: LiveTurn = {
       seq: ++seq,
       accepted: false,
@@ -603,41 +609,45 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       failed: false,
     };
     activate(turn);
-    frontOrder.delete(request.id);
+    const clean = request ? { ...request, error: undefined } : placeholderRequest(seq);
+    if (request) frontOrder.delete(request.id);
     change(
       {
         phase: "starting",
-        turn: { seq, request: clean, startedAt: now() },
+        compacting: !request,
+        turn: { seq, request: clean, startedAt: now(), compaction: request ? undefined : true },
         failure: undefined,
         queue,
         // The first turn after a restart ends the hold the restart put on the
         // saved follow-ups: they go on after it, in order.
         holds: holding(state.holds, { type: "release", owner: "quit" }),
-        editingId: state.editingId === request.id ? undefined : state.editingId,
+        editingId: state.editingId === request?.id ? undefined : state.editingId,
         requests: [],
       },
       reason,
       () => {
         if (!live(turn)) return;
         try {
-          void deps.port
-            .start(immutable(clean), {
-              accepted: () => accept(turn),
-              event: (e) => event(turn, e),
-              providerEnded: (ended = true) => {
-                turn.providerEnded = ended;
-              },
-            })
-            .then(
-              (result) => {
-                turn.ended = true;
-                settle(turn, result);
-              },
-              (error: unknown) => {
-                turn.ended = true;
-                settle(turn, { status: "failed", error: detail(error) });
-              },
-            );
+          const sink: TurnSink = {
+            accepted: () => accept(turn),
+            event: (e) => event(turn, e),
+            providerEnded: (ended = true) => {
+              turn.providerEnded = ended;
+            },
+          };
+          const work = request
+            ? deps.port.start(immutable(clean), sink)
+            : deps.port.compact!(sink);
+          void work.then(
+            (result) => {
+              turn.ended = true;
+              settle(turn, result);
+            },
+            (error: unknown) => {
+              turn.ended = true;
+              settle(turn, { status: "failed", error: detail(error) });
+            },
+          );
         } catch (error) {
           turn.ended = true;
           settle(turn, { status: "failed", error: detail(error) });
@@ -650,7 +660,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
-      if (mode !== "queue" && !active.stopping && !owned.habitTurn) {
+      if (mode !== "queue" && !state.compacting && !active.stopping && !owned.habitTurn) {
         const rank = ++order;
         if (
           state.phase === "starting" ||
@@ -760,6 +770,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     switch (command.type) {
       case "send":
         send(command.message, command.mode);
+        break;
+      case "compact":
+        // A late steer miss from the preceding turn can still start a send.
+        if (active || steering.size) return "busy";
+        if (!deps.port.compact) return "unsupported";
+        begin(undefined, "compact");
         break;
       case "retry":
         if (

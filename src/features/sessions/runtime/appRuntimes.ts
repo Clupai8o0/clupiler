@@ -26,6 +26,7 @@ import {
 /** The App's turn pipeline, read through a ref so closures stay current. */
 export type AppTurnHooks = {
   startTurn(sessionId: string, request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
+  compactTurn?(sessionId: string, sink: TurnSink): Promise<PortTurnResult>;
   steerTurn(sessionId: string, message: QueuedMessage, guard: SteerGuard): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
   killTurn(sessionId: string): Promise<void>;
@@ -247,6 +248,9 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     providerLabel: session.harness === "claude" ? "Claude" : "Codex",
     port: {
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
+      ...(initialHooks.compactTurn
+        ? { compact: (sink: TurnSink) => hooks().compactTurn!(sessionId, sink) }
+        : {}),
       steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
       cancel: () => hooks().cancelTurn(sessionId),
       kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
@@ -345,7 +349,7 @@ function sameQueue(a: readonly QueuedMessage[] | undefined, b: readonly QueuedMe
 export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Session {
   const busy = BUSY_PHASES.has(snapshot.phase);
   const runtimeBusy = busy || !!snapshot.stopUnconfirmed;
-  const turnReady = snapshot.phase === "running";
+  const turnReady = snapshot.phase === "running" && !snapshot.compacting;
   const queue = snapshot.visibleQueue ?? snapshot.queue;
   const queued = queue.length > 0;
   const hasJobs = snapshot.jobs.length > 0;

@@ -77,9 +77,11 @@ export type RuntimeFailure = {
 /** One in-flight (or last) turn. `seq` grows per turn and never repeats. */
 export type RuntimeTurn = {
   seq: number;
-  /** The user message that started it. For a provider turn (slot 2) an empty
+  /** The user message that started it. For a provider turn or compaction an empty
    * placeholder with id `provider:<seq>`, never sent, retried or queued. */
   request: QueuedMessage;
+  /** A quit during manual compaction has no user prompt to continue. */
+  compaction?: true;
   /** Slot 2: set when the provider began the turn by itself (a finished job
    * woke it, or a late message ran as its own turn). Unset for sent turns. */
   origin?: ProviderTurnOrigin;
@@ -127,6 +129,8 @@ export type RuntimeSnapshot = {
   /** Grows by one on every change, including queue edits. */
   revision: number;
   phase: RuntimePhase;
+  /** A manual compaction occupies the turn but cannot receive steers. */
+  compacting: boolean;
   /** A fallback ended the turn, but the child may still be writing. */
   stopUnconfirmed?: boolean;
   /** Set while busy; the last turn after it ends. */
@@ -202,6 +206,7 @@ export type RuntimeCommand =
    * cut off by Stop is held. Nothing is ever dropped.
    */
   | { type: "send"; message: QueuedMessage; mode?: FollowUpMode }
+  | { type: "compact" }
   /** Put a message ahead of every waiting one, steers that miss their turn
    * included. The app uses it to finish a turn that stopped for more effort. */
   | { type: "queue.first"; message: QueuedMessage }
@@ -241,6 +246,8 @@ export type RuntimeCommand =
 
 export type RejectReason =
   | "unknown-message"
+  | "busy"
+  | "unsupported"
   | "not-busy"
   | "not-failed"
   | "unknown-request"
@@ -297,6 +304,7 @@ export type TurnPort = {
    * turn-completed / interrupted / failed signal), never on a guess. Rejects
    * like `{status: "failed"}`. Calls `sink.accepted()` once the provider took it. */
   start(request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
+  compact?(sink: TurnSink): Promise<PortTurnResult>;
   /** Add a message to the running turn. Throws `TurnNotReadyError` when the
    * turn is gone; any other error keeps the message queued with `error` set. */
   steer(message: QueuedMessage, guard: SteerGuard): Promise<void>;

@@ -24,6 +24,7 @@ import {
   uniqueId,
   userText,
   waitForAbort,
+  waitForCompaction,
   writeLine,
 } from "./scenarios.mjs";
 
@@ -177,7 +178,29 @@ const emit = createWire(async (frame) => {
     reject(`thread not found: ${params.threadId}`);
     return;
   }
-  if (frame.method === "turn/start") {
+  if (frame.method === "thread/compact/start") {
+    if (thread.active) {
+      reject("A turn is already in progress for this thread");
+      return;
+    }
+    const armed = thread.nextCompaction;
+    thread.nextCompaction = undefined;
+    const id = uniqueId("compact");
+    const controller = new AbortController();
+    thread.active = { id, controller, deaf: armed?.deaf };
+    const threadId = params.threadId;
+    respond({});
+    notify("turn/started", { threadId, turn: { id, status: "inProgress" } });
+    try {
+      await waitForCompaction(armed, controller.signal);
+      notify("turn/completed", { threadId, turn: { id, status: "completed" } });
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      notify("turn/aborted", { threadId, turn: { id, status: "interrupted" } });
+    } finally {
+      thread.active = null;
+    }
+  } else if (frame.method === "turn/start") {
     if (thread.active) {
       reject("A turn is already in progress for this thread");
       return;
@@ -224,7 +247,7 @@ const emit = createWire(async (frame) => {
     respond({});
   } else if (frame.method === "turn/steer") {
     if (
-      !thread.active ||
+      !thread.active?.steers ||
       thread.active.controller.signal.aborted ||
       thread.active.id !== params.expectedTurnId
     ) {
@@ -248,6 +271,7 @@ async function run(thread, turn) {
   const { signal } = turn.controller;
   const base = { threadId, turnId };
   const scenario = scenarioFor(turn.prompt);
+  if (scenario.name === "compact") thread.nextCompaction = scenario;
   let status = "completed";
   let error = null;
   const describe = () =>

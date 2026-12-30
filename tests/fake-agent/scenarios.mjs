@@ -57,6 +57,7 @@ const names = new Set([
   "garbage",
   "double-complete",
   "deaf",
+  "compact",
   "late",
   "recall",
   "app",
@@ -129,6 +130,7 @@ function parseScenario(text) {
   }
   const options = Object.fromEntries(
     words.map((word) => {
+      if (name === "compact" && word === "deaf") return ["deaf", true];
       const at = word.indexOf("=");
       if (at < 1) {
         throw new Error(`Expected key=value: ${word}`);
@@ -154,6 +156,7 @@ function parseScenario(text) {
   return {
     name,
     secs,
+    deaf: options.deaf === true,
     reset,
     path: options.path ?? "fake-agent.txt",
     // lines=N: N numbered lines of code, for the lead nudge (slot 8b).
@@ -201,6 +204,10 @@ export function userText(content) {
 
 export function cleanPrompt(text) {
   return text.replace(token, "").trim() || "hello";
+}
+
+export function waitForCompaction(armed, signal) {
+  return armed?.deaf ? waitForAbort(signal) : delay(armed?.secs ?? 0.05, signal);
 }
 
 export function argValue(args, name, fallback) {

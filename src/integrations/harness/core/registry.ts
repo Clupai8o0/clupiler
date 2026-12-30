@@ -174,17 +174,22 @@ type SessionTurn = { stopped: boolean; cwd: string };
 const sessionTurns = new Map<string, SessionTurn>();
 
 /** Lets a Stop land while a turn is still being checked and has no child to stop. */
-async function withSessionTurn(
+function queueSessionTurn(
   { sessionId, cwd }: { sessionId: string; cwd: string },
   run: (turn: SessionTurn) => Promise<void>,
 ): Promise<void> {
   const turn: SessionTurn = { stopped: false, cwd };
-  sessionTurns.set(sessionId, turn);
-  try {
-    await run(turn);
-  } finally {
-    sessionTurns.delete(sessionId);
-  }
+  // Stop can arrive before the first queued callback. Never replace a turn
+  // already running with one waiting behind it.
+  if (!sessionTurns.has(sessionId)) sessionTurns.set(sessionId, turn);
+  return queueSessionOperation(sessionId, async () => {
+    sessionTurns.set(sessionId, turn);
+    try {
+      if (!turn.stopped) await run(turn);
+    } finally {
+      sessionTurns.delete(sessionId);
+    }
+  });
 }
 
 function stopStartingTurn(sessionId: string): void {
@@ -344,7 +349,7 @@ export function listHarnesses(): HarnessAdapter[] {
 }
 
 export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
-  return queueSessionOperation(input.sessionId, () => withSessionTurn(input, async (turn) => {
+  return queueSessionTurn(input, async (turn) => {
     if (input.signal?.aborted) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
@@ -379,7 +384,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
         await invoke("control_turn_finished", { sessionId: input.sessionId });
       scheduleIdlePark(input.harness, input.sessionId);
     }
-  }));
+  });
 }
 
 export function canCompactHarnessContext(id: HarnessId): boolean {
@@ -390,7 +395,8 @@ export function canCompactHarnessContext(id: HarnessId): boolean {
 export function compactHarnessContext(
   input: CompactContextInput & { harness: HarnessId },
 ): Promise<void> {
-  return queueSessionOperation(input.sessionId, () => withSessionTurn(input, async (turn) => {
+  return queueSessionTurn(input, async (turn) => {
+    if (input.canStart?.() === false) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);
@@ -406,7 +412,7 @@ export function compactHarnessContext(
     } finally {
       scheduleIdlePark(input.harness, input.sessionId);
     }
-  }));
+  });
 }
 
 export function canSteerHarness(id: HarnessId): boolean {

@@ -31,6 +31,7 @@ import {
   uniqueId,
   userText,
   waitForAbort,
+  waitForCompaction,
 } from "./scenarios.mjs";
 
 const args = process.argv.slice(2);
@@ -75,6 +76,7 @@ const transcript = new Transcript(
 );
 const session_id = transcript.id;
 let active = null;
+let nextCompaction;
 const queue = [];
 const pending = new Map();
 const jobs = new Map();
@@ -366,7 +368,13 @@ function pump() {
     controller: new AbortController(),
     text: "",
   };
-  turn.deaf = !turn.origin && scenarioFor(turn.prompt).name === "deaf";
+  if (!turn.origin && turn.prompt.trim() === "/compact") {
+    turn.compaction = nextCompaction ?? {};
+    nextCompaction = undefined;
+    turn.deaf = turn.compaction.deaf;
+  } else {
+    turn.deaf = !turn.origin && scenarioFor(turn.prompt).name === "deaf";
+  }
   active = turn;
   void run(turn)
     .catch(fatal)
@@ -465,7 +473,11 @@ async function run(turn) {
       await say(`Got message: ${turn.origin.body}`, 0);
     } else if (turn.origin) {
       await say("Job finished.", 0);
+    } else if (turn.compaction) {
+      await waitForCompaction(turn.compaction, signal);
+      emit({ type: "system", subtype: "compact_boundary", session_id });
     } else {
+      if (scenario.name === "compact") nextCompaction = scenario;
       status = await play(scenario, {
         signal,
         prompt: turn.prompt,

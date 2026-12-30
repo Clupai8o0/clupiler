@@ -105,8 +105,13 @@ export function updateWhileBusyMessage(count: number): string {
  * Seal a turn the app lost without a normal quit, and say so once. A turn a
  * normal quit already marked keeps that note (and its auto-continue).
  */
-export function markTurnCutOff(session: Session): Session {
+export function markTurnCutOff(session: Session, compaction = false): Session {
   const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
+  // A manual compaction has no user turn to resume. Replace the quit note
+  // before it can trigger an automatic Continue and drain the saved queue.
+  if (compaction && lastBlockIsInterrupt(sealed)) {
+    sealed.blocks = sealed.blocks.slice(0, -1);
+  }
   const last = sealed.blocks[sealed.blocks.length - 1];
   if (last?.role === "system" && last.notice === "interrupt") return sealed;
   return {

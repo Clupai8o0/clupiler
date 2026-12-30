@@ -520,6 +520,7 @@ import {
   HANDOFF_TITLE,
   handoffTurnCard,
   isPreparingHandoff,
+  lastHandoffBlock,
   pendingHandoff,
   pendingComposerSwitch,
   planComposerSwitch,
@@ -1376,6 +1377,7 @@ function runtimeEligible(session: Session): boolean {
   return (
     !isMonoSession(session.id) &&
     !pendingComposerSwitch(session) &&
+    !isPreparingHandoff(session) &&
     usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
   );
 }
@@ -12145,13 +12147,7 @@ function Workspace({
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
-      if (
-        !session ||
-        isMonoSession(sessionId) ||
-        pendingComposerSwitch(session) ||
-        !usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
-      )
-        return undefined;
+      if (!session || !runtimeEligible(session)) return undefined;
       return ensureRuntime(session, runtimeHooks);
     },
     [runtimeHooks],
@@ -13960,28 +13956,10 @@ function Workspace({
     return () => window.clearTimeout(timer);
   }, [autoContinueKey, submitSession]);
 
-  const onCompactContext = useCallback(
-    (sessionId: string) => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (current && remoteProjectFor(current.cwd))
-        return remoteSessionActions(sessionId)?.compact() ?? false;
-      if (!current || current.busy || current.worktreeRemoved) return false;
-      if (!canCompactHarnessContext(current.harness)) {
-        const unsupported = sessionsRef.current.map((session) =>
-          session.id === sessionId
-            ? applyHarnessEvent(session, {
-                type: "status",
-                text: `${harnessTitle(current.harness)} does not support manual context compaction.`,
-              })
-            : session,
-        );
-        sessionsRef.current = unsupported;
-        setSessions(unsupported);
-        return true;
-      }
-
+  const compactTurn = useCallback(
+    async (sessionId: string, sink?: TurnSink): Promise<PortTurnResult> => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!current) return { status: "interrupted" };
       const providerAccountId = supportsProviderAccounts(current.harness)
         ? (current.providerAccountId ??
           selectedProviderAccountId(current.harness, current.cwd))
@@ -13993,11 +13971,12 @@ function Workspace({
       if (accountError) {
         enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
         flushHarnessEvents();
-        return true;
+        return { status: "failed", error: accountError };
       }
 
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
+      const isCurrent = () => turnGen.current.get(sessionId) === gen;
       const workCwd = sessionWorkCwd(current);
       const started = sessionsRef.current.map((session) =>
         session.id === sessionId
@@ -14010,59 +13989,99 @@ function Workspace({
       sessionsRef.current = started;
       setSessions(started);
 
-      void (async () => {
-        try {
-          await compactHarnessContext({
-            harness: current.harness,
-            sessionId,
-            cwd: workCwd,
-            model: current.model,
-            modelSettings: current.modelSettings,
-            providerAccountId,
-            runtimeMode: current.runtimeMode,
-            ephemeral: current.ephemeral === true,
-            codexStore:
-              isMonoSession(sessionId) || isPastMonoChat(sessionId)
-                ? "mono"
-                : undefined,
-            controlsAgents:
-              !isAddedHarness(current.harness) &&
-              (isMonoSession(sessionId) ||
-                operatorEnabledInThread(current.blocks) ||
-                orchestrator.run(sessionId)?.status === "active"),
-            onEvent: (event) => {
-              if (turnGen.current.get(sessionId) !== gen) return;
-              enqueueTurnEvent(current, event);
-            },
-          });
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, {
-            type: "status",
-            text: "Compacted context",
-          });
-          forgetHtmlPreviewRules(sessionId);
-        } catch (error: unknown) {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, {
-            type: "session.error",
-            message:
-              error instanceof Error
-                ? error.message
-                : `${current.harness} could not compact this context`,
-          });
-        } finally {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          flushHarnessEvents();
+      let failure: string | undefined;
+      try {
+        sink?.accepted();
+        await compactHarnessContext({
+          harness: current.harness,
+          sessionId,
+          cwd: workCwd,
+          model: current.model,
+          modelSettings: current.modelSettings,
+          providerAccountId,
+          runtimeMode: current.runtimeMode,
+          ephemeral: current.ephemeral === true,
+          codexStore:
+            isMonoSession(sessionId) || isPastMonoChat(sessionId)
+              ? "mono"
+              : undefined,
+          controlsAgents:
+            !isAddedHarness(current.harness) &&
+            (isMonoSession(sessionId) ||
+              operatorEnabledInThread(current.blocks) ||
+              orchestrator.run(sessionId)?.status === "active"),
+          canStart: isCurrent,
+          waitForTerminal: !!sink,
+          onEvent: (event) => {
+            if (!isCurrent()) return;
+            sink?.event(event);
+            // An error row clears busy. Wait for the provider to finish first.
+            if (event.type === "session.error") {
+              failure = event.message;
+              return;
+            }
+            enqueueTurnEvent(current, event);
+          },
+        });
+        if (!isCurrent()) return { status: "interrupted" };
+        if (failure !== undefined) throw new Error(failure);
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: "Compacted context",
+        });
+        forgetHtmlPreviewRules(sessionId);
+        return { status: "completed" };
+      } catch (error: unknown) {
+        if (!isCurrent()) return { status: "interrupted" };
+        const message =
+          failure ??
+          (error instanceof Error
+            ? error.message
+            : `${current.harness} could not compact this context`);
+        enqueueHarnessEvent(sessionId, { type: "session.error", message });
+        return { status: "failed", error: message };
+      } finally {
+        // Finish the transcript before settlement can start a queued send.
+        if (isCurrent()) flushHarnessEvents();
+        if (!sink && isCurrent()) {
           const finished = sessionsRef.current.map((session) =>
             session.id === sessionId ? { ...session, busy: false } : session,
           );
           sessionsRef.current = finished;
           setSessions(finished);
         }
-      })();
-      return true;
+      }
     },
     [enqueueHarnessEvent, enqueueTurnEvent, flushHarnessEvents],
+  );
+
+  const onCompactContext = useCallback(
+    (sessionId: string) => {
+      const current = sessionsRef.current.find(
+        (session) => session.id === sessionId,
+      );
+      if (current && remoteProjectFor(current.cwd))
+        return remoteSessionActions(sessionId)?.compact() ?? false;
+      if (!current || current.busy || current.worktreeRemoved) return false;
+      if (!canCompactHarnessContext(current.harness)) {
+        // No turn failed, so this notice must not pause an existing queue.
+        const error: Block = {
+          id: crypto.randomUUID(),
+          role: "system",
+          notice: "error",
+          text: `${harnessTitle(current.harness)} does not support manual context compaction.`,
+        };
+        updateSessionState(sessionsRef, setSessions, (prev) =>
+          prev.map((s) => s.id === sessionId ? { ...s, blocks: [...s.blocks, error] } : s),
+        );
+        return true;
+      }
+      const runtime = queueRuntime(sessionId);
+      if (runtime) return runtime.dispatch({ type: "compact" }).accepted;
+      void compactTurn(sessionId);
+      return true;
+    },
+    [compactTurn, queueRuntime],
   );
 
   /** End the session's turn: ignore its later output, interrupt the
@@ -14202,6 +14221,23 @@ function Workspace({
       // turn and kills the child only if the turn has not ended in time.
       const runtime = chatRuntime(sessionId, remote);
       if (runtime) {
+        // The switch already stopped the old turn. Stop now cancels the
+        // waiting handoff without interrupting that provider a second time.
+        if (remote && isPreparingHandoff(remote) && runtime.snapshot().phase === "stopping") {
+          const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
+          turnGen.current.set(sessionId, gen);
+          return runtimeIdle(runtime).then(async () => {
+            if (turnGen.current.get(sessionId) !== gen) return;
+            const from = lastHandoffBlock(remote.blocks)?.handoff?.from;
+            if (from) await forgetHarnessSession(from, sessionId).catch(console.error);
+            if (turnGen.current.get(sessionId) !== gen) return;
+            updateSessionState(sessionsRef, setSessions, (prev) =>
+              prev.map((s) => s.id === sessionId && isPreparingHandoff(s)
+                ? completeHandoff(stopStreaming(s), buildDeterministicHandoff(s))
+                : s),
+            );
+          });
+        }
         runtime.dispatch({ type: "stop" });
         return runtimeIdle(runtime);
       }
@@ -14542,8 +14578,9 @@ function Workspace({
         continue;
       }
       // A normal quit already noted the cut-off turn; a crash or kill did not.
+      const compaction = runtime.snapshot().turn?.compaction;
       const next = sessionsRef.current.map((s) =>
-        s.id === session.id ? markTurnCutOff(s) : s,
+        s.id === session.id ? markTurnCutOff(s, compaction) : s,
       );
       sessionsRef.current = next;
       setSessions(next);
@@ -14597,6 +14634,7 @@ function Workspace({
   }, [sessions, releaseMovedRuntime]);
 
   runtimeHooksRef.current = {
+    compactTurn,
     startTurn: (sessionId, request, sink) =>
       new Promise((resolve) => {
         // A failed request keeps its options for Retry until another starts.
@@ -14777,8 +14815,16 @@ function Workspace({
         releaseMovedRuntime(sessionId);
         return;
       }
-      const projected = projectRuntime(current, snapshot);
-      const drain = effortBeforeQueueDrain(projected, snapshot, previous);
+      // A provider switch can release the outgoing runtime as soon as it idles.
+      const stoppedCompaction = snapshot.compacting && snapshot.phase === "stopping" &&
+        previous?.phase !== "stopping";
+      const projected = projectRuntime(
+        stoppedCompaction
+          ? applyHarnessEvent(current, { type: "status", text: "Compaction interrupted" })
+          : current,
+        snapshot,
+      );
+      const drain = previous?.compacting ? null : effortBeforeQueueDrain(projected, snapshot, previous);
       const change = drain?.change;
       const updated = change ? withEffortChange(projected, change) : projected;
       if (updated !== current) {

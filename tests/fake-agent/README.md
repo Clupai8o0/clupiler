@@ -61,6 +61,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
 | `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |
 | `deaf` | Hangs and acknowledges interrupt without ending; requires the host's kill fallback (Claude and Codex). |
+| `compact` | Claude and Codex reply normally to the arming prompt. `[[fake:compact secs=N]]` makes the next manual compaction take N seconds. `[[fake:compact deaf]]` makes it ignore interrupts until killed. Unarmed compactions take about 50 ms. Delays scale with `FAKE_AGENT_SPEED`. |
 | `recall` | **Claude only**: reads the saved transcript and reports the previous user message, current model and effort. |
 | `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
@@ -87,7 +88,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 - Codex accepts `app-server`; model/effort defaults can be passed as `--model`,
   `--effort`, or `-c model='"name"' -c model_reasoning_effort='"high"'`.
   Thread/turn params and collaboration settings override defaults. `initialize`,
-  `thread/start`, `thread/resume`, `turn/start`, `turn/steer`, `turn/interrupt`, and
+  `thread/start`, `thread/resume`, `thread/compact/start`, `turn/start`, `turn/steer`, `turn/interrupt`, and
   server-request responses are supported; unsupported RPC methods return errors.
 - Claude full access means `bypassPermissions` or `--dangerously-skip-permissions`.
   Codex skips shell approval for `approvalPolicy: "never"` or the app's
