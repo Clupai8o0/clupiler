@@ -147,6 +147,49 @@ it("masks a key given to an added agent in its command or its settings", async (
   }
 });
 
+it.skipIf(process.platform === "win32")("finds a named variable that only the person's shell sets, and hides its value", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-shell-"));
+  const file = join(directory, "example.cjs");
+  const shell = join(directory, "shell");
+  const calls = join(directory, "calls");
+  writeFileSync(file, `
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 1, result: [process.env.ONLY_IN_SHELL?.length ?? 0, process.env.ONLY_IN_SHELL ?? "",
+      process.env.FROM_ENGINE ?? "", process.env.OTHER_IN_SHELL ?? "none"] }));
+    process.stdin.once("data", () => process.exit(0));
+  `, { mode: 0o700 });
+  writeFileSync(shell, `#!/bin/sh
+echo "$@" >> "${calls}"
+echo "Welcome back"
+echo "ONLY_IN_SHELL=made-up-shell-key"
+echo "FROM_ENGINE=wrong"
+echo "OTHER_IN_SHELL=wrong"
+`, { mode: 0o700 });
+  vi.stubEnv("SHELL", shell);
+  vi.stubEnv("FROM_ENGINE", "engine");
+  const backend = new HostChildBackend({}, directory);
+  const lines: string[] = [];
+  await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  const start = async (env: string[]) => {
+    setAddedAgents([{ ...example, command: file, args: [], env }]);
+    const count = lines.length;
+    await backend.invoke("harness_spawn_agent", { sessionId: "added", agent: example.id, cwd: directory });
+    await vi.waitFor(() => expect(lines).toHaveLength(count + 1));
+    return JSON.parse(lines[count]).result;
+  };
+  try {
+    // Nothing is missing, so the shell isn't started at all.
+    expect(await start(["FROM_ENGINE"])).toEqual([0, "", "engine", "none"]);
+    expect(existsSync(calls)).toBe(false);
+    expect(await start(["ONLY_IN_SHELL", "FROM_ENGINE"])).toEqual([17, "[redacted]", "engine", "none"]);
+    expect(readFileSync(calls, "utf8")).toBe("-lic printenv\n");
+  } finally {
+    setAddedAgents([]);
+    vi.unstubAllEnvs();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("masks DeepSeek's own key in what it prints", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-deepseek-"));
   const file = join(directory, "provider.cjs");

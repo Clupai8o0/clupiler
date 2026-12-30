@@ -718,6 +718,10 @@ fn supported_remote_method(method: &str) -> bool {
             | "phones.checked"
             | "phones.removed"
             | "accounts.list"
+            | "agents.list"
+            | "agents.save"
+            | "agents.remove"
+            | "agents.check"
             | "commands.dispatch"
             | "attachments.upload"
             | "attachments.read"
@@ -1761,6 +1765,10 @@ mod tests {
             "phones.offer",
             "phones.checked",
             "phones.removed",
+            "agents.list",
+            "agents.save",
+            "agents.remove",
+            "agents.check",
             "sync.get",
             "sync.put",
             "git.branches",

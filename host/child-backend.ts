@@ -21,6 +21,7 @@ import { agentEnvAllowed, isAddedHarness, type AddedAgent } from "../src/feature
 import { agentLaunch, approvedAgent, providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
 import { openCodeAuthPath, openCodeSecrets, openCodeState } from "./opencode-store";
+import { loginShellEnv } from "./login-shell";
 import { isSecretName, REDACT_MIN_LENGTH, secretRedactor } from "./secrets";
 import { transferClaudeSession } from "./account-transfer";
 import { CONTROL_ENV } from "./control-grants";
@@ -383,13 +384,16 @@ function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
     if (!value) {
       continue;
     }
-    values.push(value);
     const field = key(name);
     const locale = /^LC_(ALL|COLLATE|CTYPE|MESSAGES|MONETARY|NUMERIC|TIME)$/.test(field);
     if (proxy.test(name)) {
       sensitive.push(...proxySecrets(value));
-    } else if ((!fixed.has(field) || SECRET_NAME.test(name)) && !plain.has(field) && !locale) {
-      sensitive.push(value);
+    } else if (!plain.has(field) && !locale) {
+      // Folders and languages stay readable: they are what makes an error useful.
+      values.push(value);
+      if (!fixed.has(field) || SECRET_NAME.test(name)) {
+        sensitive.push(value);
+      }
     }
   }
   // Someone may put a key in the command itself, as "--api-key x" or "--api-key=x".
@@ -758,12 +762,14 @@ export class HostChildBackend implements ChildBackend {
       if (agent) {
         const path = await this.resolve(agent.id);
         const launch = await agentLaunch(path, agent.args);
+        const missing = agent.env.filter((name) => !process.env[name] && !Object.hasOwn(agent.vars ?? {}, name));
+        const shell = await loginShellEnv(missing);
         ensureCurrent();
         // An edit or removal may have arrived during the file checks.
         if (approvedAgent(agent.id) !== agent) {
           throw new Error("This agent changed. Try again.");
         }
-        const env = addedAgentEnvironment(agent, process.env, process.platform);
+        const env = addedAgentEnvironment(agent, { ...process.env, ...shell }, process.platform);
         const { stdout, diagnostics } = agentRedactors(agent, env);
         // Node otherwise copies this from its own environment even with an explicit env.
         if (!Object.hasOwn(env, "NODE_V8_COVERAGE")) {

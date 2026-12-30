@@ -2,6 +2,7 @@ use tauri::Manager;
 
 mod account_health;
 mod account_identity;
+mod added_agents;
 mod artifacts;
 mod automations;
 mod azure_devops;
@@ -347,6 +348,7 @@ pub fn run() {
             power::install(app.handle());
             ring_places::start(app.handle());
             harness::reap_orphaned_harness_processes();
+            added_agents::reap_children(app.handle());
             session_store::init(app.handle())?;
             control::init(app.handle())?;
             local_engine::start_background(app.handle());
@@ -638,6 +640,14 @@ pub fn run() {
             harness::harness_resolve_antigravity,
             harness::harness_free_port,
             harness::harness_spawn,
+            added_agents::agents_list,
+            added_agents::agents_save,
+            added_agents::agents_remove,
+            added_agents::agents_check,
+            added_agents::agents_registry,
+            added_agents::agents_install,
+            added_agents::harness_resolve_agent,
+            harness::harness_spawn_agent,
             statusline::statusline_run,
             codex_mono_store::codex_mono_store_prepare,
             codex_mono_store::codex_mono_store_copy,

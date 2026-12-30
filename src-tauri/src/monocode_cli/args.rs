@@ -413,7 +413,9 @@ fn parse_models(json: bool, filtered: &[String]) -> Result<Invocation, CliError>
 }
 
 fn check_harness(harness: &str) -> Result<(), CliError> {
-    if SUPPORTED_PROVIDERS.iter().any(|p| *p == harness) {
+    if SUPPORTED_PROVIDERS.iter().any(|p| *p == harness)
+        || crate::added_agents::is_added_harness(harness)
+    {
         Ok(())
     } else {
         Err(CliError::usage(format!(
@@ -585,5 +587,15 @@ mod tests {
     fn usage_errors_have_usage_kind() {
         let err = parse(&["nope".to_string()]).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Usage);
+    }
+
+    #[test]
+    fn models_accepts_added_agent_ids_without_expanding_any_allowlist() {
+        for id in ["acp-example", "acp-agent-2"] {
+            assert!(check_harness(id).is_ok());
+        }
+        for id in ["acp-", "acp--example", "acp-Example", "acp-example-"] {
+            assert!(check_harness(id).is_err());
+        }
     }
 }

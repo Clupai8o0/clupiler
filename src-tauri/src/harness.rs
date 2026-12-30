@@ -289,6 +289,28 @@ impl HarnessHost {
         (epoch, kill_all, prev)
     }
 
+    fn reserve_agent_spawn(&self, session_id: &str) -> (u64, u64) {
+        let mut inner = self.lock_inner();
+        let epoch = inner.epochs.entry(session_id.to_owned()).or_insert(0);
+        *epoch += 1;
+        (*epoch, self.kill_all_gen.load(Ordering::SeqCst))
+    }
+
+    fn begin_spawn_after(
+        &self,
+        session_id: &str,
+        expected: (u64, u64),
+    ) -> Result<(u64, u64, Option<Arc<LiveChild>>), String> {
+        let mut inner = self.lock_inner();
+        let kill_all = self.kill_all_gen.load(Ordering::SeqCst);
+        let epoch = inner.epochs.entry(session_id.to_owned()).or_insert(0);
+        if (*epoch, kill_all) != expected {
+            return Err(SPAWN_CANCELLED.into());
+        }
+        let epoch = *epoch;
+        Ok((epoch, kill_all, inner.children.remove(session_id)))
+    }
+
     #[cfg(all(test, unix))]
     fn spawn_stamp_current(&self, session_id: &str, epoch: u64, kill_all: u64) -> bool {
         let inner = self.lock_inner();
@@ -1001,54 +1023,140 @@ pub fn harness_spawn(
         Some(true) => return Err("Edit approvals are only supported for `devin acp`".into()),
     };
 
+    let mut launch_args = devin_config;
+    launch_args.extend(args.clone());
+    spawn_child(
+        &app,
+        &host,
+        session_id.clone(),
+        &command,
+        &launch_args,
+        workdir,
+        account.clone(),
+        None,
+        |cmd| {
+            prepare_child(cmd, &command);
+            apply_provider_account(&app, cmd, account.as_ref())?;
+            if effort_auto == Some(true) {
+                cmd.env("MONOCODE_EFFORT_AUTO", "1");
+            } else {
+                cmd.env_remove("MONOCODE_EFFORT_AUTO");
+            }
+            let codex_store = match codex_store.as_deref() {
+                None => None,
+                Some("mono")
+                    if binary_provider.as_deref() == Some("codex")
+                        && account.as_ref().is_some_and(|a| a.provider == "codex")
+                        && args.first().is_some_and(|a| a == "app-server") =>
+                {
+                    let store = crate::codex_mono_store::prepare(
+                        &app,
+                        account.as_ref().map(|a| a.id.as_str()),
+                    )?;
+                    let private_path =
+                        serde_json::to_string(&store.home).map_err(|e| e.to_string())?;
+                    // Explicit config takes precedence over CODEX_SQLITE_HOME. Override
+                    // both so a user's sqlite_home cannot index Monos in the Codex app.
+                    cmd.env("CODEX_HOME", &store.home)
+                        .env("CODEX_SQLITE_HOME", &store.home)
+                        .args(["-c", &format!("sqlite_home={private_path}")]);
+                    Some(Arc::new(store))
+                }
+                Some(_) => {
+                    return Err(
+                        "Private Mono storage is only supported for Codex app-server".into(),
+                    )
+                }
+            };
+
+            crate::control::configure_child(&app, &session_id, cmd);
+
+            if binary_provider.as_deref() == Some("opencode") {
+                crate::opencode_store::remember_launch_secrets();
+            }
+            Ok(codex_store)
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn harness_spawn_agent(
+    app: AppHandle,
+    host: State<'_, HarnessHost>,
+    session_id: String,
+    agent: String,
+    cwd: String,
+) -> Result<u32, String> {
+    let generation = host.reserve_agent_spawn(&session_id);
+    let agent = crate::added_agents::approved(&app, &agent)?;
+    let workdir = expand_home(&cwd);
+    if !workdir.is_dir() {
+        return Err("The working folder does not exist".into());
+    }
+    crate::added_agents::while_approved(&app, &agent, || {
+        let command = crate::added_agents::resolve(&agent.command)
+            .ok_or("This agent's program is not installed on this computer")?;
+        let env = crate::added_agents::launch_environment(&agent);
+        let hide = Arc::new(crate::added_agents::Redactor::new(&agent, &env));
+        spawn_child(
+            &app,
+            &host,
+            session_id,
+            &command.to_string_lossy(),
+            &agent.args,
+            workdir,
+            None,
+            Some(AddedLaunch { generation, hide }),
+            |cmd| {
+                crate::added_agents::prepare(cmd, env);
+                Ok(None)
+            },
+        )
+    })
+}
+
+/// What differs for an agent the person added: it was looked up first, so a stop
+/// may have come in between, and its output can hold a key only they know of.
+struct AddedLaunch {
+    generation: (u64, u64),
+    hide: Arc<crate::added_agents::Redactor>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_child(
+    app: &AppHandle,
+    host: &HarnessHost,
+    session_id: String,
+    command: &str,
+    args: &[String],
+    workdir: PathBuf,
+    account: Option<HarnessAccount>,
+    added: Option<AddedLaunch>,
+    prepare: impl FnOnce(
+        &mut Command,
+    ) -> Result<Option<Arc<crate::codex_mono_store::MonoCodexStore>>, String>,
+) -> Result<u32, String> {
     let _reservation = crate::worktree_lifecycle::reserve_spawn(&workdir)?;
-    let (epoch, kill_all, prev) = host.begin_spawn(&session_id);
+    let (epoch, kill_all, prev) = match &added {
+        Some(added) => host.begin_spawn_after(&session_id, added.generation)?,
+        None => host.begin_spawn(&session_id),
+    };
     if let Some(prev) = prev {
         terminate(prev.pid);
     }
-
-    let mut cmd = Command::new(&command);
-    cmd.args(&devin_config)
-        .args(&args)
+    let mut cmd = Command::new(command);
+    cmd.args(args)
         .current_dir(&workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    prepare_child(&mut cmd, &command);
-    apply_provider_account(&app, &mut cmd, account.as_ref())?;
-    if effort_auto == Some(true) {
-        cmd.env("MONOCODE_EFFORT_AUTO", "1");
-    } else {
-        cmd.env_remove("MONOCODE_EFFORT_AUTO");
-    }
-    let codex_store = match codex_store.as_deref() {
-        None => None,
-        Some("mono")
-            if binary_provider.as_deref() == Some("codex")
-                && account.as_ref().is_some_and(|a| a.provider == "codex")
-                && args.first().is_some_and(|a| a == "app-server") =>
-        {
-            let store =
-                crate::codex_mono_store::prepare(&app, account.as_ref().map(|a| a.id.as_str()))?;
-            let private_path = serde_json::to_string(&store.home).map_err(|e| e.to_string())?;
-            // Explicit config takes precedence over CODEX_SQLITE_HOME. Override
-            // both so a user's sqlite_home cannot index Monos in the Codex app.
-            cmd.env("CODEX_HOME", &store.home)
-                .env("CODEX_SQLITE_HOME", &store.home)
-                .args(["-c", &format!("sqlite_home={private_path}")]);
-            Some(Arc::new(store))
-        }
-        Some(_) => {
-            return Err("Private Mono storage is only supported for Codex app-server".into())
-        }
-    };
-
-    crate::control::configure_child(&app, &session_id, &mut cmd);
-
-    if binary_provider.as_deref() == Some("opencode") {
-        crate::opencode_store::remember_launch_secrets();
-    }
+    let codex_store = prepare(&mut cmd)?;
     let mut child = spawn_managed(&mut cmd).map_err(|e| {
+        // Its command line is the person's own, so it stays out of the error log.
+        if added.is_some() {
+            return "Could not start this agent. Check its command in Settings → More agents."
+                .into();
+        }
         let message = format!("Failed to start {command}: {e}");
         crate::error_log::report_rust("harness:spawn", &message);
         message
@@ -1090,6 +1198,11 @@ pub fn harness_spawn(
         });
         return Err(SPAWN_CANCELLED.to_string());
     }
+    let added_child = added
+        .as_ref()
+        .and_then(|_| crate::added_agents::remember_child(app, pid));
+    let hide_stdout = added.map(|added| added.hide);
+    let hide_stderr = hide_stdout.clone();
 
     let stdout_app = app.clone();
     let stdout_id = session_id.clone();
@@ -1106,7 +1219,10 @@ pub fn harness_spawn(
     let stdout_store = codex_store;
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
+            let Ok(mut line) = line else { break };
+            if let Some(hide) = &hide_stdout {
+                line = hide.stdout(line);
+            }
             if let Some(store) = &stdout_store {
                 if line.contains("\"turn/completed\"")
                     || line.contains("\"item/started\"")
@@ -1130,7 +1246,10 @@ pub fn harness_spawn(
         // Reading goes on after the exit, so whoever kept the pipe never
         // blocks on a full one; only the sending stops.
         for line in BufReader::new(stderr).lines() {
-            let Ok(line) = line else { break };
+            let Ok(mut line) = line else { break };
+            if let Some(hide) = &hide_stderr {
+                line = hide.stderr(line);
+            }
             stderr_gate.before_exit(|| {
                 let _ = stderr_app.emit(
                     STDERR_EVENT,
@@ -1166,6 +1285,11 @@ pub fn harness_spawn(
         let tree_exited = stopped && confirm_taskkill(taskkill_status);
         #[cfg(not(windows))]
         let tree_exited = confirm_tree_exit(wait_pid, stopped);
+        if tree_exited {
+            if let Some(record) = added_child {
+                record.finished();
+            }
+        }
         exit_gate.close();
         let _ = wait_app.emit(
             EXIT_EVENT,
@@ -1699,8 +1823,12 @@ const SPAWN_CANCELLED: &str = "Harness start was cancelled";
 /// harness spawn goes through here, probes included: a `--help` probe that
 /// hangs is a `node` process too, and an unmarked one is unreapable.
 fn isolate_child(cmd: &mut Command) {
-    crate::background_work::configure_child(cmd);
     cmd.env(HARNESS_PARENT_ENV, std::process::id().to_string());
+    isolate_process(cmd);
+}
+
+pub(crate) fn isolate_process(cmd: &mut Command) {
+    crate::background_work::configure_child(cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -3172,7 +3300,7 @@ fn first_binary_matching(
     })
 }
 
-fn existing_binary(path: PathBuf) -> Option<PathBuf> {
+pub(crate) fn existing_binary(path: PathBuf) -> Option<PathBuf> {
     #[cfg(windows)]
     if path.extension().is_none() {
         for ext in ["exe", "cmd", "bat", "com"] {
@@ -3335,31 +3463,39 @@ fn apply_gui_path(cmd: &mut Command) {
 pub(crate) fn apply_gui_env(cmd: &mut Command) {
     apply_gui_path(cmd);
     crate::hide_window_console(cmd);
+    cmd.envs(gui_env_fallbacks());
+}
+
+/// What a terminal would have set and a Finder launch leaves out.
+pub(crate) fn gui_env_fallbacks() -> Vec<(&'static str, String)> {
+    let missing = |name: &str| std::env::var_os(name).is_none();
+    let mut env = Vec::new();
     if let Some(id) = passwd_identity() {
-        if std::env::var_os("HOME").is_none() {
-            cmd.env("HOME", &id.home);
+        if missing("HOME") {
+            env.push(("HOME", id.home));
         }
-        if std::env::var_os("USER").is_none() {
-            cmd.env("USER", &id.user);
-            cmd.env("LOGNAME", &id.user);
+        if missing("USER") {
+            env.push(("USER", id.user.clone()));
+            env.push(("LOGNAME", id.user));
         }
-        if std::env::var_os("SHELL").is_none() && !id.shell.is_empty() {
-            cmd.env("SHELL", &id.shell);
+        if missing("SHELL") && !id.shell.is_empty() {
+            env.push(("SHELL", id.shell));
         }
     } else if let Some(home) = dirs_home() {
-        cmd.env("HOME", &home);
-        if std::env::var_os("USERPROFILE").is_none() {
-            cmd.env("USERPROFILE", &home);
+        env.push(("HOME", home.clone()));
+        if missing("USERPROFILE") {
+            env.push(("USERPROFILE", home));
         }
-        if std::env::var_os("USER").is_none() {
+        if missing("USER") {
             if let Ok(username) = std::env::var("USERNAME") {
-                cmd.env("USER", username);
+                env.push(("USER", username));
             }
         }
     }
-    if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
-        cmd.env("LANG", "en_US.UTF-8");
+    if missing("LANG") && missing("LC_ALL") {
+        env.push(("LANG", "en_US.UTF-8".into()));
     }
+    env
 }
 
 fn prepare_child(cmd: &mut Command, command: &str) {
@@ -3462,8 +3598,10 @@ fn apply_grok_env(cmd: &mut Command) {
 
 static LOGIN_SHELL_ENV: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-/// Keys worth keeping out of `printenv`. PATH is the important one: a
-/// Finder-launched app inherits only launchd's bare PATH.
+/// Keys our own agents read from the login shell. PATH is the important one: a
+/// Finder-launched app inherits only launchd's bare PATH. An added agent may
+/// also name its own; those are looked up by name and never leave memory.
+#[cfg(any(windows, test))]
 const LOGIN_SHELL_KEYS: [&str; 8] = [
     "PATH",
     "OPENROUTER_API_KEY",
@@ -3557,7 +3695,7 @@ fn load_unix_login_shell_env() -> HashMap<String, String> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if LOGIN_SHELL_KEYS.contains(&key) && !value.is_empty() {
+        if !value.is_empty() {
             map.insert(key.to_string(), value.to_string());
         }
     }
@@ -3630,6 +3768,24 @@ mod smoke_resolver_tests {
 #[cfg(unix)]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn added_lookup_keeps_stops_and_newer_launches() {
+        let host = HarnessHost::new();
+        let generation = host.reserve_agent_spawn("added-lookup");
+        host.kill_session("added-lookup");
+        assert!(host.begin_spawn_after("added-lookup", generation).is_err());
+        let generation = host.reserve_agent_spawn("added-lookup");
+        host.begin_spawn("added-lookup");
+        assert!(host.begin_spawn_after("added-lookup", generation).is_err());
+        let generation = host.reserve_agent_spawn("added-lookup");
+        host.kill_all();
+        assert!(host.begin_spawn_after("added-lookup", generation).is_err());
+        let old = host.reserve_agent_spawn("overlap");
+        let new = host.reserve_agent_spawn("overlap");
+        assert!(host.begin_spawn_after("overlap", old).is_err());
+        assert!(host.begin_spawn_after("overlap", new).is_ok());
+    }
+
     #[test]
     fn opencode_launch_replaces_a_blank_env_key_with_the_shell_key() {
         let mut cmd = Command::new("opencode");
