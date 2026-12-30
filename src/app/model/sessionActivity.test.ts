@@ -51,4 +51,11 @@ describe("working marks", () => {
     expect(workingHarnesses(sessions, new Map([[worker.id, "approval"]]), 1))
       .toEqual(["codex", "claude"]);
   });
+
+  it("asks the engine about its own chats, whose copy here can be behind", () => {
+    const stale = { ...session, id: "phone" };
+    expect(workingHarnesses([stale], new Map(), 1, new Map([["phone", true]]))).toEqual(["claude"]);
+    expect(workingHarnesses([{ ...stale, busy: true }], new Map(), 1, new Map([["phone", false]]))).toEqual([]);
+    expect(workingHarnesses([{ ...stale, busy: true }], new Map(), 1, new Map())).toEqual(["claude"]);
+  });
 });

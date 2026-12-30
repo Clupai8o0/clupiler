@@ -1079,7 +1079,7 @@ import {
   watchLocalEngineAgents,
 } from "../features/addedAgents/model/addedAgentsSync";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
-import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
+import { engineChatSession, useEngineChatWork, type EngineChatWork } from "../features/connections/model/engineChats";
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import { hostChatDraftKey, moveComposerDraft } from "../features/sessions/model/draftCache";
@@ -16330,6 +16330,7 @@ function Workspace({
           dirtyFiles,
           unseenFinishedIds,
           needs.bySession,
+          engineWork,
         ),
       ),
       ...(insetLayout
@@ -19714,6 +19715,7 @@ function toTitleTab(
   dirtyFiles: Set<string>,
   unseenFinishedIds: ReadonlySet<string>,
   needsBySession: ReadonlyMap<string, NeedsKind>,
+  engineWork: Pick<EngineChatWork, "doneIds" | "tabs" | "working">,
 ): TitleTab {
   const paneIds = leafIds(tab.layout);
   const multiPane = paneIds.length > 1;
@@ -19746,7 +19748,9 @@ function toTitleTab(
     ) {
       needs = kind;
     }
-    if (unseenFinishedIds.has(session.id) && !doneSeen.has(session.harness)) {
+    const chatId = engineWork.tabs.get(session.id);
+    const done = chatId ? engineWork.doneIds.has(chatId) : unseenFinishedIds.has(session.id);
+    if (done && !doneSeen.has(session.harness)) {
       doneSeen.add(session.harness);
       doneHarnesses.push(session.harness);
     }
@@ -19814,7 +19818,7 @@ function toTitleTab(
     more,
     sessionCount: tabSessions.length,
     harnesses,
-    busyHarnesses: workingHarnesses(ordered, needsBySession, Date.now()),
+    busyHarnesses: workingHarnesses(ordered, needsBySession, Date.now(), engineWork.working),
     doneHarnesses,
     needs,
     files,
