@@ -219,6 +219,17 @@ describe("SessionRuntime provider turns and jobs", () => {
     ).toBe(true);
   });
 
+  it.each([
+    "Claude stopped unexpectedly (exit code 1).",
+    "Claude stopped unexpectedly.",
+    "macOS stopped Claude, most likely to free up memory.",
+  ])("shows a Claude exit reason once: %s", (error) => {
+    const h = setup({ providerLabel: "Claude" });
+    h.watch.turnStarted("job");
+    h.watch.turnEnded({ status: "failed", error });
+    expect(h.runtime.snapshot().failure?.message).toBe(error);
+  });
+
   it("marks a failed provider turn failed with placeholder request, refuses retry, and allows next send", async () => {
     const h = setup({ providerLabel: "Claude" });
     const sink = h.watch.turnStarted("job");
