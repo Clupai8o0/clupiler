@@ -1,6 +1,11 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { effortChangeFor, parseEffortLine, resumeLevelFor } from "./effortAsk";
-import { effortNote, type EffortNoteInput } from "./effortNote";
+import {
+  effortNote,
+  effortStayNote,
+  withEffortStay,
+  type EffortNoteInput,
+} from "./effortNote";
 import { resetHarnessModelOverlays, setHarnessModels } from "./models";
 import type { HarnessId, Session } from "./session";
 
@@ -95,6 +100,34 @@ describe("effortNote", () => {
     expect(
       effortNote(session("codex", "reasoningEffort", ["low", "high"], "low"), TASK),
     ).toBeNull();
+  });
+
+  it.each(["claude", "codex"] as const)(
+    "tells %s to finish a turn nobody would send on",
+    (harness) => {
+      const target = session(harness, "effort", ["low", "high"], "low");
+      const note = effortNote(target, { ...TASK, sentOn: false })!;
+      // The tag the effort hook looks for before it offers the stop.
+      expect(note).toMatch(/^<monocode_effort>\n/);
+      expect(note).toContain("do the whole task in it");
+      expect(note).not.toContain(STOP);
+      // The hook also asks after a short message, once anything is added to it.
+      expect(effortNote(target, { text: "go", sentOn: false })).toBe(note);
+      expect(withEffortStay(target, "Fix it")).toBe(`Fix it\n\n${note}`);
+      expect(withEffortStay(target, "/compact")).toBe("/compact");
+    },
+  );
+
+  it("adds no such note where the hook is off or there is none", () => {
+    const claude = session("claude", "effort", ["low", "high"], "low");
+    const cursor = session("cursor", "effort", ["low", "high"], "low");
+    expect(withEffortStay(cursor, "Fix it")).toBe("Fix it");
+    expect(effortStayNote({ ...claude, ephemeral: true })).toBeNull();
+    mono.habit = true;
+    expect(effortNote(claude, { ...TASK, sentOn: false })).toBeNull();
+    mono.habit = false;
+    mono.session = true;
+    expect(effortStayNote(claude)).toBeNull();
   });
 
   it("offers only the levels the model has, up to Extra High", () => {
