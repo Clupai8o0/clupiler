@@ -60,7 +60,7 @@ type Resume = { acpSessionId: string; cwd: string };
 const INIT_TIMEOUT_MS = 20_000;
 const SESSION_TIMEOUT_MS = 45_000;
 const CONTROL_TIMEOUT_MS = 20_000;
-const PROMPT_TIMEOUT_MS = 30 * 60_000;
+// No limit on session/prompt: a long task is normal, and Stop or a dead process ends it.
 const BACKGROUND_POLL_MS = 500;
 const TRANSCRIPT_TAIL_CHARS = 6_000;
 
@@ -387,7 +387,6 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
       const pending = live.acp.request(
         "session/prompt",
         { sessionId: live.acpSessionId, prompt: blocks },
-        PROMPT_TIMEOUT_MS,
       );
       if (!accepted) {
         accepted = true;
