@@ -21,9 +21,18 @@ import { approvedAgents, machineAgents } from "./agentsApi";
 const CHANGED = "monocode:added-agents";
 const source = crypto.randomUUID();
 
+let reads = 0;
+let newest = 0;
+
 /** Read the list before the first paint, so a chat of an added agent opens as one. */
 export async function loadAddedAgents(): Promise<void> {
-  take(await approvedAgents());
+  const read = ++reads;
+  const now = await approvedAgents();
+  // An answer that comes late is older than what a later read already found.
+  if (read > newest) {
+    newest = read;
+    take(now);
+  }
 }
 
 function take(next: AddedAgent[]) {
@@ -47,7 +56,8 @@ async function lookAgain() {
 export async function addedAgentsChanged(next: AddedAgent[]): Promise<void> {
   take(next);
   await Promise.allSettled([
-    lookAgain(),
+    // Another window's change may have come in before this one's answer, which would undo it here.
+    loadAddedAgents().catch(() => undefined).then(lookAgain),
     emit(CHANGED, { source }),
     copyToLocalEngine(),
   ]);
@@ -58,6 +68,14 @@ export async function readAgentModels(id: AddedHarness): Promise<number> {
   const models = await discoverAcpModels(id);
   setHarnessModels(id, models);
   return models.length;
+}
+
+const COPY = "monocode:added-agents-copy";
+
+/** One window at a time, or a slower one could put back what another just removed. */
+function inTurn(work: () => Promise<void>): Promise<void> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  return locks ? locks.request(COPY, { signal: AbortSignal.timeout(60_000) }, work) : work();
 }
 
 let copying: Promise<void> = Promise.resolve();
@@ -93,14 +111,16 @@ export function copyToLocalEngine(): Promise<void> {
   copying = copying.then(async () => {
     clearTimeout(retry);
     try {
-      await copyNow();
+      await inTurn(copyNow);
       failures = 0;
       setBehind(false);
     } catch (error) {
       console.debug("[monocode] added agents not copied", error);
       // One that is off gets the list when it starts, and an older one runs no added agents.
       const old = /unsupported host method/i.test(String(error));
-      const up = !old && (await localEngineStatus().catch(() => undefined))?.state === "running";
+      // One that doesn't say may well be running with the old list.
+      const state = old ? "off" : await localEngineStatus().then((status) => status.state, () => "running");
+      const up = state === "running";
       failures = up ? failures + 1 : 0;
       // Its connection may still be opening, so one failure is not worth a word.
       setBehind(failures > 1);

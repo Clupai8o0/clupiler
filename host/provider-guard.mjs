@@ -80,6 +80,11 @@ child.on("error", (error) => {
   console.error(error.message);
   stopTree();
 });
+// Something it started can hold its output open. The host still has to hear that it is gone.
+child.on("exit", (code) => {
+  exitCode = code ?? 1;
+  setTimeout(stopTree, 1_000);
+});
 child.on("close", (code) => {
   exitCode = code ?? 1;
   if (stopping && process.platform !== "win32") {

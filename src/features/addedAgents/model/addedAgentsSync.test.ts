@@ -153,8 +153,56 @@ it("does not bring back an agent that another window removed during the copy", a
   expect(theirs).toEqual([]);
 });
 
+it("keeps trying when the engine doesn't say whether it runs", async () => {
+  vi.useFakeTimers();
+  vi.mocked(localEngineStatus).mockRejectedValue(new Error("busy"));
+  engine.list.mockRejectedValue(new Error("Timed out"));
+  await copyToLocalEngine();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(engine.list).toHaveBeenCalledTimes(2);
+  expect(engineBehind()).toBe(true);
+  engine.list.mockResolvedValue({ agents: [], unavailable: {} });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(engineBehind()).toBe(false);
+});
+
+it("copies from one window at a time", async () => {
+  const turns: string[] = [];
+  vi.stubGlobal("navigator", {
+    locks: {
+      request: async (name: string, _: unknown, work: () => Promise<void>) => {
+        turns.push(name);
+        await work();
+      },
+    },
+  });
+  try {
+    await copyToLocalEngine();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(turns).toEqual(["monocode:added-agents-copy"]);
+  expect(engine.list).toHaveBeenCalledTimes(1);
+});
+
+it("does not let a late answer bring back an agent that another window removed", async () => {
+  let answer = (_: ReturnType<typeof agent>[]) => {};
+  vi.mocked(approvedAgents)
+    .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+    .mockResolvedValue([]);
+  const slow = loadAddedAgents();
+  await loadAddedAgents();
+  answer([agent("one")]);
+  await slow;
+  expect(addedAgents()).toEqual([]);
+  // This window saved a new name while the other one removed the agent.
+  await addedAgentsChanged([agent("one", { name: "First" })]);
+  expect(addedAgents()).toEqual([]);
+});
+
 it("tells the other windows, and doesn't answer its own message", async () => {
   watchAddedAgents();
+  vi.mocked(approvedAgents).mockResolvedValue([agent("one")]);
   await addedAgentsChanged([agent("one")]);
   expect(addedAgents()).toHaveLength(1);
   expect(probeHarnessAvailability).toHaveBeenLastCalledWith({ force: true });

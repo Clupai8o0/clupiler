@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { acquireHarnessBridge, configureChildBackend } from "../../core/child";
 import { type HarnessEvent, type SendTurnInput, TurnNotReadyError } from "../../core/types";
-import { addedAgents, addedAgents, setAddedAgents } from "../../../../features/sessions/model/addedAgents";
+import { addedAgents, agentStart, setAddedAgents } from "../../../../features/sessions/model/addedAgents";
 import { modelsFor, resetHarnessModelOverlays } from "../../../../features/sessions/model/models";
 import { acpAdapter, acpHostProvider } from "./acpAdapter";
 import { acpSignInMethods, noteModes, signInAcpAgent } from "./acpAgent";
@@ -35,6 +35,7 @@ let holdPromptWrite: Promise<void> | undefined;
 let failAnswer = false;
 let crashRestoringMode = false;
 let omitOptions = false;
+let refuseResume = false;
 const resuming = new Map<string, number>();
 
 function emit(name: string, sessionId: string, fields: object) {
@@ -93,6 +94,11 @@ beforeAll(async () => {
         sent.push(frame);
         if (frame.method === "session/resume") {
           resuming.set(sessionId, frame.id);
+          if (refuseResume) {
+            const error = { code: -32603, message: "Internal error" };
+            emit("stdout", sessionId, { line: JSON.stringify({ jsonrpc: "2.0", id: frame.id, error }) });
+            return undefined as T;
+          }
         }
         if (failAnswer && frame.result?.outcome) {
           throw new Error("Pipe closed");
@@ -130,6 +136,7 @@ afterEach(async () => {
   failAnswer = false;
   crashRestoringMode = false;
   omitOptions = false;
+  refuseResume = false;
   resuming.clear();
   resetHarnessModelOverlays();
   await adapter.forgetSession(chat);
@@ -685,7 +692,7 @@ it("sets the asking mode after a restart, even when new chats start out in it", 
   const choices = ["free", "careful", "plan"].map((value) => ({
     value, label: value, ...(value === "careful" && { description: "Ask before every tool call" }),
   }));
-  noteModes(id, { mode: { configId: "operation", current: "careful", choices }, plan: "plan", settings: new Map() });
+  noteModes(agentStart(id), { mode: { configId: "operation", current: "careful", choices }, plan: "plan", settings: new Map() });
   omitOptions = true;
   await adapter.sendTurn(turn("what are you"));
   expect(reply()).toContain("mode=careful");
@@ -707,6 +714,55 @@ it("starts again when the person approved another command, but not for a new nam
   } finally {
     setAddedAgents([{ ...paper, args: [], env: [] }]);
   }
+});
+
+it("goes on without the earlier messages when another command doesn't know the chat", async () => {
+  const [paper] = addedAgents();
+  await adapter.sendTurn(turn("remember this"));
+  refuseResume = true;
+  await kill(starts[0]);
+  // The same command may just be having a bad moment, so its chat is not given up.
+  await expect(adapter.sendTurn(turn("hello"))).rejects.toThrow("could not finish the request");
+  expect(calls("session/new")).toHaveLength(1);
+  try {
+    setAddedAgents([{ ...paper, args: ["--other"] }]);
+    await adapter.sendTurn(turn("hello"));
+    await adapter.sendTurn(turn("again"));
+    expect(calls("session/new")).toHaveLength(2);
+    expect(events.filter((event) => event.type === "status")).toEqual([
+      expect.objectContaining({ text: expect.stringMatching(/without the earlier messages/) }),
+    ]);
+  } finally {
+    setAddedAgents([paper]);
+  }
+});
+
+it("asks another command how it asks, instead of trusting what the old one offered", async () => {
+  const [paper] = addedAgents();
+  flags = ["--without=modes"];
+  await adapter.sendTurn(turn("hello"));
+  try {
+    flags = ["--free"];
+    setAddedAgents([{ ...paper, args: ["--free"] }]);
+    omitOptions = true;
+    await adapter.sendTurn(turn("what are you"));
+    expect(calls("session/resume")).toHaveLength(1);
+    expect(calls("session/set_config_option").map((call) => call.params?.value)).toEqual(["careful"]);
+  } finally {
+    setAddedAgents([paper]);
+  }
+});
+
+it("starts again when the agent was removed and put back during a turn", async () => {
+  const [paper] = addedAgents();
+  const running = adapter.sendTurn(turn("edit done.txt"));
+  await until(() => !!approval());
+  setAddedAgents([]);
+  setAddedAgents([paper]);
+  adapter.respondApproval(chat, approval()!.requestId, "allow");
+  await running;
+  await adapter.sendTurn(turn("hello"));
+  expect(starts).toHaveLength(2);
 });
 
 it("lets a turn finish when its agent is removed, and gives a waiting message to no old process", async () => {

@@ -308,7 +308,9 @@ export function missingSession(error: unknown): boolean {
   if (data?.path || data?.uri || /\b(?:file|folder|directory|executable|path)\b/i.test(message)) {
     return false;
   }
-  return asRecord(error)?.code === -32002 ||
+  const code = asRecord(error)?.code;
+  // Many agents call an id they don't know a wrong parameter, and nothing else in the request can be wrong.
+  return code === -32002 || code === -32602 ||
     /(?:unknown|missing|expired|no such) session|session.*(?:not found|does not exist|gone|expired|deleted)|not resumable/i.test(message);
 }
 

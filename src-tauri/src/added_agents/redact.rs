@@ -79,7 +79,7 @@ impl Redactor {
                 // An error inside a tool's result is data; an error reply is a diagnostic.
                 let reply = frame["jsonrpc"] == "2.0" && frame.get("error").is_none();
                 let needles = if reply { &self.secret } else { &self.given };
-                if mask_json(needles, &mut frame, &PROTOCOL_KEYS) {
+                if mask_json(needles, &mut frame) {
                     frame.to_string()
                 } else {
                     line
@@ -90,21 +90,21 @@ impl Redactor {
     }
 
     pub(crate) fn stderr(&self, line: String) -> String {
-        if line.trim_start().starts_with(['{', '[']) {
-            if let Ok(mut value) = serde_json::from_str::<Value>(&line) {
-                // A log line in JSON has no routing fields to keep.
-                return if mask_json(&self.given, &mut value, &[]) {
-                    value.to_string()
-                } else {
-                    line
-                };
-            }
-        }
-        if hit(&self.given, &line) {
+        // Nothing reads a log line back, so a key also goes from field names and numbers in JSON.
+        let shown = if hit(&self.given, &line) {
             mask(&self.given, &line)
         } else {
             line
+        };
+        if shown.contains('\\') && shown.trim_start().starts_with(['{', '[']) {
+            if let Ok(value) = serde_json::from_str::<Value>(&shown) {
+                let plain = value.to_string();
+                if hit(&self.given, &plain) {
+                    return mask(&self.given, &plain);
+                }
+            }
         }
+        shown
     }
 }
 
@@ -124,8 +124,8 @@ fn mask(needles: &[String], text: &str) -> String {
 
 /// Masks the strings in a JSON value and says whether any changed. JSON escapes
 /// can hide a key from a plain text search, so this reads the decoded strings.
-/// Text in a field named in `keep` stays as it is.
-fn mask_json(needles: &[String], value: &mut Value, keep: &[&str]) -> bool {
+/// Routing fields stay as they are.
+fn mask_json(needles: &[String], value: &mut Value) -> bool {
     match value {
         Value::String(text) if hit(needles, text) => {
             *text = mask(needles, text);
@@ -135,15 +135,15 @@ fn mask_json(needles: &[String], value: &mut Value, keep: &[&str]) -> bool {
         Value::Array(items) => {
             let mut changed = false;
             for item in items {
-                changed |= mask_json(needles, item, keep);
+                changed |= mask_json(needles, item);
             }
             changed
         }
         Value::Object(fields) => {
             let mut changed = false;
             for (key, field) in fields {
-                if !(field.is_string() && keep.contains(&key.as_str())) {
-                    changed |= mask_json(needles, field, keep);
+                if !(field.is_string() && PROTOCOL_KEYS.contains(&key.as_str())) {
+                    changed |= mask_json(needles, field);
                 }
             }
             changed
@@ -327,6 +327,24 @@ mod tests {
         ] {
             assert_eq!(hide.stdout(line.into()), line);
             assert_eq!(hide.stderr(line.into()), line);
+        }
+    }
+
+    #[test]
+    fn a_log_line_hides_a_key_in_field_names_and_numbers_too() {
+        let hide = redactor(json!([]), json!({}), &[("PIN", "1234567890123")]);
+        for (line, shown) in [
+            (
+                r#"{"1234567890123":"refused"}"#,
+                r#"{"[redacted]":"refused"}"#,
+            ),
+            (r#"{"given":1234567890123}"#, r#"{"given":[redacted]}"#),
+            (
+                r#"{"1234567\u003890123":"refused"}"#,
+                r#"{"[redacted]":"refused"}"#,
+            ),
+        ] {
+            assert_eq!(hide.stderr(line.into()), shown);
         }
     }
 

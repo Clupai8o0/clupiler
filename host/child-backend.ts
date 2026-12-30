@@ -4,7 +4,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { promisify } from "node:util";
+import { debuglog, promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -22,7 +22,7 @@ import { agentLaunch, approvedAgent, providerLaunch, resolveProvider } from "./p
 import { accountEnv } from "./accounts";
 import { openCodeAuthPath, openCodeSecrets, openCodeState } from "./opencode-store";
 import { loginShellEnv } from "./login-shell";
-import { isSecretName, REDACT_MIN_LENGTH, secretRedactor } from "./secrets";
+import { isSecretName, logRedactor, REDACT_MIN_LENGTH, secretRedactor } from "./secrets";
 import { transferClaudeSession } from "./account-transfer";
 import { CONTROL_ENV } from "./control-grants";
 import { HOST_DIR_NAME } from "./identity";
@@ -415,7 +415,7 @@ function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
       : diagnostics(line);
   };
   // A log line in JSON has no routing fields to keep.
-  return { stdout, stderr: secretRedactor([...values, ...sensitive], new Set()) };
+  return { stdout, stderr: logRedactor([...values, ...sensitive]) };
 }
 
 /** Native process implementation for the headless execution proof. */
@@ -770,6 +770,10 @@ export class HostChildBackend implements ChildBackend {
         // An edit or removal may have arrived during the file checks.
         if (approvedAgent(agent.id) !== agent) {
           throw new Error("This agent changed. Try again.");
+        }
+        // Node would print the whole environment, keys included.
+        if (debuglog("child_process").enabled) {
+          throw new Error("This agent can't start while NODE_DEBUG is on for child_process. Turn it off and try again.");
         }
         const env = addedAgentEnvironment(agent, { ...process.env, ...shell }, process.platform);
         const { stdout, stderr } = agentRedactors(agent, env);

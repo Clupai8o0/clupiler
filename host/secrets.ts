@@ -43,8 +43,49 @@ const PROTOCOL_KEYS = new Set([
 // them before the harness can log the line or turn it into a session event.
 // Best effort only: an agent holds the value and can always print it in a
 // form this cannot recognise (split across stream events, encoded, ...).
-// Text in a field named in `keep` stays as it is.
-export function secretRedactor(values: string[], keep: ReadonlySet<string> = PROTOCOL_KEYS): (line: string) => string {
+export function secretRedactor(values: string[]): (line: string) => string {
+  const { hit, mask, any } = secretFinder(values);
+  return (line) => {
+    if (!any) return line;
+    // Replacing text in a raw protocol frame can corrupt numbers and keys, and
+    // JSON escapes (\u0041) can hide a value from a raw substring check.
+    if (/^\s*[\[{]/.test(line)) {
+      try {
+        let found = false;
+        const parsed = JSON.parse(line, (_, value) => {
+          if (typeof value === "string" && hit(value)) found = true;
+          return value;
+        });
+        return found
+          ? JSON.stringify(parsed, (key, value) =>
+            typeof value === "string" && !PROTOCOL_KEYS.has(key) ? mask(value) : value)
+          : line;
+      } catch {
+        // Non-JSON diagnostics can also start with a bracket.
+      }
+    }
+    return hit(line) ? mask(line) : line;
+  };
+}
+
+/** For log lines, which nothing reads back: a value also goes from field names and numbers in JSON. */
+export function logRedactor(values: string[]): (line: string) => string {
+  const { hit, mask } = secretFinder(values);
+  return (line) => {
+    const shown = mask(line);
+    if (/^\s*[\[{]/.test(shown) && shown.includes("\\")) {
+      try {
+        const plain = JSON.stringify(JSON.parse(shown));
+        return hit(plain) ? mask(plain) : shown;
+      } catch {
+        // Not JSON, or no longer after a number was hidden.
+      }
+    }
+    return shown;
+  };
+}
+
+function secretFinder(values: string[]) {
   const variants = new Set(values.flatMap((value) => [
     value, JSON.stringify(value).slice(1, -1), ...value.split(/\r?\n/),
   ]));
@@ -58,27 +99,7 @@ export function secretRedactor(values: string[], keep: ReadonlySet<string> = PRO
     return text;
   };
   const hit = (text: string) => needles.some((value) => text.includes(value));
-  return (line) => {
-    if (!needles.length) return line;
-    // Replacing text in a raw protocol frame can corrupt numbers and keys, and
-    // JSON escapes (\u0041) can hide a value from a raw substring check.
-    if (/^\s*[\[{]/.test(line)) {
-      try {
-        let found = false;
-        const parsed = JSON.parse(line, (_, value) => {
-          if (typeof value === "string" && hit(value)) found = true;
-          return value;
-        });
-        return found
-          ? JSON.stringify(parsed, (key, value) =>
-            typeof value === "string" && !keep.has(key) ? mask(value) : value)
-          : line;
-      } catch {
-        // Non-JSON diagnostics can also start with a bracket.
-      }
-    }
-    return hit(line) ? mask(line) : line;
-  };
+  return { hit, mask, any: needles.length > 0 };
 }
 
 type SecretRef = { name: string; ref: string };

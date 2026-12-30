@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HostChildBackend } from "./child-backend";
-import { SecretResolver, secretRedactor } from "./secrets";
+import { logRedactor, SecretResolver, secretRedactor } from "./secrets";
 
 const entry = { name: "DEPLOY_KEY", ref: "op://Agents/deploy/key" };
 const missing = { name: "OTHER", ref: "op://Agents/missing/key" };
@@ -25,6 +25,16 @@ it("finds JSON-escaped values and leaves short ones and protocol words alone", (
   });
   const plain = '{"type":"text","status":"ok"}';
   expect(redact(plain)).toBe(plain);
+});
+
+it.each([
+  ['{"12345678":"refused"}', '{"[redacted]":"refused"}'],
+  ['{"given":12345678}', '{"given":[redacted]}'],
+  ['{"id":"1234\\u0035678"}', '{"id":"[redacted]"}'],
+  ["bad key 12345678 {", "bad key [redacted] {"],
+  ['{"path":"C:\\\\work", "n":1.0}', '{"path":"C:\\\\work", "n":1.0}'],
+])("hides a value anywhere in a log line %s", (line, shown) => {
+  expect(logRedactor(["12345678"])(line)).toBe(shown);
 });
 
 describe.skipIf(process.platform === "win32")("machine secrets", () => {

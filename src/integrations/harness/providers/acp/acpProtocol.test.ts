@@ -130,6 +130,8 @@ describe("added agent protocol", () => {
 
   it("distinguishes missing sessions from temporary errors and auth errors", () => {
     expect(missingSession({ code: -32002 })).toBe(true);
+    expect(missingSession({ code: -32602, message: "Invalid params" })).toBe(true);
+    expect(missingSession({ code: -32603, message: "Internal error" })).toBe(false);
     expect(missingSession({ code: -32002, data: { path: "missing.txt" } })).toBe(false);
     expect(missingSession({ code: -32002, message: "File not found" })).toBe(false);
     expect(missingSession({ code: -32002, message: "Session file not found" })).toBe(true);

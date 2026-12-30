@@ -96,7 +96,7 @@ Done when:
 ### 4. Release pass
 
 - Pi, omp, fx, Hermes and Devin show when installed. They were off by default.
-- Sam's own settings leave the defaults: Cursor was held back at 50% for everyone (`routingPolicy.ts`). Now no plan is
+- The owner's own settings leave the defaults: Cursor was held back at 50% for everyone (`routingPolicy.ts`). Now no plan is
   held back until a person asks for it, in Models and roles.
 - Setup guide and `docs/providers.md` cover both doors.
 

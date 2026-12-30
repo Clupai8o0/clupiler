@@ -800,6 +800,32 @@ setInterval(() => {}, 1000);
   }
 }, 15_000);
 
+it("ends a provider that crashed, though something it started still holds its output", async () => {
+  const provider = `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
+    { stdio: ["ignore", "inherit", "inherit"] });
+    process.stdout.write("last words " + child.pid + "\\n", () => process.exit(3));`;
+  const guard = spawn(process.execPath, [resolve("build/host/provider-guard.mjs"), process.execPath, "-e", provider], {
+    stdio: ["pipe", "pipe", "ignore", "pipe"],
+    detached: process.platform !== "win32",
+    windowsHide: true,
+  });
+  let said = "";
+  let code: number | null | undefined;
+  guard.stdout!.on("data", (data) => { said += data; });
+  guard.once("close", (value) => { code = value; });
+  try {
+    await vi.waitFor(() => expect(code).toBe(3), { timeout: 8_000 });
+    const left = Number(/last words (\d+)/.exec(said)?.[1]);
+    expect(left).toBeGreaterThan(0);
+    if (process.platform !== "win32") {
+      expect(() => process.kill(left, 0)).toThrow();
+    }
+  } finally {
+    guard.stdio[3]?.destroy();
+    guard.kill("SIGKILL");
+  }
+}, 10_000);
+
 it("stops a provider tree when its host pipe closes unexpectedly", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-provider-crash-"));
   const treeFile = join(directory, "tree.json");

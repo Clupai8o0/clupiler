@@ -22,9 +22,9 @@ const START_MS = 45_000;
 const FETCHES = /(?:^|[/\\])(?:npx|npm|pnpx|pnpm|yarn|bunx|uvx|uv|pipx|docker)(?:\.\w+)?$/i;
 const FETCH_START_MS = 4 * 60_000;
 const SLOW_START_MS = 10_000;
-/** The modes each agent offered a new chat, or none. Some leave them out when they resume one, and the chat
+/** The modes each approved command offered a new chat, or none. Some leave them out when they resume one, and the chat
  * would then stay in a mode that acts without asking. */
-const offered = new Map<AddedHarness, SessionOptions>();
+const offered = new Map<string, SessionOptions>();
 /** Chats that already said their agent acts without asking. */
 const warned = new Set<string>();
 // Wire request ids can repeat after a restart or a switch to another agent.
@@ -55,7 +55,8 @@ class AgentProcess {
   readonly name: string;
   readonly fetches: boolean;
   /** What the person had approved when this started. */
-  private readonly approved: string | undefined;
+  readonly approved: string | undefined;
+  private outdated = false;
   closed = false;
   private lastLine = "";
   private stopped?: Error;
@@ -126,9 +127,10 @@ class AgentProcess {
     }
   }
 
-  /** True once the person removed this agent or approved another command for it. */
-  get outdated(): boolean {
-    return this.approved !== agentStart(this.id);
+  /** False once the person removed this agent or approved another command for it, also when they put it back. */
+  stillApproved(): boolean {
+    this.outdated ||= this.approved !== agentStart(this.id);
+    return !this.outdated;
   }
 
   async close(): Promise<void> {
@@ -197,6 +199,8 @@ export function signInAcpAgent(id: AddedHarness, methodId?: string): Promise<voi
 type Binding = {
   sessionId: string;
   cwd: string;
+  /** The approved command that had this chat, when this app started it. */
+  start?: string;
   restoreMode?: Selector;
   options?: SessionOptions;
   omitted?: { config: boolean; models: boolean; modes: boolean };
@@ -222,8 +226,10 @@ function modesOf({ mode, plan, legacyMode }: SessionOptions): SessionOptions {
   return { mode: mode && { ...mode }, plan, legacyMode: legacyMode && { ...legacyMode }, settings: new Map() };
 }
 
-export function noteModes(id: AddedHarness, options: SessionOptions) {
-  offered.set(id, modesOf(options));
+export function noteModes(start: string | undefined, options: SessionOptions) {
+  if (start) {
+    offered.set(start, modesOf(options));
+  }
 }
 
 async function openSession(process: AgentProcess, saved?: Binding) {
@@ -236,7 +242,10 @@ async function openSession(process: AgentProcess, saved?: Binding) {
       const result = await client.request(method, { ...params, sessionId: saved.sessionId }, SESSION_MS);
       return { result, sessionId: sessionIdFromResult(result) ?? saved.sessionId, hello, restored: true };
     } catch (error) {
-      if (isSignedOut(error) || !missingSession(error)) {
+      // Another command may not know this chat, and each says so in its own way.
+      const replaced = saved.start !== undefined && saved.start !== process.approved &&
+        typeof asRecord(error)?.code === "number";
+      if (isSignedOut(error) || !(replaced || missingSession(error))) {
         throw error;
       }
     }
@@ -590,7 +599,7 @@ async function discoverMissingOptions(live: Live, input: SendTurnInput, signal: 
   const model = !live.options.model && (omitted.models || omitted.config) && input.model &&
     input.model !== live.process.id + ":default" && input.model !== "default";
   // Without its modes, an agent that starts out editing freely would never be told to ask.
-  const mode = !live.options.mode && (omitted.modes || omitted.config) && !offered.has(live.process.id) &&
+  const mode = !live.options.mode && (omitted.modes || omitted.config) && !offered.has(live.process.approved ?? "") &&
     (input.intent === "plan" || input.runtimeMode !== "full-access");
   const settings = omitted.config && Object.keys(input.modelSettings ?? {}).length > 0;
   if (!model && !mode && !settings) {
@@ -598,7 +607,7 @@ async function discoverMissingOptions(live: Live, input: SendTurnInput, signal: 
   }
   const fresh = await withAcpProbe(live.process.id, input.cwd, async (client, _, cwd) =>
     readOptions(await client.request("session/new", { cwd, mcpServers: [] }, SESSION_MS)), signal);
-  noteModes(live.process.id, fresh);
+  noteModes(live.process.approved, fresh);
   // A probe supplies choices. Only use its default mode as a fallback for restoration.
   if (fresh.model) {
     fresh.model.current = "";
@@ -647,12 +656,13 @@ export class AcpChat {
   /** Never let a command the person removed or replaced answer the next message. A turn that is
    * under way finishes first. */
   followApproval() {
+    this.live?.process.stillApproved();
     this.tail = this.tail.then(() => this.retireOutdated());
   }
 
   private async retireOutdated() {
     const live = this.live;
-    if (live?.process.outdated) {
+    if (live && !live.process.stillApproved()) {
       this.live = undefined;
       await live.process.close();
     }
@@ -723,31 +733,35 @@ export class AcpChat {
       live.images = setup.hello.images;
       live.options = readOptions(setup.result);
       if (!setup.restored) {
-        noteModes(this.id, readOptions(setup.result));
+        noteModes(live.process.approved, readOptions(setup.result));
       }
       if (setup.restored && saved) {
-        live.binding.restoreMode = saved.restoreMode;
+        // What another command offered says nothing about this one.
+        const sameCommand = saved.start === undefined || saved.start === live.process.approved;
+        const before: Partial<Binding> = sameCommand ? saved : {};
+        live.binding.restoreMode = before.restoreMode;
         const frame = asRecord(setup.result);
         const omitted = { config: frame?.configOptions == null, models: frame?.models == null, modes: frame?.modes == null };
-        if (saved.options) {
-          reuseOptions(live, saved.options, omitted);
+        if (before.options) {
+          reuseOptions(live, before.options, omitted);
         }
-        const known = offered.get(this.id);
+        const known = offered.get(live.process.approved ?? "");
         if (known) {
           reuseOptions(live, { ...modesOf(known), settings: live.options.settings }, omitted);
         }
-        if (!saved.options) {
+        if (!before.options) {
           live.binding.omitted = omitted;
-        } else if (saved.omitted) {
+        } else if (before.omitted) {
           live.binding.omitted = {
-            config: omitted.config && saved.omitted.config,
-            models: omitted.models && saved.omitted.models,
-            modes: omitted.modes && saved.omitted.modes,
+            config: omitted.config && before.omitted.config,
+            models: omitted.models && before.omitted.models,
+            modes: omitted.modes && before.omitted.modes,
           };
         }
       }
       live.binding.sessionId = setup.sessionId;
       live.binding.options = live.options;
+      live.binding.start = live.process.approved;
       this.saved = live.binding;
       input.onEvent({ type: "session.providerBound", providerSessionId: setup.sessionId });
       input.onEvent({ type: "session.started" });
