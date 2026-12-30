@@ -1,5 +1,6 @@
 import type { QueuedMessage } from "../model/session";
 import { moveQueuedMessage, STEER_GRACE_MS, UNCONFIRMED } from "../model/messageQueue";
+import { usageLimitFromError } from "../model/usageLimit";
 import {
   canSendNow,
   coversNew,
@@ -79,6 +80,7 @@ function reportKill(error: unknown): void {
 export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   const now = deps.now ?? Date.now;
   const killOnStop = deps.abilities?.stop === "kill";
+  const limitFromError = deps.abilities?.limitFromError === true;
   const stopKillAfterMs = killOnStop
     ? STOP_KILL_AFTER_MS
     : deps.abilities?.stopKillAfterMs ?? STOP_KILL_AFTER_MS;
@@ -338,6 +340,18 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     reason?: string,
   ): void {
     if (!live(turn) && pendingStop !== turn) return;
+    // A blind agent settles its turn locally when cancel is requested, even
+    // when it ignores the interrupt. Keep Stop in charge: cancel answers,
+    // then the kill runs and settles the turn.
+    if (
+      killOnStop &&
+      turn.stopping &&
+      !turn.providerEnded &&
+      !turn.stopKillRequested &&
+      live(turn)
+    ) {
+      return;
+    }
     active = undefined;
     clearStop(turn);
     if (disposed) return;
@@ -558,6 +572,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     } else if (event.type === "usage.limited") {
       turn.limited = true;
       turn.resetsAt = event.resetsAt;
+    } else if (
+      limitFromError &&
+      event.type === "session.error" &&
+      usageLimitFromError(event.message)
+    ) {
+      // Adapters that report exhausted accounts as plain errors (Cursor).
+      turn.limited = true;
     } else if (
       event.type === "approval.requested" ||
       event.type === "question.asked"
@@ -831,6 +852,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           // The turn settles now, but the child is only gone once the kill
           // lands: `stopped()` waits for it (a continuation must not start a
           // second agent beside one that may still be writing).
+          turn.stopKillRequested = true;
           const kill = new Promise<void>((resolve, reject) => {
             try {
               deps.port.kill().then(resolve, reject);

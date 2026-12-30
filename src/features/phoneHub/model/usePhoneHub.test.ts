@@ -240,6 +240,31 @@ it("routes sends and queue actions to a Grok window once and rechecks its folder
   expect(dispatchQueue).toHaveBeenCalledTimes(5);
 });
 
+it("routes Cursor queue and send commands to its session runtime, not the older window queue", async () => {
+  const cursor: Session = {
+    ...chat, harness: "cursor", busy: true, queueStatus: "active",
+    queuedMessages: [{ id: "q", text: "Later", attachments: [] }],
+  };
+  store.update([cursor]);
+  const startTurn = vi.fn<AppTurnHooks["startTurn"]>(() => new Promise(() => {}));
+  const runtime = ensureRuntime(cursor, () => ({
+    startTurn, cancelTurn: async () => undefined, killTurn: async () => undefined,
+    steerTurn: async () => undefined, respondApproval: () => undefined,
+    respondQuestion: () => undefined, changed: () => undefined,
+  }));
+  await render();
+  await click();
+  const now: HostCommand = { type: "sendQueued", commandId: "now", sessionId: cursor.id, messageId: "q" };
+  const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: cursor.id, messageId: "q" };
+  const send: HostCommand = { type: "send", commandId: "new", sessionId: cursor.id, text: "Hello" };
+  await act(async () => {
+    deliver({ commands: [move, now, now, send] });
+  });
+  expect(dispatchQueue).not.toHaveBeenCalled();
+  expect(startTurn).toHaveBeenCalledExactlyOnceWith(cursor.id, expect.objectContaining({ id: "q" }), expect.anything());
+  expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["phone-new"]);
+});
+
 it("archives a published project through the rail once, keeps history off the wire and allows restore", async () => {
   rememberProject(row.cwd);
   await render();

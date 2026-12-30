@@ -7,8 +7,12 @@
  */
 import { report } from "../../../platform/errors/report";
 import { stopAndWaitForChildExit } from "../../../integrations/harness/core/child";
+import {
+  canSteerHarness,
+  getHarness,
+} from "../../../integrations/harness/core/registry";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
-import type { QueuedMessage, Session } from "../model/session";
+import { harnessTitle, type QueuedMessage, type Session } from "../model/session";
 import type { UserQuestionReply } from "../model/userQuestion";
 import { isProviderTurn, sameJobs } from "./providerTurns";
 import { createSessionRuntime } from "./sessionRuntime";
@@ -17,6 +21,7 @@ import {
   type PersistedRuntime,
   type PortSessionHandler,
   type PortTurnResult,
+  type RuntimeAbilities,
   type RuntimeSnapshot,
   type SessionRuntime,
   type SteerGuard,
@@ -46,10 +51,35 @@ export type AppTurnHooks = {
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
 
-/** Slot 1–2 move Codex and Claude onto the runtime; other providers keep the
- * old path until their slot. Remote (host) sessions have their own owner. */
+/** The local harnesses moved onto the runtime. Every other provider keeps the
+ * old path until its slot. Remote (host) sessions have their own owner. */
+const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
+  "codex",
+  "claude",
+  "cursor",
+]);
+
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {
-  return (session.harness === "codex" || session.harness === "claude") && !remote;
+  return !remote && RUNTIME_HARNESSES.has(session.harness);
+}
+
+/** What a moved agent can do; Codex and Claude keep the runtime defaults. */
+export function runtimeAbilities(harness: Session["harness"]): RuntimeAbilities | undefined {
+  if (harness === "codex" || harness === "claude") {
+    return undefined;
+  }
+  return { steer: canSteerHarness(harness), stop: "kill", limitFromError: true };
+}
+
+/** Whether the agent has a runtime slot (Codex and Claude keep every slot). */
+function hasRuntimeSlot(
+  harness: Session["harness"],
+  slot: "compactContext" | "watchSession" | "stopJob",
+): boolean {
+  if (harness === "codex" || harness === "claude") {
+    return true;
+  }
+  return getHarness(harness)?.[slot] != null;
 }
 
 export function loadRuntimeState(sessionId: string): PersistedRuntime | undefined {
@@ -242,13 +272,25 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
       : undefined);
   let previous: RuntimeSnapshot | undefined;
   const initialHooks = hooks();
+  const compact =
+    initialHooks.compactTurn &&
+    hasRuntimeSlot(session.harness, "compactContext");
+  const watch =
+    initialHooks.watchSession && hasRuntimeSlot(session.harness, "watchSession");
+  const stopJob = initialHooks.stopJob && hasRuntimeSlot(session.harness, "stopJob");
   const runtime = createSessionRuntime({
     sessionId,
     restore,
-    providerLabel: session.harness === "claude" ? "Claude" : "Codex",
+    abilities: runtimeAbilities(session.harness),
+    providerLabel:
+      session.harness === "claude"
+        ? "Claude"
+        : session.harness === "codex"
+          ? "Codex"
+          : harnessTitle(session.harness),
     port: {
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
-      ...(initialHooks.compactTurn
+      ...(compact
         ? { compact: (sink: TurnSink) => hooks().compactTurn!(sessionId, sink) }
         : {}),
       steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
@@ -256,10 +298,10 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
       kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
-      ...(initialHooks.watchSession
+      ...(watch
         ? { watch: (handler) => hooks().watchSession!(sessionId, handler) }
         : {}),
-      ...(initialHooks.stopJob
+      ...(stopJob
         ? { stopJob: (id) => hooks().stopJob!(sessionId, id) }
         : {}),
     },

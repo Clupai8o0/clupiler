@@ -381,6 +381,10 @@ export type RuntimeAbilities = {
   /** How long Stop waits for the turn's own ending before killing.
    * Default `STOP_KILL_AFTER_MS`. Ignored with `stop: "kill"`. */
   stopKillAfterMs?: number;
+  /** True: the agent reports a used-up account as a plain error, with no
+   * `usage.limited` event. An error that reads as a usage limit then makes
+   * the turn's failure a `limit`, not a `crash`. */
+  limitFromError?: boolean;
 };
 
 export type RuntimeDeps = {

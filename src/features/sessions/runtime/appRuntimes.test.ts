@@ -108,6 +108,7 @@ describe("runtimeAbilities", () => {
     expect(runtimeAbilities("cursor")).toEqual({
       steer: canSteerHarness("cursor"),
       stop: "kill",
+      limitFromError: true,
     });
   });
 });
@@ -163,6 +164,23 @@ describe("a Cursor chat on the runtime", () => {
     const text = runtimeNotice(runtime.snapshot())?.text ?? "";
     expect(text).toContain("Cursor");
     expect(text).not.toContain("Codex");
+  });
+
+  it("reads a plain usage-limit error as a limit for Cursor only", async () => {
+    const failed = async (session: Session) => {
+      const { value, turns } = hooks();
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      turns[0].sink.event({ type: "session.error", message: "Usage limit reached" });
+      turns[0].finish({ status: "failed", error: "Usage limit reached" });
+      await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
+      return runtime.snapshot().failure?.kind;
+    };
+    expect(await failed(cursorSession())).toBe("limit");
+    // Codex and Claude send `usage.limited`; theirs stays as it was.
+    expect(await failed(codexSession())).toBe("crash");
+    expect(await failed(claudeSession())).toBe("crash");
   });
 
   it("still names Claude and Codex when theirs fail", async () => {

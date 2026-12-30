@@ -25,6 +25,8 @@ export type LiveTurn = {
   failed: boolean;
   /** The provider sent its end-of-turn frame (`TurnSink.providerEnded`). */
   providerEnded?: boolean;
+  /** Stop with `stop: "kill"` has committed to killing the child. */
+  stopKillRequested?: boolean;
   resetsAt?: number;
   timer?: unknown;
 };
