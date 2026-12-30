@@ -1,0 +1,182 @@
+{
+  "name": "effort-same-turn",
+  "timeoutMs": 150000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.lastModelSettings": "{\"reasoningEffort\": \"low\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "a normal message"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: a normal message",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "do the whole task in it",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-normal"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "/plan [[fake:plan text=\"1. Add a second line\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[title=\"Build this plan\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "selector": "button[title=\"Build this plan\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "do the whole task in it",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-plan-built"
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label=\"Automations\"]"
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"New automation\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Start from scratch",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Start from scratch"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input[aria-label=\"Automation name\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Automation name\"]",
+      "text": "Nightly tidy"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[aria-label=\"Instructions\"]",
+      "text": "tidy the notes folder"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-automation"
+    },
+    {
+      "do": "click",
+      "text": "Create"
+    },
+    {
+      "do": "waitFor",
+      "text": "Run now",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Run now"
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-automation-run"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: tidy the notes folder",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "do the whole task in it",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-automation-done"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
