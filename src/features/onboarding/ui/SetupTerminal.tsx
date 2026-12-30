@@ -19,7 +19,7 @@ type Props = {
 
 export default function SetupTerminal({ command: { harness, signIn }, state, check, onClose }: Props) {
   const [id] = useState(() => crypto.randomUUID());
-  const [failed, setFailed] = useState(false);
+  const [typed, setTyped] = useState<"yes" | "slow" | "no">();
   const [feedback, setFeedback] = useState("");
   const foreground = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
@@ -40,13 +40,14 @@ export default function SetupTerminal({ command: { harness, signIn }, state, che
     }
     // Strict Mode replays this effect before the new shell has started.
     let closed = false;
+    const slow = setTimeout(() => setTyped(current => current ?? "slow"), 5000);
     queueMicrotask(() => {
       if (closed) return;
-      void insertIntoTerminal(id, text, "~").catch(() => false).then(typed => {
-        if (!closed && !typed) setFailed(true);
+      void insertIntoTerminal(id, text, "~").catch(() => false).then(done => {
+        if (!closed) setTyped(done ? "yes" : "no");
       });
     });
-    return () => { closed = true; };
+    return () => { closed = true; clearTimeout(slow); };
   }, [id, text, terminal]);
 
   const dismiss = useRef(onClose);
@@ -67,7 +68,8 @@ export default function SetupTerminal({ command: { harness, signIn }, state, che
       }}>
       <h2 id={id}>{signIn ? "Sign in to " : "Install "}{name}</h2>
       {terminal && <>
-        <p aria-live="polite">{failed ? "Couldn't type it. Copy it instead." : "The command is typed for you. Press Return to run it."}</p>
+        <p aria-live="polite">{typed === "yes" ? "The command is typed for you. Press Return to run it."
+          : typed ? "Couldn't type it. Copy it instead." : "Typing the command…"}</p>
         <div ref={shell} className="shell">
           <TerminalView id={id} cwd="~" active onMetaChange={patch => {
             if (patch.foreground === undefined) return;
@@ -76,7 +78,7 @@ export default function SetupTerminal({ command: { harness, signIn }, state, che
           }} />
         </div>
       </>}
-      {text && (!terminal || failed) && <code>{text}</code>}
+      {text && (!terminal || (typed && typed !== "yes")) && <code>{text}</code>}
       <div className="acts">
         {text ? (
           <button aria-label={`Copy ${name} command`} onClick={() => void copyText(text).then(

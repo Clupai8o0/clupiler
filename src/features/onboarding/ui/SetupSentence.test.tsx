@@ -17,6 +17,7 @@ import type { TerminalView } from "../../terminal/ui/TerminalView";
 const fake = vi.hoisted(() => ({
   windows: false, calm: true, enabled: false, permission: "prompt",
   notify: vi.fn(), settings: vi.fn(), request: vi.fn(),
+  shell: { id: "", cwd: "" },
   meta: undefined as ComponentProps<typeof TerminalView>["onMetaChange"],
   insert: vi.fn(async (_id: string, _text: string, _folder: string) => true),
   installed: new Map<HarnessId, SetupAgent["signIn"]>(),
@@ -49,7 +50,8 @@ vi.mock("../../../platform/tauri/clipboard", () => ({ copyText: fake.copy }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: fake.open }));
 vi.mock("../../terminal/model/terminalInsert", () => ({ insertIntoTerminal: fake.insert }));
 vi.mock("../../terminal/ui/TerminalView", () => ({
-  TerminalView: ({ onMetaChange }: ComponentProps<typeof TerminalView>) => {
+  TerminalView: ({ id, cwd, onMetaChange }: ComponentProps<typeof TerminalView>) => {
+    fake.shell = { id, cwd };
     fake.meta = onMetaChange;
     return <textarea />;
   },
@@ -205,7 +207,11 @@ it("carries the selected agent through the folder picker and Settings and drafts
   expect(pick).toHaveBeenCalledTimes(2);
   await click("Next");
   expect(reel().dataset.word).toBe("ask first");
+  expect(mode).not.toHaveBeenCalled();
   await click();
+  // A phone paired two steps later can start work, so the mode is already set.
+  expect(mode).toHaveBeenCalledExactlyOnceWith("supervised");
+  expect(loadProjectProviderSettings("/demo").askForApprovals).toBe(true);
   fake.enabled = true;
   key("ArrowDown");
   await click();
@@ -215,9 +221,9 @@ it("carries the selected agent through the folder picker and Settings and drafts
   await click();
   await click();
   expect(screen().textContent).toContain("All set.");
-  expect(mode).not.toHaveBeenCalled();
   expect(choose).not.toHaveBeenCalled();
   expect(prompt).not.toHaveBeenCalled();
+  mode.mockClear();
   await click("Start");
   expect(mode).toHaveBeenCalledWith("supervised");
   expect(choose).toHaveBeenCalledWith("codex", "codex:test");
@@ -257,7 +263,12 @@ it("offers the first three installs in order and types one command without runni
   key("ArrowUp");
   await click("Install");
   const command = "curl -fsSL https://claude.ai/install.sh | bash";
-  expect(fake.insert).toHaveBeenCalledExactlyOnceWith(expect.any(String), command, "~");
+  expect(fake.insert).toHaveBeenCalledExactlyOnceWith(fake.shell.id, command, fake.shell.cwd);
+  // A shortcut can open Settings behind the terminal. The install keeps its shell.
+  await render({ cwd: "~", open: false });
+  expect(screen().querySelector("textarea")).not.toBeNull();
+  await render({ cwd: "~" });
+  expect(fake.insert).toHaveBeenCalledOnce();
   await click("Copy");
   expect(fake.copy).toHaveBeenCalledWith(command);
   key("Escape", screen().querySelector("textarea")!);
@@ -481,4 +492,47 @@ it("routes an empty relay to Settings and pairs only after the host confirms", a
   await click("Connect all");
   expect(reel().dataset.state).toBe("ready");
   expect(document.activeElement).toBe(go());
+});
+
+it("shows why pairing failed, and never opens a code on another step", async () => {
+  fake.installed.set("claude", "in");
+  let answer!: (error?: Error) => void;
+  fake.request.mockImplementation((_id, method) => method === "phones.setup"
+    ? new Promise((resolve, reject) => {
+      answer = error => error ? reject(error) : resolve({ phones: [], relay: "server", state: "connected" });
+    })
+    : Promise.resolve({ phones: [], relay: "server", state: "off" }));
+  await render();
+  await click(); await click(); await click();
+  await click("Do this later");
+  await click("Pair");
+  expect(go().textContent).toBe("Connecting…");
+  await act(async () => answer(new Error("The relay refused.")));
+  expect(screen().querySelector('[role="alert"]')?.textContent).toBe("Pairing didn't start. The relay refused.");
+  await click("Pair");
+  await click("Do this later");
+  expect(screen().dataset.part).toBe("job");
+  await act(async () => answer());
+  expect(button("Connect all")).toBeUndefined();
+});
+
+it("says it is still checking until the phones first answer", async () => {
+  fake.installed.set("claude", "in");
+  fake.request.mockReturnValue(new Promise(() => {}));
+  await render();
+  await click(); await click(); await click();
+  await click("Do this later");
+  expect(go().disabled).toBe(true);
+  expect(screen().textContent).toContain("Checking if a phone can connect");
+  expect(button("Do this later")).toBeDefined();
+});
+
+it("orders the agents by the sign-ins its own check found", async () => {
+  fake.installed.set("claude", "unknown").set("codex", "unknown");
+  let finish!: () => void;
+  fake.health.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  await render();
+  fake.installed.set("claude", "out").set("codex", "in");
+  await act(async () => finish());
+  expect(reel().dataset.word).toBe("Codex");
 });

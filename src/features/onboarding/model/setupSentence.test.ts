@@ -41,7 +41,8 @@ it("requires both settings for alerts, and leaves refused alerts striped", () =>
 });
 
 it("reads the two phone kinds separately, with distinct fallbacks for no relay and no answer", () => {
-  expect(setupWords(facts)[4][0].action).toBe("Later");
+  expect(setupWords(facts)[4][0]).toMatchObject({ disabled: true, line: "Checking if a phone can connect…" });
+  expect(setupWords({ ...facts, phones: null })[4][0].action).toBe("Later");
   const phones = [{ name: "my IPAD" }];
   expect(setupWords({ ...facts, phones })[4].map(item => item.state)).toEqual(["ready", "ask", "ready"]);
   expect(setupWords({ ...facts, phones })[4][1].action).toBe("Set up");
@@ -53,7 +54,9 @@ it("applies passed choices on skip, never a prompt, and only opts into full acce
   const all = setupWords(facts);
   const words = all.map(row => row[0]);
   expect(setupChoices(words, 0, true, false).harness).toBeUndefined();
-  expect(setupChoices(words, 1, true, false).runtimeMode).toBeUndefined();
+  // At 2 the mode is on screen but nobody has pressed Next on it.
+  expect(setupChoices(words, 2, true, false).runtimeMode).toBeUndefined();
+  expect(setupChoices(words, 2, true, false).fullAccess).toBeUndefined();
   expect(setupChoices(words, 3, true, false)).toEqual({
     runtimeMode: "supervised", fullAccess: false, harness: "claude", prompt: undefined,
   });

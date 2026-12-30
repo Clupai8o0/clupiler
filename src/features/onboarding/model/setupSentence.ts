@@ -84,7 +84,8 @@ type Facts = {
   mac: boolean;
   permission: NotificationPermission;
   enabled: boolean;
-  phones?: { name: string }[];
+  /** Null when phones did not answer, undefined until they are asked. */
+  phones?: { name: string }[] | null;
   relay: boolean;
 };
 
@@ -103,6 +104,9 @@ export function setupWords({ agents, folder, mac, permission, enabled, phones, r
   }
   const phone = (apple: boolean): Word => {
     const name = apple ? "my iPhone" : "my Android";
+    if (phones === undefined) {
+      return { name, state: "ask", disabled: true, line: "Checking if a phone can connect…" };
+    }
     if (!phones) {
       return { name, state: "ask", action: "Later", line: "Phones aren't answering here yet. You can add one later in Settings." };
     }
@@ -133,7 +137,7 @@ export function setupChoices(words: Word[], far: number, skipped: boolean, drops
   const [agent, folder, mode, , , job] = words;
   const usable = agent.state === "in" || agent.state === "unknown";
   const harness = usable && !dropsFiles && (!skipped || far > 0) ? agent.harness : undefined;
-  const runtimeMode = !skipped || far >= 2 ? mode.mode : undefined;
+  const runtimeMode = !skipped || far > 2 ? mode.mode : undefined;
   return {
     harness, runtimeMode,
     fullAccess: folder.state === "ready" && runtimeMode ? runtimeMode === "full-access" : undefined,

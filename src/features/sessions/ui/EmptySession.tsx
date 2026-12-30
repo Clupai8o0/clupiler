@@ -13,6 +13,7 @@ import {
 } from "../../settings/model/settings";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { TerminalGridBackground } from "../../terminal/ui/TerminalGridBackground";
+import { useOnboarding } from "../../onboarding/model/onboarding";
 import { ProjectHomeSections } from "../../projectHome/ui/ProjectHomeSections";
 
 type Props = {
@@ -28,6 +29,8 @@ export function EmptySession({ cwd, composer, hasChatBackground }: Props) {
     loadGridArcadeEnabled,
     () => true,
   );
+  // First-run setup covers this screen; the game would keep drawing behind it.
+  const covered = useOnboarding();
   const getProjectLabel = () =>
     looksLikeProject(cwd)
       ? resolveTabGroupLabel(
@@ -50,7 +53,7 @@ export function EmptySession({ cwd, composer, hasChatBackground }: Props) {
       ref={lockOverscroll}
       className="@container relative flex h-full min-h-0 overflow-y-auto overscroll-none"
     >
-      {arcadeEnabled && !hasChatBackground ? <TerminalGridBackground /> : null}
+      {arcadeEnabled && !hasChatBackground && !covered ? <TerminalGridBackground /> : null}
       {composer ? (
         // Same box as the docked composer (max-w-4xl, p-1.5), so the input
         // keeps its width when the first message docks it. The spacers center

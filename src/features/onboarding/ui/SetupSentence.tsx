@@ -54,7 +54,11 @@ type Place = { at: number; far: number; order: HarnessId[]; agent?: HarnessId; p
 export default function SetupSentence(props: Props) {
   // Settings and changes of active tab must leave the sentence where it was.
   const [place, setPlace] = useState<Place>({ at: 0, far: 0, order: [], picks: parts.map(() => 0) });
-  return props.open ? createPortal(<Screen {...props} place={place} setPlace={setPlace} />, document.body) : null;
+  // An install must finish even if a shortcut opens Settings behind its terminal.
+  const [command, setCommand] = useState<Command>();
+  return props.open || command
+    ? createPortal(<Screen {...props} place={place} setPlace={setPlace} command={command} setCommand={setCommand} />, document.body)
+    : null;
 }
 
 function trapTab(event: KeyboardEvent<HTMLElement>) {
@@ -71,8 +75,10 @@ function trapTab(event: KeyboardEvent<HTMLElement>) {
   }
 }
 
-function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose,
-  onPickProject, onRuntimeModeChange, onFocusComposer }: Props & { place: Place; setPlace: (next: Place) => void }) {
+function Screen({ place, setPlace, command, setCommand, sessionId, cwd, selected, accountId, onChoose,
+  onPickProject, onRuntimeModeChange, onFocusComposer }: Props & {
+  place: Place; setPlace: (next: Place) => void; command?: Command; setCommand: (next?: Command) => void;
+}) {
   const { at, far } = place;
   const part = parts[at];
   const wall = !part;
@@ -81,14 +87,13 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
   const dot = useRef<HTMLButtonElement>(null);
   const [calm, setCalm] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [permission, setPermission] = useState(cachedNotificationPermission);
-  const [command, setCommand] = useState<Command>();
   const [login, setLogin] = useState<{ harness: HarnessId; accountId: string; failed?: boolean }>();
   const [sweep, setSweep] = useState<{ next: number; style: CSSProperties; scale: number }>();
   const phone = useSetupPhones(part?.id === "phone", wall);
   const { machines } = useRemoteMachines(phone.pairing === "open");
   const connectsAll = useConnectsAll();
   const sheet = !!command || phone.pairing === "open";
-  const busy = !!sweep || !!phone.pairing || !!command;
+  const busy = !!sweep || sheet;
   const { installed, missing, checking, failed, check, changed } = useSetupAgents(cwd, sessionId, selected, accountId);
   const looking = checking && !installed.length && !hasProbedHarnessAvailability() && !place.order.length;
   const order = looking ? [] : agentOrder(place.order, installed, missing, selected);
@@ -101,15 +106,18 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
   const options = setupWords({
     agents: order.map(id => agentWord(id, harnessTitle(id), installed.find(item => item.harness === id), isAddedHarness(id), IS_MAC)),
     folder: looksLikeProject(cwd) ? basename(cwd) : null, mac: IS_MAC,
-    permission, enabled: loadNotificationsEnabled(), phones: phone.phones?.phones, relay: phone.relay,
+    permission, enabled: loadNotificationsEnabled(), phones: phone.phones, relay: phone.relay,
   });
   const picks = [Math.max(0, order.indexOf(agent)), ...place.picks.slice(1)];
   const words = options.map((list, i) => list[picks[i]]);
   const word = words[at];
+  const starting = at === 4 && phone.pairing === "starting";
+  const phoneFailed = at === 4 && word?.action === "Pair" && !!phone.error;
   const many = !wall && options[at].length > 1;
   const later = word && (!!word.action || word.disabled) && !looking && word.action !== "Later";
   const line = at === 0 && waiting ? "Finish in your browser. Clupiler never sees your password."
-    : at === 0 && loginFailed ? "Sign-in failed. Try again." : word?.line;
+    : at === 0 && loginFailed ? "Sign-in failed. Try again."
+    : phoneFailed ? `Pairing didn't start. ${phone.error}` : word?.line;
   const ready = words.every(item => fill[item.state] === 1);
 
   useLayoutEffect(() => {
@@ -160,7 +168,7 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
   }, [at, sheet]);
 
   const show = (next: number) => {
-    setPlace({ ...place, at: next, far: Math.max(far, next) });
+    setPlace({ ...place, order, agent, at: next, far: Math.max(far, next) });
     setSweep(undefined);
   };
   const go = (next: number, from = dot.current) => {
@@ -183,17 +191,20 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
     return () => clearTimeout(timer);
   }, [sweep]);
 
+  const applyMode = ({ runtimeMode, fullAccess }: ReturnType<typeof setupChoices>) => {
+    if (runtimeMode) onRuntimeModeChange(runtimeMode);
+    if (fullAccess !== undefined) setProjectFullAccess(cwd, fullAccess);
+  };
   const finish = (skipped: boolean) => {
     if (busy) return;
     const dropsFiles = agent && agent !== selected && !harnessSupportsAttachments(agent) &&
       !!document.querySelector(`[data-session-drop="${CSS.escape(sessionId)}"] [data-composer-attachments]`);
     const choice = setupChoices(words, far, skipped, !!dropsFiles);
-    if (choice.runtimeMode) onRuntimeModeChange(choice.runtimeMode);
+    applyMode(choice);
     if (choice.harness) {
       const id = choice.harness;
       onChoose(id, loadProjectProviderSettings(cwd).models?.[id] ?? preferredModelId(id));
     }
-    if (choice.fullAccess !== undefined) setProjectFullAccess(cwd, choice.fullAccess);
     // Release inert before even an unchanged draft asks the composer for focus.
     flushSync(() => endOnboarding(skipped ? "skipped" : "finished"));
     if (choice.prompt) requestAddToChat(choice.prompt, "line", sessionId);
@@ -216,7 +227,7 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
   };
   const advance = () => go(home ? parts.length : at + 1);
   const press = () => {
-    if (busy || word?.disabled || (at === 0 && waiting)) return;
+    if (busy || word?.disabled || (at === 0 && waiting) || starting) return;
     if (wall) return finish(false);
     switch (word.action) {
       case "Set up":
@@ -238,6 +249,8 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
         break;
       case "Pair": void phone.pair(); break;
       default:
+        // A paired phone can start work before the last step, so this can't wait for it.
+        if (at === 2) applyMode(setupChoices(words, 3, true, false));
         if (at === 3 && picks[3] === 1) saveNotificationsEnabled(false);
         advance();
     }
@@ -299,7 +312,7 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
               aria-valuenow={many ? picks[at] + 1 : undefined} aria-valuetext={many ? word.name + ". " + line : undefined} />
             <div className="foot said">
               {part.tail && <b>{part.tail}</b>}
-              <p aria-live="polite" role={at === 0 && loginFailed ? "alert" : undefined}>
+              <p aria-live="polite" role={phoneFailed || (at === 0 && loginFailed) ? "alert" : undefined}>
                 {at === 3 && !picks[3] && permission === "denied"
                   ? <button onClick={() => void openNotificationSettings().catch(() => {})}>{line}</button> : line}
               </p>
@@ -307,9 +320,9 @@ function Screen({ place, setPlace, sessionId, cwd, selected, accountId, onChoose
             </div>
           </>}
           <button ref={dot} data-setup-go onClick={press} disabled={word?.disabled}
-            aria-disabled={at === 0 && waiting || undefined}
+            aria-disabled={at === 0 && waiting || starting || undefined}
             className={`dot${!wall && !word.action && !word.disabled ? " next" : ""}${home || at === 5 ? " last" : ""}`}>
-            {wall ? "Start" : at === 0 && waiting ? "Waiting…" : buttonLabel(word, home)}
+            {wall ? "Start" : at === 0 && waiting ? "Waiting…" : starting ? "Connecting…" : buttonLabel(word, home)}
           </button>
           {sweep && <div className="hole" style={sweep.style} />}
         </div>
