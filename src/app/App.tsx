@@ -1033,6 +1033,7 @@ import {
   type Automation,
   type AutomationRun,
 } from "../features/automations/model/automations";
+import { saveAutomationRunResult } from "../features/automations/model/automationRunResult";
 import { useQuickComposerLaunches } from "../features/quick-composer/hooks/useQuickComposerLaunches";
 import type { QuickLaunch } from "../features/quick-composer/model/quickComposer";
 import { claimInboxAutomationRuns } from "../features/automations/model/automationEvents";
@@ -11409,18 +11410,37 @@ function Workspace({
                 : outcome.status === "cancelled"
                   ? "cancelled"
                   : "failed";
-            void updateAutomationRun(run.id, status, {
-              sessionId: session.id,
-              ...(outcome.error ? { error: outcome.error } : {}),
-            })
-              .catch(() => undefined)
-              .finally(releaseReservation);
+            void saveAutomationRunResult(
+              run.id,
+              status,
+              {
+                sessionId: session.id,
+                ...(outcome.error ? { error: outcome.error } : {}),
+              },
+              {
+                show: (text) => {
+                  console.warn(text);
+                  enqueueHarnessEvent(session.id, { type: "status", text });
+                  flushHarnessEvents();
+                },
+              },
+            ).finally(releaseReservation);
           },
         });
       } catch (reason: unknown) {
-        await updateAutomationRun(run.id, "failed", {
-          error: reason instanceof Error ? reason.message : String(reason),
-        }).catch(() => undefined);
+        await saveAutomationRunResult(
+          run.id,
+          "failed",
+          { error: reason instanceof Error ? reason.message : String(reason) },
+          {
+            show: (text) => {
+              console.warn(text);
+              if (!reservationId) return;
+              enqueueHarnessEvent(reservationId, { type: "status", text });
+              flushHarnessEvents();
+            },
+          },
+        );
         throw reason;
       } finally {
         if (!releaseAfterSettle) releaseReservation();

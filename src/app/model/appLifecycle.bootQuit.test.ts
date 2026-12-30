@@ -42,6 +42,10 @@ vi.mock("../../integrations/harness/core/child", () => ({
 async function quitDuringStartUp() {
   vi.resetModules();
   const store = await import("../../features/sessions/data/sessionStore");
+  // One mocked store serves every test, so a save made to fail must not leak on.
+  vi.mocked(store.upsertSession).mockReset().mockResolvedValue(null);
+  vi.mocked(store.saveWorkspaceSnapshot).mockReset().mockResolvedValue(undefined);
+  vi.mocked(store.replaceInFlightSessions).mockReset().mockResolvedValue(undefined);
   const sessions = ["a1", "a2", "a3"].map((id) => ({
     ...newSession("cursor", "/alpha"),
     id,
@@ -99,6 +103,16 @@ describe("quitting while start-up is still restoring chats", () => {
     expect(await handleQuitRequested()).toBe(false);
     expect(savesOf("a1")).toBe(2);
     expect([savesOf("a2"), savesOf("a3")]).toEqual([1, 1]);
+    // The rest is still saved, in case the app is closed anyway.
+    expect(store.saveWorkspaceSnapshot).toHaveBeenCalledTimes(1);
+    expect(store.replaceInFlightSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("still saves the list of interrupted chats when the open tabs cannot be saved", async () => {
+    const { store, handleQuitRequested } = await quitDuringStartUp();
+    vi.mocked(store.saveWorkspaceSnapshot).mockRejectedValue(new Error("disk full"));
+    expect(await handleQuitRequested()).toBe(false);
+    expect(store.replaceInFlightSessions).toHaveBeenCalledTimes(1);
   });
 
   it("lets the quit go on when the open tabs save on the second try", async () => {

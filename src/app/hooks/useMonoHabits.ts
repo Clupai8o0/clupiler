@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { retryOnce } from "../../shared/lib/retryOnce";
 import { CLIENT_HARNESSES, clientHarnessNames } from "../../features/orchestration/model/modelRoles";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
@@ -160,26 +161,24 @@ async function watchRun(
   return settled;
 }
 
-/** An approval that couldn't be withdrawn must not prevent session removal. */
-async function removeRun(host: MonoHabitHost, runId: string) {
-  const errors: string[] = [];
+/** Report both failures, but only a failed removal can keep a run alive. */
+async function removeRun(
+  host: MonoHabitHost,
+  runId: string,
+  fail: (error: unknown) => void,
+): Promise<boolean> {
   try {
     host.endApprovals(runId);
   } catch (error) {
-    errors.push(errorText(error));
+    fail(error);
   }
   try {
-    await host.remove(runId);
+    await retryOnce(() => host.remove(runId));
+    return true;
   } catch (error) {
-    errors.push(errorText(error));
-    // Retry once if it is still in the app, but record the cleanup failure.
-    try {
-      if (host.sessions().some((s) => s.id === runId)) await host.remove(runId);
-    } catch (error) {
-      errors.push(errorText(error));
-    }
+    fail(`The run ended, but its hidden chat could not be removed: ${errorText(error)}`);
+    return false;
   }
-  if (errors.length) throw new Error(errors.join("\n"));
 }
 
 /**
@@ -200,6 +199,20 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
     let running = false;
     // A check asked for mid-run happens as soon as that run ends.
     let checkAgain = false;
+    const ownsSchedule = () => !stopped && (window as OwnedWindow)[OWNER] === owner;
+    const held = new Map<string, { monoId: string; habitId: string }>();
+    const stillOpen = (runId: string) => hostRef.current.sessions().some((s) => s.id === runId);
+    const releaseHeld = (runId: string) => {
+      const entry = held.get(runId);
+      if (!entry) return;
+      held.delete(runId);
+      clearHabitRun(runId);
+      setHabitRunning(entry.habitId, undefined, entry.monoId);
+    };
+    const stop = () => {
+      stopped = true;
+      for (const runId of held.keys()) releaseHeld(runId);
+    };
 
     const runHabit = async (
       monoId: string,
@@ -232,11 +245,9 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       const now = Date.now();
       // Claim after preparation, from the latest definition. A queued habit
       // may have been removed, paused, rescheduled or claimed in another window.
-      const ownsSchedule = () => !stopped && (window as OwnedWindow)[OWNER] === owner;
       const habit = await claimHabit(monoId, habitId, now, ownsSchedule);
       if (!habit) return;
       let runId: string | undefined;
-      let added = false;
       let result: { kind: HabitOutcome; report?: string; error?: string } = { kind: "quiet" };
       const fail = (error: unknown) => {
         const message = errorText(error);
@@ -264,7 +275,6 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
         runId = run.id;
         markHabitRun(runId, monoId);
         host.add(run);
-        added = true;
         if (clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
           const message = `This client habit requires ${clientHarnessNames("or")}.`;
           throw new Error(policyError ? `${message} ${policyError}` : message);
@@ -301,16 +311,7 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       }
       // Deliver the reply and session links first. A cleanup failure still
       // belongs in history, but mustn't hide an earlier failure.
-      if (runId) {
-        try {
-          if (added || host.sessions().some((s) => s.id === runId))
-            await removeRun(host, runId);
-        } catch (error) {
-          fail(error);
-        } finally {
-          clearHabitRun(runId);
-        }
-      }
+      const removed = !runId || await removeRun(host, runId, fail);
       const saveResult = (retry = false) =>
         updateHabits(monoId, (habits) => ({
           habits: habits.map((entry) =>
@@ -325,13 +326,18 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
         // arrived while we waited. Retry the result while still marked active.
         await saveResult().catch(() => saveResult(true));
       } finally {
-        setHabitRunning(habit.id, undefined, monoId);
+        // A later tick may release the hold, so only hand it over after saving.
+        if (runId && !removed && ownsSchedule() && stillOpen(runId)) {
+          held.set(runId, { monoId, habitId: habit.id });
+        } else {
+          if (runId) clearHabitRun(runId);
+          setHabitRunning(habit.id, undefined, monoId);
+        }
       }
     };
 
     const tick = async () => {
-      if ((window as OwnedWindow)[OWNER] !== owner) stopped = true;
-      if (stopped) return;
+      if (!ownsSchedule()) return stop();
       if (running) {
         checkAgain = true;
         return;
@@ -339,6 +345,16 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       running = true;
       checkAgain = false;
       try {
+        // Try each held chat once before deciding which habits are free to run.
+        for (const runId of [...held.keys()]) {
+          if (!ownsSchedule()) return stop();
+          try {
+            await hostRef.current.remove(runId);
+          } catch {
+            if (stillOpen(runId)) continue;
+          }
+          releaseHeld(runId);
+        }
         for (const { id, sessionId } of listMonos()) {
           if (stopped) return;
           // Operator setup also saves a chat, even before the first turn.
@@ -396,7 +412,7 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
     const timer = window.setInterval(() => void tick(), TICK_MS);
     const stopChecks = subscribeCheckHabitsNow(() => void tick());
     return () => {
-      stopped = true;
+      stop();
       window.clearInterval(timer);
       stopChecks();
       if ((window as OwnedWindow)[OWNER] === owner)
