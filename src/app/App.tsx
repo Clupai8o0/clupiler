@@ -616,10 +616,10 @@ import { isEditTool } from "../integrations/harness/core/preview";
 import { withoutStaleEffort } from "../integrations/harness/providers/codex/accountModels";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import {
+  askEachOnce,
   blockingChatIds,
   chatsToAsk,
   commitRequest,
-  countAccepted,
   nameBlockingChats,
   nameRewindBlockers,
 } from "../features/sessions/model/rewindBlocked";
@@ -10836,13 +10836,14 @@ function Workspace({
     },
     [submitSession],
   );
+  const pendingCommitAsks = useRef(new Set<string>());
   const onAskChatsToCommit = useCallback(
     (action: "merge" | "rewind", chatIds: string[]) => {
       // A blocking chat may have closed or started a new turn since the refusal.
-      return countAccepted(
-        getChatsToAsk(chatIds).map((id) =>
-          submitSession(id, commitRequest(action)),
-        ),
+      return askEachOnce(
+        getChatsToAsk(chatIds),
+        pendingCommitAsks.current,
+        (id) => submitSession(id, commitRequest(action)),
       );
     },
     [getChatsToAsk, submitSession],

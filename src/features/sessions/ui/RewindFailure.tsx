@@ -22,7 +22,9 @@ export function RewindFailure({
     );
   }
   const ids =
-    error instanceof BlockedByChats ? getChatsToAsk?.(error.chatIds) : undefined;
+    error instanceof BlockedByChats
+      ? getChatsToAsk?.(error.chatIds)
+      : undefined;
   return (
     <div>
       <p

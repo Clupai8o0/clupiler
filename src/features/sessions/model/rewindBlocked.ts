@@ -62,6 +62,33 @@ export function countAccepted(
   ).then(count);
 }
 
+/**
+ * Send a request to each chat and count the ones that took it. A chat whose
+ * send has not answered yet still looks idle, so `pending` keeps a second
+ * panel from asking it again meanwhile.
+ */
+export function askEachOnce(
+  ids: string[],
+  pending: Set<string>,
+  send: (id: string) => boolean | Promise<boolean>,
+): number | Promise<number> {
+  return countAccepted(
+    ids
+      .filter((id) => !pending.has(id))
+      .map((id) => {
+        const accepted = send(id);
+        if (typeof accepted === "boolean") {
+          return accepted;
+        }
+        pending.add(id);
+        const release = () => {
+          pending.delete(id);
+        };
+        return accepted.finally(release);
+      }),
+  );
+}
+
 /** Replace the checkpoint store's trailing session IDs with current chat titles. */
 export function nameBlockingChats(
   text: string,

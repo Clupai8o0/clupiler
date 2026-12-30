@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  askEachOnce,
   BlockedByChats,
   blockingChatIds,
   chatsToAsk,
@@ -129,24 +130,25 @@ describe("nameRewindBlockers", () => {
   });
 
   it("falls back to an untitled chat's placeholder, never an id", () => {
-    const message = nameRewindBlockers(
-      refusal.replace("s1,s2", "s3"),
-      (id) => (id === "s3" ? "  " : undefined),
+    const message = nameRewindBlockers(refusal.replace("s1,s2", "s3"), (id) =>
+      id === "s3" ? "  " : undefined,
     ).message;
     expect(message).toContain('Working here: "Untitled chat".');
     expect(message).not.toContain("s3");
   });
 
   it("leaves every other failure as it is", () => {
-    const other = new Error("Cannot rewind while this chat has an active turn.");
+    const other = new Error(
+      "Cannot rewind while this chat has an active turn.",
+    );
     expect(nameRewindBlockers(other, titleOf)).toBe(other);
     expect(nameRewindBlockers("plain failure", titleOf).message).toBe(
       "plain failure",
     );
     // A marker in the middle of a message is not the store's refusal.
-    expect(
-      nameRewindBlockers("odd [chats:s1] text", titleOf).message,
-    ).toBe("odd [chats:s1] text");
+    expect(nameRewindBlockers("odd [chats:s1] text", titleOf).message).toBe(
+      "odd [chats:s1] text",
+    );
   });
 });
 
@@ -165,5 +167,38 @@ describe("countAccepted", () => {
     ]);
     expect(counted).toBeInstanceOf(Promise);
     expect(await counted).toBe(2);
+  });
+});
+
+describe("askEachOnce", () => {
+  it("sends to each chat and counts the ones that took it", () => {
+    const send = vi.fn((id: string) => id !== "b");
+    expect(askEachOnce(["a", "b", "c"], new Set(), send)).toBe(2);
+    expect(send.mock.calls.map(([id]) => id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not ask a chat again while its first request is still being sent", async () => {
+    const pending = new Set<string>();
+    let settle!: (accepted: boolean) => void;
+    const send = vi.fn(
+      (): boolean | Promise<boolean> =>
+        new Promise<boolean>((resolve) => (settle = resolve)),
+    );
+    const first = askEachOnce(["a"], pending, send);
+    // A second panel asks the same chat before the first send has answered.
+    expect(askEachOnce(["a"], pending, send)).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+    settle(true);
+    expect(await first).toBe(1);
+    expect(pending.size).toBe(0);
+  });
+
+  it("frees the chat when the send fails", async () => {
+    const pending = new Set<string>();
+    const first = askEachOnce(["a"], pending, () =>
+      Promise.reject(new Error("offline")),
+    );
+    expect(await first).toBe(0);
+    expect(pending.size).toBe(0);
   });
 });

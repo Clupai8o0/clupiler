@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Check, GitMerge } from "../../../shared/ui/icons";
 import { AskChatsToCommit } from "../../sessions/ui/AskChatsToCommit";
 import {
