@@ -58,13 +58,13 @@ The hand-built agents stay as they are. They do more (plan usage, continue at a 
 
 Done when:
 
-- [ ] Key pasted, model picked and a reply received, with no terminal
-- [ ] Key removed: its models leave the menu
-- [ ] A made-up endpoint and a real Ollama model each finish a turn that edits a file
-- [ ] The key is in no log, crash report, sync file or phone message of ours. Today's masking knows only the engine's own
+- [x] Key pasted, model picked and a reply received, with no terminal
+- [x] Key removed: its models leave the menu
+- [x] A made-up endpoint and a real Ollama model each finish a turn that edits a file
+- [x] The key is in no log, crash report, sync file or phone message of ours. Today's masking knows only the engine's own
       secrets, so keys added through OpenCode need it too
-- [ ] In a client project, the engine refuses OpenCode for a chat a person starts
-- [ ] All of it on OpenCode 1 and OpenCode 2
+- [x] In a client project, the engine refuses OpenCode for a chat a person starts
+- [x] All of it on OpenCode 1 and OpenCode 2
 
 ### 2. Open the agent list (no visible change)
 
@@ -74,10 +74,10 @@ Done when:
 
 Done when:
 
-- [ ] A fake agent no code names runs a chat in the window and in the engine, and shows on both phones
-- [ ] An older desktop, phone or engine keeps working and leaves the new agent out. Today a desktop refuses a whole engine
+- [x] A fake agent no code names runs a chat in the window and in the engine, and shows on both phones
+- [x] An older desktop, phone or engine keeps working and leaves the new agent out. Today a desktop refuses a whole engine
       that lists one unknown agent, so new agents go in a separate field
-- [ ] Saved chats of the 11 agents open unchanged
+- [x] Saved chats of the 11 agents open unchanged
 
 ### 3. Any agent
 
@@ -86,10 +86,12 @@ Done when:
 
 Done when:
 
-- [ ] One test set passes against fake agents with parts missing: no models, no modes, no resume, signed out,
+- [x] One test set passes against fake agents with parts missing: no models, no modes, no resume, signed out,
       text request ids (today's client turns them into a broken number), a crash mid-turn
-- [ ] Three real agents we never coded for finish a chat with an approval, a stop and a resume
-- [ ] An agent whose protocol version we don't know gets a plain message, not a hang
+- [x] Three real agents we never coded for finish a chat with an approval, a stop and a resume
+- [x] An agent whose protocol version we don't know gets a plain message, not a hang
+- [x] After Remove or Change, the next message never reaches the old command, in the window and in the engine
+- [x] A built-in agent can hand work to an added one, and gets the result back
 
 ### 4. Release pass
 

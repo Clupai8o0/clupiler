@@ -80,7 +80,7 @@ describe.skipIf(!list)("agents nobody wrote code for", () => {
   it.each(listed.filter((agent) => agent.signedOut))("$name says it is signed out", async (agent) => {
     const work = await approve(agent);
     await expect(discoverAcpModels(agent.id, work)).rejects.toThrow(
-      agent.name + " is signed out. Sign in under Settings → More agents and try again.");
+      agent.name + " is signed out. Sign in to it on the computer it runs on and try again.");
   }, 240_000);
 
   describe.each(listed.filter((agent) => !agent.signedOut))("$name", (agent) => {
