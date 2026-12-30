@@ -48,3 +48,56 @@ fn a_commit_of_just_the_contents_does_not_settle_the_executable_bit() {
     f.write("run.sh", "#!/bin/sh\necho latest\n");
     assert_eq!(f.store.check_shared_merge("mine", &f.repo).unwrap(), None);
 }
+
+#[test]
+fn an_earlier_commit_does_not_settle_the_same_contents_written_again_later() {
+    let f = Fixture::new();
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    f.write("b.txt", "theirs\n");
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "their work"]).unwrap();
+    f.write("b.txt", "replaced\n");
+    run_git(&f.repo, &["commit", "-am", "replaced"]).unwrap();
+
+    // The other chat puts its version back and leaves it unsaved. The commit
+    // from before this turn says nothing about it.
+    f.store.begin_turn("other", f.cwd(), "two").unwrap();
+    f.write("b.txt", "theirs\n");
+    f.store.finish_turn("other", f.cwd(), "two").unwrap();
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+
+    // Committing it now does settle it, whatever is written afterwards.
+    run_git(&f.repo, &["commit", "-am", "theirs again"]).unwrap();
+    f.write("b.txt", "replaced once more\n");
+    run_git(&f.repo, &["commit", "-am", "replaced once more"]).unwrap();
+    f.write("b.txt", "mine\n");
+    assert_eq!(f.store.check_shared_merge("mine", &f.repo).unwrap(), None);
+}
+
+#[test]
+fn a_turn_whose_starting_commit_is_gone_blocks_instead_of_failing() {
+    let f = Fixture::new();
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    f.write("b.txt", "their draft\n");
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+
+    // A rebase and a cleanup can remove the commit the turn started on.
+    let path = f.dir.join("checkpoints/other/turns/one.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["turn"]["head"] = "1234567890123456789012345678901234567890".into();
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+}

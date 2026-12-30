@@ -28,7 +28,8 @@ struct OtherTurn {
 struct NetChange {
     before: Option<Blob>,
     after: Option<Blob>,
-    first_head: Option<String>,
+    /// The branch tip when the turn that left `after` began.
+    head: Option<String>,
 }
 
 pub(super) fn modified_ms(path: &Path) -> Result<u64, String> {
@@ -73,15 +74,19 @@ fn relative_to(root: &Path, cwd: &Path, path: &str) -> Option<String> {
 
 // Merge looks back through the whole chat. A later commit may already have
 // replaced its result. Only count a commit that put this blob at this path:
-// --find-object also matches a commit that merely removed the blob.
-fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> Result<bool, String> {
-    let (Some(start), Some(blob)) = (&change.first_head, &change.after) else {
-        return Ok(false);
+// --find-object also matches a commit that merely removed the blob. Only
+// commits made since the chat last changed the path count: an older commit of
+// the same contents says nothing about what it wrote afterwards.
+fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bool {
+    let (Some(start), Some(blob)) = (&change.head, &change.after) else {
+        return false;
     };
     if start == tip {
-        return Ok(false);
+        return false;
     }
-    let raw = run_git(
+    // The starting commit can be gone after a rebase and a cleanup. Then
+    // nothing shows the result was committed, so it still blocks.
+    let Ok(raw) = run_git(
         root,
         &[
             "log",
@@ -99,7 +104,9 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> Re
             "--",
             path,
         ],
-    )?;
+    ) else {
+        return false;
+    };
     // With renames off, each raw header is followed by exactly one path.
     // A pathspec also matches children if this used to be a directory.
     let mut records = raw.split(|b| *b == 0);
@@ -109,10 +116,10 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> Re
             && fields.nth(1) == Some(blob.mode.as_bytes())
             && fields.nth(1) == Some(blob.oid.as_bytes())
         {
-            return Ok(true);
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 impl CheckpointStore {
@@ -334,11 +341,13 @@ impl CheckpointStore {
                         entry.insert(NetChange {
                             before: change.before,
                             after: change.after,
-                            first_head: turn.head.clone(),
+                            head: turn.head.clone(),
                         });
                     }
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        entry.get_mut().after = change.after;
+                        let net = entry.get_mut();
+                        net.after = change.after;
+                        net.head = turn.head.clone();
                     }
                 }
             }
@@ -359,7 +368,7 @@ impl CheckpointStore {
                 || now == before
                 || committed.get(path) == Some(after)
                 || (matches!(boundary, Boundary::Merge)
-                    && committed_since(root, path, change, target)?)
+                    && committed_since(root, path, change, target))
             {
                 continue;
             }
