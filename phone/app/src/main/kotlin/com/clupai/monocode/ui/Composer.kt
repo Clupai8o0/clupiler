@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.model.sessionEffort
@@ -92,6 +93,7 @@ internal fun Composer(
     draft: ChatDraft,
     modifier: Modifier = Modifier,
     sent: () -> Unit,
+    agents: List<HostAgent> = emptyList(),
 )
 {
     val unsent by model.unsent.collectAsState()
@@ -165,7 +167,7 @@ internal fun Composer(
                             Text("Message", color = Mono.TextFaint, maxLines = 1)
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                                 session?.meta?.let {
-                                    RunsOn(it, model.modelDisplayName(chat.projectId, it.harness, it.model))
+                                    RunsOn(it, model.modelDisplayName(chat.projectId, it.harness, it.model), agents)
                                 }
                             }
                         }
@@ -222,23 +224,23 @@ private fun Action(
 
 /** What the chat runs on. Leaves the effort out when there is no room, then the name. */
 @Composable
-private fun RunsOn(meta: SessionMeta, name: String)
+private fun RunsOn(meta: SessionMeta, name: String, agents: List<HostAgent> = emptyList())
 {
     if (name.isBlank()) {
         return
     }
     FirstThatFits {
-        sessionEffort(meta.modelSettings)?.let { RunsOnLabel(meta.harness, "$name · ${effortName(it)}") }
-        RunsOnLabel(meta.harness, name)
-        HarnessIcon(meta.harness, 16.dp)
+        sessionEffort(meta.modelSettings)?.let { RunsOnLabel(meta.harness, "$name · ${effortName(it)}", agents) }
+        RunsOnLabel(meta.harness, name, agents)
+        HarnessIcon(meta.harness, 16.dp, agents = agents)
     }
 }
 
 @Composable
-private fun RunsOnLabel(harness: String, text: String)
+private fun RunsOnLabel(harness: String, text: String, agents: List<HostAgent> = emptyList())
 {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        HarnessIcon(harness, 14.dp)
+        HarnessIcon(harness, 14.dp, agents = agents)
         Text(text, color = Mono.TextMuted, style = Type.Footnote.medium, maxLines = 1, softWrap = false)
     }
 }

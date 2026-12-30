@@ -50,6 +50,7 @@ struct WaitingTray: View {
     @ObservedObject var background: RunningState
     let online: Bool
     let available: CGFloat
+    var agents: [HostAgent] = []
     let act: (String, QueueTap) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
@@ -71,7 +72,7 @@ struct WaitingTray: View {
                 let line = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
                 line {
                     if running {
-                        RunningButton(state: background)
+                        RunningButton(state: background, agents: agents)
                     }
                     if queue.rows.isEmpty {
                         Color.clear.frame(maxWidth: .infinity, maxHeight: 0)

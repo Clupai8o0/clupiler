@@ -1,6 +1,9 @@
 package com.clupai.monocode.model
 
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.ModelCatalog
+import com.clupai.monocode.core.agentName
+import com.clupai.monocode.core.isAddedAgentId
 
 /** Display name from a catalog row, or a tidied id when the catalog is missing. */
 fun modelDisplayName(catalog: ModelCatalog?, harness: String, modelId: String?): String
@@ -65,19 +68,41 @@ private val HARNESS_TITLES = mapOf(
 )
 
 /** Same title rule as the Mac tab strip, then strip Markdown marks for phone rows. */
-fun sessionDisplayTitle(title: String, harness: String): String
+fun sessionDisplayTitle(title: String, harness: String): String = sessionDisplayTitle(title, harness, emptyList())
+
+fun sessionDisplayTitle(title: String, harness: String, agents: List<HostAgent>): String
 {
     // The Mac stores `codex · Title`, with the agent's id in front. A chat bar can open before it knows the agent.
     var text = title.trim()
     val id = harness.ifEmpty {
         HARNESS_TITLES.entries.firstOrNull { (id, name) -> text == id || text == name || text.startsWith("$id · ") }?.key
+            ?: agents.firstOrNull { agent ->
+                text == agent.id || text == agent.name || text.startsWith("${agent.id} · ") ||
+                    text.startsWith("${agent.name} · ")
+            }?.id
     }
     if (id != null) {
-        if (text == id || text == HARNESS_TITLES[id]) {
+        val builtIn = HARNESS_TITLES[id]
+        val added = isAddedAgentId(id)
+        val addedNames = if (added) {
+            listOfNotNull(
+                agents.firstOrNull { it.id == id }?.name?.trim()?.takeIf { it.isNotEmpty() },
+                agentName(id),
+            ).distinct()
+        } else {
+            emptyList()
+        }
+        if (text == id || (builtIn != null && text == builtIn) ||
+            addedNames.any { text.equals(it, ignoreCase = true) }) {
             return "New session"
         }
-        if (text.startsWith("$id · ", ignoreCase = true)) {
-            text = text.drop(id.length + 3)
+        val prefix = when {
+            text.startsWith("$id · ", ignoreCase = true) -> id
+            added -> addedNames.firstOrNull { text.startsWith("$it · ", ignoreCase = true) }
+            else -> null
+        }
+        if (prefix != null) {
+            text = text.drop(prefix.length + 3)
         }
     }
     text = stripMarkdownMarks(text).trim()

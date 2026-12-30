@@ -448,7 +448,10 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     {
         val descriptor = HostJson.decodeFromJsonElement<HostDescriptor>(request(
             "environment.describe",
-            buildJsonObject { put("supportedProviders", HostJson.encodeToJsonElement(PHONE_HARNESSES)) },
+            buildJsonObject {
+                put("supportedProviders", HostJson.encodeToJsonElement(PHONE_HARNESSES))
+                put("addedAgents", true)
+            },
             null,
         ))
         environmentId = descriptor.environmentId

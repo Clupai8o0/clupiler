@@ -1,6 +1,7 @@
 package com.clupai.monocode.model
 
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.HostSession
@@ -196,6 +197,8 @@ data class NewSessionState(
     val draftKey: String = "",
     /** What [PhoneModel.openNewChat] opened it for. */
     val project: FeedProject? = null,
+    /** Added agents this machine remembered, with the names it calls them. */
+    val agents: List<HostAgent> = emptyList(),
 )
 
 /** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */

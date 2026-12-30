@@ -24,6 +24,20 @@ val HARNESS_LABELS: Map<String, String> = mapOf(
     "deepseek" to "DeepSeek",
 )
 
+/** One name for an agent everywhere: built-in label, then the computer's name for it, then the id. */
+fun agentName(harness: String, agents: List<HostAgent> = emptyList()): String
+{
+    HARNESS_LABELS[harness]?.let { return it }
+    agents.firstOrNull { it.id == harness }?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    if (harness.startsWith("acp-")) {
+        val words = harness.removePrefix("acp-").split('-').filter { it.isNotEmpty() }
+        if (words.isNotEmpty()) {
+            return words.joinToString(" ") { word -> word.replaceFirstChar(Char::titlecase) }
+        }
+    }
+    return harness
+}
+
 /** The host's permission modes, safest first. The default is the first. */
 val RUNTIME_MODES: List<String> = listOf("supervised", "auto-accept-edits", "auto", "full-access")
 
@@ -50,12 +64,14 @@ data class NewSessionPick(
 object NewSessionPicker
 {
     /**
-     * Harnesses to offer: those in [providers] (the host's list) that have at least one model in [catalog].
-     * Ids in [PHONE_HARNESSES] come first in that order, then any other ids in [providers] order.
+     * Harnesses to offer: those in [providers] (the host's built-in list) plus the ids in [agents] (the host's added
+     * agents) that have at least one model in [catalog]. Ids in [PHONE_HARNESSES] come first in that order, then any
+     * other ids in that order.
      */
-    fun harnesses(providers: List<String>, catalog: ModelCatalog): List<String>
+    fun harnesses(providers: List<String>, catalog: ModelCatalog, agents: List<HostAgent> = emptyList()): List<String>
     {
-        val offered = providers.filter { !(catalog.models[it].isNullOrEmpty()) }
+        val allowed = (providers + agents.map { it.id }.filter(::isAddedAgentId)).distinct()
+        val offered = allowed.filter { !(catalog.models[it].isNullOrEmpty()) }
         val phone = PHONE_HARNESSES.filter { it in offered }
         val rest = offered.filter { it !in PHONE_HARNESSES }
         return phone + rest
@@ -68,9 +84,14 @@ object NewSessionPicker
      *   that setting id and (for a select or toggle with options) still offers that value; others get the default.
      * - Otherwise: the first offered harness, its first model, every setting at its default, "supervised".
      */
-    fun initial(providers: List<String>, catalog: ModelCatalog, last: NewSessionPick?): NewSessionPick?
+    fun initial(
+        providers: List<String>,
+        catalog: ModelCatalog,
+        last: NewSessionPick?,
+        agents: List<HostAgent> = emptyList(),
+    ): NewSessionPick?
     {
-        val offered = harnesses(providers, catalog)
+        val offered = harnesses(providers, catalog, agents)
         if (offered.isEmpty()) {
             return null
         }

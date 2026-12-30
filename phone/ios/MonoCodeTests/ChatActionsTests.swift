@@ -127,7 +127,7 @@ nonisolated final class ChatActionsTests: XCTestCase {
         let snippet = "A line from the transcript"
         let result = FeedChat(machineId: hit.machineId, machine: hit.machine, project: hit.project, row: hit.row,
                               finished: hit.finished, offline: hit.offline, answering: false,
-                              canChange: hit.canChange, match: snippet)
+                              canChange: hit.canChange, match: snippet, agents: hit.agents)
         XCTAssertEqual(FeedChatRow(chat: result, now: .now, showsProject: true, open: {}).line, snippet)
         model.searchChats(query: "nothing like this in the demo")
         XCTAssertTrue(model.search.value.chats.isEmpty)
@@ -141,7 +141,7 @@ nonisolated final class ChatActionsTests: XCTestCase {
         let chat = menu.chat
         let readOnly = FeedChat(machineId: chat.machineId, machine: chat.machine, project: chat.project,
                                 row: chat.row, finished: false, offline: false, answering: false,
-                                canChange: false, match: nil)
+                                canChange: false, match: nil, agents: [])
         XCTAssertNil(ChatMenuItems(readOnly, edits: menu.edits))
     }
 }

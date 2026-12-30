@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.NewSessionPicker
@@ -67,9 +68,9 @@ import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.ui.Type.semibold
 
 /** "Opus 5.5 · High" */
-internal fun modelTitle(pick: NewSessionPick, catalog: ModelCatalog): String
+internal fun modelTitle(pick: NewSessionPick, catalog: ModelCatalog, agents: List<HostAgent> = emptyList()): String
 {
-    val model = NewSessionPicker.model(pick, catalog) ?: return agentName(pick.harness)
+    val model = NewSessionPicker.model(pick, catalog) ?: return agentName(pick.harness, agents)
     val setting = NewSessionPicker.effortSetting(model)
     val value = setting?.let { pick.modelSettings[it.id] } ?: return model.name
     val effort = setting.options.firstOrNull { it.value == value }?.label ?: effortName(value)
@@ -237,9 +238,9 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                     val pick = state.pick
                     val catalog = state.catalog
                     if (pick != null && catalog != null) {
-                        val title = modelTitle(pick, catalog)
+                        val title = modelTitle(pick, catalog, state.agents)
                         Chip(title, "Model: $title", "new-chat-model", !state.starting, { pickingModel = true }) {
-                            HarnessIcon(pick.harness, 18.dp)
+                            HarnessIcon(pick.harness, 18.dp, agents = state.agents)
                         }
                         // In sight before the first message goes: the last choice comes back by itself, full access too.
                         val mode = pick.runtimeMode
@@ -275,7 +276,7 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
     val pick = state.pick
     val catalog = state.catalog
     if (pickingModel && pick != null && catalog != null) {
-        ModelSheet(model, catalog, state.harnesses, pick) { pickingModel = false }
+        ModelSheet(model, catalog, state.harnesses, pick, agents = state.agents) { pickingModel = false }
     }
 }
 

@@ -95,7 +95,7 @@ class MessageQueueTest
 
     @Test fun onlyAnAgentThatCanTakeItNowOffersToSendTheFirstWhileWorking()
     {
-        for (agent in listOf("grok", "devin", "fx", "antigravity", "deepseek")) {
+        for (agent in listOf("grok", "devin", "fx", "antigravity", "deepseek", "acp-kimi-code")) {
             val rows = queuedRows(messages, agent, working = true, editable = false)
             assertFalse(rows.first().send)
             assertTrue(rows.last().send)

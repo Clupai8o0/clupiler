@@ -1,9 +1,9 @@
 import MonoCore
 
 enum DisplayNames {
-    nonisolated static func sessionTitle(_ title: String, harness: String) -> String
+    nonisolated static func sessionTitle(_ title: String, harness: String, agents: [HostAgent] = []) -> String
     {
-        ModelDisplayKt.sessionDisplayTitle(title: title, harness: harness)
+        ModelDisplayKt.sessionDisplayTitle(title: title, harness: harness, agents: agents)
     }
 
     static func modelName(model: any PhoneModel, projectId: String, harness: String, modelId: String?) -> String
@@ -11,8 +11,8 @@ enum DisplayNames {
         model.modelDisplayName(projectId: projectId, harness: harness, modelId: modelId)
     }
 
-    static func agent(_ harness: String) -> String
+    static func agent(_ harness: String, agents: [HostAgent] = []) -> String
     {
-        NewSessionKt.HARNESS_LABELS[harness] ?? harness
+        NewSessionKt.agentName(harness: harness, agents: agents)
     }
 }

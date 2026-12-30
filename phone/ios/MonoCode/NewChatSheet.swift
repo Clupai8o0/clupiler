@@ -55,7 +55,7 @@ struct NewChatSheet: View {
         .task { for await value in files.state { attachments = value } }
         .sheet(isPresented: $pickingModel) {
             if let catalog = state.catalog, let pick = state.pick {
-                ModelSheet(model: app.model, catalog: catalog, harnesses: state.harnesses, pick: pick)
+                ModelSheet(model: app.model, catalog: catalog, harnesses: state.harnesses, agents: state.agents, pick: pick)
             }
         }
         .onChange(of: app.newSession, initial: true) { _, next in
@@ -135,7 +135,7 @@ struct NewChatSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: "No agent on \(state.project?.machine ?? "this machine") is ready.")
                     .font(.subheadline)
-                AgentErrors(catalog: catalog, offered: [])
+                AgentErrors(catalog: catalog, offered: [], agents: state.agents)
             }
         }
     }
@@ -198,7 +198,9 @@ struct NewChatSheet: View {
         if let pick = state.pick, let catalog = state.catalog {
             let title = modelTitle(pick, catalog)
             Button { pickingModel = true } label: {
-                Chip(title: title) { HarnessIcon(harness: pick.harness, size: 18) }
+                Chip(title: title) {
+                    HarnessIcon(harness: pick.harness, name: DisplayNames.agent(pick.harness, agents: state.agents), size: 18)
+                }
             }
             .buttonStyle(ChatButtonStyle())
             .accessibilityLabel("Model: \(title)")
@@ -259,7 +261,9 @@ struct NewChatSheet: View {
     private func modelTitle(_ pick: NewSessionPick, _ catalog: ModelCatalog) -> String
     {
         let picker = NewSessionPicker.shared
-        guard let model = picker.model(pick: pick, catalog: catalog) else { return DisplayNames.agent(pick.harness) }
+        guard let model = picker.model(pick: pick, catalog: catalog) else {
+            return DisplayNames.agent(pick.harness, agents: state.agents)
+        }
         guard let setting = picker.effortSetting(model: model), let value = pick.modelSettings[setting.id] else {
             return model.name
         }

@@ -124,6 +124,7 @@ class ChatsFirstTest
         @Volatile var holdIcon: CountDownLatch? = null
         @Volatile var rights = setOf("chat")
         @Volatile var capabilities = listOf("chats.list", "chats.search", "sessions.update")
+        @Volatile var agents = ""
         @Volatile var holdList: CountDownLatch? = null
         @Volatile var updateAnswer = result("""{"ok":true}""")
         @Volatile var summaries: List<SessionSummary>? = null
@@ -145,9 +146,11 @@ class ChatsFirstTest
                         return MockResponse().setResponseCode(401)
                     }
                     val answer = when (method) {
-                        "environment.describe" ->
-                            result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name")
-                                .replace("[\"sessions\"]", HostJson.encodeToString(capabilities)))
+                        "environment.describe" -> result(DESCRIPTOR.replace("Mac.local", name)
+                            .replace("env-1", "env-$name")
+                            .replace("[\"sessions\"]", HostJson.encodeToString(capabilities))
+                            .replace("\"capabilities\":", (if (agents.isEmpty()) "" else "\"agents\":$agents,") +
+                                "\"capabilities\":"))
                         "chats.list" -> result(HostJson.encodeToString(ChatsAnswer(
                             "boot-1", revision,
                             if (empty) emptyList() else listOf(HostProject(project, "/$name", title, look = look)),
@@ -1402,4 +1405,24 @@ class ChatsFirstTest
         assertNull(phone.newSession.value)
         assertEquals("Add a project on your computer first.", phone.notice.value)
     }
+    @Test fun addedAgentNamesStayWithTheirMachineWhenTheListOpensOffline() = withTwo { phone, first, second ->
+        first.agents = """[{"id":"acp-kimi-code","name":"First Name"}]"""
+        second.agents = """[{"id":"acp-kimi-code","name":"Second Name"}]"""
+        openSheet(phone, project(phone, second.name))
+        awaitIo { first.asked.any { it.first == "environment.describe" } && second.asked.any { it.first == "environment.describe" } }
+        openSheet(phone, project(phone, first.name))
+        awaitIo { second.asked.count { it.first == "environment.describe" } > 1 }
+        assertTrue(first.agents.isNotEmpty())
+        pauseAndWait(phone)
+        first.down = true
+        second.down = true
+        val offline = model()
+        offline.resume()
+        awaitIo { offline.feed.value.projects.size == 2 && offline.feed.value.chats.isNotEmpty() }
+        assertEquals("First Name", chat(offline, "a1")!!.agents.single().name)
+        assertEquals("Second Name", chat(offline, "b2")!!.agents.single().name)
+        pauseAndWait(offline)
+    }
+
+
 }

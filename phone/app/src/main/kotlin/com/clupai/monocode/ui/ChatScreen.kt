@@ -109,6 +109,8 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val model = ui.model
     val session = rememberSession(model, chat)
     val link by model.link.collectAsState()
+    val host by model.host.collectAsState()
+    val agents = host?.agents.orEmpty()
     val projects by model.projects.collectAsState()
     val machines by model.machines.collectAsState()
     val feed by model.feed.collectAsState()
@@ -174,7 +176,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     ChatPage(ui, chat, machine?.id, place, queue, jobs.isNotEmpty(), draft, everything, online, readOnly,
         sent) { composer, showFiles ->
         PageBar(
-            title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
+            title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty(), agents),
             onBack = ui::back,
             subtitle = listOfNotNull(project?.displayName, project?.machine?.name ?: hostName).joinToString(" · "),
             running = working && away == null,
@@ -252,7 +254,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                     .panel(Mono.ComposerShape),
             ) {
                 key(machine?.id, chat.sessionId) {
-                    WaitingTray(ui, queue, jobs, draft, online, limit)
+                    WaitingTray(ui, queue, jobs, draft, online, limit, agents)
                 }
                 Composer(
                     model = model,
@@ -262,6 +264,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                     draft = draft,
                     modifier = composer,
                     sent = sent,
+                    agents = agents,
                 )
             }
         }

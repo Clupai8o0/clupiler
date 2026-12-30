@@ -7,11 +7,14 @@ import kotlin.native.ObjCName
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -37,12 +40,50 @@ val HostJson = Json {
 @Serializable
 data class HostBoot(val bootId: String, val startedAt: Long = 0)
 
+/** One agent someone added on a computer, e.g. `{id:"acp-kimi-code", name:"Kimi Code"}`. */
+@Serializable
+data class HostAgent(val id: String, val name: String = "")
+
+private val ADDED_AGENT_ID = Regex("^acp-[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$")
+
+fun isAddedAgentId(value: String): Boolean = ADDED_AGENT_ID.matches(value)
+
+/** Keeps only readable added-agent entries, so one bad entry never costs the phone its machine. */
+object HostAgentsSerializer : KSerializer<List<HostAgent>>
+{
+    private val normal = ListSerializer(HostAgent.serializer())
+
+    override val descriptor = normal.descriptor
+
+    override fun deserialize(decoder: Decoder): List<HostAgent>
+    {
+        val json = decoder as? JsonDecoder ?: return normal.deserialize(decoder)
+        val array = json.decodeJsonElement() as? JsonArray ?: return emptyList()
+        return array.mapNotNull { entry ->
+            val fields = entry as? JsonObject ?: return@mapNotNull null
+            val id = (fields["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
+            val name = (fields["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
+            if (isAddedAgentId(id)) HostAgent(id, name) else null
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: List<HostAgent>)
+    {
+        val array = JsonArray(value.map {
+            JsonObject(mapOf("id" to JsonPrimitive(it.id), "name" to JsonPrimitive(it.name)))
+        })
+        encoder.encodeSerializableValue(JsonElement.serializer(), array)
+    }
+}
+
 @Serializable
 data class HostDescriptor(
     val protocolVersion: Int,
     val environmentId: String,
     val name: String,
     val providers: List<String> = emptyList(),
+    @Serializable(with = HostAgentsSerializer::class)
+    val agents: List<HostAgent> = emptyList(),
     val capabilities: List<String> = emptyList(),
     val platform: String? = null,
     val boot: HostBoot? = null,
@@ -447,6 +488,8 @@ data class HostModel(
     val provider: ModelProvider? = null,
     val settings: List<ModelSetting> = emptyList(),
     val contextWindow: Long? = null,
+    /** What an added agent said it can do, e.g. "images" or "plan". Empty means it hasn't said. */
+    val can: List<String> = emptyList(),
 )
 
 /** `models.list` answer: harness id -> its models, and harness id -> why its list failed. */

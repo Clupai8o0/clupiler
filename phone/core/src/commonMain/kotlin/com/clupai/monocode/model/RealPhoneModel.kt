@@ -5,6 +5,7 @@ import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.DiskCache
 import com.clupai.monocode.core.FileCache
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostError
@@ -284,6 +285,7 @@ class RealPhoneModel(
         val cache: DiskCache,
         val project: HostProject,
         var providers: List<String>,
+        var agents: List<HostAgent> = emptyList(),
         /** What the person picked on this sheet, also before it moved here from another project. Never a default. */
         var picked: NewSessionPick? = null,
     )
@@ -463,7 +465,9 @@ class RealPhoneModel(
         for (key in fileDrafts.keys.filter { it.first !in kept && it.first != NEW_CHAT }) {
             fileDrafts.remove(key)?.forget()
         }
-        board?.show((others + listOfNotNull(shown)).map { BoardMachine(it.id, it.label, clientFor(it)) })
+        board?.show((others + listOfNotNull(shown)).map {
+            BoardMachine(it.id, it.label, clientFor(it), it.host?.agents.orEmpty())
+        })
         machines.value = (others + listOfNotNull(shown))
             .map { PhoneMachine(it.id, it.label, it.pairing.baseUrl.substringAfter("://"), it === shown) }
             .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
@@ -1493,7 +1497,8 @@ class RealPhoneModel(
         }
         val current = client ?: return
         val project = (screen.value as? Screen.Sessions)?.project ?: return
-        val target = SheetTarget(cacheId, current, cache, project, host.value?.providers.orEmpty())
+        val target = SheetTarget(cacheId, current, cache, project, host.value?.providers.orEmpty(),
+            host.value?.agents.orEmpty())
         newSession.value = NewSessionState(loading = true, draftKey = "new-session:${project.id}")
         loadSheet(target)
     }
@@ -1529,12 +1534,14 @@ class RealPhoneModel(
         val picked = open?.picked
         dropNewSession()
         newSession.value = NewSessionState(loading = true, draftKey = NEW_CHAT, project = wanted)
+        val saved = if (here) host.value else away?.host
         loadSheet(SheetTarget(
             wanted.machineId,
             current,
             if (here) cache else DiskCache(cachePath(wanted.machineId)),
             wanted.project,
-            (if (here) host.value else away?.host)?.providers.orEmpty(),
+            saved?.providers.orEmpty(),
+            saved?.agents.orEmpty(),
             picked,
         ))
     }
@@ -1564,6 +1571,7 @@ class RealPhoneModel(
                     return@launch
                 }
                 target.providers = described.providers
+                target.agents = described.agents
                 keepHost(target, described)
                 // Keep what the user already picked on the cached list when the fresh list still allows it.
                 showCatalog(target, fresh, newSession.value?.pick ?: last)
@@ -1617,12 +1625,13 @@ class RealPhoneModel(
         newSession.update {
             it?.copy(
                 catalog = catalog,
-                harnesses = NewSessionPicker.harnesses(target.providers, catalog),
+                agents = target.agents,
+                harnesses = NewSessionPicker.harnesses(target.providers, catalog, target.agents),
                 // While a start runs, or one got no answer, the pick stays exactly as sent so a retry matches it.
                 pick = if (it.starting || isUnanswered(target, it.pick)) {
                     it.pick
                 } else {
-                    NewSessionPicker.initial(target.providers, catalog, last)
+                    NewSessionPicker.initial(target.providers, catalog, last, target.agents)
                 },
             )
         }
@@ -1635,8 +1644,9 @@ class RealPhoneModel(
             // is one the rules would keep unchanged.
             val catalog = it?.catalog
             val providers = sheet?.providers.orEmpty()
+            val agents = sheet?.agents.orEmpty()
             if (it == null || it.starting || catalog == null ||
-                NewSessionPicker.initial(providers, catalog, pick) != pick) {
+                NewSessionPicker.initial(providers, catalog, pick, agents) != pick) {
                 it
             } else {
                 sheet?.picked = pick
@@ -1707,7 +1717,7 @@ class RealPhoneModel(
                             if (!refused || catalog == null) {
                                 it.pick
                             } else {
-                                NewSessionPicker.initial(target.providers, catalog, it.pick)
+                                NewSessionPicker.initial(target.providers, catalog, it.pick, target.agents)
                             }
                         },
                     )

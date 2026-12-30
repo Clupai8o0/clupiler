@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.model.FeedChat
 import com.clupai.monocode.model.sessionDisplayTitle
@@ -40,7 +41,7 @@ import kotlinx.coroutines.delay
 
 val HostProject.displayName: String get() = name.nonBlank() ?: cwd
 
-val FeedChat.title: String get() = sessionDisplayTitle(row.title, row.harness)
+val FeedChat.title: String get() = sessionDisplayTitle(row.title, row.harness, agents)
 
 /** "monocode · Mac" */
 val FeedChat.place: String get() = listOfNotNull(project?.displayName, machine.nonBlank()).joinToString(" · ")
@@ -81,7 +82,7 @@ sealed interface ChatMark
 {
     data object NeedsYou : ChatMark
     data object Working : ChatMark
-    data class Agent(val harness: String) : ChatMark
+    data class Agent(val harness: String, val agents: List<HostAgent> = emptyList()) : ChatMark
 }
 
 /** In place of what a chat did last, when its machine went off in the middle of it. */
@@ -101,7 +102,7 @@ internal fun rowLine(chat: FeedChat, showsProject: Boolean, modelName: String? =
         row.status == "interrupted" -> "Stopped"
         showsProject -> chat.place
         modelName != null -> modelName
-        else -> agentName(row.harness)
+        else -> agentName(row.harness, chat.agents)
     }
 }
 
@@ -121,7 +122,7 @@ internal fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, ui: P
             mark = when {
                 row.needsInput -> ChatMark.NeedsYou
                 chat.working -> ChatMark.Working
-                else -> ChatMark.Agent(row.harness)
+                else -> ChatMark.Agent(row.harness, chat.agents)
             },
             age = if (chat.working && !row.needsInput && !older) null else chatAge(row.updatedAt, now),
             finished = chat.finished,
@@ -210,6 +211,6 @@ private fun MarkIcon(mark: ChatMark, size: Dp)
     when (mark) {
         ChatMark.NeedsYou -> MonoIcon(R.drawable.ic_needs_you, size + 3.dp, tint = Mono.NeedsYou)
         ChatMark.Working -> Spinner(13.dp)
-        is ChatMark.Agent -> HarnessIcon(mark.harness, size)
+        is ChatMark.Agent -> HarnessIcon(mark.harness, size, agents = mark.agents)
     }
 }
