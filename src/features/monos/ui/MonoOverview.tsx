@@ -53,13 +53,14 @@ import {
 } from "./MonoSessionList";
 import { EmptyState } from "./monoPanelParts";
 import { PanelStack, type StackPage } from "./PanelStack";
+import { harnessesInSessions } from "../../sessions/model/sessionFilters";
 import { SessionFiltersMenu } from "../../sessions/ui/SessionFiltersMenu";
 import {
   DEFAULT_SESSION_SIDEBAR_FILTERS,
   hasActiveSessionFilters,
   type SessionSidebarFilters,
 } from "../../sessions/model/sessionFilters";
-import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { type HarnessId } from "../../sessions/model/session";
 import { MonoSidebar, MonoSidebarHeader } from "./MonoSidebar";
 import type { SessionChangeTotals } from "../../sessions/ui/SessionReview";
 import { MonoChangesView, type MonoChangesRequest } from "./MonoChangesView";
@@ -397,9 +398,7 @@ export function MonoOverview({
             onQueryChange={setQuery}
             filters={filters}
             onFiltersChange={setFilters}
-            harnesses={HARNESSES.filter((harness) =>
-              launches.some((launch) => launch.harness === harness),
-            )}
+            harnesses={harnessesInSessions(launches)}
           />
         ) : null}
         {changes && changesVisited ? (

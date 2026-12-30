@@ -16,7 +16,7 @@ import {
 import { HarnessIcon } from "./HarnessIcon";
 import { findModel } from "../model/models";
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   sessionDisplayTitle,
   sessionWorkCwd,
   type Session,
@@ -149,7 +149,7 @@ export function AgentTabView({
       <footer className="flex shrink-0 items-center gap-1.5 border-t border-stroke px-3 py-1.5 font-sans text-[11px] text-content/45">
         <HarnessIcon harness={session.harness} className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate" title={title}>
-          {model} · {HARNESS_TITLE[session.harness]}
+          {model} · {harnessTitle(session.harness)}
         </span>
         <span className="ml-auto shrink-0">
           Run by the orchestrator · read-only

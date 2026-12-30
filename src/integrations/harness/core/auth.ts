@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { homeDir } from "../../../platform/tauri/fs";
 import { supportsAccountProfiles } from "../../../features/providers/model/providerAccounts";
-import { HARNESS_TITLE, type HarnessId } from "../../../features/sessions/model/session";
+import { harnessTitle, type HarnessId } from "../../../features/sessions/model/session";
 import * as child from "./child";
 import { harnessLoginArgs } from "./authSupport";
 
@@ -97,7 +97,7 @@ async function runHarnessLogin(
   const resolve = LOGIN_RESOLVERS[harness];
   if (!args || !resolve) {
     throw new Error(
-      `${HARNESS_TITLE[harness]} does not offer a single browser sign-in flow.`,
+      `${harnessTitle(harness)} does not offer a single browser sign-in flow.`,
     );
   }
 
@@ -145,7 +145,7 @@ async function runHarnessLogin(
           finish(
             new Error(
               detail ||
-                `${HARNESS_TITLE[harness]} sign-in exited${code == null ? " unexpectedly" : ` with code ${code}`}.`,
+                `${harnessTitle(harness)} sign-in exited${code == null ? " unexpectedly" : ` with code ${code}`}.`,
             ),
           );
         },
@@ -165,7 +165,7 @@ async function runHarnessLogin(
           .finally(() => {
             finish(
               new Error(
-                `${HARNESS_TITLE[harness]} sign-in timed out. Please try again.`,
+                `${harnessTitle(harness)} sign-in timed out. Please try again.`,
               ),
             );
           });
@@ -177,7 +177,7 @@ async function runHarnessLogin(
           const message = error instanceof Error ? error.message : String(error);
           finish(
             new Error(
-              `Could not start ${HARNESS_TITLE[harness]} sign-in: ${message}`,
+              `Could not start ${harnessTitle(harness)} sign-in: ${message}`,
             ),
           );
         });
@@ -199,7 +199,7 @@ async function runHarnessLogin(
       } catch {
         finish(
           new Error(
-            `Could not restart ${HARNESS_TITLE[harness]} sign-in. Please try again.`,
+            `Could not restart ${harnessTitle(harness)} sign-in. Please try again.`,
           ),
         );
         return;

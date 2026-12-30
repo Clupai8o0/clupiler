@@ -10,9 +10,10 @@ import omp from "../../../assets/providers/omp.svg";
 import opencode from "../../../assets/providers/opencode.svg";
 import pi from "../../../assets/providers/pi.svg";
 import antigravity from "../../../assets/providers/antigravity.svg";
-import type { HarnessId } from "../model/session";
+import { addedAgentName, isAddedHarness } from "../model/addedAgents";
+import type { BuiltInHarness, HarnessId } from "../model/session";
 
-export const HARNESS_ICONS: Record<HarnessId, string> = {
+export const HARNESS_ICONS: Record<BuiltInHarness, string> = {
   claude,
   codex,
   cursor,
@@ -132,6 +133,25 @@ export function HarnessIcon({
           d="M1 1H22V14.4997H14.9998V21.2499H8.0002V28H1V1ZM8.0002 7.75014V14.4997H14.9998V7.75014H8.0002Z"
         />
         <path d="M22 15H28V28H22V15Z" />
+      </MonoIcon>
+    );
+  }
+  if (isAddedHarness(harness)) {
+    // No artwork of its own: its first letter on a quiet tile.
+    return (
+      <MonoIcon className={className} viewBox="0 0 24 24">
+        <rect x="1.5" y="1.5" width="21" height="21" rx="6" opacity="0.18" />
+        <text
+          x="12"
+          y="12.6"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize="13"
+          fontWeight="650"
+          data-agent-letter
+        >
+          {[...addedAgentName(harness)][0]?.toUpperCase()}
+        </text>
       </MonoIcon>
     );
   }

@@ -1,5 +1,5 @@
 import type { HarnessId } from "./session";
-import { HARNESSES } from "./session";
+import { isKnownHarness, everyHarness } from "./session";
 import type { SessionSummary } from "../data/sessionStore";
 
 export type SessionTimeFilter = "all" | "today" | "7d" | "30d";
@@ -34,10 +34,11 @@ export const DEFAULT_SESSION_SIDEBAR_FILTERS: SessionSidebarFilters = {
 
 const FILTERS_KEY = "monocode.sessionSidebarFilters";
 
-export function harnessesInSessions(rows: SessionSummary[]): HarnessId[] {
+/** Agents in menu order, then any that only another computer has. */
+export function harnessesInSessions(rows: readonly { harness: HarnessId }[]): HarnessId[] {
   const seen = new Set<HarnessId>();
   for (const row of rows) seen.add(row.harness);
-  return HARNESSES.filter((harness) => seen.has(harness));
+  return [...new Set([...everyHarness(), ...seen])].filter((harness) => seen.has(harness));
 }
 
 export function loadSessionSidebarFilters(): SessionSidebarFilters {
@@ -139,7 +140,7 @@ export function timeFilterStart(time: SessionTimeFilter, now: number): number {
 }
 
 function isHarnessId(value: unknown): value is HarnessId {
-  return typeof value === "string" && (HARNESSES as string[]).includes(value);
+  return isKnownHarness(value);
 }
 
 function isTimeFilter(value: unknown): value is SessionTimeFilter {

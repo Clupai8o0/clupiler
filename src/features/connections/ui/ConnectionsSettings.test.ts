@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ConnectionsSettings } from "./ConnectionsSettings";
 import { machineUpdatesOn, setUpkeepNote } from "../model/machineUpkeep";
 import {
-  REMOTE_PROVIDERS,
+  DESCRIBE_PARAMS,
   type RemoteMachine,
   type SshSetup,
 } from "../model/protocol";
@@ -766,7 +766,7 @@ it("advertises every supported provider when checking a host", async () => {
   expect(invoke).toHaveBeenCalledWith("remote_request", {
     machineId: machine.id,
     method: "environment.describe",
-    params: { supportedProviders: REMOTE_PROVIDERS },
+    params: DESCRIBE_PARAMS,
   });
 });
 const requested = (method: string) =>

@@ -1,6 +1,8 @@
-import type { HarnessId } from "../../../features/sessions/model/session";
-import { HARNESSES } from "../../../features/sessions/model/session";
+import type { BuiltInHarness, HarnessId } from "../../../features/sessions/model/session";
+import { everyHarness, harnessTitle } from "../../../features/sessions/model/session";
+import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
 import {
+  resolveAddedAgent,
   resolveAntigravityBinary,
   resolveClaudeBinary,
   resolveCodexBinary,
@@ -35,7 +37,7 @@ export {
  * We only ever check whether the binary exists, never whether it is
  * authenticated, so the hint must not blame a login.
  */
-export const CLI: Record<HarnessId, {
+export const CLI: Record<BuiltInHarness, {
   name: string;
   page: string;
   install?: string;
@@ -100,6 +102,9 @@ export function harnessUnavailableHint(id: HarnessId): string {
   if (id === "antigravity") {
     return "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.";
   }
+  if (isAddedHarness(id)) {
+    return `${harnessTitle(id)} not found. Check its command in Settings, Agents.`;
+  }
   const { name, install, windowsInstall } = CLI[id];
   const command = IS_WIN ? windowsInstall : install;
   const how = command ? ` (\`${command}\`)` : "";
@@ -115,8 +120,16 @@ export function probeHarnessAvailability(
     return Promise.resolve();
   }
   inflight = Promise.all(
-    HARNESSES.map(async (id) => {
+    everyHarness().map(async (id) => {
       if (!isLiveHarness(id)) return [id, false] as const;
+      if (isAddedHarness(id)) {
+        try {
+          await resolveAddedAgent(id);
+          return [id, true] as const;
+        } catch {
+          return [id, false] as const;
+        }
+      }
       if (id === "cursor") {
         try {
           await resolveCursorBinary();

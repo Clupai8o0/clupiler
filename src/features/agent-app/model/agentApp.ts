@@ -31,9 +31,10 @@ import {
   resolveModel,
 } from "../../sessions/model/models";
 import {
+  isKnownHarness,
+  everyHarness,
   habitDelegation,
-  HARNESS_TITLE,
-  HARNESSES,
+  harnessTitle,
   RUNTIME_MODE_HINT,
   RUNTIME_MODE_LABEL,
   RUNTIME_MODES,
@@ -877,7 +878,7 @@ async function pickLaunchRole(
 ): Promise<{ harness: HarnessId; model: string; note?: string }> {
   const policy = await operatorPolicy(host);
   await host.loadModelCatalogs?.(policy, cwd).catch(() => undefined);
-  const installed = HARNESSES.filter(isHarnessAvailable).map((harness) => ({
+  const installed = everyHarness().filter(isHarnessAvailable).map((harness) => ({
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
@@ -951,7 +952,7 @@ async function startLaunch(
       ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole, source, currentWorktree, requestedAccount)
       : undefined;
   const harness = rolePick?.harness ?? input.harness ?? source.harness;
-  if (!HARNESSES.includes(harness as HarnessId))
+  if (!isKnownHarness(harness))
     throw new Error("Unknown harness; run models.list for available providers");
   const chosenHarness = harness as HarnessId;
   if (!isHarnessAvailable(chosenHarness))
@@ -1563,7 +1564,7 @@ function modelRunOp(input: Record<string, unknown>): ModelRunOp {
 }
 
 function windowCatalog(cwd: string, routing: MeterRouting) {
-  return HARNESSES.map((id) => {
+  return everyHarness().map((id) => {
     const accounts = supportsProviderAccounts(id)
       ? accountCandidates(id, routing.now, cwd, routing.settings).map((candidate) => {
           return {
@@ -1594,7 +1595,7 @@ function listRouting(
     const { id } = harness;
     const state = stateOf(id);
     const note = state.burn ? firstText(id, state, now) : state.reserve
-      ? `${HARNESS_TITLE[id]} kept in reserve (${Math.round(100 - state.left!)}% used, keeps ${state.keep}%)`
+      ? `${harnessTitle(id)} kept in reserve (${Math.round(100 - state.left!)}% used, keeps ${state.keep}%)`
       : undefined;
     if (note) notes.push(note);
     return {

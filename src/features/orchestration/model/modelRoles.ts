@@ -7,7 +7,11 @@
  *
  * Pure: imports no React, Tauri or DOM, so the window and the engine share it.
  */
-import { HARNESS_TITLE, HARNESSES, type HarnessId } from "../../sessions/model/session";
+import {
+  isKnownHarness,
+  harnessTitle,
+  type HarnessId,
+} from "../../sessions/model/session";
 import { firstText, rankForRole, type ModelRouting } from "./routingPolicy";
 
 export const MODEL_ROLES = [
@@ -37,7 +41,7 @@ export const MODEL_ROLE_LABEL: Record<ModelRole, string> = {
 export const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
 
 export function clientHarnessError(harness: HarnessId): string {
-  return `${HARNESS_TITLE[harness]} is not allowed in a client project. Use Claude or Codex here.`;
+  return `${harnessTitle(harness)} is not allowed in a client project. Use Claude or Codex here.`;
 }
 
 export const DEFAULT_WEIGHT = 50;
@@ -104,7 +108,7 @@ export function parseModelRoleTable(raw: unknown): ModelRoleTable {
     for (const row of rows) {
       if (!row || typeof row !== "object" || Array.isArray(row)) continue;
       const item = row as Record<string, unknown>;
-      if (typeof item.harness !== "string" || !HARNESSES.includes(item.harness as HarnessId)) continue;
+      if (!isKnownHarness(item.harness)) continue;
       if (typeof item.model !== "string") continue;
       const model = item.model.trim();
       if (!model || model.length > 256) continue;
@@ -267,7 +271,7 @@ export function blockedText(skip: Pick<SkippedModel, "reason" | "until" | "used"
 
 /** One line for a card: "Antigravity skipped: out of quota until 14:00". */
 export function skippedText(skip: SkippedModel): string {
-  return `${HARNESS_TITLE[skip.harness]} skipped: ${blockedText(skip)}`;
+  return `${harnessTitle(skip.harness)} skipped: ${blockedText(skip)}`;
 }
 
 export function rolePickNote({ skipped, why }: RolePick): string | undefined {

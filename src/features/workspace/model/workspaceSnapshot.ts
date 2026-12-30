@@ -32,7 +32,7 @@ import {
 } from "../../projects/model/projectReturn";
 import type { InboxAskContext } from "../../inbox/model/inboxAsk";
 import {
-  HARNESSES,
+  isKnownHarness,
   RUNTIME_MODES,
   newSession,
   restoreHabitDelegation,
@@ -735,9 +735,7 @@ function sanitizePlan(raw: unknown): PlanTabSource | undefined {
 }
 
 function asHarness(value: unknown): HarnessId | null {
-  return typeof value === "string" && (HARNESSES as string[]).includes(value)
-    ? (value as HarnessId)
-    : null;
+  return isKnownHarness(value) ? value : null;
 }
 
 function asRuntimeMode(value: unknown): RuntimeMode | null {

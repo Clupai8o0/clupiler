@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
 import { refreshRemoteMachines } from "./connections";
 import {
-  REMOTE_PROVIDERS,
+  DESCRIBE_PARAMS,
   onOldEngine,
   type HostDescriptor,
   type RemoteMachine,
@@ -260,7 +260,7 @@ export class MachineUpkeep {
       host = await this.deps.invoke<HostDescriptor>("remote_request", {
         machineId: machine.id,
         method: "environment.describe",
-        params: { supportedProviders: REMOTE_PROVIDERS },
+        params: DESCRIBE_PARAMS,
       });
     } catch (reason) {
       if (answered(messageOf(reason))) {

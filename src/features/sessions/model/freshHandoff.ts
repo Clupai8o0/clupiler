@@ -10,7 +10,7 @@ import { writePreference } from "../../settings/model/storageFlags";
 import { resumeIntentFor } from "./effortAsk";
 import { buildDeterministicHandoff } from "./handoff";
 import {
-  HARNESS_LABEL,
+  harnessLabel,
   sessionDraftBlock,
   titleFromPrompt,
   type HandedOffLink,
@@ -123,7 +123,7 @@ export function freshHandoffTitle(session: Session): string {
   const draft = sessionDraftBlock(session);
   return draft &&
     session.title === titleFromPrompt(draft.text, session.harness, draft.attachments)
-    ? HARNESS_LABEL[session.harness]
+    ? harnessLabel(session.harness)
     : session.title;
 }
 

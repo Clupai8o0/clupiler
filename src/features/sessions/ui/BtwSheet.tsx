@@ -24,7 +24,7 @@ import { ComposerDraft } from "../model/draftCache";
 import { acknowledgeQuoteRequest, type QuoteRequest } from "../model/quoteDraft";
 import {
   DEFAULT_RUNTIME_MODE,
-  HARNESS_TITLE,
+  harnessTitle,
   type Block,
   type BtwMessage,
   type BtwThread,
@@ -840,7 +840,7 @@ export function BtwSheet({
                   </div>
                   <div className="mt-1 text-[12px] leading-4.5 text-red-100/75">
                     {persisted.error ||
-                      `${HARNESS_TITLE[harness]} could not answer this side question.`}
+                      `${harnessTitle(harness)} could not answer this side question.`}
                   </div>
                 </div>
                 <button

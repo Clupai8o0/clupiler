@@ -1,9 +1,12 @@
 import type { RunningJob } from "../../connections/model/protocol";
 import { liveModelRuns, modelRunHarness, modelRunLabel } from "../../sessions/model/modelRuns";
-import { HARNESSES, type AgentJob, type Block, type Session } from "../../sessions/model/session";
+import {
+  isKnownHarness,
+  type AgentJob,
+  type Block,
+  type Session,
+} from "../../sessions/model/session";
 import { isSubagentBlock, subagentName, toolCallState } from "../../sessions/model/transcriptActivity";
-
-const knownHarnesses = new Set<string>(HARNESSES);
 
 function validId(id: string) {
   return typeof id === "string" && !!id && !/[/\\\r\n]/.test(id);
@@ -27,7 +30,7 @@ export function publishedWork(input: RunningJob[] | undefined): RunningJob[] | u
         !["shell", "agent", "other"].includes(row.kind)) continue;
     const { id, kind, startedAt, harness, task } = row;
     const job: RunningJob = { id, name: nameOf(row.name, kind), kind, startedAt };
-    if (harness && knownHarnesses.has(harness)) job.harness = harness;
+    if (isKnownHarness(harness)) job.harness = harness;
     if (task === "review" || task === "build" || task === "ask") job.task = task;
     rows.push(job);
     ids.add(id);

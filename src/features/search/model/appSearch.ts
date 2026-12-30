@@ -2,7 +2,7 @@ import { fuzzyMatch } from "../../../shared/lib/fuzzy";
 import { projectName } from "../../../shared/lib/paths";
 import { sameProjectPath, type RecentProject } from "../../projects/model/recents";
 import {
-  HARNESSES,
+  isKnownHarness,
   sessionDisplayTitle,
   type Block,
   type HarnessId,
@@ -123,9 +123,7 @@ const SCOPE_LIMITS: Record<SearchScope, Record<keyof GroupedHits, number>> = {
 };
 
 export function asHarness(value: string): HarnessId {
-  return (HARNESSES as string[]).includes(value)
-    ? (value as HarnessId)
-    : "cursor";
+  return isKnownHarness(value) ? value : "cursor";
 }
 
 export function snippetAround(

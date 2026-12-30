@@ -18,7 +18,7 @@ import { LAYER } from "../../../shared/lib/layers";
 import { Check, Loader, X } from "../../../shared/ui/icons";
 import { isPickerProviderVisible } from "../../sessions/model/models";
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   HARNESSES,
   type HarnessId,
 } from "../../sessions/model/session";
@@ -240,7 +240,7 @@ function HarnessUpdateRow({
       <div className="flex items-center gap-2">
         <HarnessIcon harness={update.harness} className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
-          {HARNESS_TITLE[update.harness]}
+          {harnessTitle(update.harness)}
         </span>
         {state.status === "updated" ? (
           <span className="flex shrink-0 items-center gap-1 text-[11px] text-emerald-400">

@@ -1,6 +1,6 @@
 import { useClientCheck } from "../hooks/useClientCheck";
 import { useMemo, useState, type ReactNode } from "react";
-import { HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
+import { harnessTitle, type HarnessId } from "../../sessions/model/session";
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import { useTabGroupLogos } from "../../projects/hooks/useTabGroupLogos";
 import { ProjectIcon } from "../../projects/ui/CurrentProjectIcon";
@@ -32,7 +32,7 @@ function Party({ project, harness, name }: {
   project?: { label: string; icon: ReactNode }; harness?: HarnessId; name: string;
 })
 {
-  const title = (project ? `${project.label} / ${name}` : name) + (harness ? ` (${HARNESS_TITLE[harness]})` : "");
+  const title = (project ? `${project.label} / ${name}` : name) + (harness ? ` (${harnessTitle(harness)})` : "");
   return (
     <span className="flex min-w-0 items-center" title={title}>
       {project ? (
@@ -44,7 +44,7 @@ function Party({ project, harness, name }: {
         </>
       ) : null}
       {harness ? (
-        <span data-message-harness={harness} role="img" aria-label={HARNESS_TITLE[harness]} className="mr-1 shrink-0">
+        <span data-message-harness={harness} role="img" aria-label={harnessTitle(harness)} className="mr-1 shrink-0">
           <HarnessIcon harness={harness} className="size-3" />
         </span>
       ) : null}

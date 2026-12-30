@@ -6,7 +6,7 @@ import { Check } from "../../../shared/ui/icons";
 import { OPEN_CONNECTIONS_EVENT, OPEN_REMOTE_PROJECT_EVENT } from "../../connections/model/connections";
 import { preferredModelId } from "../../sessions/model/models";
 import { loadProjectProviderSettings } from "../../sessions/model/projectProviders";
-import { HARNESS_TITLE, harnessSupportsAttachments, type HarnessId } from "../../sessions/model/session";
+import { harnessTitle, harnessSupportsAttachments, type HarnessId } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import type { AddToTerminal } from "../../terminal/ui/AddToTerminalButton";
 import { endOnboarding, setupSteps } from "../model/onboarding";
@@ -51,7 +51,7 @@ export default function SetupGuide({
     !row.blocked && row.signIn === "out" && supportsHarnessLogin(row.harness),
   );
   const installs = missing.filter((id) => more || (!installed.length && ["claude", "codex", "cursor"].includes(id)));
-  const summary = agent && `${HARNESS_TITLE[agent.harness]} is ${agent.signIn === "in" ? "ready" : "installed"}`;
+  const summary = agent && `${harnessTitle(agent.harness)} is ${agent.signIn === "in" ? "ready" : "installed"}`;
   useCheckOnFocus(showAgents, check);
 
   const choose = (id: HarnessId) => {
@@ -130,7 +130,7 @@ export default function SetupGuide({
               {installed.map((row) => (
                 <li key={row.harness} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <HarnessIcon harness={row.harness} className="size-4" />
-                  {HARNESS_TITLE[row.harness]}
+                  {harnessTitle(row.harness)}
                   <span className="text-[12px] text-content/70">
                     {row.blocked ? "Choose another account" : status[row.signIn]}
                   </span>
@@ -151,7 +151,7 @@ export default function SetupGuide({
                       choose(row.harness);
                       setMore(false);
                     }}>
-                      Use {HARNESS_TITLE[row.harness]}
+                      Use {harnessTitle(row.harness)}
                     </button>
                   ) : null}
                 </li>
@@ -159,7 +159,7 @@ export default function SetupGuide({
               {installs.map((id) => (
                 <li key={id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <HarnessIcon harness={id} className="size-4" />
-                  {HARNESS_TITLE[id]}
+                  {harnessTitle(id)}
                   <AgentCommand harness={id} addToTerminal={addToTerminal} />
                 </li>
               ))}

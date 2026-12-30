@@ -12,7 +12,7 @@ import {
   type ProjectModelRow,
 } from "../../orchestration/model/projectModels";
 import { modelsFor } from "../../sessions/model/models";
-import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { everyHarness, type HarnessId } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { usePrivateProject } from "../hooks/usePrivateProject";
 
@@ -46,7 +46,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
   // Installed harnesses whose model list was never read would show no rows.
   useEffect(() => {
     let live = true;
-    const unread = HARNESSES.filter(
+    const unread = everyHarness().filter(
       (harness) => isHarnessAvailable(harness) && modelsFor(harness).length === 0,
     );
     if (unread.length === 0) return;
@@ -95,7 +95,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
-  const all = HARNESSES.map((harness) => ({
+  const all = everyHarness().map((harness) => ({
     harness,
     installed: isHarnessAvailable(harness),
     models: modelsFor(harness).map((model) => ({

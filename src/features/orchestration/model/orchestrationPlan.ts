@@ -1,4 +1,9 @@
-import { HARNESSES, type Block, type HarnessId, type Session } from "../../sessions/model/session";
+import {
+  isKnownHarness,
+  type Block,
+  type HarnessId,
+  type Session,
+} from "../../sessions/model/session";
 import { isEqualOrInside, pathKey } from "../../../shared/lib/paths";
 import { WORKER_ROLES, type WorkerRole } from "./modelRoles";
 
@@ -146,7 +151,7 @@ export function validateOrchestrationSettings(
   const choices = input.choices.map((value) => {
     const item = record(value);
     const harness = required(item.harness, "a harness", 32) as HarnessId;
-    if (!HARNESSES.includes(harness)) throw new Error("Unknown worker harness");
+    if (!isKnownHarness(harness)) throw new Error("Unknown worker harness");
     return {
       harness,
       model: required(item.model, "a model", 256),

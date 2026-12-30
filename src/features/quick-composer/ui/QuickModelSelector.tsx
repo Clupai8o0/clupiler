@@ -25,8 +25,8 @@ import {
   type ModelPickerTab,
 } from "../../sessions/model/models";
 import {
-  HARNESSES,
-  HARNESS_TITLE,
+  everyHarness,
+  harnessTitle,
   type HarnessId,
 } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
@@ -65,7 +65,7 @@ export function QuickModelSelector({
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const providers = HARNESSES.filter((id) =>
+  const providers = everyHarness().filter((id) =>
     showProviderInModelPicker(
       id,
       availableHarnesses?.includes(id) ?? false,
@@ -180,7 +180,7 @@ export function QuickModelSelector({
         className="grid h-11 shrink-0 grid-flow-col auto-cols-fr items-center gap-1 border-b border-stroke px-2"
       >
         {tabs.map((id, index) => {
-          const title = id === "favorites" ? "Favorites" : HARNESS_TITLE[id];
+          const title = id === "favorites" ? "Favorites" : harnessTitle(id);
           return (
             <button
               key={id}

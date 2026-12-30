@@ -1,6 +1,6 @@
 import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
 import type { AgentModel } from "./models";
-import { HARNESS_TITLE, type HarnessId } from "./session";
+import { harnessTitle, type HarnessId } from "./session";
 
 /** Current harness first when present; otherwise unchanged order. */
 export function orderHarnesses(
@@ -41,7 +41,7 @@ export function wallNote(walls: readonly PickerWall[]): string | null {
       reasonOrder.push(wall.reason);
       byReason.set(wall.reason, []);
     }
-    byReason.get(wall.reason)!.push(HARNESS_TITLE[wall.harness]);
+    byReason.get(wall.reason)!.push(harnessTitle(wall.harness));
   }
   const groups = reasonOrder.map(
     (reason) => `${byReason.get(reason)!.join(", ")} (${reason})`,
@@ -62,7 +62,7 @@ export function searchAllHarnesses(
       if (item.harness !== harness) continue;
       if (needle) {
         const haystack =
-          `${item.name} ${HARNESS_TITLE[item.harness]} ${item.provider?.name ?? ""} ${item.provider?.id ?? ""}`.toLowerCase();
+          `${item.name} ${harnessTitle(item.harness)} ${item.provider?.name ?? ""} ${item.provider?.id ?? ""}`.toLowerCase();
         if (!haystack.includes(needle)) continue;
       }
       out.push(item);
@@ -82,5 +82,5 @@ export function pickerAction(input: {
 }
 
 export function continueLabel(harness: HarnessId): string {
-  return `Continue in ${HARNESS_TITLE[harness]}`;
+  return `Continue in ${harnessTitle(harness)}`;
 }

@@ -9,7 +9,7 @@ import type { ApprovalDecision } from "../../../integrations/harness";
 import type { PendingApprovalNotice } from "../../notifications/model/approvalToast";
 import { LAYER } from "../../../shared/lib/layers";
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   sessionDisplayTitle,
   type Session,
 } from "../model/session";
@@ -90,7 +90,7 @@ function ApprovalToastCard({
 }) {
   const { session, label, requestId } = notice;
   const title = sessionDisplayTitle(session.title, session.harness);
-  const harness = HARNESS_TITLE[session.harness];
+  const harness = harnessTitle(session.harness);
   const [expanded, setExpanded] = useState(false);
   // Offer "Show all" when the three-line clamp actually cuts the text; the
   // length check covers layouts that report no size (tests, hidden toasts).

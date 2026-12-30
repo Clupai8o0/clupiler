@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { HARNESSES, type HarnessId, type Session } from "../../sessions/model/session";
+import {
+  isKnownHarness,
+  type HarnessId,
+  type Session,
+} from "../../sessions/model/session";
 import { pathKey } from "../../../shared/lib/paths";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import { pendingApprovalForSession } from "../../notifications/model/approvalToast";
@@ -1102,7 +1106,7 @@ export class Orchestrator {
         }
         const harness = text(input.harness, "harness") as HarnessId;
         if (
-          !HARNESSES.includes(harness) ||
+          !isKnownHarness(harness) ||
           !run.allowedHarnesses.includes(harness)
         )
           throw new Error(

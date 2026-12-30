@@ -68,8 +68,8 @@ import {
   subscribeProjectProviders,
 } from "../../sessions/model/projectProviders";
 import {
-  HARNESSES,
-  HARNESS_TITLE,
+  everyHarness,
+  harnessTitle,
   type HarnessId,
 } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
@@ -187,7 +187,7 @@ export function AgentList({ project = null }: { project?: string | null }) {
           : "The model each agent starts with, and which agents you can pick. Change it for one project under Projects."
       }
     >
-      {HARNESSES.filter((harness) => isHarnessFeatureEnabled(harness)).map(
+      {everyHarness().filter((harness) => isHarnessFeatureEnabled(harness)).map(
         (harness) => {
           const hidden = hiddenGlobally.includes(harness);
           return (
@@ -261,7 +261,7 @@ function ProviderRow({
       label={
         <span className="flex items-center gap-2">
           <HarnessIcon harness={harness} className="size-4 shrink-0" />
-          {HARNESS_TITLE[harness]}
+          {harnessTitle(harness)}
           <ProviderBinaryControl provider={harness} />
           {isDefault ? (
             <span className="rounded-full bg-content/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-content/60">
@@ -278,7 +278,7 @@ function ProviderRow({
     >
       {current ? (
         <Select
-          label={`${HARNESS_TITLE[harness]} model`}
+          label={`${harnessTitle(harness)} model`}
           value={current.id}
           onChange={(next) => onModelChange(harness, next)}
           onOpen={() => {
@@ -307,7 +307,7 @@ function ProviderRow({
             {pickerLocked ? "Hidden everywhere" : "Show in picker"}
           </span>
           <Toggle
-            label={`Show ${HARNESS_TITLE[harness]} in the model picker`}
+            label={`Show ${harnessTitle(harness)} in the model picker`}
             on={inPicker}
             onChange={onPickerVisible}
             disabled={pickerLocked}
@@ -435,7 +435,7 @@ function ProviderBinaryControl({
     dismiss(true);
   };
 
-  const title = HARNESS_TITLE[provider];
+  const title = harnessTitle(provider);
   const restartRequired = providerBinaryPathChangePending(provider);
 
   return (

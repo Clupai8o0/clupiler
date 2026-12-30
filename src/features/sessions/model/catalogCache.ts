@@ -1,4 +1,5 @@
 import type { AgentModel } from "./models";
+import { isAddedHarness } from "./addedAgents";
 import type { HarnessId } from "./session";
 
 const STORAGE_KEY = "monocode.modelCatalog.v1";
@@ -34,7 +35,8 @@ export function loadCachedCatalogs(): CachedCatalogs {
     if (typeof localStorage === "undefined") return {};
     const data = record(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}"));
     const catalogs: CachedCatalogs = {};
-    for (const harness of harnesses) {
+    const added = Object.keys(data ?? {}).filter(isAddedHarness);
+    for (const harness of [...harnesses, ...added]) {
       const entry = record(data?.[harness]);
       if (!Array.isArray(entry?.models)) continue;
       const models = entry.models

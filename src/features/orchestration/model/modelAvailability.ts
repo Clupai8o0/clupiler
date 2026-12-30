@@ -8,7 +8,7 @@ import { refreshHarnessCatalogs } from "../../../integrations/harness/core/regis
 import { windowRouting } from "../../providers/model/routingMeters";
 import { DEFAULT_ROUTING, type RoutingSettings } from "./routingPolicy";
 import { modelsFor } from "../../sessions/model/models";
-import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { everyHarness, type HarnessId } from "../../sessions/model/session";
 import {
   operatorModelRoles,
   operatorProjectClient,
@@ -29,7 +29,7 @@ import type { RunModelRoles } from "./orchestration";
 import { buildRunModelRoles } from "./runModelRoles";
 
 export function installedModelChoices(): ModelAvailability["installed"] {
-  return HARNESSES.filter(isHarnessAvailable).map((harness) => ({
+  return everyHarness().filter(isHarnessAvailable).map((harness) => ({
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));

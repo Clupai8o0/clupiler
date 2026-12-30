@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { HARNESS_TITLE, type Block } from "../../sessions/model/session";
+import { harnessTitle, type Block } from "../../sessions/model/session";
 import type {
   OrchestrationChoice,
   ProposedTask,
@@ -62,7 +62,7 @@ function AssignmentModel({
     (choice) => choice.harness === task.harness && choice.model === task.model,
   );
   const matches = choices.filter((choice) =>
-    `${choice.name} ${choice.model} ${HARNESS_TITLE[choice.harness]}`
+    `${choice.name} ${choice.model} ${harnessTitle(choice.harness)}`
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
@@ -207,7 +207,7 @@ function AssignmentModel({
         <span className="truncate">
           {selected?.name ?? task.model}
           {selectedEffortLabel ? ` · ${selectedEffortLabel}` : ""} ·{" "}
-          {HARNESS_TITLE[task.harness]}
+          {harnessTitle(task.harness)}
         </span>
         <ChevronDown className="size-3 shrink-0" />
       </button>
@@ -289,7 +289,7 @@ function AssignmentModel({
                     {choice.name}
                   </span>
                   <span className="mt-0.5 block truncate text-[11px] leading-tight text-content/45">
-                    {HARNESS_TITLE[choice.harness]}
+                    {harnessTitle(choice.harness)}
                   </span>
                 </span>
                 {choice === selected && (
@@ -528,7 +528,7 @@ export function OrchestrationPreview({
             />
             <span
               className="truncate"
-              title={HARNESS_TITLE[proposal.author.harness]}
+              title={harnessTitle(proposal.author.harness)}
             >
               Lead · {proposal.author.name}
             </span>
@@ -645,7 +645,7 @@ export function OrchestrationPreview({
                     ) : (
                       <span
                         className="flex min-w-0 items-center gap-1.5 text-[11px] text-content/50"
-                        title={HARNESS_TITLE[task.harness]}
+                        title={harnessTitle(task.harness)}
                       >
                         <HarnessIcon
                           harness={task.harness}

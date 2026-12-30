@@ -4,7 +4,7 @@ import { limitSection } from "../../../shared/lib/jsonText";
 import { displayPath } from "../../../shared/lib/paths";
 import { sameProviderAccountId } from "../../providers/model/providerAccounts";
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   type Block,
   type HarnessId,
   type HandoffMeta,
@@ -405,7 +405,7 @@ export function wrapHandoffPrompt(
   userText: string,
   earlierRequests: string[] = [],
 ): string {
-  const fromTitle = HARNESS_TITLE[from];
+  const fromTitle = harnessTitle(from);
   const request = userText.trim();
   const body = stripGoalSections(brief);
   const earlier = earlierRequests.map((text) => text.trim()).filter(Boolean);

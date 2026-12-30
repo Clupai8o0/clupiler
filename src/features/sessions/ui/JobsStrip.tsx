@@ -1,5 +1,11 @@
 import { useEffect, useReducer, useState } from "react";
-import { HARNESSES, HARNESS_TITLE, type AgentJob, type HarnessId, type ModelRun } from "../model/session";
+import {
+  isKnownHarness,
+  harnessTitle,
+  type AgentJob,
+  type HarnessId,
+  type ModelRun,
+} from "../model/session";
 import type { RunningJob } from "../../connections/model/protocol";
 import { liveModelRuns, modelRunHarness, modelRunLabel } from "../model/modelRuns";
 import { HarnessIcon } from "./HarnessIcon";
@@ -38,7 +44,7 @@ function ModelIcon({ harness }: { harness?: HarnessId }) {
   return (
     <span
       role="img"
-      aria-label={harness ? HARNESS_TITLE[harness] : "Model"}
+      aria-label={harness ? harnessTitle(harness) : "Model"}
       className="grid shrink-0 text-content/70"
     >
       {harness ? <HarnessIcon harness={harness} /> : <Sparkles aria-hidden className="size-3.5" />}
@@ -118,7 +124,7 @@ function JobsList({
           const Icon = KIND_ICON[job.kind] ?? CircleDot;
           const remote = "name" in job;
           const description = remote ? job.name : job.description;
-          const harness = remote ? HARNESSES.find((id) => id === job.harness) : undefined;
+          const harness = remote && isKnownHarness(job.harness) ? job.harness : undefined;
           const task = remote ? job.task : undefined;
           const stoppedAt = stopping.get(job.id);
           const isStopping =

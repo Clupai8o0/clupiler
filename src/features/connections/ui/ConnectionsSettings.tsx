@@ -28,7 +28,8 @@ import {
   useUpkeepNotes,
 } from "../model/machineUpkeep";
 import {
-  REMOTE_PROVIDERS,
+  DESCRIBE_PARAMS,
+  hostAgents,
   onOldEngine,
   type HostDescriptor,
   type RemoteMachine,
@@ -389,11 +390,11 @@ export function ConnectionsSettings() {
               const host = await remoteRequest<HostDescriptor>(
                 machine.id,
                 "environment.describe",
-                { supportedProviders: REMOTE_PROVIDERS },
+                DESCRIBE_PARAMS,
               );
               if (host.environmentId !== machine.environmentId)
                 throw new Error("Host identity changed");
-              if (!host.providers.length)
+              if (!hostAgents(host).length)
                 label = "Connected · install a supported provider on the host";
               const update =
                 !host.capabilities?.includes("workspace.run") ||

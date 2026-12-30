@@ -1,4 +1,4 @@
-import { HARNESSES } from "../../sessions/model/session";
+import { everyHarness } from "../../sessions/model/session";
 import { modelsFor } from "../../sessions/model/models";
 import {
   isHarnessAvailable,
@@ -10,7 +10,7 @@ import { validateOrchestrationSettings } from "./orchestrationPlan";
 /** Discover worker choices only when the user sends an orchestration request. */
 export async function discoverOrchestrationSettings() {
   await probeHarnessAvailability();
-  const installed = HARNESSES.filter(isHarnessAvailable);
+  const installed = everyHarness().filter(isHarnessAvailable);
   await refreshHarnessCatalogs(installed);
   return validateOrchestrationSettings({
     maxWorkers: 2,

@@ -1,7 +1,8 @@
 import { cappedStartSettings } from "./effortCap";
 import { loadCachedCatalogs, saveCatalog } from "./catalogCache";
-import type { HarnessId } from "./session";
-import { HARNESSES } from "./session";
+import type { BuiltInHarness, HarnessId } from "./session";
+import { everyHarness, isKnownHarness } from "./session";
+import { addedAgent, isAddedHarness, subscribeAddedAgents } from "./addedAgents";
 import { loadProjectProviderSettings } from "./projectProviders";
 import {
   hasProbedHarnessAvailability,
@@ -212,7 +213,7 @@ export const MODELS: AgentModel[] = [
   },
 ];
 
-export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
+export const DEFAULT_MODEL_ID: Record<BuiltInHarness, string> = {
   claude: "claude:sonnet-5",
   codex: "",
   cursor: "cursor:composer-2.5",
@@ -225,6 +226,11 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   antigravity: "antigravity:gemini-3.8-flash-high",
   devin: "devin:adaptive",
 };
+
+/** An added agent runs on the model it was set up with until it says which it has. */
+function fallbackModelId(harness: HarnessId): string {
+  return isAddedHarness(harness) ? `${harness}:default` : DEFAULT_MODEL_ID[harness];
+}
 
 const FAVORITES_KEY = "monocode.favoriteModels";
 const MODEL_PICKER_TAB_KEY = "monocode.modelPickerTab";
@@ -251,20 +257,6 @@ export type LastModelChoice = {
   model: string;
 };
 
-const HARNESS_ORDER: HarnessId[] = [
-  "claude",
-  "codex",
-  "cursor",
-  "grok",
-  "opencode",
-  "pi",
-  "omp",
-  "fx",
-  "hermes",
-  "antigravity",
-  "devin",
-];
-
 const EMPTY_MODELS: AgentModel[] = [];
 
 let overlays: Partial<Record<HarnessId, AgentModel[]>> = {};
@@ -279,6 +271,9 @@ function emit() {
   allCache = null;
   for (const listener of listeners) listener();
 }
+
+// An agent added or removed changes which models there are.
+subscribeAddedAgents(emit);
 
 export function subscribeModels(onStoreChange: () => void): () => void {
   listeners.add(onStoreChange);
@@ -318,7 +313,7 @@ export function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
 
 export function hydrateCachedCatalogs(): void {
   for (const [harness, entry] of Object.entries(loadCachedCatalogs())) {
-    if (entry.models.length > 0) applyHarnessModels(harness as HarnessId, entry.models);
+    if (entry && entry.models.length > 0) applyHarnessModels(harness as HarnessId, entry.models);
   }
 }
 
@@ -335,7 +330,7 @@ export function resetHarnessModelOverlays() {
 }
 
 export function defaultModelId(harness: HarnessId): string {
-  return overlayDefaults[harness] ?? DEFAULT_MODEL_ID[harness];
+  return overlayDefaults[harness] ?? fallbackModelId(harness);
 }
 
 // `modelsFor`/`findModel` sit in render bodies (every session card, every
@@ -353,7 +348,12 @@ function baseModelsFor(harness: HarnessId): AgentModel[] {
     }
     baseByHarness = grouped;
   }
-  return baseByHarness[harness] ?? EMPTY_MODELS;
+  const known = baseByHarness[harness];
+  if (known || !addedAgent(harness)) {
+    return known ?? EMPTY_MODELS;
+  }
+  // Kept, so every render gets the same list.
+  return (baseByHarness[harness] = [{ id: fallbackModelId(harness), harness, name: "Default" }]);
 }
 
 export function modelsFor(harness: HarnessId): AgentModel[] {
@@ -361,7 +361,7 @@ export function modelsFor(harness: HarnessId): AgentModel[] {
 }
 
 export function allModels(): AgentModel[] {
-  return (allCache ??= HARNESS_ORDER.flatMap(modelsFor));
+  return (allCache ??= everyHarness().flatMap(modelsFor));
 }
 
 export function findModel(id: string): AgentModel | undefined {
@@ -787,7 +787,7 @@ export function saveFavoriteModels(ids: string[]) {
 }
 
 function isHarnessId(value: string): value is HarnessId {
-  return HARNESS_ORDER.includes(value as HarnessId);
+  return isKnownHarness(value);
 }
 
 export function loadModelPickerTab(): ModelPickerTab {
@@ -890,7 +890,7 @@ export function showProviderInModelPicker(
 export function modelPickerTabs(
   available: (id: HarnessId) => boolean,
 ): ModelPickerTab[] {
-  return ["favorites", ...HARNESSES.filter(available)];
+  return ["favorites", ...everyHarness().filter(available)];
 }
 
 export function coerceModelPickerTab(
@@ -971,7 +971,7 @@ export function firstEnabledHarness(
       hasProbedHarnessAvailability(),
     );
   if (enabled(preferred)) return preferred;
-  return HARNESSES.find(enabled) ?? preferred;
+  return everyHarness().find(enabled) ?? preferred;
 }
 
 /** Provider + model new conversations should start with. */
@@ -1204,9 +1204,9 @@ function pickDefaultId(harness: HarnessId, models: AgentModel[]): string {
     );
   }
   return (
-    models.find((model) => model.id === DEFAULT_MODEL_ID[harness])?.id ??
+    models.find((model) => model.id === fallbackModelId(harness))?.id ??
     models[0]?.id ??
-    DEFAULT_MODEL_ID[harness]
+    fallbackModelId(harness)
   );
 }
 

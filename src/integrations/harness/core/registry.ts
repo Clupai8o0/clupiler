@@ -301,6 +301,12 @@ export function registerHarness(adapter: HarnessAdapter): void {
   catalogFailures.delete(adapter.id);
 }
 
+/** An added agent that was removed. Its open chats keep running until they stop. */
+export function unregisterHarness(id: HarnessId): void {
+  adapters.delete(id);
+  catalogFailures.delete(id);
+}
+
 export function getHarness(id: HarnessId): HarnessAdapter | undefined {
   return adapters.get(id);
 }

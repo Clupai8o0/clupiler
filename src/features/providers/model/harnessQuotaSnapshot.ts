@@ -7,7 +7,11 @@
  * out, just like the window does.
  */
 
-import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import {
+  isKnownHarness,
+  HARNESSES,
+  type HarnessId,
+} from "../../sessions/model/session";
 import { publicAccountLabel, type HealthIssue } from "../../accountHealth/model/accountHealth";
 import { pickAccount } from "./accountPick";
 import {
@@ -237,7 +241,7 @@ function cleanHealth(rows: SnapshotHealth[]): SnapshotHealth[] {
     if (!row || typeof row.id !== "string" || !row.id || row.id.includes("@") ||
         !["signedOut", "expiring", "setup"].includes(row.kind) || ![1, 2].includes(row.severity) ||
         typeof row.title !== "string" || !row.title ||
-        (row.harness !== undefined && !HARNESSES.includes(row.harness)) ||
+        (row.harness !== undefined && !isKnownHarness(row.harness)) ||
         (row.accountId !== undefined && (typeof row.accountId !== "string" || !/^[A-Za-z0-9_-]+$/.test(row.accountId))) ||
         (row.until !== undefined && !timestamp(row.until)) ||
         (row.muted !== undefined && row.muted !== true)) return [];
@@ -247,7 +251,7 @@ function cleanHealth(rows: SnapshotHealth[]): SnapshotHealth[] {
 
 function cleanSignIns(rows: SnapshotSignIn[]): SnapshotSignIn[] {
   return rows.flatMap((row) => {
-    if (!row || !HARNESSES.includes(row.harness) || typeof row.accountId !== "string" ||
+    if (!row || !isKnownHarness(row.harness) || typeof row.accountId !== "string" ||
         !/^[A-Za-z0-9_-]+$/.test(row.accountId) ||
         !["in", "out", "unknown"].includes(row.signIn) ||
         (row.signInEndsAt !== undefined && !timestamp(row.signInEndsAt))) return [];

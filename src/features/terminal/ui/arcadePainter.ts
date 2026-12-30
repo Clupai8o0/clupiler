@@ -1,5 +1,6 @@
 import { HARNESS_ICONS, MONOCHROME_HARNESSES } from "../../sessions/ui/HarnessIcon";
 import { MASCOT_GRID, PROJECT_MASCOTS } from "../../projects/model/projectMascots";
+import { isAddedHarness } from "../../sessions/model/addedAgents";
 import { drawSpeechBubble } from "../../sessions/model/speechBubble";
 import type { ArcadeSprite, GridArcade } from "../arcade/gridArcade";
 
@@ -230,7 +231,7 @@ export function createArcadePainter(
     }
 
     const pickup = arcade.logoPickup();
-    const logo = pickup ? getLogo(pickup.harness) : null;
+    const logo = pickup && !isAddedHarness(pickup.harness) ? getLogo(pickup.harness) : null;
     if (pickup && logo?.complete && logo.naturalWidth) {
       const span = pickup.cells * PITCH - GAP;
       const dx = pickup.x * PITCH;

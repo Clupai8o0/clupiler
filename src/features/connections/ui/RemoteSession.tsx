@@ -55,7 +55,8 @@ import {
 } from "../model/remoteModels";
 import {
   isRemoteProvider,
-  REMOTE_PROVIDERS,
+  DESCRIBE_PARAMS,
+  hostAgents,
   requireHostDescriptor,
   type CommandReceipt,
   type HostAccount,
@@ -466,7 +467,7 @@ function ConnectedRemoteSession({
               await remoteRequest<HostDescriptor>(
                 machine.id,
                 "environment.describe",
-                { supportedProviders: REMOTE_PROVIDERS },
+                DESCRIBE_PARAMS,
               ),
             );
             if (host.environmentId !== machine.environmentId)
@@ -665,7 +666,7 @@ function ConnectedRemoteSession({
   );
 
   const providers = useMemo(
-    () => (descriptor?.providers ?? []).filter(isRemoteProvider),
+    () => hostAgents(descriptor),
     [descriptor],
   );
   // A new session starts with the tab's model when the host offers it, and
@@ -1280,8 +1281,8 @@ function ConnectedRemoteSession({
           ...(listed ?? {
             id,
             harness,
-            name: id ? id.replace(/^[a-z]+:/, "") : "Loading models…",
-            nativeId: id.replace(/^[a-z]+:/, ""),
+            name: id ? id.replace(/^[a-z0-9-]+:/, "") : "Loading models…",
+            nativeId: id.replace(/^[a-z0-9-]+:/, ""),
           }),
           settings: controls.settings,
         } satisfies AgentModel;

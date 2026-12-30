@@ -223,7 +223,7 @@ import {
   type RecentProject,
 } from "../../projects/model/recents";
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   sessionDisplayTitle,
 } from "../../sessions/model/session";
 import {
@@ -3378,9 +3378,9 @@ function AutoAccountRow() {
           key={provider}
           className="flex items-center gap-2 text-[12px] text-content/60"
         >
-          {HARNESS_TITLE[provider]}
+          {harnessTitle(provider)}
           <Toggle
-            label={`Pick the best ${HARNESS_TITLE[provider]} account for me`}
+            label={`Pick the best ${harnessTitle(provider)} account for me`}
             on={on}
             onChange={(next) => setAutoAccount(provider, next)}
           />
@@ -3489,7 +3489,7 @@ function ProviderAccountsSettings() {
     const confirmed = await ask(
       `Remove “${account.label}”? Its stored credentials will be deleted and any running turns for this account will stop. Existing conversations stay in history, but cannot continue until you switch accounts.`,
       {
-        title: `Remove ${HARNESS_TITLE[account.provider]} account`,
+        title: `Remove ${harnessTitle(account.provider)} account`,
         kind: "warning",
         okLabel: "Remove account",
         cancelLabel: "Cancel",
@@ -3549,7 +3549,7 @@ function ProviderAccountsSettings() {
                 </span>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-content">
-                    {HARNESS_TITLE[provider]}
+                    {harnessTitle(provider)}
                   </div>
                   <div className="mt-0.5 text-[11px] text-content/40">
                     {accounts.length}{" "}
@@ -3727,7 +3727,7 @@ function ProviderAccountEditor({
               value={editor.label}
               disabled={working}
               placeholder="Work or Personal"
-              aria-label={`${adding ? "New" : "Rename"} ${HARNESS_TITLE[editor.provider]} account`}
+              aria-label={`${adding ? "New" : "Rename"} ${harnessTitle(editor.provider)} account`}
               onChange={(event) => onLabel(event.target.value)}
               className="h-full w-full bg-transparent px-2.5 text-[12px] text-content outline-none placeholder:text-content/25 disabled:opacity-50"
             />

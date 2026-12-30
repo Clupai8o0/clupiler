@@ -22,8 +22,9 @@ import {
   type AgentModel,
 } from "../../sessions/model/models";
 import {
-  HARNESSES,
-  HARNESS_TITLE,
+  isKnownHarness,
+  everyHarness,
+  harnessTitle,
   RUNTIME_MODES,
   type RuntimeMode,
   type WorkspaceMode,
@@ -107,7 +108,7 @@ export async function setQuickComposerShortcut(
 }
 
 export function isHarnessId(value: unknown): value is HarnessId {
-  return typeof value === "string" && HARNESSES.includes(value as HarnessId);
+  return isKnownHarness(value);
 }
 
 /** The launch as a workspace window receives it. Anything malformed is dropped. */
@@ -186,12 +187,12 @@ export function parseQuickLaunch(value: unknown): QuickLaunch | null {
  */
 export function liveQuickCatalog(): QuickCatalog {
   const catalog: QuickCatalog["models"] = {};
-  for (const harness of HARNESSES) {
+  for (const harness of everyHarness()) {
     if (hasLiveCatalog(harness)) catalog[harness] = modelsFor(harness);
   }
   return {
     models: catalog,
-    availableHarnesses: HARNESSES.filter(isHarnessAvailable),
+    availableHarnesses: everyHarness().filter(isHarnessAvailable),
   };
 }
 
@@ -275,7 +276,7 @@ export function filterQuickModels(models: AgentModel[], query: string) {
       model.name,
       model.id,
       model.provider?.name ?? "",
-      HARNESS_TITLE[model.harness],
+      harnessTitle(model.harness),
     ]
       .join(" ")
       .toLowerCase()

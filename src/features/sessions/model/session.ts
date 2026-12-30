@@ -15,8 +15,10 @@ import {
   resolveModel,
 } from "./models";
 import { loadProjectProviderSettings } from "./projectProviders";
+import { addedAgentName, addedAgents, isAddedHarness } from "./addedAgents";
 
-export type HarnessId =
+/** The agents this app has code of its own for. */
+export type BuiltInHarness =
   | "claude"
   | "codex"
   | "cursor"
@@ -29,7 +31,14 @@ export type HarnessId =
   | "antigravity"
   | "devin";
 
-export const HARNESSES: HarnessId[] = [
+/** An agent someone added. It is a row of data (`addedAgents.ts`), never named in code.
+ * No colon in the id: model ids and routes read `agent:model`. */
+export type AddedHarness = `acp-${string}`;
+
+export type HarnessId = BuiltInHarness | AddedHarness;
+
+/** The built-in agents, in menu order. For every agent there is, see `everyHarness()`. */
+export const HARNESSES: BuiltInHarness[] = [
   "claude",
   "codex",
   "cursor",
@@ -697,7 +706,7 @@ export type PendingHarnessSwitch = {
   skipOutgoingRecap?: boolean;
 };
 
-export const HARNESS_LABEL: Record<HarnessId, string> = {
+export const HARNESS_LABEL: Record<BuiltInHarness, string> = {
   claude: "claude",
   codex: "codex",
   cursor: "cursor",
@@ -711,7 +720,7 @@ export const HARNESS_LABEL: Record<HarnessId, string> = {
   devin: "devin",
 };
 
-export const HARNESS_TITLE: Record<HarnessId, string> = {
+export const HARNESS_TITLE: Record<BuiltInHarness, string> = {
   claude: "Claude Code",
   codex: "Codex",
   cursor: "Cursor",
@@ -724,6 +733,24 @@ export const HARNESS_TITLE: Record<HarnessId, string> = {
   antigravity: "Antigravity",
   devin: "Devin",
 };
+
+export function harnessTitle(id: HarnessId): string {
+  return HARNESS_TITLE[id as BuiltInHarness] ?? addedAgentName(id);
+}
+
+export function harnessLabel(id: HarnessId): string {
+  return HARNESS_LABEL[id as BuiltInHarness] ?? addedAgentName(id);
+}
+
+/** Every agent on this computer: the built-in ones, then the added ones. */
+export function everyHarness(): HarnessId[] {
+  return [...HARNESSES, ...addedAgents().map((agent) => agent.id)];
+}
+
+/** An agent id this app can open a chat of. An added agent may be on another computer. */
+export function isKnownHarness(value: unknown): value is HarnessId {
+  return (HARNESSES as unknown[]).includes(value) || isAddedHarness(value);
+}
 
 /** fx ACP rejects attachment prompt blocks. */
 export function harnessSupportsAttachments(id: HarnessId): boolean {
@@ -744,7 +771,7 @@ export function newSession(
     model: resolved.id,
     modelSettings: preferredModelSettings(resolved, modelSettings),
     runtimeMode,
-    title: HARNESS_LABEL[harness],
+    title: harnessLabel(harness),
     cwd,
     blocks: [],
   };
@@ -834,7 +861,7 @@ export function retargetSessionToProject(
       resolved,
       carriesSeed ? session.modelSettings : undefined,
     ),
-    title: HARNESS_LABEL[harness],
+    title: harnessLabel(harness),
     ...(harness === session.harness
       ? {}
       : { providerSessionId: undefined, providerAccountId: undefined }),
@@ -877,7 +904,7 @@ export function titleFromPrompt(
           .join(", ")
       : "";
   const seed = line || fromFiles;
-  if (!seed) return HARNESS_LABEL[harness];
+  if (!seed) return harnessLabel(harness);
   const max = 72;
   const short = seed.length > max ? `${seed.slice(0, max - 1)}…` : seed;
   return formatSessionTitle(harness, short);
@@ -885,8 +912,8 @@ export function titleFromPrompt(
 
 export function formatSessionTitle(harness: HarnessId, title: string): string {
   const trimmed = title.trim();
-  if (!trimmed) return HARNESS_LABEL[harness];
-  return `${HARNESS_LABEL[harness]} · ${trimmed}`;
+  if (!trimmed) return harnessLabel(harness);
+  return `${harnessLabel(harness)} · ${trimmed}`;
 }
 
 /** True when the stored title is still a placeholder the LLM may replace. */
@@ -897,8 +924,8 @@ export function canReplaceSessionTitle(
 ): boolean {
   return (
     current === seed ||
-    current === HARNESS_LABEL[harness] ||
-    current === HARNESS_TITLE[harness]
+    current === harnessLabel(harness) ||
+    current === harnessTitle(harness)
   );
 }
 
@@ -941,16 +968,16 @@ export function removeSessionDraft(
     blocks,
     title:
       blocks.length === 0 && session.title === draftTitle
-        ? HARNESS_LABEL[session.harness]
+        ? harnessLabel(session.harness)
         : session.title,
   };
 }
 
 /** Title without the harness prefix stored for the tab strip. */
 export function sessionDisplayTitle(title: string, harness: HarnessId): string {
-  const prefix = `${HARNESS_LABEL[harness]} · `;
+  const prefix = `${harnessLabel(harness)} · `;
   if (title.startsWith(prefix)) return title.slice(prefix.length);
-  if (title === HARNESS_LABEL[harness] || title === HARNESS_TITLE[harness]) {
+  if (title === harnessLabel(harness) || title === harnessTitle(harness)) {
     return "New session";
   }
   return title;

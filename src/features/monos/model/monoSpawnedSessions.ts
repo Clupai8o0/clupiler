@@ -6,7 +6,7 @@ import {
   type TurnItem,
 } from "../../sessions/model/transcriptActivity";
 import {
-  HARNESSES,
+  isKnownHarness,
   sessionDraftBlock,
   sessionNeedsInput,
   type Block,
@@ -28,7 +28,7 @@ export function sanitizeMonoSpawnedSessions(
       typeof item.cwd !== "string" ||
       !item.cwd.trim() ||
       typeof item.title !== "string" ||
-      !HARNESSES.includes(item.harness) ||
+      !isKnownHarness(item.harness) ||
       typeof item.model !== "string" ||
       !item.model.trim()
     )

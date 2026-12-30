@@ -3,7 +3,8 @@
  * UI matches the terminal pane.
  */
 
-import { HARNESSES, HARNESS_TITLE } from "../../sessions/model/session";
+import { addedAgents } from "../../sessions/model/addedAgents";
+import { HARNESSES, harnessTitle } from "../../sessions/model/session";
 import type { Checklist, ChecklistItem, ChecklistOp } from "./types";
 
 export type { Checklist, ChecklistItem, ChecklistOp };
@@ -308,13 +309,15 @@ const AGENT_NAMES = new Set(
     "mono",
     "gemini",
     ...HARNESSES,
-    ...HARNESSES.map((id) => HARNESS_TITLE[id].toLowerCase()),
+    ...HARNESSES.map((id) => harnessTitle(id).toLowerCase()),
   ].filter((name) => !PERSON_NAMES.has(name)),
 );
 
 /** Whose step it is: the agent's when `who` names it, otherwise the user's. */
 export function checklistOwner(item: ChecklistItem): ChecklistOwner {
-  return AGENT_NAMES.has((item.who ?? "").trim().toLowerCase())
+  const who = (item.who ?? "").trim().toLowerCase();
+  return AGENT_NAMES.has(who) ||
+    addedAgents().some((agent) => agent.id === who || agent.name.toLowerCase() === who)
     ? "agent"
     : "you";
 }

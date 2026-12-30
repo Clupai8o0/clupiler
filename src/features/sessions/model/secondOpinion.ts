@@ -3,8 +3,8 @@ import { compactCiRepairContext } from "../../inbox/model/ciRepair";
 import { limitSection } from "../../../shared/lib/jsonText";
 import { displayPath } from "../../../shared/lib/paths";
 import {
-  HARNESSES,
-  HARNESS_TITLE,
+  everyHarness,
+  harnessTitle,
   type Block,
   type HarnessId,
   type SecondOpinionMeta,
@@ -89,7 +89,7 @@ export function secondOpinionTargets(
     includeCurrent?: boolean;
   },
 ): HarnessId[] {
-  const others = HARNESSES.filter((id) => {
+  const others = everyHarness().filter((id) => {
     if (id === from) return false;
     if (!options.visible(id)) return false;
     if (!options.probed) return true;
@@ -108,7 +108,7 @@ export function buildSecondOpinionPrompt(input: {
   files: string[];
   ciContext?: string;
 }): string {
-  const fromTitle = HARNESS_TITLE[input.from];
+  const fromTitle = harnessTitle(input.from);
   const request = input.userRequest.trim();
   const report = input.report.trim();
   const files = input.files.map((path) => path.trim()).filter(Boolean);

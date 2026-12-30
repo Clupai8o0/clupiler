@@ -6,7 +6,8 @@ import { copyText } from "../../../platform/tauri/clipboard";
 import { IS_WIN } from "../../../platform/tauri/platform";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { recheckHealth } from "../../accountHealth/model/healthStore";
-import { HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
+import { isAddedHarness } from "../../sessions/model/addedAgents";
+import { harnessTitle, type HarnessId } from "../../sessions/model/session";
 import { ReopenBrowserButton } from "../../sessions/ui/ReopenBrowserButton";
 import type { AddToTerminal } from "../../terminal/ui/AddToTerminalButton";
 import type { SetupAgent } from "../model/onboarding";
@@ -37,7 +38,7 @@ export function SignIn({ agent, main, onChecked }: { agent: SetupAgent; main: bo
       <button
         type="button"
         aria-disabled={waiting}
-        aria-label={`Sign in to ${HARNESS_TITLE[harness]}`}
+        aria-label={`Sign in to ${harnessTitle(harness)}`}
         className={main ? primary : quiet}
         onClick={signIn}
       >
@@ -55,6 +56,10 @@ export function AgentCommand({ harness, signIn = false, addToTerminal }: {
   addToTerminal: AddToTerminal | null;
 }) {
   const [feedback, setFeedback] = useState("");
+  // An added agent's setup is in Settings, Agents; no install page is known for it.
+  if (isAddedHarness(harness)) {
+    return null;
+  }
   const cli = CLI[harness];
   const command = IS_WIN ? (signIn ? undefined : cli.windowsInstall) : signIn ? cli.signIn : cli.install;
   if (!command) {
@@ -67,7 +72,7 @@ export function AgentCommand({ harness, signIn = false, addToTerminal }: {
           void openUrl(cli.page).catch(() => setFeedback("Couldn’t open the page."));
         }}
       >
-        {feedback || `Open ${HARNESS_TITLE[harness]} guide`}
+        {feedback || `Open ${harnessTitle(harness)} guide`}
       </a>
     );
   }
@@ -77,7 +82,7 @@ export function AgentCommand({ harness, signIn = false, addToTerminal }: {
         {command}
       </code>
       <SecondaryButton
-        aria-label={`Copy ${HARNESS_TITLE[harness]} command`}
+        aria-label={`Copy ${harnessTitle(harness)} command`}
         onClick={() => void copyText(command).then(
           () => setFeedback("Copied"),
           () => setFeedback("Couldn’t copy. Select the command to copy it."),

@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { report } from "../../../platform/errors/report";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { AddedHarness } from "../../../features/sessions/model/session";
 import {
   runtimeProviderBinaryPath,
   type ConfigurableBinaryProvider,
@@ -362,14 +363,10 @@ export async function spawnChild(
   devinAskEdits?: boolean,
   effortAuto?: boolean,
 ): Promise<void> {
-  livePid.delete(sessionId);
-  pendingExit.delete(sessionId);
-  ownedChildren.add(sessionId);
   const binaryPath = binaryProvider
     ? runtimeProviderBinaryPath(binaryProvider)
     : undefined;
-  const pid = await invoke<number>("harness_spawn", {
-    sessionId,
+  await startChild(sessionId, command, "harness_spawn", {
     command,
     args,
     cwd,
@@ -379,10 +376,36 @@ export async function spawnChild(
     ...(codexStore ? { codexStore } : {}),
     ...(devinAskEdits ? { devinAskEdits } : {}),
     ...(effortAuto ? { effortAuto } : {}),
-  }).catch((error: unknown) => {
-    report(error, "harness:spawn", { sessionId, command });
-    throw error;
   });
+}
+
+/** Start an added agent. Only its id goes across: the program that starts it
+ * (the Mac app or the engine) runs the command a person approved there. */
+export async function spawnAddedAgent(
+  sessionId: string,
+  id: AddedHarness,
+  cwd: string,
+): Promise<void>
+{
+  await startChild(sessionId, id, "harness_spawn_agent", { agent: id, cwd });
+}
+
+async function startChild(
+  sessionId: string,
+  name: string,
+  request: "harness_spawn" | "harness_spawn_agent",
+  args: Record<string, unknown>,
+): Promise<void>
+{
+  livePid.delete(sessionId);
+  pendingExit.delete(sessionId);
+  ownedChildren.add(sessionId);
+  const pid = await invoke<number>(request, { sessionId, ...args }).catch(
+    (error: unknown) => {
+      report(error, "harness:spawn", { sessionId, command: name });
+      throw error;
+    },
+  );
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);
   const exits = pendingExit.get(sessionId);
@@ -503,6 +526,12 @@ async function resolveHarnessBinary(
     devin: "harness_resolve_devin",
   };
   return invoke(command[provider]);
+}
+
+/** Where an added agent's approved command is on this computer. Rejects when it isn't. */
+export function resolveAddedAgent(id: AddedHarness): Promise<{ path: string }>
+{
+  return invoke("harness_resolve_agent", { agent: id });
 }
 
 export function resolveCursorBinary(

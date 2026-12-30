@@ -1,4 +1,5 @@
-import type { Block, Session, RuntimeMode, HarnessId } from "../../sessions/model/session";
+import type { AddedHarness, Block, Session, RuntimeMode, HarnessId } from "../../sessions/model/session";
+import { isAddedHarness, nameAddedAgents } from "../../sessions/model/addedAgents";
 import type { UserQuestion, UserQuestionReply } from "../../sessions/model/userQuestion";
 import type { AgentModel } from "../../sessions/model/models";
 import type { LinkedWorkItem } from "../../sessions/model/session";
@@ -17,12 +18,18 @@ export const REMOTE_PROVIDERS = [
   "antigravity",
   "devin",
 ] as const;
-export type RemoteProvider = (typeof REMOTE_PROVIDERS)[number];
+/** An agent a machine can run: a built-in one, or one added there. */
+export type RemoteProvider = (typeof REMOTE_PROVIDERS)[number] | AddedHarness;
+/** Sent with `environment.describe`. A machine answers with only what the client says it knows. */
+export const DESCRIBE_PARAMS = { supportedProviders: [...REMOTE_PROVIDERS], addedAgents: true };
 export type HostDescriptor = {
   protocolVersion: number;
   environmentId: string;
   name: string;
+  /** Built-in agents only. An older client refuses the whole machine over one name it doesn't know. */
   providers: RemoteProvider[];
+  /** Agents added on this machine, for clients that send `addedAgents`. */
+  agents?: { id: AddedHarness; name: string }[];
   capabilities: string[];
   platform?: "win32" | "darwin" | "linux";
   build?: { version: string; id?: string };
@@ -502,10 +509,14 @@ export type SshSetup = {
 };
 
 export function isRemoteProvider(value: unknown): value is RemoteProvider {
-  return (
-    typeof value === "string" &&
-    REMOTE_PROVIDERS.some((provider) => provider === value)
-  );
+  return REMOTE_PROVIDERS.some((provider) => provider === value) || isAddedHarness(value);
+}
+
+/** Every agent a machine can run, the built-in ones first. */
+export function hostAgents(host: HostDescriptor | undefined): RemoteProvider[] {
+  return host
+    ? [...host.providers.filter(isRemoteProvider), ...(host.agents ?? []).map((agent) => agent.id)]
+    : [];
 }
 
 export function requireHostDescriptor(value: HostDescriptor): HostDescriptor {
@@ -518,5 +529,10 @@ export function requireHostDescriptor(value: HostDescriptor): HostDescriptor {
   ) {
     throw new Error("This machine is running an incompatible Clupiler Host");
   }
-  return value;
+  // One entry this app can't read must not cost the machine.
+  const agents = (Array.isArray(value.agents) ? value.agents : []).filter(
+    (agent) => isAddedHarness(agent?.id) && typeof agent.name === "string",
+  );
+  nameAddedAgents(agents);
+  return { ...value, agents };
 }

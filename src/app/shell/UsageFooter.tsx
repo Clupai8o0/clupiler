@@ -22,8 +22,8 @@ import {
   useCachedRateLimits,
 } from "../../features/providers/model/rateLimitsCache";
 import {
-  HARNESS_LABEL,
-  HARNESS_TITLE,
+  harnessLabel,
+  harnessTitle,
   type HarnessId,
 } from "../../features/sessions/model/session";
 import {
@@ -407,7 +407,7 @@ export function UsageChips({
           if (value.status !== "ok") {
             throw new Error(
               value.error ||
-                `${HARNESS_TITLE[provider]} sign-in could not be verified`,
+                `${harnessTitle(provider)} sign-in could not be verified`,
             );
           }
         } catch (error) {
@@ -668,10 +668,10 @@ function SessionChip({
     return (
       <span
         className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap"
-        title={HARNESS_TITLE[session.harness]}
+        title={harnessTitle(session.harness)}
       >
         <HarnessIcon harness={session.harness} className="size-3 shrink-0" />
-        <span>{HARNESS_LABEL[session.harness]}</span>
+        <span>{harnessLabel(session.harness)}</span>
       </span>
     );
   }
@@ -682,14 +682,14 @@ function SessionChip({
         ref={trigger}
         type="button"
         className={USAGE_CHIP_CLASSES[inset ? "inset" : "footer"]}
-        aria-label={`${HARNESS_TITLE[session.harness]} sign-in required`}
+        aria-label={`${harnessTitle(session.harness)} sign-in required`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={`${HARNESS_TITLE[session.harness]} sign-in required`}
+        title={`${harnessTitle(session.harness)} sign-in required`}
         onClick={() => setOpen((value) => !value)}
       >
         <HarnessIcon harness={session.harness} className="size-3 shrink-0" />
-        <span>{HARNESS_LABEL[session.harness]}</span>
+        <span>{harnessLabel(session.harness)}</span>
         {authRequired ? (
           <span className="text-[10px] text-amber-600 dark:text-amber-300">
             sign in
@@ -706,7 +706,7 @@ function SessionChip({
           autoFocus
           onDismiss={dismiss}
           role="dialog"
-          aria-label={`${HARNESS_TITLE[session.harness]} sign-in`}
+          aria-label={`${harnessTitle(session.harness)} sign-in`}
           tabIndex={-1}
           className="text-content"
         >

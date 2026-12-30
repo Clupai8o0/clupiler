@@ -1,6 +1,6 @@
 /** Usage rules shared by the window and the background engine. */
 import { planRank, resetText, type PickCandidate } from "../../providers/model/accountPick";
-import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
+import { HARNESSES, harnessTitle, type HarnessId } from "../../sessions/model/session";
 import type { ModelRoleEntry } from "./modelRoles";
 
 export { resetText };
@@ -234,6 +234,6 @@ export function usageText(state: HarnessState, now: number): string {
 }
 
 export function firstText(harness: HarnessId, state: HarnessState, now: number): string {
-  const name = harness === "claude" ? "Claude" : HARNESS_TITLE[harness];
+  const name = harness === "claude" ? "Claude" : harnessTitle(harness);
   return `${name} first: ${usageText(state, now) || "balanced by pace"}`;
 }

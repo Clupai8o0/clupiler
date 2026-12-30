@@ -1,6 +1,6 @@
 import { remoteRequest } from "./connections";
 import {
-  REMOTE_PROVIDERS,
+  DESCRIBE_PARAMS,
   SESSION_WATCH_MAX_MS,
   type CommandReceipt,
   type HostBoot,
@@ -286,7 +286,7 @@ export class MachineLink {
       if (describe) {
         const described = await this.deps.request<HostDescriptor>(
           "environment.describe",
-          { supportedProviders: [...REMOTE_PROVIDERS] },
+          DESCRIBE_PARAMS,
         );
         if (gen !== this.gen) {
           return;

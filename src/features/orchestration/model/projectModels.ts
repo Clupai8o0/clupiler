@@ -4,7 +4,7 @@
  * Pure: imports no React, Tauri or DOM.
  */
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   HARNESSES,
   type HarnessId,
 } from "../../sessions/model/session";
@@ -27,7 +27,7 @@ export type ProjectModelRow = {
 function harnessOrder(harness: HarnessId): number {
   if (harness === "claude") return 0;
   if (harness === "codex") return 1;
-  const index = HARNESSES.indexOf(harness);
+  const index = (HARNESSES as HarnessId[]).indexOf(harness);
   return index >= 0 ? index + 2 : HARNESSES.length + 2;
 }
 
@@ -55,7 +55,7 @@ export function projectModelRows(
 
   const rows: ProjectModelRow[] = [];
   for (const item of ordered) {
-    const title = HARNESS_TITLE[item.harness];
+    const title = harnessTitle(item.harness);
     if (!item.installed) {
       const reason = blockedText({
         reason:

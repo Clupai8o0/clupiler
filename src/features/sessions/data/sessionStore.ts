@@ -57,7 +57,11 @@ import type {
   TurnMetrics,
 } from "../model/session";
 
-import { HARNESSES, RUNTIME_MODES, restoreHabitDelegation } from "../model/session";
+import {
+  isKnownHarness,
+  RUNTIME_MODES,
+  restoreHabitDelegation,
+} from "../model/session";
 import { steeringMessage } from "../model/steeringMark";
 import { pausedForRowErrors, UNCONFIRMED } from "../model/messageQueue";
 
@@ -463,8 +467,8 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
     const handoffCard =
       handoff &&
       typeof handoff.brief === "string" &&
-      HARNESSES.includes(handoff.from) &&
-      HARNESSES.includes(handoff.to)
+      isKnownHarness(handoff.from) &&
+      isKnownHarness(handoff.to)
         ? handoff
         : undefined;
     if (
@@ -1432,11 +1436,7 @@ function sanitizeBtwThreads(
     const error = typeof record.error === "string" ? record.error.trim() : "";
     const model = typeof record.model === "string" ? record.model.trim() : "";
     const harness =
-      typeof record.harness === "string" &&
-      record.harness.trim() &&
-      HARNESSES.includes(record.harness as HarnessId)
-        ? (record.harness as HarnessId)
-        : undefined;
+      isKnownHarness(record.harness) ? record.harness : undefined;
     const modelSettings = sanitizeStringRecord(record.modelSettings);
     const providerThreadId = sanitizeNestedId(record.providerThreadId);
     const interrupted = hydrate && status === "running";
@@ -1621,14 +1621,13 @@ function sanitizeTurnModel(value: unknown): TurnModel | undefined {
   const id = typeof record.id === "string" ? record.id.trim() : "";
   const name = typeof record.name === "string" ? record.name.trim() : "";
   if (
-    typeof harness !== "string" ||
-    !HARNESSES.includes(harness as HarnessId) ||
+    !isKnownHarness(harness) ||
     !id ||
     !name
   ) {
     return undefined;
   }
-  return { harness: harness as HarnessId, id, name };
+  return { harness, id, name };
 }
 
 function sanitizeInterjection(
@@ -1914,17 +1913,15 @@ function contextFromRecord(
 }
 
 function asHarness(value: string): HarnessId {
-  return (HARNESSES as string[]).includes(value)
-    ? (value as HarnessId)
-    : "cursor";
+  return isKnownHarness(value) ? value : "cursor";
 }
 
 const HANDOFF_STATUSES: HandoffStatus[] = ["preparing", "ready"];
 
 function sanitizeHandoff(value: Block["handoff"]): HandoffMeta | undefined {
   if (!value) return undefined;
-  if (!(HARNESSES as string[]).includes(value.from)) return undefined;
-  if (!(HARNESSES as string[]).includes(value.to)) return undefined;
+  if (!isKnownHarness(value.from)) return undefined;
+  if (!isKnownHarness(value.to)) return undefined;
   if (!HANDOFF_STATUSES.includes(value.status)) return undefined;
   const interrupted = value.status === "preparing";
   return {
@@ -1939,8 +1936,8 @@ function sanitizeSecondOpinion(
   value: Block["secondOpinion"],
 ): SecondOpinionMeta | undefined {
   if (!value) return undefined;
-  if (!(HARNESSES as string[]).includes(value.from)) return undefined;
-  if (!(HARNESSES as string[]).includes(value.to)) return undefined;
+  if (!isKnownHarness(value.from)) return undefined;
+  if (!isKnownHarness(value.to)) return undefined;
   const request =
     typeof value.request === "string" ? value.request.trim().slice(0, 240) : "";
   const files =

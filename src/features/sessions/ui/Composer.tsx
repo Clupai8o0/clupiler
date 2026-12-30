@@ -76,7 +76,7 @@ import type {
   ComposerTurnOptions,
   SessionUsageTotals,
 } from "../model/session";
-import { HARNESS_TITLE, harnessSupportsAttachments } from "../model/session";
+import { harnessTitle, harnessSupportsAttachments } from "../model/session";
 import type {
   UserQuestionPrompt,
   UserQuestionReply,
@@ -2394,7 +2394,7 @@ export function Composer({
                           ? "Attach files or images"
                           : remote && !remoteFeatures?.attachments
                             ? "Update this machine’s host to attach files"
-                            : `${HARNESS_TITLE[harness]} does not support attachments`}
+                            : `${harnessTitle(harness)} does not support attachments`}
                       </span>
                     </span>
                   </button>

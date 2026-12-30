@@ -5,7 +5,7 @@ import {
   orchestrationTaskLabel,
   type OrchestrationSummary,
 } from "../model/orchestrationSummary";
-import { HARNESS_TITLE } from "../../sessions/model/session";
+import { harnessTitle } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import {
   OrchestrationActions,
@@ -147,7 +147,7 @@ export function OrchestrationSidebarAgents({
             >
               <button
                 type="button"
-                title={`${task.title} · ${HARNESS_TITLE[task.harness]} · ${model} · ${label}`}
+                title={`${task.title} · ${harnessTitle(task.harness)} · ${model} · ${label}`}
                 aria-label={`Agent details: ${task.title}`}
                 aria-expanded={open}
                 onClick={() => toggle(task.sessionId, open)}
@@ -230,7 +230,7 @@ export function OrchestrationSidebarAgents({
                 >
                   <p
                     className="flex min-w-0 items-center gap-1.5 text-[11px] text-content/45"
-                    title={`${model} · ${HARNESS_TITLE[task.harness]}`}
+                    title={`${model} · ${harnessTitle(task.harness)}`}
                   >
                     <HarnessIcon
                       harness={task.harness}

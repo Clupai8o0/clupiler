@@ -42,7 +42,7 @@ import {
 } from "../../sessions/model/models";
 import {
   DEFAULT_RUNTIME_MODE,
-  HARNESS_TITLE,
+  harnessTitle,
   RUNTIME_MODE_LABEL,
   type HarnessId,
   type RuntimeMode,
@@ -634,7 +634,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
           }}
           placeholder={
             cwd
-              ? `Start a ${HARNESS_TITLE[model.harness]} session in ${projectName(cwd)}…`
+              ? `Start a ${harnessTitle(model.harness)} session in ${projectName(cwd)}…`
               : "Open a project in Clupiler first"
           }
           disabled={!cwd}

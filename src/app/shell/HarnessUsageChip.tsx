@@ -14,7 +14,7 @@ import {
   RATE_LIMIT_POLL_MS,
 } from "../../features/providers/model/rateLimits";
 import { barClass } from "../../features/providers/ui/ProviderAccountUsage";
-import { HARNESS_LABEL } from "../../features/sessions/model/session";
+import { harnessLabel } from "../../features/sessions/model/session";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { useShowRemainingUsage } from "../../features/settings/model/displayPrefs";
 import type { UsageChipVariant } from "./UsageProviderChip";
@@ -153,7 +153,7 @@ export function HarnessUsageChip({
       title={rootTitle}
     >
       <HarnessIcon harness={harness} className="size-3 shrink-0" />
-      <span className="shrink-0">{HARNESS_LABEL[harness]}</span>
+      <span className="shrink-0">{harnessLabel(harness)}</span>
       {groups.length > 0 ? (
         <span className="flex min-w-0 items-center gap-2.5 tabular-nums">
           {groups.map(({ group, pools: groupPools }) => {

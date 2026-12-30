@@ -1,5 +1,5 @@
 import {
-  HARNESS_TITLE,
+  harnessTitle,
   type HarnessId,
   type Session,
 } from "../../sessions/model/session";
@@ -25,7 +25,7 @@ export function MonoUsageLimitNotice({
     <UsageLimitNotice
       variant="mono"
       limit={session.usageLimit}
-      providerName={HARNESS_TITLE[session.harness]}
+      providerName={harnessTitle(session.harness)}
       onResume={onResume}
       onResumeAtReset={onResumeAtReset}
       modelPicker={

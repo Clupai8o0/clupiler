@@ -1,5 +1,5 @@
 import type { HarnessId } from "../model/session";
-import { HARNESS_TITLE } from "../model/session";
+import { harnessTitle } from "../model/session";
 import { HarnessIcon } from "./HarnessIcon";
 import { ReopenBrowserButton } from "./ReopenBrowserButton";
 import { Check, RefreshCw } from "../../../shared/ui/icons";
@@ -26,7 +26,7 @@ export function ProviderSignInPanel({
   completeActionLabel?: string;
   autoFocus?: boolean;
 }) {
-  const title = HARNESS_TITLE[harness];
+  const title = harnessTitle(harness);
   const complete = state === "complete";
 
   return (

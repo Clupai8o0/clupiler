@@ -45,7 +45,12 @@ import {
 import { useModelSource, type ModelSource } from "./modelSource";
 import { RowWindow } from "./RowWindow";
 import { OPEN_MODEL_PROVIDERS_EVENT } from "../../providers/model/modelProviders";
-import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../model/session";
+import {
+  everyHarness,
+  HARNESSES,
+  harnessTitle,
+  type HarnessId,
+} from "../model/session";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { LAYER } from "../../../shared/lib/layers";
 import { HarnessIcon } from "./HarnessIcon";
@@ -234,7 +239,7 @@ function groupsByProvider(tab: ModelPickerTab, models: AgentModel[]): boolean {
 
 /** Use the upstream provider when present, otherwise the model's harness. */
 function modelProvider(item: AgentModel): { id: string; name: string } {
-  return item.provider ?? { id: item.harness, name: HARNESS_TITLE[item.harness] };
+  return item.provider ?? { id: item.harness, name: harnessTitle(item.harness) };
 }
 
 /**
@@ -268,7 +273,7 @@ function harnessGroups(
       const note = noteFor(item.harness);
       group = {
         id: item.harness,
-        name: HARNESS_TITLE[item.harness],
+        name: harnessTitle(item.harness),
         ...(note ? { note } : {}),
         models: [],
       };
@@ -409,7 +414,7 @@ export function ModelPicker({
       ? current.name.replace(/^Claude /, "")
       : current.name;
   const triggerTitle = [
-    HARNESS_TITLE[current.harness],
+    harnessTitle(current.harness),
     current.provider?.name,
     current.name,
     triggerEffortLabel,
@@ -420,7 +425,7 @@ export function ModelPicker({
     void availabilityVersion;
     void visibilityVersion;
     void projectVersion;
-    const shown = HARNESSES.filter(
+    const shown = everyHarness().filter(
       (id) =>
         (!allowedHarnesses || allowedHarnesses.includes(id)) &&
         showProviderInModelPicker(id, source.available(id), source.probed()),
@@ -497,7 +502,7 @@ export function ModelPicker({
         : source.modelsFor(visibleTab);
     const matches = needle
       ? pool.filter((item) =>
-          `${item.name} ${HARNESS_TITLE[item.harness]} ${item.provider?.name ?? ""} ${item.provider?.id ?? ""}`
+          `${item.name} ${harnessTitle(item.harness)} ${item.provider?.name ?? ""} ${item.provider?.id ?? ""}`
             .toLowerCase()
             .includes(needle),
         )
@@ -888,7 +893,7 @@ export function ModelPicker({
           }
           aria-label={
             triggerLabel ??
-            `${HARNESS_TITLE[current.harness]}${
+            `${harnessTitle(current.harness)}${
               current.provider ? `, ${current.provider.name},` : ""
             } ${current.name}`
           }
@@ -1281,7 +1286,7 @@ export function ModelPicker({
                     {item.name}
                   </span>
                   <span className="block truncate text-[11px] leading-4 text-content/45">
-                    {HARNESS_TITLE[item.harness]}
+                    {harnessTitle(item.harness)}
                     {item.provider ? ` · ${item.provider.name}` : ""}
                   </span>
                 </span>
@@ -1810,7 +1815,7 @@ function ModelFlyout({
     // Favorites mix harnesses, so every row names its source.
     // Provider first (OpenCode Go vs OpenCode), else harness.
     const provenance =
-      item.provider?.name ?? HARNESS_TITLE[item.harness];
+      item.provider?.name ?? harnessTitle(item.harness);
     const continues =
       canContinue &&
       currentHarness !== undefined &&
@@ -1979,8 +1984,8 @@ function ModelFlyout({
             key={harness}
             title={
               outText(harness)
-                ? `${HARNESS_TITLE[harness]} · ${outText(harness)}`
-                : HARNESS_TITLE[harness]
+                ? `${harnessTitle(harness)} · ${outText(harness)}`
+                : harnessTitle(harness)
             }
             selected={tab === harness}
             onSelect={() => onSelectTab(harness)}
@@ -2013,7 +2018,7 @@ function ModelFlyout({
         >
           {busyPick ? (
             <ContinueBusyPrompt
-              target={HARNESS_TITLE[busyPick.harness]}
+              target={harnessTitle(busyPick.harness)}
               onWait={() => onBusyPick("wait")}
               onStop={() => onBusyPick("stop")}
               onCancel={() => onBusyPick(null)}
@@ -2055,7 +2060,7 @@ function ModelFlyout({
                     className="px-2.5 pb-1 pt-2 text-[11px] text-content/40"
                     data-picker-out
                   >
-                    {`${HARNESS_TITLE[tab as HarnessId]} · ${tabOut}`}
+                    {`${harnessTitle(tab as HarnessId)} · ${tabOut}`}
                   </div>
                 ) : null}
                 {windowed ? (

@@ -46,8 +46,9 @@ import {
   type SessionSummary,
 } from "../../sessions/data/sessionStore";
 import {
-  HARNESSES,
-  HARNESS_TITLE,
+  isKnownHarness,
+  everyHarness,
+  harnessTitle,
   RUNTIME_MODES,
   RUNTIME_MODE_HINT,
   RUNTIME_MODE_LABEL,
@@ -326,7 +327,7 @@ export async function mobileModels(
   saved?: Map<string, Session>,
   runtimeMode?: RuntimeMode,
 ) {
-  const harnesses = HARNESSES.filter(
+  const harnesses = everyHarness().filter(
     (id) => isHarnessAvailable(id) && isPickerProviderVisible(id),
   );
   let current: Session | undefined;
@@ -350,7 +351,7 @@ export async function mobileModels(
   }
   const model = resolveModel(current.harness, current.model);
   return {
-    harnesses: harnesses.map((id) => ({ id, label: HARNESS_TITLE[id] })),
+    harnesses: harnesses.map((id) => ({ id, label: harnessTitle(id) })),
     models: harnesses.flatMap((harness) =>
       modelsFor(harness).map((entry) => ({
         id: entry.id,
@@ -383,7 +384,7 @@ export function mobileChoice(params: Record<string, unknown>): {
   modelSettings?: Record<string, string>;
   runtimeMode?: RuntimeMode;
 } {
-  const harness = HARNESSES.find((id) => id === params.harness);
+  const harness = isKnownHarness(params.harness) ? params.harness : undefined;
   const model =
     typeof params.model === "string" && params.model.length <= 256
       ? params.model
@@ -699,7 +700,7 @@ export async function mobileProjectGitAction(
   const cwd = await mobileRoot(projectId, worktreePath);
   // The harness picked in the phone's composer writes the commit message and
   // pull request, as the desktop's panel uses its session's.
-  const harness = HARNESSES.find((id) => id === params.harness);
+  const harness = isKnownHarness(params.harness) ? params.harness : undefined;
   const paths = Array.isArray(params.paths)
     ? params.paths.filter((path): path is string => typeof path === "string")
     : [];

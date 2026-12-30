@@ -747,9 +747,9 @@ import {
   type ProviderAccountProvider,
 } from "../features/providers/model/providerAccounts";
 import {
-  HARNESSES,
-  HARNESS_LABEL,
-  HARNESS_TITLE,
+  everyHarness,
+  harnessLabel,
+  harnessTitle,
   canReplaceSessionTitle,
   formatSessionTitle,
   habitTurnForSubmit,
@@ -1394,7 +1394,7 @@ function withHarnessChoice(
     modelSettings,
     title:
       session.blocks.length === 0
-        ? HARNESS_LABEL[harness]
+        ? harnessLabel(harness)
         : formatSessionTitle(
             harness,
             sessionDisplayTitle(session.title, session.harness),
@@ -8589,7 +8589,7 @@ function Workspace({
       const placeholderTitle = canReplaceSessionTitle(
         current.title,
         current.harness,
-        HARNESS_LABEL[current.harness],
+        harnessLabel(current.harness),
       );
       const title = placeholderTitle
         ? titleFromPrompt(text, current.harness, attachments)
@@ -9371,7 +9371,7 @@ function Workspace({
         canReplaceSessionTitle(
           current.title,
           current.harness,
-          HARNESS_LABEL[current.harness],
+          harnessLabel(current.harness),
         ) || !!draftBlock;
       const titleSeed =
         isFirstTurn &&
@@ -11108,7 +11108,7 @@ function Workspace({
               automation.modelSettings,
             ),
             title: eventRun
-              ? HARNESS_LABEL[automation.harness]
+              ? harnessLabel(automation.harness)
               : formatSessionTitle(automation.harness, automation.name),
             automationId: automation.id,
             ...(linkedWorkItem ? { linkedWorkItem } : {}),
@@ -11471,7 +11471,7 @@ function Workspace({
         };
         // A placeholder title, so the first send seeds and generates one as the composer does.
         session.id = id;
-        if (!existing) session.title = HARNESS_LABEL[session.harness];
+        if (!existing) session.title = harnessLabel(session.harness);
         if (!sessionsRef.current.some(current => current.id === id))
           updateSessionState(sessionsRef, setSessions, (current) => [...current, session]);
         if (!(await submitUserMessage(session.id, text, attachments, { appRequestId: commandId })))
@@ -12432,7 +12432,7 @@ function Workspace({
       const offer: HandoffOffer | null = !initial
         ? null
         : target
-          ? { reason: "switch", to: HARNESS_TITLE[target.harness] }
+          ? { reason: "switch", to: harnessTitle(target.harness) }
           : handoffOffer(initial, handoffContextMark());
       if (!initial || !offer || handoffStarting.current.has(sessionId)) return;
       const originalTurn = turnGen.current.get(sessionId);
@@ -12679,7 +12679,7 @@ function Workspace({
       targetFor: freshHandoffTarget,
       elsewhereFor: (session, offer) => {
         const harness = freshHandoffElsewhere(session, offer);
-        return harness ? HARNESS_TITLE[harness] : undefined;
+        return harness ? harnessTitle(harness) : undefined;
       },
       onHandOff: (id) => void onFreshHandoff(id),
       onDismiss: onDismissFreshHandoff,
@@ -13208,7 +13208,7 @@ function Workspace({
           const text = output.trim();
           if (!text) {
             throw new Error(
-              `${HARNESS_TITLE[harness]} returned an empty side answer.`,
+              `${harnessTitle(harness)} returned an empty side answer.`,
             );
           }
           updateBtwThread(
@@ -13252,7 +13252,7 @@ function Workspace({
           const message =
             error instanceof Error
               ? error.message
-              : `${HARNESS_TITLE[harness]} could not answer this side question.`;
+              : `${harnessTitle(harness)} could not answer this side question.`;
           updateBtwThread(
             input.sessionId,
             input.userBlockId,
@@ -13673,7 +13673,7 @@ function Workspace({
           session.id === sessionId
             ? applyHarnessEvent(session, {
                 type: "status",
-                text: `${HARNESS_TITLE[current.harness]} does not support manual context compaction.`,
+                text: `${harnessTitle(current.harness)} does not support manual context compaction.`,
               })
             : session,
         );
@@ -14643,7 +14643,7 @@ function Workspace({
       session: (id) => sessionsRef.current.find((session) => session.id === id),
       sessions: () => sessionsRef.current,
       choices: () =>
-        HARNESSES.filter(isHarnessAvailable).map((harness) => ({
+        everyHarness().filter(isHarnessAvailable).map((harness) => ({
           harness,
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),

@@ -17,7 +17,7 @@ export type RemoteModelControls = {
 
 const comparable = (id: string) =>
   id
-    .replace(/^[a-z]+:/, "")
+    .replace(/^[a-z0-9-]+:/, "")
     .replace(/\[1m\]$/i, "")
     .toLowerCase()
     .replace(/^claude-/, "")

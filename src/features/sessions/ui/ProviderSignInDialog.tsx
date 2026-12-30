@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { loginHarness } from "../../../integrations/harness/core/auth";
-import { HARNESS_TITLE, type HarnessId } from "../model/session";
+import { harnessTitle, type HarnessId } from "../model/session";
 import { Modal } from "../../../shared/ui/Modal";
 import {
   ProviderSignInPanel,
@@ -38,7 +38,7 @@ export function ProviderSignInDialog({ harness, accountId, onSignedIn, onRunning
         setError(
           reason instanceof Error
             ? reason.message
-            : `Could not sign in to ${HARNESS_TITLE[harness]}.`,
+            : `Could not sign in to ${harnessTitle(harness)}.`,
         );
       },
     ).finally(() => onRunningChange?.(false));
@@ -48,7 +48,7 @@ export function ProviderSignInDialog({ harness, accountId, onSignedIn, onRunning
     <Modal
       onClose={onClose}
       title="Authentication required"
-      description={`Sign in to continue using ${HARNESS_TITLE[harness]}.`}
+      description={`Sign in to continue using ${harnessTitle(harness)}.`}
       size="sm"
       minimalHeader
     >

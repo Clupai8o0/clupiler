@@ -1,4 +1,4 @@
-import type { HarnessId } from "../../sessions/model/session";
+import { harnessLabel, type HarnessId } from "../../sessions/model/session";
 
 export type HealthKind = "signedOut" | "expiring" | "setup";
 export type HealthFix =
@@ -49,10 +49,14 @@ export type HealthInputs = {
 
 const HOUR = 3_600_000;
 const dayTime = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
-const names: Record<HarnessId, string> = {
+const names: Partial<Record<HarnessId, string>> = {
   claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok", opencode: "OpenCode",
   pi: "Pi", omp: "omp", fx: "fx", hermes: "Hermes", antigravity: "Antigravity", devin: "Devin",
 };
+
+function nameOf(harness: HarnessId): string {
+  return names[harness] ?? harnessLabel(harness);
+}
 
 /** For text that leaves the window (the usage snapshot, `models.list`): the owner's own labels can hold an email. */
 export function publicAccountLabel(label: string): string {
@@ -83,7 +87,7 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
   for (const login of inputs.logins) {
     const { harness, accountId, label, endsAt } = login;
     const state = signInState(login, now);
-    const name = login.single ? names[harness] : `${names[harness]} (${label})`;
+    const name = login.single ? nameOf(harness) : `${nameOf(harness)} (${label})`;
     const key = `${harness}:${accountId}`;
     const id = `signedOut:${key}`;
     const fix: HealthFix = { type: "signIn", harness, accountId };
@@ -118,7 +122,7 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
     issues.push({
       id: `setup:duplicate:${a.harness}:${a.accountId}+${b.accountId}`,
       harness: a.harness, severity: 1, kind: "setup", fix: providers,
-      title: `${names[a.harness]} accounts ${a.label} and ${b.label} are the same login`,
+      title: `${nameOf(a.harness)} accounts ${a.label} and ${b.label} are the same login`,
       detail: "Sign one of them in with a different login, or remove it.",
     });
   }
@@ -141,7 +145,7 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
   for (const harness of inputs.missingHarnesses) {
     issues.push({
       id: `setup:missing:${harness}`, harness, severity: 1, kind: "setup", fix: { type: "settings", section: "models" },
-      title: `${names[harness]} is in your model roles but isn't installed`,
+      title: `${nameOf(harness)} is in your model roles but isn't installed`,
       detail: "Install it, or take it out of Settings, Models and roles.",
     });
   }

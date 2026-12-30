@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { HARNESS_TITLE, sessionDisplayTitle, type Session } from "../../sessions/model/session";
+import { harnessTitle, sessionDisplayTitle, type Session } from "../../sessions/model/session";
 import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
 import { writePreference } from "../../settings/model/storageFlags";
 import {
@@ -198,7 +198,7 @@ export function notificationText(
 ): NotificationText {
   const title = "Clupiler";
   const subtitle = sessionDisplayTitle(session.title, session.harness);
-  const harness = HARNESS_TITLE[session.harness];
+  const harness = harnessTitle(session.harness);
   if (event !== "finished") {
     if (event.kind === "failed" || event.kind === "limit") {
       const fallback =

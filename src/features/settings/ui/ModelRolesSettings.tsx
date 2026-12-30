@@ -37,7 +37,12 @@ import {
   useContinueElsewhereAuto,
 } from "../../sessions/model/continueElsewhere";
 import { modelsFor } from "../../sessions/model/models";
-import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
+import {
+  everyHarness,
+  HARNESSES,
+  harnessTitle,
+  type HarnessId,
+} from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
 import { Group, Row, Toggle } from "./settingsControls";
@@ -185,18 +190,18 @@ function Usage({
           onChange={(event) => setKeep(event.target.value as HarnessId, 50)}
         >
           <option value="" disabled>Add…</option>
-          {addable.map((h) => <option key={h} value={h}>{HARNESS_TITLE[h]}</option>)}
+          {addable.map((h) => <option key={h} value={h}>{harnessTitle(h)}</option>)}
         </select>
         {agents.map((h) => reserve[h] && (
           <div key={h} className="flex w-full items-center justify-end gap-2 text-[12px] text-content">
             <HarnessIcon harness={h} className="size-3.5 shrink-0 text-content/65" />
-            {HARNESS_TITLE[h]}
+            {harnessTitle(h)}
             <label><UsageNumber
-              label={`Keep ${HARNESS_TITLE[h]} in reserve`} value={reserve[h]!.keep}
+              label={`Keep ${harnessTitle(h)} in reserve`} value={reserve[h]!.keep}
               change={(keep) => setKeep(h, keep)}
             />%</label>
             <button
-              type="button" aria-label={`Remove ${HARNESS_TITLE[h]} from reserve`}
+              type="button" aria-label={`Remove ${harnessTitle(h)} from reserve`}
               onClick={() => setKeep(h)}
               className="grid size-7 place-items-center rounded-md text-content/45 hover:bg-red-400/10 hover:text-red-400 focus-visible:outline-2 focus-visible:outline-accent"
             >
@@ -214,7 +219,7 @@ function Usage({
             const state = stateOf(h);
             return (
               <li key={h} className="flex flex-wrap items-center justify-between gap-x-3">
-                <span>{[HARNESS_TITLE[h], state.plan, usageText(state, routing.now)].filter(Boolean).join(" · ")}</span>
+                <span>{[harnessTitle(h), state.plan, usageText(state, routing.now)].filter(Boolean).join(" · ")}</span>
                 <span className="font-medium text-content">{stateWord(state)}</span>
               </li>
             );
@@ -264,7 +269,7 @@ function useRoleModels(current: OperatorPolicy | null, project?: string) {
   const [, setCatalogsRead] = useState(0);
   useEffect(() => {
     let live = true;
-    const unread = HARNESSES.filter(
+    const unread = everyHarness().filter(
       (harness) => isHarnessAvailable(harness) && modelsFor(harness).length === 0,
     );
     if (unread.length === 0) return;
@@ -584,7 +589,7 @@ function RoleList({
                     {name}
                   </span>
                   <span className="block truncate text-[11px] text-content/45">
-                    {HARNESS_TITLE[entry.harness]}
+                    {harnessTitle(entry.harness)}
                   </span>
                   {pick === entry && why && (
                     <span className="block text-[11px] text-content/65">{why}</span>
@@ -665,7 +670,7 @@ function RoleList({
               key={`${choice.harness}\u0000${choice.id}`}
               value={`${choice.harness}\u0000${choice.id}`}
             >
-              {HARNESS_TITLE[choice.harness]} · {choice.name}
+              {harnessTitle(choice.harness)} · {choice.name}
             </option>
           ))}
         </select>

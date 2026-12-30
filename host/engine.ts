@@ -21,7 +21,7 @@ import {
   type SendTurnInput,
 } from "../src/integrations/harness/core/types";
 import {
-  HARNESS_LABEL,
+  harnessLabel,
   RUNTIME_MODES,
   HARNESSES,
   canReplaceSessionTitle,
@@ -1330,7 +1330,7 @@ export class HostEngine {
             canReplaceSessionTitle(
               value.session.title,
               value.session.harness,
-              HARNESS_LABEL[value.session.harness],
+              harnessLabel(value.session.harness),
             );
           const model = resolveModel(
             value.session.harness,
