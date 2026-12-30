@@ -3,6 +3,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { orchestrationFixture, git } from "./orchestration.testkit";
 import { parseCommand } from "./engine";
+import { setAddedAgents } from "../src/features/sessions/model/addedAgents";
+import type { SendTurnInput } from "../src/integrations/harness/core/types";
+
+const acpHostProvider = vi.hoisted(() => vi.fn());
+vi.mock("../src/integrations/harness/providers/acp/acpAdapter", () => ({ acpHostProvider }));
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -13,6 +18,31 @@ afterEach(async () => {
 });
 
 describe("host orchestration", () => {
+  it("runs a worker with an agent added after the engine started", async () => {
+    const f = await orchestrationFixture();
+    cleanups.push(async () => {
+      await f.close();
+      setAddedAgents([]);
+      acpHostProvider.mockReset();
+    });
+    const harness = "acp-worker";
+    setAddedAgents([{ id: harness, name: "Worker", command: "worker", args: [], env: [] }]);
+    f.engine.control.refreshAvailability(["claude", harness]);
+    const send = vi.fn(async (input: SendTurnInput) => {
+      input.onEvent({ type: "message.delta", text: "Checked." });
+    });
+    acpHostProvider.mockReturnValue({ send, bind: vi.fn(), stop: async () => {}, cancel: async () => {} });
+    const lead = f.create(true);
+    f.send(lead, "[[fake:hang]] coordinate");
+    await f.running(lead);
+    await f.call(lead, "delegate", { title: "Check", harness, model: "acp-worker:default", files: ["file.txt"], prompt: "Check" });
+    await vi.waitFor(() => {
+      expect(f.engine.control.orchestrator.run(lead)?.tasks[0]?.status).toBe("completed");
+    }, { timeout: 10_000 });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ model: "acp-worker:default" }));
+    expect(acpHostProvider).toHaveBeenCalledTimes(1);
+  });
+
   it.each([null, [], { maxWorkers: 0 }, { maxWorkers: 5 }, { maxWorkers: 1.5 }, { allowedHarnesses: ["wat"] }, { allowedHarnesses: [] }])("validates orchestration settings %j", (orchestrate) => {
     expect(() => parseCommand({ type: "create", commandId: "c", projectId: "p", harness: "claude", model: "claude:sonnet-5", runtimeMode: "full-access", orchestrate })).toThrow("Invalid orchestration settings");
   });

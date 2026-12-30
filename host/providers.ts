@@ -21,7 +21,7 @@ import type {
   ProviderSessionWatcher,
 } from "../src/integrations/harness/core/types";
 import type { UserQuestionReply } from "../src/features/sessions/model/userQuestion";
-import type { RemoteProvider } from "../src/features/connections/model/protocol";
+import type { BuiltInProvider } from "../src/features/connections/model/protocol";
 import type { GeneratedSessionTitle } from "../src/features/sessions/model/sessionTitle";
 import { generateCodexSessionTitle } from "../src/integrations/harness/providers/codex/codexTitle";
 import { generateClaudeSessionTitle } from "../src/integrations/harness/providers/claude/claudeTitle";
@@ -62,7 +62,7 @@ export interface HostProvider {
   shutdown?(): Promise<void>;
 }
 
-export const hostProviders: Record<RemoteProvider, HostProvider> = {
+export const hostProviders: Record<BuiltInProvider, HostProvider> = {
   codex: {
     runTextPrompt: runCodexTextPrompt,
     send: codex.sendCodexTurn,

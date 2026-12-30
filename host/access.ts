@@ -80,6 +80,10 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | Method | "never">> = 
   "tunnel.close": "full",
 
   // The computer itself: its keys, settings and phones.
+  "agents.list": "never",
+  "agents.save": "never",
+  "agents.remove": "never",
+  "agents.check": "never",
   "secrets.list": "never",
   "secrets.set": "never",
   "secrets.remove": "never",

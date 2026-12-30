@@ -5,11 +5,120 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HostChildBackend, parseProviderKeys } from "./child-backend";
+import { addedAgentEnvironment, HostChildBackend, parseProviderKeys } from "./child-backend";
+import { setAddedAgents, type AddedAgent } from "../src/features/sessions/model/addedAgents";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
 const hidden = "OpenCode reported an error. Its details are hidden, because the stored keys could not be checked.";
+
+const example: AddedAgent = { id: "acp-example", name: "Example", command: "example", env: [], args: [] };
+
+it("only forwards the safe environment and explicit settings, respecting Windows name casing", () => {
+  const safe = [
+    "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "LC_TIME", "LC_TEST", "TZ", "TMPDIR", "TERM",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  ];
+  const windows = [
+    "SystemRoot", "SystemDrive", "windir", "PATHEXT", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles",
+    "ProgramFiles(x86)", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "ComSpec", "USERNAME",
+  ];
+  const blocked = ["Monocode_control", "CLUPILER_TEST", "SSH_AUTH_SOCK", "NODE_OPTIONS", "OP_SERVICE_ACCOUNT_TOKEN"];
+  const source = Object.fromEntries([...safe, ...windows, ...blocked, "OTHER", "EXPLICIT"].map(key => [key, "set"]));
+  const agent = {
+    ...example, env: [...blocked, "EXPLICIT", "ABSENT"],
+    vars: { ...Object.fromEntries(blocked.map(key => [key, "fixed"])), LANG: "fixed", NEW: "set" },
+  };
+  const env = addedAgentEnvironment(agent, source, "linux");
+  expect(Object.keys(env).sort()).toEqual([...safe, "EXPLICIT", "NEW"].sort());
+  expect(env.LANG).toBe("fixed");
+  const win = addedAgentEnvironment({ ...agent, vars: { Path: "fixed" } }, source, "win32");
+  expect(Object.keys(win)).toEqual(expect.arrayContaining(windows));
+  expect(win.Path).toBe("fixed");
+  expect(win).not.toHaveProperty("PATH");
+  expect(Object.keys(win).filter(name => blocked.includes(name))).toEqual([]);
+});
+
+it("runs only the approved command and arguments under the guard, without grants, provider keys or engine secrets", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-environment-"));
+  const file = join(directory, "example.cjs");
+  writeFileSync(file, `
+    if (process.argv[2] !== "approved") { process.exit(1); }
+    console.log(JSON.stringify(Object.keys(process.env)));
+    const result = { modelId: process.env.MODEL, path: process.env.HOME + "/localhost/file",
+      message: process.env.EXPLICIT, extra: process.env.LC_API_TOKEN, endpoint: process.env.HTTP_PROXY,
+      proxy: process.env.ALL_PROXY, credential: decodeURIComponent(new URL(process.env.ALL_PROXY).password),
+      original: process.env.ALL_PROXY.split("@")[0].split(":").pop(),
+      output: { error: "missing" } };
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { message: process.env.MODEL } }));
+    console.error(process.env.EXPLICIT);
+    process.stdin.once("data", () => process.exit(0));
+  `, { mode: 0o700 });
+  const sessionEnv = vi.fn(() => ({ SESSION_KEY: "unused" }));
+  const secrets = vi.fn(async () => ({ env: { ENGINE_KEY: "unused" }, errors: {} }));
+  const backend = new HostChildBackend({}, directory, sessionEnv, { openrouter: "unused", deepseek: "unused" }, secrets);
+  const lines: string[] = [];
+  const diagnostics: string[] = [];
+  const exit = vi.fn();
+  await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  await backend.listen<{ line: string }>("harness-stderr", ({ payload }) => diagnostics.push(payload.line));
+  await backend.listen("harness-exit", exit);
+  vi.stubEnv("MONOCODE_SMOKE", "1");
+  vi.stubEnv("MONOCODE_FAKE_AGENTS", directory);
+  vi.stubEnv("HOME", directory);
+  vi.stubEnv("NO_PROXY", "localhost");
+  vi.stubEnv("HTTPS_PROXY", "http://localhost:80");
+  vi.stubEnv("ALL_PROXY", "http://example:example=part%2Dhidden@proxy.invalid:80");
+  vi.stubEnv("LC_API_TOKEN", "inherited-extra");
+  vi.stubEnv("NODE_V8_COVERAGE", join(directory, "coverage"));
+  for (const name of ["CLUPILER_TEST", "MONOCODE_CONTROL_TOKEN", "UNRELATED", "EXPLICIT", "SSH_AUTH_SOCK"]) {
+    vi.stubEnv(name, "inherited");
+  }
+  const request = { sessionId: "added", agent: example.id, cwd: directory, command: "unapproved", args: ["unexpected"] };
+  const explicit = process.platform === "win32" ? "Explicit" : "EXPLICIT";
+  setAddedAgents([{ ...example, command: file, args: ["approved"], env: [explicit, "HOME"],
+    vars: { FIXED: "set", MODEL: "example-model", HTTP_PROXY: "http://localhost:8080" } }]);
+  try {
+    expect(await backend.invoke("harness_resolve_agent", request)).toEqual({ path: file });
+    await expect(backend.invoke("harness_exec", { binaryProvider: example.id, command: file, args: ["--version"] }))
+      .rejects.toThrow();
+    await expect(backend.invoke("harness_spawn", { ...request, binaryProvider: example.id })).rejects.toThrow();
+    const pid = await backend.invoke<number>("harness_spawn_agent", request);
+    expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(lines.length).toBe(3));
+    const names: string[] = JSON.parse(lines[0]);
+    const { result } = JSON.parse(lines[1]);
+    expect(result.path === directory + "/localhost/file").toBe(true);
+    expect(result.modelId === "example-model").toBe(true);
+    expect(result.message === "[redacted]").toBe(true);
+    expect(result.extra === "[redacted]").toBe(true);
+    expect(result.endpoint === "http://localhost:8080").toBe(true);
+    expect(result.proxy === "[redacted]").toBe(true);
+    expect(result.credential === "[redacted]").toBe(true);
+    expect(result.original === "[redacted]").toBe(true);
+    expect(JSON.parse(lines[2]).error.message === "[redacted]").toBe(true);
+    expect(names.map(name => name.toUpperCase())).toEqual(expect.arrayContaining(["PATH", "EXPLICIT", "FIXED"]));
+    expect(names).not.toContain("NODE_V8_COVERAGE");
+    expect(names.filter(name => /^(MONOCODE_|CLUPILER_|SESSION_KEY|ENGINE_KEY|OPENROUTER_API_KEY|DEEPSEEK_API_KEY|UNRELATED|SSH_AUTH_SOCK)/i.test(name))).toEqual([]);
+    expect(sessionEnv).not.toHaveBeenCalled();
+    expect(secrets).not.toHaveBeenCalled();
+    setAddedAgents([]);
+    await backend.invoke("harness_write", { sessionId: request.sessionId, line: "done" });
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith({ payload: { sessionId: request.sessionId, pid, code: 0 } }));
+    expect(diagnostics).toEqual(["[redacted]"]);
+    for (const command of ["harness_spawn_agent", "harness_resolve_agent"]) {
+      await expect(backend.invoke(command, request)).rejects.toThrow("This agent isn't on this machine's list. Add it in Settings → More agents.");
+    }
+  } finally {
+    setAddedAgents([]);
+    vi.unstubAllEnvs();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it("resolves agy with ACP args for configured and discovered launchers", async () => {
   const fake = resolve("tests/fake-agent/bin");

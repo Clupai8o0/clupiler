@@ -19,8 +19,9 @@ export const REMOTE_PROVIDERS = [
   "devin",
   "deepseek",
 ] as const;
+export type BuiltInProvider = (typeof REMOTE_PROVIDERS)[number];
 /** An agent a machine can run: a built-in one, or one added there. */
-export type RemoteProvider = (typeof REMOTE_PROVIDERS)[number] | AddedHarness;
+export type RemoteProvider = BuiltInProvider | AddedHarness;
 /** Sent with `environment.describe`. A machine answers with only what the client says it knows. */
 export const DESCRIBE_PARAMS = { supportedProviders: [...REMOTE_PROVIDERS], addedAgents: true };
 export type HostDescriptor = {

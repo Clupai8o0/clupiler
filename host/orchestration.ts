@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
-import { HARNESSES, type HarnessId } from "../src/features/sessions/model/session";
+import { everyHarness, type HarnessId } from "../src/features/sessions/model/session";
 import { modelsFor } from "../src/features/sessions/model/models";
 import { setHarnessAvailability } from "../src/integrations/harness/core/availabilityState";
 import type { HarnessEvent } from "../src/integrations/harness/core/types";
@@ -286,7 +286,7 @@ export class EngineControl {
 
   constructor(private readonly engine: HostEngine, readonly options: EngineControlOptions, providers: RemoteProvider[]) {
     this.available = options.availableProviders ?? providers;
-    setHarnessAvailability(Object.fromEntries(HARNESSES.map((id) => [id, this.available.includes(id)])) as Record<HarnessId, boolean>);
+    this.refreshAvailability();
     this.policy = new HostOperatorPolicy(options.operatorPolicyPath);
     this.orchestrator = new Orchestrator(orchestrationStorage(engine.store.directory, options.cliPath));
     this.orchestrator.bind(new EngineOrchestrationHost(engine, this));
@@ -329,6 +329,11 @@ export class EngineControl {
 
   /** Set by the server: runs model discovery, which fills modelsFor. */
   catalog?: () => Promise<unknown>;
+
+  refreshAvailability(providers = this.available) {
+    this.available = providers;
+    setHarnessAvailability(Object.fromEntries(everyHarness().map(id => [id, providers.includes(id)])) as Record<HarnessId, boolean>);
+  }
 
   choices() {
     return this.available.map((harness) => ({ harness, models: modelsFor(harness) }));

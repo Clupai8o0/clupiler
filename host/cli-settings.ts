@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
+import { addedAgent, isAddedHarness } from "../src/features/sessions/model/addedAgents";
 import { RUNTIME_MODES } from "../src/features/sessions/model/session";
 import type { HostStore } from "./store";
 
@@ -16,10 +17,23 @@ export function requireCliSettingKey(key: unknown): CliSettingKey {
 
 export function readCliSettings(store: HostStore): Record<CliSettingKey, string | null> {
   const read = store.db.prepare("SELECT value FROM metadata WHERE key=?");
-  return Object.fromEntries(CLI_SETTING_KEYS.map((key) => {
+  const settings = Object.fromEntries(CLI_SETTING_KEYS.map((key) => {
     const row = read.get(`setting:${key}`);
     return [key, row ? String(row.value) : null];
   })) as Record<CliSettingKey, string | null>;
+  const harness = settings["sessions.harness"];
+  const model = settings["sessions.model"];
+  const owner = model?.includes(":") ? model.split(":", 1)[0] : undefined;
+  if (isAddedHarness(harness) && !addedAgent(harness)) {
+    settings["sessions.harness"] = null;
+    if (!owner) {
+      settings["sessions.model"] = null;
+    }
+  }
+  if (isAddedHarness(owner) && !addedAgent(owner)) {
+    settings["sessions.model"] = null;
+  }
+  return settings;
 }
 
 export function writeCliSetting(store: HostStore, key: string, value: unknown): string | null {
@@ -30,7 +44,7 @@ export function writeCliSetting(store: HostStore, key: string, value: unknown): 
   }
   switch (setting) {
     case "sessions.harness":
-      if (!REMOTE_PROVIDERS.some((provider) => provider === value)) {
+      if (!REMOTE_PROVIDERS.some((provider) => provider === value) && !(isAddedHarness(value) && addedAgent(value))) {
         throw new Error(`Unknown harness ${String(value)}`);
       }
       break;

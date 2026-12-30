@@ -21,6 +21,7 @@ import {
 import { HostChildBackend, parseProviderKeys } from "./child-backend";
 import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 import { HostStore } from "./store";
+import { HostAgents } from "./agents";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
 import { acquireHostOwner, holdMaintenanceLock } from "./owner";
 import { HostEngine } from "./engine";
@@ -390,6 +391,9 @@ Connect another computer using an SSH forward to the loopback port.`);
   let stopping = false;
   let stopRequested = false;
   let ready = false;
+  const available: RemoteProvider[] = [];
+  const unavailableProviders: Partial<Record<RemoteProvider, string>> = {};
+  const agents = new HostAgents(directory, available, unavailableProviders);
   let engine: HostEngine | undefined;
   let server: ReturnType<typeof createHostServer> | undefined;
   let relay: RelayLink | undefined;
@@ -421,6 +425,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       relay?.stop();
       server?.close();
       server?.closeAllConnections();
+      await agents.close();
       await controlServer?.close();
       controlServer = undefined;
       await engine?.close(reason);
@@ -444,12 +449,17 @@ Connect another computer using an SSH forward to the loopback port.`);
       await stop();
       return;
     }
-    const available: RemoteProvider[] = [];
-    const unavailableProviders: Partial<Record<RemoteProvider, string>> = {};
+    // A damaged list must not prevent people opening their chats.
+    await agents.list().catch(error => console.warn(error.message));
+    if (stopRequested) {
+      await stop();
+      return;
+    }
+    const builtIns: RemoteProvider[] = [];
     for (const provider of REMOTE_PROVIDERS) {
       try {
         await backend.resolve(provider);
-        available.push(provider);
+        builtIns.push(provider);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         unavailableProviders[provider] = reason;
@@ -460,6 +470,7 @@ Connect another computer using an SSH forward to the loopback port.`);
         return;
       }
     }
+    available.unshift(...builtIns);
     engine = new HostEngine(store, hostProviders, boot, {
       cliPath: cliPath || undefined,
       operatorPolicyPath: operatorPolicyPath || undefined,
@@ -479,6 +490,7 @@ Connect another computer using an SSH forward to the loopback port.`);
         ? runtime
         : undefined;
     const options = {
+      agents,
       prewarmModels: true,
       unavailableProviders,
       build: { version: build.version, id: buildId },
@@ -591,6 +603,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       await stop();
       return;
     }
+    await agents.close();
     await controlServer?.close();
     await engine?.close();
     await backend.close();

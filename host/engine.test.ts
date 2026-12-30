@@ -5,12 +5,16 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { TurnNotReadyError, type ProviderSessionWatcher, type SendTurnInput } from "../src/integrations/harness/core/types";
 import type { HostProvider } from "./providers";
+import { setAddedAgents, type AddedAgent } from "../src/features/sessions/model/addedAgents";
 import { PhoneAccess } from "./access";
 import { HostEngine, parseCommand } from "./engine";
 import { archivePhoneProject } from "./project-archive";
 import { EngineOrchestrationHost } from "./orchestration";
 import { HostStore } from "./store";
 import { readAttachmentChunk, sentFile, writeAttachmentChunk } from "./attachments";
+
+const acpHostProvider = vi.hoisted(() => vi.fn());
+vi.mock("../src/integrations/harness/providers/acp/acpAdapter", () => ({ acpHostProvider }));
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -69,6 +73,90 @@ function setup(harness: "codex" | "claude" | "grok" = "codex", orchestrate = fal
     id: created.sessionId,
   };
 }
+
+describe("added agents", () => {
+  const agent: AddedAgent = { id: "acp-example", name: "Example", command: "example", args: [], env: [] };
+  const create = {
+    type: "create", commandId: "added", harness: agent.id, model: `${agent.id}:default`, runtimeMode: "supervised",
+  };
+  const missing = "This agent isn't on this machine's list. Add it in Settings → More agents.";
+
+  afterEach(() => {
+    setAddedAgents([]);
+    acpHostProvider.mockReset();
+  });
+
+  it("finishes a removed agent's turn, retains its conversation on restart and refuses the next message", async () => {
+    const { engine, store, project, turns, provider } = setup();
+    setAddedAgents([agent]);
+    acpHostProvider.mockReturnValue(provider);
+    const { sessionId } = engine.command({ ...create, projectId: project.id });
+    const send = { type: "send", commandId: "initial", sessionId, text: "Check the changes" };
+    engine.command(send);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(store.session(sessionId).session.title).toContain(send.text);
+    engine.command({ ...send, commandId: "queued", text: "Wait here" });
+    setAddedAgents([]);
+    expect(() => engine.command({ ...send, commandId: "during" })).toThrow(missing);
+    turns[0].input.onEvent({ type: "session.providerBound", providerSessionId: "retained" });
+    turns[0].input.onEvent({ type: "message.delta", text: "Finished after removal" });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
+    expect(provider.bind).not.toHaveBeenCalled();
+    expect(store.session(sessionId).session.queueStatus).toBe("paused");
+    engine.command({ type: "removeQueued", commandId: "discard", sessionId, messageId: "queued" });
+    expect(store.session(sessionId).session.queuedMessages ?? []).toEqual([]);
+    expect(() => engine.command({ ...send, commandId: "after" })).toThrow(missing);
+    await engine.close();
+    const restored = new HostEngine(store, { codex: provider });
+    cleanups.push(() => restored.close());
+    await restored.control.ready;
+    expect(restored.session(sessionId)?.session).toMatchObject({ harness: agent.id, providerSessionId: "retained" });
+    expect(restored.session(sessionId)?.session.blocks.some(block => block.text === "Finished after removal")).toBe(true);
+    expect(() => restored.command({ ...send, commandId: "restarted" })).toThrow(missing);
+    await restored.stopSession(sessionId);
+    expect(acpHostProvider).toHaveBeenCalledTimes(1);
+    expect(provider.send).toHaveBeenCalledTimes(1);
+    setAddedAgents([agent]);
+    restored.command({ ...send, commandId: "restored" });
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(provider.bind).toHaveBeenCalledWith(sessionId, "retained", expect.any(String), "default");
+    turns[1].finish();
+    await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
+  });
+
+  it("does not pass the prompt to a replacement approved during turn preparation", async () => {
+    const { engine, store, project, provider } = setup();
+    setAddedAgents([agent]);
+    acpHostProvider.mockReturnValue(provider);
+    const { sessionId } = engine.command({ ...create, projectId: project.id });
+    engine.command({ type: "send", commandId: "initial", sessionId, text: "Check the changes" });
+    setAddedAgents([{ ...agent, command: "replacement" }]);
+    await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(store.session(sessionId).session.blocks.some(block => block.text?.includes("This agent changed."))).toBe(true);
+  });
+
+  it("refuses an added agent for both an ordinary chat and an explicitly requested client worker", async () => {
+    const { engine, project, policyPath, provider } = setup();
+    setAddedAgents([agent]);
+    acpHostProvider.mockReturnValue(provider);
+    engine.control.refreshAvailability(["codex", agent.id]);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    expect(() => engine.command({ ...create, projectId: project.id })).toThrow(/not allowed in a client project/);
+    const lead = engine.command({
+      ...create, commandId: "lead", harness: "codex", model: "codex:test", projectId: project.id,
+      orchestrate: { allowedHarnesses: ["codex", agent.id] },
+    });
+    await engine.control.beforeTurn(lead.sessionId, "Coordinate");
+    await expect(engine.control.handle({
+      namespace: "control", sessionId: lead.sessionId, action: "delegate", requestId: "delegate",
+      input: { harness: agent.id, model: create.model, title: "Work", prompt: "Work", files: ["."] },
+    })).rejects.toThrow(/not allowed/);
+    expect(engine.control.orchestrator.run(lead.sessionId)?.tasks).toHaveLength(0);
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+});
 
 describe("phone background jobs", () => {
   const job = { id: "job", startedAt: 100, kind: "shell" as const, description: "Check types" };

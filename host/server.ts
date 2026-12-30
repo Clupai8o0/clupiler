@@ -18,6 +18,7 @@ import {
   type HostModelCatalog,
   type HostProject,
   type HostProjectClone,
+  type BuiltInProvider,
   type RemoteProvider,
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
@@ -25,6 +26,9 @@ import { NotAllowed, PhoneAccess } from "./access";
 import type { RelayLink } from "./relay/link";
 import { answerPhones } from "./relay/phones";
 import { HostEngine } from "./engine";
+import { HostAgents } from "./agents";
+import { MISSING_AGENT, resolveAgentCommand } from "./process";
+import { addedAgent, addedAgents, isAddedHarness, readAddedAgent } from "../src/features/sessions/model/addedAgents";
 import { archivePhoneProject } from "./project-archive";
 import { chatRow, phonePatch, searchChats } from "./chat-actions";
 import { PHONE_RIGHTS, type HostDevice } from "./store";
@@ -67,6 +71,7 @@ import {
 } from "./workspace";
 import { changesWorkspace, WorkspaceCommands } from "./workspace-commands";
 import { discoverCodexModels } from "../src/integrations/harness/providers/codex/codexCatalog";
+import { discoverAcpModels } from "../src/integrations/harness/providers/acp/acpCatalog";
 import { discoverClaudeModels } from "../src/integrations/harness/providers/claude/claudeCatalog";
 import { discoverCursorModels } from "../src/integrations/harness/providers/cursor/cursorCatalog";
 import { discoverGrokModels } from "../src/integrations/harness/providers/grok/grokCatalog";
@@ -77,8 +82,9 @@ import { discoverHermesModels } from "../src/integrations/harness/providers/herm
 import { discoverAntigravityModels } from "../src/integrations/harness/providers/antigravity/antigravityCatalog";
 import { discoverDeepSeekModels } from "../src/integrations/harness/providers/deepseek/deepseekCatalog";
 import { discoverDevinModels } from "../src/integrations/harness/providers/devin/devinCatalog";
-import { setHarnessModels, type AgentModel } from "../src/features/sessions/model/models";
+import { clearHarnessModels, hasLiveCatalog, setHarnessModels, type AgentModel } from "../src/features/sessions/model/models";
 import {
+  resolveAddedAgent,
   resolveAntigravityBinary,
   resolveClaudeBinary,
   resolveCodexBinary,
@@ -97,7 +103,7 @@ import {
 const exec = promisify(execFile);
 // Providers also add models server-side, without a CLI update.
 const CATALOG_MAX_AGE_MS = 5 * 60_000;
-const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
+const resolveBinary: Record<BuiltInProvider, () => Promise<{ path: string }>> = {
   codex: () => resolveCodexBinary(),
   claude: () => resolveClaudeBinary(),
   cursor: () => resolveCursorBinary(),
@@ -121,7 +127,7 @@ const KEEP_ANSWERS = 200;
 const STEP_PREFIX = "\0step:";
 const UNSURE = JSON.stringify({ error: "This may already have been done. Look at the project before trying again" });
 const MAX_ANSWER_BYTES = 32 * 1024;
-const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel[]>> = {
+const discoverModels: Record<BuiltInProvider, (cwd: string) => Promise<AgentModel[]>> = {
   codex: discoverCodexModels,
   claude: discoverClaudeModels,
   cursor: discoverCursorModels,
@@ -159,6 +165,12 @@ async function body(
 /** Changes when a harness can reach other models with the same binary: OpenCode,
  * after a provider was added or removed. */
 async function providerStamp(provider: RemoteProvider): Promise<string | undefined> {
+  const agent = addedAgent(provider);
+  if (agent) {
+    const { command, args, env, vars } = agent;
+    // Keep command settings out of the database, including after removal.
+    return createHash("sha256").update(JSON.stringify({ command, args, env, vars })).digest("hex");
+  }
   return provider === "opencode" ? openCodeStamp() : undefined;
 }
 
@@ -168,7 +180,8 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
   const binaries = await Promise.all(
     providers.map(async (provider) => {
       try {
-        const file = await realpath((await resolveBinary[provider]()).path);
+        const binary = await (isAddedHarness(provider) ? resolveAddedAgent(provider) : resolveBinary[provider]());
+        const file = await realpath(binary.path);
         const version = `${file}:${(await stat(file)).mtimeMs}`;
         return `${version}:${await providerStamp(provider)}`;
       } catch {
@@ -182,6 +195,7 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
 const NO_LIMITS: SourceLimits = { hides: () => false, hidesRepo: () => false };
 
 type HostRpcOptions = {
+  agents?: HostAgents;
   prewarmModels?: boolean;
   unavailableProviders?: Partial<Record<RemoteProvider, string>>;
   build?: HostDescriptor["build"];
@@ -239,6 +253,25 @@ export function createHostRpc(
     string,
     { binaries: string; probed: number; catalog: Promise<HostModelCatalog> }
   >();
+  const agents = options.agents ?? new HostAgents(engine.store.directory, providers, options.unavailableProviders);
+  const { unavailable } = agents;
+  agents.changed = ids => {
+    catalogs.clear();
+    engine.control.refreshAvailability(providers);
+    for (const id of ids) {
+      if (hasLiveCatalog(id)) {
+        if (addedAgent(id)) {
+          setHarnessModels(id, [{ id: `${id}:default`, harness: id, name: "Default" }]);
+        } else {
+          clearHarnessModels(id);
+        }
+      }
+      // Re-adding the same command should also discover its models afresh.
+      if (!addedAgent(id)) {
+        engine.store.db.prepare("DELETE FROM metadata WHERE key GLOB ?").run(`modelcache:${id}:*`);
+      }
+    }
+  };
   const transfers = new SyncTransfers();
   const workspace = new WorkspaceCommands(
     engine.store,
@@ -255,12 +288,35 @@ export function createHostRpc(
       // The list is only a head start; a store hiccup must not fail discovery.
     }
   };
-  const models = async (projectId?: unknown) => {
+  // The folder may have become a client's since a list was cached or requested.
+  const visibleModels = (cwd: string, catalog: HostModelCatalog) => {
+    let visible = catalog;
+    for (const id of Object.keys(catalog.models)) {
+      if (!isAddedHarness(id)) {
+        continue;
+      }
+      try {
+        engine.control.checkClientHarness(id, cwd, cwd);
+      } catch (error) {
+        if (visible === catalog) {
+          visible = { models: { ...catalog.models }, errors: { ...catalog.errors } };
+        }
+        delete visible.models[id];
+        visible.errors[id] = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return visible;
+  };
+  const models = async (projectId?: unknown): Promise<HostModelCatalog> => {
     const cwd =
       typeof projectId === "string"
         ? engine.store.project(projectId).cwd
         : homedir();
+    const before = addedAgents();
     const binaries = await providerBinaries(providers);
+    if (before !== addedAgents()) {
+      return models(projectId);
+    }
     const cached = catalogs.get(cwd);
     let catalog =
       cached?.binaries === binaries &&
@@ -269,17 +325,11 @@ export function createHostRpc(
         : undefined;
     if (!catalog) {
       catalog = (async () => {
-        const result: HostModelCatalog = { models: {}, errors: { ...options.unavailableProviders } };
+        const result: HostModelCatalog = { models: {}, errors: { ...unavailable } };
         await Promise.all(
           providers.map(async (provider) => {
             try {
-              const stamp = await providerStamp(provider);
-              const discovered = await discoverModels[provider](cwd);
-              result.models[provider] = discovered;
-              if (discovered.length) {
-                setHarnessModels(provider, discovered);
-                keepModels(provider, cwd, discovered, stamp);
-              }
+              result.models[provider] = await discoverOne(cwd, provider);
             } catch (error) {
               result.errors[provider] =
                 error instanceof Error ? error.message : String(error);
@@ -303,7 +353,8 @@ export function createHostRpc(
       );
       catalogs.set(cwd, { binaries, probed: Date.now(), catalog });
     }
-    return catalog;
+    const result = await catalog;
+    return before === addedAgents() ? visibleModels(cwd, result) : models(projectId);
   };
   // One harness only (the `monocode` CLI picking a default model): the last
   // list kept in the store (shown at once, refreshed in the background when
@@ -311,8 +362,16 @@ export function createHostRpc(
   // which could be slowed by an unrelated provider.
   const refreshing = new Set<string>();
   const discoverOne = async (cwd: string, harness: RemoteProvider) => {
+    const agent = addedAgent(harness);
     const stamp = await providerStamp(harness);
-    const discovered = await discoverModels[harness](cwd);
+    if (isAddedHarness(harness)) {
+      // Even a catalog probe starts the program in this folder.
+      engine.control.checkClientHarness(harness, cwd, cwd);
+    }
+    const discovered = await (isAddedHarness(harness) ? discoverAcpModels(harness, cwd) : discoverModels[harness](cwd));
+    if (agent !== addedAgent(harness)) {
+      throw new Error("This agent changed. Try again.");
+    }
     if (discovered.length) {
       setHarnessModels(harness, discovered);
       keepModels(harness, cwd, discovered, stamp);
@@ -332,9 +391,9 @@ export function createHostRpc(
     }
   };
   const harnessModels = async (projectId: unknown, harness: RemoteProvider) => {
-    const unavailable = options.unavailableProviders?.[harness];
-    if (unavailable !== undefined) {
-      return { models: {}, errors: { [harness]: unavailable } } as HostModelCatalog;
+    const reason = unavailable[harness];
+    if (reason !== undefined) {
+      return { models: {}, errors: { [harness]: reason } } as HostModelCatalog;
     }
     const cwd =
       typeof projectId === "string"
@@ -347,7 +406,7 @@ export function createHostRpc(
         refreshing.add(refreshKey);
         void discoverOne(cwd, harness).catch(() => {}).finally(() => refreshing.delete(refreshKey));
       }
-      return { models: { [harness]: stored.models }, errors: {} } as HostModelCatalog;
+      return visibleModels(cwd, { models: { [harness]: stored.models }, errors: {} });
     }
     const result: HostModelCatalog = { models: {}, errors: {} };
     try {
@@ -355,7 +414,7 @@ export function createHostRpc(
     } catch (error) {
       result.errors[harness] = error instanceof Error ? error.message : String(error);
     }
-    return result;
+    return visibleModels(cwd, result);
   };
   // Background runs pick workers and reviewers without the window asking first.
   engine.control.catalog = () => models();
@@ -524,6 +583,20 @@ export function createHostRpc(
         result = engine.store.syncPut(name, body, baseRev, device.id);
         break;
       }
+      case "agents.list":
+        result = await agents.list();
+        break;
+      case "agents.save":
+        result = await engine.whileBusy(() => agents.save(params.agent));
+        break;
+      case "agents.remove":
+        result = await engine.whileBusy(() => agents.remove(params.id));
+        break;
+      case "agents.check": {
+        const { command } = readAddedAgent({ id: "acp-check", name: "Check", command: params.command, args: [], env: [] });
+        result = { path: await resolveAgentCommand(command) };
+        break;
+      }
       case "environment.describe":
         result = {
           protocolVersion: HOST_PROTOCOL_VERSION,
@@ -533,11 +606,14 @@ export function createHostRpc(
           build: options.build ?? { version },
           boot: engine.boot,
           // Older clients validate this list against Codex and Claude only.
-          providers: providers.filter((provider) =>
+          providers: providers.filter((provider) => !isAddedHarness(provider) && (
             Array.isArray(params.supportedProviders)
               ? params.supportedProviders.includes(provider)
               : provider === "codex" || provider === "claude"
-          ),
+          )),
+          ...(params.addedAgents === true ? {
+            agents: addedAgents().filter(agent => providers.includes(agent.id)).map(({ id, name }) => ({ id, name })),
+          } : {}),
           capabilities: [
             "sessions",
             "accounts",
@@ -871,7 +947,7 @@ export function createHostRpc(
       case "models.list":
         if (params.harness !== undefined) {
           if (!isRemoteProvider(params.harness) ||
-            (!providers.includes(params.harness) && options.unavailableProviders?.[params.harness] === undefined))
+            (!providers.includes(params.harness) && unavailable[params.harness] === undefined))
             throw new Error("Unknown harness for models.list");
           result = await harnessModels(params.projectId, params.harness as RemoteProvider);
         } else {
@@ -1039,8 +1115,10 @@ export function createHostRpc(
           });
           break;
         }
-        // A new chat may only use a harness this host found at startup;
-        // others would start and fail at once (seen in the s7 smoke run).
+        // The available list can change while a window is open.
+        if (params.type === "create" && isAddedHarness(params.harness) && !addedAgent(params.harness)) {
+          throw new Error(MISSING_AGENT);
+        }
         if (
           params.type === "create" &&
           !providers.includes(params.harness as RemoteProvider)
