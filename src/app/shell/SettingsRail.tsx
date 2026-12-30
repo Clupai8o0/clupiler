@@ -17,6 +17,7 @@ import {
   Bell,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   AiIdea,
   type IconComponent,
 } from "../../shared/ui/icons";
@@ -37,6 +38,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   chat: MessageSquare,
   providers: Bot,
   "model-providers": CloudServer,
+  "added-agents": Terminal,
   mcp: Globe,
   skills: Sparkles,
   monos: Ghost,

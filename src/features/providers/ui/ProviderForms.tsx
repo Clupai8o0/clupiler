@@ -1,11 +1,9 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   useEffect,
-  useId,
   useRef,
   useState,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import { readEndpointModels } from "../../../integrations/harness/core/child";
 import {
@@ -23,42 +21,8 @@ import {
 } from "../../../integrations/harness/providers/opencode/opencodeProviders";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { Segmented, Select } from "../../settings/ui/settingsControls";
+import { errorText, Field, INPUT, Problem } from "../../settings/ui/settingsForms";
 import { chatModels, type ProvidersApi } from "../model/modelProviders";
-
-const INPUT =
-  "w-full rounded-md border border-content/10 bg-transparent px-2 text-[12px] text-content outline-none placeholder:text-content/30 focus:border-content/30 disabled:opacity-50";
-
-export const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: (id: string) => ReactNode;
-}) {
-  const id = useId();
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-[12px] text-content/65">
-        {label}
-      </label>
-      {children(id)}
-      {hint ? <p className="text-[12px] text-content/45">{hint}</p> : null}
-    </div>
-  );
-}
-
-function Problem({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="text-[12px] leading-relaxed text-red-400/90">
-      {children}
-    </p>
-  );
-}
 
 const SLOW_AFTER_MS = 8_000;
 

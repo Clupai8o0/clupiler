@@ -1,3 +1,4 @@
+import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
 import type { Block, HarnessId } from "../../../features/sessions/model/session";
 
 /**
@@ -17,7 +18,8 @@ const LOGIN_ARGS: Partial<Record<HarnessId, readonly string[]>> = {
 };
 
 export function supportsHarnessLogin(harness: HarnessId): boolean {
-  return LOGIN_ARGS[harness] != null;
+  // An added agent says itself how to sign in, or why it can't from here.
+  return LOGIN_ARGS[harness] != null || isAddedHarness(harness);
 }
 
 /** Exposed for login execution, settings copy, and regression tests. */
@@ -29,6 +31,7 @@ export function harnessLoginArgs(harness: HarnessId): readonly string[] | null {
 export function isHarnessAuthError(message: string): boolean {
   return [
     /\bauthentication required\b/i,
+    /\bis signed out\b/i,
     /\bnot (?:authenticated|signed in|logged in)\b/i,
     /\b(?:sign-in|login|session) (?:has )?expired\b/i,
     /\bplease (?:sign|log) in\b/i,

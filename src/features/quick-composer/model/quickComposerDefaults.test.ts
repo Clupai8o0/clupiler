@@ -4,10 +4,12 @@ import {
   loadCachedCatalogs,
   saveCatalog,
 } from "../../sessions/model/catalogCache";
+import { addedAgents, setAddedAgents } from "../../sessions/model/addedAgents";
 import {
   defaultModelId,
   hydrateCachedCatalogs,
   loadLastModelChoice,
+  modelsFor,
   resetHarnessModelOverlays,
   saveLastModelChoice,
   saveLastUsedModel,
@@ -124,4 +126,19 @@ it("follows the last used model, within the chosen project's rules", () => {
   });
   setProjectProviderHidden("/repo/no-codex", "codex", true);
   expect(initialQuickChoice("/repo/no-codex").harness).not.toBe("codex");
+});
+
+it("knows the agents added in the main window, which this one can't read itself", () => {
+  const agent = { id: "acp-mine" as const, name: "Mine", command: "mine", args: [], env: [] };
+  applyQuickCatalog({
+    models: { "acp-mine": [{ id: "acp-mine:default", harness: "acp-mine", name: "Default" }] },
+    availableHarnesses: ["acp-mine"],
+    agents: [agent, { id: "claude", name: "Not one" }],
+  });
+  expect(addedAgents()).toEqual([agent]);
+  expect(modelsFor("acp-mine")).toHaveLength(1);
+  // An older main window sends no list: what is known stays.
+  applyQuickCatalog({ models: {}, availableHarnesses: [] });
+  expect(addedAgents()).toEqual([agent]);
+  setAddedAgents([]);
 });

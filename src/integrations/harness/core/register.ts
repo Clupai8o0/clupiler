@@ -10,6 +10,8 @@ import { ensurePiRegistered } from "../providers/pi/piAdapter";
 import { ensureAntigravityRegistered } from "../providers/antigravity/antigravityAdapter";
 import { ensureDeepSeekRegistered } from "../providers/deepseek/deepseekAdapter";
 import { ensureDevinRegistered } from "../providers/devin/devinAdapter";
+import { acpAdapter } from "../providers/acp/acpAdapter";
+import { registerAddedHarnesses } from "./registry";
 import { shouldRegisterHarness } from "../../../features/switches/model/featureSwitches";
 
 /** Register all known live harness adapters. Idempotent. */
@@ -26,4 +28,5 @@ export function registerBuiltinHarnesses(): void {
   ensureAntigravityRegistered();
   ensureDeepSeekRegistered();
   if (shouldRegisterHarness("devin")) ensureDevinRegistered();
+  registerAddedHarnesses(acpAdapter);
 }

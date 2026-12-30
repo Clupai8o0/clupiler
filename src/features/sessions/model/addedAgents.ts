@@ -97,6 +97,17 @@ export function readAddedAgent(value: unknown): AddedAgent {
   };
 }
 
+/** Leaves out an entry this version can't read, never the whole list. */
+export function readAddedAgents(value: unknown): AddedAgent[] {
+  return (Array.isArray(value) ? value : []).flatMap((entry) => {
+    try {
+      return [readAddedAgent(entry)];
+    } catch {
+      return [];
+    }
+  });
+}
+
 export function setAddedAgents(next: readonly AddedAgent[]): void {
   agents = next.filter((agent) => isAddedHarness(agent.id));
   notify();

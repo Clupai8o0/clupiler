@@ -49,6 +49,7 @@ export type SettingsSectionId =
   | "archive"
   | "providers"
   | "model-providers"
+  | "added-agents"
   | "models"
   | "monos"
   | "skills"
@@ -171,6 +172,14 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: "Connect the companies and servers your models come from.",
     keywords:
       "provider api key model endpoint openai compatible base url openrouter groq deepseek mistral ollama lm studio local opencode",
+  },
+  {
+    id: "added-agents",
+    group: "agents",
+    label: "More agents",
+    description: "Add any coding agent that isn't built in.",
+    keywords:
+      "add agent acp command registry custom kimi gemini qwen copilot goose cline install",
   },
   {
     id: "models",
@@ -805,6 +814,24 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "model-providers",
     label: "Your own server",
     keywords: "endpoint base url address openai compatible vllm litellm gateway",
+  },
+  {
+    id: "added-agents",
+    section: "added-agents",
+    label: "Added agents",
+    keywords: "remove change command update sign in acp",
+  },
+  {
+    id: "public-agents",
+    section: "added-agents",
+    label: "All agents",
+    keywords: "registry list acp install kimi gemini qwen copilot goose cline",
+  },
+  {
+    id: "own-agent",
+    section: "added-agents",
+    label: "Your own agent",
+    keywords: "command acp program script",
   },
   {
     id: "project-notifications",

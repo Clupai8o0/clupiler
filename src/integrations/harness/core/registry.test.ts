@@ -19,6 +19,8 @@ import {
   isLiveHarness,
   listHarnesses,
   refreshHarnessCatalogs,
+  getHarness,
+  registerAddedHarnesses,
   registerHarness,
   resetHarnessIdlePark,
   watchHarnessSession,
@@ -856,5 +858,28 @@ describe("harness registry", () => {
     );
     expect(restoreTaskLists).toHaveBeenCalledTimes(1);
     expect(restoreTaskLists).toHaveBeenCalledWith("s1", [taskList]);
+  });
+});
+
+describe("an added agent's adapter", () => {
+  it("is made when a chat first needs it, once, and only for an added agent's id", async () => {
+    const bindSession = vi.fn();
+    const make = vi.fn((id) => ({ ...stub("codex", { bindSession }), id }));
+    registerAddedHarnesses(make);
+    // Saved chats come back before the list of agents is read.
+    bindHarnessSession("acp-mine", "chat-1", "native-1", "/repo");
+    expect(isLiveHarness("acp-mine")).toBe(true);
+    expect(getHarness("acp-mine")).toBe(getHarness("acp-mine"));
+    expect(make.mock.calls).toEqual([["acp-mine"]]);
+    expect(bindSession).toHaveBeenCalledTimes(1);
+    expect(getHarness("made-up" as HarnessId)).toBeUndefined();
+    expect(getHarness("acp-" as HarnessId)).toBeUndefined();
+  });
+
+  it("is asked for its models even when no chat used it yet", async () => {
+    const refreshCatalog = vi.fn(async () => {});
+    registerAddedHarnesses((id) => ({ ...stub("codex", { refreshCatalog }), id }));
+    await refreshHarnessCatalogs(["acp-unused"], { force: true });
+    expect(refreshCatalog).toHaveBeenCalledTimes(1);
   });
 });

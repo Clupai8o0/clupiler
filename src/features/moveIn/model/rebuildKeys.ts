@@ -175,6 +175,7 @@ export const REBUILD_KEYS = [
   "monocode.workspaceTheme",
   "monocode:add-note-to-chat",
   "monocode:add-to-chat",
+  "monocode:added-agents",
   "monocode:archived-projects-changed",
   "monocode:artifact-deleted",
   "monocode:artifacts-changed",

@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { homeDir } from "../../../platform/tauri/fs";
 import { supportsAccountProfiles } from "../../../features/providers/model/providerAccounts";
+import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
 import { harnessTitle, type HarnessId } from "../../../features/sessions/model/session";
 import * as child from "./child";
 import { harnessLoginArgs } from "./authSupport";
@@ -93,6 +94,10 @@ async function runHarnessLogin(
   harness: HarnessId,
   accountId?: string,
 ): Promise<void> {
+  if (isAddedHarness(harness)) {
+    const { signInAcpAgent } = await import("../providers/acp/acpAgent");
+    return signInAcpAgent(harness);
+  }
   const args = harnessLoginArgs(harness);
   const resolve = LOGIN_RESOLVERS[harness];
   if (!args || !resolve) {

@@ -67,6 +67,7 @@ import {
   setProjectProviderHidden,
   subscribeProjectProviders,
 } from "../../sessions/model/projectProviders";
+import { isAddedHarness } from "../../sessions/model/addedAgents";
 import {
   everyHarness,
   harnessTitle,
@@ -262,7 +263,7 @@ function ProviderRow({
         <span className="flex items-center gap-2">
           <HarnessIcon harness={harness} className="size-4 shrink-0" />
           {harnessTitle(harness)}
-          <ProviderBinaryControl provider={harness} />
+          {isAddedHarness(harness) ? null : <ProviderBinaryControl provider={harness} />}
           {isDefault ? (
             <span className="rounded-full bg-content/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-content/60">
               Default

@@ -62,6 +62,9 @@ const clientSeatPrimed = import("./features/providers/model/harnessQuotaWriter")
 const providerBinaryPathsPrimed = initializeProviderBinaryPaths().catch(
   () => undefined,
 );
+const addedAgentsPrimed = import("./features/addedAgents/model/addedAgentsSync")
+  .then(({ loadAddedAgents }) => loadAddedAgents())
+  .catch(() => undefined);
 
 function dismissBootSplash() {
   const splash = document.getElementById("boot-splash");
@@ -126,6 +129,7 @@ void Promise.all([
   loadBootWorkspace(),
   appLoaded,
   startOnboarding(smokeConfig),
+  addedAgentsPrimed,
 ]).then(
   ([
     ,

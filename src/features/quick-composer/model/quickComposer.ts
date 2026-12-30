@@ -14,6 +14,12 @@ import {
 } from "../../projects/model/recents";
 import { catalogFresh, MAX_MODELS } from "../../sessions/model/catalogCache";
 import {
+  addedAgents,
+  readAddedAgents,
+  setAddedAgents,
+  type AddedAgent,
+} from "../../sessions/model/addedAgents";
+import {
   applyHarnessModels,
   defaultSessionChoice,
   hasLiveCatalog,
@@ -50,6 +56,8 @@ const LAST_PROJECT_KEY = "monocode.quickComposerProject";
 export type QuickCatalog = {
   models: Partial<Record<HarnessId, AgentModel[]>>;
   availableHarnesses: HarnessId[];
+  /** Agents added on this computer. This window can't read the list itself. */
+  agents?: readonly AddedAgent[];
 };
 
 export type QuickChoice = { harness: HarnessId; model: string };
@@ -193,6 +201,7 @@ export function liveQuickCatalog(): QuickCatalog {
   return {
     models: catalog,
     availableHarnesses: everyHarness().filter(isHarnessAvailable),
+    agents: addedAgents(),
   };
 }
 
@@ -205,6 +214,9 @@ export function applyQuickCatalog(value: unknown): HarnessId[] | null {
     !Array.isArray(raw.availableHarnesses)
   )
     return null;
+  if (Array.isArray(raw.agents)) {
+    setAddedAgents(readAddedAgents(raw.agents));
+  }
   for (const [harness, models] of Object.entries(raw.models)) {
     if (!isHarnessId(harness) || !Array.isArray(models)) continue;
     const valid = models.filter(

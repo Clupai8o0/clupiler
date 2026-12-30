@@ -12,6 +12,7 @@ import {
   harnessTitle,
   type HarnessId,
 } from "../../sessions/model/session";
+import { isAddedHarness } from "../../sessions/model/addedAgents";
 import { firstText, rankForRole, type ModelRouting } from "./routingPolicy";
 
 export const MODEL_ROLES = [
@@ -139,15 +140,17 @@ export function rankEntries(entries: readonly ModelRoleEntry[]): ModelRoleEntry[
  * Starting lists when nothing is set: for every role, the first model of each
  * installed harness, Claude first, then Codex, then the rest in the order
  * given, weights 60 / 55 / 50 / 50 ... Empty when nothing is installed.
+ * An agent someone added gets no work it wasn't picked for, unless it is all there is.
  */
 export function defaultModelRoleTable(
   installed: ModelAvailability["installed"],
 ): Record<ModelRole, ModelRoleEntry[]> {
   const order = (harness: HarnessId) =>
     harness === "claude" ? 0 : harness === "codex" ? 1 : 2;
-  const firsts = installed
+  const usable = installed.filter((item) => item.models.length > 0);
+  const builtIn = usable.filter((item) => !isAddedHarness(item.harness));
+  const firsts = (builtIn.length > 0 ? builtIn : usable)
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => item.models.length > 0)
     .sort((a, b) => order(a.item.harness) - order(b.item.harness) || a.index - b.index)
     .map(({ item }, position) => ({
       harness: item.harness,

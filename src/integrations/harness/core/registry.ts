@@ -1,4 +1,5 @@
 import type {
+  AddedHarness,
   Block,
   HarnessId,
   TaskListMeta,
@@ -6,6 +7,7 @@ import type {
 } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { transferProviderSession } from "./child";
+import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
 import { checkProjectWall, projectWallLimits } from "./projectWall";
 import { TurnNotReadyError } from "./types";
 import type { GeneratedSessionTitle } from "../../../features/sessions/model/sessionTitle";
@@ -301,18 +303,26 @@ export function registerHarness(adapter: HarnessAdapter): void {
   catalogFailures.delete(adapter.id);
 }
 
-/** An added agent that was removed. Its open chats keep running until they stop. */
-export function unregisterHarness(id: HarnessId): void {
-  adapters.delete(id);
-  catalogFailures.delete(id);
+let addedAdapter: ((id: AddedHarness) => HarnessAdapter) | undefined;
+
+/** One adapter runs every added agent. It is made when a chat first needs it,
+ * since saved chats are restored before the list of agents is read. */
+export function registerAddedHarnesses(make: (id: AddedHarness) => HarnessAdapter): void {
+  addedAdapter = make;
 }
 
 export function getHarness(id: HarnessId): HarnessAdapter | undefined {
-  return adapters.get(id);
+  const known = adapters.get(id);
+  if (known || !addedAdapter || !isAddedHarness(id)) {
+    return known;
+  }
+  const adapter = addedAdapter(id);
+  adapters.set(id, adapter);
+  return adapter;
 }
 
 export function requireHarness(id: HarnessId): HarnessAdapter {
-  const adapter = adapters.get(id);
+  const adapter = getHarness(id);
   if (!adapter) {
     throw new Error(`No harness adapter registered for "${id}"`);
   }
@@ -320,7 +330,7 @@ export function requireHarness(id: HarnessId): HarnessAdapter {
 }
 
 export function isLiveHarness(id: HarnessId): boolean {
-  return adapters.get(id)?.live === true;
+  return getHarness(id)?.live === true;
 }
 
 export function listHarnesses(): HarnessAdapter[] {
@@ -367,7 +377,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
 }
 
 export function canCompactHarnessContext(id: HarnessId): boolean {
-  const adapter = adapters.get(id);
+  const adapter = getHarness(id);
   return adapter?.live === true && adapter.compactContext != null;
 }
 
@@ -394,13 +404,13 @@ export function compactHarnessContext(
 }
 
 export function canSteerHarness(id: HarnessId): boolean {
-  const adapter = adapters.get(id);
+  const adapter = getHarness(id);
   if (!adapter?.live) return false;
   return adapter.canSteer !== false;
 }
 
 export function canRewindHarnessLastTurn(id: HarnessId): boolean {
-  const adapter = adapters.get(id);
+  const adapter = getHarness(id);
   return adapter?.live === true && adapter.rewindLastTurn != null;
 }
 
@@ -621,10 +631,10 @@ export async function refreshHarnessCatalogs(
   const wanted = new Set(ids);
   if (wanted.size === 0) return;
   await Promise.all(
-    [...adapters.values()]
-      .filter((adapter) => wanted.has(adapter.id))
-      .map(async (adapter) => {
-        if (!adapter.refreshCatalog) return;
+    [...wanted]
+      .map(async (id) => {
+        const adapter = getHarness(id);
+        if (!adapter?.refreshCatalog) return;
         if (!options?.force && hasLiveCatalog(adapter.id) && catalogFresh(adapter.id)) return;
         const inflight = catalogPending.get(adapter.id);
         if (inflight) return inflight;

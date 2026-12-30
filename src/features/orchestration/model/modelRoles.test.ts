@@ -153,6 +153,14 @@ describe("defaultModelRoleTable", () => {
     }
   });
 
+  it("leaves an added agent out unless it is all there is", () => {
+    const added = { harness: "acp-mine" as const, models: [{ id: "acp-mine:default" }] };
+    const table = defaultModelRoleTable([added, { harness: "grok", models: [{ id: "grok-1" }] }]);
+    expect(table.backend.map(({ harness }) => harness)).toEqual(["grok"]);
+    const alone = defaultModelRoleTable([added, { harness: "grok", models: [] }]);
+    expect(alone.backend).toEqual([{ harness: "acp-mine", model: "acp-mine:default", weight: 60 }]);
+  });
+
   it("populates every role with independent arrays and row copies", () => {
     const empty = defaultModelRoleTable([]);
     expect(Object.keys(empty)).toEqual([...MODEL_ROLES]);

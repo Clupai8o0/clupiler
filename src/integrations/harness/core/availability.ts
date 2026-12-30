@@ -110,7 +110,7 @@ export function harnessUnavailableHint(id: HarnessId): string {
     return "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.";
   }
   if (isAddedHarness(id)) {
-    return `${harnessTitle(id)} not found. Check its command in Settings, Agents.`;
+    return `${harnessTitle(id)} not found. Check its command in Settings → More agents.`;
   }
   const { name, install, windowsInstall } = CLI[id];
   const command = IS_WIN ? windowsInstall : install;

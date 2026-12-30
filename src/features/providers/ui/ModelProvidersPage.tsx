@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import {
   CLI,
@@ -47,7 +46,8 @@ import {
   type LocalApp,
   type ProvidersApi,
 } from "../model/modelProviders";
-import { EndpointForm, errorText, SignInForm, SlowNote } from "./ProviderForms";
+import { errorText, Line, Note, Warning } from "../../settings/ui/settingsForms";
+import { EndpointForm, SignInForm, SlowNote } from "./ProviderForms";
 
 type Loaded = {
   api: ProvidersApi;
@@ -59,47 +59,6 @@ type Page =
   | { state: "loading" }
   | { state: "failed"; error: string }
   | ({ state: "ready" } & Loaded);
-
-/** One line of a list, with room for a form or a note under it. */
-function Line({
-  title,
-  detail,
-  warn = false,
-  children,
-  below,
-}: {
-  title: string;
-  detail?: string;
-  warn?: boolean;
-  children?: ReactNode;
-  below?: ReactNode;
-}) {
-  return (
-    <div className="px-4 py-2.5">
-      <div className="flex min-h-8 items-center gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-medium text-content">{title}</div>
-          {detail ? (
-            <div
-              title={detail}
-              className={`mt-0.5 truncate text-[12px] ${warn ? "text-amber-500" : "text-content/45"}`}
-            >
-              {detail}
-            </div>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-2">{children}</div>
-      </div>
-      {below ? <div className="pb-1.5 pt-3">{below}</div> : null}
-    </div>
-  );
-}
-
-function Note({ children }: { children: ReactNode }) {
-  return (
-    <p className="px-4 py-3.5 text-[12px] leading-relaxed text-content/45">{children}</p>
-  );
-}
 
 /** Who serves the models: connected ones first, then ways to add more. */
 export function ModelProvidersPage({
@@ -552,14 +511,6 @@ function Providers({
         )}
       </Group>
     </>
-  );
-}
-
-function Warning({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="text-[12px] leading-relaxed text-amber-500">
-      {children}
-    </p>
   );
 }
 

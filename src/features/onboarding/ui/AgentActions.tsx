@@ -56,7 +56,7 @@ export function AgentCommand({ harness, signIn = false, addToTerminal }: {
   addToTerminal: AddToTerminal | null;
 }) {
   const [feedback, setFeedback] = useState("");
-  // An added agent's setup is in Settings, Agents; no install page is known for it.
+  // An added agent's setup is in Settings → More agents; no install page is known for it.
   if (isAddedHarness(harness)) {
     return null;
   }

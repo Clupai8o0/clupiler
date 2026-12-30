@@ -778,6 +778,7 @@ import {
   type UsageLimit,
   type WorkspaceMode,
 } from "../features/sessions/model/session";
+import { isAddedHarness } from "../features/sessions/model/addedAgents";
 
 import {
   canDispatchQueuedHead,
@@ -1045,6 +1046,10 @@ import {
   remoteSessionFor,
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
+import {
+  watchAddedAgents,
+  watchLocalEngineAgents,
+} from "../features/addedAgents/model/addedAgentsSync";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
 import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
@@ -1671,6 +1676,8 @@ function Workspace({
       void listening.then((unlisten) => unlisten());
     };
   }, []);
+  useEffect(() => watchAddedAgents(), []);
+  useEffect(() => watchLocalEngineAgents(), []);
   // Slot 10: a project the `monocode` CLI made joins the rail once, heard on
   // the engine's existing watch.
   const engineChats = useCliEngineProjects(() => setRecents(loadRecents()));
@@ -8786,6 +8793,11 @@ function Workspace({
       const intent = options?.intent ?? "default";
       if (intent === "orchestrate") {
         try {
+          if (isAddedHarness(current.harness)) {
+            throw new Error(
+              `${harnessTitle(current.harness)} can't lead other agents. Pick a built-in agent for this.`,
+            );
+          }
           const run = orchestrator.forSession(sessionId);
           if (run && ["active", "paused"].includes(run.status))
             throw new Error(
@@ -8941,6 +8953,17 @@ function Workspace({
         flushHarnessEvents();
         return false;
       }
+      // An added agent is a program nobody here has vetted: it never gets the
+      // app's own commands, whatever the project or the chat allows.
+      const outsider = isAddedHarness(current.harness);
+      if (operatorCommand.matched && outsider) {
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: `${harnessTitle(current.harness)} can't use /operator. Agents you added yourself don't get to run Clupiler.`,
+        });
+        flushHarnessEvents();
+        return false;
+      }
       // The Mono has app access in every turn, without the command.
       const mono = isMonoSession(sessionId);
       // A set-aside Mono chat keeps its Codex context in the Mono store.
@@ -8967,14 +8990,16 @@ function Workspace({
           : undefined;
       // /operator still opts a sandboxed Codex thread into network access.
       const operatorAccess =
-        mono ||
-        (projectOperatorOn &&
-          (operatorCommand.matched ||
-            operatorEnabledInThread(current.blocks)));
+        !outsider &&
+        (mono ||
+          (projectOperatorOn &&
+            (operatorCommand.matched ||
+              operatorEnabledInThread(current.blocks))));
       // Every other session has app access by default. Non-full-access Codex
       // sandboxes block loopback unless /operator enables network access, so
       // default access skips sandboxed Codex.
       const defaultSessionAppAccess =
+        !outsider &&
         projectOperatorOn &&
         !current.inboxAsk &&
         !current.orchestrationLeadId &&
@@ -10233,7 +10258,7 @@ function Workspace({
           const operatorClient =
             !!operatorPolicyRef.current &&
             operatorWorkspaceClient(operatorPolicyRef.current, current.cwd, current.worktreeCwd);
-          if (operatorCommand.matched || handAgent) {
+          if (!outsider && (operatorCommand.matched || handAgent)) {
             const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
             if (isHabitRun(sessionId) && current.runtimeMode === "supervised") {
               habitAppCli = cli;

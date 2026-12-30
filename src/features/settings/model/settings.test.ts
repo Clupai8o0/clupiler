@@ -637,6 +637,7 @@ describe("settings navigation", () => {
       "archive",
       "providers",
       "model-providers",
+      "added-agents",
       "models",
       "monos",
       "skills",

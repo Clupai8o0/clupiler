@@ -13,7 +13,10 @@ const child = vi.hoisted(() => ({
   resolveFxBinary: vi.fn(async () => ({ path: "/bin/fx" })),
 }));
 
+const acp = vi.hoisted(() => ({ signInAcpAgent: vi.fn(async () => undefined) }));
+
 vi.mock("./child", () => child);
+vi.mock("../providers/acp/acpAgent", () => acp);
 vi.mock("../../../platform/tauri/fs", () => ({ homeDir: vi.fn(async () => "/home/alice") }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ label: "test-window" }),
@@ -220,6 +223,14 @@ describe("harness login", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets an added agent run its own sign-in", async () => {
+    expect(supportsHarnessLogin("acp-mine")).toBe(true);
+    expect(isHarnessAuthError("Mine is signed out. Sign in and try again.")).toBe(true);
+    await loginHarness("acp-mine");
+    expect(acp.signInAcpAgent).toHaveBeenCalledWith("acp-mine");
+    expect(child.spawnChild).not.toHaveBeenCalled();
   });
 
   it("does not invent one login flow for multi-provider harnesses", async () => {
