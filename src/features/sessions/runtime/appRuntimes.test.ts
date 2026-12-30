@@ -491,6 +491,14 @@ describe("retryOptions", () => {
     expect(kept.onSettled).toBeUndefined();
   });
 
+  it("does not let a retried continue free the queue its own failure held", () => {
+    // The first continue used the limit's release. Its failure is a new one:
+    // what it holds waits for the person, like after any failed turn.
+    const kept = retryOptions({ continuation: true, resumeFromLimit: true, planBlockId: "p" });
+    expect(kept.resumeFromLimit).toBeUndefined();
+    expect(kept).toMatchObject({ continuation: true, planBlockId: "p" });
+  });
+
   it("sends an edit as a new message once the provider dropped the turn it replaced", () => {
     const kept = retryOptions({ resendEdited: true, onResendRejected: vi.fn(), planBlockId: "p" }, true);
     expect(kept.resendEdited).toBeUndefined();

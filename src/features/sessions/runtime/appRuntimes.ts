@@ -178,6 +178,7 @@ type RetryableOptions = {
   queuedMessageId?: string;
   resendEdited?: boolean;
   onResendRejected?: unknown;
+  resumeFromLimit?: boolean;
 };
 
 /**
@@ -194,6 +195,9 @@ export function retryOptions<T extends RetryableOptions>(options: T, rewound = f
     onSettled: undefined,
     draftBlockId: undefined,
     queuedMessageId: undefined,
+    // The limit's hold was released by the first start. A retry must not
+    // release the hold its own failure put on the queue.
+    resumeFromLimit: undefined,
     ...(rewound ? { resendEdited: undefined, onResendRejected: undefined } : {}),
   };
 }
