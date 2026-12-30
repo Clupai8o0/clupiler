@@ -155,6 +155,17 @@ describe("smoke suite with a simulated child process", () => {
     ]);
   });
 
+  it("keeps asking for a build until a run has left a result, so a failed build cannot pass on an old one", () => {
+    const builds: boolean[] = [];
+    const result = runSuite(options("--only", "claude-real,hello,mono-asks,needs-you"), (args: string[], name: string) => {
+      builds.push(!args.includes("--no-build"));
+      // The first skips itself before building; the second's build fails.
+      return name === "claude-real" ? 0 : name === "hello" ? 1 : pass(args);
+    });
+    expect(builds).toEqual([true, true, true, false]);
+    expect(result.rows.map((row: { state: string }) => row.state)).toEqual(["skipped", "fail", "pass", "pass"]);
+  });
+
   it("fails a corrupt result even for OpenCode and does not rebuild", () => {
     const builds: boolean[] = [];
     vi.spyOn(console, "error").mockImplementation(() => {});

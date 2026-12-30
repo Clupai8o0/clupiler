@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSuiteArgs, partStatus, suiteProblems, suiteRuns, suiteVerdict } from "./lib/smokeSuite.mjs";
@@ -90,7 +90,8 @@ export function runSuite(options, execute) {
       try {
         const { args, runner, dir, skipsItself } = preparePart(run, out, noBuild);
         const exit = execute(args, run.name, runner);
-        noBuild = true;
+        // Only a run that got as far as the app proves the build is there.
+        noBuild ||= existsSync(join(dir, "result.json"));
         status = partStatus({ exit, result: resultFrom(dir), skipsItself });
       } catch (error) {
         console.error(run.name, error.message);
