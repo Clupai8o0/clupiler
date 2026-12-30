@@ -49,6 +49,8 @@ type OwnedWindow = Window & { [OWNER]?: symbol };
 
 export type MonoHabitHost = {
   sessions(): Session[];
+  /** Rejects if the current policy cannot be read. */
+  clientToday(paths: string[]): Promise<boolean>;
   /** Loads a session into the app if it is not open. */
   open(sessionId: string): Promise<Session | undefined>;
   /** Adds a hidden session to the app's state. */
@@ -170,21 +172,41 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       const mono = await host.open(monoSessionId);
       if (!mono || stopped || !findMono(monoId)) return;
       const files = await loadMonoFiles(monoId);
-      if (stopped || !findMono(monoId)) return;
+      const record = findMono(monoId);
+      if (stopped || !record) {
+        return;
+      }
+      const paths = [mono.cwd, ...record.projects];
+      let client: boolean;
+      let policyError: string | undefined;
+      try {
+        client = await host.clientToday(paths);
+      } catch (error) {
+        client = true;
+        policyError = error instanceof Error ? error.message : String(error);
+      }
+      if (stopped || !findMono(monoId)) {
+        return;
+      }
       const now = Date.now();
       // Claim after preparation, from the latest definition. A queued habit
       // may have been removed, paused, rescheduled or claimed in another window.
       const habit = await claimHabit(monoId, habitId, now);
-      const record = findMono(monoId);
-      if (!habit || stopped || !record) return;
-      const look = monoLook(record);
+      const current = findMono(monoId);
+      if (!habit || stopped || !current) {
+        return;
+      }
+      // Operator uses the live roster. A folder added during the read was never checked.
+      const unchecked = [mono.cwd, ...current.projects].some((path) => !paths.includes(path));
+      const clientOnly = client || unchecked || habit.clientOnly;
+      const look = monoLook(current);
       // Legacy habits keep their existing mode; approvals go to the user below.
       // A Mono moved to a provider without the full-access check has its
       // chat on Auto; its habit runs follow until it moves back.
       const runtimeMode = habitRunMode(habit.runtimeMode, mono.harness, `mono:${monoId}`);
       const run: Session = {
         ...newSession(mono.harness, mono.cwd, mono.model, runtimeMode, mono.modelSettings),
-        habitDelegation: { runtimeMode, clientOnly: habit.clientOnly },
+        habitDelegation: { runtimeMode, clientOnly },
         title: `${look.name} · ${habit.name}`,
         ephemeral: true,
       };
@@ -193,8 +215,9 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       host.add(run);
       let outcome: ControlOutcome;
       try {
-        if (habit.clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
-          throw new Error(`This client habit requires ${clientHarnessNames("or")}.`);
+        if (clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
+          const message = `This client habit requires ${clientHarnessNames("or")}.`;
+          throw new Error(policyError ? `${message} ${policyError}` : message);
         }
         // /operator gives the run the same app access the Mono has.
         const prompt = `/operator ${habitRunPrompt(look, files, habit, now)}`;

@@ -183,6 +183,8 @@ export type AgentAppHost = {
    * have changed it); a rejection blocks normal sessions' app access.
    */
   policy?(): Promise<OperatorPolicy>;
+  /** Why the engine must restrict launches to CLIENT_HARNESSES. */
+  clientOnlyReason?: string;
   /** Slot 8b: when every account of a harness is out of quota (see harnessQuotaUntil). */
   quotaUntil?(harness: HarnessId, cwd: string, model?: string): number | null | undefined;
   /** Background sessions use one snapshot for both quota and usage. */
@@ -886,7 +888,7 @@ async function pickLaunchRole(
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
-  const client = await clientProject(host, policy, cwd, checkout, source.worktreeCwd);
+  const client = !!host.clientOnlyReason || await clientProject(host, policy, cwd, checkout, source.worktreeCwd);
   const usage = host.modelUsage?.(cwd);
   const live = usage ? undefined : windowRouting(
     cwd, Date.now(), policy.routing ?? DEFAULT_ROUTING, host.quotaUntil?.bind(host), { account, source },
@@ -902,10 +904,12 @@ async function pickLaunchRole(
   const result = pickForRole(roles.list(role), roles.availability);
   const { pick } = result;
   const note = rolePickNote(result);
-  if (!pick)
+  if (!pick) {
     throw new Error(
-      `No model in the ${role} list can run in ${projectName(cwd)}${note ? ` (${note})` : ""}; change Settings → Models and roles, or pass harness and model`,
+      host.clientOnlyReason ??
+        `No model in the ${role} list can run in ${projectName(cwd)}${note ? ` (${note})` : ""}; change Settings → Models and roles, or pass harness and model`,
     );
+  }
   return { harness: pick.harness, model: pick.model, ...(note ? { note } : {}) };
 }
 
@@ -959,6 +963,9 @@ async function startLaunch(
   if (!isKnownHarness(harness))
     throw new Error("Unknown harness; run models.list for available providers");
   const chosenHarness = harness as HarnessId;
+  if (host.clientOnlyReason && !CLIENT_HARNESSES.includes(chosenHarness)) {
+    throw new Error(host.clientOnlyReason);
+  }
   if (!isHarnessAvailable(chosenHarness))
     throw new Error(`${chosenHarness} is not available in Clupiler`);
   // A client project's work stays with the agents allowed there.

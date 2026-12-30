@@ -568,7 +568,7 @@ import {
   saveAutoHandoffTried,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
-import { createClientWall } from "../features/agent-app/data/clientWall";
+import { clientToday, createClientWall } from "../features/agent-app/data/clientWall";
 import { registerProjectWall } from "../integrations/harness/core/projectWall";
 import { registerContinueHost } from "../features/sessions/model/continueHost";
 import {
@@ -11197,6 +11197,7 @@ function Workspace({
   decideMonoBlockRef.current = decideMonoBlock;
 
   useMonoHabits({
+    clientToday,
     sessions: () => sessionsRef.current,
     open: async (id) => (await ensureOpenSession(id)) ?? undefined,
     add: (session) => {

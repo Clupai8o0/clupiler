@@ -628,3 +628,43 @@ it("uses a waiting habit's latest instructions when it launches", async () => {
   );
   await vi.waitFor(() => expect(stored[1].lastOutcome).toBe("quiet"));
 });
+
+it("restricts delegation if the Mono gains a project during its one policy check", async () => {
+  const host = makeHost("Review complete.");
+  const projects = MONO.projects;
+  host.clientToday.mockImplementationOnce(async () => {
+    MONO.projects = [...projects, "/work/new-client"];
+    return false;
+  });
+  stored = [unflaggedHabit()];
+  try {
+    mountHost(host);
+    await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+    expect(host.clientToday).toHaveBeenCalledTimes(1);
+    expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBe(true);
+    expect(stored[0].clientOnly).toBeUndefined();
+  } finally {
+    MONO.projects = projects;
+  }
+});
+
+it("leaves a habit due when the scheduler stops during the policy check", async () => {
+  const host = makeHost("Should never run");
+  const hold = deferred();
+  host.clientToday.mockImplementationOnce(async () => {
+    await hold.promise;
+    return false;
+  });
+  const due = unflaggedHabit();
+  stored = [due];
+  mountHost(host);
+  try {
+    await vi.waitFor(() => expect(host.clientToday).toHaveBeenCalledTimes(1));
+    act(() => root.render(null));
+  } finally {
+    hold.resolve();
+  }
+  await act(async () => {});
+  expect(host.add).not.toHaveBeenCalled();
+  expect(stored[0].nextRunAt).toBe(due.nextRunAt);
+});

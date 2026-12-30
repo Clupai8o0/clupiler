@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { handleAgentApp, type AgentAppHost } from "../src/features/agent-app/model/agentApp";
 import { EMPTY_OPERATOR_POLICY, operatorProject, operatorReach, pathKey, withCanonicalPaths } from "../src/features/agent-app/model/operatorPolicy";
+import { CLIENT_HARNESSES, clientHarnessNames } from "../src/features/orchestration/model/modelRoles";
 import type { Session } from "../src/features/sessions/model/session";
 import type { HostEngine } from "./engine";
 import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
@@ -60,12 +61,22 @@ export async function handleEngineApp(
       ...(value.session.cwd !== engine.store.project(value.projectId).cwd ? { worktreeCwd: value.session.cwd } : {}),
     };
   };
+  let clientOnlyReason: string | undefined;
   if (policyError) {
-    const target = typeof input.sessionId === "string" ? engine.session(input.sessionId) : undefined;
+    // Check the same ID the dispatcher will use after validating the input.
+    const target = typeof input.sessionId === "string" ? engine.session(input.sessionId.trim()) : undefined;
     const named = input.project;
     if ((target && pathKey(projectFor(target).cwd) !== pathKey(project.cwd)) ||
       (named !== undefined && named !== project.name && pathKey(String(named)) !== pathKey(project.cwd))) {
       throw policyError;
+    }
+    const reason = policyError instanceof Error ? policyError.message : String(policyError);
+    clientOnlyReason = `${reason}. Only ${clientHarnessNames("or")} can work while the policy is unavailable.`;
+  }
+  function requireAllowedHarness(harness: unknown)
+  {
+    if (clientOnlyReason && !CLIENT_HARNESSES.some((id) => id === harness)) {
+      throw new Error(clientOnlyReason);
     }
   }
   let selectedAccount: string | undefined;
@@ -78,6 +89,7 @@ export async function handleEngineApp(
     typeof input.role === "string" && !["lead", "worker"].includes(input.role);
   if (action === "sessions.start" && !rolePicked) {
     const harness = input.harness ?? sourceValue.session.harness;
+    requireAllowedHarness(harness);
     if (!engine.control.choices().some((choice) => choice.harness === harness)) {
       throw new Error(`${String(harness)} is not available on this host`);
     }
@@ -107,6 +119,7 @@ export async function handleEngineApp(
     isMono: () => false,
     reportRun: (id, op) => engine.reportRun(id, op),
     policy: async () => policy,
+    clientOnlyReason,
     modelUsage,
     modelCatalog() {
       const accounts = listAccounts(engine.store.directory);
@@ -119,7 +132,15 @@ export async function handleEngineApp(
     },
     canonical,
     projects: async () => policyError ? [project.cwd] : engine.store.projects().map((entry) => entry.cwd),
-    session: async (id) => session(id),
+    async session(id)
+    {
+      const target = session(id);
+      // Refuse before the dispatcher can log the prompt as a failed send.
+      if (target && (action === "sessions.send" || action === "sessions.draft")) {
+        requireAllowedHarness(target.harness);
+      }
+      return target;
+    },
     sessions: async (cwd) => {
       const rows = engine.sessions().filter(value =>
         !value.movedTo && pathKey(projectFor(value).cwd) === pathKey(cwd));

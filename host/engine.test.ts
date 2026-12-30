@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { messageLog } from "../src/features/messages/model/messageLog";
 import { TurnNotReadyError, type ProviderSessionWatcher, type SendTurnInput } from "../src/integrations/harness/core/types";
 import type { HostProvider } from "./providers";
 import { setAddedAgents, type AddedAgent } from "../src/features/sessions/model/addedAgents";
@@ -1421,6 +1422,83 @@ describe("phone queue commands", () => {
     await vi.waitFor(() => expect(turns).toHaveLength(3));
     expect(turns[2].input.text).toBe("a");
     expect(queue()).toEqual([]);
+  });
+});
+
+describe("background Operator with an unreadable policy", () => {
+  const refusal = /Could not read Operator policy: .*Claude Code, Codex or Antigravity/;
+
+  function chats()
+  {
+    const { engine, project, policyPath, store, provider, id } = setup("claude");
+    const outside = engine.command({
+      type: "create", commandId: "outside", projectId: project.id,
+      harness: "grok", model: "grok:grok-4.6", runtimeMode: "supervised",
+    }).sessionId;
+    writeFileSync(policyPath, "{");
+    const call = (action: string, input: Record<string, unknown> = {}, sessionId = id) =>
+      engine.control.handle({ namespace: "app", sessionId, action, input, requestId: crypto.randomUUID() });
+    return { engine, store, provider, policyPath, call, outside };
+  }
+
+  it.each([undefined, " lead "])("refuses an inherited outside agent before creating a chat (role %s)", async (role) => {
+    const { store, call, outside } = chats();
+    const before = store.sessions();
+    await expect(call("sessions.start", { prompt: "start", role }, outside)).rejects.toThrow(refusal);
+    expect(store.sessions()).toEqual(before);
+  });
+
+  it("skips a higher-ranked outside agent for a role until the policy is readable again", async () => {
+    const { engine, policyPath, call } = chats();
+    engine.control.refreshAvailability(["grok", "antigravity"]);
+    const start = () => call("sessions.start", { prompt: "build", role: "frontend", draft: true });
+    await expect(start()).resolves.toMatchObject({ harness: "antigravity" });
+    writeFileSync(policyPath, "{}");
+    await expect(start()).resolves.toMatchObject({ harness: "grok" });
+  });
+
+  it("explains why a role with no allowed agent cannot create a draft", async () => {
+    const { engine, store, call } = chats();
+    engine.control.refreshAvailability(["grok"]);
+    const before = store.sessions();
+    await expect(call("sessions.start", { prompt: "build", role: "tests", draft: true })).rejects.toThrow(refusal);
+    expect(store.sessions()).toEqual(before);
+  });
+
+  it.each(["sessions.send", "sessions.draft"])("refuses %s without changing an outside chat", async (action) => {
+    const { store, provider, call, outside } = chats();
+    const before = store.session(outside);
+    await expect(call(action, { sessionId: outside, prompt: "private" })).rejects.toThrow(refusal);
+    expect(store.session(outside)).toEqual(before);
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(messageLog().some((entry) => entry.to.sessionId === outside)).toBe(false);
+  });
+
+  it("still lists and reads outside chats and permits management in the same project", async () => {
+    const { call, outside } = chats();
+    const target = { sessionId: outside };
+    await expect(call("sessions.list")).resolves.toMatchObject({
+      sessions: expect.arrayContaining([expect.objectContaining({ id: outside })]),
+    });
+    await expect(call("sessions.read", target)).resolves.toBeDefined();
+    await expect(call("models.list")).resolves.toHaveProperty("harnesses");
+    await expect(call("runs.report", { action: "start", id: "review", route: "codex" })).resolves.toHaveProperty("runs");
+    await expect(call("sessions.stop", target)).resolves.toMatchObject({ stopped: true });
+    await expect(call("sessions.archive", target)).resolves.toMatchObject({ archived: true });
+  });
+
+  it("keeps the same cross-project refusal when the dispatcher trims the target ID", async () => {
+    const { engine, store, call } = chats();
+    const cwd = join(store.directory, "other");
+    mkdirSync(cwd);
+    const projectId = store.addProject(cwd, "other").id;
+    const { sessionId } = engine.command({
+      type: "create", commandId: "other", projectId,
+      harness: "claude", model: "claude:test", runtimeMode: "supervised",
+    });
+    const denied = await call("sessions.read", { sessionId }).catch((error: Error) => error);
+    expect(denied).toBeInstanceOf(Error);
+    await expect(call("sessions.read", { sessionId: ` ${sessionId} ` })).rejects.toEqual(denied);
   });
 });
 
