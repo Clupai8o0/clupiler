@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expandTemplate, parseAgentArgs, planRuns, verdict } from "./lib/agentSet.mjs";
@@ -51,16 +51,12 @@ function smoke(args, name) {
   return child.status;
 }
 
-function timingsFrom(dir, started) {
-  const path = join(dir, "result.json");
+/** What the run itself wrote; a run that left nothing did not finish its checks. */
+function resultFrom(dir) {
   try {
-    // A failed launch can leave an older result behind when --out is reused.
-    if (statSync(path).mtimeMs < started) {
-      return {};
-    }
-    return readJson(path).timings ?? {};
+    return readJson(join(dir, "result.json"));
   } catch {
-    return {};
+    return undefined;
   }
 }
 
@@ -84,6 +80,8 @@ export function runSet(options, execute) {
     const passed = run.parts.every((part) => {
       const dir = join(out, part.name);
       mkdirSync(dir, { recursive: true });
+      // A reused --out must not let an older result stand in for this run.
+      rmSync(join(dir, "result.json"), { force: true });
       const args = [join(scripts, `${part.name}.json`), "--out", dir];
       if (noBuild) {
         args.push("--no-build");
@@ -92,10 +90,11 @@ export function runSet(options, execute) {
         args.push("--keep-data");
       }
       noBuild = true;
-      const started = Date.now();
       const status = execute(args, part.name);
-      Object.assign(timings, timingsFrom(dir, started));
-      return status === 0;
+      const result = resultFrom(dir);
+      Object.assign(timings, result?.timings ?? {});
+      // smoke.mjs passes on the app's exit code, which is 0 even when the app left early.
+      return status === 0 && result?.ok === true;
     });
     return { agent: run.agent, case: run.case, passed, timings };
   });
