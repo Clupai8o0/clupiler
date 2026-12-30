@@ -6,6 +6,9 @@ mod history_tests;
 #[path = "data_loss_tests.rs"]
 mod data_loss_tests;
 
+#[path = "shared_rewind_tests.rs"]
+mod shared_rewind_tests;
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,
