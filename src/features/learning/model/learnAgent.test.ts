@@ -6,6 +6,7 @@ import { LEARN_SETTINGS_DEFAULT, type LearnEvent, type PacksSnapshot } from "./t
 
 const links = [{ url: "https://example.org/guide", label: "Guide" }];
 const card = { id: "a", kind: "trace", prompt: "Which tile?", answer: "Red", why: "It fits." };
+const lesson = { explanation: "Watch the tile.", example: "a a", question: "Which tile?", answer: "The same one." };
 const step = { id: "s", title: "One", cards: [card] };
 const unit = { id: "u", title: "Tiles", steps: [step] };
 const pack = { slug: "tiles", title: "Tiles", units: [unit] };
@@ -79,6 +80,35 @@ it("parses both levels of links, dropping extra metadata on read", () => {
   const pack = checkedPack({ ...original, links: Array(12).fill({ ...link, hidden: "private" }) });
   expect(pack.links).toEqual(Array(12).fill(link));
   expect(pack.units[0].steps[0].links).toEqual(links);
+});
+
+it("parses lessons within their limits, drops extra metadata and requires question with answer", () => {
+  const withLesson = (value: unknown) => checkedPack({
+    ...original, units: [{ ...unit, steps: [{ ...step, xp: 1, lesson: value }] }],
+  }).units[0].steps[0].lesson;
+  expect(withLesson({ ...lesson, hidden: "private" })).toEqual(lesson);
+  const question = "x".repeat(499) + "🌐";
+  expect(withLesson({ ...lesson, question })?.question).toBe(question);
+  expect(withLesson({ explanation: "Only the explanation." })).toEqual({ explanation: "Only the explanation." });
+  const full = {
+    explanation: "e".repeat(4000), example: "x".repeat(1600), question: "q".repeat(500), answer: "a".repeat(1200),
+  };
+  expect(withLesson(full)).toEqual(full);
+  for (const [sample, pattern] of [
+    [{ ...lesson, explanation: "   " }, /explanation/i],
+    [{ ...lesson, example: "" }, /example/i],
+    [{ ...lesson, question: " " }, /question/i],
+    [{ ...lesson, answer: "\n" }, /answer/i],
+    [{ ...lesson, question: undefined }, /question|answer/i],
+    [{ ...lesson, answer: undefined }, /question|answer/i],
+    [{ ...lesson, explanation: "x".repeat(4001) }, /explanation/i],
+    [{ ...lesson, example: "x".repeat(1601) }, /example/i],
+    [{ ...lesson, answer: "x".repeat(1201) }, /answer/i],
+    [{ ...lesson, question: "x".repeat(501) }, /question/i],
+    [null, /lesson/i],
+  ] as const) {
+    expect(() => withLesson(sample)).toThrow(pattern);
+  }
 });
 
 it.each([
@@ -175,6 +205,14 @@ it("hides stale data and refuses writes until a folder is set", async () => {
   expect(write).not.toHaveBeenCalled();
 });
 
+it("keeps a Mac-only edit out of the deck and publishes a schedule-only edit", async () => {
+  const { save, refresh } = fixture(original);
+  await save(patch({ id: "b", xp: 6 }));
+  expect(refresh).toHaveBeenLastCalledWith(true, undefined);
+  await save({ slug: "tiles", days: [{ date: "2026-12-30", steps: ["s"] }] });
+  expect(refresh).toHaveBeenLastCalledWith(true, "tiles");
+});
+
 it("creates and refreshes, skips repeats, and backs up the second real edit", async () => {
   const { save, write, disk, snapshot, refresh } = fixture();
   expect(await save(pack, "create")).toEqual({
@@ -196,6 +234,19 @@ it.each([
   ...["dir", "file", "test", "tests", "xp"].map(key => [key, patch({ exercise: { title: "x", [key]: "no" } })]),
   ["extra", patch({ cards: [{ ...card, extra: "no" }] })], ["extra", patch({ video: { ...links[0], extra: 0 } })],
   ["extra", { ...pack, links: [{ ...links[0], extra: "no" }] }], ["url", patch({ links: [{ url: "data:x" }] })],
+  ["lesson", patch({ lesson: { ...lesson, extra: "no" } })],
+  ["explanation", patch({ lesson: { ...lesson, explanation: " " } })],
+  ["example", patch({ lesson: { ...lesson, example: "" } })],
+  ["question", patch({ lesson: { ...lesson, question: " ", answer: "a" } })],
+  ["answer", patch({ lesson: { ...lesson, answer: "   " } })],
+  ["question", patch({ lesson: { ...lesson, answer: undefined } })],
+  ["answer", patch({ lesson: { ...lesson, question: undefined } })],
+  ["explanation", patch({ lesson: { ...lesson, explanation: undefined } })],
+  ["explanation", patch({ lesson: { ...lesson, explanation: "x".repeat(4001) } })],
+  ["example", patch({ lesson: { ...lesson, example: "x".repeat(1601) } })],
+  ["question", patch({ lesson: { ...lesson, question: "x".repeat(501) } })],
+  ["answer", patch({ lesson: { ...lesson, answer: "x".repeat(1201) } })],
+  ["lesson", patch({ lesson: null })],
   ["duplicate", patch({ cards: [{ ...card, id: "other" }] })], ["duplicate", { ...pack, units: [unit, unit] }],
   ["title", { ...pack, title: "x".repeat(121) }], ["title", { ...pack, units: [{ id: "other", steps: [] }] }],
   ["title", { ...pack, units: [{ id: "u", steps: [{ id: "new" }] }] }], ["minutes", patch({ minutes: -1 })],
@@ -328,4 +379,28 @@ it("rejects more than 40 steps scheduled for one date and writes nothing", async
     days: [{ date: "2026-12-21", steps: steps.map(step => step.id) }],
   })).rejects.toThrow(/40/);
   expect(write).not.toHaveBeenCalled();
+});
+
+it("saves a lesson as a unit, keeps it when omitted and projects it strictly on read", async () => {
+  const { call, save, write, disk, snapshot } = fixture(original);
+  expect(await save(patch({ lesson }))).toMatchObject({ added: zero, updated: { ...zero, steps: 1 } });
+  expect(JSON.parse(disk()!).units[0].steps[0].lesson).toEqual(lesson);
+  expect(await call("learn.pack.read", { pack: "tiles" }))
+    .toMatchObject({ units: [{ steps: [{ lesson }, { id: "b" }] }] });
+  expect(await save(patch({ lesson }))).toMatchObject({ changed: false, backup: null });
+  expect(write).toHaveBeenCalledOnce();
+
+  await save(patch({ lesson: { explanation: "A shorter lesson." } }));
+  expect(JSON.parse(disk()!).units[0].steps[0].lesson).toEqual({ explanation: "A shorter lesson." });
+  expect(await call("learn.pack.read", { pack: "tiles" }))
+    .toMatchObject({ units: [{ steps: [{ lesson: { explanation: "A shorter lesson." } }, { id: "b" }] }] });
+
+  await save(patch({ minutes: 9 }));
+  expect(JSON.parse(disk()!).units[0].steps[0].lesson).toEqual({ explanation: "A shorter lesson." });
+  expect(JSON.parse(disk()!).units[0].steps[0].minutes).toBe(9);
+
+  Object.assign(snapshot.packs[0].pack.units[0].steps[0].lesson!, { hidden: "private" });
+  const read = await call("learn.pack.read", { pack: "tiles" });
+  expect(read).toMatchObject({ units: [{ steps: [{ lesson: { explanation: "A shorter lesson." } }, { id: "b" }] }] });
+  expect(JSON.stringify(read)).not.toMatch(/private|hidden/);
 });

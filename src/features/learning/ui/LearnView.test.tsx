@@ -237,6 +237,16 @@ it("opens a step, reads the note and starts a tutor draft without sending it", a
   expect(button("Watch")).toBeTruthy();
 });
 
+it("renders the lesson as text with the solution hidden until requested", () => {
+  const lesson = { explanation: "Read this.", example: "Example", question: "What comes next?", answer: "Another step." };
+  render(<StepPanel pack={pack} unit={{ ...unit, steps: [{ ...steps[0], lesson }] }}
+    done={new Set()} onSelect={vi.fn()} onClose={vi.fn()} />);
+  expect(container.textContent).toContain(lesson.explanation);
+  const solution = container.querySelector("details")!;
+  expect(solution.open).toBe(false);
+  expect(solution.textContent).toContain(lesson.answer);
+});
+
 it("shows instructions for a lesson exercise without a URL or local command", () => {
   const exercise = { title: "Explain one example from memory" };
   render(<StepPanel pack={pack} unit={{ ...unit, steps: [{ ...steps[0], exercise }] }}

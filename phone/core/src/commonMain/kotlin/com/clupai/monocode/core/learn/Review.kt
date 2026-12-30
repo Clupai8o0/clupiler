@@ -14,7 +14,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 
 @Serializable
-data class LearnDeck(val schema: Int, val updatedAt: Long, val newPerDay: Int, val packs: List<DeckPack>) {
+data class LearnDeck(
+    val schema: Int, val updatedAt: Long, val newPerDay: Int, val packs: List<DeckPack>,
+    val currentPack: String? = null,
+) {
     init {
         require(schema == 1)
     }
@@ -51,6 +54,18 @@ data class DeckPack(
     val title: String,
     val units: List<DeckUnit>,
     val links: List<DeckLink> = emptyList(),
+    val days: List<StudyDay> = emptyList(),
+)
+
+@Serializable
+data class StudyDay(val date: String, val steps: List<String>)
+
+@Serializable
+data class Lesson(
+    val explanation: String,
+    val example: String? = null,
+    val question: String? = null,
+    val answer: String? = null,
 )
 
 @Serializable
@@ -63,6 +78,8 @@ data class DeckStep(
     val cards: List<Card>,
     val exercise: Exercise? = null,
     val links: List<DeckLink> = emptyList(),
+    val minutes: Double? = null,
+    val lesson: Lesson? = null,
 ) {
     val usableLinks: List<DeckLink> get() = links.usable(13)
 }
@@ -116,7 +133,25 @@ data class StepOutline(
     val done: Boolean,
     val current: Boolean,
     val links: List<DeckLink>,
-)
+    val lesson: Lesson? = null,
+    val minutes: Double? = null,
+    val exerciseTitle: String? = null,
+    val cards: List<Card> = emptyList(),
+) {
+    // Keep a card's example next to its prompt even when the lesson has a different worked example.
+    val practiceExample: String?
+        get() = cards.firstOrNull()?.example?.takeIf { lesson?.question == null && it != lesson?.example }
+}
+
+data class LessonItem(val pack: String, val course: String, val step: StepOutline)
+
+/** Resolve IDs against the same outline the reader uses. Keep done steps for review and undo. */
+internal fun LearnDeck.lessons(courses: List<CourseOutline>, date: String): List<LessonItem> =
+    packs.zip(courses).sortedByDescending { it.first.slug == currentPack }.flatMap { (pack, course) ->
+        val ids = pack.days.firstOrNull { it.date == date }?.steps ?: return@flatMap emptyList()
+        val steps = course.units.flatMap { it.steps }.associateBy { it.id }
+        ids.distinct().mapNotNull { id -> steps[id]?.let { LessonItem(pack.slug, course.title, it) } }
+    }
 
 private const val DAY = 86_400_000L
 private val intervals = listOf(DAY, 3 * DAY, 7 * DAY)
@@ -199,7 +234,8 @@ fun LearnDeck.outline(progress: Progress): List<CourseOutline> = packs.map { pac
                 done++
             }
             total++
-            StepOutline(step.id, step.title, completed, step === current, step.usableLinks)
+            StepOutline(step.id, step.title, completed, step === current, step.usableLinks,
+                step.lesson, step.minutes, step.exercise?.title, step.cards)
         }
         UnitOutline(unit.id, unit.title, steps)
     }

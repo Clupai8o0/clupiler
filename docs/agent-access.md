@@ -69,7 +69,14 @@ Give Grokbot **Read only** session access, no projects and **Edit roadmaps** for
   "pack": {
     "slug": "demo", "title": "Demo",
     "units": [{"id": "u1", "title": "Basics", "steps": [
-      {"id": "read", "title": "Read the guide", "minutes": 10, "links": [{"url": "https://example.org/guide"}]},
+      {"id": "read", "title": "Estimate a total", "minutes": 10,
+       "lesson": {
+         "explanation": "Round each price to the nearest dollar, then add the rounded prices.",
+         "example": "$4.95 and $2.10 round to $5 and $2. The estimate is $7.",
+         "question": "What would you estimate for $3.80 and $6.10?",
+         "answer": "$10. Round to $4 and $6, then add."
+       },
+       "links": [{"url": "https://example.org/guide"}]},
       {"id": "try", "title": "Practice", "minutes": 5, "exercise": {"title": "Explain one example from memory"}}
     ]}],
     "days": [{"date": "2026-12-30", "steps": ["read", "try"]}]
@@ -78,6 +85,10 @@ Give Grokbot **Read only** session access, no projects and **Edit roadmaps** for
 ```
 
 Each listed date replaces that course's plan for the day. Use up to 40 distinct step IDs in study order. Send an empty step list to clear a date. Other dates, course order, reviews and Notion weeks stay intact. Check `today` in status for the result or read the pack for future dates.
+
+Use plain text in `step.lesson`. Include an explanation and optionally an example and a question with its answer. Supplying a lesson replaces that whole lesson.
+
+Choose a sync hub in Learn settings and connect the phone to that same machine. Open **More → Learn** on the phone and pull to refresh. Today follows the phone's local date. Courses lets you revisit any step. Typed practice answers stay on the phone. Marking a step done or undoing it syncs through the progress log.
 
 ## Orchestration workers
 

@@ -1,0 +1,44 @@
+appId: com.clupai.monocode
+---
+- launchApp:
+    arguments:
+      demo: true
+- tapOn:
+    id: "tab-more"
+- tapOn:
+    id: "recall"
+- assertVisible: "0 of 2 done"
+- tapOn:
+    id: "lesson-step-window"
+- assertVisible: "Worked example"
+- assertNotVisible:
+    id: "lesson-solution"
+- tapOn:
+    id: "lesson-answer"
+- inputText: "12"
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      id: "lesson-reveal"
+- tapOn:
+    id: "lesson-reveal"
+- scrollUntilVisible:
+    element:
+      text: "12\\. Subtract 3 from 9, then add 6\\."
+- tapOn:
+    id: "lesson-done"
+- assertVisible: "Undo completion"
+- tapOn:
+    id: "lesson-close"
+- assertVisible: "1 of 2 done"
+- tapOn:
+    id: "lesson-step-window"
+- tapOn:
+    id: "lesson-done"
+- tapOn:
+    id: "lesson-close"
+- assertVisible: "0 of 2 done"
+- tapOn:
+    id: "lesson-review"
+- assertVisible:
+    id: "recall-show"

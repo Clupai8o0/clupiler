@@ -103,6 +103,21 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PushService
+  LessonUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - LessonUITests
+    dependencies:
+      - target: MonoCode
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.clupai.monocode.next.lessonTests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: MonoCode
+        TARGETED_DEVICE_FAMILY: "1"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   MonoCodeTests:
     type: bundle.unit-test
     platform: iOS
@@ -122,6 +137,14 @@ targets:
         "FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(SRCROOT)/Frameworks/MonoCore.xcframework/ios-arm64-simulator"
         "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(SRCROOT)/Frameworks/MonoCore.xcframework/ios-arm64"
 schemes:
+  LessonUITests:
+    build:
+      targets:
+        MonoCode: all
+        LessonUITests: [test]
+    test:
+      targets:
+        - LessonUITests
   MonoCode:
     build:
       targets:

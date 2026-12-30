@@ -4,8 +4,9 @@ import { notionCache, thisWeekSteps } from "../notion/sync";
 import { localDate } from "../notion/setup";
 import { matchesDatabase } from "../ui/syncStatus";
 import { exerciseRunnable } from "./exercise";
+import { beginRoadmapRefresh, buildDeck, publishAfterRoadmapSave } from "./hubSync";
 import { loadLearnSettings } from "./learnSettings";
-import { checkedPack, packSlug, readDays } from "./packParser";
+import { checkedPack, packSlug, readDays, readLesson } from "./packParser";
 import { PACK_FILE, packsSnapshot, readPackText, refreshPacks, writePack } from "./packs";
 import { packPercent, todayPlan } from "./plan";
 import { deriveProgress, loadEvents } from "./progress";
@@ -15,7 +16,7 @@ import type { LearnEvent, LearnSettings, NotionCache, Pack, PacksSnapshot } from
 export type LearnAgentDeps = {
   settings(): LearnSettings;
   snapshot(): PacksSnapshot;
-  refresh(afterWrite?: boolean): Promise<void>;
+  refresh(afterWrite?: boolean, changedDeck?: string): Promise<void>;
   events(): readonly LearnEvent[];
   notion(): NotionCache;
   hubName(id: string): string | undefined;
@@ -25,14 +26,29 @@ export type LearnAgentDeps = {
 };
 
 export const appLearnDeps: LearnAgentDeps = {
-  settings: loadLearnSettings, snapshot: packsSnapshot, refresh: afterWrite => refreshPacks(undefined, afterWrite),
+  settings: loadLearnSettings, snapshot: packsSnapshot,
+  refresh: async (afterWrite, slug) => {
+    if (!slug) {
+      return refreshPacks(undefined, afterWrite);
+    }
+    const finish = beginRoadmapRefresh(slug);
+    try {
+      await refreshPacks(undefined, true);
+    } finally {
+      finish();
+    }
+    void publishAfterRoadmapSave();
+  },
   events: loadEvents, notion: notionCache, hubName: cachedMachineName, now: () => Date.now(),
   readText: readPackText, write: writePack,
 };
 
 type Fields = Record<string, unknown>;
 
-function fields(raw: unknown, name: string, allowed: string[]): Fields
+const textLimits = { title: 120, prompt: 400, answer: 600, why: 300, example: 600 };
+const lessonFields = ["explanation", "example", "question", "answer"];
+
+function fields(raw: unknown, name: string, allowed: string[], limits: Record<string, number> = textLimits): Fields
 {
   if (!isRecord(raw)) {
     throw new Error(`Use an object for ${name}.`);
@@ -42,7 +58,7 @@ function fields(raw: unknown, name: string, allowed: string[]): Fields
       throw new Error(`Remove ${name}.${key}. Agents cannot set this field.`);
     }
   }
-  for (const [key, limit] of Object.entries({ title: 120, prompt: 400, answer: 600, why: 300, example: 600 })) {
+  for (const [key, limit] of Object.entries(limits)) {
     const value = raw[key];
     if (value !== undefined && (typeof value !== "string" || !value.trim() || value.length > limit)) {
       throw new Error(`Use text of 1 to ${limit} characters for ${name}.${key}.`);
@@ -87,7 +103,7 @@ function setLinks(target: Fields, input: Fields)
 }
 
 const cardFields = ["id", "kind", "prompt", "answer", "example", "why"];
-const stepFields = ["id", "title", "minutes", "xp", "video", "exercise", "cards", "links"];
+const stepFields = ["id", "title", "minutes", "xp", "video", "exercise", "lesson", "cards", "links"];
 const packFields = ["slug", "title", "links", "units", "days"];
 
 function counts()
@@ -191,6 +207,10 @@ export function mergeRoadmap(raw: unknown, input: unknown, stepsDone?: ReadonlyS
       const old = isRecord(row.exercise) ? row.exercise : {};
       row.exercise = { ...old, ...exercise };
     }
+    if (patch.lesson !== undefined) {
+      // A lesson is replaced as one block; omitting it keeps the old one.
+      row.lesson = readLesson(fields(patch.lesson, "lesson", lessonFields, {}));
+    }
     setLinks(row, patch);
   }
 
@@ -269,11 +289,15 @@ async function save(input: Fields, folder: string, deps: LearnAgentDeps)
       throw new Error("This pack slug already exists. Choose another slug or use merge.");
     }
     const { stepsDone } = deriveProgress(deps.events(), [], deps.now());
-    const { pack, added, updated, changed } = mergeRoadmap(readRaw(expected), input.pack, stepsDone);
+    const original = readRaw(expected);
+    const { pack, added, updated, changed } = mergeRoadmap(original, input.pack, stepsDone);
     const result = { slug, created: expected === null, added, updated, file, changed };
     if (!changed) {
       return { ...result, backup: null };
     }
+    // XP and other Mac-only changes must not claim a newer copy on the hub.
+    const projection = (raw: unknown) => JSON.stringify(buildDeck([{ dir, pack: checkedPack(raw) }], 0, 0).packs);
+    const deckChanged = original === null || projection(original) !== projection(pack);
     let written;
     try {
       written = await deps.write({ folder, slug, expected, text: JSON.stringify(pack, null, 2) + "\n" });
@@ -284,7 +308,7 @@ async function save(input: Fields, folder: string, deps: LearnAgentDeps)
       }
       throw error;
     }
-    await deps.refresh(true);
+    await deps.refresh(true, deckChanged ? slug : undefined);
     return { ...result, backup: written.backup };
   }
 }
@@ -357,9 +381,10 @@ export async function handleLearnAction(action: string, input: Fields, deps: Lea
     units: pack.units.map(unit => ({
       id: unit.id, title: unit.title,
       steps: unit.steps.map(step => {
-        const { id, title, minutes, video, note, links, xp, exercise, cards } = step;
+        const { id, title, minutes, video, note, links, xp, exercise, cards, lesson } = step;
         return {
           id, title, minutes, video, note, links: links ?? [], xp, done: done(slug, id),
+          ...(lesson !== undefined && { lesson: readLesson(lesson) }),
           misses: cards.reduce((count, card) => count + (misses.get(card.id) ?? 0), 0),
           cards: input.cards ? cards : cards.length,
           exercise: exercise && {

@@ -1,6 +1,7 @@
 import { isRecord } from "./storage";
 import {
-  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackLink, type PackStep, type PackUnit,
+  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackLesson, type PackLink,
+  type PackStep, type PackUnit,
 } from "./types";
 
 function record(value: unknown, name: string)
@@ -44,6 +45,32 @@ function webUrl(value: unknown, name: string): string
     throw new Error(`Invalid ${name}. Use an HTTP or HTTPS link.`);
   }
   return url;
+}
+
+function lessonText(value: unknown, name: string, limit: number): string
+{
+  const result = text(value, name);
+  if (result.length > limit && Array.from(result).length > limit) {
+    throw new Error(`Use text of 1 to ${limit} characters for ${name}.`);
+  }
+  return result;
+}
+
+export function readLesson(raw: unknown): PackLesson
+{
+  const item = record(raw, "lesson");
+  const lesson: PackLesson = { explanation: lessonText(item.explanation, "lesson explanation", 4000) };
+  if (item.example !== undefined) {
+    lesson.example = lessonText(item.example, "lesson example", 1600);
+  }
+  if ((item.question === undefined) !== (item.answer === undefined)) {
+    throw new Error("Use lesson question and answer together.");
+  }
+  if (item.question !== undefined) {
+    lesson.question = lessonText(item.question, "lesson question", 500);
+    lesson.answer = lessonText(item.answer, "lesson answer", 1200);
+  }
+  return lesson;
 }
 
 export function readDays(value: unknown, stepIds?: Set<string>)
@@ -244,6 +271,9 @@ export function checkedPack(raw: unknown): Pack
     }
     if (item.links !== undefined) {
       step.links = readLinks(item.links);
+    }
+    if (item.lesson !== undefined) {
+      step.lesson = readLesson(item.lesson);
     }
     if (item.video !== undefined) {
       const video = record(item.video, "video");

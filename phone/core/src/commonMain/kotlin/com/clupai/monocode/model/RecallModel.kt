@@ -4,6 +4,8 @@ import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
+import com.clupai.monocode.core.learn.LessonItem
+import com.clupai.monocode.core.learn.lessons
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.fold
 import com.clupai.monocode.core.learn.outline
@@ -114,16 +116,27 @@ internal class RecallModel(
         }
     }
 
+    fun setDone(item: LessonItem, done: Boolean)
+    {
+        save("Couldn't save lesson progress. Try again.") { store.setDone(item, done) }
+    }
+
     fun answer(item: ReviewItem, result: CardResult)
     {
-        scope.launch {
-            if (state.value.queue?.items?.firstOrNull() != item) {
-                return@launch
-            }
-            try {
+        save("Couldn't save that answer. Try again.") {
+            if (state.value.queue?.items?.firstOrNull() == item) {
                 store.answer(item.pack, item.card.id, result)
+            }
+        }
+    }
+
+    private fun save(failure: String, write: () -> Unit)
+    {
+        scope.launch {
+            try {
+                write()
             } catch (_: Exception) {
-                notice("Couldn't save that answer. Try again.")
+                notice(failure)
                 return@launch
             }
             load()
@@ -146,7 +159,8 @@ internal class RecallModel(
                 val progress = deck.fold(snapshot.events, now, zone)
                 deck.review(progress, now, zone) to deck.outline(progress)
             } ?: (null to emptyList())
-            state.value = state.value.copy(queue = review, pending = snapshot.outbox.size, courses = courses)
+            val today = snapshot.deck?.lessons(courses, instant.toLocalDateTime(zone).date.toString()).orEmpty()
+            state.value = state.value.copy(queue = review, pending = snapshot.outbox.size, courses = courses, today = today)
             review
         } catch (_: Exception) {
             notice("Couldn't read your saved answers.")

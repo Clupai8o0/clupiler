@@ -72,6 +72,12 @@
                     {
                       "id": "s2",
                       "title": "Added by the agent",
+                      "lesson": {
+                        "explanation": "Two pairs make four.",
+                        "example": "2 + 2 = 4",
+                        "question": "How many in three pairs?",
+                        "answer": "Six."
+                      },
                       "links": [
                         {
                           "url": "https://example.com/added",
@@ -106,6 +112,12 @@
                     {
                       "id": "s2",
                       "title": "Added by the agent",
+                      "lesson": {
+                        "explanation": "Two pairs make four.",
+                        "example": "2 + 2 = 4",
+                        "question": "How many in three pairs?",
+                        "answer": "Six."
+                      },
                       "links": [
                         {
                           "url": "https://example.com/added",
@@ -132,6 +144,11 @@
           "tool": "monocode_learn_pack_read",
           "arguments": { "pack": "demo" },
           "expect": "2032-02-29"
+        },
+        {
+          "tool": "monocode_learn_pack_read",
+          "arguments": { "pack": "demo" },
+          "expect": "How many in three pairs?"
         }
       ]
     },
