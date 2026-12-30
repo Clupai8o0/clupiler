@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyHarnessEvents } from "../../../integrations/harness/core/apply";
+import { canSteerHarness } from "../../../integrations/harness/core/registry";
 import { acquireHarnessBridge, configureChildBackend, killChild, spawnChild } from "../../../integrations/harness/core/child";
 import { buildFreshHandoffBrief, carriedFollowUps, handoffOffer, handoffStillValid } from "../model/freshHandoff";
 import { userPaused } from "../model/queueHolds";
@@ -15,6 +16,7 @@ import {
   projectRuntime,
   resetRuntimes,
   retryOptions,
+  runtimeAbilities,
   runtimeFor,
   runtimeIdle,
   runtimeNotice,
@@ -80,12 +82,98 @@ afterEach(() => {
 });
 
 describe("usesSessionRuntime", () => {
-  it("covers local Codex and Claude chats only", () => {
+  it("covers local Codex, Claude and Cursor chats", () => {
     expect(usesSessionRuntime({ harness: "codex" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "codex" }, true)).toBe(false);
     expect(usesSessionRuntime({ harness: "claude" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "claude" }, true)).toBe(false);
-    expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(false);
+    expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(true);
+    expect(usesSessionRuntime({ harness: "cursor" }, true)).toBe(false);
+  });
+
+  it("leaves the agents not yet moved on the older path", () => {
+    for (const harness of ["grok", "antigravity", "opencode", "acp-generic"] as const) {
+      expect(usesSessionRuntime({ harness: harness as Session["harness"] }, false)).toBe(false);
+    }
+  });
+});
+
+describe("runtimeAbilities", () => {
+  it("keeps Codex and Claude on the runtime's own defaults", () => {
+    expect(runtimeAbilities("codex")).toBeUndefined();
+    expect(runtimeAbilities("claude")).toBeUndefined();
+  });
+
+  it("has a moved agent killed on Stop, and steered only if it can be", () => {
+    expect(runtimeAbilities("cursor")).toEqual({
+      steer: canSteerHarness("cursor"),
+      stop: "kill",
+    });
+  });
+});
+
+describe("a Cursor chat on the runtime", () => {
+  function cursorSession(extra: Partial<Session> = {}): Session {
+    return { ...newSession("cursor", "/project"), ...extra };
+  }
+
+  it("is killed as soon as Stop's cancel is done, with no wait for the turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const kill = vi.fn(async () => undefined);
+      // Cursor's cancel settles at once and its turn promise is left open.
+      const { value, turns } = hooks({ cancelTurn: async () => {}, killTurn: kill });
+      const runtime = ensureRuntime(cursorSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      // No timer runs: the kill must not sit behind the 1.5 s fallback.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(kill).toHaveBeenCalledOnce();
+      expect(runtime.snapshot().phase).toBe("idle");
+      expect(runtime.snapshot().lastEnding?.status).toBe("stopped");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a Codex chat waiting for its turn to end before any kill", async () => {
+    vi.useFakeTimers();
+    try {
+      const kill = vi.fn(async () => undefined);
+      const { value, turns } = hooks({ cancelTurn: async () => {}, killTurn: kill });
+      const runtime = ensureRuntime(codexSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS - 1);
+      expect(kill).not.toHaveBeenCalled();
+      expect(runtime.snapshot().phase).toBe("stopping");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names Cursor, not Codex, when its turn fails", async () => {
+    const { value, turns } = hooks();
+    const runtime = ensureRuntime(cursorSession(), () => value);
+    runtime.dispatch({ type: "send", message: message("x") });
+    turns[0].finish({ status: "failed", error: "no binary" });
+    await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
+    const text = runtimeNotice(runtime.snapshot())?.text ?? "";
+    expect(text).toContain("Cursor");
+    expect(text).not.toContain("Codex");
+  });
+
+  it("still names Claude and Codex when theirs fail", async () => {
+    for (const [session, name] of [[claudeSession(), "Claude"], [codexSession(), "Codex"]] as const) {
+      const { value, turns } = hooks();
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].finish({ status: "failed", error: "no binary" });
+      await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
+      expect(runtimeNotice(runtime.snapshot())?.text).toContain(name);
+    }
   });
 });
 
