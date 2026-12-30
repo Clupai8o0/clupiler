@@ -237,7 +237,7 @@
     },
     {
       "do": "expect",
-      "selector": "[data-title-tab-id] ~ [data-title-tab-id] ~ [data-title-tab-id] [data-harness-status=\"done\"]"
+      "selector": "[data-title-tab-strip] > :nth-child(3) [data-harness-status=\"done\"]"
     },
     {
       "do": "snapshot",
