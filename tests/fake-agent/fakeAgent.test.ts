@@ -482,6 +482,26 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
     expect(a.ends()[0].status).toBe("failed");
   });
 
+  it("puts the limit's reset a few seconds ahead with reset=N", async () => {
+    const before = Date.now();
+    const a = await launch(provider);
+    await a.start("[[fake:limit reset=40]]");
+    await a.wait(() => a.ends().length === 1);
+    const resets = a.frames
+      .map((f) =>
+        provider === "claude"
+          ? usageLimitFromRateLimitEvent(f)?.resetsAt
+          : f.method === "account/rateLimits/updated"
+            ? f.params.rateLimits.primary.resetsAt * 1000
+            : undefined,
+      )
+      .find((at) => at != null);
+    // Whole seconds on the wire, so allow one either side.
+    expect(resets).toBeGreaterThanOrEqual(before + 39_000);
+    expect(resets).toBeLessThanOrEqual(Date.now() + 41_000);
+    expect(a.ends()[0].status).toBe("failed");
+  });
+
   it("skips approval in full-access mode", async () => {
     const a = await launch(provider, { fullAccess: true });
     await a.start("[[fake:approval]]");
