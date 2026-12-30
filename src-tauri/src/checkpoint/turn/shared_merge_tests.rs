@@ -201,3 +201,35 @@ fn a_commit_in_the_second_the_turn_began_does_not_settle_it() {
         .unwrap();
     assert!(reason.contains("(b.txt)"), "{reason}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_commit_of_just_the_executable_bit_settles_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    run_git(&f.repo, &["config", "core.filemode", "true"]).unwrap();
+    f.write("run.sh", "#!/bin/sh\n");
+    run_git(&f.repo, &["add", "run.sh"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "add script"]).unwrap();
+
+    // The other chat only makes the script executable: same contents.
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    let script = f.repo.join("run.sh");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(run.sh)"), "{reason}");
+
+    // Commit times are whole seconds: only a later second is surely later.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    run_git(&f.repo, &["commit", "-am", "make executable"]).unwrap();
+    f.write("run.sh", "#!/bin/sh\necho next\n");
+    run_git(&f.repo, &["commit", "-am", "next version"]).unwrap();
+    f.write("run.sh", "#!/bin/sh\necho latest\n");
+    assert_eq!(f.store.check_shared_merge("mine", &f.repo).unwrap(), None);
+}
