@@ -267,7 +267,7 @@ it("does not strand the turn if a replacement steer cannot be written", async ()
   giveUp();
   wire.rejectUser = true;
   await expect(claude.steerClaudeTurn({ ...input(), text: "steer" })).rejects.toThrow("write failed");
-  await flush();
+  await vi.advanceTimersByTimeAsync(1000);
   expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "failed", error: "write failed" });
   await expect(turn).rejects.toThrow("write failed");
 });
@@ -457,11 +457,14 @@ it("carries on with the interrupted work after a background wake finishes", asyn
   expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
 });
 
-it("holds the continue from the moment a background wake starts", async () => {
+it.each([
+  { type: "system", subtype: "init", session_id: "x" },
+  { type: "stream_event", event: { type: "message_start", message: {} } },
+])("holds the continue from the moment a background wake starts ($type)", async (frame) => {
   const { turn, onTurnResult } = send();
   await flush();
   giveUp();
-  emit({ type: "system", subtype: "init", session_id: "x" });
+  emit(frame);
   await vi.advanceTimersByTimeAsync(5000);
   expect(prompts()).toEqual(["hello"]);
   await claude.cancelClaudeTurn("s");
@@ -487,6 +490,134 @@ it("takes back its status line when stopped or out of tries", async () => {
   await claude.stopClaudeSession("s");
   await second.turn;
   expect(statuses().at(-1)).toBe("");
+});
+
+it("restarts when the continue cannot be written because Claude was killed", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  giveUp();
+  wire.rejectUser = true;
+  await vi.advanceTimersByTimeAsync(2000);
+  wire.rejectUser = false;
+  wire.exit(137);
+  expect(statuses().at(-1)).toContain("Restarting it");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(prompts()).toEqual(["hello", carryOn]);
+  expect(onTurnResult).not.toHaveBeenCalled();
+  result();
+  await turn;
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+});
+
+it("ends a stopped turn whose continue could not be written", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  giveUp();
+  wire.rejectUser = true;
+  await vi.advanceTimersByTimeAsync(2000);
+  await claude.cancelClaudeTurn("s");
+  await vi.advanceTimersByTimeAsync(1000);
+  await turn;
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "interrupted" });
+});
+
+it("stays interrupted when a wake finishes well after Stop", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  giveUp();
+  assistant("job finished");
+  await claude.cancelClaudeTurn("s");
+  result();
+  await turn;
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "interrupted" });
+});
+
+it("gives way to a prompt queued behind a failed wake", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  giveUp();
+  assistant("job finished");
+  giveUp(undefined, "server_error", { queued_turn_count: 1 });
+  assistant("queued answer");
+  result();
+  await turn;
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(prompts()).toEqual(["hello"]);
+});
+
+it("does not carry a usage limit over to the replacement", async () => {
+  const { turn } = await start();
+  emit({
+    type: "rate_limit_event",
+    rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: 4102444800 },
+  });
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  giveUp();
+  expect(events.some((e) => e.type === "usage.limited")).toBe(false);
+  expect(statuses().at(-1)).toContain("Carrying on");
+  await vi.advanceTimersByTimeAsync(2000);
+  result();
+  await turn;
+});
+
+it("still opens a new conversation if the second start finds the old one gone", async () => {
+  claude.bindClaudeSession("s", "existing", "/repo");
+  wire.ack = false;
+  const { turn } = send();
+  await flush();
+  wire.exit(1);
+  await flush();
+  expect(wire.spawns).toHaveLength(2);
+  wire.ack = true;
+  wire.stderr("No conversation found with session ID: existing");
+  wire.exit(1);
+  await flush();
+  expect(wire.spawns).toHaveLength(3);
+  expect(wire.spawns[2]).not.toContain("--resume");
+  expect(prompts()).toEqual(["hello"]);
+  result();
+  await turn;
+});
+
+it("does not lend a habit's app access to a background wake", async () => {
+  const turn = claude.sendClaudeTurn({ ...input(), text: "habit", habitAppCli: "/app/bin app" });
+  await flush();
+  const ask = (request_id: string) => emit({
+    type: "control_request", request_id,
+    request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "/app/bin app chats.recent" } },
+  });
+  giveUp();
+  emit({ type: "system", subtype: "init", session_id: "x" });
+  ask("wake");
+  const asked = events.filter((e) => e.type === "approval.requested");
+  expect(asked).toHaveLength(1);
+  claude.respondClaudeApproval("s", asked[0].requestId, "deny");
+  await flush();
+  result();
+  await vi.advanceTimersByTimeAsync(2000);
+  ask("habit");
+  await flush();
+  expect(events.filter((e) => e.type === "approval.requested")).toHaveLength(1);
+  result();
+  await turn;
+});
+
+it("restarts for a prompt that joined a turn Claude had started itself", async () => {
+  const first = await start();
+  claude.watchClaudeSession("s", watcher);
+  result();
+  await first.turn;
+  emit({ type: "system", subtype: "init", session_id: "x" });
+  assistant("working by myself");
+  const { turn } = send();
+  await flush();
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(wire.spawns).toHaveLength(2);
+  result();
+  await turn;
 });
 
 it("restarts in the original folder when the folder changes in between", async () => {

@@ -51,6 +51,9 @@ const names = new Set([
   "question",
   "slow-start",
   "crash",
+  // Claude only: the reply is cut off, or the process is killed, part-way.
+  "dropped",
+  "killed",
   "hang",
   "background",
   "limit",
@@ -522,6 +525,13 @@ export async function play(scenario, driver) {
     await driver.say("Before crash.\n", 0.1);
     fatal(new Error("scripted crash"));
     await waitForAbort(driver.signal);
+  }
+  if (name === "dropped" || name === "killed") {
+    if (!driver.cutOff) {
+      throw new Error(`${name} is a Claude-only scenario`);
+    }
+    await driver.say("First half.\n", 0.1);
+    return driver.cutOff(name);
   }
   if (name === "hang" || name === "deaf") {
     await driver.hang();

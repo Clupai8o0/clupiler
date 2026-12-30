@@ -188,6 +188,8 @@ export type Live = {
   control: ClaudeControl;
   /** Goes up with every process, so a late reply for a dead one is ignored. */
   generation: number;
+  /** Resolves when the current process is reported gone. */
+  exited: Promise<void>;
   initializing: boolean;
   /** The chat shows that Claude is slow to start. */
   slowStart: boolean;
@@ -833,11 +835,7 @@ async function startClaudeProcess(
           buildClaudeUserMessage({ text: "Continue from where you left off." }),
         ),
       (error) => {
-        if (!live.activeTurn || live.cancelled || live.muteUpdates) return;
-        if (!live.turnFailed) {
-          live.onEvent({ type: "session.error", message: error.message });
-        }
-        failClaudeTurn(live, error);
+        void writeFailed(live, error);
       },
     ),
     settings: claudeSettings(input),
@@ -846,6 +844,7 @@ async function startClaudeProcess(
       (frame) => writeJson(input.sessionId, frame),
     ),
     generation: 0,
+    exited: Promise.resolve(),
     jobs: new ClaudeJobs(
       (jobs) => watchers.get(input.sessionId)?.jobs(jobs),
       () => {
@@ -909,7 +908,7 @@ async function startClaudeProcess(
     const missing = live.pendingResume?.missing;
     const timedOut = error instanceof ClaudeControlTimeout;
     const died = error instanceof ClaudeExit;
-    if (!retried && (missing || timedOut || died)) {
+    if (missing || (!retried && (timedOut || died))) {
       // No user message has been written. Keep the original resume target, but
       // never reuse a fresh --session-id that the failed process may own.
       if (missing) {
@@ -970,7 +969,10 @@ function restartKilledChild(
         liveByThread.delete(sessionId);
         const code = error instanceof ClaudeExit ? error.code : null;
         live.onEvent({ type: "session.ended", code });
-        throw error;
+        failClaudeTurn(
+          live,
+          error instanceof Error ? error : new Error(String(error)),
+        );
       }
     }),
   );
@@ -997,9 +999,11 @@ async function launchChild(
   let exit: ClaudeExit | undefined;
   let spawned = false;
   let noteExit = () => {};
-  const exited = new Promise<void>((resolve) => {
+  live.exited = new Promise<void>((resolve) => {
     noteExit = resolve;
   });
+  // A limit the last process reported says nothing about this one.
+  live.usageLimit = null;
   const current = () =>
     liveByThread.get(sessionId) === live && !live.muteUpdates && !exit;
 
@@ -1104,10 +1108,7 @@ async function launchChild(
       !live.muteUpdates &&
       !(error instanceof ClaudeControlTimeout)
     ) {
-      await Promise.race([
-        exited,
-        new Promise((resolve) => setTimeout(resolve, 1000)),
-      ]);
+      await exitReported(live);
     }
     if (!live.muteUpdates) {
       live.alive = false;
@@ -1120,6 +1121,38 @@ async function launchChild(
     clearTimeout(warning);
     endSlowStart(live);
   }
+}
+
+/** Writing to a dead process fails a moment before its exit is reported. */
+function exitReported(live: Live): Promise<unknown> {
+  return Promise.race([
+    live.exited,
+    new Promise((resolve) => setTimeout(resolve, 1000)),
+  ]);
+}
+
+/** The message that carries the turn on could not be written. */
+async function writeFailed(live: Live, error: Error): Promise<void> {
+  const { generation, turnDone } = live;
+  await exitReported(live);
+  // The exit has already restarted or ended the turn, or it was stopped.
+  if (
+    !live.alive ||
+    live.generation !== generation ||
+    live.turnDone !== turnDone ||
+    !live.activeTurn ||
+    live.muteUpdates
+  ) {
+    return;
+  }
+  if (live.cancelled) {
+    finishActiveTurn(live, { status: "interrupted" });
+    return;
+  }
+  if (!live.turnFailed) {
+    live.onEvent({ type: "session.error", message: error.message });
+  }
+  failClaudeTurn(live, error);
 }
 
 function endSlowStart(live: Live): void {
@@ -1159,8 +1192,8 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
       await live.recovery.steer(() => writeJson(input.sessionId, message));
     } else {
       await writeJson(input.sessionId, message);
-      live.recovery.accepted = true;
     }
+    live.recovery.accepted = true;
     input.onAccepted?.();
     await turnPromise;
   } catch (error) {
@@ -1304,7 +1337,10 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     return;
   }
   if (type === "stream_event") {
-    if (!isSubagentMessage(rec)) noteClaudeTurnStarted(live);
+    if (!isSubagentMessage(rec)) {
+      noteClaudeTurnStarted(live);
+      live.recovery.woke();
+    }
     handleStreamEvent(live, rec);
     return;
   }
@@ -1986,7 +2022,7 @@ async function handleControlRequest(
   const undoable = !dangerGuarded(sessionId) || guardedAllow;
   if ((live.runtimeMode === "full-access" && undoable) ||
       (toolName === "Bash" && !input.dangerouslyDisableSandbox &&
-        habitAppRead(live.habitAppCli, input.command))) {
+        !live.recovery.busy && habitAppRead(live.habitAppCli, input.command))) {
     await writeJson(
       sessionId,
       buildControlResponse(

@@ -57,6 +57,8 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `hang`       | Starts a turn and streams one text delta, then waits indefinitely for interruption.                                                                                                                    |
 | `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports completion and starts a separate `Job finished.` wake turn after this delay; the job survives interrupt.                                                             |
 | `checklist-tool` | **Claude only**, `json='<op json>'`: one `mcp__side-checklist__checklist` tool call with that input, a successful tool result, then a short reply. |
+| `dropped` | **Claude only**: half a reply, then the lost-connection error Claude Code ends a turn with (`subtype: "success"`, `is_error: true`, `terminal_reason: "api_error"`). |
+| `killed` | **Claude only**: half a reply, saves the transcript, then kills itself with SIGKILL, as macOS does when memory runs out. |
 | `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
 | `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
 | `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |

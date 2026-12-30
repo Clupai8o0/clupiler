@@ -87,6 +87,11 @@ export class ClaudeRecovery {
     return state === "restart" || state === "continue";
   }
 
+  /** A background wake is running, not the turn itself. */
+  get busy(): boolean {
+    return this.pending?.state === "busy";
+  }
+
   reset(): void {
     this.cancel();
     this.accepted = false;
@@ -111,7 +116,7 @@ export class ClaudeRecovery {
 
   /** That work is over. Returns false if there was none to end. */
   wakeEnded(): boolean {
-    return this.pending?.state === "busy" && this.schedule(this.pending.plan);
+    return !!this.pending && this.busy && this.schedule(this.pending.plan);
   }
 
   reconnected(): void {
@@ -160,7 +165,12 @@ export class ClaudeRecovery {
     const diagnostic = this.apiError;
     this.apiError = undefined;
     const result = turnStatusFromResult(rec);
-    if (options.cancelled) return result;
+    if (options.cancelled) {
+      // A wake that ends well does not finish the turn that was stopped.
+      return this.busy ? { ...result, status: "cancelled" } : result;
+    }
+    // A queued prompt is next in line, so it takes over from the continue.
+    if (!options.canContinue) this.drop();
     // A CLI API failure can carry subtype "success". Leave rate limits on
     // their existing path, including the original assistant transcript.
     const limited = options.limited || diagnostic?.error === "rate_limit";
@@ -200,6 +210,7 @@ export class ClaudeRecovery {
   }
 
   restart(resume: () => Promise<void>): boolean {
+    this.apiError = undefined;
     return this.accepted && this.schedule(restart(++this.deaths), resume);
   }
 
