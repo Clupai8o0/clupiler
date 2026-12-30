@@ -306,6 +306,33 @@ fn rewind_undo_keeps_what_another_chat_staged_since() {
 }
 
 #[test]
+fn rewind_undo_keeps_what_a_chat_in_a_sibling_folder_staged_since() {
+    // The staging area belongs to the whole repository, not to one folder.
+    let f = Fixture::new();
+    let app = f.repo.join("app");
+    let lib = f.repo.join("lib");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    let (app, lib) = (app.to_str().unwrap(), lib.to_str().unwrap());
+    f.store.begin_turn("mine", app, "one").unwrap();
+    f.write("app/main.txt", "my turn\n");
+    f.store.finish_turn("mine", app, "one").unwrap();
+    let undo = f.store.rewind("mine", app, "one", false).unwrap();
+    f.store.begin_turn("sibling", lib, "s1").unwrap();
+    f.write("lib/lib.txt", "staged only\n");
+    run_git(&f.repo, &["add", "lib/lib.txt"]).unwrap();
+    std::fs::remove_file(f.repo.join("lib/lib.txt")).unwrap();
+    f.store.finish_turn("sibling", lib, "s1").unwrap();
+
+    f.store.rewind_undo("mine", app, &undo.undo_id).unwrap();
+    assert_eq!(read(&f, "app/main.txt"), "my turn\n");
+    assert_eq!(
+        run_git(&f.repo, &["show", ":lib/lib.txt"]).unwrap(),
+        b"staged only\n"
+    );
+}
+
+#[test]
 fn committed_work_does_not_block_when_the_file_is_edited_again() {
     let f = Fixture::new();
     turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);

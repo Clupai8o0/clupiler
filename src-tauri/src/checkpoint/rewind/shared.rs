@@ -57,9 +57,11 @@ impl CheckpointStore {
     /// them may have written counts as the other's. Edit reports do not settle
     /// it, because shell commands write files without reporting.
     ///
-    /// Returns whether any other chat worked here since the boundary. If so the
-    /// caller must leave the branch tip and the staging area alone: a turn that
-    /// only committed or only staged shows no file change to check.
+    /// Returns whether any other chat worked in this repository since the
+    /// boundary, in this folder or another. If so the caller must leave the
+    /// branch tip and the staging area alone: both belong to the whole
+    /// repository, and a turn that only committed or only staged shows no file
+    /// change to check.
     pub(super) fn check_shared_rewind(
         &self,
         session: &str,
@@ -74,6 +76,8 @@ impl CheckpointStore {
             Boundary::Undo(time) => (time, "undo the rewind"),
         };
         let root = review_comparison_path(root);
+        let repo = repository_root(&root).ok();
+        let mut elsewhere = false;
         let mut others = Vec::new();
         for entry in std::fs::read_dir(&self.root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
@@ -90,11 +94,15 @@ impl CheckpointStore {
                         cwd,
                         saved.turn,
                     ));
+                } else if repo.as_deref().is_some_and(|repo| {
+                    std::fs::canonicalize(&saved.repo).is_ok_and(|theirs| theirs == repo)
+                }) {
+                    elsewhere = true;
                 }
             }
         }
         if others.is_empty() {
-            return Ok(false);
+            return Ok(elsewhere);
         }
 
         // Every path the restore would change: how it is now, and how it would be.
