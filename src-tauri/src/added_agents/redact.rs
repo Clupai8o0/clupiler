@@ -11,7 +11,8 @@ use url::Url;
 use super::{AddedAgent, SAFE_ENV, WINDOWS_ENV};
 
 const HIDDEN: &str = "[redacted]";
-// Shorter values are words like "true"; hiding them would garble ordinary text.
+// Shorter values are words like "true", or the made-up key a local model takes ("ollama").
+// Hiding them would garble ordinary text.
 const MIN_LENGTH: usize = 8;
 // Routing fields of the protocol. A changed one would lose the message.
 const PROTOCOL_KEYS: [&str; 15] = [
@@ -78,7 +79,7 @@ impl Redactor {
                 // An error inside a tool's result is data; an error reply is a diagnostic.
                 let reply = frame["jsonrpc"] == "2.0" && frame.get("error").is_none();
                 let needles = if reply { &self.secret } else { &self.given };
-                if mask_json(needles, &mut frame, false) {
+                if mask_json(needles, &mut frame, &PROTOCOL_KEYS) {
                     frame.to_string()
                 } else {
                     line
@@ -91,7 +92,8 @@ impl Redactor {
     pub(crate) fn stderr(&self, line: String) -> String {
         if line.trim_start().starts_with(['{', '[']) {
             if let Ok(mut value) = serde_json::from_str::<Value>(&line) {
-                return if mask_json(&self.given, &mut value, false) {
+                // A log line in JSON has no routing fields to keep.
+                return if mask_json(&self.given, &mut value, &[]) {
                     value.to_string()
                 } else {
                     line
@@ -122,9 +124,10 @@ fn mask(needles: &[String], text: &str) -> String {
 
 /// Masks the strings in a JSON value and says whether any changed. JSON escapes
 /// can hide a key from a plain text search, so this reads the decoded strings.
-fn mask_json(needles: &[String], value: &mut Value, routing: bool) -> bool {
+/// Text in a field named in `keep` stays as it is.
+fn mask_json(needles: &[String], value: &mut Value, keep: &[&str]) -> bool {
     match value {
-        Value::String(text) if !routing && hit(needles, text) => {
+        Value::String(text) if hit(needles, text) => {
             *text = mask(needles, text);
             true
         }
@@ -132,14 +135,16 @@ fn mask_json(needles: &[String], value: &mut Value, routing: bool) -> bool {
         Value::Array(items) => {
             let mut changed = false;
             for item in items {
-                changed |= mask_json(needles, item, false);
+                changed |= mask_json(needles, item, keep);
             }
             changed
         }
         Value::Object(fields) => {
             let mut changed = false;
             for (key, field) in fields {
-                changed |= mask_json(needles, field, PROTOCOL_KEYS.contains(&key.as_str()));
+                if !(field.is_string() && keep.contains(&key.as_str())) {
+                    changed |= mask_json(needles, field, keep);
+                }
             }
             changed
         }
@@ -167,18 +172,7 @@ fn needles(values: Vec<String>) -> Vec<String> {
 /// The variables every agent gets: folders and languages, not keys.
 fn ordinary(name: &str) -> bool {
     let same = |known: &&str| *known == name || (cfg!(windows) && known.eq_ignore_ascii_case(name));
-    SAFE_ENV.iter().any(same)
-        || (cfg!(windows) && WINDOWS_ENV.iter().any(same))
-        || [
-            "LC_ALL",
-            "LC_COLLATE",
-            "LC_CTYPE",
-            "LC_MESSAGES",
-            "LC_MONETARY",
-            "LC_NUMERIC",
-            "LC_TIME",
-        ]
-        .contains(&name)
+    SAFE_ENV.iter().any(same) || (cfg!(windows) && WINDOWS_ENV.iter().any(same))
 }
 
 fn secret_name(name: &str) -> bool {
@@ -344,6 +338,10 @@ mod tests {
         let shown: Value = serde_json::from_str(&hide.stdout(line.into())).unwrap();
         assert_eq!(shown["params"]["sessionId"], "session-12345");
         assert_eq!(shown["params"]["text"], HIDDEN);
+        let log = r#"{"level":"error","id":"session-12345","status":"bad session-12345"}"#;
+        let shown: Value = serde_json::from_str(&hide.stderr(log.into())).unwrap();
+        assert_eq!(shown["id"], HIDDEN);
+        assert_eq!(shown["status"], format!("bad {HIDDEN}"));
     }
 
     #[test]

@@ -79,7 +79,7 @@ describe("added agents", () => {
   const create = {
     type: "create", commandId: "added", harness: agent.id, model: `${agent.id}:default`, runtimeMode: "supervised",
   };
-  const missing = "This agent isn't on this machine's list. Add it in Settings → More agents.";
+  const missing = "This agent isn't on this computer's list. Add it in Settings → More agents.";
 
   afterEach(() => {
     setAddedAgents([]);
@@ -123,6 +123,22 @@ describe("added agents", () => {
     expect(provider.bind).toHaveBeenCalledWith(sessionId, "retained", expect.any(String), "default");
     turns[1].finish();
     await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
+  });
+
+  it("stops what a removed agent still has open, without starting it again", async () => {
+    const { engine, project, turns, provider } = setup();
+    setAddedAgents([agent]);
+    acpHostProvider.mockReturnValue(provider);
+    const { sessionId } = engine.command({ ...create, projectId: project.id });
+    engine.command({ type: "send", commandId: "initial", sessionId, text: "Hello" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].finish();
+    await vi.waitFor(() => expect(engine.session(sessionId)?.status).toBe("idle"));
+    vi.mocked(provider.stop).mockClear();
+    setAddedAgents([]);
+    await engine.stopSession(sessionId);
+    expect(provider.stop).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(acpHostProvider).toHaveBeenCalledTimes(1);
   });
 
   it("does not let an added agent lead others", () => {

@@ -31,7 +31,13 @@ export function capabilities(hello: unknown) {
 }
 
 type Choice = ModelSettingChoice & { description?: string; provider?: AgentModel["provider"] };
-export type Selector = { configId?: string; current: string; choices: Choice[] };
+export type Selector = {
+  configId?: string;
+  current: string;
+  choices: Choice[];
+  /** Remembered from earlier: the agent has not said it is in "current" now. */
+  unconfirmed?: boolean;
+};
 type Setting = {
   configId: string;
   setting: ModelSetting;

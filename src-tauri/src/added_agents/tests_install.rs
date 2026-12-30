@@ -29,7 +29,7 @@ fn checked_tar_gz_installs_atomically_reuses_and_cleans_wrong_checksums() {
     let bytes = gzip.finish().unwrap();
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let entry = json!({"agents":[{"id":"example","name":"Example","version":"1.0.0","distribution":{"binary":{registry::platform():{
-        "archive":"https://example.org/program.tar.gz","sha256":hash,"cmd":BIN_PROGRAM}}}}]});
+        "archive":"https://example.org/program.tar.gz","sha256":hash,"cmd":format!("./{BIN_PROGRAM}")}}}}]});
     let mut entry = registry::parse(&serde_json::to_vec(&entry).unwrap(), &registry::platform())
         .unwrap()
         .remove(0);
@@ -44,6 +44,7 @@ fn checked_tar_gz_installs_atomically_reuses_and_cleans_wrong_checksums() {
     };
     let program = install::install_binary(dir.path(), &entry, download).unwrap();
     assert_eq!(fs::read(&program).unwrap(), b"fixture");
+    assert!(!format!("{program:?}").contains("/./"), "{program:?}");
     assert_eq!(
         install::install_binary(dir.path(), &entry, |_, _, _| panic!("already installed")).unwrap(),
         program

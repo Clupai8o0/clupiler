@@ -1,4 +1,5 @@
 import type { HostProvider } from "../../../../../host/providers";
+import { subscribeAddedAgents } from "../../../../features/sessions/model/addedAgents";
 import { setHarnessModels } from "../../../../features/sessions/model/models";
 import type { AddedHarness } from "../../../../features/sessions/model/session";
 import type { HarnessAdapter } from "../../core/registry";
@@ -10,6 +11,12 @@ export { acpSignInMethods, signInAcpAgent } from "./acpAgent";
 
 export function acpAdapter(id: AddedHarness): HarnessAdapter {
   const chats = new Map<string, AcpChat>();
+  // There is one adapter for each agent, for as long as the app runs.
+  subscribeAddedAgents(() => {
+    for (const open of chats.values()) {
+      open.followApproval();
+    }
+  });
   function chat(thread: string) {
     let current = chats.get(thread);
     if (!current) {

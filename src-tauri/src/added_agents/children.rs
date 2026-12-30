@@ -196,10 +196,17 @@ fn stop_recorded(pid: u32, expected: &str) {
         let expected = expected.to_owned();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            if identity(pid).as_deref() == Some(expected.as_str()) {
+            let now = identity(pid);
+            if now.as_deref() == Some(expected.as_str()) {
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                     libc::kill(pid as i32, libc::SIGKILL);
+                }
+            } else if now.is_none() && !alive(pid) {
+                // The leader left, but what it started may have ignored the first signal. No new
+                // process gets this number while its group is still there.
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
                 }
             }
         });
@@ -250,6 +257,36 @@ mod tests {
         assert_eq!(*killed.lock().unwrap(), [11]);
         assert!(!dir.path().join("12.json").exists());
         assert!(dir.path().join("10.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_stopped_leader_started_is_stopped_too() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        let mut leader = std::process::Command::new("/bin/sh")
+            .args(["-c", "(trap '' TERM; echo ready; exec sleep 60) & wait"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        let pid = leader.id();
+        stop_recorded(pid, &identity(pid).unwrap());
+        leader.wait().unwrap();
+        let group_is_there = || unsafe { libc::kill(-(pid as i32), 0) == 0 };
+        assert!(group_is_there());
+        for _ in 0..200 {
+            if !group_is_there() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the process it started is still running");
     }
 
     #[cfg(unix)]

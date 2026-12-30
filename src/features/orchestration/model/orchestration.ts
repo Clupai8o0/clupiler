@@ -632,7 +632,8 @@ export class Orchestrator {
   /** Why this chat can't change to that agent: it leads a run the agent couldn't. */
   switchError(leadId: string, harness: HarnessId): string | null {
     const status = this.run(leadId)?.status;
-    return status === "active" || status === "paused" ? leadError(harness) : null;
+    const leads = this.starting.has(leadId) || status === "active" || status === "paused";
+    return leads ? leadError(harness) : null;
   }
   async start(
     leadId: string,

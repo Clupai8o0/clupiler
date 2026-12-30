@@ -272,6 +272,7 @@ fn environment_starts_empty_and_only_shares_safe_or_named_values() {
         ("clupiler_secret", "hidden"),
         ("SSH_AUTH_SOCK", "hidden"),
         ("LC_TIME", "C"),
+        ("LC_SERVICE_TOKEN", "hidden"),
         ("HTTPS_PROXY", "proxy"),
         ("SystemRoot", "windows"),
         ("NODE_OPTIONS", "hidden"),
@@ -285,6 +286,7 @@ fn environment_starts_empty_and_only_shares_safe_or_named_values() {
         "clupiler_secret",
         "SSH_AUTH_SOCK",
         "OTHER_KEY",
+        "LC_SERVICE_TOKEN",
         "SystemRoot",
         "NODE_OPTIONS",
     ] {

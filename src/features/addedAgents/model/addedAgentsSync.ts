@@ -4,11 +4,12 @@ import { discoverAcpModels } from "../../../integrations/harness/providers/acp/a
 import {
   LOCAL_ENGINE_MACHINE_ID,
   LOCAL_ENGINE_STATUS_EVENT,
+  localEngineStatus,
 } from "../../connections/model/localEngine";
 import {
-  addedAgent,
   addedAgents,
   agentFingerprint,
+  agentStart,
   setAddedAgents,
   type AddedAgent,
 } from "../../sessions/model/addedAgents";
@@ -26,13 +27,12 @@ export async function loadAddedAgents(): Promise<void> {
 }
 
 function take(next: AddedAgent[]) {
-  const before = addedAgents();
+  const before = addedAgents().map(({ id }) => ({ id, start: agentStart(id) }));
   setAddedAgents(next);
-  for (const agent of before) {
-    const now = addedAgent(agent.id);
+  for (const { id, start } of before) {
     // Another command, or another account for it, may offer other models. A new name does not.
-    if (!now || agentFingerprint({ ...now, name: agent.name }) !== agentFingerprint(agent)) {
-      clearHarnessModels(agent.id);
+    if (agentStart(id) !== start) {
+      clearHarnessModels(id);
     }
   }
 }
@@ -61,30 +61,79 @@ export async function readAgentModels(id: AddedHarness): Promise<number> {
 }
 
 let copying: Promise<void> = Promise.resolve();
+let failures = 0;
+let retry: ReturnType<typeof setTimeout> | undefined;
+const RETRY_MS = [5_000, 30_000, 5 * 60_000];
+
+let behind = false;
+const watching = new Set<() => void>();
+
+/** True while the running background engine still has the list from before a change here. */
+export const engineBehind = () => behind;
+
+export function subscribeEngineBehind(listener: () => void): () => void {
+  watching.add(listener);
+  return () => {
+    watching.delete(listener);
+  };
+}
+
+function setBehind(next: boolean) {
+  if (behind !== next) {
+    behind = next;
+    for (const listener of watching) {
+      listener();
+    }
+  }
+}
 
 /** The background engine on this computer runs phone and background chats. It is the
  * same computer and the same person, so it follows the list approved here. */
 export function copyToLocalEngine(): Promise<void> {
-  copying = copying.then(copyNow).catch((error: unknown) => {
-    // Off, still starting, or older than this feature. Its next start tries again.
-    console.debug("[monocode] added agents not copied", error);
+  copying = copying.then(async () => {
+    clearTimeout(retry);
+    try {
+      await copyNow();
+      failures = 0;
+      setBehind(false);
+    } catch (error) {
+      console.debug("[monocode] added agents not copied", error);
+      // One that is off gets the list when it starts, and an older one runs no added agents.
+      const old = /unsupported host method/i.test(String(error));
+      const up = !old && (await localEngineStatus().catch(() => undefined))?.state === "running";
+      failures = up ? failures + 1 : 0;
+      // Its connection may still be opening, so one failure is not worth a word.
+      setBehind(failures > 1);
+      if (up) {
+        retry = setTimeout(
+          () => void copyToLocalEngine(),
+          RETRY_MS[Math.min(failures, RETRY_MS.length) - 1],
+        );
+      }
+    }
   });
   return copying;
 }
 
 async function copyNow() {
   const engine = machineAgents(LOCAL_ENGINE_MACHINE_ID);
-  // Read again: another window may have changed the list since.
-  const [mine, theirs] = await Promise.all([approvedAgents(), engine.list()]);
-  for (const agent of theirs.agents) {
-    if (!mine.some((entry) => entry.id === agent.id)) {
-      await engine.remove(agent.id);
+  for (;;) {
+    const [mine, theirs] = await Promise.all([approvedAgents(), engine.list()]);
+    for (const agent of theirs.agents) {
+      if (!mine.some((entry) => entry.id === agent.id)) {
+        await engine.remove(agent.id);
+      }
     }
-  }
-  for (const agent of mine) {
-    const same = theirs.agents.find((entry) => entry.id === agent.id);
-    if (!same || agentFingerprint(same) !== agentFingerprint(agent)) {
-      await engine.save(agent);
+    for (const agent of mine) {
+      const same = theirs.agents.find((entry) => entry.id === agent.id);
+      if (!same || agentFingerprint(same) !== agentFingerprint(agent)) {
+        await engine.save(agent);
+      }
+    }
+    // Another window may have changed the list since, and this copy may have undone its own.
+    const now = await approvedAgents();
+    if (JSON.stringify(now.map(agentFingerprint)) === JSON.stringify(mine.map(agentFingerprint))) {
+      return;
     }
   }
 }
@@ -103,7 +152,11 @@ export function watchAddedAgents(): () => void {
 /** Keep the background engine's list the same as this one, also when it restarts. */
 export function watchLocalEngineAgents(): () => void {
   void copyToLocalEngine();
-  return stopAll([listen(LOCAL_ENGINE_STATUS_EVENT, () => void copyToLocalEngine())]);
+  const stop = stopAll([listen(LOCAL_ENGINE_STATUS_EVENT, () => void copyToLocalEngine())]);
+  return () => {
+    stop();
+    clearTimeout(retry);
+  };
 }
 
 function stopAll(listening: Promise<() => void>[]): () => void {

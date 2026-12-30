@@ -11,7 +11,7 @@ import { type HarnessEvent, type SendTurnInput, TurnNotReadyError } from "../../
 import { addedAgents, addedAgents, setAddedAgents } from "../../../../features/sessions/model/addedAgents";
 import { modelsFor, resetHarnessModelOverlays } from "../../../../features/sessions/model/models";
 import { acpAdapter, acpHostProvider } from "./acpAdapter";
-import { acpSignInMethods, signInAcpAgent } from "./acpAgent";
+import { acpSignInMethods, noteModes, signInAcpAgent } from "./acpAgent";
 import { discoverAcpModels } from "./acpCatalog";
 
 // Every test starts real programs, which is slow on a busy computer.
@@ -62,6 +62,9 @@ beforeAll(async () => {
       if (command === "harness_spawn_agent") {
         expect(Object.keys(args).sort()).toEqual(["agent", "cwd", "sessionId"]);
         expect([id, "acp-second", "acp-third"]).toContain(args.agent);
+        if (!addedAgents().length) {
+          throw new Error("This agent isn't on this computer's list. Add it in Settings → More agents.");
+        }
         starts.push(sessionId);
         await holdStart;
         const child = spawn(program, flags, { cwd: String(args.cwd), env: { PATH: process.env.PATH } });
@@ -670,6 +673,58 @@ it("asks again after a restart, even when the resumed chat leaves out its modes"
   await adapter.sendTurn(turn("recall"));
   expect(starts).toHaveLength(2);
   expect(calls("session/set_config_option").map((call) => call.params?.value)).toEqual(["careful", "careful"]);
+});
+
+it("sets the asking mode after a restart, even when new chats start out in it", async () => {
+  flags = ["--free"];
+  await adapter.sendTurn(turn("hello", { runtimeMode: "full-access" }));
+  const session = events.find((event) => event.type === "session.providerBound")!;
+  await adapter.forgetSession(chat);
+  adapter.bindSession(chat, session.providerSessionId, cwd);
+  // What a new chat starts in says nothing about this one, which was left editing freely.
+  const choices = ["free", "careful", "plan"].map((value) => ({
+    value, label: value, ...(value === "careful" && { description: "Ask before every tool call" }),
+  }));
+  noteModes(id, { mode: { configId: "operation", current: "careful", choices }, plan: "plan", settings: new Map() });
+  omitOptions = true;
+  await adapter.sendTurn(turn("what are you"));
+  expect(reply()).toContain("mode=careful");
+});
+
+it("starts again when the person approved another command, but not for a new name", async () => {
+  const paper = { id, name: "Paper", command: "fake-any", args: [], env: [] } as const;
+  await adapter.sendTurn(turn("remember this"));
+  try {
+    setAddedAgents([{ ...paper, args: [], env: [], name: "Sheet" }]);
+    await adapter.sendTurn(turn("hello"));
+    expect(starts).toHaveLength(1);
+    setAddedAgents([{ ...paper, args: ["--other"], env: [] }]);
+    // An idle chat doesn't keep the old command running until its next message.
+    await until(() => children.size === 0);
+    await adapter.sendTurn(turn("hello"));
+    expect(starts).toHaveLength(2);
+    expect(calls("session/resume")).toHaveLength(1);
+  } finally {
+    setAddedAgents([{ ...paper, args: [], env: [] }]);
+  }
+});
+
+it("lets a turn finish when its agent is removed, and gives a waiting message to no old process", async () => {
+  const [paper] = addedAgents();
+  const running = adapter.sendTurn(turn("edit done.txt"));
+  await until(() => !!approval());
+  const waiting = adapter.sendTurn(turn("hello"));
+  try {
+    setAddedAgents([]);
+    adapter.respondApproval(chat, approval()!.requestId, "allow");
+    await running;
+    await expect(readFile(join(cwd, "done.txt"), "utf8")).resolves.toBeTruthy();
+    await expect(waiting).rejects.toThrow("isn't on this computer's list");
+    expect(calls("session/prompt")).toHaveLength(1);
+    expect(children.size).toBe(0);
+  } finally {
+    setAddedAgents([paper]);
+  }
 });
 
 it("finds out how an agent asks when nothing here has seen its modes", async () => {

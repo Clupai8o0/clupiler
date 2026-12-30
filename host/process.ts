@@ -203,7 +203,7 @@ async function isPiLaunchCandidate(candidate: string): Promise<boolean> {
   return false;
 }
 
-export const MISSING_AGENT = "This agent isn't on this machine's list. Add it in Settings → More agents.";
+export const MISSING_AGENT = "This agent isn't on this computer's list. Add it in Settings → More agents.";
 export const AGENT_NOT_INSTALLED = "This agent isn't installed. Check its command in Settings → More agents.";
 
 export function approvedAgent(id: unknown) {

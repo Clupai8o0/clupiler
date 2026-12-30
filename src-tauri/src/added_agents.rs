@@ -32,6 +32,8 @@ pub(crate) use redact::Redactor;
 pub use registry::RegistryList;
 
 const UNKNOWN: &str = "This agent isn't on this computer's list. Add it in Settings → More agents.";
+pub(crate) const NOT_INSTALLED: &str =
+    "This agent isn't installed. Check its command in Settings → More agents.";
 const MAX_AGENTS: usize = 50;
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -262,7 +264,7 @@ fn resolve_from(
     }
 }
 
-const SAFE_ENV: [&str; 26] = [
+const SAFE_ENV: [&str; 33] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -289,6 +291,14 @@ const SAFE_ENV: [&str; 26] = [
     "NODE_EXTRA_CA_CERTS",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    // By name: a key can be called LC_SOMETHING too.
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
 ];
 const WINDOWS_ENV: [&str; 16] = [
     "SYSTEMROOT",
@@ -331,7 +341,6 @@ pub(crate) fn environment(
         .filter(|(key, _)| {
             let key = key.to_string_lossy();
             SAFE_ENV.contains(&key.as_ref())
-                || key.starts_with("LC_")
                 || (windows && WINDOWS_ENV.contains(&key.to_ascii_uppercase().as_str()))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -453,5 +462,5 @@ pub fn harness_resolve_agent(
         .map(|p| crate::harness::CursorBinary {
             path: p.to_string_lossy().into_owned(),
         })
-        .ok_or_else(|| "This agent's program is not installed on this computer".into())
+        .ok_or_else(|| NOT_INSTALLED.into())
 }

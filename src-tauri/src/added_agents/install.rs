@@ -55,7 +55,11 @@ pub(super) fn relative_path(value: &str) -> Result<PathBuf, String> {
     {
         return Err(UNPACK_ERROR.into());
     }
-    Ok(path)
+    // "./goose" is "goose": the person reads this path before approving it.
+    Ok(path
+        .components()
+        .filter(|p| matches!(p, Component::Normal(_)))
+        .collect())
 }
 
 fn installed_command(folder: &Path, command: &str) -> Result<PathBuf, String> {

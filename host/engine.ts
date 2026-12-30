@@ -615,8 +615,11 @@ export class HostEngine {
       this.work.release(id);
       this.backgroundChanged(id);
       await this.work.ready(id);
-    } else if (!isAddedHarness(value.session.harness) || addedAgent(value.session.harness)) {
-      await this.provider(value.session.harness).stop(id);
+    } else {
+      const { harness } = value.session;
+      // A removed agent can't start again, but what it still has open can stop.
+      const gone = isAddedHarness(harness) && !addedAgent(harness);
+      await (gone ? this.agentProviders.get(harness) : this.provider(harness))?.stop(id);
       // stop forgets the provider conversation, including during orchestration recovery.
       const retained = this.session(id);
       if (retained && retained.status !== "running") this.bindProvider(retained);

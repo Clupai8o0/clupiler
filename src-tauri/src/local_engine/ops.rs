@@ -50,6 +50,7 @@ pub(super) struct SystemEngineOps;
 pub(super) fn apply_engine_env(cmd: &mut Command) {
     for name in [
         "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
         "CODEX_HOME",
         "OPENAI_API_KEY",
         "CODEX_API_KEY",

@@ -1,4 +1,4 @@
-import { addedAgent, addedAgentName } from "../../../../features/sessions/model/addedAgents";
+import { addedAgent, addedAgentName, agentStart } from "../../../../features/sessions/model/addedAgents";
 import { applyHarnessModels, modelsFor } from "../../../../features/sessions/model/models";
 import type { AddedHarness, ToolPreview } from "../../../../features/sessions/model/session";
 import { homeDir } from "../../../../platform/tauri/fs";
@@ -36,16 +36,26 @@ function failure(name: string, error: unknown, problem: string, advice = "Try ag
     return error;
   }
   if (isSignedOut(error)) {
-    return new AgentError(name + " is signed out. Sign in under Settings → More agents and try again.");
+    // Signing in opens a browser, so it only works at the computer that runs the agent.
+    const where = hasHeadlessChildBackend() ? "to it on the computer it runs on" : "under Settings → More agents";
+    return new AgentError(name + " is signed out. Sign in " + where + " and try again.");
   }
   const said = agentSaid(error);
   return new AgentError(name + " " + problem + " " + (said ? "It said: " + said : advice));
+}
+
+/** The app's own words for why it didn't start the program, which say what to do. */
+function refusedStart(error: unknown): AgentError | undefined {
+  const said = error instanceof Error ? error.message : String(error);
+  return /^(?:This agent|The working folder) /.test(said) ? new AgentError(said) : undefined;
 }
 
 class AgentProcess {
   readonly client: AcpClient;
   readonly name: string;
   readonly fetches: boolean;
+  /** What the person had approved when this started. */
+  private readonly approved: string | undefined;
   closed = false;
   private lastLine = "";
   private stopped?: Error;
@@ -58,6 +68,7 @@ class AgentProcess {
     // Stdout has no pid. A delayed batch from a killed process must never reach its replacement.
     this.key = thread + "#" + crypto.randomUUID();
     this.name = addedAgentName(id);
+    this.approved = agentStart(id);
     this.fetches = FETCHES.test(addedAgent(id)?.command ?? "");
     this.client = new AcpClient(this.key, handlers);
   }
@@ -84,7 +95,9 @@ class AgentProcess {
         timer = setTimeout(() => reject(new Error("Start timed out")),
           this.fetches ? FETCH_START_MS : START_MS);
       });
-      const started = spawnAddedAgent(this.key, this.id, this.cwd).then(async () => {
+      const started = spawnAddedAgent(this.key, this.id, this.cwd).catch((error) => {
+        throw refusedStart(error) ?? error;
+      }).then(async () => {
         if (this.closed) {
           await killChild(this.key).catch(() => undefined);
           return;
@@ -111,6 +124,11 @@ class AgentProcess {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** True once the person removed this agent or approved another command for it. */
+  get outdated(): boolean {
+    return this.approved !== agentStart(this.id);
   }
 
   async close(): Promise<void> {
@@ -246,6 +264,7 @@ function update(live: Live, method: string, params: unknown) {
   }
   if (!child && live.options.mode && typeof change?.currentModeId === "string") {
     live.options.mode.current = change.currentModeId;
+    live.options.mode.unconfirmed = false;
   }
   if (live.prompt && change) {
     const call = noteCall(live, change);
@@ -471,6 +490,7 @@ async function switchMode(live: Live, mode: Selector, modeId: string) {
     await live.process.client.request("session/set_mode", { sessionId: live.binding.sessionId, modeId }, CONTROL_MS);
   }
   mode.current = modeId;
+  mode.unconfirmed = false;
 }
 
 async function restoreMode(live: Live) {
@@ -480,7 +500,7 @@ async function restoreMode(live: Live) {
     return;
   }
   try {
-    if (!mode || (mode.current !== previous.current && mode.choices.some((v) => v.value === previous.current))) {
+    if (!mode || ((mode.current !== previous.current || mode.unconfirmed) && mode.choices.some((v) => v.value === previous.current))) {
       await switchMode(live, mode ?? previous, previous.current);
     }
   } finally {
@@ -512,12 +532,14 @@ async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal) 
     }
     if (mode.current !== plan) {
       live.binding.restoreMode = mode.current ? { ...mode } : undefined;
+    }
+    if (mode.current !== plan || mode.unconfirmed) {
       await switchMode(live, mode, plan);
     }
   } else if (input.runtimeMode !== "full-access") {
     // Many agents start in a mode that edits files freely. The chat's own setting decides instead.
     const ask = askMode(mode);
-    if (mode && ask && mode.current !== ask) {
+    if (mode && ask && (mode.current !== ask || mode.unconfirmed)) {
       await switchMode(live, mode, ask);
     }
   }
@@ -553,9 +575,9 @@ function reuseOptions(live: Live, known: SessionOptions, omitted: NonNullable<Bi
     live.options.settings = known.settings;
   }
   if (!live.options.mode && known.mode && (known.mode.configId ? omitted.config : omitted.modes)) {
-    live.options.mode = known.mode;
+    live.options.mode = { ...known.mode, unconfirmed: true };
     live.options.plan = known.plan;
-    live.options.legacyMode = known.legacyMode;
+    live.options.legacyMode = known.mode.configId ? known.legacyMode : live.options.mode;
   }
 }
 
@@ -620,6 +642,20 @@ export class AcpChat {
     const live = this.live;
     this.live = undefined;
     await live?.process.close();
+  }
+
+  /** Never let a command the person removed or replaced answer the next message. A turn that is
+   * under way finishes first. */
+  followApproval() {
+    this.tail = this.tail.then(() => this.retireOutdated());
+  }
+
+  private async retireOutdated() {
+    const live = this.live;
+    if (live?.process.outdated) {
+      this.live = undefined;
+      await live.process.close();
+    }
   }
 
   send(input: SendTurnInput): Promise<void> {
@@ -730,6 +766,7 @@ export class AcpChat {
       await this.live.process.close();
       this.live = undefined;
     }
+    await this.retireOutdated();
     if (signal.aborted) {
       return;
     }

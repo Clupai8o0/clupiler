@@ -380,8 +380,10 @@ Connect another computer using an SSH forward to the loopback port.`);
   }
   const keys = providerKeysStdin ? parseProviderKeys(readFileSync(0, "utf8")) : {
     openrouter: process.env.OPENROUTER_API_KEY,
+    deepseek: process.env.DEEPSEEK_API_KEY,
   };
   delete process.env.OPENROUTER_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
   const releaseOwner = ownsDirectory!;
   const backend = new HostChildBackend(
     {}, directory, (id) => engine?.control.childEnv(id) ?? {}, keys,

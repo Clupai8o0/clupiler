@@ -109,7 +109,8 @@ then those models are reachable through OpenCode. Anthropic supports Claude Code
   against it. The engine has no such check today. Only a person can add one, in Settings, after seeing the exact
   command. Agents using the app's CLI cannot. Approved commands never sync: each computer asks again.
 - **Installing:** exact version only. Downloads are checked against the registry's checksum, and one without a checksum
-  is not installed. Nothing updates by itself.
+  is not installed. npm and Python packages are fixed to one version and fetched by npx or uvx, which do their own
+  checks. Nothing updates by itself.
 - **Keys:** every provider key, "your own endpoint" included, goes to OpenCode's own store through its local API. We keep
   no copy. Only the endpoint's name, address and models are ours.
 - **What a new agent can see:** it starts with a short list of safe environment variables. Today the engine passes most

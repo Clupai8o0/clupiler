@@ -16,7 +16,7 @@ const example: AddedAgent = { id: "acp-example", name: "Example", command: "exam
 
 it("only forwards the safe environment and explicit settings, respecting Windows name casing", () => {
   const safe = [
-    "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "LC_TIME", "LC_TEST", "TZ", "TMPDIR", "TERM",
+    "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "LC_TIME", "TZ", "TMPDIR", "TERM",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -26,7 +26,7 @@ it("only forwards the safe environment and explicit settings, respecting Windows
     "ProgramFiles(x86)", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "ComSpec", "USERNAME",
   ];
   const blocked = ["Monocode_control", "CLUPILER_TEST", "SSH_AUTH_SOCK", "NODE_OPTIONS", "OP_SERVICE_ACCOUNT_TOKEN"];
-  const source = Object.fromEntries([...safe, ...windows, ...blocked, "OTHER", "EXPLICIT"].map(key => [key, "set"]));
+  const source = Object.fromEntries([...safe, ...windows, ...blocked, "OTHER", "LC_SERVICE_TOKEN", "EXPLICIT"].map(key => [key, "set"]));
   const agent = {
     ...example, env: [...blocked, "EXPLICIT", "ABSENT"],
     vars: { ...Object.fromEntries(blocked.map(key => [key, "fixed"])), LANG: "fixed", NEW: "set" },
@@ -48,13 +48,14 @@ it("runs only the approved command and arguments under the guard, without grants
     if (process.argv[2] !== "approved") { process.exit(1); }
     console.log(JSON.stringify(Object.keys(process.env)));
     const result = { modelId: process.env.MODEL, path: process.env.HOME + "/localhost/file",
-      message: process.env.EXPLICIT, extra: process.env.LC_API_TOKEN, endpoint: process.env.HTTP_PROXY,
+      message: process.env.EXPLICIT, extra: process.env.LC_API_TOKEN ?? "none", endpoint: process.env.HTTP_PROXY,
       proxy: process.env.ALL_PROXY, credential: decodeURIComponent(new URL(process.env.ALL_PROXY).password),
       original: process.env.ALL_PROXY.split("@")[0].split(":").pop(),
       output: { error: "missing" } };
     console.log(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
     console.log(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { message: process.env.MODEL } }));
     console.error(process.env.EXPLICIT);
+    console.error(JSON.stringify({ level: "error", id: process.env.EXPLICIT, status: 401 }));
     process.stdin.once("data", () => process.exit(0));
   `, { mode: 0o700 });
   const sessionEnv = vi.fn(() => ({ SESSION_KEY: "unused" }));
@@ -94,7 +95,7 @@ it("runs only the approved command and arguments under the guard, without grants
     expect(result.path === directory + "/localhost/file").toBe(true);
     expect(result.modelId === "example-model").toBe(true);
     expect(result.message === "[redacted]").toBe(true);
-    expect(result.extra === "[redacted]").toBe(true);
+    expect(result.extra).toBe("none");
     expect(result.endpoint === "http://localhost:8080").toBe(true);
     expect(result.proxy === "[redacted]").toBe(true);
     expect(result.credential === "[redacted]").toBe(true);
@@ -108,9 +109,9 @@ it("runs only the approved command and arguments under the guard, without grants
     setAddedAgents([]);
     await backend.invoke("harness_write", { sessionId: request.sessionId, line: "done" });
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith({ payload: { sessionId: request.sessionId, pid, code: 0 } }));
-    expect(diagnostics).toEqual(["[redacted]"]);
+    expect(diagnostics).toEqual(["[redacted]", '{"level":"error","id":"[redacted]","status":401}']);
     for (const command of ["harness_spawn_agent", "harness_resolve_agent"]) {
-      await expect(backend.invoke(command, request)).rejects.toThrow("This agent isn't on this machine's list. Add it in Settings → More agents.");
+      await expect(backend.invoke(command, request)).rejects.toThrow("This agent isn't on this computer's list. Add it in Settings → More agents.");
     }
   } finally {
     setAddedAgents([]);
@@ -158,7 +159,7 @@ it.skipIf(process.platform === "win32")("finds a named variable that only the pe
     process.stdin.once("data", () => process.exit(0));
   `, { mode: 0o700 });
   writeFileSync(shell, `#!/bin/sh
-echo "$@" >> "${calls}"
+echo "$@ [$MONOCODE_CLI_CREDENTIAL$OP_SERVICE_ACCOUNT_TOKEN]" >> "${calls}"
 echo "Welcome back"
 echo "ONLY_IN_SHELL=made-up-shell-key"
 echo "FROM_ENGINE=wrong"
@@ -166,6 +167,9 @@ echo "OTHER_IN_SHELL=wrong"
 `, { mode: 0o700 });
   vi.stubEnv("SHELL", shell);
   vi.stubEnv("FROM_ENGINE", "engine");
+  // The engine's own keys stay out of the person's start-up files.
+  vi.stubEnv("MONOCODE_CLI_CREDENTIAL", "made-up-one");
+  vi.stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "made-up-two");
   const backend = new HostChildBackend({}, directory);
   const lines: string[] = [];
   await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
@@ -181,9 +185,27 @@ echo "OTHER_IN_SHELL=wrong"
     expect(await start(["FROM_ENGINE"])).toEqual([0, "", "engine", "none"]);
     expect(existsSync(calls)).toBe(false);
     expect(await start(["ONLY_IN_SHELL", "FROM_ENGINE"])).toEqual([17, "[redacted]", "engine", "none"]);
-    expect(readFileSync(calls, "utf8")).toBe("-lic printenv\n");
+    expect(readFileSync(calls, "utf8")).toBe("-lic printenv []\n");
   } finally {
     setAddedAgents([]);
+    vi.unstubAllEnvs();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("gives DeepSeek's key from the engine's own environment to no other agent", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-deepseek-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(file, 'console.log(String("DEEPSEEK_API_KEY" in process.env)); setInterval(() => {}, 1000);');
+  vi.stubEnv("DEEPSEEK_API_KEY", "fixture-deepseek");
+  const backend = new HostChildBackend({ cursor: file }, directory);
+  const lines: string[] = [];
+  await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  try {
+    await backend.invoke("harness_spawn", { binaryProvider: "cursor", command: file, args: [], cwd: directory, sessionId: "other" });
+    await vi.waitFor(() => expect(lines).toEqual(["false"]));
+  } finally {
     vi.unstubAllEnvs();
     await backend.close();
     rmSync(directory, { recursive: true, force: true });

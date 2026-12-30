@@ -117,6 +117,12 @@ export function agentFingerprint({ id, name, command, args, env, vars, registry 
   ]);
 }
 
+/** What an agent is started with. Its name is only for people, so a new one changes nothing here. */
+export function agentStart(id: string): string | undefined {
+  const agent = addedAgent(id);
+  return agent && agentFingerprint({ ...agent, name: "" });
+}
+
 /** An agent that did not change stays the same object, so comparing objects tells whether it did. */
 export function setAddedAgents(next: readonly AddedAgent[]): void {
   agents = next.filter((agent) => isAddedHarness(agent.id)).map((agent) => {

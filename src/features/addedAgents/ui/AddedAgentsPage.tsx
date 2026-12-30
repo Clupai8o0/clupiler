@@ -23,7 +23,12 @@ import type { AddedHarness } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { Group, Row, Select } from "../../settings/ui/settingsControls";
 import { errorText, Line, Note, Warning } from "../../settings/ui/settingsForms";
-import { addedAgentsChanged, readAgentModels } from "../model/addedAgentsSync";
+import {
+  addedAgentsChanged,
+  engineBehind,
+  readAgentModels,
+  subscribeEngineBehind,
+} from "../model/addedAgentsSync";
 import { entriesToShow } from "../model/agentDrafts";
 import {
   installAgent,
@@ -142,6 +147,7 @@ function Agents({
   onList: (next: AgentList) => void;
 }) {
   useSyncExternalStore(subscribeModels, getModelSnapshot, getModelSnapshot);
+  const behind = useSyncExternalStore(subscribeEngineBehind, engineBehind, engineBehind);
   const [form, setForm] = useState<OpenForm>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
@@ -260,6 +266,14 @@ function Agents({
         title="Added"
         description="You pick these in the model menu like any other agent. They can't run Clupiler or lead other agents, and private projects stay on Claude Code and Codex."
       >
+        {here && behind ? (
+          <div className="px-4 pt-3">
+            <Warning>
+              Phone and background chats still use the list from before your last change. Trying
+              again.
+            </Warning>
+          </div>
+        ) : null}
         <div className="py-1.5">
           {list.agents.map((agent) => {
             const state = stateOf(agent);

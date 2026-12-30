@@ -3,12 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { probeHarnessAvailability } from "../../../integrations/harness/core/availability";
 import { discoverAcpModels } from "../../../integrations/harness/providers/acp/acpCatalog";
 import { addedAgents, readAddedAgent, setAddedAgents } from "../../sessions/model/addedAgents";
+import { localEngineStatus } from "../../connections/model/localEngine";
 import { modelsFor, setHarnessModels } from "../../sessions/model/models";
 import {
   addedAgentsChanged,
   copyToLocalEngine,
+  engineBehind,
   loadAddedAgents,
   readAgentModels,
+  subscribeEngineBehind,
   watchAddedAgents,
 } from "./addedAgentsSync";
 import { approvedAgents, machineAgents } from "./agentsApi";
@@ -22,6 +25,10 @@ vi.mock("../../../integrations/harness/core/availability", () => ({
 }));
 vi.mock("../../../integrations/harness/providers/acp/acpCatalog", () => ({
   discoverAcpModels: vi.fn(),
+}));
+vi.mock("../../connections/model/localEngine", async (original) => ({
+  ...(await original<typeof import("../../connections/model/localEngine")>()),
+  localEngineStatus: vi.fn(),
 }));
 vi.mock("./agentsApi", () => ({ approvedAgents: vi.fn(), machineAgents: vi.fn() }));
 
@@ -42,8 +49,12 @@ beforeEach(() => {
   engine.remove.mockResolvedValue({ agents: [], unavailable: {} });
   vi.mocked(machineAgents).mockReturnValue(engine);
   vi.mocked(approvedAgents).mockResolvedValue([]);
+  vi.mocked(localEngineStatus).mockResolvedValue({ state: "running", machineId: "local-engine" });
 });
-afterEach(() => setAddedAgents([]));
+afterEach(() => {
+  vi.useRealTimers();
+  setAddedAgents([]);
+});
 
 it("loads the list, and drops the models of an agent that is gone", async () => {
   vi.mocked(approvedAgents).mockResolvedValue([agent("one"), agent("two")]);
@@ -90,13 +101,56 @@ it("makes the background engine's list the same as this one, touching only what 
   expect(engine.save.mock.calls.map(([entry]) => entry.id)).toEqual(["acp-changed", "acp-new"]);
 });
 
-it("goes on when the engine is off or too old, and tries again next time", async () => {
+it.each(["off", "too old"])("goes on when the engine is %s, and tries again when it starts", async (why) => {
+  vi.useFakeTimers();
   vi.mocked(approvedAgents).mockResolvedValue([agent("one")]);
-  engine.list.mockRejectedValueOnce(new Error("Unknown method agents.list"));
-  await expect(copyToLocalEngine()).resolves.toBeUndefined();
-  expect(engine.save).not.toHaveBeenCalled();
+  if (why === "off") {
+    vi.mocked(localEngineStatus).mockResolvedValue({ state: "off", machineId: "local-engine" });
+  }
+  engine.list.mockRejectedValue(new Error(why === "off" ? "Not connected" : "Unsupported host method"));
+  await copyToLocalEngine();
+  await copyToLocalEngine();
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(engine.list).toHaveBeenCalledTimes(2);
+  expect(engineBehind()).toBe(false);
+  engine.list.mockResolvedValue({ agents: [], unavailable: {} });
   await copyToLocalEngine();
   expect(engine.save).toHaveBeenCalledTimes(1);
+});
+
+it("keeps trying to remove an agent from a running engine, and says it is behind meanwhile", async () => {
+  vi.useFakeTimers();
+  const heard = vi.fn();
+  const stop = subscribeEngineBehind(heard);
+  engine.list.mockResolvedValue({ agents: [agent("old")], unavailable: {} });
+  engine.remove.mockRejectedValueOnce(new Error("Timed out")).mockRejectedValueOnce(new Error("Timed out"));
+  await copyToLocalEngine();
+  expect(engineBehind()).toBe(false);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(engine.remove).toHaveBeenCalledTimes(2);
+  expect(engineBehind()).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(engine.remove).toHaveBeenCalledTimes(3);
+  expect(engineBehind()).toBe(false);
+  expect(heard).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(engine.remove).toHaveBeenCalledTimes(3);
+  stop();
+});
+
+it("does not bring back an agent that another window removed during the copy", async () => {
+  let theirs = [] as ReturnType<typeof agent>[];
+  engine.list.mockImplementation(async () => ({ agents: theirs, unavailable: {} }));
+  engine.save.mockImplementation(async (entry) => {
+    theirs = [entry];
+  });
+  engine.remove.mockImplementation(async () => {
+    theirs = [];
+  });
+  vi.mocked(approvedAgents).mockResolvedValueOnce([agent("one")]).mockResolvedValue([]);
+  await copyToLocalEngine();
+  expect(engine.save).toHaveBeenCalledTimes(1);
+  expect(theirs).toEqual([]);
 });
 
 it("tells the other windows, and doesn't answer its own message", async () => {

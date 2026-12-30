@@ -6,6 +6,9 @@ const LIMIT = 4 * 1024 * 1024;
 
 let read: { at: number; env: Promise<Record<string, string>> } | undefined;
 
+/** The engine's own settings and keys. The person's start-up files and what they run never need them. */
+const PRIVATE = /^(?:MONOCODE_|CLUPILER_|OP_SERVICE_ACCOUNT_TOKEN$|DEEPSEEK_API_KEY$)/i;
+
 /**
  * What the person's own terminal sets. An engine started by the system has only
  * a bare environment, so a key exported in `.zshrc` is missing from it.
@@ -14,7 +17,8 @@ let read: { at: number; env: Promise<Record<string, string>> } | undefined;
 function readShell(): Promise<Record<string, string>> {
   const shell = process.env.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/bash");
   return new Promise((resolve) => {
-    const child = spawn(shell, ["-lic", "printenv"], { stdio: ["ignore", "pipe", "ignore"], detached: true });
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE.test(name)));
+    const child = spawn(shell, ["-lic", "printenv"], { env, stdio: ["ignore", "pipe", "ignore"], detached: true });
     const chunks: Buffer[] = [];
     let size = 0;
     const stop = () => {

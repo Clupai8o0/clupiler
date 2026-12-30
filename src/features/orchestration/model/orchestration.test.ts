@@ -1700,7 +1700,9 @@ describe("local orchestration", () => {
     expect(leadError("acp-paper")).toBe(words);
     expect(leadError("claude")).toBeNull();
     expect(f.manager.switchError("lead", "acp-paper")).toBeNull();
-    await f.start();
+    const starting = f.start();
+    expect(f.manager.switchError("lead", "acp-paper")).toBe(words);
+    await starting;
     expect(f.manager.switchError("lead", "acp-paper")).toBe(words);
     expect(f.manager.switchError("lead", "codex")).toBeNull();
     f.sessions.find((session) => session.id === "lead")!.harness = "acp-paper";

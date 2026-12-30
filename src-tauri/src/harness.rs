@@ -1095,7 +1095,7 @@ pub fn harness_spawn_agent(
     }
     crate::added_agents::while_approved(&app, &agent, || {
         let command = crate::added_agents::resolve(&agent.command)
-            .ok_or("This agent's program is not installed on this computer")?;
+            .ok_or(crate::added_agents::NOT_INSTALLED)?;
         let env = crate::added_agents::launch_environment(&agent);
         let hide = Arc::new(crate::added_agents::Redactor::new(&agent, &env));
         spawn_child(

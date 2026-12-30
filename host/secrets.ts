@@ -43,7 +43,8 @@ const PROTOCOL_KEYS = new Set([
 // them before the harness can log the line or turn it into a session event.
 // Best effort only: an agent holds the value and can always print it in a
 // form this cannot recognise (split across stream events, encoded, ...).
-export function secretRedactor(values: string[]): (line: string) => string {
+// Text in a field named in `keep` stays as it is.
+export function secretRedactor(values: string[], keep: ReadonlySet<string> = PROTOCOL_KEYS): (line: string) => string {
   const variants = new Set(values.flatMap((value) => [
     value, JSON.stringify(value).slice(1, -1), ...value.split(/\r?\n/),
   ]));
@@ -70,7 +71,7 @@ export function secretRedactor(values: string[]): (line: string) => string {
         });
         return found
           ? JSON.stringify(parsed, (key, value) =>
-            typeof value === "string" && !PROTOCOL_KEYS.has(key) ? mask(value) : value)
+            typeof value === "string" && !keep.has(key) ? mask(value) : value)
           : line;
       } catch {
         // Non-JSON diagnostics can also start with a bracket.

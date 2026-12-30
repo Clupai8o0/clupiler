@@ -9,7 +9,7 @@ import {
 } from "../../../integrations/harness/providers/acp/acpAgent";
 import { useRemoteMachines } from "../../connections/model/connections";
 import { readAddedAgent, setAddedAgents, type AddedAgent } from "../../sessions/model/addedAgents";
-import { addedAgentsChanged, readAgentModels } from "../model/addedAgentsSync";
+import { addedAgentsChanged, engineBehind, readAgentModels } from "../model/addedAgentsSync";
 import {
   installAgent,
   loadRegistry,
@@ -28,6 +28,8 @@ vi.mock("../../../integrations/harness/providers/acp/acpAgent", () => ({
 vi.mock("../../connections/model/connections", () => ({ useRemoteMachines: vi.fn() }));
 vi.mock("../model/addedAgentsSync", () => ({
   addedAgentsChanged: vi.fn(async () => {}),
+  engineBehind: vi.fn(() => false),
+  subscribeEngineBehind: () => () => {},
   readAgentModels: vi.fn(),
 }));
 vi.mock("../model/agentsApi", () => ({
@@ -222,6 +224,15 @@ describe("More agents", () => {
     await press("Sign in");
     expect(signInAcpAgent).toHaveBeenCalledWith("acp-kimi", undefined);
     expect(text()).not.toContain("signed out");
+  });
+
+  it("says when phone and background chats don't follow the last change yet", async () => {
+    await show();
+    expect(text()).not.toContain("before your last change");
+    vi.mocked(engineBehind).mockReturnValue(true);
+    await show();
+    vi.mocked(engineBehind).mockReturnValue(false);
+    expect(text()).toContain("Phone and background chats still use the list from before your last change.");
   });
 
   it("keeps the agent when a start fails, with the reason and a retry", async () => {

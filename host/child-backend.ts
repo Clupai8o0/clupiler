@@ -318,6 +318,8 @@ const SAFE_ENV = [
   "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
   "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
   "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  // By name: a key can be called LC_SOMETHING too.
+  "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME",
 ];
 const WINDOWS_ENV = [
   "SystemRoot", "SystemDrive", "windir", "PATHEXT", "APPDATA", "LOCALAPPDATA", "ProgramData",
@@ -331,7 +333,7 @@ export function addedAgentEnvironment(agent: AddedAgent, source: NodeJS.ProcessE
   const names = new Set([...SAFE_ENV, ...(windows ? WINDOWS_ENV : []), ...agent.env.filter(allowed)].map(key));
   const env = new Map<string, [string, string]>();
   for (const [name, value] of Object.entries(source)) {
-    if (value !== undefined && (names.has(key(name)) || key(name).startsWith("LC_"))) {
+    if (value !== undefined && names.has(key(name))) {
       env.set(key(name), [name, value]);
     }
   }
@@ -385,10 +387,9 @@ function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
       continue;
     }
     const field = key(name);
-    const locale = /^LC_(ALL|COLLATE|CTYPE|MESSAGES|MONETARY|NUMERIC|TIME)$/.test(field);
     if (proxy.test(name)) {
       sensitive.push(...proxySecrets(value));
-    } else if (!plain.has(field) && !locale) {
+    } else if (!plain.has(field)) {
       // Folders and languages stay readable: they are what makes an error useful.
       values.push(value);
       if (!fixed.has(field) || SECRET_NAME.test(name)) {
@@ -413,7 +414,8 @@ function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
       ? protocol(line)
       : diagnostics(line);
   };
-  return { stdout, diagnostics };
+  // A log line in JSON has no routing fields to keep.
+  return { stdout, stderr: secretRedactor([...values, ...sensitive], new Set()) };
 }
 
 /** Native process implementation for the headless execution proof. */
@@ -442,7 +444,7 @@ export class HostChildBackend implements ChildBackend {
   private providerEnv(provider: unknown): NodeJS.ProcessEnv {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
       const name = key.toUpperCase();
-      return name !== "OPENROUTER_API_KEY" && name !== "OP_SERVICE_ACCOUNT_TOKEN" &&
+      return name !== "OPENROUTER_API_KEY" && name !== "DEEPSEEK_API_KEY" && name !== "OP_SERVICE_ACCOUNT_TOKEN" &&
         name !== "MONOCODE_OP_TOKEN_FILE" && name !== "MONOCODE_OP_BIN" &&
         !CONTROL_ENV.some((control) => control === name);
     }));
@@ -770,12 +772,12 @@ export class HostChildBackend implements ChildBackend {
           throw new Error("This agent changed. Try again.");
         }
         const env = addedAgentEnvironment(agent, { ...process.env, ...shell }, process.platform);
-        const { stdout, diagnostics } = agentRedactors(agent, env);
+        const { stdout, stderr } = agentRedactors(agent, env);
         // Node otherwise copies this from its own environment even with an explicit env.
         if (!Object.hasOwn(env, "NODE_V8_COVERAGE")) {
           env.NODE_V8_COVERAGE = undefined;
         }
-        return await this.spawnChild(id, String(args.cwd), launch, env, stdout, undefined, diagnostics);
+        return await this.spawnChild(id, String(args.cwd), launch, env, stdout, undefined, stderr);
       }
       return await this.launch(id, args, ensureCurrent);
     } finally {
