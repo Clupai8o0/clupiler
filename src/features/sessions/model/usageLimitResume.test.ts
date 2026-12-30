@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { newSession, type Session } from "./session";
 import { USAGE_LIMIT_RESUME_GRACE_MS } from "./usageLimit";
 import {
+  armedChatGone,
   dueArmedResumes,
   nextArmedResumes,
   nextArmedCheck,
@@ -101,5 +102,24 @@ describe("reading the saved list", () => {
         JSON.stringify({ a: T, b: "soon", c: -1, d: null, e: Infinity, f: T + 2 }),
       ),
     ).toEqual({ a: T, f: T + 2 });
+  });
+});
+
+describe("an armed chat that would not load", () => {
+  it("is gone only when its save is confirmed missing", async () => {
+    expect(await armedChatGone(async () => null)).toBe(true);
+    expect(await armedChatGone(async () => undefined)).toBe(true);
+  });
+
+  it("is kept when the save is there", async () => {
+    expect(await armedChatGone(async () => chat("a"))).toBe(false);
+  });
+
+  it("is kept when the read itself failed, so it can be tried again", async () => {
+    expect(
+      await armedChatGone(async () => {
+        throw new Error("database is locked");
+      }),
+    ).toBe(false);
   });
 });

@@ -836,6 +836,8 @@ import {
 } from "../features/sessions/model/usageLimit";
 import {
   ARMED_RESUMES_KEY,
+  ARMED_RESUME_RETRY_MS,
+  armedChatGone,
   dueArmedResumes,
   nextArmedCheck,
 } from "../features/sessions/model/usageLimitResume";
@@ -12469,6 +12471,12 @@ function Workspace({
             if (recovered && stillLimited() && !openSessionIds(tabsRef.current).has(sessionId)) {
               armedResumes.forget(sessionId);
               updateSessionState(sessionsRef, setSessions, (prev) => prev.filter((s) => s.id !== sessionId));
+            } else {
+              // An open copy stops waiting too, or it would be saved still
+              // armed and send a second continue after a restart.
+              updateSessionState(sessionsRef, setSessions, (prev) => prev.map((entry) =>
+                entry.id === sessionId && !entry.busy && entry.usageLimit === session.usageLimit
+                  ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
             }
             return false;
           }
@@ -13074,9 +13082,18 @@ function Workspace({
         loadingResumes.current.add(id);
         // A different window may have armed the chat after we cached it.
         loadedSessionCache.current.delete(id);
-        void ensureOpenSession(id).catch(() => null).then((chat) => {
-          loadingResumes.current.delete(id);
+        void ensureOpenSession(id).catch(() => null).then(async (chat) => {
           openingSessionIds.current.delete(id);
+          if (!chat && !(await armedChatGone(() => peekSession(id)))) {
+            // The read failed but the chat is still saved. It stays counted
+            // as loading, so it is not retried on every change, until then.
+            window.setTimeout(() => {
+              loadingResumes.current.delete(id);
+              setUsageLimitTick((tick) => tick + 1);
+            }, ARMED_RESUME_RETRY_MS);
+            return;
+          }
+          loadingResumes.current.delete(id);
           if (!chat) armedResumes.forget(id);
           else if (chat.usageLimit?.resumeAtReset) recoveredLimits.current.add(chat.usageLimit);
         });

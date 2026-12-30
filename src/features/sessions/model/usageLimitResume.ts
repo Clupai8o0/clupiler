@@ -4,6 +4,8 @@ import { USAGE_LIMIT_RESUME_GRACE_MS } from "./usageLimit";
 /** Chat id → epoch ms of its limit reset, for chats set to resume then. */
 export type ArmedResumes = Readonly<Record<string, number>>;
 export const ARMED_RESUMES_KEY = "monocode.usageLimitResume.v1";
+/** How long to wait before loading an armed chat again after a failed read. */
+export const ARMED_RESUME_RETRY_MS = 60_000;
 
 function validReset(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -56,4 +58,14 @@ export function nextArmedCheck(
     if (!loadedIds.has(id)) earliest = Math.min(earliest, at);
   }
   return earliest === Infinity ? undefined : Math.max(0, earliest + USAGE_LIMIT_RESUME_GRACE_MS - now);
+}
+
+/** An armed chat that would not load is forgotten only when its save is
+ * confirmed missing. A read that failed says nothing: keep it and try again. */
+export async function armedChatGone(read: () => Promise<unknown>): Promise<boolean> {
+  try {
+    return (await read()) == null;
+  } catch {
+    return false;
+  }
 }
