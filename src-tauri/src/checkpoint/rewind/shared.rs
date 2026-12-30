@@ -71,9 +71,13 @@ impl CheckpointStore {
         target: &str,
         head: Option<&str>,
     ) -> Result<bool, String> {
-        let (since, action) = match boundary {
-            Boundary::Turn(turn) => (turn.started_at.unwrap_or(0), "rewind"),
-            Boundary::Undo(time) => (time, "undo the rewind"),
+        // A rewind goes back to how the folder was when its turn began, so
+        // its target is also the folder's state at the boundary. A rewind
+        // never runs while another chat's turn is active, so no turn is ever
+        // still running at an undo point.
+        let (since, action, at_boundary) = match boundary {
+            Boundary::Turn(turn) => (turn.started_at.unwrap_or(0), "rewind", Some(target)),
+            Boundary::Undo(time) => (time, "undo the rewind", None),
         };
         let root = review_comparison_path(root);
         let repo = repository_root(&root).ok();
@@ -88,15 +92,17 @@ impl CheckpointStore {
             }
             for saved in recent_turns(&entry.path(), since)? {
                 let cwd = review_comparison_path(Path::new(&saved.cwd));
+                let same_repo = repo.as_deref().is_some_and(|repo| {
+                    std::fs::canonicalize(&saved.repo).is_ok_and(|theirs| theirs == repo)
+                });
                 if cwd.starts_with(&root) || root.starts_with(&cwd) {
                     others.push((
                         entry.file_name().to_string_lossy().into_owned(),
                         cwd,
                         saved.turn,
+                        same_repo,
                     ));
-                } else if repo.as_deref().is_some_and(|repo| {
-                    std::fs::canonicalize(&saved.repo).is_ok_and(|theirs| theirs == repo)
-                }) {
+                } else if same_repo {
                     elsewhere = true;
                 }
             }
@@ -126,13 +132,13 @@ impl CheckpointStore {
         // What each chat did to each path over the whole period: how the path
         // was before its first change and how its last change left it. A chat
         // that moved its work away again leaves the path as it found it.
-        others.sort_by(|(a, _, x), (b, _, y)| {
+        others.sort_by(|(a, _, x, _), (b, _, y, _)| {
             (a, x.started_at, x.finished_at).cmp(&(b, y.started_at, y.finished_at))
         });
         let mut theirs: BTreeMap<(String, String, usize), (Option<Blob>, Option<Blob>)> =
             BTreeMap::new();
         let mut unknown = BTreeSet::new();
-        for (index, (id, cwd, turn)) in others.into_iter().enumerate() {
+        for (index, (id, cwd, turn, same_repo)) in others.into_iter().enumerate() {
             // Turns saved by older versions carry no times, so their order is
             // unknown. Judge each of those by itself instead of joining them.
             let slot = if turn.started_at.is_some() {
@@ -140,7 +146,18 @@ impl CheckpointStore {
             } else {
                 index + 1
             };
-            let Some(before) = turn.before.as_deref() else {
+            // A turn that was already running at the boundary recorded its
+            // start too early: a file it changed before the boundary and
+            // changed back after shows no change against that start. Judge it
+            // from the boundary instead. (A nested repository cannot read this
+            // one's snapshots, so its turns keep their own start.) A turn
+            // continued after a reload starts where the interrupted one stopped.
+            let running = same_repo && turn.started_at.is_some_and(|at| at <= since);
+            let before = match at_boundary.filter(|_| running) {
+                Some(tree) => Some(tree.to_string()),
+                None => self.turn_baseline(&id, &turn)?,
+            };
+            let Some(before) = before.as_deref() else {
                 // Nothing was recorded, so any file could be this turn's work.
                 unknown.insert(id);
                 continue;

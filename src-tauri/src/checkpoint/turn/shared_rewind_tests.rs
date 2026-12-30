@@ -429,6 +429,53 @@ fn old_turns_without_times_are_judged_one_by_one() {
 }
 
 #[test]
+fn a_turn_already_running_is_judged_from_where_this_chats_turn_began() {
+    // The other chat's turn wrote a second draft before this chat's turn
+    // began, then went back to its first draft. Against its own start that
+    // looks like no change, yet a rewind would bring the second draft back.
+    let f = Fixture::new();
+    f.write("b.txt", "their first draft\n");
+    f.store.begin_turn("other", f.cwd(), "theirs").unwrap();
+    f.write("b.txt", "their second draft\n");
+    f.store.begin_turn("mine", f.cwd(), "one").unwrap();
+    f.write("b.txt", "their first draft\n");
+    f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
+    f.store.finish_turn("mine", f.cwd(), "one").unwrap();
+
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+    assert_refused_for(&error, "other");
+    assert_eq!(read(&f, "b.txt"), "their first draft\n");
+    assert_no_undo_points(&f, "mine");
+}
+
+#[test]
+fn a_continued_turn_is_judged_from_where_the_interrupted_turn_stopped() {
+    // A turn continued after a reload keeps the interrupted turn's starting
+    // point. Whether the reload came before or after this chat's turn began,
+    // the continuation's change back to the first draft must still count.
+    for reload_first in [true, false] {
+        let f = Fixture::new();
+        f.write("b.txt", "their first draft\n");
+        f.store.begin_turn("other", f.cwd(), "cut-short").unwrap();
+        f.write("b.txt", "their second draft\n");
+        if reload_first {
+            f.store.begin_turn("other", f.cwd(), "continued").unwrap();
+            f.store.begin_turn("mine", f.cwd(), "one").unwrap();
+        } else {
+            f.store.begin_turn("mine", f.cwd(), "one").unwrap();
+            f.store.begin_turn("other", f.cwd(), "continued").unwrap();
+        }
+        f.write("b.txt", "their first draft\n");
+        f.store.finish_turn("other", f.cwd(), "continued").unwrap();
+        f.store.finish_turn("mine", f.cwd(), "one").unwrap();
+
+        let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+        assert_refused_for(&error, "other");
+        assert_eq!(read(&f, "b.txt"), "their first draft\n");
+    }
+}
+
+#[test]
 fn listing_history_does_not_make_an_old_turn_look_recent() {
     // Turns saved by older versions have no times inside, only the file's own.
     let f = Fixture::new();
