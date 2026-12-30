@@ -97,7 +97,7 @@ class HostClientTest
         assertEquals(JsonPrimitive(1), body["version"])
         assertEquals(JsonPrimitive("environment.describe"), body["method"])
         assertEquals(
-            json("""{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity"]}"""),
+            json("""{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity","deepseek"]}"""),
             body["params"],
         )
 
@@ -358,7 +358,7 @@ class HostClientTest
         enqueue(DESCRIPTOR)
         assertEquals("env-1", client.describe().environmentId)
         assertEquals(
-            json("""{"version":1,"method":"environment.describe","params":{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity"]}}"""),
+            json("""{"version":1,"method":"environment.describe","params":{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity","deepseek"]}}"""),
             parseObject(server.takeRequest().body.readUtf8()),
         )
     }

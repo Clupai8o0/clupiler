@@ -18,6 +18,7 @@ import {
   deepseekPromptBlocks,
   deepseekSessionId,
   deepseekStartupError,
+  withDeepSeekPermissionKind,
   withDeepSeekToolKind,
   type DeepSeekConfigOption,
 } from "./deepseekProtocol";
@@ -77,18 +78,20 @@ export async function sendDeepSeekTurn(input: SendTurnInput): Promise<void> {
   }
   if (cancelledThreads.delete(input.sessionId)) return;
 
-  live.onEvent = input.onEvent;
-  live.runtimeMode = input.runtimeMode;
-  live.planning = input.intent === "plan";
   live.turns = live.turns
     .catch(() => undefined)
     .then(async () => {
-      // Set with its own turn: a queued habit must not grant the running one.
+      if (input.signal?.aborted) return;
+      // Set with its own turn: a queued one must not change what the running
+      // one is allowed to do.
+      live.onEvent = input.onEvent;
+      live.runtimeMode = input.runtimeMode;
+      live.planning = input.intent === "plan";
       live.habitAppCli = input.habitAppCli;
       live.cancelled = false;
       try {
         await applyModelSelection(live, input);
-        if (live.cancelled) return;
+        if (live.cancelled || input.signal?.aborted) return;
         await prompt(live, input);
       } catch (error) {
         if (live.cancelled) return;
@@ -165,12 +168,7 @@ export function bindDeepSeekSession(
 
 async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   const existing = liveByThread.get(input.sessionId);
-  if (existing && existing.cwd === input.cwd) {
-    existing.onEvent = input.onEvent;
-    existing.runtimeMode = input.runtimeMode;
-    existing.planning = input.intent === "plan";
-    return existing;
-  }
+  if (existing && existing.cwd === input.cwd) return existing;
   if (existing) {
     resumeByThread.delete(input.sessionId);
     await stopDeepSeekSession(input.sessionId);
@@ -202,7 +200,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
         .catch(() => undefined);
       return;
     }
-    void handleRequest(live, id, method, params);
+    // A stop can kill dsh while an approval is open; the late answer has nowhere to go.
+    void handleRequest(live, id, method, params).catch((error) => {
+      console.debug("[monocode] deepseek request", error);
+    });
   };
 
   const emit = (event: HarnessEvent) => {
@@ -258,7 +259,11 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
           SESSION_TIMEOUT_MS,
         );
         acpSessionId = deepseekSessionId(setup) ?? resume.acpSessionId;
-      } catch {
+      } catch (error) {
+        // A slow or dead dsh may still hold the conversation, so keep the
+        // binding for a retry. Any other answer means dsh no longer has it.
+        const detail = error instanceof Error ? error.message : String(error);
+        if (/timed out|exited|closed/i.test(detail)) throw deepseekStartupError(error);
         setup = undefined;
         acpSessionId = undefined;
       }
@@ -316,6 +321,9 @@ async function applyModelSelection(
   if (nativeId && nativeId !== "default") {
     const model = live.configOptions.find((option) => option.id === "model");
     const value = model ? deepseekModelValue(nativeId, model.choices) : undefined;
+    if (model && model.choices.length > 0 && !value) {
+      throw new Error(`DeepSeek Harness does not offer the model "${nativeId}". Pick another one.`);
+    }
     if (value) await setConfigOption(live, "model", value);
   }
   // Effort choices depend on the model, so set it after the model.
@@ -406,7 +414,7 @@ async function handlePermission(
   id: number,
   params: unknown,
 ): Promise<void> {
-  const request = permissionRequestFromAcp(params);
+  const request = permissionRequestFromAcp(withDeepSeekPermissionKind(params));
   if (request.callId) {
     live.onEvent({
       type: "tool.updated",

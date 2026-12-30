@@ -177,6 +177,17 @@ export function withDeepSeekToolKind(params: unknown): unknown {
   return kind ? { ...envelope, update: { ...update, kind } } : params;
 }
 
+/** The same naming fix for the tool inside a permission request. */
+export function withDeepSeekPermissionKind(params: unknown): unknown {
+  const envelope = asRecord(params);
+  const toolCall = asRecord(envelope?.toolCall);
+  if (!envelope || !toolCall) return params;
+  if (toolCall.kind && toolCall.kind !== "other") return params;
+  const title = typeof toolCall.title === "string" ? toolCall.title.toLowerCase() : "";
+  const kind = TOOL_KINDS[title];
+  return kind ? { ...envelope, toolCall: { ...toolCall, kind } } : params;
+}
+
 export function deepseekStartupError(error: unknown): Error {
   const detail = error instanceof Error ? error.message : String(error);
   if (/auth|credential|api key|unauthori[sz]ed|401/i.test(detail)) {

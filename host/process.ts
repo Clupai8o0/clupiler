@@ -10,6 +10,7 @@ import type { RemoteProvider } from "../src/features/connections/model/protocol"
 const npmEntries: Record<string, string> = {
   codex: "node_modules/@openai/codex/bin/codex.js",
   claude: "node_modules/@anthropic-ai/claude-code/cli.js",
+  deepseek: "node_modules/@deepseek-ai/dsh/lib/bin.js",
 };
 
 const binaryNames: Record<RemoteProvider, string[]> = {
@@ -115,7 +116,7 @@ async function matchesProvider(
   }
   // `dsh` is also the name of an unrelated distributed shell.
   if (provider === "deepseek")
-    return fileContains(candidate, ["@deepseek-ai/dsh"], 16 * 1024);
+    return fileContains(candidate, ["@deepseek-ai/dsh", "@deepseek-ai\\dsh"], 16 * 1024);
   if (provider === "pi" && name === "pi") return isPiLaunchCandidate(candidate);
   if (provider === "fx")
     return fileContains(candidate, [

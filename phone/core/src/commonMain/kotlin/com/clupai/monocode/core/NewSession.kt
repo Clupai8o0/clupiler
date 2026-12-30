@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
  * Harness ids the phone knows, in the order the New session picker shows them. Sent to `environment.describe` as
  * `supportedProviders`, or the host lists only codex and claude (older clients validated against those two).
  */
-val PHONE_HARNESSES: List<String> = listOf("claude", "codex", "cursor", "grok", "opencode", "antigravity")
+val PHONE_HARNESSES: List<String> = listOf("claude", "codex", "cursor", "grok", "opencode", "antigravity", "deepseek")
 
 /** Display names for harness ids; an id missing here shows as itself. */
 val HARNESS_LABELS: Map<String, String> = mapOf(
