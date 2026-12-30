@@ -864,8 +864,10 @@ it("keeps the message and launched session links if cleanup fails after a reply"
   host.remove.mockRejectedValueOnce(new Error("cleanup failed")).mockImplementationOnce(async () => {
     host.sessions().pop();
   });
-  await vi.waitFor(() => expect(stored[0].lastError).toBe("cleanup failed"));
-  expect(stored[0].lastOutcome).toBe("failed");
+  // The second try removed the hidden chat, so the run keeps its result.
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(stored[0].lastError).toBeUndefined();
+  expect(host.remove).toHaveBeenCalledTimes(2);
   expect(host.sessions().map((session) => session.id)).toEqual(["mono"]);
   expect(host.post).toHaveBeenCalledOnce();
   expect(host.post.mock.calls[0][2]).toBe("Started the review.");
@@ -917,7 +919,7 @@ it("does not relay an answered request again while the agent catches up", async 
 it("keeps both cleanup errors when withdrawal and removal fail", async () => {
   const host = setup("NOTHING_TO_REPORT");
   host.endApprovals.mockImplementationOnce(() => { throw new Error("withdraw failed"); });
-  host.remove.mockRejectedValueOnce(new Error("remove failed"));
+  host.remove.mockRejectedValue(new Error("remove failed"));
   await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
   expect(stored[0].lastError).toContain("withdraw failed");
   expect(stored[0].lastError).toContain("remove failed");
@@ -978,4 +980,73 @@ it("leaves the habit due if the scheduler stopped while acquiring the claim lock
   }
   expect(host.add).not.toHaveBeenCalled();
   expect(stored[0].nextRunAt).toBe(due);
+});
+
+const REMOVE_FAILED = "The run ended, but its hidden chat could not be removed: ";
+
+it("tries removing the hidden chat once more, and the run keeps its result when that works", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove.mockRejectedValueOnce(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.remove).toHaveBeenCalledTimes(2);
+  expect(stored[0].lastError).toBeUndefined();
+  expect(stored[0].runs?.[0]).toMatchObject({ outcome: "posted", report: "Pushed the fix." });
+  const { habitRunningSince } = await import("../../features/monos/model/monoHabits");
+  expect(habitRunningSince("h1")).toBeUndefined();
+});
+
+it("records the run as failed, with why, when the hidden chat cannot be removed after a second try", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove.mockRejectedValue(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(host.remove).toHaveBeenCalledTimes(2);
+  expect(stored[0].lastError).toBe(`${REMOVE_FAILED}store is locked`);
+  // What the run found still reached the Mono's chat.
+  expect(host.post).toHaveBeenCalledOnce();
+  expect(host.post.mock.calls[0][2]).toBe("Pushed the fix.");
+});
+
+it("keeps the run's own error first when the hidden chat cannot be removed either", async () => {
+  const host = setup("NOTHING_TO_REPORT");
+  host.run.mockRejectedValueOnce(new Error("agent crashed"));
+  host.remove.mockRejectedValue(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toBe(`agent crashed\n${REMOVE_FAILED}store is locked`);
+  expect(host.remove).toHaveBeenCalledTimes(2);
+});
+
+it("holds the habit while its hidden chat is still open, and frees it once a later check removes it", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove
+    .mockRejectedValueOnce(new Error("store is locked"))
+    .mockRejectedValueOnce(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  const runId = host.add.mock.calls[0][0].id;
+  const { habitRunningSince } = await import("../../features/monos/model/monoHabits");
+  // Its agent may still be alive in the chat nobody could remove: no second run beside it.
+  expect(host.sessions().some((session) => session.id === runId)).toBe(true);
+  expect(habitRunningSince("h1")).toBeDefined();
+  stored = [{ ...stored[0], runRequested: true }];
+  checkHabitsNow();
+  // The next check removes the chat first, then the habit is free to run again.
+  await vi.waitFor(() => expect(host.remove).toHaveBeenCalledTimes(3));
+  expect(host.remove).toHaveBeenLastCalledWith(runId);
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(habitRunningSince("h1")).toBeUndefined();
+});
+
+it("does not hold the habit when the hidden chat is gone, even though removing it reported a failure", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove.mockImplementation(async () => {
+    const sessions = host.sessions();
+    if (sessions.length > 1) {
+      sessions.pop();
+    }
+    throw new Error("store is locked");
+  });
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toBe(`${REMOVE_FAILED}store is locked`);
+  const { habitRunningSince } = await import("../../features/monos/model/monoHabits");
+  expect(habitRunningSince("h1")).toBeUndefined();
 });
