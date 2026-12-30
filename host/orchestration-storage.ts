@@ -64,44 +64,68 @@ export async function resolveScopes(cwd: string, files: string[]): Promise<strin
 }
 
 const text = (value: unknown): value is string => typeof value === "string";
+const count = (value: unknown) => typeof value === "number";
+const flag = (value: unknown) => typeof value === "boolean";
 const texts = (value: unknown) => Array.isArray(value) && value.every(text);
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const maybe = (value: unknown, check: (value: unknown) => boolean) => value === undefined || check(value);
+const each = (values: unknown[], check: (value: unknown) => boolean) => values.every(check);
 const workspace = (value: unknown) =>
-  record(value) && text(value.id) && text(value.projectCwd) && text(value.checkoutCwd);
+  record(value) && each([value.id, value.projectCwd, value.checkoutCwd], text) && maybe(value.branch, text);
+const choice = (value: unknown) => record(value) && each([value.harness, value.model], text);
+const note = (value: unknown) => maybe(value, text);
+
+function isVerify(value: unknown): boolean {
+  return record(value) && (text(value.skipped)
+    || (each([value.command, value.output], text) && flag(value.passed) && each([value.ms, value.at], count)
+      && (value.exitCode === null || count(value.exitCode))));
+}
+
+function isReview(value: unknown): boolean {
+  return record(value) && (text(value.skipped) || text(value.failed)
+    || (each([value.harness, value.model, value.text], text) && count(value.at) && note(value.note)));
+}
 
 function isTask(value: unknown): boolean {
   return record(value)
-    && [value.id, value.sessionId, value.title, value.harness, value.model, value.prompt, value.result, value.status].every(text)
-    && [value.files, value.scopes, value.dependsOn].every(texts)
-    && typeof value.accepted === "boolean"
-    && maybe(value.delivered, (v) => typeof v === "boolean")
-    && maybe(value.touchedFiles, texts) && maybe(value.writeScopes, texts)
+    && each([value.id, value.sessionId, value.title, value.harness, value.model, value.prompt, value.result, value.status], text)
+    && each([value.files, value.scopes, value.dependsOn], texts)
+    && flag(value.accepted) && maybe(value.delivered, flag)
+    && each([value.touchedFiles, value.writeScopes], (v) => maybe(v, texts))
+    && each([value.assignmentId, value.role, value.pickNote, value.scratchDir, value.error, value.recoveryPrompt,
+      value.workspacePolicy, value.activeDispatchId, value.lastDispatchId, value.acceptedDispatchId], note)
+    && maybe(value.modelSettings, (v) => record(v) && each(Object.values(v), text))
+    && maybe(value.verify, isVerify) && maybe(value.review, isReview) && maybe(value.secondReview, isReview)
     && maybe(value.workspace, workspace);
 }
 
 function isDispatch(value: unknown): boolean {
   return record(value)
-    && [value.id, value.taskId, value.sessionId, value.state, value.stage].every(text)
+    && each([value.id, value.taskId, value.sessionId, value.state, value.stage], text)
+    && each([value.startedAt, value.updatedAt], count)
+    && each([value.result, value.error, value.cleanupError], note)
     && workspace(value.workspace);
 }
 
 /**
- * The fields the engine reads without checking them. A file that parses but
- * fails here is not a run: loading it would only fail later, half way through.
+ * Every field has the kind of value the engine expects. A file that parses
+ * but fails here is not a run: loading it would only fail later, half way
+ * through. Values of the right kind are not judged (an unknown status loads).
  */
 function isRun(value: unknown, id: string): value is OrchestrationRun {
   return record(value)
     && (value.version === 1 || value.version === 2)
     && value.leadId === id
-    && text(value.cwd) && text(value.cli)
+    && each([value.cwd, value.cli], text)
     && ["active", "paused", "stopped", "finished"].includes(value.status as string)
     && texts(value.allowedHarnesses)
-    && typeof value.maxWorkers === "number" && typeof value.continuations === "number"
-    && record(value.requests)
+    && each([value.maxWorkers, value.continuations], count)
+    && record(value.requests) && each(Object.values(value.requests), (v) => record(v) && text(v.signature))
     && Array.isArray(value.tasks) && value.tasks.every(isTask)
     && maybe(value.dispatches, (v) => Array.isArray(v) && v.every(isDispatch))
+    && maybe(value.allowedModels, (v) => Array.isArray(v) && v.every(choice))
+    && each([value.canonicalRoot, value.proposalId, value.error, value.lastPauseReason], note)
     && maybe(value.workspace, workspace);
 }
 

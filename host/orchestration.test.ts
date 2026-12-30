@@ -86,6 +86,12 @@ describe("host orchestration", () => {
     expect(git(f.cwd, "rev-parse", "HEAD")).toBe(head);
     expect(readFileSync(join(f.cwd, ".git/index"))).toEqual(index);
     expect(statSync(join(f.directory, "orchestration", `${lead}.json`)).mode & 0o777).toBe(0o600);
+    // A finished run, with its checks, reviews and dispatches, is still a run after a restart.
+    const saved = JSON.parse(readFileSync(join(f.directory, "orchestration", `${lead}.json`), "utf8"));
+    expect(saved.dispatches.length).toBeGreaterThan(0);
+    await f.restart();
+    expect(f.engine.control.orchestrator.run(lead)?.status).toBe("finished");
+    expect(readdirSync(join(f.directory, "orchestration")).filter((name) => name.includes(".damaged-"))).toEqual([]);
   });
 
   it("reloads active runs with interrupted tasks and retained worktrees", async () => {
@@ -162,6 +168,8 @@ describe("host orchestration", () => {
     ["a task with no id or chat", () => [{ title: "half a task", status: "running" }]],
     ["a task whose dependencies are not a list", (task: object) => [{ ...task, dependsOn: null }]],
     ["a task whose files are not a list", (task: object) => [{ ...task, files: "a.txt" }]],
+    ["a task whose check result is not a result", (task: object) => [{ ...task, verify: true }]],
+    ["a task whose review is not a review", (task: object) => [{ ...task, review: "fine" }]],
   ])("sets aside a run file with the right header and tasks it cannot read: %s", async (_name, damage) => {
     const f = await orchestrationFixture();
     cleanups.push(() => f.close());
