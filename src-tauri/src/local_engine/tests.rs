@@ -493,6 +493,63 @@ fn quit_discards_an_answer_from_a_replacement_engine() {
 }
 
 #[test]
+fn quit_asks_again_when_our_own_restart_replaced_the_engine_mid_count() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let mut host = super::LocalEngineHost::from_env();
+    host.disabled = false;
+    let dir = &fixture.root;
+    let brief = Duration::from_millis(30);
+    let record = running_path(dir);
+    let own = |port: u16| {
+        std::fs::write(&record, format!(r#"{{"pid":4242,"port":{port}}}"#)).unwrap();
+        *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+    };
+    // Our restart puts a new engine up while the first one is asked: its
+    // zero says nothing about the new one, which is asked in turn.
+    own(5100);
+    let mut asked = 0;
+    let count = host.count_on_exit(dir, brief, |owned| {
+        asked += 1;
+        if asked == 1 {
+            own(5101);
+            return 0;
+        }
+        assert!(owned.unwrap().current(dir));
+        3
+    });
+    assert_eq!((count, asked), (3, 2));
+    // The CLI's replacement is not ours to stop, so its work is not counted.
+    asked = 0;
+    let count = host.count_on_exit(dir, brief, |_| {
+        asked += 1;
+        std::fs::write(&record, r#"{"pid":4343,"port":5200}"#).unwrap();
+        0
+    });
+    assert_eq!((count, asked), (0, 1));
+    // Replaced by us every time it is asked: nobody can say it is idle.
+    own(5300);
+    asked = 0;
+    let count = host.count_on_exit(dir, brief, |_| {
+        asked += 1;
+        own(5300 + asked);
+        0
+    });
+    assert_eq!((count, asked), (1, 2));
+    // The usual case: one ask, and the answer stands.
+    asked = 0;
+    let count = host.count_on_exit(dir, brief, |_| {
+        asked += 1;
+        2
+    });
+    assert_eq!((count, asked), (2, 1));
+    // A start that never settles counts as busy without asking anyone.
+    *host.owned.lock().unwrap() = None;
+    let _starting = host.lock_lifecycle();
+    assert_eq!(host.count_on_exit(dir, brief, |_| unreachable!()), 1);
+}
+
+#[test]
 fn quit_counts_an_engine_whose_start_has_not_recorded_ownership_yet() {
     let fixture = TempFixture::new();
     let ops = FakeEngineOps::new("v24.15.0", 5100);

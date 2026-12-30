@@ -255,6 +255,29 @@ impl LocalEngineHost {
         Ok(self.peek_owned())
     }
 
+    /// How much engine work a quit would cut off. `count` asks one engine.
+    /// Its answer only stands while that engine is still the one we would
+    /// stop: our own restart can put a new one up mid-question, and that one
+    /// is asked in turn. Still replaced after two tries counts as busy.
+    fn count_on_exit(
+        &self,
+        dir: &Path,
+        wait: Duration,
+        mut count: impl FnMut(Option<&OwnedEngine>) -> u32,
+    ) -> u32 {
+        for _ in 0..2 {
+            let Ok(owned) = self.settled_owner(dir, wait) else {
+                return 1;
+            };
+            let busy = count(owned.as_ref());
+            let same = owned.as_ref().is_some_and(|owned| owned.current(dir));
+            if same || !self.votes_on_exit(dir) {
+                return busy;
+            }
+        }
+        1
+    }
+
     fn take_owned_on_exit(&self) -> Option<OwnedEngine> {
         // Startup records ownership before pairing. Wait for it to release
         // both locks, even if pairing takes its full CLI timeout.
@@ -624,12 +647,11 @@ pub fn busy_on_exit(app: &AppHandle) -> u32 {
     let Some((host, dir)) = exit_engine(app) else {
         return 0;
     };
-    let Ok(owned) = host.settled_owner(&dir, SETTLE_WAIT) else {
-        return 1;
-    };
     let resource_dir = app.path().resource_dir().ok();
     let script = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
-    busy_owned(&SystemEngineOps, owned.as_ref(), &dir, script)
+    host.count_on_exit(&dir, SETTLE_WAIT, |owned| {
+        busy_owned(&SystemEngineOps, owned, &dir, script.clone())
+    })
 }
 
 fn busy_owned(
