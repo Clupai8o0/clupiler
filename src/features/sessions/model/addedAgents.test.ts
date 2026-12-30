@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addedAgentCan,
   addedAgentName,
   addedHarnessId,
   isAddedHarness,
@@ -10,7 +11,7 @@ import {
   type AddedAgent,
 } from "./addedAgents";
 import { everyHarness, HARNESSES, harnessLabel, harnessTitle, isKnownHarness } from "./session";
-import { allModels, defaultModelId, findModel, modelsFor } from "./models";
+import { allModels, applyHarnessModels, defaultModelId, findModel, modelsFor, resetHarnessModelOverlays } from "./models";
 
 const agent: AddedAgent = { id: "acp-made-up", name: "Made Up", command: "made-up", args: ["acp"], env: [] };
 
@@ -86,5 +87,20 @@ describe("reading an added agent", () => {
     ["unreadable settings", { vars: "x" }],
   ])("refuses %s", (_, change) => {
     expect(() => readAddedAgent({ ...agent, ...change })).toThrow();
+  });
+});
+
+describe("what an agent can do", () => {
+  afterEach(() => resetHarnessModelOverlays());
+
+  it("comes from its model list, and is no until the agent says so", () => {
+    expect(addedAgentCan("acp-made-up", "images")).toBe(false);
+    applyHarnessModels("acp-made-up", [
+      { id: "acp-made-up:one", harness: "acp-made-up", name: "One", can: ["images"] },
+    ]);
+    expect(addedAgentCan("acp-made-up", "images")).toBe(true);
+    expect(addedAgentCan("acp-made-up", "plan")).toBe(false);
+    applyHarnessModels("acp-made-up", [{ id: "acp-made-up:one", harness: "acp-made-up", name: "One" }]);
+    expect(addedAgentCan("acp-made-up", "images")).toBe(false);
   });
 });

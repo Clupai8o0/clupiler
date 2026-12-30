@@ -18,6 +18,9 @@ export type AddedAgent = {
   registry?: { id: string; version: string };
 };
 
+/** Parts of the protocol an agent may leave out. The app shows a control only for one it has. */
+export type AgentAbility = "images" | "plan";
+
 const ADDED = /^acp-[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
 
 /** Ours, or able to load code into the program: nobody can hand these to an agent. */
@@ -28,6 +31,7 @@ export const MAX_ADDED_AGENTS = 50;
 let agents: readonly AddedAgent[] = [];
 /** Names of agents that only another computer has. */
 const names = new Map<string, string>();
+const abilities = new Map<string, readonly AgentAbility[]>();
 const listeners = new Set<() => void>();
 
 /** True for a well-formed id, on this computer or not: its chats still open. */
@@ -127,6 +131,15 @@ export function addedAgentName(id: string): string {
     id.replace(/^acp-/, "").split("-").filter(Boolean)
       .map((word) => word[0]!.toUpperCase() + word.slice(1)).join(" ")
   );
+}
+
+/** Kept from the agent's model list, so it is known before a chat starts. */
+export function noteAgentAbilities(id: AddedHarness, can: readonly AgentAbility[]): void {
+  abilities.set(id, can);
+}
+
+export function addedAgentCan(id: string, ability: AgentAbility): boolean {
+  return abilities.get(id)?.includes(ability) ?? false;
 }
 
 /** An id for a new agent, never one that is already in use. */

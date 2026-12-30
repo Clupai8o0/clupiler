@@ -2,7 +2,7 @@ import { cappedStartSettings } from "./effortCap";
 import { loadCachedCatalogs, saveCatalog } from "./catalogCache";
 import type { BuiltInHarness, HarnessId } from "./session";
 import { everyHarness, isKnownHarness } from "./session";
-import { addedAgent, isAddedHarness, subscribeAddedAgents } from "./addedAgents";
+import { addedAgent, isAddedHarness, noteAgentAbilities, subscribeAddedAgents, type AgentAbility } from "./addedAgents";
 import { loadProjectProviderSettings } from "./projectProviders";
 import {
   hasProbedHarnessAvailability,
@@ -40,6 +40,8 @@ export type AgentModel = {
   settings?: ModelSetting[];
   /** Context window, when the harness catalog reports one. */
   contextWindow?: number;
+  /** What an added agent said it can do. A missing one means it can't; built-in agents leave this out. */
+  can?: AgentAbility[];
 };
 
 const DEEPSEEK_EFFORT: ModelSetting = {
@@ -331,6 +333,9 @@ export function clearHarnessModels(harness: HarnessId) {
 /** Install a cached or forwarded list without recording a new CLI discovery. */
 export function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length === 0) return;
+  if (isAddedHarness(harness)) {
+    noteAgentAbilities(harness, models[0]!.can ?? []);
+  }
   overlays = { ...overlays, [harness]: models };
   overlayDefaults = {
     ...overlayDefaults,
