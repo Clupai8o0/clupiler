@@ -884,6 +884,42 @@ describe("harness registry", () => {
     }
   });
 
+  it("tells the adapter whether the turn Stop reached was still held back", async () => {
+    const cancelTurn = vi.fn(async () => {});
+    const ends: (() => void)[] = [];
+    const sendTurn = vi.fn(() => new Promise<void>(resolve => { ends.push(resolve); }));
+    registerHarness(stub("cursor", { cancelTurn, sendTurn }));
+    const turn = {
+      harness: "cursor" as const, sessionId: "early", cwd: "/repo", model: "cursor:auto",
+      runtimeMode: "supervised" as const, text: "Go", onEvent: () => undefined,
+    };
+    // Nothing sent yet: the app is still preparing the message.
+    await cancelHarnessTurn("cursor", "early");
+    expect(cancelTurn).toHaveBeenLastCalledWith("early", { heldBack: false });
+    let pass!: () => void;
+    const check = vi.fn(() => new Promise<void>(resolve => { pass = resolve; }));
+    const unregister = registerProjectWall({ check, limits: () => true, blocks: () => false });
+    try {
+      // Held at the wall check: the registry stops it; the adapter never sees it.
+      const held = sendHarnessTurn(turn);
+      await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+      await cancelHarnessTurn("cursor", "early");
+      expect(cancelTurn).toHaveBeenLastCalledWith("early", { heldBack: true });
+      pass();
+      await held;
+      expect(sendTurn).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+    // Handed to the adapter: the cancel is the adapter's to act on.
+    const running = sendHarnessTurn(turn);
+    await vi.waitFor(() => expect(sendTurn).toHaveBeenCalledOnce());
+    await cancelHarnessTurn("cursor", "early");
+    expect(cancelTurn).toHaveBeenLastCalledWith("early", { heldBack: false });
+    ends[0]();
+    await running;
+  });
+
   it("writes a client project's commit messages with an agent its wall lets in", () => {
     setHarnessAvailability({ claude: true, cursor: true } as Record<HarnessId, boolean>);
     const unregister = registerProjectWall({

@@ -436,7 +436,7 @@ describe("SessionRuntime provider turns and jobs", () => {
     });
 
     runtime.dispatch({ type: "stop" });
-    expect(cancelTurn).toHaveBeenCalledWith("reg-1");
+    expect(cancelTurn).toHaveBeenCalledWith("reg-1", { heldBack: false });
     sessionWatcher!.turnEnded({ status: "interrupted" });
     await flush();
     expect(runtime.snapshot().phase).toBe("idle");

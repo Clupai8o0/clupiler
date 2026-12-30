@@ -382,11 +382,16 @@ export function respondClaudeQuestion(
   pending.resolve(reply);
 }
 
-export async function cancelClaudeTurn(sessionId: string): Promise<void> {
+export async function cancelClaudeTurn(
+  sessionId: string,
+  options?: { heldBack?: boolean },
+): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    // A Stop before the registry starts Claude must not cancel the next send.
-    if (turnTails.has(sessionId)) cancelledThreads.add(sessionId);
+    // A turn the registry stops by itself never arrives here, and a marker
+    // left for it would cancel the next send. Any other Stop without a child
+    // is for a turn that is starting Claude or that the app is still preparing.
+    if (!options?.heldBack || turnTails.has(sessionId)) cancelledThreads.add(sessionId);
     return;
   }
   live.cancelled = true;

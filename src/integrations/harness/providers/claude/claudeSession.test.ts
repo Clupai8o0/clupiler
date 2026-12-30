@@ -99,6 +99,27 @@ it("preserves a queued cancellation across the fresh start", async () => {
   await turn;
 });
 
+it("skips a turn that Stop reached while the app was still preparing it", async () => {
+  // No child and nothing queued yet: the app is reading attachments.
+  await claude.cancelClaudeTurn("s");
+  const turn = claude.sendClaudeTurn({ ...input(), text: "cancel me" });
+  await flush();
+  await turn;
+  expect(wire.sent.some((f) => f.type === "user")).toBe(false);
+});
+
+it("keeps no cancellation for a turn the registry stopped by itself", async () => {
+  await claude.cancelClaudeTurn("s", { heldBack: true });
+  const turn = claude.sendClaudeTurn({ ...input(), text: "next" });
+  await flush();
+  expect(wire.sent.at(-1)).toMatchObject({
+    type: "user",
+    message: { content: [{ text: "next" }] },
+  });
+  result();
+  await turn;
+});
+
 it.each(["first spawn", "missing resume fallback"])(
   "skips a turn cancelled during initialize on %s",
   async (startup) => {

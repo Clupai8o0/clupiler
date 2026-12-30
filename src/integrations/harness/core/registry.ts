@@ -71,7 +71,12 @@ export type HarnessAdapter = {
   /** Rewind provider state so the last user turn can be replaced. */
   rewindLastTurn?(input: RewindLastTurnInput): Promise<RewindLastTurnResult>;
   steerTurn(input: SteerTurnInput): Promise<void>;
-  cancelTurn(sessionId: string): Promise<void>;
+  /**
+   * `heldBack`: the registry still holds the turn and stops it by itself, so
+   * the provider will never see it. Unset or false: the turn is with the
+   * provider, or the app has not sent it yet.
+   */
+  cancelTurn(sessionId: string, options?: { heldBack?: boolean }): Promise<void>;
   respondApproval(
     sessionId: string,
     requestId: number,
@@ -170,7 +175,7 @@ const sessionSteerTails = new Map<string, Promise<void>>();
 const activeTurnSessions = new Set<string>();
 
 /** The send or compaction each chat is on, from before its checks until it ends. */
-type SessionTurn = { stopped: boolean; cwd: string };
+type SessionTurn = { stopped: boolean; cwd: string; handedOver?: boolean };
 const sessionTurns = new Map<string, SessionTurn>();
 
 /** Lets a Stop land while a turn is still being checked and has no child to stop. */
@@ -371,6 +376,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
     activeTurnSessions.add(input.sessionId);
     try {
       if (turn.stopped) return;
+      turn.handedOver = true;
       await adapter.sendTurn({
         ...input,
         onAccepted: () => {
@@ -407,6 +413,7 @@ export function compactHarnessContext(
     await checkProjectWall(input.harness, input.cwd, input.sessionId);
     if (turn.stopped) return;
     cancelIdlePark(input.sessionId);
+    turn.handedOver = true;
     try {
       await adapter.compactContext(input);
     } finally {
@@ -472,9 +479,10 @@ export async function cancelHarnessTurn(
 ): Promise<void> {
   const adapter = getHarness(harness);
   if (!adapter?.live) return;
+  const turn = sessionTurns.get(sessionId);
   stopStartingTurn(sessionId);
   cancelIdlePark(sessionId);
-  await adapter.cancelTurn(sessionId);
+  await adapter.cancelTurn(sessionId, { heldBack: !!turn && !turn.handedOver });
   scheduleIdlePark(harness, sessionId);
 }
 
