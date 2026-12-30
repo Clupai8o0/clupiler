@@ -233,3 +233,62 @@ fn a_commit_of_just_the_executable_bit_settles_it() {
     f.write("run.sh", "#!/bin/sh\necho latest\n");
     assert_eq!(f.store.check_shared_merge("mine", &f.repo).unwrap(), None);
 }
+
+#[test]
+fn a_committed_deletion_settles_it() {
+    let f = Fixture::new();
+    f.write("b.txt", "old\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "add"]).unwrap();
+
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    std::fs::remove_file(f.repo.join("b.txt")).unwrap();
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+
+    // Commit times are whole seconds: only a later second is surely later.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    run_git(&f.repo, &["commit", "-am", "remove"]).unwrap();
+    f.write("b.txt", "replacement\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "replacement"]).unwrap();
+    f.write("b.txt", "mine\n");
+    assert_eq!(f.store.check_shared_merge("mine", &f.repo).unwrap(), None);
+}
+
+#[test]
+fn a_deletion_committed_before_the_turn_does_not_settle_a_later_one() {
+    let f = Fixture::new();
+    run_git(&f.repo, &["checkout", "-b", "up"]).unwrap();
+    f.write("b.txt", "old\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "add"]).unwrap();
+    run_git(&f.repo, &["rm", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "drop"]).unwrap();
+    run_git(&f.repo, &["checkout", "-"]).unwrap();
+    f.write("b.txt", "kept here\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "kept here"]).unwrap();
+
+    // The other chat deletes the file and leaves that unsaved. An older
+    // deletion that arrives by a merge says nothing about it.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    std::fs::remove_file(f.repo.join("b.txt")).unwrap();
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+    run_git(&f.repo, &["checkout", "--", "b.txt"]).unwrap();
+    run_git(&f.repo, &["merge", "-s", "ours", "up"]).unwrap();
+    std::fs::remove_file(f.repo.join("b.txt")).unwrap();
+
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+}

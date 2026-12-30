@@ -74,44 +74,45 @@ fn relative_to(root: &Path, cwd: &Path, path: &str) -> Option<String> {
 }
 
 // Merge looks back through the whole chat. A later commit may already have
-// replaced its result. Only count a commit that put this blob at this path:
-// --find-object also matches a commit that merely removed the blob. Only
+// replaced its result. Only count a commit that put this blob at this path,
+// or removed the path when the result was a deletion: --find-object also
+// matches a commit that merely removed the blob. Only
 // commits made since the chat last changed the path count: an older commit of
 // the same contents says nothing about what it wrote afterwards. So the
 // commit must build on the tip that turn started from, and be dated no
 // earlier than the turn: a merge can bring in older commits, and a rebase
 // makes new copies of them.
 fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bool {
-    let (Some(start), Some(started_at), Some(blob)) =
-        (&change.head, change.started_at, &change.after)
-    else {
+    let (Some(start), Some(started_at)) = (&change.head, change.started_at) else {
         return false;
     };
     if start == tip {
         return false;
     }
+    // A result that is a deletion has no blob to look for: read every commit
+    // that touched the path and count one that removed it.
+    let find = change
+        .after
+        .as_ref()
+        .map(|blob| format!("--find-object={}", blob.oid));
+    let range = format!("{start}..{tip}");
+    let mut args = vec![
+        "log",
+        "--format=%ct",
+        "--raw",
+        "-z",
+        "--no-color",
+        "--no-abbrev",
+        "--no-renames",
+        "--full-history",
+        "--ancestry-path",
+        "-m",
+    ];
+    args.extend(find.as_deref());
+    args.extend(["--end-of-options", &range, "--", path]);
     // The starting commit can be gone after a rebase and a cleanup. Then
     // nothing shows the result was committed, so it still blocks.
-    let Ok(raw) = run_git(
-        root,
-        &[
-            "log",
-            "--format=%ct",
-            "--raw",
-            "-z",
-            "--no-color",
-            "--no-abbrev",
-            "--no-renames",
-            "--full-history",
-            "--ancestry-path",
-            "-m",
-            &format!("--find-object={}", blob.oid),
-            "--end-of-options",
-            &format!("{start}..{tip}"),
-            "--",
-            path,
-        ],
-    ) else {
+    let Ok(raw) = run_git(root, &args) else {
         return false;
     };
     // Each commit prints its time, then raw headers. With renames off, each
@@ -132,11 +133,12 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bo
         }
         let name = records.next();
         let mut fields = record.split(|b| *b == b' ');
-        if recent
-            && name == Some(path.as_bytes())
-            && fields.nth(1) == Some(blob.mode.as_bytes())
-            && fields.nth(1) == Some(blob.oid.as_bytes())
-        {
+        let (mode, oid) = (fields.nth(1), fields.nth(1));
+        let same = match &change.after {
+            Some(blob) => mode == Some(blob.mode.as_bytes()) && oid == Some(blob.oid.as_bytes()),
+            None => mode == Some(b"000000") && fields.next() == Some(b"D"),
+        };
+        if recent && name == Some(path.as_bytes()) && same {
             return true;
         }
     }
