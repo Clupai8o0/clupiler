@@ -813,6 +813,8 @@ import {
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
   disposeRuntime,
+  adoptDirectQueue,
+  directTurnRunning,
   ensureRuntime,
   loadRuntimeState,
   owningRuntime,
@@ -8949,11 +8951,15 @@ function Workspace({
       // Local Codex chats: the session runtime decides whether this starts a
       // turn now, waits in the queue, or steers the running turn. It calls
       // back into this function with `runtimeTurn` when the turn starts.
+      // Not while a turn the window started itself still runs (the first
+      // after a switch of agent): a runtime made now would start a second
+      // turn over it, so the follow-up waits in the window's queue.
       if (
         !options?.runtimeTurn &&
         !isMonoSession(sessionId) &&
         !pendingComposerSwitch(current) &&
-        usesSessionRuntime(current, !!remoteProjectFor(current.cwd))
+        usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
+        !directTurnRunning(current)
       ) {
         const runtime = ensureRuntime(current, runtimeHooks);
         const id = options?.appRequestId ?? crypto.randomUUID();
@@ -12012,6 +12018,17 @@ function Workspace({
         );
         continue;
       }
+      // A turn the window started itself (the first after a switch of agent)
+      // left follow-ups here. The chat's runtime takes them now and sends
+      // them; sending the head from here too would run it twice.
+      if (
+        runtimeEligible(session) &&
+        !runtimeFor(session.id) &&
+        canDispatchQueuedHead(session)
+      ) {
+        adoptDirectQueue(session, runtimeHooks);
+        continue;
+      }
       if (
         !next ||
         !(
@@ -12168,7 +12185,8 @@ function Workspace({
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
-      if (!session || !runtimeEligible(session)) return undefined;
+      // A direct turn's follow-ups stay in the window's queue until it ends.
+      if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
       return ensureRuntime(session, runtimeHooks);
     },
     [runtimeHooks],
@@ -14108,11 +14126,12 @@ function Workspace({
   /** End the session's turn: ignore its later output, interrupt the
    * provider, record the checkpoint, and mark the transcript stopped.
    * `kill` also stops the child (the old path); the runtime kills only as
-   * its stop fallback. */
+   * its stop fallback. `killed`: the runtime kills this agent right after
+   * the interrupt, and the checkpoint waits for that kill. */
   // A chat without a runtime: its cancellation still under way, by session.
   const localCancels = useRef(new Map<string, Promise<void>>());
   const cancelLocalTurn = useCallback(
-    (sessionId: string, kill: boolean) => {
+    (sessionId: string, kill: boolean, killed?: Promise<void>) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
@@ -14127,7 +14146,7 @@ function Workspace({
       );
       const checkpointFinished = session
         ? finishSessionTurn(sessionId, sessionWorkCwd(session), {
-            after: cancelling.catch(() => undefined),
+            after: (killed ?? cancelling).catch(() => undefined),
           })
         : Promise.resolve();
       void cancelling.catch(console.error);
@@ -14174,7 +14193,9 @@ function Workspace({
         }
       };
       settled.then(forget, forget);
-      return done;
+      // The runtime sends its kill once the interrupt has answered, so that
+      // answer cannot wait for the checkpoint, which waits for the kill.
+      return killed ? cancelling : done;
     },
     [flushHarnessEvents],
   );
@@ -14808,8 +14829,8 @@ function Workspace({
       sessionsRef.current = next;
       setSessions(next);
     },
-    cancelTurn: (sessionId) =>
-      cancelLocalTurn(sessionId, false).then(() => undefined),
+    cancelTurn: (sessionId, killed) =>
+      cancelLocalTurn(sessionId, false, killed).then(() => undefined),
     killTurn: async (sessionId) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       for (const id of session ? sessionChildHarnesses(session) : [])

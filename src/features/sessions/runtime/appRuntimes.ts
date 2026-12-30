@@ -18,6 +18,7 @@ import { isProviderTurn, sameJobs } from "./providerTurns";
 import { createSessionRuntime } from "./sessionRuntime";
 import {
   BUSY_PHASES,
+  STOP_KILL_AFTER_MS,
   type PersistedRuntime,
   type PortSessionHandler,
   type PortTurnResult,
@@ -33,7 +34,10 @@ export type AppTurnHooks = {
   startTurn(sessionId: string, request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
   compactTurn?(sessionId: string, sink: TurnSink): Promise<PortTurnResult>;
   steerTurn(sessionId: string, message: QueuedMessage, guard: SteerGuard): Promise<void>;
-  cancelTurn(sessionId: string): Promise<void>;
+  /** Interrupt the turn. `killed` is given for an agent the runtime kills on
+   * Stop: it settles once that kill has been sent, and the stopped turn's
+   * checkpoint must wait for it (the agent may write until it dies). */
+  cancelTurn(sessionId: string, killed?: Promise<void>): Promise<void>;
   killTurn(sessionId: string): Promise<void>;
   respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
   respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void | Promise<boolean>;
@@ -50,6 +54,9 @@ export type AppTurnHooks = {
 };
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
+
+/** How long a stopped turn's checkpoint waits for the runtime's kill. */
+export const KILL_WAIT_MS = STOP_KILL_AFTER_MS + 1000;
 
 /** The local harnesses moved onto the runtime. Every other provider keeps the
  * old path until its slot. Remote (host) sessions have their own owner. */
@@ -246,6 +253,31 @@ function registryChanged(): void {
 }
 
 /**
+ * A turn the window started itself, before the chat had a runtime: the first
+ * turn after a switch of agent or account. A runtime made while it runs would
+ * start a second turn over it and drop the rest of its reply, so until it ends
+ * the window's own queue keeps the follow-ups.
+ */
+export function directTurnRunning(session: Session): boolean {
+  return !!session.busy && !runtimes.has(session.id);
+}
+
+/**
+ * Hands the follow-ups a direct turn left in the window's queue to the chat's
+ * runtime, which sends them from here on. A paused queue stays paused.
+ */
+export function adoptDirectQueue(session: Session, hooks: () => AppTurnHooks): SessionRuntime {
+  const existing = runtimes.get(session.id);
+  if (existing) {
+    return existing;
+  }
+  const runtime = ensureRuntime(session, hooks);
+  // Nothing was cut off, so the queue goes on by itself, as after a reopen.
+  runtime.dispatch({ type: "queue.release", owner: "quit" });
+  return runtime;
+}
+
+/**
  * The session's runtime, created on first use. Restores the state saved
  * before the last quit; without one, a queue restored by the session store
  * is adopted (paused, as the store restores it).
@@ -278,10 +310,37 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
   const watch =
     initialHooks.watchSession && hasRuntimeSlot(session.harness, "watchSession");
   const stopJob = initialHooks.stopJob && hasRuntimeSlot(session.harness, "stopJob");
+  const abilities = runtimeAbilities(session.harness);
+  // Stop for an agent that is killed at once: the kill follows the interrupt,
+  // and whoever checkpoints the stopped turn waits for it through `killed`.
+  let killSent: (() => void) | undefined;
+  const cancel = (): Promise<void> => {
+    if (abilities?.stop !== "kill") {
+      return hooks().cancelTurn(sessionId);
+    }
+    killSent?.();
+    const killed = new Promise<void>((resolve) => {
+      // A kill that never comes must not hold the checkpoint for ever.
+      const timer = setTimeout(resolve, KILL_WAIT_MS);
+      killSent = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    return hooks().cancelTurn(sessionId, killed);
+  };
+  const kill = async (): Promise<void> => {
+    try {
+      await hooks().killTurn(sessionId);
+    } finally {
+      killSent?.();
+      killSent = undefined;
+    }
+  };
   const runtime = createSessionRuntime({
     sessionId,
     restore,
-    abilities: runtimeAbilities(session.harness),
+    abilities,
     providerLabel:
       session.harness === "claude"
         ? "Claude"
@@ -294,8 +353,8 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
         ? { compact: (sink: TurnSink) => hooks().compactTurn!(sessionId, sink) }
         : {}),
       steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
-      cancel: () => hooks().cancelTurn(sessionId),
-      kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
+      cancel,
+      kill: () => stopAndWaitForChildExit(sessionId, kill),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
       ...(watch

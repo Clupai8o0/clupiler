@@ -9,6 +9,9 @@ import { STOP_KILL_AFTER_MS } from "./runtimeTypes";
 import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
 import {
+  KILL_WAIT_MS,
+  adoptDirectQueue,
+  directTurnRunning,
   disposeRuntime,
   ensureRuntime,
   loadRuntimeState,
@@ -135,6 +138,85 @@ describe("a Cursor chat on the runtime", () => {
       expect(runtime.snapshot().lastEnding?.status).toBe("stopped");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("lets the stopped turn's checkpoint wait for the kill", async () => {
+    vi.useFakeTimers();
+    try {
+      const order: string[] = [];
+      let killed: Promise<void> | undefined;
+      let finishKill!: () => void;
+      const { value, turns } = hooks({
+        cancelTurn: async (_id, gate) => {
+          killed = gate;
+          void gate?.then(() => order.push("checkpoint may be taken"));
+          order.push("interrupt sent");
+        },
+        killTurn: () =>
+          new Promise<void>((resolve) => {
+            order.push("kill asked");
+            finishKill = () => {
+              order.push("kill sent");
+              resolve();
+            };
+          }),
+      });
+      const runtime = ensureRuntime(cursorSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(killed).toBeInstanceOf(Promise);
+      // Idle at once; the checkpoint still waits for the kill.
+      expect(runtime.snapshot().phase).toBe("idle");
+      expect(order).toEqual(["interrupt sent", "kill asked"]);
+      finishKill();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(order).toEqual(["interrupt sent", "kill asked", "kill sent", "checkpoint may be taken"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never holds the checkpoint for ever when the kill does not come", async () => {
+    vi.useFakeTimers();
+    try {
+      let released = false;
+      const { value, turns } = hooks({
+        // The interrupt never answers, and the kill hook hangs.
+        cancelTurn: (_id, gate) => {
+          void gate?.then(() => {
+            released = true;
+          });
+          return new Promise<void>(() => {});
+        },
+        killTurn: () => new Promise<void>(() => {}),
+      });
+      const runtime = ensureRuntime(cursorSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(KILL_WAIT_MS - 1);
+      expect(released).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(released).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives Codex and Claude no kill to wait for", async () => {
+    for (const session of [codexSession(), claudeSession()]) {
+      const cancelTurn = vi.fn(async () => undefined);
+      const { value, turns } = hooks({ cancelTurn });
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      expect(cancelTurn).toHaveBeenCalledExactlyOnceWith(session.id);
+      turns[0].finish({ status: "interrupted" });
+      await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("idle"));
     }
   });
 
@@ -569,6 +651,46 @@ describe("owningRuntime", () => {
     await runtimeIdle(runtime);
     expect(owningRuntime(session.id, false)).toBeUndefined();
     expect(owningRuntime("missing", true)).toBeUndefined();
+  });
+});
+
+describe("a turn the window started itself", () => {
+  // The first turn after a switch of agent starts before the chat has a
+  // runtime. A runtime made while it runs would start a second turn over it.
+  it("is a busy chat with no runtime", () => {
+    const session = claudeSession({ busy: true });
+    expect(directTurnRunning(session)).toBe(true);
+    expect(directTurnRunning({ ...session, busy: false })).toBe(false);
+    ensureRuntime(session, () => hooks().value);
+    expect(directTurnRunning(session)).toBe(false);
+  });
+
+  it("hands its follow-ups to the runtime once: the first is sent, the rest wait", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "active",
+    });
+    const runtime = adoptDirectQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("a");
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["b"]);
+    expect(adoptDirectQueue(session, () => h.value)).toBe(runtime);
+    expect(h.turns).toHaveLength(1);
+  });
+
+  it("keeps a paused queue paused when the runtime takes it", async () => {
+    const h = hooks();
+    const session: Session = {
+      ...newSession("cursor", "/project"),
+      queuedMessages: [message("a")],
+      queueStatus: "paused",
+    };
+    const runtime = adoptDirectQueue(session, () => h.value);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    expect(runtime.snapshot().queuePaused).toBe(true);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
   });
 });
 
