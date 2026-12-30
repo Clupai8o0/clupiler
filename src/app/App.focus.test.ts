@@ -445,10 +445,22 @@ it("rechecks blocking chats before sending a commit request to another tab", asy
     const result = await onMergeBack!(mine.id);
     expect(result.askChats).toEqual([b.id, c.id]);
     expect(result.reason).toContain('Working here: "Edit file B", "Edit file C".');
-    await act(async () => onAskChatsToCommit!("rewind", [b.id]));
+    let asked: number | void = undefined;
+    await act(async () => {
+      asked = onAskChatsToCommit!("rewind", [b.id]);
+    });
+    expect(asked).toBe(1);
     expect(session(b.id).blocks.at(-1)?.text).toBe(commitRequest("rewind"));
     expect(session(b.id).busy).toBe(true);
-    await act(async () => onAskChatsToCommit!("merge", result.askChats!));
+    // B is mid-turn now, so asking it again reaches nobody.
+    await act(async () => {
+      asked = onAskChatsToCommit!("rewind", [b.id]);
+    });
+    expect(asked).toBe(0);
+    await act(async () => {
+      asked = onAskChatsToCommit!("merge", result.askChats!);
+    });
+    expect(asked).toBe(1);
     expect(session(b.id).queuedMessages ?? []).toEqual([]);
     expect(session(b.id).blocks).toHaveLength(2);
     expect(session(c.id).blocks.at(-1)?.text).toBe(commitRequest("merge"));

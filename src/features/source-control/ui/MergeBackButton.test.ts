@@ -256,6 +256,33 @@ describe("MergeBackButton", () => {
     expect(container.querySelector("[role='status']")).toBeNull();
   });
 
+  it("keeps the refusal when no chat could take the request", async () => {
+    invoke.mockResolvedValue(status({ dirty: true }));
+    const onAskChatsToCommit = vi.fn(() => 0);
+    await render({
+      onMergeBack: async () =>
+        result({
+          status: "blocked",
+          reason: "Cannot merge: files changed.",
+          askChats: ["b"],
+        }),
+      onAskChatsToCommit,
+    });
+    await act(async () => {
+      button("Merge into main")!.click();
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>("[data-ask-chats-to-commit]")!
+        .click(),
+    );
+    expect(onAskChatsToCommit).toHaveBeenCalledExactlyOnceWith(["b"]);
+    expect(container.textContent).not.toContain("Asked.");
+    expect(container.textContent).toContain("Can’t merge yet: files changed.");
+    expect(container.textContent).toContain("That chat is busy or closed now.");
+    expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
+  });
+
   it.each([
     { missing: "recipient", askChats: [], send: vi.fn() },
     { missing: "sender", askChats: ["b"], send: undefined },

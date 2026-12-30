@@ -77,7 +77,7 @@ export function MergeBackButton({
   busy?: boolean;
   onMergeBack?: () => Promise<MergeResult>;
   onAskAgentToFix?: (conflicts: string[]) => void;
-  onAskChatsToCommit?: (chatIds: string[]) => void;
+  onAskChatsToCommit?: (chatIds: string[]) => number | void;
   className?: string;
 }) {
   const eligible =

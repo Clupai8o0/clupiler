@@ -257,7 +257,8 @@ export type SessionPaneProps = {
   /** Slot 3: ask the agent to resolve a merge-back conflict. */
   onAskAgentToFixMerge?: (sessionId: string, conflicts: string[]) => void;
   getChatsToAsk?: TurnTools["getChatsToAsk"];
-  onAskChatsToCommit?: (action: "merge" | "rewind", chatIds: string[]) => void;
+  /** Returns how many chats took the request. */
+  onAskChatsToCommit?: (action: "merge" | "rewind", chatIds: string[]) => number;
   /** Slot 6: Hand off to a fresh session. */
   freshHandoff?: FreshHandoffControls;
   onUsageLimitResume: (sessionId: string) => void;
