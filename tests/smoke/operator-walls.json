@@ -6,13 +6,14 @@
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
       "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
-      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
+      "monocode.recentProjects": "[{\"path\": \"{{project}}\", \"openedAt\": 2}, {\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
     }
   },
   "steps": [
     { "do": "write", "path": "{{project}}-client/README.md", "text": "client\n" },
     { "do": "waitFor", "text": "New session", "timeout": 15000 },
     { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "[data-project-path=\"{{project}}\"][data-selected]", "timeout": 15000 },
 
     { "do": "press", "key": "Meta+t" },
     { "do": "wait", "ms": 500 },
