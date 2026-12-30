@@ -13,6 +13,7 @@ import {
 import {
   DEEPSEEK_ACP_ARGS,
   DEEPSEEK_AUTH_HELP,
+  asRecord,
   deepseekConfigOptions,
   deepseekModelValue,
   deepseekPromptBlocks,
@@ -49,6 +50,10 @@ type Live = {
   onEvent: (event: HarnessEvent) => void;
   approvals: Map<number, (decision: ApprovalDecision) => void>;
   turns: Promise<void>;
+  /** Settles when dsh has answered the prompt in flight. */
+  answered: Promise<unknown>;
+  /** Tool calls seen so far: a permission request may name only the call id. */
+  tools: Map<string, Record<string, unknown>>;
 };
 
 type Resume = { acpSessionId: string; cwd: string };
@@ -56,6 +61,7 @@ type Resume = { acpSessionId: string; cwd: string };
 const INIT_TIMEOUT_MS = 20_000;
 const SESSION_TIMEOUT_MS = 45_000;
 const CONTROL_TIMEOUT_MS = 20_000;
+const CANCEL_TIMEOUT_MS = 5_000;
 const PROMPT_TIMEOUT_MS = 30 * 60_000;
 
 const CLIENT_CAPABILITIES = {
@@ -135,7 +141,17 @@ export async function cancelDeepSeekTurn(sessionId: string): Promise<void> {
   await live.acp
     .notify("session/cancel", { sessionId: live.acpSessionId })
     .catch(() => undefined);
-  live.acp.rejectPending(new Error("cancelled"));
+  // dsh refuses a new prompt until it has answered the cancelled one, so the
+  // turn ends on that answer. If none comes, restart it; the chat resumes.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const answered = await Promise.race([
+    live.answered.then(() => true),
+    new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), CANCEL_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!answered && liveByThread.get(sessionId) === live) await stopDeepSeekSession(sessionId);
 }
 
 export async function stopDeepSeekSession(sessionId: string): Promise<void> {
@@ -260,10 +276,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
         );
         acpSessionId = deepseekSessionId(setup) ?? resume.acpSessionId;
       } catch (error) {
-        // A slow or dead dsh may still hold the conversation, so keep the
-        // binding for a retry. Any other answer means dsh no longer has it.
+        // Start over only when dsh says the conversation is gone. Anything else
+        // may pass, so keep the binding for a retry.
         const detail = error instanceof Error ? error.message : String(error);
-        if (/timed out|exited|closed/i.test(detail)) throw deepseekStartupError(error);
+        if (!/not resumable|not found|unknown session/i.test(detail)) throw deepseekStartupError(error);
         setup = undefined;
         acpSessionId = undefined;
       }
@@ -296,6 +312,8 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       onEvent: input.onEvent,
       approvals: new Map(),
       turns: Promise.resolve(),
+      answered: Promise.resolve(),
+      tools: new Map(),
     };
     liveRef.current = live;
     liveByThread.set(input.sessionId, live);
@@ -363,9 +381,16 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
       { sessionId: live.acpSessionId, prompt: blocks },
       PROMPT_TIMEOUT_MS,
     );
+    live.answered = pending.catch(() => undefined);
     input.onAccepted?.();
-    await pending;
-    if (live.cancelled) return;
+    const stopReason = asRecord(await pending)?.stopReason;
+    if (live.cancelled || stopReason === "cancelled") return;
+    if (stopReason != null && stopReason !== "end_turn") {
+      live.onEvent({
+        type: "session.error",
+        message: `DeepSeek ended the turn early (${String(stopReason)}).`,
+      });
+    }
     live.onEvent({ type: "message.completed" });
     live.onEvent({ type: "reasoning.completed" });
   } catch (error) {
@@ -388,10 +413,19 @@ function handleNotification(live: Live, method: string, params: unknown): void {
     (update as { update?: unknown } | null)?.update,
   );
   if (options.length > 0) live.configOptions = options;
+  rememberTool(live, update);
   const events = eventsFromAcpUpdate(update);
   for (const event of live.subagents.route(update, events)) {
     live.onEvent(event);
   }
+}
+
+function rememberTool(live: Live, params: unknown): void {
+  const update = asRecord(asRecord(params)?.update);
+  const id = update?.toolCallId;
+  if (!update || typeof id !== "string") return;
+  if (update.status === "completed" || update.status === "failed") live.tools.delete(id);
+  else live.tools.set(id, { ...live.tools.get(id), ...update });
 }
 
 async function handleRequest(
@@ -414,7 +448,13 @@ async function handlePermission(
   id: number,
   params: unknown,
 ): Promise<void> {
-  const request = permissionRequestFromAcp(withDeepSeekPermissionKind(params));
+  if (live.cancelled) {
+    await live.acp.respond(id, { outcome: { outcome: "cancelled" } });
+    return;
+  }
+  const request = permissionRequestFromAcp(
+    withDeepSeekPermissionKind(params, live.tools),
+  );
   if (request.callId) {
     live.onEvent({
       type: "tool.updated",
@@ -437,7 +477,8 @@ async function handlePermission(
 
   const automatic = habitReadOption(live.habitAppCli, params) ?? pickAutoOption(
     live.runtimeMode,
-    request.kind,
+    // An unnamed tool could be anything, so it is never auto-approved as an edit.
+    request.kind ?? "other",
     request.optionIds,
   );
   if (automatic) {

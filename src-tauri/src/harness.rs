@@ -2810,7 +2810,9 @@ fn is_deepseek_dsh(path: &Path) -> bool {
     let Ok(n) = file.read(&mut buf) else {
         return false;
     };
-    String::from_utf8_lossy(&buf[..n]).contains("@deepseek-ai/dsh")
+    let text = String::from_utf8_lossy(&buf[..n]);
+    // npm's Windows wrapper spells the path with backslashes.
+    text.contains("@deepseek-ai/dsh") || text.contains(r"@deepseek-ai\dsh")
 }
 
 fn resolve_antigravity() -> Option<PathBuf> {

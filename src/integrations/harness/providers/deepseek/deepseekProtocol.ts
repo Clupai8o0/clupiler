@@ -177,15 +177,19 @@ export function withDeepSeekToolKind(params: unknown): unknown {
   return kind ? { ...envelope, update: { ...update, kind } } : params;
 }
 
-/** The same naming fix for the tool inside a permission request. */
-export function withDeepSeekPermissionKind(params: unknown): unknown {
+/** The same naming fix for a permission request, filled in from the tool call it names. */
+export function withDeepSeekPermissionKind(
+  params: unknown,
+  tools: ReadonlyMap<string, Record<string, unknown>>,
+): unknown {
   const envelope = asRecord(params);
-  const toolCall = asRecord(envelope?.toolCall);
-  if (!envelope || !toolCall) return params;
-  if (toolCall.kind && toolCall.kind !== "other") return params;
+  const asked = asRecord(envelope?.toolCall);
+  if (!envelope || !asked) return params;
+  const toolCall: Record<string, unknown> = { ...tools.get(String(asked.toolCallId)), ...asked };
+  if (toolCall.kind && toolCall.kind !== "other") return { ...envelope, toolCall };
   const title = typeof toolCall.title === "string" ? toolCall.title.toLowerCase() : "";
   const kind = TOOL_KINDS[title];
-  return kind ? { ...envelope, toolCall: { ...toolCall, kind } } : params;
+  return { ...envelope, toolCall: kind ? { ...toolCall, kind } : toolCall };
 }
 
 export function deepseekStartupError(error: unknown): Error {

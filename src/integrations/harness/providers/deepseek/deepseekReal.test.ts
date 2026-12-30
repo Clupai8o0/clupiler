@@ -75,6 +75,9 @@ vi.mock("../../../../platform/tauri/fs", () => ({ homeDir: async () => homedir()
 const deepseek = await import("./deepseek");
 
 const sentMethods = () => live.sent.map((entry) => entry.method);
+const waitFor = (predicate: () => boolean) =>
+  vi.waitFor(() => expect(predicate()).toBe(true), { timeout: 30_000, interval: 50 });
+
 describe.skipIf(!REAL)("DeepSeek real ACP endpoint", () => {
   it(
     "runs a turn, remembers it, and resumes after the process is gone",
@@ -99,6 +102,15 @@ describe.skipIf(!REAL)("DeepSeek real ACP endpoint", () => {
       expect(live.spawnCount).toBe(1);
       expect(sentMethods()).toContain("session/set_config_option");
 
+      expect(await turn("Which word? Reply with it only.")).toMatch(/PEL/i);
+      expect(live.spawnCount).toBe(1);
+
+      // Stop mid-turn, then send at once: dsh must take the next message.
+      const stopped = turn("Count slowly from 1 to 300, one per line.").catch(() => undefined);
+      const before = sentMethods().filter((method) => method === "session/prompt").length;
+      await waitFor(() => sentMethods().filter((method) => method === "session/prompt").length > before);
+      await deepseek.cancelDeepSeekTurn("real-thread");
+      await stopped;
       expect(await turn("Which word? Reply with it only.")).toMatch(/PEL/i);
       expect(live.spawnCount).toBe(1);
 

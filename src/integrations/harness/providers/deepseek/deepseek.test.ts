@@ -5,7 +5,7 @@ type Message = { id?: number; method?: string; params?: Record<string, unknown>;
 const wire = vi.hoisted(() => ({
   sent: [] as { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown }[],
   line: (_line: string) => {},
-  resume: "ok" as "ok" | "gone",
+  resume: "ok" as "ok" | "gone" | "busy",
   failWrites: false,
 }));
 
@@ -25,7 +25,9 @@ vi.mock("../../core/child", () => ({
       queueMicrotask(() => wire.line(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...body })));
     if (message.method === "initialize") reply({ result: {} });
     if (message.method === "session/resume" && wire.resume === "gone")
-      reply({ error: { code: -32602, message: "unknown session" } });
+      reply({ error: { code: -32602, message: "Invalid params: session is not resumable: old" } });
+    else if (message.method === "session/resume" && wire.resume === "busy")
+      reply({ error: { code: -32603, message: "models unavailable" } });
     else if (message.method === "session/new" || message.method === "session/resume")
       reply({
         result: {
@@ -41,12 +43,12 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
 const prompts = () => wire.sent.filter((message) => message.method === "session/prompt");
 const finish = (id?: number) =>
   wire.line(JSON.stringify({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }));
-const askPermission = (id: number, title: string) =>
+const askPermission = (id: number, title?: string) =>
   wire.line(JSON.stringify({
     jsonrpc: "2.0", id, method: "session/request_permission",
     params: {
       sessionId: "new",
-      toolCall: { toolCallId: "t", title, kind: "other" },
+      toolCall: title ? { toolCallId: "t", title, kind: "other" } : { toolCallId: "t" },
       options: [
         { optionId: "allow", kind: "allow_once", name: "Allow" },
         { optionId: "reject", kind: "reject_once", name: "Reject" },
@@ -127,6 +129,53 @@ describe("DeepSeek session", () => {
     const turn = deepseek.sendDeepSeekTurn(input([]));
     await vi.waitFor(() => expect(prompts()).toHaveLength(1));
     expect(prompts()[0].params?.sessionId).toBe("new");
+    finish(prompts()[0].id);
+    await turn;
+  });
+
+  it("asks before a shell command named only by its call id", async () => {
+    const events: HarnessEvent[] = [];
+    const turn = deepseek.sendDeepSeekTurn(input(events, { runtimeMode: "auto-accept-edits" }));
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    wire.line(JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: { sessionId: "new", update: { sessionUpdate: "tool_call", toolCallId: "t", title: "bash", kind: "other", rawInput: { command: "rm x" } } },
+    }));
+    askPermission(94);
+    await vi.waitFor(() =>
+      expect(events.find((e) => e.type === "approval.requested")).toMatchObject({ kind: "execute" }));
+    deepseek.respondDeepSeekApproval("s", 94, "deny");
+    finish(prompts()[0].id);
+    await turn;
+  });
+
+  it("waits for dsh to finish a stopped turn before sending the next", async () => {
+    const one = deepseek.sendDeepSeekTurn(input([], { runtimeMode: "full-access" }));
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    const stop = deepseek.cancelDeepSeekTurn("s");
+    const two = deepseek.sendDeepSeekTurn(input([]));
+    await flush();
+    expect(prompts()).toHaveLength(1);
+    askPermission(95, "bash");
+    await vi.waitFor(() =>
+      expect(wire.sent.find((message) => message.id === 95 && message.result)).toMatchObject({
+        result: { outcome: { outcome: "cancelled" } },
+      }));
+    wire.line(JSON.stringify({ jsonrpc: "2.0", id: prompts()[0].id, result: { stopReason: "cancelled" } }));
+    await Promise.all([one, stop]);
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    finish(prompts()[1].id);
+    await two;
+  });
+
+  it("keeps the conversation when resuming fails for another reason", async () => {
+    wire.resume = "busy";
+    deepseek.bindDeepSeekSession("s", "old", "/tmp");
+    await expect(deepseek.sendDeepSeekTurn(input([]))).rejects.toThrow("models unavailable");
+    wire.resume = "ok";
+    const turn = deepseek.sendDeepSeekTurn(input([]));
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    expect(prompts()[0].params?.sessionId).toBe("old");
     finish(prompts()[0].id);
     await turn;
   });
