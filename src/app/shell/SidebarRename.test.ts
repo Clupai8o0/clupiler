@@ -288,7 +288,7 @@ describe("dense session previews", () => {
     expect(preview()).toBeNull();
   });
 
-  it("keeps the provider's mark while a chat works, with the spinner in the time's place", () => {
+  it("keeps the provider's mark while a chat works or is done, with its state in the time's place", () => {
     const row = () => card().querySelector("[data-session-select] > span")!;
     props.onArchiveSession = vi.fn();
     props.busySessionIds = new Set();
@@ -304,6 +304,20 @@ describe("dense session previews", () => {
     )!;
     // Hovering brings up the archive button without hiding the spinner.
     expect(spinner.parentElement!.className).not.toContain("group-hover:hidden");
+
+    // Finished and not seen yet: the check takes the same spot.
+    props.busySessionIds = new Set();
+    props.unseenFinishedIds = new Set(["session-1"]);
+    act(() => render());
+    expect(row().firstElementChild!.outerHTML).toBe(mark);
+    const check = row().lastElementChild!.querySelector(
+      '[role="img"][aria-label="Done"]',
+    )!;
+    expect(check.parentElement!.getAttribute("class")).not.toContain(
+      "group-hover:hidden",
+    );
+    props.unseenFinishedIds = undefined;
+    props.busySessionIds = new Set(["session-1"]);
 
     // Nor the approval it waits on, which takes the spinner's place.
     props.approvalSessionIds = new Set(["session-1"]);

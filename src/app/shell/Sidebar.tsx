@@ -5455,25 +5455,10 @@ export const SessionCard = memo(function SessionCard({
                     <ChevronDown className="size-3.5" strokeWidth={1.75} />
                   </span>
                 ) : null}
-                {/* A working session keeps its provider's mark and spins in the
-                  time's place. A finished one shows a check until it is seen. */}
-                {done && !busy ? (
-                  <span
-                    className={`grid size-4 shrink-0 place-items-center${markHover}`}
-                  >
-                    <Check
-                      role="img"
-                      aria-label="Done"
-                      className="size-3.5 text-emerald-400"
-                      strokeWidth={2.25}
-                    />
-                  </span>
-                ) : (
-                  <HarnessIcon
-                    harness={session.harness}
-                    className={`${nested ? "size-3.5" : "size-4"} shrink-0${markHover}`}
-                  />
-                )}
+                <HarnessIcon
+                  harness={session.harness}
+                  className={`${nested ? "size-3.5" : "size-4"} shrink-0${markHover}`}
+                />
                 {session.pinned ? (
                   <Pin
                     className="-mx-0.5 size-3.5 shrink-0 text-content/45"
@@ -5532,11 +5517,11 @@ export const SessionCard = memo(function SessionCard({
                     </button>
                   ) : null}
                   {/* A state worth noticing takes the time's place, as an icon
-                    so the row keeps its alignment. While it works, that
-                    state stays beside the archive button on hover. */}
+                    so the row keeps its alignment. A chat that works, or is
+                    done and not seen yet, keeps it on hover too. */}
                   <span
                     className={`flex items-center text-[11px] tabular-nums text-content/40 ${
-                      onArchive && !busy
+                      onArchive && !busy && !done
                         ? "group-focus-within:hidden group-hover:hidden"
                         : ""
                     }`}
@@ -5557,6 +5542,13 @@ export const SessionCard = memo(function SessionCard({
                       >
                         <TerminalSpinner className="inline-block w-3.5 select-none text-center text-[11px] leading-none text-accent" />
                       </span>
+                    ) : done ? (
+                      <Check
+                        role="img"
+                        aria-label="Done"
+                        className="size-3.5 text-emerald-400"
+                        strokeWidth={2.25}
+                      />
                     ) : draft ? (
                       <CircleDashed
                         role="img"

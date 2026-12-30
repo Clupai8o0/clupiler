@@ -63,9 +63,15 @@ describe("title tab response status", () => {
     expect(
       doneTab.querySelector('[data-harness-status="done"]'),
     ).not.toBeNull();
-    expect(
-      doneTab.querySelector("svg")?.classList.contains("text-teal-400"),
-    ).toBe(true);
+    const mark = (id: string) =>
+      container.querySelector(
+        `[data-title-tab-id="${id}"] [data-harness-status]`,
+      )!;
+    expect(mark("done").querySelector("svg.text-teal-400")).not.toBeNull();
+    // The check sits beside the provider's mark, not in its place.
+    expect(mark("done").firstElementChild?.outerHTML).toBe(
+      mark("active").firstElementChild?.outerHTML,
+    );
     expect(
       doneTab.querySelector("button")?.getAttribute("aria-label"),
     ).toContain("Response complete");
@@ -123,6 +129,24 @@ describe("title tab response status", () => {
       (el) => el.textContent,
     );
     expect(marks).toEqual(["", "⠋", ""]);
+  });
+
+  it("shows a finished provider beside one still working", () => {
+    render([
+      tab("mixed", {
+        harnesses: ["codex", "claude"],
+        busyHarnesses: ["codex"],
+        doneHarnesses: ["claude"],
+      }),
+      tab("active"),
+    ]);
+
+    const [working, finished] = container.querySelectorAll(
+      '[data-title-tab-id="mixed"] [data-harness-status]',
+    );
+    expect(working!.textContent).toBe("⠋");
+    expect(working!.querySelector("svg.text-teal-400")).toBeNull();
+    expect(finished!.querySelector("svg.text-teal-400")).not.toBeNull();
   });
 });
 
