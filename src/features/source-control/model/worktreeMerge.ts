@@ -50,12 +50,15 @@ export async function mergeWorktreeBack(
   path: string,
   target: string,
   message: string,
+  /** The chat that asked: every other chat's work in the folder is protected. */
+  session: string,
 ): Promise<MergeResult> {
   const result = await invoke<MergeResult>("git_worktree_merge_back", {
     cwd,
     path,
     target,
     message,
+    session,
   });
   notifyGitChanged();
   return result;

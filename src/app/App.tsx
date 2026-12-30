@@ -10758,6 +10758,7 @@ function Workspace({
         session.worktreeCwd,
         session.mergeTarget,
         sessionDisplayTitle(session.title, session.harness),
+        sessionId,
       );
       if (result.status === "merged" || result.status === "nothing") {
         // The merge row unmounts with the worktree, so say it in the chat.

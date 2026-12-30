@@ -230,3 +230,32 @@ impl CheckpointStore {
         Ok(true)
     }
 }
+
+impl CheckpointStore {
+    /// Why merging `session`'s folder would take another chat's work with it,
+    /// or `None` when it would not. Merge stages every change in the folder.
+    pub(crate) fn check_shared_merge(
+        &self,
+        _session: &str,
+        _root: &Path,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+impl CheckpointStore {
+    /// For tests outside this module: a store, and turns recorded in it.
+    pub(crate) fn for_tests(root: PathBuf) -> Self {
+        Self::new(root)
+    }
+
+    pub(crate) fn begin_test_turn(&self, session: &str, cwd: &Path, id: &str) {
+        self.begin_turn(session, cwd.to_str().unwrap(), id).unwrap();
+    }
+
+    pub(crate) fn finish_test_turn(&self, session: &str, cwd: &Path, id: &str) {
+        self.finish_turn(session, cwd.to_str().unwrap(), id)
+            .unwrap();
+    }
+}

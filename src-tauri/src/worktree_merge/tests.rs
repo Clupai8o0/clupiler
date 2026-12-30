@@ -331,7 +331,8 @@ fn tidy_merge_keeps_the_branch_and_folder_until_safe_cleanup() {
             commit_file(&wt, "feature.txt", "feature\n", "feature");
         }
         let result =
-            merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| false, true).unwrap();
+            merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| false, &|_| Ok(None), true)
+                .unwrap();
         assert!(!result.removed);
         assert!(wt.exists());
         assert!(branch_exists(&repo.root, "mc/tidy"));
@@ -348,7 +349,8 @@ fn live_terminal_or_agent_keeps_merged_worktree_and_branch() {
             commit_file(&wt, "feature.txt", "feature\n", "feature");
         }
         let result =
-            merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| true, false).unwrap();
+            merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| true, &|_| Ok(None), false)
+                .unwrap();
         assert!(!result.removed);
         if ahead {
             assert_eq!(result.status, MergeOutcome::Merged);
@@ -420,6 +422,9 @@ fn ignored_case_alias_blocks_merge_on_case_insensitive_filesystem() {
 
 #[path = "existing_tests.rs"]
 mod existing_tests;
+
+#[path = "shared_tests.rs"]
+mod shared_tests;
 
 #[test]
 fn merge_back_keeps_ignored_private_files_but_removes_rebuildable_directories() {

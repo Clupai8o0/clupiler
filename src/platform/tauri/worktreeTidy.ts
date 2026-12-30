@@ -34,9 +34,9 @@ export async function restoreWorktree(cwd: string, path: string, branch: string,
 }
 
 /** A manual merge from Decide may commit work, but Tidy owns any later removal. */
-export async function mergeForTidy(cwd: string, path: string, target: string, message: string) {
+export async function mergeForTidy(cwd: string, path: string, target: string, message: string, session: string) {
   const result = await invoke<MergeResult>("git_worktree_merge_back", {
-    cwd, path, target, message, keepWorktree: true,
+    cwd, path, target, message, session, keepWorktree: true,
   });
   notifyGitChanged({ cwd });
   return result;
