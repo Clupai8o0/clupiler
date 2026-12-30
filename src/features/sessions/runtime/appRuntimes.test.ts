@@ -10,7 +10,7 @@ import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
 import {
   KILL_WAIT_MS,
-  adoptDirectQueue,
+  adoptWindowQueue,
   directTurnRunning,
   disposeRuntime,
   ensureRuntime,
@@ -657,10 +657,13 @@ describe("owningRuntime", () => {
 describe("a turn the window started itself", () => {
   // The first turn after a switch of agent starts before the chat has a
   // runtime. A runtime made while it runs would start a second turn over it.
-  it("is a busy chat with no runtime", () => {
+  it("is a busy chat with no runtime, or one whose follow-up is still on its way", () => {
     const session = claudeSession({ busy: true });
     expect(directTurnRunning(session)).toBe(true);
     expect(directTurnRunning({ ...session, busy: false })).toBe(false);
+    expect(
+      directTurnRunning({ ...session, busy: false, sendingQueuedMessageId: "a" }),
+    ).toBe(true);
     ensureRuntime(session, () => hooks().value);
     expect(directTurnRunning(session)).toBe(false);
   });
@@ -671,11 +674,11 @@ describe("a turn the window started itself", () => {
       queuedMessages: [message("a"), message("b")],
       queueStatus: "active",
     });
-    const runtime = adoptDirectQueue(session, () => h.value);
+    const runtime = adoptWindowQueue(session, () => h.value);
     await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0].request.id).toBe("a");
     expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["b"]);
-    expect(adoptDirectQueue(session, () => h.value)).toBe(runtime);
+    expect(adoptWindowQueue(session, () => h.value)).toBe(runtime);
     expect(h.turns).toHaveLength(1);
   });
 
@@ -686,11 +689,95 @@ describe("a turn the window started itself", () => {
       queuedMessages: [message("a")],
       queueStatus: "paused",
     };
-    const runtime = adoptDirectQueue(session, () => h.value);
+    const runtime = adoptWindowQueue(session, () => h.value);
     await Promise.resolve();
     expect(h.turns).toHaveLength(0);
-    expect(runtime.snapshot().queuePaused).toBe(true);
+    expect(userPaused(runtime.snapshot().holds)).toBe(true);
     expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
+  });
+
+  it("takes the window's queue over state an earlier runtime saved", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+    });
+    // Saved before the switch (a merge-back drops the runtime, not its state).
+    saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("a");
+    expect(runtime.snapshot().queue).toEqual([]);
+  });
+
+  it("does not send a row the user is editing", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "active",
+      editingQueuedMessageId: "b",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(runtime.snapshot().editingId).toBe("b");
+    h.turns[0].finish({ status: "completed" });
+    await runtimeIdle(runtime);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(1);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["b"]);
+  });
+
+  it("keeps a hold a handoff put on the window's queue", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+      queueHolds: [{ owner: "handoff", key: "k", ids: ["a"], seq: 1 }],
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    expect(runtime.snapshot().holds.map((hold) => [hold.owner, hold.key])).toEqual([
+      ["handoff", "k"],
+    ]);
+    runtime.dispatch({ type: "queue.release", owner: "handoff", key: "k" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+  });
+
+  it("lets a new message go first when its send made the runtime", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value, false);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    runtime.dispatch({ type: "send", message: message("new") });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("new");
+    h.turns[0].finish({ status: "completed" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1].request.id).toBe("a");
+  });
+
+  it("holds a queue a usage limit paused as the limit's, not as the user's pause", () => {
+    const h = hooks();
+    const limited = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "paused",
+      usageLimit: {},
+    });
+    const runtime = adoptWindowQueue(limited, () => h.value);
+    expect(userPaused(runtime.snapshot().holds)).toBe(false);
+    expect(runtime.snapshot().holds.map((hold) => hold.owner)).toEqual(["failure"]);
+
+    const paused = codexSession({
+      queuedMessages: [message("a")],
+      queueStatus: "paused",
+      usageLimit: { queueWasPaused: true },
+    });
+    expect(userPaused(adoptWindowQueue(paused, () => h.value).snapshot().holds)).toBe(true);
   });
 });
 

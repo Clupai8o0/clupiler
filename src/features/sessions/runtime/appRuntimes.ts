@@ -253,27 +253,58 @@ function registryChanged(): void {
 }
 
 /**
- * A turn the window started itself, before the chat had a runtime: the first
- * turn after a switch of agent or account. A runtime made while it runs would
+ * The window still runs this chat's turn itself: the first turn after a switch
+ * of agent or account starts before the chat has a runtime, and a follow-up
+ * the window sent into it may still be on its way. A runtime made now would
  * start a second turn over it and drop the rest of its reply, so until it ends
  * the window's own queue keeps the follow-ups.
  */
 export function directTurnRunning(session: Session): boolean {
-  return !!session.busy && !runtimes.has(session.id);
+  return (
+    !runtimes.has(session.id) && (!!session.busy || session.sendingQueuedMessageId !== undefined)
+  );
 }
 
 /**
- * Hands the follow-ups a direct turn left in the window's queue to the chat's
- * runtime, which sends them from here on. A paused queue stays paused.
+ * The chat's runtime, made from the queue the window kept while it ran the
+ * chat itself. Unlike a restart, that queue is live: it wins over state an
+ * earlier runtime saved, the row being edited stays locked, a handoff's hold
+ * stays, and the rest goes on by itself. `release` is false when the caller's
+ * own message is about to start a turn, which the queue then follows.
  */
-export function adoptDirectQueue(session: Session, hooks: () => AppTurnHooks): SessionRuntime {
+export function adoptWindowQueue(
+  session: Session,
+  hooks: () => AppTurnHooks,
+  release = true,
+): SessionRuntime {
   const existing = runtimes.get(session.id);
   if (existing) {
     return existing;
   }
+  const saved = loadRuntimeState(session.id);
+  const queue = session.queuedMessages ?? [];
+  if (
+    saved &&
+    (saved.queue.length !== queue.length || saved.queue.some((m, i) => m.id !== queue[i].id))
+  ) {
+    removeRuntimeState(session.id);
+  }
   const runtime = ensureRuntime(session, hooks);
-  // Nothing was cut off, so the queue goes on by itself, as after a reopen.
-  runtime.dispatch({ type: "queue.release", owner: "quit" });
+  const editing = session.editingQueuedMessageId;
+  if (editing !== undefined && runtime.snapshot().queue.some((m) => m.id === editing)) {
+    runtime.dispatch({ type: "queue.editing", id: editing });
+  }
+  for (const hold of session.queueHolds ?? []) {
+    if (
+      (hold.owner === "handoff" || hold.owner === "continue") &&
+      !runtime.snapshot().holds.some((h) => h.owner === hold.owner && h.key === hold.key)
+    ) {
+      runtime.dispatch({ type: "queue.hold", owner: hold.owner, key: hold.key });
+    }
+  }
+  if (release) {
+    runtime.dispatch({ type: "queue.release", owner: "quit" });
+  }
   return runtime;
 }
 
@@ -297,7 +328,13 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
-          holdReason: session.queueStatus !== "active" ? "paused" : undefined,
+          // A usage limit's own pause goes when the limit does; the user's stays.
+          holdReason:
+            session.queueStatus === "active"
+              ? undefined
+              : session.usageLimit && !session.usageLimit.queueWasPaused
+                ? "failed"
+                : "paused",
           // The session store already judged this queue's age.
           savedAt: Date.now(),
         }

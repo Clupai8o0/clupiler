@@ -813,7 +813,7 @@ import {
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
   disposeRuntime,
-  adoptDirectQueue,
+  adoptWindowQueue,
   directTurnRunning,
   ensureRuntime,
   loadRuntimeState,
@@ -8961,7 +8961,8 @@ function Workspace({
         usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
         !directTurnRunning(current)
       ) {
-        const runtime = ensureRuntime(current, runtimeHooks);
+        // A queue the window kept comes along and follows this message.
+        const runtime = adoptWindowQueue(current, runtimeHooks, false);
         const id = options?.appRequestId ?? crypto.randomUUID();
         runtimeSubmitOptions.current.set(id, options ?? {});
         runtimeStartAccepted.current.delete(id);
@@ -12026,7 +12027,22 @@ function Workspace({
         !runtimeFor(session.id) &&
         canDispatchQueuedHead(session)
       ) {
-        adoptDirectQueue(session, runtimeHooks);
+        const id = session.id;
+        // After this commit's later effects: a turn that stopped to ask for
+        // more effort is sent on first, and the follow-ups go behind it.
+        timers.push(
+          window.setTimeout(() => {
+            const latest = sessionsRef.current.find((entry) => entry.id === id);
+            if (
+              latest &&
+              runtimeEligible(latest) &&
+              !runtimeFor(id) &&
+              canDispatchQueuedHead(latest)
+            ) {
+              adoptWindowQueue(latest, runtimeHooks);
+            }
+          }, 0),
+        );
         continue;
       }
       if (
@@ -12187,7 +12203,7 @@ function Workspace({
       if (existing) return existing;
       // A direct turn's follow-ups stay in the window's queue until it ends.
       if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
-      return ensureRuntime(session, runtimeHooks);
+      return adoptWindowQueue(session, runtimeHooks);
     },
     [runtimeHooks],
   );
@@ -13975,6 +13991,11 @@ function Workspace({
         const refused = () => {
           continueRefused.current.add(id);
           setQueueDispatchVersion((value) => value + 1);
+          // On the runtime the follow-ups wait behind a restart's hold.
+          const runtime = runtimeFor(id);
+          if (runtime && runtime.snapshot().phase !== "interrupted") {
+            runtime.dispatch({ type: "queue.release", owner: "quit" });
+          }
         };
         if (workspaceNavigation.isSwitching(id)) {
           refused();
@@ -14616,7 +14637,12 @@ function Workspace({
       if (runtime.snapshot().phase !== "interrupted") {
         // No turn was cut off, so the saved follow-ups go on by themselves.
         // (After a cut-off turn they follow the Continue that picks it up.)
-        runtime.dispatch({ type: "queue.release", owner: "quit" });
+        // A turn the window ran itself left no saved state when a quit cut
+        // it off, only its note: its Continue goes first too, and its start
+        // (or its refusal) frees the follow-ups.
+        if (!(canAutoContinue(session) && isLiveHarness(session.harness))) {
+          runtime.dispatch({ type: "queue.release", owner: "quit" });
+        }
         continue;
       }
       // A normal quit already noted the cut-off turn; a crash or kill did not.
