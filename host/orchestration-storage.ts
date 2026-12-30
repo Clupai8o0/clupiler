@@ -73,7 +73,7 @@ const maybe = (value: unknown, check: (value: unknown) => boolean) => value === 
 const each = (values: unknown[], check: (value: unknown) => boolean) => values.every(check);
 const workspace = (value: unknown) =>
   record(value) && each([value.id, value.projectCwd, value.checkoutCwd, value.kind], text) && maybe(value.branch, text);
-const choice = (value: unknown) => record(value) && each([value.harness, value.model], text);
+const choice = (value: unknown) => record(value) && each([value.harness, value.model, value.name], text);
 const note = (value: unknown) => maybe(value, text);
 
 function isVerify(value: unknown): boolean {
