@@ -7,6 +7,12 @@ type Pending = {
 
 export type JsonRpcId = number | string;
 
+export class JsonRpcError extends Error {
+  constructor(message: string, readonly code?: number, readonly data?: unknown) {
+    super(message);
+  }
+}
+
 export type JsonRpcMessage = {
   jsonrpc?: string;
   id?: JsonRpcId;
@@ -62,13 +68,13 @@ export class JsonRpcClient {
     try {
       msg = JSON.parse(trimmed) as JsonRpcMessage;
     } catch {
-      console.debug(
-        `[${this.label} ${this.sessionId}] non-json`,
-        trimmed.slice(0, 200),
-      );
+      // Stray stdout can include credentials or an environment dump.
+      console.debug(`[${this.label} ${this.sessionId}] non-json`);
       return;
     }
-    this.handle(msg);
+    if (msg && typeof msg === "object") {
+      this.handle(msg);
+    }
   }
 
   close(error?: Error) {
@@ -199,8 +205,10 @@ export class JsonRpcClient {
       this.pending.delete(key);
       if (msg.error) {
         pending.reject(
-          new Error(
+          new JsonRpcError(
             msg.error.message || `${this.label} error ${msg.error.code ?? ""}`,
+            msg.error.code,
+            msg.error.data,
           ),
         );
         return;

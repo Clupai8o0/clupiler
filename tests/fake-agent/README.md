@@ -145,6 +145,20 @@ Use `agy acp` for ACP JSON-RPC; `agy` without a subcommand exits `1` with an err
   `used` from `[[fake:reply context=N]]` or `50000` and `size: 200000` +
   `stopReason: "end_turn"`), and `session/cancel` (`stopReason: "cancelled"`).
 
+## Added agents
+
+Use the absolute path to `bin/fake-any` as the approved command in a disposable
+folder. It runs `fake-any.mjs` with arguments only. By default it advertises
+models, reasoning, fast mode, planning, images, resume and load. Try `what are you`
+to see the current choices, `edit sample.txt` to request permission to write a
+file, or `recall` to read earlier messages from the working folder's `.fake-any/`.
+
+- `--without=models,modes,resume,load,images,config` disables any listed features.
+- `--old-models` uses the older model list. `--text-ids` uses text permission IDs.
+- `--signed-out` requires sign-in on startup. `--version=2` changes the protocol version.
+- `--silent` never answers. `--crash-mid-turn` exits during a reply.
+- `--slow-stop` sends a late update and waits seven seconds before confirming a stop.
+
 ## Run and verify
 
 ```sh
