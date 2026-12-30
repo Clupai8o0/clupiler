@@ -284,6 +284,38 @@ describe("MergeBackButton", () => {
   });
 
   it.each([
+    { sent: 1, text: "Asked. Merge again once the work is committed." },
+    { sent: 0, text: "That chat is busy or closed now." },
+  ])("waits for a slow send before saying $text", async ({ sent, text }) => {
+    invoke.mockResolvedValue(status({ dirty: true }));
+    let settle!: (count: number) => void;
+    const onAskChatsToCommit = vi.fn(
+      () => new Promise<number>((resolve) => (settle = resolve)),
+    );
+    await render({
+      onMergeBack: async () =>
+        result({
+          status: "blocked",
+          reason: "Cannot merge: files changed.",
+          askChats: ["b"],
+        }),
+      onAskChatsToCommit,
+    });
+    await act(async () => {
+      button("Merge into main")!.click();
+    });
+    const ask = () =>
+      container.querySelector<HTMLButtonElement>("[data-ask-chats-to-commit]");
+    act(() => ask()!.click());
+    expect(container.textContent).not.toContain("Asked.");
+    expect(ask()!.disabled).toBe(true);
+    act(() => ask()!.click());
+    expect(onAskChatsToCommit).toHaveBeenCalledTimes(1);
+    await act(async () => settle(sent));
+    expect(container.textContent).toContain(text);
+  });
+
+  it.each([
     { missing: "recipient", askChats: [], send: vi.fn() },
     { missing: "sender", askChats: ["b"], send: undefined },
   ])("hides the button without a $missing", async ({ askChats, send }) => {

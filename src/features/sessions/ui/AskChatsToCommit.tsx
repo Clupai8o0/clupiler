@@ -1,6 +1,9 @@
 import { useState } from "react";
 
-/** `onAsk` returns how many chats took the request; nothing counts as sent. */
+/**
+ * `onAsk` returns how many chats took the request, at once or once a slow
+ * send has answered. Nothing returned counts as sent.
+ */
 export function AskChatsToCommit({
   chatIds,
   onAsk,
@@ -8,11 +11,12 @@ export function AskChatsToCommit({
   className,
 }: {
   chatIds?: string[];
-  onAsk?: (chatIds: string[]) => number | void;
+  onAsk?: (chatIds: string[]) => number | void | Promise<number>;
   onAsked: () => void;
   className: string;
 }) {
   const [nobody, setNobody] = useState(false);
+  const [sending, setSending] = useState(false);
   if (!chatIds?.length || !onAsk) return null;
   if (nobody) {
     // The chat started a turn or closed after the refusal was shown.
@@ -29,11 +33,21 @@ export function AskChatsToCommit({
       type="button"
       data-ask-chats-to-commit
       className={className}
+      disabled={sending}
       onClick={() => {
-        if (onAsk(chatIds) === 0) {
-          setNobody(true);
+        const settle = (asked: number | void) => {
+          if (asked === 0) {
+            setNobody(true);
+          } else {
+            onAsked();
+          }
+        };
+        const asked = onAsk(chatIds);
+        if (asked instanceof Promise) {
+          setSending(true);
+          void asked.then(settle, () => settle(0));
         } else {
-          onAsked();
+          settle(asked);
         }
       }}
     >

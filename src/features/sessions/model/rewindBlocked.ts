@@ -46,6 +46,22 @@ export function commitRequest(action: "merge" | "rewind"): string {
   );
 }
 
+/**
+ * How many sends were accepted. A send can answer later, while its project
+ * syncs; one that fails then was not sent.
+ */
+export function countAccepted(
+  results: (boolean | Promise<boolean>)[],
+): number | Promise<number> {
+  const count = (settled: boolean[]) => settled.filter(Boolean).length;
+  if (results.every((result) => typeof result === "boolean")) {
+    return count(results as boolean[]);
+  }
+  return Promise.all(
+    results.map((result) => Promise.resolve(result).catch(() => false)),
+  ).then(count);
+}
+
 /** Replace the checkpoint store's trailing session IDs with current chat titles. */
 export function nameBlockingChats(
   text: string,

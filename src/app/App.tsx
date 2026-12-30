@@ -619,6 +619,7 @@ import {
   blockingChatIds,
   chatsToAsk,
   commitRequest,
+  countAccepted,
   nameBlockingChats,
   nameRewindBlockers,
 } from "../features/sessions/model/rewindBlocked";
@@ -10838,11 +10839,11 @@ function Workspace({
   const onAskChatsToCommit = useCallback(
     (action: "merge" | "rewind", chatIds: string[]) => {
       // A blocking chat may have closed or started a new turn since the refusal.
-      let asked = 0;
-      for (const id of getChatsToAsk(chatIds)) {
-        if (submitSession(id, commitRequest(action)) !== false) asked += 1;
-      }
-      return asked;
+      return countAccepted(
+        getChatsToAsk(chatIds).map((id) =>
+          submitSession(id, commitRequest(action)),
+        ),
+      );
     },
     [getChatsToAsk, submitSession],
   );

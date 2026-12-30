@@ -272,6 +272,9 @@ fn committed_work_does_not_block_when_the_file_is_edited_again_later() {
     // even though the latest commit no longer matches what they wrote.
     let s = Shared::new();
     s.turn("other", "theirs", &[("a.txt", "their work\n")]);
+    // A commit only counts once the clock shows it came after the turn began,
+    // and commit times are whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     s.commit_all("their work");
     s.turn("mine", "one", &[("a.txt", "their work\nmine\n")]);
     s.commit_all("mine on top");

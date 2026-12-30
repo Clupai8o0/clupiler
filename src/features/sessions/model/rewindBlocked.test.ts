@@ -4,6 +4,7 @@ import {
   blockingChatIds,
   chatsToAsk,
   commitRequest,
+  countAccepted,
   nameBlockingChats,
   nameRewindBlockers,
 } from "./rewindBlocked";
@@ -146,5 +147,23 @@ describe("nameRewindBlockers", () => {
     expect(
       nameRewindBlockers("odd [chats:s1] text", titleOf).message,
     ).toBe("odd [chats:s1] text");
+  });
+});
+
+describe("countAccepted", () => {
+  it("counts at once when every answer is already known", () => {
+    expect(countAccepted([true, false, true])).toBe(2);
+    expect(countAccepted([])).toBe(0);
+  });
+
+  it("waits for a slow answer, and a failed send counts as not sent", async () => {
+    const counted = countAccepted([
+      true,
+      Promise.resolve(false),
+      Promise.resolve(true),
+      Promise.reject(new Error("offline")),
+    ]);
+    expect(counted).toBeInstanceOf(Promise);
+    expect(await counted).toBe(2);
   });
 });

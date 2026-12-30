@@ -445,7 +445,7 @@ it("rechecks blocking chats before sending a commit request to another tab", asy
     const result = await onMergeBack!(mine.id);
     expect(result.askChats).toEqual([b.id, c.id]);
     expect(result.reason).toContain('Working here: "Edit file B", "Edit file C".');
-    let asked: number | void = undefined;
+    let asked: number | Promise<number> | undefined;
     await act(async () => {
       asked = onAskChatsToCommit!("rewind", [b.id]);
     });

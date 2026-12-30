@@ -4,7 +4,7 @@ import { AskChatsToCommit } from "./AskChatsToCommit";
 
 export type RewindCommitActions = {
   getChatsToAsk?: (chatIds: string[]) => string[];
-  onAskChatsToCommit?: (chatIds: string[]) => number | void;
+  onAskChatsToCommit?: (chatIds: string[]) => number | void | Promise<number>;
 };
 
 export function RewindFailure({

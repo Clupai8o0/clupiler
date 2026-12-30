@@ -117,7 +117,8 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bo
     // Each commit prints its time, then raw headers. With renames off, each
     // header is followed by exactly one path. A pathspec also matches
     // children if this used to be a directory. Commit times are whole
-    // seconds, so a commit in the second the turn began counts.
+    // seconds, so a commit in the second the turn began may have come first
+    // and does not count.
     let mut recent = false;
     let mut records = raw.split(|b| *b == 0);
     while let Some(record) = records.next() {
@@ -126,7 +127,7 @@ fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> bo
             let seconds = std::str::from_utf8(record)
                 .ok()
                 .and_then(|text| text.parse::<u64>().ok());
-            recent = seconds.is_some_and(|seconds| seconds >= started_at / 1000);
+            recent = seconds.is_some_and(|seconds| seconds.saturating_mul(1000) > started_at);
             continue;
         }
         let name = records.next();

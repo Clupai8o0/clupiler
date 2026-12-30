@@ -42,6 +42,8 @@ fn a_commit_of_just_the_contents_does_not_settle_the_executable_bit() {
         .unwrap();
     assert!(reason.contains("(run.sh)"), "{reason}");
 
+    // Commit times are whole seconds: only a later second is surely later.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     run_git(&f.repo, &["commit", "-am", "make executable"]).unwrap();
     f.write("run.sh", "#!/bin/sh\necho next\n");
     run_git(&f.repo, &["commit", "-am", "next version"]).unwrap();
@@ -73,6 +75,8 @@ fn an_earlier_commit_does_not_settle_the_same_contents_written_again_later() {
     assert!(reason.contains("(b.txt)"), "{reason}");
 
     // Committing it now does settle it, whatever is written afterwards.
+    // Commit times are whole seconds: only a later second is surely later.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     run_git(&f.repo, &["commit", "-am", "theirs again"]).unwrap();
     f.write("b.txt", "replaced once more\n");
     run_git(&f.repo, &["commit", "-am", "replaced once more"]).unwrap();
@@ -153,6 +157,42 @@ fn rewritten_history_does_not_settle_work_written_before_the_rewrite() {
     let add = text(&["commit-tree", "HEAD~1^{tree}", "-p", "HEAD~2", "-m", "add"]);
     let replace = text(&["commit-tree", "HEAD^{tree}", "-p", &add, "-m", "replace"]);
     run_git(&f.repo, &["update-ref", "HEAD", &replace]).unwrap();
+
+    let reason = f
+        .store
+        .check_shared_merge("mine", &f.repo)
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("(b.txt)"), "{reason}");
+}
+
+#[test]
+fn a_commit_in_the_second_the_turn_began_does_not_settle_it() {
+    let f = Fixture::new();
+    run_git(&f.repo, &["checkout", "-b", "up"]).unwrap();
+    f.write("b.txt", "theirs\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "add"]).unwrap();
+    let added = String::from_utf8(run_git(&f.repo, &["log", "-1", "--format=%ct"]).unwrap())
+        .unwrap()
+        .trim()
+        .parse::<u64>()
+        .unwrap();
+    run_git(&f.repo, &["rm", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "drop"]).unwrap();
+    run_git(&f.repo, &["checkout", "-"]).unwrap();
+
+    f.store.begin_turn("other", f.cwd(), "one").unwrap();
+    f.write("b.txt", "theirs\n");
+    f.store.finish_turn("other", f.cwd(), "one").unwrap();
+    // Commit times are whole seconds, so a turn that began later in that
+    // second cannot tell the commit came first.
+    let path = f.dir.join("checkpoints/other/turns/one.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["turn"]["startedAt"] = (added * 1000 + 999).into();
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    run_git(&f.repo, &["merge", "up"]).unwrap();
 
     let reason = f
         .store
