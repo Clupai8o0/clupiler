@@ -1,6 +1,6 @@
-//! Protect finished turns in overlapping folders, including edits made by shell tools.
+//! Protect what other chats did in an overlapping folder, including edits made by shell tools.
 use super::*;
-use crate::checkpoint::turn::{git_paths, review_comparison_path};
+use crate::checkpoint::turn::review_comparison_path;
 
 pub(super) enum Boundary<'a> {
     Turn(&'a RecordedTurn),
@@ -48,7 +48,18 @@ fn relative_to(root: &Path, cwd: &Path, path: &str) -> Option<String> {
 }
 
 impl CheckpointStore {
-    /// Even a committed change, or one the restore keeps, must pin the branch.
+    /// Refuse a restore that would overwrite a file another chat's turn changed
+    /// here since the boundary, unless that change is committed, already gone,
+    /// or kept by the restore.
+    ///
+    /// A recording holds everything that changed in the folder while its turn
+    /// ran, so two chats working at once cannot be told apart: a file either of
+    /// them may have written counts as the other's. Edit reports do not settle
+    /// it, because shell commands write files without reporting.
+    ///
+    /// Returns whether any other chat worked here since the boundary. If so the
+    /// caller must leave the branch tip and the staging area alone: a turn that
+    /// only committed or only staged shows no file change to check.
     pub(super) fn check_shared_rewind(
         &self,
         session: &str,
@@ -73,13 +84,12 @@ impl CheckpointStore {
             }
             for saved in recent_turns(&entry.path(), since)? {
                 let cwd = review_comparison_path(Path::new(&saved.cwd));
-                let turn = saved.turn;
-                if turn.error.is_none()
-                    && turn.before.is_some()
-                    && turn.after.is_some()
-                    && (cwd.starts_with(&root) || root.starts_with(&cwd))
-                {
-                    others.push((entry.file_name().to_string_lossy().into_owned(), cwd, turn));
+                if cwd.starts_with(&root) || root.starts_with(&cwd) {
+                    others.push((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        cwd,
+                        saved.turn,
+                    ));
                 }
             }
         }
@@ -87,91 +97,44 @@ impl CheckpointStore {
             return Ok(false);
         }
 
-        let mut mine = HashSet::new();
-        if others.iter().any(|(_, _, turn)| turn.shared) {
-            if let Boundary::Turn(turn) = boundary {
-                mine.extend(turn.edited.iter().cloned());
-            }
-            let mut latest: Option<RecordedTurn> = None;
-            for saved in recent_turns(&self.session_dir(session), since)? {
-                let cwd = review_comparison_path(Path::new(&saved.cwd));
-                mine.extend(
-                    saved
-                        .turn
-                        .edited
-                        .iter()
-                        .filter_map(|p| relative_to(&root, &cwd, p)),
-                );
-                if latest
-                    .as_ref()
-                    .is_none_or(|turn| turn.finished_at <= saved.turn.finished_at)
-                {
-                    latest = Some(saved.turn);
-                }
-            }
-            // This chat's report only clears a file that is still as its last
-            // turn left it. A later write may be another chat's shell edit.
-            // When that cannot be checked, clear nothing: refusing is the safe side.
-            let later = latest.and_then(|turn| turn.after).and_then(|after| {
-                git_paths(
-                    &root,
-                    &[
-                        "diff-tree",
-                        "-r",
-                        "-z",
-                        "--no-renames",
-                        "--name-only",
-                        "--relative",
-                        &after,
-                        current,
-                        "--",
-                        ".",
-                    ],
-                )
-                .ok()
-            });
-            match later {
-                Some(later) => mine.retain(|path| !later.contains(path)),
-                None => mine.clear(),
-            }
-        }
-
-        // Compare modes and object IDs (including absence) from the two
-        // recorded diffs. No extra Git command per file or per after tree.
+        // Every path the restore would change: how it is now, and how it would be.
         let mut at_risk: BTreeMap<_, _> = tree_changes(&root, current, target, false)?
             .into_iter()
-            .map(|change| (change.relative, change.after))
+            .map(|change| (change.relative, (change.before, change.after)))
             .collect();
+        // Committed work is safe: the branch keeps it whatever the folder holds.
+        let mut committed = BTreeMap::new();
         if let Some(head) = head {
-            let dirty = git_paths(
-                &root,
-                &[
-                    "diff-tree",
-                    "-r",
-                    "-z",
-                    "--no-renames",
-                    "--name-only",
-                    "--relative",
-                    current,
-                    head,
-                    "--",
-                    ".",
-                ],
-            )?;
-            at_risk.retain(|path, _| dirty.contains(path));
+            committed = tree_changes(&root, current, head, false)?
+                .into_iter()
+                .map(|change| (change.relative, change.after))
+                .collect();
+            at_risk.retain(|path, _| committed.contains_key(path));
         }
-        let mut shared = false;
-        let mut files = BTreeSet::new();
-        let mut chats = BTreeSet::new();
+        if at_risk.is_empty() {
+            return Ok(true);
+        }
+
+        // What each chat did to each path over the whole period: how the path
+        // was before its first change and how its last change left it. A chat
+        // that moved its work away again leaves the path as it found it.
+        others.sort_by(|(a, _, x), (b, _, y)| {
+            (a, x.started_at, x.finished_at).cmp(&(b, y.started_at, y.finished_at))
+        });
+        let mut theirs: BTreeMap<(String, String), (Option<Blob>, Option<Blob>)> = BTreeMap::new();
+        let mut unknown = BTreeSet::new();
         for (id, cwd, turn) in others {
+            let Some(before) = turn.before.as_deref() else {
+                // Nothing was recorded, so any file could be this turn's work.
+                unknown.insert(id);
+                continue;
+            };
+            // Without a closing snapshot, everything since the turn began may
+            // be its work.
+            let after = turn.after.as_deref().unwrap_or(current);
             // A deletion may have removed a nested chat's entire folder.
             // Its snapshots are still readable from the containing checkout.
             let base = if cwd.is_dir() { &cwd } else { &root };
-            // Only the paths and blobs matter here, so skip the line counts.
-            let (Some(before), Some(after)) = (turn.before.as_deref(), turn.after.as_deref())
-            else {
-                continue;
-            };
             let changed = match tree_changes(base, before, after, false) {
                 Ok(changed) => changed,
                 // The folder is gone and so are its snapshots (it was its own
@@ -180,25 +143,39 @@ impl CheckpointStore {
                 Err(e) => return Err(e),
             };
             for change in changed {
+                // Outside its own folder a snapshot only follows the branch.
+                if !base.join(&change.relative).starts_with(&cwd) {
+                    continue;
+                }
                 let Some(path) = relative_to(&root, base, &change.relative) else {
                     continue;
                 };
-                let Some(theirs) = relative_to(&cwd, base, &change.relative) else {
-                    continue;
-                };
-                shared = true;
-                if at_risk.is_empty() {
-                    return Ok(true);
-                }
-                if at_risk
-                    .get(&path)
-                    .is_some_and(|target| *target != change.after)
-                    && (!turn.shared || turn.edited.contains(&theirs) || !mine.contains(&path))
-                {
-                    files.insert(path);
-                    chats.insert(id.clone());
+                match theirs.entry((id.clone(), path)) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert((change.before, change.after));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().1 = change.after;
+                    }
                 }
             }
+        }
+
+        let mut files = BTreeSet::new();
+        let mut chats = BTreeSet::new();
+        for ((id, path), (before, after)) in &theirs {
+            let Some((now, wanted)) = at_risk.get(path) else {
+                continue;
+            };
+            if wanted == after || now == before || committed.get(path) == Some(after) {
+                continue;
+            }
+            files.insert(path.clone());
+            chats.insert(id.clone());
+        }
+        if !unknown.is_empty() {
+            files.extend(at_risk.keys().cloned());
+            chats.extend(unknown);
         }
         if let Some(first) = files.first() {
             let more = match files.len() - 1 {
@@ -207,9 +184,9 @@ impl CheckpointStore {
             };
             let ids = chats.into_iter().collect::<Vec<_>>().join(",");
             return Err(format!(
-                "Cannot {action}: another chat changed files in this folder after this point ({first}{more}). Commit or move its changes first. [chats:{ids}]"
+                "Cannot {action}: files in this folder changed while another chat was working here ({first}{more}). Commit or move those changes first. [chats:{ids}]"
             ));
         }
-        Ok(shared)
+        Ok(true)
     }
 }

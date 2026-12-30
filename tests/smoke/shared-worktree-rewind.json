@@ -52,7 +52,7 @@
       "name": "shared-rewind-refusal",
       "action": { "do": "click", "selector": "[data-rewind-confirm] button[data-confirm]" },
       "in": "[data-rewind-confirm] [role=\"alert\"]",
-      "text": "Cannot rewind: another chat changed files in this folder after this point (b.txt). Commit or move its changes first. Changed by: \"codex · Edit file B\".",
+      "text": "Cannot rewind: files in this folder changed while another chat was working here (b.txt). Commit or move those changes first. Working here: \"Edit file B\".",
       "timeout": 300
     },
     { "do": "snapshot", "name": "04-refusal-names-second-chat" },

@@ -182,20 +182,23 @@ fn rewind_undo_refuses_when_another_chat_changed_files_after_the_rewind() {
 }
 
 #[test]
-fn overlapping_turns_block_only_for_files_the_other_chat_may_have_written() {
+fn turns_that_ran_at_once_cannot_be_told_apart_so_rewind_refuses() {
     // Both turns ran at once, so each recording holds both chats' writes.
-    // Edit events say who wrote what.
+    // This chat reported writing a.txt, then the other chat changed it with a
+    // shell command (which reports nothing) before this chat's turn finished.
     let f = Fixture::new();
     f.store.begin_turn("mine", f.cwd(), "one").unwrap();
     f.store.begin_turn("other", f.cwd(), "theirs").unwrap();
     f.write("a.txt", "my turn\n");
     f.store.capture("mine", f.cwd(), &["a.txt".into()]).unwrap();
+    f.write("a.txt", "my turn\ntheir shell edit\n");
     f.store.finish_turn("mine", f.cwd(), "one").unwrap();
     f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
-    // Only this chat reported writing a.txt: it may rewind its own file.
-    f.store.rewind("mine", f.cwd(), "one", false).unwrap();
-    assert_eq!(read(&f, "a.txt"), "original\n");
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+    assert_refused_for(&error, "other");
+    assert_eq!(read(&f, "a.txt"), "my turn\ntheir shell edit\n");
 
+    // Each chat reported its own file.
     let f = Fixture::new();
     f.store.begin_turn("mine", f.cwd(), "one").unwrap();
     f.store.begin_turn("other", f.cwd(), "theirs").unwrap();
@@ -211,7 +214,7 @@ fn overlapping_turns_block_only_for_files_the_other_chat_may_have_written() {
     assert_refused_for(&error, "other");
     assert_eq!(read(&f, "b.txt"), "their turn\n");
 
-    // Nobody reported the write (a shell edit): it could be the other chat's.
+    // Nobody reported the write.
     let f = Fixture::new();
     f.store.begin_turn("mine", f.cwd(), "one").unwrap();
     f.store.begin_turn("other", f.cwd(), "theirs").unwrap();
@@ -221,6 +224,115 @@ fn overlapping_turns_block_only_for_files_the_other_chat_may_have_written() {
     let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "other");
     assert_eq!(read(&f, "a.txt"), "written by a shell command\n");
+
+    // Committing settles it, as the message says.
+    run_git(&f.repo, &["commit", "-am", "keep it"]).unwrap();
+    f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    assert_eq!(read(&f, "a.txt"), "original\n");
+}
+
+#[test]
+fn a_turn_whose_recording_failed_still_blocks() {
+    let break_recording = |f: &Fixture, fields: &[&str]| {
+        let path = f.dir.join("checkpoints/other/turns/theirs.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for field in fields {
+            saved["turn"][field] = serde_json::Value::Null;
+        }
+        saved["turn"]["error"] = "the snapshot failed".into();
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    };
+
+    // The closing snapshot failed: everything since the turn began may be its work.
+    let f = Fixture::new();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    turn(&f, "other", "theirs", &[("b.txt", "their new file\n")]);
+    break_recording(&f, &["after"]);
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+    assert_refused_for(&error, "other");
+    assert_eq!(read(&f, "b.txt"), "their new file\n");
+    assert_no_undo_points(&f, "mine");
+
+    // Nothing was recorded at all.
+    let f = Fixture::new();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    turn(&f, "other", "theirs", &[("b.txt", "their new file\n")]);
+    break_recording(&f, &["before", "after"]);
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+    assert_refused_for(&error, "other");
+    assert_eq!(read(&f, "b.txt"), "their new file\n");
+}
+
+#[test]
+fn a_turn_that_only_committed_still_keeps_its_commit() {
+    let f = Fixture::new();
+    run_git(&f.repo, &["checkout", "-b", "mc/shared"]).unwrap();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    // The other chat changes no file: it commits what is already there.
+    f.store.begin_turn("other", f.cwd(), "theirs").unwrap();
+    run_git(&f.repo, &["commit", "-am", "their commit"]).unwrap();
+    f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
+    let head = run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap();
+
+    let result = f.store.rewind("mine", f.cwd(), "one", true).unwrap();
+    assert!(!result.head_moved);
+    assert_eq!(run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(read(&f, "a.txt"), "original\n");
+    assert_eq!(
+        run_git(&f.repo, &["show", "HEAD:a.txt"]).unwrap(),
+        b"my turn\n"
+    );
+}
+
+#[test]
+fn rewind_undo_keeps_what_another_chat_staged_since() {
+    let f = Fixture::new();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    let undo = f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    // Staged, then taken out of the folder again: no snapshot shows it.
+    f.store.begin_turn("other", f.cwd(), "theirs").unwrap();
+    f.write("b.txt", "staged only\n");
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    std::fs::remove_file(f.repo.join("b.txt")).unwrap();
+    f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
+
+    f.store.rewind_undo("mine", f.cwd(), &undo.undo_id).unwrap();
+    assert_eq!(read(&f, "a.txt"), "my turn\n");
+    assert_eq!(
+        run_git(&f.repo, &["show", ":b.txt"]).unwrap(),
+        b"staged only\n"
+    );
+}
+
+#[test]
+fn committed_work_does_not_block_when_the_file_is_edited_again() {
+    let f = Fixture::new();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    turn(&f, "other", "theirs", &[("b.txt", "their file\n")]);
+    run_git(&f.repo, &["add", "b.txt"]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "their work"]).unwrap();
+    turn(&f, "mine", "two", &[("b.txt", "their file\nmine on top\n")]);
+
+    f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    assert_eq!(read(&f, "a.txt"), "original\n");
+    assert_eq!(
+        run_git(&f.repo, &["show", "HEAD:b.txt"]).unwrap(),
+        b"their file\n"
+    );
+}
+
+#[test]
+fn work_another_chat_moved_away_again_does_not_block() {
+    let f = Fixture::new();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    turn(&f, "other", "t1", &[("a.txt", "my turn\ntheir line\n")]);
+    assert!(f.store.rewind("mine", f.cwd(), "one", false).is_err());
+    // The other chat takes its change elsewhere and puts the file back.
+    turn(&f, "other", "t2", &[("a.txt", "my turn\n")]);
+
+    f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    assert_eq!(read(&f, "a.txt"), "original\n");
 }
 
 #[test]
@@ -241,6 +353,34 @@ fn an_edit_report_does_not_clear_a_file_another_chat_wrote_to_later() {
     let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "bee,cee");
     assert_eq!(read(&f, "a.txt"), "my turn\nshell edit by another chat\n");
+}
+
+#[test]
+fn listing_history_does_not_make_an_old_turn_look_recent() {
+    // Turns saved by older versions have no times inside, only the file's own.
+    let f = Fixture::new();
+    turn(&f, "other", "old", &[("b.txt", "their old work\n")]);
+    f.write("b.txt", "replaced since\n");
+    let path = f.dir.join("checkpoints/other/turns/old.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["turn"]["startedAt"] = serde_json::Value::Null;
+    saved["turn"]["finishedAt"] = serde_json::Value::Null;
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+
+    turn(&f, "mine", "one", &[("b.txt", "my turn\n")]);
+    // Opening the other chat's history saves its counts into the old file.
+    f.store.turns("other").unwrap();
+
+    f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    assert_eq!(read(&f, "b.txt"), "replaced since\n");
 }
 
 #[test]

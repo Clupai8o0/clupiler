@@ -608,7 +608,7 @@ fn resolved_turn_paths(
         .collect())
 }
 
-pub(super) fn git_paths(root: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
+fn git_paths(root: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
     run_git(root, args)?
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())

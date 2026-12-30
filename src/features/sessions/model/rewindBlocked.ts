@@ -23,6 +23,6 @@ export function nameRewindBlockers(
     names.push("a chat that is no longer open");
   }
   return new Error(
-    `${original.message.slice(0, marker.index)}Changed by: ${names.join(", ")}.`,
+    `${original.message.slice(0, marker.index)}Working here: ${names.join(", ")}.`,
   );
 }

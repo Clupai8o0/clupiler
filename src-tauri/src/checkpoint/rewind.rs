@@ -206,7 +206,9 @@ impl CheckpointStore {
             root,
             &plan,
             head.filter(|_| head_moved),
-            restore_index,
+            // Another chat may have staged work since. Leave the staging area
+            // to it: the files still go back, they just show as unstaged.
+            restore_index.filter(|_| !shared),
             &mut touched,
         ) {
             return Err(match rollback.restore(root, &point, &touched) {

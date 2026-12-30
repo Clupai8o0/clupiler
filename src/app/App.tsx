@@ -10644,9 +10644,10 @@ function Workspace({
           ownWorktree,
         );
       } catch (error) {
-        throw nameRewindBlockers(error, (id) =>
-          sessionsRef.current.find((entry) => entry.id === id)?.title,
-        );
+        throw nameRewindBlockers(error, (id) => {
+          const other = sessionsRef.current.find((entry) => entry.id === id);
+          return other && sessionDisplayTitle(other.title, other.harness);
+        });
       }
       pendingRewindNotes.current.set(sessionId, messageNumber);
       setSessions((prev) =>
@@ -10676,9 +10677,10 @@ function Workspace({
     try {
       await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
     } catch (error) {
-      throw nameRewindBlockers(error, (id) =>
-        sessionsRef.current.find((entry) => entry.id === id)?.title,
-      );
+      throw nameRewindBlockers(error, (id) => {
+        const other = sessionsRef.current.find((entry) => entry.id === id);
+        return other && sessionDisplayTitle(other.title, other.harness);
+      });
     }
     // Undone before the agent heard of it: nothing to tell it.
     pendingRewindNotes.current.delete(sessionId);

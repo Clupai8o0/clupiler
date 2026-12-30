@@ -77,7 +77,7 @@ impl CheckpointStore {
         });
         recorded
             .into_iter()
-            .map(|(mut saved, _, path)| {
+            .map(|(mut saved, modified, path)| {
                 let finished = saved.turn.before.is_some() && saved.turn.after.is_some();
                 // A merged chat's worktree is gone: its turns stay listed (with
                 // cached counts) but can't be read or rewound any more.
@@ -98,6 +98,13 @@ impl CheckpointStore {
                             if let Err(error) = write_json(&path, &saved) {
                                 eprintln!("checkpoint: could not cache turn stats: {error}");
                             }
+                            // Keep the file's time. For an old turn with no saved
+                            // finish time it is the only record of when it ran,
+                            // and a shared-folder rewind reads it.
+                            let _ = std::fs::File::options()
+                                .write(true)
+                                .open(&path)
+                                .and_then(|file| file.set_modified(modified));
                         }
                         stats
                     }

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { nameRewindBlockers } from "./rewindBlocked";
 
 const refusal =
-  "Cannot rewind: another chat changed files in this folder after this point (b.txt). " +
-  "Commit or move its changes first. [chats:s1,s2]";
+  "Cannot rewind: files in this folder changed while another chat was working here (b.txt). " +
+  "Commit or move those changes first. [chats:s1,s2]";
 
 const titles: Record<string, string> = { s1: "Fix login", s2: "Tidy tests" };
 const titleOf = (id: string) => titles[id];
@@ -13,14 +13,14 @@ describe("nameRewindBlockers", () => {
     const error = nameRewindBlockers(new Error(refusal), titleOf);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toBe(
-      "Cannot rewind: another chat changed files in this folder after this point (b.txt). " +
-        'Commit or move its changes first. Changed by: "Fix login", "Tidy tests".',
+      "Cannot rewind: files in this folder changed while another chat was working here (b.txt). " +
+        'Commit or move those changes first. Working here: "Fix login", "Tidy tests".',
     );
   });
 
   it("accepts the plain string a Tauri command rejects with", () => {
     expect(nameRewindBlockers(refusal, titleOf).message).toContain(
-      'Changed by: "Fix login", "Tidy tests".',
+      'Working here: "Fix login", "Tidy tests".',
     );
   });
 
@@ -30,7 +30,7 @@ describe("nameRewindBlockers", () => {
       titleOf,
     ).message;
     expect(message).toContain(
-      'Changed by: "Tidy tests", a chat that is no longer open.',
+      'Working here: "Tidy tests", a chat that is no longer open.',
     );
     expect(message).not.toContain("[chats:");
   });
@@ -40,7 +40,7 @@ describe("nameRewindBlockers", () => {
       refusal.replace("s1,s2", "s3"),
       (id) => (id === "s3" ? "  " : undefined),
     ).message;
-    expect(message).toContain('Changed by: "Untitled chat".');
+    expect(message).toContain('Working here: "Untitled chat".');
     expect(message).not.toContain("s3");
   });
 
