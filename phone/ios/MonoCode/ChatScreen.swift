@@ -192,7 +192,9 @@ private struct ChatBar: ViewModifier {
         // A machine that went off in the middle of a turn never says that the turn ended.
         let away = state.link is LinkOffline || project?.machine?.online == false
         let title = header.session == nil ? (state.screen as? ScreenChat)?.title : nil
-        content.pageBar(title: title.map { DisplayNames.sessionTitle($0, harness: "") } ?? header.title,
+        content.pageBar(title: title.map {
+            DisplayNames.sessionTitle($0, harness: "", agents: state.model.host.value?.agents ?? [])
+        } ?? header.title,
                         subtitle: place.joined(separator: " · "), running: header.working && !away,
                         depth: state.chatDepth) {
             ChatFilesButton(shelf: shelf)
@@ -292,7 +294,8 @@ private struct ChatComposer: View {
         // One box: what runs and what waits sit behind the field, on the same edges as its buttons.
         VStack(spacing: 0) {
             WaitingTray(queue: state.queue, background: state.background,
-                        online: closed == nil && app.link is LinkOnline, available: available, act: state.actOnQueue)
+                        online: closed == nil && app.link is LinkOnline, available: available,
+                        agents: state.agents, act: state.actOnQueue)
                 .task { await state.watchQueue() }
                 .task { await state.watchQueueEdits() }
             Composer(state: state, closed: closed)
@@ -439,7 +442,8 @@ private final class ChatState: ObservableObject {
             feed.receive(session)
             shelf.receive(session)
             let harness = session?.meta.harness ?? ""
-            let title = DisplayNames.sessionTitle(session?.meta.title ?? chat.title, harness: harness)
+            let agents = model.host.value?.agents ?? []
+            let title = DisplayNames.sessionTitle(session?.meta.title ?? chat.title, harness: harness, agents: agents)
             let modelName = session.map {
                 DisplayNames.modelName(model: model, projectId: chat.projectId,
                                        harness: $0.meta.harness, modelId: $0.meta.model)
@@ -448,7 +452,8 @@ private final class ChatState: ObservableObject {
             if header.title != title { header.title = title }
             if header.working != working { header.working = working }
             if header.session != session?.meta { header.session = session?.meta }
-            composer.update(session: session?.meta, modelName: modelName, working: working, runID: session?.runId)
+            composer.update(session: session?.meta, modelName: modelName, working: working, runID: session?.runId,
+                            agents: agents)
             question.update(prompt: session?.meta.pendingQuestion, runID: session?.runId)
         }
     }

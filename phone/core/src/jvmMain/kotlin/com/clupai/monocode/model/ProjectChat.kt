@@ -13,5 +13,6 @@ fun PhoneModel.projectChat(project: FeedProject, summary: SessionSummary): FeedC
     )
     return FeedChat(project.machineId, project.machine, project.project, row, finished = false,
         offline = project.offline, answering = false,
-        canChange = this is FakePhoneModel || this is RealPhoneModel && canChange(project.machineId))
+        canChange = this is FakePhoneModel || this is RealPhoneModel && canChange(project.machineId),
+        agents = project.agents)
 }

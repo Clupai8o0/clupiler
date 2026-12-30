@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.RunningJob
 import com.clupai.monocode.core.runningLabel
 import com.clupai.monocode.ui.Type.medium
@@ -38,7 +39,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RunningLine(jobs: List<RunningJob>)
+internal fun RunningLine(jobs: List<RunningJob>, agents: List<HostAgent> = emptyList())
 {
     // The chat removes this slot at zero, dismissing its sheet and cancelling its clock.
     var open by remember { mutableStateOf(false) }
@@ -62,13 +63,13 @@ internal fun RunningLine(jobs: List<RunningJob>)
                     style = Type.Title2.copy(fontWeight = FontWeight.Bold))
                 CloseButton({ open = false })
             }
-            RunningRows(jobs)
+            RunningRows(jobs, agents)
         }
     }
 }
 
 @Composable
-private fun RunningRows(jobs: List<RunningJob>)
+private fun RunningRows(jobs: List<RunningJob>, agents: List<HostAgent> = emptyList())
 {
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -88,7 +89,7 @@ private fun RunningRows(jobs: List<RunningJob>)
             ) {
                 val harness = job.harness
                 if (harness != null) {
-                    HarnessIcon(harness, 20.dp)
+                    HarnessIcon(harness, 20.dp, agents = agents)
                 } else {
                     val icon = if (job.kind == "shell") R.drawable.ic_terminal else R.drawable.ic_tool
                     Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(20.dp), tint = Mono.TextMuted)

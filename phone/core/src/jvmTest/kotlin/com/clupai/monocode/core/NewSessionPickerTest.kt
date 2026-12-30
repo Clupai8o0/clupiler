@@ -89,6 +89,28 @@ class NewSessionPickerTest
         assertEquals(emptyList<String>(), NewSessionPicker.harnesses(providers, ModelCatalog(errors = liveCatalog.errors)))
     }
 
+    @Test fun addedAgentsJoinOfferedHarnessesOnlyWhenTheHostListsThemAndTheyHaveModels()
+    {
+        val addedModel = HostModel("acp-kimi-code:m1", "acp-kimi-code", "Kimi Code")
+        val catalog = liveCatalog.copy(models = liveCatalog.models + ("acp-kimi-code" to listOf(addedModel)))
+        val agents = listOf(HostAgent("acp-kimi-code", "Kimi Code"), HostAgent("acp-no-models", "No Models"))
+        assertEquals(
+            listOf("claude", "codex", "grok", "acp-kimi-code"),
+            NewSessionPicker.harnesses(providers, catalog, agents),
+        )
+        assertEquals(
+            listOf("claude", "codex", "grok"),
+            NewSessionPicker.harnesses(providers, catalog),
+        )
+        assertEquals(
+            listOf("claude", "codex", "grok", "acp-kimi-code"),
+            NewSessionPicker.harnesses(providers + "acp-kimi-code", catalog),
+        )
+        val last = NewSessionPick("acp-kimi-code", addedModel.id)
+        assertEquals(last, NewSessionPicker.initial(providers, catalog, last, agents))
+        assertEquals("claude", NewSessionPicker.initial(providers, catalog, last)!!.harness)
+    }
+
     @Test fun initialReusesLastAndValidatesSettingsAndRuntime()
     {
         val last = NewSessionPick(

@@ -28,12 +28,12 @@ extension FeedProject {
     func chat(_ row: MonoCore.ChatRow, canChange: Bool) -> FeedChat
     {
         FeedChat(machineId: machineId, machine: machine, project: project, row: row, finished: false,
-                 offline: offline, answering: false, canChange: canChange, match: nil)
+                 offline: offline, answering: false, canChange: canChange, match: nil, agents: agents)
     }
 }
 
 extension FeedChat {
-    var title: String { DisplayNames.sessionTitle(row.title, harness: row.harness) }
+    var title: String { DisplayNames.sessionTitle(row.title, harness: row.harness, agents: agents) }
 
     /// "monocode · Mac"
     var place: String {
@@ -64,7 +64,7 @@ enum ChatAge {
 nonisolated enum ChatMark: Equatable {
     case needsYou
     case working
-    case agent(String)
+    case agent(String, String)
 }
 
 /// Takes plain values only, so a row whose chat didn't change isn't drawn again when the list does.
@@ -156,8 +156,8 @@ struct ChatLine: View, Equatable {
                 .foregroundStyle(Mono.needsYou)
         case .working:
             Spinner(size: 13)
-        case .agent(let harness):
-            HarnessIcon(harness: harness, size: size)
+        case .agent(let harness, let name):
+            HarnessIcon(harness: harness, name: name, size: size)
         }
     }
 }
@@ -172,7 +172,8 @@ struct FeedChatRow: View {
 
     var body: some View {
         let row = chat.row
-        let mark: ChatMark = row.needsInput ? .needsYou : chat.working ? .working : .agent(row.harness)
+        let mark: ChatMark = row.needsInput ? .needsYou
+            : (chat.working ? .working : .agent(row.harness, DisplayNames.agent(row.harness, agents: chat.agents)))
         Button(action: open) {
             ChatLine(title: chat.title, line: line, mark: mark,
                      // A chat that works was always changed just now.
@@ -201,7 +202,7 @@ struct FeedChatRow: View {
         if let line = chat.preview { return line }
         if row.draft { return "Draft" }
         if row.status == "interrupted" { return "Stopped" }
-        return showsProject ? chat.place : modelName?.nonBlank ?? DisplayNames.agent(row.harness)
+        return showsProject ? chat.place : modelName?.nonBlank ?? DisplayNames.agent(row.harness, agents: chat.agents)
     }
 }
 

@@ -419,7 +419,7 @@ final class AppState: ObservableObject {
         return model.feed.value.projects.first { $0.project.id == project.id && $0.machineId == machine?.id }
             ?? FeedProject(machineId: machine?.id ?? "", machine: machine?.name ?? hostName, project: project,
                            offline: false, needsYou: 0, working: 0,
-                           rights: ProjectRights(files: false, edit: false, terminal: false))
+                           rights: ProjectRights(files: false, edit: false, terminal: false), agents: [])
     }
 
     var path: [Route] {

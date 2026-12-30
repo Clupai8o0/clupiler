@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostModel
 import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.ModelSetting
@@ -60,6 +61,7 @@ internal fun ModelSheet(
     catalog: ModelCatalog,
     harnesses: List<String>,
     pick: NewSessionPick,
+    agents: List<HostAgent> = emptyList(),
     close: () -> Unit,
 )
 {
@@ -87,7 +89,7 @@ internal fun ModelSheet(
             }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                 if (harnesses.size > 1) {
-                    Agents(harnesses, pick.harness) { select(NewSessionPicker.withHarness(pick, it, catalog)) }
+                    Agents(harnesses, pick.harness, agents) { select(NewSessionPicker.withHarness(pick, it, catalog)) }
                 }
                 val models = catalog.models[pick.harness].orEmpty()
                 if (models.isNotEmpty()) {
@@ -97,7 +99,7 @@ internal fun ModelSheet(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         for (entry in models) {
-                            ModelRow(entry, pick.harness, entry.id == pick.model) {
+                            ModelRow(entry, pick.harness, entry.id == pick.model, agents) {
                                 select(NewSessionPicker.withModel(pick, entry.id, catalog))
                             }
                         }
@@ -112,14 +114,14 @@ internal fun ModelSheet(
                 }
                 SectionTitle("May do without asking")
                 Permissions(pick.runtimeMode) { select(NewSessionPicker.withRuntimeMode(pick, it)) }
-                AgentErrors(catalog, harnesses, Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp))
+                AgentErrors(catalog, harnesses, Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp), agents)
             }
         }
     }
 }
 
 @Composable
-private fun Agents(harnesses: List<String>, picked: String, pick: (String) -> Unit)
+private fun Agents(harnesses: List<String>, picked: String, agents: List<HostAgent>, pick: (String) -> Unit)
 {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
@@ -139,9 +141,9 @@ private fun Agents(harnesses: List<String>, picked: String, pick: (String) -> Un
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    HarnessIcon(harness, 16.dp)
-                    Text(agentName(harness), color = if (on) Mono.Text else Mono.TextMuted, style = Type.Subheadline.semibold,
-                        maxLines = 1)
+                    HarnessIcon(harness, 16.dp, agents = agents)
+                    Text(agentName(harness, agents), color = if (on) Mono.Text else Mono.TextMuted,
+                        style = Type.Subheadline.semibold, maxLines = 1)
                 }
             }
         }
@@ -149,7 +151,7 @@ private fun Agents(harnesses: List<String>, picked: String, pick: (String) -> Un
 }
 
 @Composable
-private fun ModelRow(entry: HostModel, harness: String, on: Boolean, pick: () -> Unit)
+private fun ModelRow(entry: HostModel, harness: String, on: Boolean, agents: List<HostAgent> = emptyList(), pick: () -> Unit)
 {
     Row(
         Modifier.fillMaxWidth().testTag("model-${entry.id}").tap(role = Role.RadioButton, onClick = pick)
@@ -158,7 +160,7 @@ private fun ModelRow(entry: HostModel, harness: String, on: Boolean, pick: () ->
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        HarnessIcon(harness, 20.dp)
+        HarnessIcon(harness, 20.dp, agents = agents)
         Column(Modifier.weight(1f)) {
             Text(entry.name, style = Type.Headline)
             entry.provider?.name.nonBlank()?.let { Hint(it) }
@@ -248,7 +250,12 @@ private fun Permissions(picked: String, pick: (String) -> Unit)
 
 /** Why an agent isn't in the list. */
 @Composable
-internal fun AgentErrors(catalog: ModelCatalog, offered: List<String>, modifier: Modifier = Modifier)
+internal fun AgentErrors(
+    catalog: ModelCatalog,
+    offered: List<String>,
+    modifier: Modifier = Modifier,
+    agents: List<HostAgent> = emptyList(),
+)
 {
     val missing = catalog.errors.filterKeys { it !in offered }.toSortedMap()
     if (missing.isEmpty()) {
@@ -256,7 +263,7 @@ internal fun AgentErrors(catalog: ModelCatalog, offered: List<String>, modifier:
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for ((harness, error) in missing) {
-            Text("${agentName(harness)}: $error", color = Mono.TextMuted, style = Type.Footnote, maxLines = 3,
+            Text("${agentName(harness, agents)}: $error", color = Mono.TextMuted, style = Type.Footnote, maxLines = 3,
                 overflow = TextOverflow.Ellipsis)
         }
     }

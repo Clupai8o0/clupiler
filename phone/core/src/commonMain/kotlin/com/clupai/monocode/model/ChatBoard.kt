@@ -6,6 +6,7 @@ import com.clupai.monocode.core.ChatHit
 import com.clupai.monocode.core.ChatRequest
 import com.clupai.monocode.core.ChatRow
 import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostProject
@@ -64,6 +65,8 @@ data class FeedChat(
     val answering: Boolean,
     val canChange: Boolean,
     val match: String? = null,
+    /** Names of the added agents this machine remembered, so its rows can name them offline. */
+    val agents: List<HostAgent> = emptyList(),
 )
 {
     // Keep the original initializer for Swift callers that only display a row.
@@ -88,6 +91,8 @@ data class FeedProject(
     val needsYou: Int,
     val working: Int,
     val rights: ProjectRights = ProjectRights(),
+    /** Names of the added agents this machine remembered, so its rows can name them offline. */
+    val agents: List<HostAgent> = emptyList(),
 )
 {
     val id: String get() = "$machineId/${project.id}"
@@ -101,7 +106,12 @@ internal fun projectRights(project: HostProject, rights: Set<String>): ProjectRi
     return ProjectRights(PhoneRight.FILES in rights, PhoneRight.EDIT in rights, PhoneRight.FULL in rights)
 }
 
-internal data class BoardMachine(val id: String, val name: String, val client: HostClient)
+internal data class BoardMachine(
+    val id: String,
+    val name: String,
+    val client: HostClient,
+    val agents: List<HostAgent> = emptyList(),
+)
 
 /** One pending snapshot per file. Closing a page stops new offers but leaves its last save with the model. */
 internal class LatestSaves(private val scope: CoroutineScope)
@@ -542,6 +552,7 @@ internal class ChatBoard(
             answering = row.request?.let { Answer("${machine.id}/${row.id}", it.key) in answers } == true,
             canChange = PhoneRight.CHAT in list.rights,
             match = match,
+            agents = machine.agents,
         )
 
     private fun join()
@@ -579,6 +590,7 @@ internal class ChatBoard(
                         needsYou = own.count { it.row.needsInput },
                         working = own.count { it.working && !it.row.needsInput },
                         rights = projectRights(project, rights),
+                        agents = entry.machine.agents,
                     ) to (own.maxOfOrNull { it.row.updatedAt } ?: 0L)
                 }
             }.sortedByDescending { it.second }.map { it.first },

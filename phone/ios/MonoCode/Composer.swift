@@ -44,6 +44,7 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     @Published private(set) var runID: String?
     @Published private(set) var meta: SessionMeta?
     @Published private(set) var modelName = ""
+    @Published private(set) var agents: [HostAgent] = []
     weak var field: UITextView?
     let picks: DraftPicks
     let files: AttachmentDraft
@@ -73,7 +74,8 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
         chat.matches(model.screen.value) && model.picks(sessionId: chat.sessionId) === picks
     }
 
-    func update(session meta: SessionMeta?, modelName: String, working: Bool, runID: String?)
+    func update(session meta: SessionMeta?, modelName: String, working: Bool, runID: String?,
+                agents: [HostAgent] = [])
     {
         background.update(meta?.running ?? [])
         queue.update(messages: meta?.queuedMessages ?? [], status: meta?.queueStatus,
@@ -84,6 +86,9 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
             self.meta = meta
         }
         if self.modelName != modelName { self.modelName = modelName }
+        if self.agents.map(\.id) != agents.map(\.id) || self.agents.map(\.name) != agents.map(\.name) {
+            self.agents = agents
+        }
         if self.working != working { self.working = working }
         if self.runID != runID { self.runID = runID }
     }
@@ -259,7 +264,7 @@ struct Composer: View {
                         HStack(spacing: 12) {
                             MessagePlaceholder(text: "Message", font: .body)
                             Spacer(minLength: 0)
-                            RunsOn(meta: state.meta, name: state.modelName)
+                            RunsOn(meta: state.meta, name: state.modelName, agents: state.agents)
                         }
                         .padding(.leading, 2)
                         .padding(.trailing, 8)
@@ -296,6 +301,7 @@ struct Composer: View {
 private struct RunsOn: View {
     let meta: SessionMeta?
     let name: String
+    var agents: [HostAgent] = []
 
     var body: some View {
         if let meta, !name.isEmpty {
@@ -304,7 +310,7 @@ private struct RunsOn: View {
                     label(meta, "\(name) · \(EffortLevel.name(for: effort))")
                 }
                 label(meta, name)
-                HarnessIcon(harness: meta.harness, size: 16)
+                HarnessIcon(harness: meta.harness, name: DisplayNames.agent(meta.harness, agents: agents), size: 16)
             }
             .foregroundStyle(Mono.textMuted)
             .allowsHitTesting(false)
@@ -315,7 +321,7 @@ private struct RunsOn: View {
     private func label(_ meta: SessionMeta, _ text: String) -> some View
     {
         HStack(spacing: 7) {
-            HarnessIcon(harness: meta.harness, size: 14)
+            HarnessIcon(harness: meta.harness, name: DisplayNames.agent(meta.harness, agents: agents), size: 14)
             Text(verbatim: text).font(.footnote.weight(.medium))
         }
         .fixedSize()

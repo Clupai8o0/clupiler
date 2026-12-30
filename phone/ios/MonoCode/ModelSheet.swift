@@ -8,6 +8,7 @@ struct ModelSheet: View {
     let model: any PhoneModel
     let catalog: ModelCatalog
     let harnesses: [String]
+    let agents: [HostAgent]
     let pick: NewSessionPick
     private let picker = NewSessionPicker.shared
 
@@ -27,7 +28,7 @@ struct ModelSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if harnesses.count > 1 {
-                        agents
+                        agentBar
                     }
                     if let models = catalog.models[pick.harness], !models.isEmpty {
                         VStack(spacing: 2) {
@@ -44,7 +45,7 @@ struct ModelSheet: View {
                     }
                     SectionTitle(text: "May do without asking")
                     permissions
-                    AgentErrors(catalog: catalog, offered: harnesses)
+                    AgentErrors(catalog: catalog, offered: harnesses, agents: agents)
                         .padding(.horizontal, 20)
                         .padding(.top, 20)
                 }
@@ -70,7 +71,7 @@ struct ModelSheet: View {
         }
     }
 
-    private var agents: some View {
+    private var agentBar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 ForEach(harnesses, id: \.self) { harness in
@@ -79,8 +80,8 @@ struct ModelSheet: View {
                         select(picker.withHarness(pick: pick, harness: harness, catalog: catalog))
                     } label: {
                         HStack(spacing: 7) {
-                            HarnessIcon(harness: harness, size: 16)
-                            Text(verbatim: DisplayNames.agent(harness))
+                            HarnessIcon(harness: harness, name: DisplayNames.agent(harness, agents: agents), size: 16)
+                            Text(verbatim: DisplayNames.agent(harness, agents: agents))
                                 .font(.subheadline.weight(.semibold))
                                 .fixedSize()
                         }
@@ -110,7 +111,7 @@ struct ModelSheet: View {
             select(picker.withModel(pick: pick, modelId: entry.id, catalog: catalog))
         } label: {
             HStack(spacing: 14) {
-                HarnessIcon(harness: pick.harness, size: 20)
+                HarnessIcon(harness: pick.harness, name: DisplayNames.agent(pick.harness, agents: agents), size: 20)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: entry.name).font(.headline)
                     if let provider {
@@ -205,12 +206,13 @@ struct ModelSheet: View {
 struct AgentErrors: View {
     let catalog: ModelCatalog
     let offered: [String]
+    var agents: [HostAgent] = []
 
     var body: some View {
         let missing = catalog.errors.keys.filter { !offered.contains($0) }.sorted()
         VStack(alignment: .leading, spacing: 4) {
             ForEach(missing, id: \.self) { harness in
-                Text(verbatim: "\(DisplayNames.agent(harness)): \(catalog.errors[harness] ?? "")")
+                Text(verbatim: "\(DisplayNames.agent(harness, agents: agents)): \(catalog.errors[harness] ?? "")")
                     .font(.footnote)
                     .foregroundStyle(Mono.textMuted)
                     .lineLimit(3)

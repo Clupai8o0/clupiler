@@ -54,6 +54,11 @@ nonisolated final class LookTests: XCTestCase {
     {
         XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "claude · **Fix** it", harness: "claude"), "Fix it")
         XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "", harness: "claude"), "Untitled session")
+        let agents = [HostAgent(id: "acp-kimi-code", name: "Kimi Code")]
+        XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "Kimi Code · Fix it", harness: "acp-kimi-code",
+                                                          agents: agents), "Fix it")
+        XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "Kimi Code", harness: "acp-kimi-code",
+                                                          agents: agents), "New session")
     }
 
     @MainActor func testChatAge() throws

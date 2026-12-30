@@ -13,6 +13,7 @@ final class RunningState: ObservableObject {
 // Removing the last job removes the presentation and resets the button for the next batch.
 struct RunningButton: View {
     @ObservedObject var state: RunningState
+    var agents: [HostAgent] = []
     @LocalState private var open = false
 
     var body: some View {
@@ -32,13 +33,14 @@ struct RunningButton: View {
         .buttonStyle(ChatButtonStyle())
         .accessibilityLabel(RunningJobKt.runningLabel(count: Int32(state.jobs.count)))
         .accessibilityIdentifier("running-jobs")
-        .sheet(isPresented: $open) { RunningSheet(state: state) }
+        .sheet(isPresented: $open) { RunningSheet(state: state, agents: agents) }
     }
 }
 
 private struct RunningSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var state: RunningState
+    var agents: [HostAgent] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,7 +59,7 @@ private struct RunningSheet: View {
                         ForEach(state.jobs, id: \.id) { job in
                             HStack(spacing: 12) {
                                 if let harness = job.harness {
-                                    HarnessIcon(harness: harness, size: 20)
+                                    HarnessIcon(harness: harness, name: DisplayNames.agent(harness, agents: agents), size: 20)
                                         .dynamicTypeSize(...DynamicTypeSize.large)
                                 } else {
                                     Image(systemName: job.kind == "shell" ? "terminal" : "wrench")

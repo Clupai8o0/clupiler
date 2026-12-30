@@ -1,5 +1,6 @@
 package com.clupai.monocode.ui
 
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.HostModel
 import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.ModelSetting
@@ -86,6 +87,8 @@ class AgentTest
         assertEquals("OpenCode", agentName("opencode"))
         assertEquals("new-one", agentName("new-one"))
         assertEquals("", agentName(""))
+        assertEquals("Kimi Code", agentName("acp-kimi-code"))
+        assertEquals("Their Agent", agentName("acp-kimi-code", listOf(HostAgent("acp-kimi-code", "Their Agent"))))
     }
 
     @Test

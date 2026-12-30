@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
+import com.clupai.monocode.core.HostAgent
 import com.clupai.monocode.core.RunningJob
 import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.model.PhoneModel
@@ -100,6 +101,7 @@ internal fun WaitingTray(
     draft: ChatDraft,
     online: Boolean,
     limit: Dp,
+    agents: List<HostAgent> = emptyList(),
 )
 {
     val model = ui.model
@@ -135,7 +137,7 @@ internal fun WaitingTray(
     val stacked = LocalDensity.current.fontScale > 1.6f
     val status = @Composable {
         if (running) {
-            RunningLine(jobs)
+            RunningLine(jobs, agents)
         }
         if (waiting) {
             QueueHeading(queue, running && !stacked, folded, if (folds) ({ choice = !folded }) else null)

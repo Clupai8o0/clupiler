@@ -97,7 +97,7 @@ class HostClientTest
         assertEquals(JsonPrimitive(1), body["version"])
         assertEquals(JsonPrimitive("environment.describe"), body["method"])
         assertEquals(
-            json("""{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity","deepseek"]}"""),
+            json("""{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity","deepseek"],"addedAgents":true}"""),
             body["params"],
         )
 
@@ -354,11 +354,36 @@ class HostClientTest
         assertEquals(JsonPrimitive("supervised"), params["runtimeMode"])
     }
 
+    @Test fun describeKeepsReadableAddedAgentsAndSkipsBadEntries() = runBlocking {
+        val withAgents = DESCRIPTOR.replace(
+            "\"capabilities\":[\"sessions\"]",
+            "\"capabilities\":[\"sessions\"],\"agents\":[" +
+                "{\"id\":\"acp-kimi-code\",\"name\":\"Kimi Code\"}," +
+                "{\"id\":\"bad\",\"name\":\"Nope\"}," +
+                "{\"id\":\"acp-missing-name\"}," +
+                "{\"id\":\"acp-number\",\"name\":7}," +
+                "\"not an object\"," +
+                "{\"id\":\"acp-\",\"name\":\"Empty\"}," +
+                "{\"id\":\"acp-dash-\",\"name\":\"Dash\"}," +
+                "{\"id\":\"acp-Upper\",\"name\":\"Upper\"}," +
+                "{\"id\":\"acp-" + "a".repeat(49) + "\",\"name\":\"Long\"}," +
+                "{\"id\":\"acp-goose\",\"name\":\"Goose\"}]",
+        )
+        enqueue(withAgents)
+        val described = client.describe()
+        assertEquals(listOf(HostAgent("acp-kimi-code", "Kimi Code"), HostAgent("acp-goose", "Goose")), described.agents)
+        assertEquals(described.agents, HostJson.decodeFromString<HostDescriptor>(HostJson.encodeToString(described)).agents)
+        enqueue(DESCRIPTOR)
+        assertEquals(emptyList<HostAgent>(), client.describe().agents)
+        enqueue(DESCRIPTOR.replace("\"providers\":[\"codex\",\"claude\"]", "\"providers\":[\"codex\",\"claude\"],\"agents\":{ \"id\":\"acp-x\",\"name\":\"X\"}"))
+        assertEquals(emptyList<HostAgent>(), client.describe().agents)
+    }
+
     @Test fun describeAdvertisesEveryPhoneHarnessWithoutAnEnvironmentId() = runBlocking {
         enqueue(DESCRIPTOR)
         assertEquals("env-1", client.describe().environmentId)
         assertEquals(
-            json("""{"version":1,"method":"environment.describe","params":{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity","deepseek"]}}"""),
+            json("""{"version":1,"method":"environment.describe","params":{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity","deepseek"],"addedAgents":true}}"""),
             parseObject(server.takeRequest().body.readUtf8()),
         )
     }
