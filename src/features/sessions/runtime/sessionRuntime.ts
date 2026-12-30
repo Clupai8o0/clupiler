@@ -78,6 +78,11 @@ function reportKill(error: unknown): void {
 
 export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   const now = deps.now ?? Date.now;
+  const killOnStop = deps.abilities?.stop === "kill";
+  const stopKillAfterMs = killOnStop
+    ? STOP_KILL_AFTER_MS
+    : deps.abilities?.stopKillAfterMs ?? STOP_KILL_AFTER_MS;
+  const customDeadline = stopKillAfterMs !== STOP_KILL_AFTER_MS;
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer =
     deps.clearTimer ??
@@ -98,6 +103,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let disposal: Promise<void> | undefined;
   // Outstanding stop fallbacks, for `stopped()` and handoff eligibility.
   let killing: { promise: Promise<void>; failed: boolean } | undefined;
+  // Keep an agent-specific Stop in charge of its deadline even across dispose().
+  let pendingStop: LiveTurn | undefined;
+  const stopWaiters = new Set<() => void>();
+  function clearStop(turn: LiveTurn): void {
+    if (turn.timer !== undefined) clearTimer(turn.timer);
+    if (pendingStop !== turn) return;
+    pendingStop = undefined;
+    for (const done of stopWaiters) done();
+    stopWaiters.clear();
+  }
   // Called once no steer is waiting for its answer.
   let steerWaiters: (() => void)[] = [];
   function steersSettled(): Promise<void> {
@@ -322,9 +337,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     result: PortTurnResult,
     reason?: string,
   ): void {
-    if (!live(turn)) return;
+    if (!live(turn) && pendingStop !== turn) return;
     active = undefined;
-    if (turn.timer !== undefined) clearTimer(turn.timer);
+    clearStop(turn);
+    if (disposed) return;
     for (const pending of steering.values()) {
       if (pending.turn === turn) pending.startGrace();
     }
@@ -660,7 +676,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
-      if (mode !== "queue" && !state.compacting && !active.stopping && !owned.habitTurn) {
+      const wantsSteer = mode !== "queue" && !state.compacting && !active.stopping && !owned.habitTurn;
+      const cannotSteer = wantsSteer && deps.abilities?.steer === false;
+      if (wantsSteer && !cannotSteer) {
         const rank = ++order;
         if (
           state.phase === "starting" ||
@@ -683,9 +701,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             queue: [owned, ...(selection?.queue ?? state.queue)],
             holds: holding(selection?.holds ?? state.holds, { type: "added", id: owned.id }),
           },
-          "queued to send next",
+          cannotSteer ? "cannot steer: queued to send next" : "queued to send next",
         );
-      } else change(enqueue(owned), "message queued");
+      } else change(enqueue(owned), cannotSteer ? "cannot steer: message queued" : "message queued");
     } else if (
       steering.size ||
       coversNew(state.holds) ||
@@ -794,20 +812,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         if (!turn) return "not-busy";
         if (turn.stopping) break;
         turn.stopping = true;
-        // Stop holds what waits now; anything sent while stopping runs next.
-        change(
-          {
-            phase: "stopping",
-            holds: holding(state.holds, {
-              type: "hold",
-              owner: "stop",
-              ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
-            }),
-          },
-          "stop requested",
-        );
-        turn.timer = setTimer(() => {
-          if (!live(turn)) return;
+        const customStop = killOnStop || customDeadline;
+        // Keep the default log sequence. For a custom deadline, report the
+        // elapsed time on confirmation, once the child has actually exited.
+        const fallback = `stop fallback: killed after ${stopKillAfterMs} ms`;
+        const finishStop = (reason: string) => {
+          if (!live(turn) && pendingStop !== turn) return;
           // The provider already ended its turn; only the port's bookkeeping
           // is slow. Killing would take its background jobs down with it.
           if (turn.providerEnded) {
@@ -843,28 +853,55 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             () => {
               if (killing !== confirmation) return;
               killing = undefined;
-              change({}, "stop confirmed");
+              change({}, customDeadline ? fallback : "stop confirmed");
             },
             (error: unknown) => {
               confirmation.failed = true;
-              logError(turn, `stop kill failed: ${detail(error)}`);
+              if (disposed && customStop) reportKill(error);
+              else guarded("stop kill log", () => logError(turn, `stop kill failed: ${detail(error)}`));
             },
           );
-          settle(
-            turn,
-            { status: "interrupted" },
-            "stop fallback: killed after 1500 ms",
-          );
-        }, STOP_KILL_AFTER_MS);
-        try {
-          void deps.port
-            .cancel()
-            .catch((error: unknown) =>
-              logError(turn, `stop cancel failed: ${detail(error)}`),
-            );
-        } catch (error) {
-          logError(turn, `stop cancel failed: ${detail(error)}`);
-        }
+          settle(turn, { status: "interrupted" }, reason);
+        };
+        const timeoutReason = customDeadline
+          ? `stop fallback: kill requested after ${stopKillAfterMs} ms`
+          : fallback;
+        const cancelled = () => {
+          // The port can still start a repair while finishing an ended turn.
+          if (killOnStop && !turn.providerEnded) finishStop("stop: kill requested");
+        };
+        const cancelFailed = (error: unknown) => {
+          // Even formatting the rejection can throw. Start the kill first.
+          cancelled();
+          guarded("stop cancel log", () => logError(turn, `stop cancel failed: ${detail(error)}`));
+        };
+        const requestStop = () => {
+          turn.timer = setTimer(() => finishStop(timeoutReason), stopKillAfterMs);
+          try {
+            void deps.port.cancel().then(cancelled, cancelFailed);
+          } catch (error) {
+            // Let an already-resolved turn settle first, as for a rejected cancel.
+            if (killOnStop) queueMicrotask(() => cancelFailed(error));
+            else cancelFailed(error);
+          }
+        };
+        // Arm a pending Stop before subscribers can dispose or throw. Keep
+        // the default port's notification order unchanged.
+        if (customStop) pendingStop = turn;
+        // Stop holds what waits now; anything sent while stopping runs next.
+        change(
+          {
+            phase: "stopping",
+            holds: holding(state.holds, {
+              type: "hold",
+              owner: "stop",
+              ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
+            }),
+          },
+          "stop requested",
+          customStop ? requestStop : undefined,
+        );
+        if (!customStop) requestStop();
         break;
       }
       case "approve":
@@ -1073,7 +1110,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     async stopped() {
       // Another stop can replace the confirmation while we wait for a kill
       // or for a pending steer to come back as a queued row.
-      while (killing || steering.size > 0) {
+      while (pendingStop || killing || steering.size > 0) {
+        if (pendingStop) {
+          await new Promise<void>((done) => stopWaiters.add(done));
+          continue;
+        }
         const confirmation = killing;
         try {
           await (confirmation?.promise ?? steersSettled());
@@ -1110,7 +1151,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       for (const pending of steering.values()) {
         if (pending.turn === turn) pending.startGrace();
       }
-      if (turn?.timer !== undefined) clearTimer(turn.timer);
+      if (pendingStop) {
+        disposal = Promise.resolve();
+        return disposal;
+      }
+      if (turn) clearStop(turn);
       // A stop already asked; otherwise ask now. Either way the child is
       // killed if the turn has not ended in time, so a hung provider never
       // blocks the session's next runtime.
@@ -1122,7 +1167,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           } catch (error) {
             reportKill(error);
           }
-        }, STOP_KILL_AFTER_MS);
+        }, stopKillAfterMs);
       disposal = !turn
         ? Promise.resolve()
         : Promise.resolve().then(() =>
