@@ -93,6 +93,37 @@ describe("title tab response status", () => {
       ),
     ).not.toBeNull();
   });
+
+  it("keeps the provider's mark beside the loading indicator", () => {
+    const mark = (id: string) =>
+      container.querySelector(
+        `[data-title-tab-id="${id}"] [data-harness-status]`,
+      )!;
+    render([tab("working", { busyHarnesses: ["codex"] }), tab("active")]);
+
+    expect(mark("working").textContent).toContain("⠋");
+    expect(mark("working").firstElementChild?.outerHTML).toBe(
+      mark("active").firstElementChild?.outerHTML,
+    );
+  });
+
+  it("shows one spinner however many providers are working", () => {
+    render([
+      tab("working", {
+        harnesses: ["codex", "claude", "cursor", "grok"],
+        busyHarnesses: ["codex", "claude"],
+      }),
+      tab("active"),
+    ]);
+
+    const marks = Array.from(
+      container.querySelectorAll(
+        '[data-title-tab-id="working"] [data-harness-status]',
+      ),
+      (el) => el.textContent,
+    );
+    expect(marks).toEqual(["", "⠋", ""]);
+  });
 });
 
 it.each([true, false])(
