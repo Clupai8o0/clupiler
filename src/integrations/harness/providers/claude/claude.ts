@@ -10,6 +10,7 @@ import {
   ClaudeRecovery,
   claudeExitReason,
   connectionStatus,
+  restartTimeout,
   slowStart,
   startTimeout,
 } from "./claudeRecovery";
@@ -386,7 +387,7 @@ export async function steerClaudeTurn(input: SteerTurnInput): Promise<void> {
   const content = (message.message as { content: unknown[] }).content;
   if (content.length === 0) return;
 
-  await live.recovery.steer(() => writeJson(input.sessionId, message));
+  await live.recovery.steer(message);
 }
 
 export function respondClaudeApproval(
@@ -839,11 +840,7 @@ async function startClaudeProcess(
     slowStart: false,
     recovery: new ClaudeRecovery(
       (event) => live.onEvent(event),
-      () =>
-        writeJson(
-          input.sessionId,
-          buildClaudeUserMessage({ text: "Continue from where you left off." }),
-        ),
+      (message) => writeJson(input.sessionId, message),
       (error) => {
         void writeFailed(live, error);
       },
@@ -979,10 +976,12 @@ function restartKilledChild(
         liveByThread.delete(sessionId);
         const code = error instanceof ClaudeExit ? error.code : null;
         live.onEvent({ type: "session.ended", code });
-        failClaudeTurn(
-          live,
-          error instanceof Error ? error : new Error(String(error)),
-        );
+        // Without its conversation Claude quits with a code that says nothing,
+        // so the reason stays the one it was stopped for.
+        const reason = live.pendingResume?.missing ? exit
+          : error instanceof ClaudeControlTimeout ? new Error(restartTimeout)
+            : error instanceof Error ? error : new Error(String(error));
+        failClaudeTurn(live, reason);
       }
     }),
   );
@@ -1199,9 +1198,9 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
 
   try {
     if (joiningProvider) {
-      await live.recovery.steer(() => writeJson(input.sessionId, message));
+      await live.recovery.steer(message);
     } else {
-      await writeJson(input.sessionId, message);
+      await live.recovery.send(message);
     }
     live.recovery.accepted = true;
     input.onAccepted?.();
@@ -1350,6 +1349,10 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     if (!isSubagentMessage(rec)) {
       noteClaudeTurnStarted(live);
       live.recovery.woke();
+      const event = asRecord(rec.event);
+      if (event?.type === "message_start") {
+        live.recovery.replyStarted(stringField(asRecord(event.message), "id"));
+      }
     }
     handleStreamEvent(live, rec);
     return;
@@ -1880,6 +1883,7 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
       limited: !!usageLimit,
       cancelled: live.cancelled || live.muteUpdates,
       canContinue: !queued && !live.manualCompaction,
+      queued,
     },
     (diagnostic) => handleAssistant(live, diagnostic),
   );

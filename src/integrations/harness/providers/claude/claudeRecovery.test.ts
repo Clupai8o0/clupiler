@@ -734,3 +734,126 @@ it("cancels a pending restart immediately", async () => {
   expect(wire.spawns).toHaveLength(1);
   expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "interrupted" });
 });
+
+const allText = (at: number) => wire.sent.filter((f) => f.type === "user").at(at)!
+  .message.content.map((block: { text?: string; type: string }) => block.text ?? block.type);
+const unseen = "The messages below may not have reached you. If you have not handled them yet, do that too:";
+
+it("brings a prompt no reply followed to the replacement, images included", async () => {
+  const turn = claude.sendClaudeTurn({
+    ...input(), text: "hello",
+    attachments: [{ id: "i", kind: "image", name: "a.png", mimeType: "image/png", data: "AAAA" } as never],
+  });
+  await flush();
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn, unseen, ...allText(0)]);
+  expect(allText(0)).toContain("image");
+  assistant("on it", {});
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn]);
+  result();
+  await turn;
+});
+
+it("brings a steer the reply under way could not have seen, but not one a later reply followed", async () => {
+  const { turn } = await start();
+  const reply = (id: string) => emit({ type: "assistant", message: { id, model: "claude", content: [{ type: "text", text: id }] } });
+  emit({ type: "stream_event", event: { type: "message_start", message: { id: "m1" } } });
+  await claude.steerClaudeTurn({ ...input(), text: "also this" });
+  reply("m1");
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn, unseen, "also this"]);
+  reply("m2");
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn]);
+  result();
+  await turn;
+});
+
+it("puts a lost prompt behind the steer that takes the continue's place", async () => {
+  const { turn } = await start();
+  wire.exit(137);
+  const steer = claude.steerClaudeTurn({ ...input(), text: "do this first" });
+  await vi.advanceTimersByTimeAsync(3000);
+  await steer;
+  expect(allText(-1)).toEqual(["do this first", unseen, "hello"]);
+  result();
+  await turn;
+});
+
+it("does not repeat the prompt after a dropped connection, which loses nothing", async () => {
+  const { turn } = await start();
+  giveUp();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(allText(-1)).toEqual([carryOn]);
+  result();
+  await turn;
+});
+
+it("stops restarting a turn that is killed again after every bit of progress", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  for (let i = 0; i < 6; i++) {
+    assistant("progress " + i);
+    wire.exit(137);
+    if (i < 5) await vi.advanceTimersByTimeAsync(3000);
+  }
+  await expect(turn).rejects.toThrow(killed);
+  expect(wire.spawns).toHaveLength(6);
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "failed", error: killed });
+});
+
+it("stops continuing a turn whose connection drops after every bit of progress", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  for (let i = 0; i < 21; i++) {
+    assistant("progress " + i);
+    giveUp();
+    if (i < 20) await vi.advanceTimersByTimeAsync(2000);
+  }
+  await turn;
+  expect(prompts()).toHaveLength(21);
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({
+    status: "failed",
+    error: "Claude keeps losing its connection. Check the internet connection, then send “continue” to carry on.",
+  });
+});
+
+it("says it goes on with the queued message instead of reporting a failure", async () => {
+  const { turn, onTurnResult } = send();
+  await flush();
+  giveUp(undefined, "server_error", { queued_turn_count: 1 });
+  expect(events.some((e) => e.type === "session.error")).toBe(false);
+  expect(statuses().at(-1)).toBe("Claude lost its connection. Going on with your next message…");
+  assistant("queued answer");
+  expect(statuses().at(-1)).toBe("Reconnected to Claude.");
+  result();
+  await turn;
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+});
+
+it("says in plain words why a killed Claude did not come back", async () => {
+  const { turn } = send();
+  await flush();
+  wire.ack = false;
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(63000);
+  await expect(turn).rejects.toThrow(
+    "Claude was stopped and did not start again within 60 seconds. This Mac is busy or low on memory. Close something, then send “continue” to carry on.",
+  );
+});
+
+it("keeps the reason it was stopped for when its conversation is gone", async () => {
+  const { turn } = send();
+  await flush();
+  wire.ack = false;
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  wire.stderr("No conversation found with session ID: " + wire.spawns[1].at(-1));
+  wire.exit(1);
+  await expect(turn).rejects.toThrow(killed);
+});

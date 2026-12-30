@@ -1,18 +1,35 @@
 import { TurnNotReadyError, type HarnessEvent } from "../../core/types";
-import { asRecord, stringField, turnStatusFromResult } from "./claudeProtocol";
+import { asRecord, buildClaudeUserMessage, stringField, turnStatusFromResult } from "./claudeProtocol";
 
 const delays = [2000, 10000, 30000, 60000, 120000];
 const maxRestarts = 2;
+// For the whole turn. Progress clears the counts above, so without these a
+// step that fails the same way each time would go on, and cost, forever.
+const maxTurnRestarts = 5;
+const maxTurnDrops = 20;
+// The engine can run on a Linux machine. The window only ever does on a Mac
+// for these, since Windows has no signals to report.
+const onMac = typeof process === "undefined" || !process.platform || process.platform === "darwin";
+const machine = onMac ? "Mac" : "computer";
+const busyMachine = `This ${machine} is busy or low on memory.`;
 export const startTimeout =
-  "Claude did not start within 60 seconds, twice. This Mac is busy or low on memory. Close something, then press Retry.";
+  `Claude did not start within 60 seconds, twice. ${busyMachine} Close something, then press Retry.`;
 export const slowStart =
-  "Claude is taking longer than usual to start. This Mac is busy or low on memory. Still waiting…";
+  `Claude is taking longer than usual to start. ${busyMachine} Still waiting…`;
+export const restartTimeout =
+  `Claude was stopped and did not start again within 60 seconds. ${busyMachine} Close something, then send “continue” to carry on.`;
+const keepsDropping =
+  "Claude keeps losing its connection. Check the internet connection, then send “continue” to carry on.";
+const nextMessage = "Claude lost its connection. Going on with your next message…";
+const carryOn = "Continue from where you left off.";
+const unseen =
+  "The messages below may not have reached you. If you have not handled them yet, do that too:";
 const connectionFailed =
   "Claude lost its connection 5 times in a row. Check the internet connection, then send “continue” to carry on.";
 
 export function claudeExitReason(code?: number | null): string {
   if (code === 137) {
-    return "macOS stopped Claude, most likely to free up memory.";
+    return `${onMac ? "macOS" : "The computer"} stopped Claude, most likely to free up memory.`;
   }
   return code == null
     ? "Claude stopped unexpectedly."
@@ -43,7 +60,7 @@ function continuation(attempt: number, slept: boolean) {
   const delay = delays[attempt - 1];
   if (!delay) return;
   const reason = slept
-    ? "The Mac went to sleep and Claude lost its connection."
+    ? `The ${machine} went to sleep and Claude lost its connection.`
     : "Claude lost its connection.";
   return {
     delay,
@@ -57,6 +74,13 @@ function restart(attempt: number) {
     delay: 3000,
     text: `${claudeExitReason(137)} Restarting it (try ${attempt} of ${maxRestarts})…`,
   };
+}
+
+type Message = Record<string, unknown>;
+
+function contentOf(message: Message): unknown[] {
+  const content = asRecord(message.message)?.content;
+  return Array.isArray(content) ? content : [];
 }
 
 type Pending = {
@@ -73,12 +97,19 @@ export class ClaudeRecovery {
   private apiError?: Record<string, unknown>;
   private drops = 0;
   private deaths = 0;
+  private turnDrops = 0;
+  private turnDeaths = 0;
+  /** What the user sent that no reply has followed yet. A killed Claude may
+   * have taken these with it. `during`: the reply under way at the time. */
+  private unanswered: Array<{ content: unknown[]; during?: string }> = [];
+  private replyId?: string;
+  private replaced = false;
   private reconnecting = false;
   private pending?: Pending;
 
   constructor(
     private emit: (event: HarnessEvent) => void,
-    private sendContinue: () => Promise<void>,
+    private write: (message: Message) => Promise<void>,
     private fail: (error: Error) => void,
   ) {}
 
@@ -95,7 +126,37 @@ export class ClaudeRecovery {
   reset(): void {
     this.cancel();
     this.accepted = false;
+    this.turnDrops = 0;
+    this.turnDeaths = 0;
+    this.unanswered = [];
+    this.replaced = false;
     this.progress();
+  }
+
+  /** Writes the user's message, and keeps it until Claude replies to it. */
+  async send(message: Message): Promise<void> {
+    const sent = { content: contentOf(message), during: this.replyId };
+    const write = this.deliver(message);
+    this.unanswered.push(sent);
+    try {
+      await write;
+    } catch (error) {
+      this.unanswered = this.unanswered.filter((other) => other !== sent);
+      throw error;
+    }
+  }
+
+  /** The first message to a replacement brings what the last one may have lost. */
+  private deliver(message: Message): Promise<void> {
+    const lost = this.replaced ? this.unanswered.flatMap(({ content }) => content) : [];
+    this.replaced = false;
+    if (!lost.length) return this.write(message);
+    const content = [...contentOf(message), { type: "text", text: unseen }, ...lost];
+    return this.write({ ...message, message: { ...asRecord(message.message), content } });
+  }
+
+  replyStarted(id: string | undefined): void {
+    if (id) this.replyId = id;
   }
 
   retry(rec: Record<string, unknown>): void {
@@ -146,6 +207,10 @@ export class ClaudeRecovery {
     ) {
       this.progress();
       this.reconnected();
+      const id = stringField(message, "id");
+      // A reply that was already under way has not seen what came during it.
+      this.unanswered = this.unanswered.filter(({ during }) => id && during === id);
+      this.replyStarted(id);
     }
     return false;
   }
@@ -159,7 +224,7 @@ export class ClaudeRecovery {
   /** Undefined means the same turn is waiting for another attempt. */
   result(
     rec: Record<string, unknown>,
-    options: { limited: boolean; cancelled: boolean; canContinue: boolean },
+    options: { limited: boolean; cancelled: boolean; canContinue: boolean; queued: boolean },
     showDiagnostic: (frame: Record<string, unknown>) => void,
   ): ReturnType<typeof turnStatusFromResult> | undefined {
     const diagnostic = this.apiError;
@@ -179,11 +244,16 @@ export class ClaudeRecovery {
       rec.terminal_reason === "api_error" &&
       !limited
     ) {
-      if (
-        options.canContinue &&
-        (diagnostic?.error === "server_error" ||
-          diagnostic?.error === "overloaded")
-      ) {
+      const dropped = diagnostic?.error === "server_error" || diagnostic?.error === "overloaded";
+      if (dropped && options.queued) {
+        this.reconnecting = true;
+        this.emit(connectionStatus(nextMessage));
+        return { status: "failed" };
+      }
+      if (dropped && options.canContinue) {
+        if (++this.turnDrops > maxTurnDrops) {
+          return { status: "failed", error: keepsDropping };
+        }
         const plan = continuation(
           ++this.drops,
           diagnostic.api_error === "computer_slept",
@@ -211,7 +281,9 @@ export class ClaudeRecovery {
 
   restart(resume: () => Promise<void>): boolean {
     this.apiError = undefined;
-    return this.accepted && this.schedule(restart(++this.deaths), resume);
+    if (!this.accepted || ++this.turnDeaths > maxTurnRestarts) return false;
+    this.replaced = true;
+    return this.schedule(restart(++this.deaths), resume);
   }
 
   /** Ends recovery, and takes back a line that still promises to carry on. */
@@ -232,9 +304,9 @@ export class ClaudeRecovery {
   }
 
   /** A steer is itself the next prompt. Only a dead child needs to wait. */
-  async steer(write: () => Promise<void>): Promise<void> {
+  async steer(message: Message): Promise<void> {
     let pending = this.pending;
-    if (!pending || pending.state === "writing") return write();
+    if (!pending || pending.state === "writing") return this.send(message);
     if (pending.state === "restart") {
       const { steers } = pending;
       pending = await new Promise<Pending | undefined>((resolve) =>
@@ -247,7 +319,7 @@ export class ClaudeRecovery {
     clearTimeout(pending.timer);
     pending.state = "writing";
     try {
-      await write();
+      await this.send(message);
     } catch (error) {
       if (this.pending === pending) this.writeFailed(error);
       throw error;
@@ -281,7 +353,7 @@ export class ClaudeRecovery {
             for (const ready of pending.steers.splice(0)) ready(pending);
           } else {
             pending.state = "writing";
-            await this.sendContinue();
+            await this.deliver(buildClaudeUserMessage({ text: carryOn }));
             if (this.pending === pending) this.pending = undefined;
           }
         } catch (error) {
