@@ -103,9 +103,9 @@ pub fn operator_path_canonical(path: String) -> String {
     canonical(&path)
 }
 
-/// The project a linked worktree belongs to, or `None` when the folder is not
-/// in one. A client's worktree can sit anywhere, so the wall asks for this. A
-/// link that cannot be read is an error, so it never passes for "no project".
+/// The corresponding folder in the original repository, or `None` outside a
+/// linked worktree. A client can own just a subfolder. An unreadable link is
+/// an error so it never passes for "no project".
 #[tauri::command]
 pub fn operator_worktree_project(path: String) -> Result<Option<String>, String> {
     worktree_project(&path)
@@ -119,7 +119,8 @@ fn worktree_project(path: &str) -> Result<Option<String>, String> {
     let missing = |error: &std::io::Error| {
         matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
     };
-    for folder in resolve(Path::new(path)).ancestors() {
+    let here = resolve(Path::new(path));
+    for folder in here.ancestors() {
         let dot = folder.join(".git");
         match std::fs::metadata(&dot) {
             Ok(meta) if meta.is_dir() => return Ok(None),
@@ -141,7 +142,13 @@ fn worktree_project(path: &str) -> Result<Option<String>, String> {
             },
             Err(error) => return Err(unread(&home, error)),
         };
-        let project = if shared.ends_with(".git") { shared.parent().unwrap_or(&shared) } else { &shared };
+        let mut project = shared;
+        if project.ends_with(".git") {
+            project.pop();
+        }
+        if here != folder {
+            project.push(here.strip_prefix(folder).unwrap());
+        }
         return Ok(Some(project.to_string_lossy().into_owned()));
     }
     Ok(None)
@@ -265,7 +272,8 @@ mod tests {
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", home.display())).unwrap();
         let project = Some(acme.to_string_lossy().into_owned());
         assert_eq!(ask(&tree), Ok(project.clone()));
-        assert_eq!(ask(&tree.join("src")), Ok(project.clone()));
+        let source = Some(acme.join("src").to_string_lossy().into_owned());
+        assert_eq!(ask(&tree.join("src")), Ok(source.clone()));
         assert_eq!(ask(&acme), Ok(None));
 
         // A submodule is a repository of its own.
@@ -279,6 +287,7 @@ mod tests {
         // With the repository gone, its link still says whose work this is.
         std::fs::remove_dir_all(&acme).unwrap();
         assert_eq!(ask(&tree), Ok(project));
+        assert_eq!(ask(&tree.join("src")), Ok(source));
 
         #[cfg(unix)]
         {

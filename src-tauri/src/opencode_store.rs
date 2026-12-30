@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ const CONFIG_LIMIT: usize = 1024 * 1024;
 const READ_ERROR: &str = "Could not read OpenCode settings";
 const WRITE_ERROR: &str = "Could not save OpenCode settings";
 static SAVING: Mutex<()> = Mutex::new(());
+// A running server can still use a key after it was changed or removed.
+static KNOWN_SECRETS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+const HIDDEN_DETAILS: &str = "OpenCode reported an error. Its details are hidden, because the stored keys could not be checked.";
 
 #[derive(Serialize)]
 pub struct OpenCodeConfig {
@@ -232,6 +235,7 @@ fn hash_auth(hash: &mut Sha256, bytes: &[u8]) {
         hash_bytes(hash, bytes);
         return;
     };
+    remember_secrets(auth_secrets(&entries));
     for entry in entries.values_mut() {
         let kind = &entry["type"];
         *entry = match kind.as_str() {
@@ -286,10 +290,9 @@ fn get(url: &str, timeout: Duration) -> ureq::Request {
         .get(url)
 }
 
-fn file_secrets(path: &Path) -> Option<Vec<String>> {
-    let auth: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+fn auth_secrets(auth: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut secrets = Vec::new();
-    for entry in auth.as_object()?.values() {
+    for entry in auth.values() {
         let fields: &[&str] = match entry["type"].as_str() {
             Some("api") => &["key"],
             Some("wellknown") => &["key", "token"],
@@ -302,14 +305,41 @@ fn file_secrets(path: &Path) -> Option<Vec<String>> {
             }
         }
     }
-    Some(secrets)
+    secrets
+}
+
+fn file_secrets(path: &Path) -> Option<Vec<String>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let auth: Value = serde_json::from_slice(&bytes).ok()?;
+    Some(auth_secrets(auth.as_object()?))
+}
+
+fn local_secrets() -> Option<Vec<String>> {
+    let dir = folder("XDG_DATA_HOME", ".local/share").ok()?;
+    file_secrets(&dir.join("auth.json"))
+}
+
+pub(crate) fn remember_secrets(secrets: impl IntoIterator<Item = String>) {
+    KNOWN_SECRETS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .extend(secrets);
+}
+
+pub(crate) fn remember_launch_secrets() {
+    if let Some(secrets) = local_secrets() {
+        remember_secrets(secrets);
+    }
 }
 
 fn stored_secrets(url: &str, headers: Option<&HashMap<String, String>>) -> Option<Vec<String>> {
     let url = Url::parse(url).ok()?;
     if !url.path().starts_with("/api/") {
-        let dir = folder("XDG_DATA_HOME", ".local/share").ok()?;
-        return file_secrets(&dir.join("auth.json"));
+        return local_secrets();
     }
 
     let endpoint = url.join("/api/credential").ok()?;
@@ -326,12 +356,21 @@ fn stored_secrets(url: &str, headers: Option<&HashMap<String, String>>) -> Optio
     let bytes = read_limited(response.into_reader(), CONFIG_LIMIT).ok()??;
     let reply: Value = serde_json::from_slice(&bytes).ok()?;
     let mut secrets = Vec::new();
+    let mut complete = true;
     for item in reply["data"].as_array()? {
+        let before = secrets.len();
         for field in ["key", "access", "refresh"] {
-            if let Some(value) = item["value"][field].as_str() {
-                secrets.push(value.to_owned());
+            match item["value"].get(field) {
+                Some(Value::String(secret)) if !secret.is_empty() => secrets.push(secret.clone()),
+                Some(_) => complete = false,
+                None => {}
             }
         }
+        complete &= secrets.len() != before;
+    }
+    if !complete {
+        remember_secrets(secrets);
+        return None;
     }
     Some(secrets)
 }
@@ -374,10 +413,34 @@ fn mask_string(text: &mut String, needles: &[(String, bool)]) -> bool {
     true
 }
 
-fn mask_json(value: &mut Value, needles: &[(String, bool)]) -> bool {
+fn error_type(fields: &serde_json::Map<String, Value>) -> bool {
+    matches!(fields.get("type").and_then(Value::as_str), Some("error" | "retry"))
+}
+
+fn carries_error(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            error_type(fields)
+                || matches!(fields.get("error"), Some(Value::Object(_) | Value::String(_)))
+                || fields.values().any(carries_error)
+        }
+        Value::Array(items) => items.iter().any(carries_error),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hide {
+    Nothing,
+    Errors,
+    All,
+}
+
+fn mask_json(value: &mut Value, needles: &[(String, bool)], hide: Hide) -> bool {
     let mut changed = false;
     match value {
         Value::Object(fields) => {
+            let typed_error = hide == Hide::Errors && error_type(fields);
             for (name, item) in fields {
                 if item.is_string() && matches!(
                     name.as_str(),
@@ -388,13 +451,24 @@ fn mask_json(value: &mut Value, needles: &[(String, bool)]) -> bool {
                 ) {
                     continue;
                 }
-                changed |= mask_json(item, needles);
+                let scope = if item.is_string() && matches!(name.as_str(), "name" | "code") {
+                    Hide::Nothing
+                } else if typed_error || (hide == Hide::Errors && name == "error") {
+                    Hide::All
+                } else {
+                    hide
+                };
+                changed |= mask_json(item, needles, scope);
             }
         }
         Value::Array(items) => {
             for item in items {
-                changed |= mask_json(item, needles);
+                changed |= mask_json(item, needles, hide);
             }
+        }
+        Value::String(text) if hide == Hide::All => {
+            *text = HIDDEN_DETAILS.to_owned();
+            changed = true;
         }
         Value::String(text) => changed = mask_string(text, needles),
         _ => {}
@@ -402,7 +476,7 @@ fn mask_json(value: &mut Value, needles: &[(String, bool)]) -> bool {
     changed
 }
 
-fn mask_secrets(mut text: String, secrets: Vec<String>) -> String {
+fn mask_secrets(mut text: String, parsed: Option<Value>, secrets: Vec<String>, hide: Hide) -> String {
     let mut needles = Vec::new();
     for key in secrets {
         let len = key.chars().count();
@@ -417,15 +491,17 @@ fn mask_secrets(mut text: String, secrets: Vec<String>) -> String {
         }
         needles.push((key, len < 8));
     }
-    if needles.is_empty() {
+    if needles.is_empty() && hide == Hide::Nothing {
         return text;
     }
     needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.cmp(b)));
     needles.dedup_by(|a, b| a.0 == b.0);
-    if let Ok(mut value) = serde_json::from_str::<Value>(&text) {
-        if mask_json(&mut value, &needles) {
+    if let Some(mut value) = parsed {
+        if mask_json(&mut value, &needles, hide) {
             return value.to_string();
         }
+    } else if hide != Hide::Nothing {
+        return HIDDEN_DETAILS.to_owned();
     } else {
         mask_string(&mut text, &needles);
     }
@@ -438,14 +514,32 @@ pub(crate) fn redact_error(
     url: &str,
     headers: Option<&HashMap<String, String>>,
 ) -> String {
-    const MARKERS: [&str; 4] = [r#""error":{"#, r#""error":""#, r#""error": {"#, r#""error": ""#];
-    if status < 400 && !MARKERS.iter().any(|marker| text.contains(marker)) {
+    redact_with(text, status, || stored_secrets(url, headers))
+}
+
+fn redact_with(text: String, status: u16, lookup: impl FnOnce() -> Option<Vec<String>>) -> String {
+    if status < 400 && !text.contains(r#""error""#) && !text.contains(r#""retry""#) {
         return text;
     }
-    match stored_secrets(url, headers) {
-        Some(secrets) => mask_secrets(text, secrets),
-        None => text,
+    let parsed = serde_json::from_str::<Value>(&text).ok();
+    if status < 400 && parsed.as_ref().is_some_and(|value| !carries_error(value)) {
+        return text;
     }
+    let hide = match lookup() {
+        Some(secrets) => {
+            remember_secrets(secrets);
+            Hide::Nothing
+        }
+        None if status >= 400 => Hide::All,
+        None => Hide::Errors,
+    };
+    let secrets = KNOWN_SECRETS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    mask_secrets(text, parsed, secrets, hide)
 }
 
 fn send(request: ureq::Request) -> Result<ureq::Response, String> {
@@ -766,7 +860,9 @@ mod tests {
             "tiny": {"type":"api","key":"xy"}
         });
         fs::write(&auth, entries.to_string()).unwrap();
-        let mask = |text: &str| mask_secrets(text.into(), file_secrets(&auth).unwrap());
+        let mask = |text: &str| {
+            mask_secrets(text.into(), serde_json::from_str(text).ok(), file_secrets(&auth).unwrap(), Hide::Nothing)
+        };
         assert_eq!(
             mask("abc abc1 _abc éabc xy abcabcdefgh-tokeny access/refresh east person"),
             "[redacted] abc1 _abc éabc xy abc[redacted]y [redacted]/[redacted] east person"
@@ -800,12 +896,19 @@ mod tests {
     }
 
     #[test]
-    fn only_errors_read_credentials_and_failed_reads_preserve_the_body() {
+    fn only_errors_read_credentials() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/api/event", listener.local_addr().unwrap());
-        let clean = r#"{"error":null,"text":"abc"}"#;
-        assert_eq!(redact_error(clean.into(), 200, &url, None), clean);
+        for clean in [
+            r#"{"type":"ready","text":"abc"}"#,
+            r#"{"error":null,"text":"abc"}"#,
+            r#"{"text":"\"error\": {\"type\":\"retry\"}"}"#,
+            r#" [ {"error":true}, {"note":"retry"}, {"error":[]} ] "#,
+            r#"{"type":"session.error","text":"error"}"#,
+        ] {
+            assert_eq!(redact_error(clean.into(), 200, &url, None), clean);
+        }
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 
         let (base, server) = serve(200, r#"{"data":[{"value":{"key":"abc"}}]}"#);
@@ -813,7 +916,114 @@ mod tests {
         let url = format!("{base}/api/a");
         assert_eq!(redact_error(body.into(), 401, &url, None), " refused [redacted]\n");
         server.join().unwrap();
-        assert_eq!(redact_error(body.into(), 401, &url, None), body);
+        assert_eq!(redact_error(body.into(), 401, &url, None), HIDDEN);
+    }
+
+    const HIDDEN: &str = "OpenCode reported an error. Its details are hidden, because the stored keys could not be checked.";
+
+    #[test]
+    fn missing_auth_is_empty_but_bad_or_unreadable_auth_is_unknown() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        assert_eq!(file_secrets(&path), Some(vec![]));
+        for text in ["", "[]", "{", "null"] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(file_secrets(&path), None);
+        }
+        assert_eq!(file_secrets(dir.path()), None);
+    }
+
+    #[test]
+    fn launch_and_later_keys_stay_masked_after_rotation_or_removal() {
+        let dir = tempdir().unwrap();
+        let auth = dir.path().join("auth.json");
+        let save = |key: &str| {
+            fs::write(&auth, json!({"local":{"type":"api","key":key}}).to_string()).unwrap();
+        };
+        let redact = |body: &str| redact_with(body.into(), 200, || file_secrets(&auth));
+        save("fixture-launch");
+        remember_secrets(file_secrets(&auth).unwrap());
+        save("fixture-second");
+        let retry = r#"[{"properties":{"status":{"type":"retry","message":"fixture-second"}}}]"#;
+        let masked: Value = serde_json::from_str(&redact(retry)).unwrap();
+        assert_eq!(masked[0]["properties"]["status"]["message"], "[redacted]");
+        save("fixture-third");
+        let error = "[{\"error\":\n {\"message\":\"fixture-launch fixture-second fixture-third\"}}]";
+        let check = || {
+            let masked: Value = serde_json::from_str(&redact(error)).unwrap();
+            assert_eq!(masked[0]["error"]["message"], "[redacted] [redacted] [redacted]");
+        };
+        check();
+        fs::remove_file(&auth).unwrap();
+        check();
+        assert_eq!(redact(r#"broken "retry" fixture-third"#), r#"broken "retry" [redacted]"#);
+        fs::write(&auth, "[]").unwrap();
+        let body = redact(r#"{"text":"fixture-second","data":{"type":"error","message":"private"}}"#);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({
+            "text":"[redacted]","data":{"type":"error","message":HIDDEN}
+        }));
+    }
+
+    #[test]
+    fn a_credential_timeout_hides_the_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/event", listener.local_addr().unwrap());
+        assert_eq!(redact_error("private".into(), 500, &url, None), HIDDEN);
+    }
+
+    #[test]
+    fn unknown_credentials_hide_only_the_error_or_retry_and_keep_routing() {
+        let (base, server) = serve(503, "unavailable");
+        let url = format!("{base}/api/event");
+        let frame = r#"[{"type":"session.status","properties":{"sessionID":"s","status":{
+            "type":"retry","message":"private","attempt":2,"data":["private",{"id":"i","text":"private"}]}}},
+            {"text":"ok","error":
+                {"name":"APIError","code":"AUTH","message":"private"}},
+            {"error":"private"},{"type":"error","detail":"private"}]"#;
+        let masked = redact_error(frame.into(), 200, &url, None);
+        server.join().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&masked).unwrap(), json!([
+            {"type":"session.status","properties":{"sessionID":"s","status":{
+                "type":"retry","message":HIDDEN,"attempt":2,"data":[HIDDEN,{"id":"i","text":HIDDEN}]}}},
+            {"text":"ok","error":{"name":"APIError","code":"AUTH","message":HIDDEN}},
+            {"error":HIDDEN},{"type":"error","detail":HIDDEN}
+        ]));
+        let body = r#"{"name":"APIError","code":"AUTH","id":"i","text":"private","data":["private"]}"#;
+        let masked = redact_error(body.into(), 400, &url, None);
+        assert_eq!(serde_json::from_str::<Value>(&masked).unwrap(), json!({
+            "name":"APIError","code":"AUTH","id":"i","text":HIDDEN,"data":[HIDDEN]
+        }));
+        assert_eq!(redact_error(r#"broken "error""#.into(), 200, &url, None), HIDDEN);
+    }
+
+    #[test]
+    fn invalid_credential_replies_do_not_expose_details() {
+        for body in [
+            "not JSON", "{}", r#"{"data":{}}"#, r#"{"data":[{}]}"#,
+            r#"{"data":[{"value":{"key":123}}]}"#, r#"{"data":[{"value":{}}]}"#,
+            &format!(r#"{{"data":[]}}{}"#, " ".repeat(CONFIG_LIMIT)),
+        ] {
+            let (base, server) = serve(200, body);
+            let url = format!("{base}/api/event");
+            assert_eq!(redact_error("private".into(), 500, &url, None), HIDDEN);
+            server.join().unwrap();
+        }
+        let (base, server) = serve(200, r#"{"data":[]}"#);
+        let url = format!("{base}/api/event");
+        assert_eq!(redact_error("empty".into(), 500, &url, None), "empty");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_partial_credential_list_still_masks_known_keys_outside_the_error() {
+        let (base, server) = serve(200, r#"{"data":[{},{"value":{"key":"fixture-partial"}}]}"#);
+        let frame = r#"{"text":"fixture-partial","error":"private"}"#;
+        let masked = redact_error(frame.into(), 200, &format!("{base}/api/event"), None);
+        server.join().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&masked).unwrap(),
+            json!({"text":"[redacted]","error":HIDDEN})
+        );
     }
 
     #[test]

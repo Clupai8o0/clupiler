@@ -87,7 +87,7 @@ it("uses HOME defaults and collects only stored credentials", async () => {
   expect(await openCodeSecrets({ HOME })).toEqual(["key", "known", "token", "access", "refresh"]);
 });
 
-it("hashes non-object auth as bytes and treats missing or unreadable secrets as empty", async () => {
+it("hashes non-object auth as bytes and distinguishes missing from unknown credentials", async () => {
   const { env, auth } = fixture();
   const stamps = new Set<string>();
   for (const raw of [undefined, "", "[]", "[ ]", "{", Buffer.of(0xff), Buffer.of(0xfe)]) {
@@ -95,23 +95,34 @@ it("hashes non-object auth as bytes and treats missing or unreadable secrets as 
       writeFileSync(auth, raw);
     }
     stamps.add((await openCodeState(env)).stamp);
-    expect(await openCodeSecrets(env)).toEqual([]);
+    expect(await openCodeSecrets(env)).toEqual(raw === undefined ? [] : undefined);
   }
   expect(stamps.size).toBe(6);
+  writeFileSync(auth, "{}");
+  expect(await openCodeSecrets(env)).toEqual([]);
   rmSync(auth);
   mkdirSync(auth);
-  expect(await openCodeSecrets(env)).toEqual([]);
+  expect(await openCodeSecrets(env)).toBeUndefined();
 });
 
-it("reads only v2 credential values and ignores redirects, failures and oversized replies", async () => {
+it("treats failed, oversized, malformed and timed out v2 lookups as unknown", async () => {
   const value = { key: "abc", refresh: "fresh", access: "login", token: "ignore", metadata: { region: "east" } };
   const body = JSON.stringify({ data: [{ id: "id", integrationID: "vendor", value }] });
+  const invalid = [
+    body + " ".repeat(1024 * 1024), "{", "{}", '{"data":{}}', '{"data":[{}]}',
+    '{"data":[{"value":{"key":123}}]}', '{"data":[{"value":{}}]}',
+  ];
   const requests: string[] = [];
   const server = createServer((request, response) => {
     requests.push([request.method, request.url, request.headers.authorization].join(" "));
-    const status = [200, 302, 401, 200][requests.length - 1] ?? 404;
+    const index = requests.length - 1;
+    const status = [200, 302, 401, 200][index] ?? 200;
     response.writeHead(status, { Location: "/redirect" });
-    response.end(requests.length === 4 ? body + " ".repeat(1024 * 1024) : body);
+    if (index === 4 + invalid.length) {
+      response.write('{"data":');
+      return;
+    }
+    response.end([body, body, body, '{"data":[]}', ...invalid][index]);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -122,11 +133,15 @@ it("reads only v2 credential values and ignores redirects, failures and oversize
     const url = new URL("http://127.0.0.1:" + address.port + "/api/events?name=a");
     const read = () => openCodeSecrets({}, url, { Authorization: "Bearer fixture" });
     expect(await read()).toEqual(["abc", "login", "fresh"]);
+    expect(await read()).toBeUndefined();
+    expect(await read()).toBeUndefined();
     expect(await read()).toEqual([]);
-    expect(await read()).toEqual([]);
-    expect(await read()).toEqual([]);
-    expect(requests).toEqual(Array(4).fill("GET /api/credential Bearer fixture"));
+    for (let i = 0; i <= invalid.length; i++) {
+      expect(await read()).toBeUndefined();
+    }
+    expect(requests).toEqual(Array(5 + invalid.length).fill("GET /api/credential Bearer fixture"));
   } finally {
+    server.closeAllConnections();
     server.close();
   }
 });

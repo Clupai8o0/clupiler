@@ -19,7 +19,7 @@ import {
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
-import { openCodeSecrets, openCodeState } from "./opencode-store";
+import { openCodeAuthPath, openCodeSecrets, openCodeState } from "./opencode-store";
 import { isSecretName, REDACT_MIN_LENGTH, secretRedactor } from "./secrets";
 import { transferClaudeSession } from "./account-transfer";
 import { CONTROL_ENV } from "./control-grants";
@@ -107,29 +107,90 @@ function loopbackUrl(value: unknown): URL {
 
 type Redactor = (text: string) => string;
 type OpenCodeLaunch = {
-  redact: Redactor;
+  redact: (text: string, frame?: boolean) => string;
   env: NodeJS.ProcessEnv;
-  withSecrets: (fresh: string[]) => Redactor;
+  values: string[];
+  stored: Set<string>;
 };
 
-function carriesError(text: string): boolean {
-  return text.includes('"error":{') || text.includes('"error":"') ||
-    text.includes('"error": {') || text.includes('"error": "');
+const HIDDEN_DETAILS = "OpenCode reported an error. Its details are hidden, because the stored keys could not be checked.";
+const routing = /^(type|subtype|role|status|id|uuid|providerID|modelID|model|method|event|kind|sessionID|session_id|sessionId|messageID|partID|tool_use_id|parent_tool_use_id|ref|_tag)$/;
+
+function errorType(fields: Record<string, unknown>): boolean {
+  return fields.type === "error" || fields.type === "retry";
 }
 
-async function errorRedactor(
-  url: URL,
-  headers: Record<string, string> | undefined,
-  launch: OpenCodeLaunch | undefined,
-): Promise<Redactor> {
-  const fresh = await openCodeSecrets(launch?.env ?? process.env, url, headers);
-  return launch ? launch.withSecrets(fresh) : launchRedactor([], fresh, true);
-}
-
-function launchRedactor(values: string[], stored: string[], error = false): Redactor {
-  if (!stored.length) {
-    return secretRedactor(values);
+function carriesError(value: unknown): boolean {
+  const pending = [value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const fields = item as Record<string, unknown>;
+    const error = fields.error;
+    if (errorType(fields) || typeof error === "string" ||
+      (error !== null && typeof error === "object" && !Array.isArray(error))) {
+      return true;
+    }
+    for (const child of Object.values(fields)) {
+      if (child && typeof child === "object") {
+        pending.push(child);
+      }
+    }
   }
+  return false;
+}
+
+function parseFrame(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function maskFrame(
+  text: string,
+  parsed: unknown,
+  mask: Redactor,
+  hide: "nothing" | "errors" | "all" | "stdio",
+): string {
+  if (parsed === undefined) {
+    return hide === "errors" || hide === "all" ? HIDDEN_DETAILS : mask(text);
+  }
+  let changed = false;
+  const walk = (value: unknown, hidden: boolean): unknown => {
+    if (typeof value === "string") {
+      const masked = hidden ? HIDDEN_DETAILS : mask(value);
+      changed ||= masked !== value;
+      return masked;
+    }
+    if (value && typeof value === "object") {
+      const fields = value as Record<string, unknown>;
+      const inside = hidden || (hide === "errors" && errorType(fields));
+      for (const [name, item] of Object.entries(fields)) {
+        if (typeof item === "string" && (routing.test(name) || (hide === "stdio" && name === "jsonrpc"))) {
+          continue;
+        }
+        const keep = typeof item === "string" && (name === "name" || name === "code");
+        fields[name] = walk(item, !keep && (inside || (hide === "errors" && name === "error")));
+      }
+    }
+    return value;
+  };
+  try {
+    const masked = walk(parsed, hide === "all");
+    return changed ? JSON.stringify(masked) : text;
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return HIDDEN_DETAILS;
+    }
+    throw error;
+  }
+}
+
+function openCodeMask(values: string[], stored: Set<string>): Redactor {
   // Classify by the original key length, even inside an escaped responseBody.
   const variants = new Map<string, boolean>();
   for (const value of values) {
@@ -149,7 +210,7 @@ function launchRedactor(values: string[], stored: string[], error = false): Reda
     }
   }
   const needles = [...variants].sort(([a], [b]) => b.length - a.length);
-  const mask = (text: string) => {
+  return (text) => {
     // Check boundaries before replacing anything, including in embedded JSON.
     const matches: [number, number][] = [];
     for (const [key, short] of needles) {
@@ -180,38 +241,61 @@ function launchRedactor(values: string[], stored: string[], error = false): Reda
     }
     return masked + text.slice(from);
   };
-  const routing = /^(type|subtype|role|status|id|uuid|providerID|modelID|model|method|event|kind|sessionID|session_id|sessionId|messageID|partID|tool_use_id|parent_tool_use_id|ref|_tag)$/;
-  return (line) => {
-    // This exact startup line is how the harness discovers the listening port.
-    if (!error && /^opencode server listening on http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/?$/i.test(line.trim())) {
+}
+
+function launchRedactor(values: string[], stored: Set<string>): OpenCodeLaunch["redact"] {
+  let count = stored.size;
+  let mask = openCodeMask(values, stored);
+  return (line, frame = false) => {
+    if (!stored.size && !values.length) {
       return line;
     }
-    if (error || /^\s*[\[{]/.test(line)) {
-      try {
-        let changed = false;
-        const walk = (value: unknown): unknown => {
-          if (typeof value === "string") {
-            const masked = mask(value);
-            changed ||= masked !== value;
-            return masked;
-          }
-          if (value && typeof value === "object") {
-            const fields = value as Record<string, unknown>;
-            for (const name of Object.keys(fields)) {
-              if (typeof fields[name] !== "string" || (!routing.test(name) && (error || name !== "jsonrpc"))) {
-                fields[name] = walk(fields[name]);
-              }
-            }
-          }
-          return value;
-        };
-        const parsed = walk(JSON.parse(line));
-        return changed ? JSON.stringify(parsed) : line;
-      } catch {
-        // A plain diagnostic can start with a bracket.
-      }
+    // This exact startup line is how the harness discovers the listening port.
+    if (/^opencode server listening on http:\/\/(127\.0\.0\.1|localhost):\d{1,5}\/?$/i.test(line.trim())) {
+      return line;
     }
-    return mask(line);
+    if (stored.size !== count) {
+      count = stored.size;
+      mask = openCodeMask(values, stored);
+    }
+    const plain = mask(line);
+    if (!/^\s*[\[{]/.test(line) || !/[\]}]\s*$/.test(line) || (plain === line && !line.includes("\\"))) {
+      return plain;
+    }
+    if (!frame) {
+      return maskFrame(line, parseFrame(line), mask, "stdio");
+    }
+    // Mask launch credentials without parsing ordinary frames. Only decode
+    // escaped string tokens, leaving field names and routing values alone.
+    let keepAt = -1;
+    try {
+      return line.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"(\s*:\s*)?|[^"]+/g, (token, raw, colon, start) => {
+        if (raw === undefined) {
+          return /^(?:[\s[\]{},:0-9.+Ee-]|true|false|null)+$/.test(token) ? token : mask(token);
+        }
+        if (start === keepAt) {
+          return token;
+        }
+        const value = raw.includes("\\") ? JSON.parse('"' + raw + '"') : raw;
+        if (colon) {
+          let before = start - 1;
+          while (before >= 0 && /\s/.test(line[before])) {
+            before--;
+          }
+          if (line[before] !== "{" && line[before] !== ",") {
+            return mask(token);
+          }
+          if (routing.test(value) || value === "jsonrpc") {
+            keepAt = start + token.length;
+          }
+          return token;
+        }
+        const masked = mask(value);
+        return masked === value ? token : JSON.stringify(masked);
+      });
+    } catch {
+      return plain;
+    }
   };
 }
 
@@ -221,6 +305,7 @@ export class HostChildBackend implements ChildBackend {
   private children = new Map<string, ChildProcessWithoutNullStreams>();
   private starting = new Map<string, symbol>();
   private openCodeRedactors = new Map<string, OpenCodeLaunch>();
+  private serviceSecrets = new Map<string, Set<string>>();
   private streams = new Map<string, AbortController>();
   private closing = false;
 
@@ -269,6 +354,51 @@ export class HostChildBackend implements ChildBackend {
     this.events.emit(event, { payload });
   }
 
+  private rememberFileSecrets(env: NodeJS.ProcessEnv, keys: string[]): void {
+    const path = openCodeAuthPath(env);
+    for (const launch of this.openCodeRedactors.values()) {
+      if (openCodeAuthPath(launch.env) === path) {
+        for (const key of keys) {
+          launch.stored.add(key);
+        }
+      }
+    }
+  }
+
+  private async redactOpenCode(
+    text: string,
+    status: number,
+    url: URL,
+    headers: Record<string, string> | undefined,
+    launch: OpenCodeLaunch | undefined,
+  ): Promise<string> {
+    if (status < 400 && !text.includes('"error"') && !text.includes('"retry"')) {
+      return launch?.redact(text, true) ?? text;
+    }
+    const parsed = parseFrame(text);
+    if (status < 400 && parsed !== undefined && !carriesError(parsed)) {
+      return launch?.redact(text, true) ?? text;
+    }
+    const stored = launch?.stored ?? this.serviceSecrets.get(url.origin) ?? new Set<string>();
+    if (!launch) {
+      if (this.openRouterKey) {
+        stored.add(this.openRouterKey);
+      }
+      this.serviceSecrets.set(url.origin, stored);
+    }
+    const env = launch?.env ?? process.env;
+    const fresh = await openCodeSecrets(env, url, headers, (keys) => {
+      if (!url.pathname.startsWith("/api/")) {
+        this.rememberFileSecrets(env, keys);
+      }
+      for (const key of keys) {
+        stored.add(key);
+      }
+    });
+    const hide = fresh ? "nothing" : status >= 400 ? "all" : "errors";
+    return maskFrame(text, parsed, openCodeMask(launch?.values ?? [], stored), hide);
+  }
+
   async invoke<T>(
     command: string,
     args: Record<string, unknown> = {},
@@ -287,8 +417,10 @@ export class HostChildBackend implements ChildBackend {
       } as T;
     }
     switch (command) {
-      case "opencode_state":
-        return (await openCodeState(this.providerEnv("opencode"))) as T;
+      case "opencode_state": {
+        const env = this.providerEnv("opencode");
+        return (await openCodeState(env, (keys) => this.rememberFileSecrets(env, keys))) as T;
+      }
       case "provider_session_transfer": {
         if (args.provider !== "claude") {
           throw new Error("Host transcript transfer is only supported for Claude");
@@ -349,11 +481,8 @@ export class HostChildBackend implements ChildBackend {
               : 30_000,
           ),
         });
-        const body = await response.text();
-        const redact = response.status >= 400 || carriesError(body)
-          ? await errorRedactor(url, headers, launch)
-          : launch?.redact;
-        return { status: response.status, body: redact ? redact(body) : body } as T;
+        const body = await this.redactOpenCode(await response.text(), response.status, url, headers, launch);
+        return { status: response.status, body } as T;
       }
       case "harness_sse_open": {
         const url = loopbackUrl(args.url);
@@ -451,16 +580,13 @@ export class HostChildBackend implements ChildBackend {
           buffer = buffer.slice(index + 1);
           if (!line) {
             if (data.length) {
-              const frame = data.join("\n");
-              const redact = carriesError(frame)
-                ? await errorRedactor(url, headers, launch)
-                : launch?.redact;
+              const frame = await this.redactOpenCode(data.join("\n"), 200, url, headers, launch);
               if (controller.signal.aborted) {
                 return;
               }
               this.emit("harness-sse", {
                 sessionId: id,
-                data: redact ? redact(frame) : frame,
+                data: frame,
               });
             }
             data = [];
@@ -554,13 +680,16 @@ export class HostChildBackend implements ChildBackend {
     if (args.effortAuto === true) {
       childEnv.MONOCODE_EFFORT_AUTO = "1";
     }
-    const stored = args.binaryProvider === "opencode" ? await openCodeSecrets(childEnv) : [];
+    const isOpenCode = args.binaryProvider === "opencode";
+    const stored = new Set(isOpenCode
+      ? await openCodeSecrets(childEnv, undefined, undefined, (keys) => this.rememberFileSecrets(childEnv, keys))
+      : []);
     ensureCurrent();
-    if (args.binaryProvider === "opencode" && childEnv.OPENROUTER_API_KEY) {
-      stored.push(childEnv.OPENROUTER_API_KEY);
+    if (isOpenCode && childEnv.OPENROUTER_API_KEY) {
+      stored.add(childEnv.OPENROUTER_API_KEY);
     }
     const values = Object.values(secrets);
-    const redact = launchRedactor(values, stored);
+    const redact = isOpenCode ? launchRedactor(values, stored) : secretRedactor(values);
     const child = spawn(
       process.execPath,
       [
@@ -588,7 +717,8 @@ export class HostChildBackend implements ChildBackend {
       this.openCodeRedactors.set(port, {
         redact,
         env: { HOME: childEnv.HOME, XDG_DATA_HOME: childEnv.XDG_DATA_HOME },
-        withSecrets: (fresh) => launchRedactor(values, stored.concat(fresh), true),
+        values,
+        stored,
       });
     }
     this.lines(child, id, "stdout", redact);

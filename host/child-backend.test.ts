@@ -9,6 +9,8 @@ import { HostChildBackend } from "./child-backend";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
+const hidden = "OpenCode reported an error. Its details are hidden, because the stored keys could not be checked.";
+
 it("resolves agy with ACP args for configured and discovered launchers", async () => {
   const fake = resolve("tests/fake-agent/bin");
   vi.stubEnv("MONOCODE_SMOKE", "test");
@@ -187,12 +189,22 @@ it("masks credentials from the OpenCode child's data folder on stdout and its se
           res.end("abcfixture-credential-next fixture-credential abc abc1 _abc éabc xy");
           return;
         }
+        if (req.url === "/rotated") {
+          res.end(JSON.stringify({ error: "fixture-credential fixture-credential-next fixture-third fixture-refresh" }));
+          return;
+        }
+        if (req.url === "/ordinary") {
+          res.end(JSON.stringify({ text: 'show "error" and "retry" in a snippet' }));
+          return;
+        }
         const text = [local.key, second.key, process.env.OPENROUTER_API_KEY, "xay"].join(" ");
         res.end(JSON.stringify({ text, providerID: "local-x.y", modelID: "fixture-router-small" }));
       });
       server.listen(Number(process.argv[3].slice(7)), "127.0.0.1", () => {
         console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
         console.log(local.key);
+        console.log('[authentication failed for "' + local.key + '": invalid]');
+        console.log('["' + local.key + '": 401]');
       });
     `);
     const port = await backend.invoke<number>("harness_free_port");
@@ -202,18 +214,40 @@ it("masks credentials from the OpenCode child's data folder on stdout and its se
     });
     await vi.waitFor(() => expect(lines).toEqual([
       `opencode server listening on http://127.0.0.1:${port}`, "[redacted]",
+      '[authentication failed for "[redacted]": invalid]',
+      '["[redacted]": 401]',
     ]));
-    expect(await backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/`, method: "GET" }))
-      .toEqual({
+    const ordinary = JSON.stringify({ text: 'show "error" and "retry" in a snippet' });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(await backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/ordinary`, method: "GET" }))
+        .toEqual({ status: 200, body: ordinary });
+      expect(await backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/`, method: "GET" })).toEqual({
         status: 200,
         body: '{"text":"[redacted] [redacted] [redacted] xay","providerID":"local-x.y","modelID":"fixture-router-small"}',
       });
+      expect(parse.mock.calls.some(([text]) => text === ordinary || text.startsWith('{"text":"fixture-'))).toBe(false);
+    } finally {
+      parse.mockRestore();
+    }
     writeFileSync(join(data, "opencode", "auth.json"), JSON.stringify({
       local: { type: "api", key: "fixture-credential-next" },
       oauth: { type: "oauth", access: "abc", refresh: "xy" },
     }));
     expect(await backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/denied`, method: "GET" }))
       .toEqual({ status: 401, body: "abc[redacted] [redacted] [redacted] abc1 _abc éabc xy" });
+    const auth = join(data, "opencode", "auth.json");
+    const rotated = () => backend.invoke("harness_http", { url: `http://127.0.0.1:${port}/rotated`, method: "GET" });
+    vi.stubEnv("XDG_DATA_HOME", data);
+    writeFileSync(auth, JSON.stringify({ oauth: { type: "oauth", access: "fixture-refresh" } }));
+    await backend.invoke("opencode_state");
+    writeFileSync(auth, JSON.stringify({ local: { type: "api", key: "fixture-third" } }));
+    const masked = { status: 200, body: '{"error":"[redacted] [redacted] [redacted] [redacted]"}' };
+    expect(await rotated()).toEqual(masked);
+    rmSync(auth);
+    expect(await rotated()).toEqual(masked);
+    writeFileSync(auth, "[]");
+    expect(await rotated()).toEqual({ status: 200, body: JSON.stringify({ error: hidden }) });
   } finally {
     vi.unstubAllEnvs();
     unlisten();
@@ -371,26 +405,44 @@ it("refreshes v2 credentials only for errors and delivers masked frames in order
   };
   const clean = '{ "error": null, "text": "abc" }';
   const unchanged = '{ "error": {"providerID":"abc", "abc": 1} }';
-  const failed = '{ "error": "abc" }';
+  const ordinary = [
+    '{"type":"ready"}', clean, '{"error":false,"note":"retry"}', '{"error":[],"text":"error"}',
+    JSON.stringify({ text: 'code with "error": {"type":"retry"}' }),
+  ];
+  const retry = { type: "session.status", properties: { status: { type: "retry", message: "rotated" } } };
+  const rotated = [{ error: [key, "rotated", "third-key"].join(" ") }];
+  const failed = {
+    sessionID: "s", text: "ok", other: "rotated fixture-partial fixture-router",
+    error: { name: "APIError", code: "AUTH", message: "private" },
+    data: [{ type: "error", id: "i", detail: ["private"] }, retry],
+  };
   const requests: string[] = [];
   const server = createServer((request, response) => {
     if (request.url === "/api/event") {
       response.writeHead(200, { "Content-Type": "text/event-stream" });
-      for (const item of [clean, JSON.stringify(frame), clean, '{"error":"rotated"}', unchanged, failed]) {
-        response.write(`data: ${item}\n\n`);
+      for (const item of [
+        ...ordinary, JSON.stringify(frame).replace('"error":', '"error":\n '), clean,
+        JSON.stringify(retry), JSON.stringify(rotated), unchanged, JSON.stringify(failed), 'broken "retry"',
+        "[".repeat(10_000) + JSON.stringify(retry) + "]".repeat(10_000), clean,
+      ]) {
+        response.write(`data: ${item.replaceAll("\n", "\ndata: ")}\n\n`);
       }
       response.end();
       return;
     }
     requests.push(`${request.url} ${request.headers.authorization}`);
-    if (requests.length === 4) {
+    if (requests.length === 5) {
+      response.end(JSON.stringify({ data: [{}, { value: { key: "fixture-partial" } }] }));
+      return;
+    }
+    if (requests.length > 5) {
       response.writeHead(503);
     }
-    const value = { key: requests.length === 2 ? "rotated" : key, access: "abc", metadata: { region: "east" } };
+    const value = { key: [key, "rotated", "third-key"][requests.length - 1] ?? key, access: "abc", metadata: { region: "east" } };
     response.end(JSON.stringify({ data: [{ value }] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const backend = new HostChildBackend();
+  const backend = new HostChildBackend({}, undefined, undefined, "fixture-router");
   const events: string[] = [];
   const unlisten = await backend.listen<{ data: string }>("harness-sse", ({ payload }) => events.push(payload.data));
   try {
@@ -402,19 +454,56 @@ it("refreshes v2 credentials only for errors and delivers masked frames in order
       sessionId: "fixture", url: `http://127.0.0.1:${address.port}/api/event`,
       headers: { Authorization: "Bearer fixture" },
     });
-    await vi.waitFor(() => expect(events).toHaveLength(6));
-    expect(requests).toEqual(Array(4).fill("/api/credential Bearer fixture"));
+    await vi.waitFor(() => expect(events).toHaveLength(ordinary.length + 9));
+    expect(requests).toEqual(Array(7).fill("/api/credential Bearer fixture"));
     expect(events).toEqual([
-      clean,
+      ...ordinary,
       JSON.stringify({
         ...frame, error: { status: { abc: ["[redacted]", "[redacted] east"] }, responseBody: '["[redacted]"]' },
       }),
-      clean, '{"error":"[redacted]"}', unchanged, failed,
+      clean,
+      JSON.stringify({ type: "session.status", properties: { status: { type: "retry", message: "[redacted]" } } }),
+      '[{"error":"[redacted] [redacted] [redacted]"}]', unchanged,
+      JSON.stringify({
+        ...failed, other: "[redacted] [redacted] [redacted]", error: { ...failed.error, message: hidden },
+        data: [{ type: "error", id: "i", detail: [hidden] },
+          { type: "session.status", properties: { status: { type: "retry", message: hidden } } }],
+      }),
+      hidden, hidden, clean,
     ]);
   } finally {
     unlisten();
     await backend.close();
     server.close();
+  }
+});
+
+it("hides every HTTP failure detail when credentials are unknown and leaves fine replies untouched", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-bad-auth-"));
+  const backend = new HostChildBackend();
+  const fine = ' { "text": "retry", "error": null } ';
+  const failure = { id: "i", name: "APIError", code: "AUTH", type: "failure", text: "private", data: ["private", 2] };
+  const get = () => backend.invoke("harness_http", { url: "http://127.0.0.1:47600/path", method: "GET" });
+  vi.stubEnv("XDG_DATA_HOME", directory);
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(new Response("missing auth", { status: 401 }))
+    .mockResolvedValueOnce(new Response(fine))
+    .mockResolvedValueOnce(new Response(JSON.stringify(failure), { status: 400 }))
+    .mockResolvedValueOnce(new Response("private", { status: 500 }))
+    .mockResolvedValueOnce(new Response('{"type":"error","message":"private"}')));
+  try {
+    expect(await get()).toEqual({ status: 401, body: "missing auth" });
+    mkdirSync(join(directory, "opencode"));
+    writeFileSync(join(directory, "opencode", "auth.json"), "{");
+    expect(await get()).toEqual({ status: 200, body: fine });
+    expect(await get()).toEqual({ status: 400, body: JSON.stringify({ ...failure, text: hidden, data: [hidden, 2] }) });
+    expect(await get()).toEqual({ status: 500, body: hidden });
+    expect(await get()).toEqual({ status: 200, body: JSON.stringify({ type: "error", message: hidden }) });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

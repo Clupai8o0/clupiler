@@ -1032,6 +1032,9 @@ pub fn harness_spawn(
 
     crate::control::configure_child(&app, &session_id, &mut cmd);
 
+    if binary_provider.as_deref() == Some("opencode") {
+        crate::opencode_store::remember_launch_secrets();
+    }
     let mut child = spawn_managed(&mut cmd).map_err(|e| {
         let message = format!("Failed to start {command}: {e}");
         crate::error_log::report_rust("harness:spawn", &message);
@@ -3346,7 +3349,8 @@ fn apply_opencode_key(
     login_shell: impl FnOnce() -> Option<String>,
 ) {
     if let Some(key) = resolve_openrouter_key(process_env, login_shell) {
-        cmd.env("OPENROUTER_API_KEY", key);
+        cmd.env("OPENROUTER_API_KEY", &key);
+        crate::opencode_store::remember_secrets([key]);
     }
 }
 
@@ -3559,6 +3563,9 @@ mod tests {
             .find(|(name, _)| *name == "OPENROUTER_API_KEY")
             .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
         assert_eq!(value.as_deref(), Some("good"));
+        let frame = r#"{"text":"good","error":"private"}"#;
+        let masked = redact_error(frame.into(), 200, "invalid", None);
+        assert!(!masked.contains("good"));
     }
 
     #[test]
