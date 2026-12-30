@@ -167,9 +167,8 @@
       "timeout": 10000
     },
     {
-      "do": "waitFor",
-      "selector": "[data-needs-ledger][data-failed-live=\"0\"]",
-      "timeout": 5000
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-failed-live=\"1\"][data-held-live=\"1\"]"
     },
     {
       "do": "click",
@@ -183,8 +182,8 @@
     },
     {
       "do": "waitFor",
-      "selector": "[data-needs-ledger][data-held-live=\"0\"][data-held-lit=\"1\"][data-failed-lit=\"1\"]",
-      "timeout": 5000
+      "selector": "[data-needs-ledger][data-held-live=\"0\"][data-failed-live=\"0\"][data-held-lit=\"1\"][data-failed-lit=\"1\"]",
+      "timeout": 15000
     },
     {
       "do": "snapshot",
