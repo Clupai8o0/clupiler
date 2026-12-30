@@ -3,9 +3,9 @@
 //! it alive; only the instance that started it stops it on exit.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -38,6 +38,10 @@ const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+// How long the quit check waits for a start under way to record its engine.
+// Kept under the window's two-second poll, with room for the count itself.
+const SETTLE_WAIT: Duration = Duration::from_millis(1200);
+const SETTLE_STEP: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -222,6 +226,33 @@ impl LocalEngineHost {
         }
         // Never wait for pairing or hold up shutdown while Node answers.
         self.owned.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A start or restart is under way and has not recorded its engine yet.
+    /// That engine may already be taking work from the CLI or a phone.
+    fn start_unsettled(&self, dir: &Path) -> bool {
+        !self.disabled
+            && matches!(self.lifecycle_lock.try_lock(), Err(TryLockError::WouldBlock))
+            && !self.peek_owned().is_some_and(|owned| owned.current(dir))
+    }
+
+    /// Whether the quit check has to ask about the engine at all.
+    fn votes_on_exit(&self, dir: &Path) -> bool {
+        self.start_unsettled(dir) || self.peek_owned().is_some_and(|owned| owned.current(dir))
+    }
+
+    /// The engine to count at quit, once any start under way has recorded
+    /// it. `Err` when the start is still unsettled after `wait`: the caller
+    /// counts that as busy, because nobody can say it is idle.
+    fn settled_owner(&self, dir: &Path, wait: Duration) -> Result<Option<OwnedEngine>, ()> {
+        let deadline = Instant::now() + wait;
+        while self.start_unsettled(dir) {
+            if Instant::now() >= deadline {
+                return Err(());
+            }
+            thread::sleep(SETTLE_STEP);
+        }
+        Ok(self.peek_owned())
     }
 
     fn take_owned_on_exit(&self) -> Option<OwnedEngine> {
@@ -577,23 +608,28 @@ pub(crate) fn repair_credential(
     )
 }
 
-fn exit_engine(app: &AppHandle) -> Option<(OwnedEngine, PathBuf)> {
-    let owned = app.try_state::<LocalEngineHost>()?.peek_owned()?;
+fn exit_engine(app: &AppHandle) -> Option<(State<'_, LocalEngineHost>, PathBuf)> {
+    let host = app.try_state::<LocalEngineHost>()?;
     let dir = app.path().app_data_dir().ok()?.join("engine");
-    Some((owned, dir))
+    Some((host, dir))
 }
 
+/// True when quitting could cut off engine work: we own the running engine,
+/// or a start is under way that may already have one up.
 pub fn owns_current_engine(app: &AppHandle) -> bool {
-    exit_engine(app).is_some_and(|(owned, dir)| owned.current(&dir))
+    exit_engine(app).is_some_and(|(host, dir)| host.votes_on_exit(&dir))
 }
 
 pub fn busy_on_exit(app: &AppHandle) -> u32 {
-    let Some((owned, dir)) = exit_engine(app) else {
+    let Some((host, dir)) = exit_engine(app) else {
         return 0;
+    };
+    let Ok(owned) = host.settled_owner(&dir, SETTLE_WAIT) else {
+        return 1;
     };
     let resource_dir = app.path().resource_dir().ok();
     let script = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
-    busy_owned(&SystemEngineOps, Some(&owned), &dir, script)
+    busy_owned(&SystemEngineOps, owned.as_ref(), &dir, script)
 }
 
 fn busy_owned(

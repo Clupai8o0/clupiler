@@ -493,6 +493,47 @@ fn quit_discards_an_answer_from_a_replacement_engine() {
 }
 
 #[test]
+fn quit_counts_an_engine_whose_start_has_not_recorded_ownership_yet() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let mut host = super::LocalEngineHost::from_env();
+    host.disabled = false;
+    let dir = &fixture.root;
+    let brief = Duration::from_millis(30);
+    // Nothing starting and nothing owned: the engine has no say.
+    assert!(!host.votes_on_exit(dir));
+    assert!(matches!(host.settled_owner(dir, brief), Ok(None)));
+    std::thread::scope(|scope| {
+        let starting = host.lock_lifecycle();
+        // The engine may already take work before the start records it.
+        assert!(host.votes_on_exit(dir));
+        assert!(host.settled_owner(dir, brief).is_err());
+        // An owner left over from the engine being replaced settles nothing.
+        std::fs::write(running_path(dir), r#"{"pid":4242,"port":5100}"#).unwrap();
+        *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+        std::fs::write(running_path(dir), r#"{"pid":4343,"port":5101}"#).unwrap();
+        assert!(host.votes_on_exit(dir));
+        assert!(host.settled_owner(dir, brief).is_err());
+        // Ownership recorded while the quit check waits is picked up.
+        let waiting = scope.spawn(|| host.settled_owner(dir, Duration::from_secs(5)));
+        std::thread::sleep(brief);
+        *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+        assert!(waiting.join().unwrap().unwrap().unwrap().current(dir));
+        drop(starting);
+    });
+    assert!(host.votes_on_exit(dir));
+    assert!(host.settled_owner(dir, brief).unwrap().unwrap().current(dir));
+    // A start that ended without an engine of ours leaves nothing to ask.
+    *host.owned.lock().unwrap() = None;
+    assert!(!host.votes_on_exit(dir));
+    assert!(matches!(host.settled_owner(dir, brief), Ok(None)));
+    host.disabled = true;
+    let _starting = host.lock_lifecycle();
+    assert!(!host.votes_on_exit(dir));
+    assert!(matches!(host.settled_owner(dir, brief), Ok(None)));
+}
+
+#[test]
 fn exit_does_not_stop_an_engine_that_replaced_ours() {
     let fixture = TempFixture::new();
     let ops = FakeEngineOps::new("v24.15.0", 5100);
