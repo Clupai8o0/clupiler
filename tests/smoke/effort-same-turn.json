@@ -107,10 +107,6 @@
       "selector": "[aria-label=\"Automations\"]"
     },
     {
-      "do": "click",
-      "selector": "button[aria-label=\"New automation\"]"
-    },
-    {
       "do": "waitFor",
       "text": "Start from scratch",
       "timeout": 20000

@@ -8700,8 +8700,8 @@ function Workspace({
   const runtimeSubmitOptions = useRef(new Map<string, SubmitOptions>());
   /** Each chat's failed request, whose options are kept for Retry. */
   const runtimeFailedRequest = useRef(new Map<string, string>());
-  /** Chats whose running turn has to do its work before it ends. */
-  const turnsToFinish = useRef(new Set<string>());
+  /** Chats whose running turn has to do its work before it ends, by its request. */
+  const turnsToFinish = useRef(new Map<string, string>());
   /** What the turn pipeline answered for a send the runtime started at once. */
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
@@ -14367,12 +14367,14 @@ function Workspace({
           intent: request.intent,
           awaited,
         });
-        if (inTurn) turnsToFinish.current.add(sessionId);
+        if (inTurn) turnsToFinish.current.set(sessionId, request.id);
         else turnsToFinish.current.delete(sessionId);
         const finish = (result: PortTurnResult) => {
           if (settled) return;
           settled = true;
-          turnsToFinish.current.delete(sessionId);
+          // A stopped turn can settle late, after the next one has started.
+          if (turnsToFinish.current.get(sessionId) === request.id)
+            turnsToFinish.current.delete(sessionId);
           if (result.status === "failed") {
             runtimeSubmitOptions.current.set(
               request.id,

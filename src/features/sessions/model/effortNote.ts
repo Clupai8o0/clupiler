@@ -56,7 +56,8 @@ export function withEffortStay(
   session: Pick<Session, "id" | "harness" | "ephemeral">,
   text: string,
 ): string {
-  // A command must reach the agent as typed, and the hook skips it too.
+  // A command must reach the agent as typed. The hook skips every text that
+  // starts like this, a path too, so there is no stop to talk it out of.
   const note = text.trimStart().startsWith("/")
     ? null
     : effortStayNote(session);
