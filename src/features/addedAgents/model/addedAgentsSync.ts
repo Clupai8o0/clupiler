@@ -54,6 +54,8 @@ async function lookAgain() {
 
 /** This window changed the list: tell the other windows and the background engine. */
 export async function addedAgentsChanged(next: AddedAgent[]): Promise<void> {
+  // A read that is still under way began before this change.
+  newest = reads;
   take(next);
   await Promise.allSettled([
     // Another window's change may have come in before this one's answer, which would undo it here.

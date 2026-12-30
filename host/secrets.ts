@@ -73,16 +73,15 @@ export function logRedactor(values: string[]): (line: string) => string {
   const { hit, mask } = secretFinder(values);
   return (line) => {
     const shown = mask(line);
-    if (/^\s*[\[{]/.test(shown) && shown.includes("\\")) {
-      try {
-        const plain = JSON.stringify(JSON.parse(shown));
-        return hit(plain) ? mask(plain) : shown;
-      } catch {
-        // Not JSON, or no longer after a number was hidden.
-      }
-    }
-    return shown;
+    const plain = unescaped(shown);
+    return hit(plain) ? mask(plain) : shown;
   };
+}
+
+/** The text with JSON escapes read, also when the line as a whole is not JSON. */
+function unescaped(text: string): string {
+  return text.replace(/\\(?:u([\da-f]{4})|(["\\/]))/gi, (_, code?: string, plain?: string) =>
+    code ? String.fromCharCode(parseInt(code, 16)) : plain ?? "");
 }
 
 function secretFinder(values: string[]) {

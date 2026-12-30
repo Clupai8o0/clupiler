@@ -200,6 +200,18 @@ it("does not let a late answer bring back an agent that another window removed",
   expect(addedAgents()).toEqual([]);
 });
 
+it("ignores a read from before a removal here, also when the next one fails", async () => {
+  let answer = (_: ReturnType<typeof agent>[]) => {};
+  vi.mocked(approvedAgents)
+    .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+    .mockRejectedValue(new Error("can't read the list"));
+  const slow = loadAddedAgents();
+  const removed = addedAgentsChanged([]);
+  answer([agent("one")]);
+  await Promise.all([slow, removed]);
+  expect(addedAgents()).toEqual([]);
+});
+
 it("tells the other windows, and doesn't answer its own message", async () => {
   watchAddedAgents();
   vi.mocked(approvedAgents).mockResolvedValue([agent("one")]);

@@ -96,16 +96,40 @@ impl Redactor {
         } else {
             line
         };
-        if shown.contains('\\') && shown.trim_start().starts_with(['{', '[']) {
-            if let Ok(value) = serde_json::from_str::<Value>(&shown) {
-                let plain = value.to_string();
-                if hit(&self.given, &plain) {
-                    return mask(&self.given, &plain);
-                }
+        if shown.contains('\\') {
+            let plain = unescaped(&shown);
+            if hit(&self.given, &plain) {
+                return mask(&self.given, &plain);
             }
         }
         shown
     }
+}
+
+/// The text with JSON escapes read, also when the line as a whole is not JSON.
+fn unescaped(text: &str) -> String {
+    let mut units = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        units.extend(rest[..at].encode_utf16());
+        rest = &rest[at + 1..];
+        let code = rest
+            .strip_prefix(['u', 'U'])
+            .and_then(|hex| hex.get(..4))
+            .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        if let Some(code) = code {
+            units.push(code);
+            rest = &rest[5..];
+        } else if rest.starts_with(['"', '\\', '/']) {
+            units.extend(rest[..1].encode_utf16());
+            rest = &rest[1..];
+        } else {
+            units.push(u16::from(b'\\'));
+        }
+    }
+    units.extend(rest.encode_utf16());
+    String::from_utf16_lossy(&units)
 }
 
 fn hit(needles: &[String], text: &str) -> bool {
@@ -342,6 +366,14 @@ mod tests {
             (
                 r#"{"1234567\u003890123":"refused"}"#,
                 r#"{"[redacted]":"refused"}"#,
+            ),
+            (
+                r#"{"n":1234567890123,"id":"1234567\u003890123"}"#,
+                r#"{"n":[redacted],"id":"[redacted]"}"#,
+            ),
+            (
+                r#"refused "1234567\u003890123" in C:\work\u12"#,
+                r#"refused "[redacted]" in C:\work\u12"#,
             ),
         ] {
             assert_eq!(hide.stderr(line.into()), shown);

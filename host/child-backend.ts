@@ -762,6 +762,10 @@ export class HostChildBackend implements ChildBackend {
       await stopped;
       ensureCurrent();
       if (agent) {
+        // Node would print the whole environment, keys included, for the agent and for the shell asked below.
+        if (debuglog("child_process").enabled) {
+          throw new Error("This agent can't start while NODE_DEBUG is on for child_process. Turn it off and try again.");
+        }
         const path = await this.resolve(agent.id);
         const launch = await agentLaunch(path, agent.args);
         const missing = agent.env.filter((name) => !process.env[name] && !Object.hasOwn(agent.vars ?? {}, name));
@@ -770,10 +774,6 @@ export class HostChildBackend implements ChildBackend {
         // An edit or removal may have arrived during the file checks.
         if (approvedAgent(agent.id) !== agent) {
           throw new Error("This agent changed. Try again.");
-        }
-        // Node would print the whole environment, keys included.
-        if (debuglog("child_process").enabled) {
-          throw new Error("This agent can't start while NODE_DEBUG is on for child_process. Turn it off and try again.");
         }
         const env = addedAgentEnvironment(agent, { ...process.env, ...shell }, process.platform);
         const { stdout, stderr } = agentRedactors(agent, env);

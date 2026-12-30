@@ -31,6 +31,8 @@ it.each([
   ['{"12345678":"refused"}', '{"[redacted]":"refused"}'],
   ['{"given":12345678}', '{"given":[redacted]}'],
   ['{"id":"1234\\u0035678"}', '{"id":"[redacted]"}'],
+  ['{"n":12345678,"id":"1234\\u0035678"}', '{"n":[redacted],"id":"[redacted]"}'],
+  ['refused "1234\\u0035678"', 'refused "[redacted]"'],
   ["bad key 12345678 {", "bad key [redacted] {"],
   ['{"path":"C:\\\\work", "n":1.0}', '{"path":"C:\\\\work", "n":1.0}'],
 ])("hides a value anywhere in a log line %s", (line, shown) => {
