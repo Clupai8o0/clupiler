@@ -1,0 +1,273 @@
+{
+  "name": "compact-stop",
+  "timeoutMs": 240000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Fake Codex"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:compact secs=60]] arm-slow"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: arm-slow",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "/compact"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Compacting context",
+      "timeout": 10000
+    },
+    {
+      "do": "expect",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "sent-while-compacting"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You said: sent-while-compacting",
+      "timeout": 1000
+    },
+    {
+      "do": "expect",
+      "text": "sent-while-compacting"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-compacting-message-waits"
+    },
+    {
+      "do": "measure",
+      "name": "stop-compaction-to-idle",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "waitFor",
+      "text": "Queue paused because you interrupted",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You said: sent-while-compacting",
+      "timeout": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-stopped-queue-held"
+    },
+    {
+      "do": "click",
+      "text": "Resume"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: sent-while-compacting",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:compact secs=4]] arm-short"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: arm-short",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "/compact"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Compacting context",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "sent-then-runs"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: sent-then-runs",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "text": "Queue paused",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-compacted-then-sent"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:compact deaf]] arm-deaf"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: arm-deaf",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "/compact"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Compacting context",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "measure",
+      "name": "stop-deaf-compaction-to-idle",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-the-kill"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-the-kill",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-killed-then-next-message"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

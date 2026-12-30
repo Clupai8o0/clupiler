@@ -58,6 +58,9 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
   const steers: Array<
     ReturnType<typeof deferred<void>> & { message: QueuedMessage; guard: SteerGuard }
   > = [];
+  const compactions: Array<
+    ReturnType<typeof deferred<PortTurnResult>> & { sink: TurnSink }
+  > = [];
   let watcher: PortSessionHandler | undefined;
   const unwatch = vi.fn(() => {
     watcher = undefined;
@@ -72,6 +75,11 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
       const steer = { ...deferred<void>(), message, guard };
       steers.push(steer);
       return steer.promise;
+    }),
+    compact: vi.fn((sink: TurnSink) => {
+      const compaction = { ...deferred<PortTurnResult>(), sink };
+      compactions.push(compaction);
+      return compaction.promise;
     }),
     cancel: vi.fn(async () => {}),
     kill: vi.fn(async () => {}),
@@ -139,6 +147,7 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
     watch,
     turns,
     steers,
+    compactions,
     send,
     ids,
     advance,
