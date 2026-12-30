@@ -1,5 +1,6 @@
 import { runCodexTextPrompt, stopCodexTextPrompt } from "../src/integrations/harness/providers/codex/codexText";
 import { runClaudeTextPrompt, stopClaudeTextPrompt } from "../src/integrations/harness/providers/claude/claudeText";
+import { withEffortStay } from "../src/features/sessions/model/effortNote";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
 import * as codex from "../src/integrations/harness/providers/codex/codex";
 import * as claude from "../src/integrations/harness/providers/claude/claude";
@@ -62,11 +63,26 @@ export interface HostProvider {
   shutdown?(): Promise<void>;
 }
 
+/**
+ * The engine never sends a turn on that stopped for more effort, so a phone or
+ * CLI chat has to do its work in the turn it was asked in.
+ */
+function inOneTurn<T extends { sessionId: string; text: string; ephemeral?: boolean }>(
+  harness: "claude" | "codex",
+  deliver: (input: T) => Promise<void>,
+): (input: T) => Promise<void>
+{
+  return (input) => deliver({
+    ...input,
+    text: withEffortStay({ id: input.sessionId, harness, ephemeral: input.ephemeral }, input.text),
+  });
+}
+
 export const hostProviders: Record<BuiltInProvider, HostProvider> = {
   codex: {
     runTextPrompt: runCodexTextPrompt,
-    send: codex.sendCodexTurn,
-    steer: codex.steerCodexTurn,
+    send: inOneTurn("codex", codex.sendCodexTurn),
+    steer: inOneTurn("codex", codex.steerCodexTurn),
     compact: codex.compactCodexContext,
     cancel: codex.cancelCodexTurn,
     stop: codex.forgetCodexSession,
@@ -80,8 +96,8 @@ export const hostProviders: Record<BuiltInProvider, HostProvider> = {
   claude: {
     watchSession: claude.watchClaudeSession,
     runTextPrompt: runClaudeTextPrompt,
-    send: claude.sendClaudeTurn,
-    steer: claude.steerClaudeTurn,
+    send: inOneTurn("claude", claude.sendClaudeTurn),
+    steer: inOneTurn("claude", claude.steerClaudeTurn),
     compact: claude.compactClaudeContext,
     cancel: claude.cancelClaudeTurn,
     stop: claude.forgetClaudeSession,

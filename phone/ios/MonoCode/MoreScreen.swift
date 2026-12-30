@@ -172,6 +172,10 @@ struct MoreScreen: View {
     }
 
     private var due: String {
+        let today = state.recall.today
+        if !today.isEmpty {
+            return "Today · \(today.count(where: { $0.step.done })) of \(today.count) done"
+        }
         guard let items = state.recall.queue?.items else { return "Cards from your courses" }
         return switch items.count {
         case 0: "Nothing due"

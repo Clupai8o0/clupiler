@@ -82,7 +82,7 @@ import {
   formatTaskPatch,
   TASK_PATCH_LIMIT,
 } from "../features/orchestration/model/orchestrationPatch";
-import { effortNote } from "../features/sessions/model/effortNote";
+import { effortNote, withEffortStay } from "../features/sessions/model/effortNote";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
 import {
   forgetHtmlPreviewRules,
@@ -1273,6 +1273,11 @@ type SubmitOptions = ComposerTurnOptions & {
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
   onSettled?: (outcome: ControlOutcome) => void;
+  /**
+   * Whether the caller waits for the outcome. Set by the session runtime,
+   * whose turns always have an `onSettled` of its own.
+   */
+  awaited?: boolean;
   /** Generate a fresh title even when this is not the session's first turn. */
   refreshTitle?: boolean;
   /** Internal guard for the retry after resolving a renamed project. */
@@ -1366,6 +1371,21 @@ function takesSendOn(session: Session): boolean {
     !remoteProjectFor(session.cwd) &&
     // Stop was pressed as the turn finished by itself: the stop wins.
     chatRuntime(session.id, session)?.snapshot().phase !== "stopping"
+  );
+}
+
+/**
+ * Whether a turn's work has to be done before it ends, so it may not stop for
+ * more effort: whoever waits for it (an automation, a CI repair, an
+ * orchestrator worker) gets its outcome when it ends, and a plan is marked
+ * built then.
+ */
+function finishesInTurn(sessionId: string, options?: SubmitOptions): boolean {
+  return (
+    options?.intent === "build" ||
+    (options?.awaited ?? !!options?.onSettled) ||
+    !!options?.ciRepair ||
+    !!orchestrator.submissionError(sessionId)
   );
 }
 
@@ -8681,6 +8701,8 @@ function Workspace({
   const runtimeSubmitOptions = useRef(new Map<string, SubmitOptions>());
   /** Each chat's failed request, whose options are kept for Retry. */
   const runtimeFailedRequest = useRef(new Map<string, string>());
+  /** Chats whose running turn has to do its work before it ends, by its request. */
+  const turnsToFinish = useRef(new Map<string, string>());
   /** What the turn pipeline answered for a send the runtime started at once. */
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
@@ -10314,14 +10336,7 @@ function Workspace({
             const note = effortNote(current, {
               text: options?.ciRepair?.prompt ?? promptText,
               hasAttachments: attachments.length > 0,
-              // Whoever waits for this turn gets its outcome when it ends, so
-              // an automation's or CI repair's work has to be done in it. A
-              // plan is marked built when its turn ends, so its build does too.
-              sentOn:
-                intent !== "build" &&
-                !options?.onSettled &&
-                !options?.ciRepair &&
-                !orchestrator.submissionError(sessionId),
+              sentOn: !finishesInTurn(sessionId, options),
             });
             if (note) {
               appContext.push(note);
@@ -14362,9 +14377,20 @@ function Workspace({
                 original.onResendRejected?.(recovery);
               }
             : original.onResendRejected;
+        const awaited = !!original.onSettled;
+        const inTurn = finishesInTurn(sessionId, {
+          ...original,
+          intent: request.intent,
+          awaited,
+        });
+        if (inTurn) turnsToFinish.current.set(sessionId, request.id);
+        else turnsToFinish.current.delete(sessionId);
         const finish = (result: PortTurnResult) => {
           if (settled) return;
           settled = true;
+          // A stopped turn can settle late, after the next one has started.
+          if (turnsToFinish.current.get(sessionId) === request.id)
+            turnsToFinish.current.delete(sessionId);
           if (result.status === "failed") {
             runtimeSubmitOptions.current.set(
               request.id,
@@ -14396,6 +14422,7 @@ function Workspace({
             noteCard: request.noteCard,
             handoffCard: request.handoffCard,
             runtimeTurn: sink,
+            awaited,
             onSettled: (outcome) => {
               original.onSettled?.(outcome);
               finish(
@@ -14453,7 +14480,10 @@ function Workspace({
         cwd,
         model: session.model,
         modelSettings: session.modelSettings,
-        text: prompt,
+        // A follow-up may not stop a turn someone waits for either.
+        text: turnsToFinish.current.has(sessionId)
+          ? withEffortStay(session, prompt)
+          : prompt,
         attachments: prepared,
       }, guard.beginDelivery);
       if (!guard.waiting()) return;
@@ -15067,7 +15097,7 @@ function Workspace({
           cwd: sessionWorkCwd(session),
           model: session.model,
           modelSettings: session.modelSettings,
-          text,
+          text: withEffortStay(session, text),
         });
       },
       respondApproval: (id, requestId, decision) => {

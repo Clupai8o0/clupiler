@@ -80,14 +80,41 @@ class LearnStore(directory: String)
         now: Long = Clock.System.now().toEpochMilliseconds(),
     ): Unit = synchronized(lock) {
         val current = snapshot()
-        val event = buildJsonObject {
+        append(current, buildJsonObject {
             put("id", Uuid.random().toString())
             put("at", now)
             put("type", "card")
             put("pack", pack)
             put("card", card)
             put("result", result.wire)
+        })
+    }
+
+    internal fun setDone(item: LessonItem, done: Boolean, now: Long = Clock.System.now().toEpochMilliseconds()) =
+        synchronized(lock) {
+            val current = snapshot()
+            val deck = current.deck ?: return@synchronized
+            val step = deck.outline(current.events, now).firstOrNull { it.slug == item.pack }
+                ?.units?.firstNotNullOfOrNull { unit -> unit.steps.find { it.id == item.step.id } }
+            if (step == null || step.done == done || step.done != item.step.done) {
+                return@synchronized
+            }
+            // Keep rapid completion and undo ordered even when the clock hasn't ticked.
+            val last = current.events.lastOrNull {
+                it["pack"] == JsonPrimitive(item.pack) && it["step"] == JsonPrimitive(step.id) &&
+                    (it["type"] == JsonPrimitive("step-done") || it["type"] == JsonPrimitive("step-undone"))
+            }?.get("at")?.jsonPrimitive?.long
+            append(current, buildJsonObject {
+                put("id", Uuid.random().toString())
+                put("at", if (last != null && last >= now) last + 1 else now)
+                put("type", if (done) "step-done" else "step-undone")
+                put("pack", item.pack)
+                put("step", step.id)
+            })
         }
+
+    private fun append(current: LearnSnapshot, event: JsonObject)
+    {
         val pending = current.outbox + event
         val events = mergeEvents(current.events, listOf(event))
         // Write ahead of the log. A restart between renames replays the event exactly once.

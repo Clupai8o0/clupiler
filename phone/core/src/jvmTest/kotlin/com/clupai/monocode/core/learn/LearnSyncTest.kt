@@ -60,6 +60,53 @@ class LearnSyncTest
         return body.params()
     }
 
+    @Test fun lessonOrderAndProgressSurviveOfflineUndoAndSync() = runBlocking {
+        val body = """{"schema":1,"updatedAt":12,"newPerDay":1,"packs":[{"slug":"p","title":"Paint",
+            "days":[{"date":"2026-12-30","steps":["b","s"]}],"units":[{"id":"u","title":"Colours","steps":[
+            {"id":"s","title":"Start","cards":[]},
+            {"id":"b","title":"Mix","minutes":3,"cards":[],"exercise":{"title":"Try it"},
+             "lesson":{"explanation":"Combine two colours.","example":"Red and blue.",
+                "question":"What do you get?","answer":"Purple"}}]}]}]}"""
+        reads(deckBody = body)
+        sync.sync()
+        repeat(3) { server.takeRequest() }
+        val cached = store.snapshot().deck!!
+        fun lessons() = cached.lessons(cached.outline(store.snapshot().events, 100), "2026-12-30")
+        assertTrue(cached.lessons(cached.outline(emptyList(), 100), "2026-12-31").isEmpty())
+        assertEquals(listOf("b", "s"), lessons().map { it.step.id })
+        val other = cached.packs.single().copy(slug = "other")
+        val combined = cached.copy(packs = cached.packs + other, currentPack = "other")
+        val courses = combined.outline(emptyList(), 100)
+        assertEquals("p", courses.first().slug)
+        assertEquals("other", combined.lessons(courses, "2026-12-30").first().pack)
+        val item = lessons().first()
+        val trace = Card("read", "trace", "What prints?", "3", "print(1 + 2)")
+        val withCard = item.step.copy(cards = listOf(trace))
+        assertEquals(null, withCard.practiceExample)
+        assertEquals(trace.example, withCard.copy(lesson = Lesson("Trace the numbers.")).practiceExample)
+        assertEquals("Purple", item.step.lesson?.answer)
+        assertEquals(3.0, item.step.minutes)
+        assertEquals("Try it", item.step.exerciseTitle)
+        // A concurrent refresh can change links or the current step without invalidating the tap.
+        store.setDone(item.copy(step = item.step.copy(current = !item.step.current)), true, 100)
+        assertTrue(lessons().first().step.done)
+        store.setDone(item, true, 100)
+        assertTrue(lessons().first().step.done)
+        store.setDone(lessons().first(), false, 100)
+        assertFalse(lessons().first().step.done)
+        val pending = LearnStore(folder.root).snapshot().outbox
+        assertEquals(listOf("step-done", "step-undone"), pending.map { it.getValue("type").jsonPrimitive.content })
+        assertEquals(listOf(100L, 101L), pending.map { it.getValue("at").jsonPrimitive.long })
+        assertTrue(pending.all { it.keys == setOf("id", "at", "type", "step", "pack") })
+        reads(deckBody = body)
+        enqueue("""{"ok":true,"rev":1}""")
+        sync.sync()
+        repeat(2) { server.takeRequest() }
+        val put = request("sync.put")
+        assertEquals(pending, LearnLog(put.getValue("body").jsonPrimitive.content).events)
+        assertTrue(LearnStore(folder.root).snapshot().outbox.isEmpty())
+    }
+
     @Test fun diskFirstAnswerSurvivesRestartAndSyncsOnlyOnce() = runBlocking {
         reads()
         sync.sync()

@@ -237,6 +237,42 @@ it("opens a step, reads the note and starts a tutor draft without sending it", a
   expect(button("Watch")).toBeTruthy();
 });
 
+it("renders the lesson as text with the solution hidden until requested", () => {
+  const lesson = { explanation: "Read this.", example: "Example", question: "What comes next?", answer: "Another step." };
+  render(<StepPanel pack={pack} unit={{ ...unit, steps: [{ ...steps[0], lesson }] }}
+    done={new Set()} onSelect={vi.fn()} onClose={vi.fn()} />);
+  expect(container.textContent).toContain(lesson.explanation);
+  const solution = container.querySelector("details")!;
+  expect(solution.open).toBe(false);
+  expect(solution.textContent).toContain(lesson.answer);
+});
+
+it("shows instructions for a lesson exercise without a URL or local command", () => {
+  const exercise = { title: "Explain one example from memory" };
+  render(<StepPanel pack={pack} unit={{ ...unit, steps: [{ ...steps[0], exercise }] }}
+    done={new Set()} onSelect={vi.fn()} onClose={vi.fn()} />);
+  expect(container.textContent).toContain(exercise.title);
+  expect(button("Run tests")).toBeUndefined();
+});
+
+it("opens today's scheduled steps in lesson order alongside the Notion week", () => {
+  const row = { key: "demo/s0", pageId: "page", title: "Step 0", status: "Done" as const, editedAt: 0 };
+  vi.mocked(useLearnSettings).mockReturnValue({ ...settings, notionDatabase: "db" });
+  vi.mocked(useNotionCache).mockReturnValue({ databaseId: "db", rows: [row], readAt: Date.now() });
+  vi.mocked(thisWeekSteps).mockReturnValue([{ pack, unit, step: steps[0], row }]);
+  vi.mocked(useProgress).mockReturnValue({ ...progress, stepsDone: new Set([row.key]) });
+  vi.mocked(todayPlan).mockReturnValue({ review, scheduled: [1, 0].map(i => ({ pack, unit, step: steps[i] })) });
+  render();
+  const today = container.querySelector('[aria-label="Today"]')!;
+  expect(today.textContent).toContain("10 min");
+  const rows = today.querySelectorAll("button");
+  expect(rows[0].textContent).toContain("Step 1");
+  expect(rows[1].dataset.status).toBe("done");
+  expect(container.querySelector('[aria-label="This week"]')).toBeTruthy();
+  act(() => rows[0].click());
+  expect(button("Run tests")).toBeTruthy();
+});
+
 it("opens cached steps immediately, shows local progress and falls back when the week is empty or off", () => {
   const row = { key: "demo/s1", pageId: "page", title: "Step 1", status: "To do" as const, editedAt: 0 };
   const cache = { databaseId: "db", rows: [row], readAt: Date.now() - 120_000 };

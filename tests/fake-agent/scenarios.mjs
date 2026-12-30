@@ -40,6 +40,8 @@ const names = new Set([
   // Codex only: the turn is refused before it starts.
   "fail-start",
   "say",
+  // Codex only: a finished plan card.
+  "plan",
   "long",
   "tool",
   "edit",
@@ -510,6 +512,10 @@ export async function play(scenario, driver) {
   }
   if (name === "say") {
     await driver.say(scenario.text);
+    return "completed";
+  }
+  if (name === "plan") {
+    driver.plan(scenario.text);
     return "completed";
   }
   if (name === "crash") {

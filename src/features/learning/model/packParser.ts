@@ -1,6 +1,7 @@
 import { isRecord } from "./storage";
 import {
-  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackLink, type PackStep, type PackUnit,
+  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackLesson, type PackLink,
+  type PackStep, type PackUnit,
 } from "./types";
 
 function record(value: unknown, name: string)
@@ -44,6 +45,58 @@ function webUrl(value: unknown, name: string): string
     throw new Error(`Invalid ${name}. Use an HTTP or HTTPS link.`);
   }
   return url;
+}
+
+function lessonText(value: unknown, name: string, limit: number): string
+{
+  const result = text(value, name);
+  if (result.length > limit && Array.from(result).length > limit) {
+    throw new Error(`Use text of 1 to ${limit} characters for ${name}.`);
+  }
+  return result;
+}
+
+export function readLesson(raw: unknown): PackLesson
+{
+  const item = record(raw, "lesson");
+  const lesson: PackLesson = { explanation: lessonText(item.explanation, "lesson explanation", 4000) };
+  if (item.example !== undefined) {
+    lesson.example = lessonText(item.example, "lesson example", 1600);
+  }
+  if ((item.question === undefined) !== (item.answer === undefined)) {
+    throw new Error("Use lesson question and answer together.");
+  }
+  if (item.question !== undefined) {
+    lesson.question = lessonText(item.question, "lesson question", 500);
+    lesson.answer = lessonText(item.answer, "lesson answer", 1200);
+  }
+  return lesson;
+}
+
+export function readDays(value: unknown, stepIds?: Set<string>)
+{
+  const dates = new Set<string>();
+  return list(value, "days").map(raw => {
+    const item = record(raw, "day");
+    const date = uniqueId(item.date, dates, "date");
+    const time = Date.parse(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(time) ||
+      new Date(time).toISOString().slice(0, 10) !== date) {
+      throw new Error("Use a real calendar date in YYYY-MM-DD format.");
+    }
+    const ids = new Set<string>();
+    const steps = list(item.steps, "step IDs");
+    if (steps.length > 40) {
+      throw new Error("Schedule at most 40 steps per day.");
+    }
+    for (const step of steps) {
+      const id = uniqueId(step, ids, "scheduled step");
+      if (stepIds && !stepIds.has(id)) {
+        throw new Error(`Unknown step "${id}" on ${date}. Use a step ID from this pack.`);
+      }
+    }
+    return { date, steps: [...ids] };
+  });
 }
 
 function readLinks(value: unknown): PackLink[]
@@ -219,6 +272,9 @@ export function checkedPack(raw: unknown): Pack
     if (item.links !== undefined) {
       step.links = readLinks(item.links);
     }
+    if (item.lesson !== undefined) {
+      step.lesson = readLesson(item.lesson);
+    }
     if (item.video !== undefined) {
       const video = record(item.video, "video");
       step.video = { url: webUrl(video.url, "video URL") };
@@ -253,6 +309,9 @@ export function checkedPack(raw: unknown): Pack
   };
   if (value.tutor !== undefined) {
     pack.tutor = text(value.tutor, "tutor prompt");
+  }
+  if (value.days !== undefined) {
+    pack.days = readDays(value.days, stepIds);
   }
   if (value.links !== undefined) {
     pack.links = readLinks(value.links);

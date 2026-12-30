@@ -329,6 +329,10 @@ async function run(thread, turn) {
         thread.approvalPolicy === "never" ||
         thread.sandboxPolicy.type === "dangerFullAccess",
       say,
+      plan: (text) => {
+        signal.throwIfAborted();
+        itemEvent("item/completed", { id: uniqueId("plan"), type: "plan", text });
+      },
       hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
       long: (secs) => say("", 0, secs),
       shell: async (secs) => {

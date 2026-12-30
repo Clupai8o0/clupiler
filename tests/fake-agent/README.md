@@ -44,6 +44,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `reply`      | Short streamed Markdown reply in about one second, followed by usage and turn completion.                                                                                                              |
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
 | `say`        | `text="exact reply"`: streams only this text, with `\n` converted to a newline, then completes (Claude and Codex). |
+| `plan`       | **Codex only**, `text="1. Do it"`: completes a plan item with this text, which the app shows as a plan card with Build. |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
 | `shell-write` | `path=x.txt text="hello" mode=755`: shown as a `Bash` / `commandExecution` tool (`printf ... > x.txt`) and really writes the file through a child `/bin/sh -c` in the agent cwd; no edit event. `text` defaults to `Written by shell.\n` (`\n` becomes a newline); `mode` (octal) is optional. |

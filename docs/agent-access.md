@@ -18,8 +18,8 @@ can stay visible in history without switching the user's current conversation.
     A missing `health` means "not checked yet" (a window that just opened, an old snapshot); an empty list means "checked, nothing wrong".
   - Each harness reports `routing.state` as `burn` (use first), `reserve` (skip), `normal` or `unknown`. When available, `left` is the percent remaining, `resetsAt` is Unix time in milliseconds, `pace` scales the model weight and `note` explains the decision.
   - Accounts can report `resetsAt` and `burn`. To use the role lists, call `sessions.start` with `role` set to `frontend`, `backend` or `tests` and omit `harness` and `model`. The reply's `note` explains skips and changes in priority.
-- `learn.status` lists courses, progress, cards due and this week's steps. All three Learn actions are unavailable in client projects.
-- `learn.pack.read` takes `{"pack":"slug"}` and returns steps, links and progress. Add `"cards":true` for full cards.
+- `learn.status` lists the local date, scheduled steps for today, courses, progress, cards due and this week's steps. All three Learn actions are unavailable in client projects.
+- `learn.pack.read` takes `{"pack":"slug"}` and returns days, steps, links and progress. Add `"cards":true` for full cards.
 - `learn.roadmap.save` takes `{"pack":{"slug":"demo","title":"Demo","units":[]}}`. It merges units, steps and cards by ID. Supply the full list of links to replace it, or `[]` to clear it. Set `"mode":"create"` to refuse an existing pack. Leave out notes, tutor prompts, exercise files, commands and earned XP.
 - `runs.report` shows an outside model in **Running in background** for the calling desktop session only. Send `{"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}` and then `{"action":"end","id":"r1"}`. A valid session token works between turns and with Operator off while the window is open. Runs expire after 30 minutes by default and disappear on restart.
 - `bugs.report` reports a bug in Clupiler itself from a session in any project. Send `{"title":"...","happened":"..."}`, with optional `expected` and `steps`. The report goes on **Ready to start** in the project that holds Clupiler's source, which must be open in the app. It starts unticked, and the fix runs with that project's own model and permissions (in a new worktree, unless that project turned them off) once the user starts it. An open report with the same title is returned instead of a second one. Text that looks like a credential is masked. Client projects can report too: it is the only thing that leaves them. The report says "a client project" instead of naming the project or chat, the project's name and folder are masked in the text, and the session is told to leave client details out. Text the agent writes can still hold one. Background sessions cannot report yet.
@@ -48,9 +48,9 @@ In **Settings > Tools (MCP)**, turn on **Allow outside agents**, add a client an
 
 | Tool | Learning | What to send |
 |---|---|---|
-| `monocode_learn_status` | Read or Edit roadmaps | Send `{}` for packs, progress, due cards and this week's steps. |
-| `monocode_learn_pack_read` | Read or Edit roadmaps | Send `{"pack":"demo"}` for steps and links. Add `"cards":true` for the full cards. |
-| `monocode_learn_roadmap_save` | Edit roadmaps | Send a `pack` object with `slug`, `units` and their `steps`. Include titles for new items. |
+| `monocode_learn_status` | Read or Edit roadmaps | Send `{}` for the local `date`, scheduled `today` list, packs, progress, due cards and this week's steps. |
+| `monocode_learn_pack_read` | Read or Edit roadmaps | Send `{"pack":"demo"}` for `days`, steps and links. Add `"cards":true` for the full cards. |
+| `monocode_learn_roadmap_save` | Edit roadmaps | Send `pack.slug` and any changes to `pack.days` or `pack.units[].steps`. Include titles for new items. |
 
 A learning-only agent (no projects) sees these three tools and nothing else. It gets paths inside the Courses folder only, never where the folder sits on this Mac, and no machine names or file error text.
 
@@ -59,6 +59,36 @@ Learning limits these three tools. A client with Supervised or Full access can s
 These tools take no `project`. Saves merge by ID unless you set `mode` to `"create"` to require a new pack. Omitted fields stay unchanged. Use `links: []` to clear links. Keep each call within 256 KB, 60 units and 400 steps. For retries, reuse the same `requestId` and arguments.
 
 Agents can update roadmaps, links and cards. They cannot mark steps done, change progress, read note text or set commands or tutor prompts.
+
+### Plan a lesson with Grokbot
+
+Give Grokbot **Read only** session access, no projects and **Edit roadmaps** for Learning. Ask it to check status and read the course before researching sources with its own tools. It can then call `monocode_learn_roadmap_save` with the date from status and include new steps in the same save.
+
+```json
+{
+  "pack": {
+    "slug": "demo", "title": "Demo",
+    "units": [{"id": "u1", "title": "Basics", "steps": [
+      {"id": "read", "title": "Estimate a total", "minutes": 10,
+       "lesson": {
+         "explanation": "Round each price to the nearest dollar, then add the rounded prices.",
+         "example": "$4.95 and $2.10 round to $5 and $2. The estimate is $7.",
+         "question": "What would you estimate for $3.80 and $6.10?",
+         "answer": "$10. Round to $4 and $6, then add."
+       },
+       "links": [{"url": "https://example.org/guide"}]},
+      {"id": "try", "title": "Practice", "minutes": 5, "exercise": {"title": "Explain one example from memory"}}
+    ]}],
+    "days": [{"date": "2026-12-30", "steps": ["read", "try"]}]
+  }
+}
+```
+
+Each listed date replaces that course's plan for the day. Use up to 40 distinct step IDs in study order. Send an empty step list to clear a date. Other dates, course order, reviews and Notion weeks stay intact. Check `today` in status for the result or read the pack for future dates.
+
+Use plain text in `step.lesson`. Include an explanation and optionally an example and a question with its answer. Supplying a lesson replaces that whole lesson.
+
+Choose a sync hub in Learn settings and connect the phone to that same machine. Open **More → Learn** on the phone and pull to refresh. Today follows the phone's local date. Courses lets you revisit any step. Typed practice answers stay on the phone. Marking a step done or undoing it syncs through the progress log.
 
 ## Orchestration workers
 

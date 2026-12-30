@@ -10,7 +10,8 @@ enum RecallText {
 
     static func offline(_ pending: Int32) -> String
     {
-        let noun = pending == 1 ? "answer" : "answers"
+        if pending == 0 { return "Offline. Showing saved lessons and reviews." }
+        let noun = pending == 1 ? "change" : "changes"
         return "Offline. \(pending) \(noun) will sync later."
     }
 
@@ -37,6 +38,8 @@ enum RecallText {
 struct RecallScreen: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @LocalState private var reviewing = false
+    @LocalState private var selection: LessonSelection?
 
     var body: some View {
         let state = app.recall
@@ -52,8 +55,19 @@ struct RecallScreen: View {
                     .background(Mono.needsYou.opacity(0.08))
                     .accessibilityIdentifier("recall-offline")
             }
+            if !state.today.isEmpty {
+                Picker("Study mode", selection: $reviewing) {
+                    Text("Today").tag(false)
+                    Text("Review").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+            }
             ZStack {
-                if let item {
+                if !state.today.isEmpty && !reviewing {
+                    LessonList(items: state.today, selection: $selection)
+                } else if let item {
                     RecallCard(item: item)
                         .id(item)
                         .transition(.opacity)
@@ -80,6 +94,7 @@ struct RecallScreen: View {
             .accessibilityIdentifier("recall-courses")
         }
         .refreshable { [app] in await app.refreshRecall() }
+        .sheet(item: $selection) { LessonReader(selection: $0) }
     }
 
     private func count(_ queue: ReviewQueue?) -> String

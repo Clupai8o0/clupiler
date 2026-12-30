@@ -8,6 +8,8 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     id: "tab-more"
 - tapOn:
     id: "recall"
+- tapOn:
+    text: "Review"
 - assertVisible: "Which pattern\\?"
 - assertNotVisible:
     id: "recall-links"

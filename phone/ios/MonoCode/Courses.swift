@@ -4,6 +4,7 @@ import SwiftUI
 struct Courses: View {
     @EnvironmentObject private var app: AppState
     @LocalState private var expanded = Set<String>()
+    @LocalState private var selection: LessonSelection?
 
     var body: some View {
         let courses = app.recall.courses
@@ -42,6 +43,7 @@ struct Courses: View {
             expanded = slugs.count == 1 ? Set(slugs) : []
         }
         .refreshable { [app] in await app.refreshRecall() }
+        .sheet(item: $selection) { LessonReader(selection: $0) }
     }
 
     private func courseButton(_ course: CourseOutline) -> some View
@@ -71,15 +73,20 @@ struct Courses: View {
     @ViewBuilder private func stepRow(_ slug: String, _ step: StepOutline) -> some View
     {
         let color = step.done ? Mono.textMuted : step.current ? Mono.accent : Mono.text
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(step.done ? "✓" : step.current ? "→" : "○")
-                .frame(minWidth: 24, alignment: .leading)
-                .accessibilityHidden(true)
-            Text(verbatim: step.title)
+        Button {
+            selection = LessonSelection(pack: slug, step: step.id)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(step.done ? "✓" : step.current ? "→" : "○")
+                    .frame(minWidth: 24, alignment: .leading)
+                Text(verbatim: step.title)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Mono.textFaint)
+            }
         }
+        .buttonStyle(ListRowStyle(minimumHeight: 44))
+        .padding(.horizontal, -16)
         .foregroundStyle(color)
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: step.title))
         .accessibilityValue(step.done ? "Done" : step.current ? "Current step" : "Not started")
         .accessibilityIdentifier("recall-step-\(slug)-\(step.id)")

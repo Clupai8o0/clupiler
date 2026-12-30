@@ -32,15 +32,47 @@ export type EffortNoteInput = {
   sentOn: boolean;
 };
 
+const STAY_NOTE = `<monocode_effort>
+Clupiler adds this for you; the user did not write it, so don't mention it. Nobody sends this turn on, so do the whole task in it. If you were told to end your reply after an "Effort:" line, write that line and carry on with the task instead, whatever effort it names.
+</monocode_effort>`;
+
+/**
+ * For Claude and Codex, whose hook lets a reply stop on its effort line: keeps
+ * this one going. Goes with a message nobody would send on. The hook also looks
+ * for the tag, and then does not offer the stop. Null for the other agents,
+ * which stop only when `effortNote` says so.
+ */
+export function effortStayNote(
+  session: Pick<Session, "id" | "harness" | "ephemeral">,
+): string | null {
+  return ASKED_BY_HOOK.has(session.harness) &&
+    effortAutoFor(session.id, session.ephemeral)
+    ? STAY_NOTE
+    : null;
+}
+
+/** The text with the note after it, for a message nobody would send on. */
+export function withEffortStay(
+  session: Pick<Session, "id" | "harness" | "ephemeral">,
+  text: string,
+): string {
+  // A command must reach the agent as typed. The hook skips every text that
+  // starts like this, a path too, so there is no stop to talk it out of.
+  const note = text.trimStart().startsWith("/")
+    ? null
+    : effortStayNote(session);
+  return note ? `${text}\n\n${note}` : text;
+}
+
 /** The note for this turn, or null when its effort is not the model's to set. */
 export function effortNote(
   session: Session,
   { text, hasAttachments, sentOn }: EffortNoteInput,
 ): string | null {
-  if (
-    ASKED_BY_HOOK.has(session.harness) ||
-    !effortAutoFor(session.id, session.ephemeral)
-  ) {
+  if (ASKED_BY_HOOK.has(session.harness)) {
+    return sentOn ? null : effortStayNote(session);
+  }
+  if (!effortAutoFor(session.id, session.ephemeral)) {
     return null;
   }
   const typed = text.trim();

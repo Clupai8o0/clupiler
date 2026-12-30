@@ -140,6 +140,21 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
   return (
     <div className="mt-5 space-y-3">
       {step.minutes != null && <div className="text-xs text-content/55">{step.minutes} min</div>}
+      {step.lesson && (
+        <section className="space-y-3 break-words whitespace-pre-wrap">
+          <p>{step.lesson.explanation}</p>
+          {step.lesson.example && <p className="rounded-lg bg-selection-subtle p-3">{step.lesson.example}</p>}
+          {step.lesson.question && (
+            <div key={step.lesson.question}>
+              <p>{step.lesson.question}</p>
+              <details className="mt-2">
+                <summary className="cursor-pointer text-accent">Show answer</summary>
+                <p className="mt-2">{step.lesson.answer}</p>
+              </details>
+            </div>
+          )}
+        </section>
+      )}
       <div className="flex flex-wrap gap-2">
         {video && (
           <SecondaryButton title={step.video?.label} onClick={() => run(() => openUrl(video))}>Watch</SecondaryButton>
@@ -155,6 +170,7 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
         )}
       </div>
       <LearnLinks links={step.links} />
+      {!runnable && step.exercise && <p className="break-words">{step.exercise.title}</p>}
       {runnable && <Exercise key={commands} commands={commands} pack={pack} step={step} passed={passed} />}
       {complete ? (
         <button className="min-h-8 rounded-md px-2 text-xs text-content/60 hover:bg-selection hover:text-content"
