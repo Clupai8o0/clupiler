@@ -517,8 +517,9 @@ export class HostChildBackend implements ChildBackend {
     }
     if (command.startsWith("harness_resolve_")) {
       const provider = command.slice("harness_resolve_".length);
-      if (!isRemoteProvider(provider) || isAddedHarness(provider))
+      if (!isRemoteProvider(provider) || isAddedHarness(provider)) {
         throw new Error(`Unsupported provider: ${provider}`);
+      }
       const path = await this.resolve(provider);
       return {
         path,
@@ -541,8 +542,9 @@ export class HostChildBackend implements ChildBackend {
       }
       case "harness_exec": {
         const provider = args.binaryProvider;
-        if (!isRemoteProvider(provider) || isAddedHarness(provider))
+        if (!isRemoteProvider(provider) || isAddedHarness(provider)) {
           throw new Error("Unsupported headless catalog command");
+        }
         const commandPath = await this.resolve(provider);
         if (
           args.command !== commandPath ||
