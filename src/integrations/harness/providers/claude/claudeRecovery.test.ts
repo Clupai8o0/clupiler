@@ -798,6 +798,35 @@ it("brings a steer sent before the reply to the prompt had started, or after a t
   await turn;
 });
 
+it("does not bring a steer the replacement has already replied to", async () => {
+  const { turn } = await start();
+  wire.exit(137);
+  const steer = claude.steerClaudeTurn({ ...input(), text: "do this first" });
+  await vi.advanceTimersByTimeAsync(3000);
+  await steer;
+  emit({ type: "assistant", message: { id: "m1", model: "claude", content: [{ type: "text", text: "both done" }] } });
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn]);
+  result();
+  await turn;
+});
+
+it("brings a steer sent while a queued message waited for its reply", async () => {
+  const { turn } = await start();
+  const reply = (id: string) => emit({ type: "assistant", message: { id, model: "claude", content: [{ type: "text", text: id }] } });
+  reply("m1");
+  await claude.steerClaudeTurn({ ...input(), text: "queued" });
+  result({ queued_turn_count: 1 });
+  await claude.steerClaudeTurn({ ...input(), text: "and that" });
+  reply("m2");
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn, unseen, "and that"]);
+  result();
+  await turn;
+});
+
 it("puts a lost prompt behind the steer that takes the continue's place", async () => {
   const { turn } = await start();
   wire.exit(137);

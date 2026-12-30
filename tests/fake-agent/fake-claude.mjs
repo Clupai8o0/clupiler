@@ -226,7 +226,13 @@ const emit = createWire(async (frame) => {
     return;
   }
   if (frame.type === "user") {
-    queue.push({ prompt: userText(frame.message?.content) });
+    // A resumed Claude is given messages again in case it never saw them. This
+    // one saved them before it was killed, so like Claude it leaves them be.
+    const content = frame.message?.content;
+    const again = Array.isArray(content)
+      ? content.findIndex((block) => block.text?.startsWith("The messages below may not have reached you."))
+      : -1;
+    queue.push({ prompt: userText(again < 0 ? content : content.slice(0, again)) });
     pump();
     return;
   }

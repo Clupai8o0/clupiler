@@ -250,7 +250,8 @@ export class ClaudeRecovery {
   ): ReturnType<typeof turnStatusFromResult> | undefined {
     const diagnostic = this.apiError;
     this.apiError = undefined;
-    this.asked = false;
+    // With a message queued, Claude asks for its next reply at once.
+    this.asked = options.queued;
     const result = turnStatusFromResult(rec);
     if (options.cancelled) {
       // A wake that ends well does not finish the turn that was stopped.
@@ -305,6 +306,7 @@ export class ClaudeRecovery {
     this.apiError = undefined;
     if (!this.accepted || ++this.turnDeaths > maxTurnRestarts) return false;
     this.replaced = true;
+    this.asked = false;
     return this.schedule(restart(++this.deaths), resume);
   }
 
