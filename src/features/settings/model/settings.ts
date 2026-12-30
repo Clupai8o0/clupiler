@@ -722,7 +722,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     id: "agent-clis",
     section: "providers",
     label: "Agents",
-    keywords: "agent clis providers default model picker codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
+    keywords: "agent clis providers default model picker codex opencode cursor grok pi omp fx hermes antigravity devin deepseek dsh binary path",
   },
   {
     id: "new-chat-last-used-model",

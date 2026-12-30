@@ -40,6 +40,19 @@ export type AgentModel = {
   contextWindow?: number;
 };
 
+const DEEPSEEK_EFFORT: ModelSetting = {
+  id: "effort",
+  label: "Reasoning",
+  kind: "select",
+  value: "high",
+  options: [
+    { value: "off", label: "Off" },
+    { value: "low", label: "Low" },
+    { value: "high", label: "High" },
+    { value: "max", label: "Max" },
+  ],
+};
+
 export const MODELS: AgentModel[] = [
   {
     id: "claude:sonnet-5",
@@ -209,6 +222,20 @@ export const MODELS: AgentModel[] = [
     name: "Adaptive",
     nativeId: "adaptive",
   },
+  {
+    id: "deepseek:deepseek-official/deepseek-flash",
+    harness: "deepseek",
+    name: "DeepSeek V4.1 Flash",
+    nativeId: "deepseek-official/deepseek-flash",
+    settings: [DEEPSEEK_EFFORT],
+  },
+  {
+    id: "deepseek:deepseek-official/deepseek-v4-pro",
+    harness: "deepseek",
+    name: "DeepSeek V4 Pro",
+    nativeId: "deepseek-official/deepseek-v4-pro",
+    settings: [DEEPSEEK_EFFORT],
+  },
 ];
 
 export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
@@ -223,6 +250,7 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   hermes: "hermes:default",
   antigravity: "antigravity:gemini-3.8-flash-high",
   devin: "devin:adaptive",
+  deepseek: "deepseek:deepseek-official/deepseek-flash",
 };
 
 const FAVORITES_KEY = "monocode.favoriteModels";
@@ -262,6 +290,7 @@ const HARNESS_ORDER: HarnessId[] = [
   "hermes",
   "antigravity",
   "devin",
+  "deepseek",
 ];
 
 const EMPTY_MODELS: AgentModel[] = [];

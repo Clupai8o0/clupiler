@@ -5,6 +5,7 @@ import {
   resolveClaudeBinary,
   resolveCodexBinary,
   resolveCursorBinary,
+  resolveDeepSeekBinary,
   resolveDevinBinary,
   resolveFxBinary,
   resolveGrokBinary,
@@ -83,6 +84,12 @@ export const CLI: Record<HarnessId, {
     page: "https://docs.devin.ai/cli",
     windowsInstall: "irm https://static.devin.ai/cli/setup.ps1 | iex",
     install: "curl -fsSL https://cli.devin.ai/install.sh | bash",
+  },
+  deepseek: {
+    name: "DeepSeek Harness CLI (dsh)",
+    page: "https://platform.deepseek.com",
+    install: "npm i -g @deepseek-ai/dsh",
+    signIn: "dsh",
   },
 };
 
@@ -200,6 +207,14 @@ export function probeHarnessAvailability(
       if (id === "devin") {
         try {
           await resolveDevinBinary();
+          return [id, true] as const;
+        } catch {
+          return [id, false] as const;
+        }
+      }
+      if (id === "deepseek") {
+        try {
+          await resolveDeepSeekBinary();
           return [id, true] as const;
         } catch {
           return [id, false] as const;

@@ -24,6 +24,7 @@ const binaryNames: Record<RemoteProvider, string[]> = {
   hermes: ["hermes"],
   antigravity: ["agy_acp_server.par", "agy"],
   devin: ["devin"],
+  deepseek: ["dsh"],
 };
 
 /** Smoke runs (MONOCODE_SMOKE) only ever see the fake agents in
@@ -112,6 +113,9 @@ async function matchesProvider(
     }
     return fileContains(candidate, ["cursor-agent"], 64 * 1024);
   }
+  // `dsh` is also the name of an unrelated distributed shell.
+  if (provider === "deepseek")
+    return fileContains(candidate, ["@deepseek-ai/dsh"], 16 * 1024);
   if (provider === "pi" && name === "pi") return isPiLaunchCandidate(candidate);
   if (provider === "fx")
     return fileContains(candidate, [

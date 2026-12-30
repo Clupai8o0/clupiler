@@ -8,6 +8,7 @@ import { ensureOpenCodeRegistered } from "../providers/opencode/opencodeAdapter"
 import { ensureOmpRegistered } from "../providers/omp/ompAdapter";
 import { ensurePiRegistered } from "../providers/pi/piAdapter";
 import { ensureAntigravityRegistered } from "../providers/antigravity/antigravityAdapter";
+import { ensureDeepSeekRegistered } from "../providers/deepseek/deepseekAdapter";
 import { ensureDevinRegistered } from "../providers/devin/devinAdapter";
 import { shouldRegisterHarness } from "../../../features/switches/model/featureSwitches";
 
@@ -23,5 +24,6 @@ export function registerBuiltinHarnesses(): void {
   if (shouldRegisterHarness("fx")) ensureFxRegistered();
   if (shouldRegisterHarness("hermes")) ensureHermesRegistered();
   ensureAntigravityRegistered();
+  ensureDeepSeekRegistered();
   if (shouldRegisterHarness("devin")) ensureDevinRegistered();
 }

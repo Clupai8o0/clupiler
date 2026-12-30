@@ -926,6 +926,19 @@ pub fn harness_resolve_devin() -> Result<CursorBinary, String> {
         })
 }
 
+/// Resolve the DeepSeek Harness CLI (`dsh`).
+#[tauri::command(async)]
+pub fn harness_resolve_deepseek() -> Result<CursorBinary, String> {
+    resolve_deepseek()
+        .map(|path| CursorBinary {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .ok_or_else(|| {
+            "DeepSeek Harness CLI not found. Install it with `npm i -g @deepseek-ai/dsh`, add an API key in `dsh`, then retry."
+                .into()
+        })
+}
+
 /// Launch either the legacy server or the agy CLI's ACP subcommand.
 #[tauri::command(async)]
 pub fn harness_resolve_antigravity() -> Result<AntigravityBinary, String> {
@@ -1989,6 +2002,7 @@ fn is_harness_argv_token(part: &str) -> bool {
             | "fx"
             | "hermes"
             | "devin"
+            | "dsh"
             | "agy_acp_server.par"
             | "agy"
             | "pi"
@@ -2287,6 +2301,7 @@ fn resolve_harness_binary_default(provider: &str) -> Option<PathBuf> {
         "hermes" => resolve_hermes(),
         "antigravity" => resolve_antigravity(),
         "devin" => resolve_devin(),
+        "deepseek" => resolve_deepseek(),
         _ => None,
     }
 }
@@ -2333,6 +2348,7 @@ fn resolve_harness_binary_override(provider: &str, binary_path: &str) -> Result<
         "hermes" => &["hermes"],
         "antigravity" => &["agy_acp_server.par", "agy"],
         "devin" => &["devin"],
+        "deepseek" => &["dsh"],
         _ => {
             return Err(format!(
                 "Unsupported configured harness provider: {provider}"
@@ -2464,6 +2480,7 @@ fn validate_configured_harness_binary_identity(
         "fx" => is_fx_agent(path),
         "grok" => is_grok_agent(path),
         "antigravity" => is_antigravity_agent(path),
+        "deepseek" => is_deepseek_dsh(path),
         _ => true,
     };
     if identity_valid {
@@ -2756,6 +2773,44 @@ fn resolve_devin() -> Option<PathBuf> {
     }
 
     first_binary(candidates)
+}
+
+fn resolve_deepseek() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["dsh"]) {
+        return found;
+    }
+    let home = dirs_home().map(PathBuf::from);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(home) = &home {
+        candidates.push(home.join(".local/bin/dsh"));
+        candidates.push(home.join(".npm-global/bin/dsh"));
+        candidates.push(home.join("n/bin/dsh"));
+    }
+    #[cfg(target_os = "macos")]
+    candidates.push(PathBuf::from("/opt/homebrew/bin/dsh"));
+    candidates.push(PathBuf::from("/usr/local/bin/dsh"));
+    candidates.push(PathBuf::from("/usr/bin/dsh"));
+    if let Some(from_shell) = which_via_login_shell("dsh") {
+        candidates.push(from_shell);
+    }
+
+    // `dsh` is also the name of an unrelated distributed shell.
+    first_binary_matching(candidates, is_deepseek_dsh)
+}
+
+fn is_deepseek_dsh(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 16 * 1024];
+    let Ok(n) = file.read(&mut buf) else {
+        return false;
+    };
+    String::from_utf8_lossy(&buf[..n]).contains("@deepseek-ai/dsh")
 }
 
 fn resolve_antigravity() -> Option<PathBuf> {
@@ -3302,6 +3357,9 @@ fn prepare_child(cmd: &mut Command, command: &str) {
     if command_basename(command) == "opencode" {
         apply_opencode_env(cmd);
     }
+    if command_basename(command) == "dsh" {
+        apply_deepseek_key(cmd, deepseek_api_key());
+    }
     isolate_child(cmd);
 }
 
@@ -3320,6 +3378,21 @@ pub(crate) fn openrouter_api_key() -> Option<String> {
     resolve_openrouter_key(std::env::var("OPENROUTER_API_KEY").ok(), || {
         login_shell_env("OPENROUTER_API_KEY")
     })
+}
+
+/// The key `dsh` reads, found the same way as the OpenRouter one.
+pub(crate) fn deepseek_api_key() -> Option<String> {
+    resolve_openrouter_key(std::env::var("DEEPSEEK_API_KEY").ok(), || {
+        login_shell_env("DEEPSEEK_API_KEY")
+    })
+}
+
+/// Without a key, dsh falls back to the one saved in its own settings.
+fn apply_deepseek_key(cmd: &mut Command, key: Option<String>) {
+    match key {
+        Some(key) => cmd.env("DEEPSEEK_API_KEY", key),
+        None => cmd.env_remove("DEEPSEEK_API_KEY"),
+    };
 }
 
 fn apply_opencode_env(cmd: &mut Command) {
@@ -3374,9 +3447,10 @@ static LOGIN_SHELL_ENV: Mutex<Option<HashMap<String, String>>> = Mutex::new(None
 
 /// Keys worth keeping out of `printenv`. PATH is the important one: a
 /// Finder-launched app inherits only launchd's bare PATH.
-const LOGIN_SHELL_KEYS: [&str; 7] = [
+const LOGIN_SHELL_KEYS: [&str; 8] = [
     "PATH",
     "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
     "AI_GATEWAY_API_KEY",
     "FX_AI_GATEWAY_API_KEY",
     "VERCEL_OIDC_TOKEN",
@@ -3548,6 +3622,22 @@ mod tests {
             .find(|(name, _)| *name == "OPENROUTER_API_KEY")
             .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
         assert_eq!(value.as_deref(), Some("good"));
+    }
+
+    #[test]
+    fn deepseek_launch_gets_its_key_and_never_a_blank_one() {
+        let value = |key: Option<&str>| {
+            let mut cmd = Command::new("dsh");
+            apply_deepseek_key(&mut cmd, key.map(str::to_owned));
+            let found = cmd
+                .get_envs()
+                .find(|(name, _)| *name == "DEEPSEEK_API_KEY")
+                .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
+            found
+        };
+        assert_eq!(value(Some("good")), Some(Some("good".into())));
+        assert_eq!(value(None), Some(None));
+        assert!(LOGIN_SHELL_KEYS.contains(&"DEEPSEEK_API_KEY"));
     }
 
     #[test]
@@ -4425,6 +4515,30 @@ mod tests {
         ));
         assert!(looks_like_harness_argv("agy acp"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deepseek_accepts_dsh_and_rejects_other_dsh() {
+        let dir = std::env::temp_dir().join(format!("monocode-dsh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dsh = dir.join("dsh");
+        std::fs::write(
+            &dsh,
+            b"#!/usr/bin/env node\nimport { loadLayeredEnv } from \"@deepseek-ai/dsh-app-boot\";\n",
+        )
+        .unwrap();
+        assert!(is_deepseek_dsh(&dsh));
+        assert!(validate_configured_harness_binary_identity("deepseek", &dsh, "dsh").is_ok());
+
+        // The distributed shell shares the name and must not match.
+        std::fs::write(&dsh, b"\x7fELF distributed shell").unwrap();
+        assert!(!is_deepseek_dsh(&dsh));
+        assert!(validate_configured_harness_binary_identity("deepseek", &dsh, "dsh").is_err());
+
+        assert!(!is_deepseek_dsh(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

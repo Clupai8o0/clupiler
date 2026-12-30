@@ -21,6 +21,7 @@ val HARNESS_LABELS: Map<String, String> = mapOf(
     "fx" to "fx",
     "hermes" to "Hermes",
     "devin" to "Devin",
+    "deepseek" to "DeepSeek",
 )
 
 /** The host's permission modes, safest first. The default is the first. */

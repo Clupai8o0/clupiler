@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HostChildBackend } from "./child-backend";
+import { HostChildBackend, parseProviderKeys } from "./child-backend";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
@@ -98,7 +98,7 @@ it("keeps provider, account and session settings ahead of conflicting secrets", 
   const directory = mkdtempSync(join(tmpdir(), "monocode-child-secret-"));
   const file = join(directory, "environment.cjs");
   addAccount(directory, { id: "work", provider: "codex", home: directory });
-  const backend = new HostChildBackend({}, directory, () => ({ SESSION_KEY: "session" }), "provider",
+  const backend = new HostChildBackend({}, directory, () => ({ SESSION_KEY: "session" }), { openrouter: "provider" },
     async () => ({
       env: {
         CODEX_HOME: "ignored", OPENAI_API_KEY: "ignored", OPENROUTER_API_KEY: "ignored",
@@ -133,23 +133,25 @@ it("keeps provider, account and session settings ahead of conflicting secrets", 
   }
 });
 
-it("passes the private OpenRouter key only to OpenCode catalog and session commands", async () => {
+it("passes each private key only to its own agent, for catalog and session commands", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-provider-env-"));
   const file = join(directory, "provider.cjs");
-  writeFileSync(file, 'console.log("OPENROUTER_API_KEY" in process.env);');
-  const backend = new HostChildBackend({ opencode: file, fx: file }, directory, undefined, "fixture");
+  writeFileSync(file, 'console.log([process.env.OPENROUTER_API_KEY, process.env.DEEPSEEK_API_KEY].join("|"));');
+  const backend = new HostChildBackend({ opencode: file, fx: file, deepseek: file }, directory, undefined, { openrouter: "fixture", deepseek: "ds" });
   const lines: string[] = [];
   const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
   vi.stubEnv("OPENROUTER_API_KEY", undefined);
+  vi.stubEnv("DEEPSEEK_API_KEY", undefined);
   try {
-    for (const binaryProvider of ["opencode", "fx"]) {
+    for (const [binaryProvider, expected] of [["opencode", "fixture|"], ["fx", "|"], ["deepseek", "|ds"]]) {
       const args = { binaryProvider, command: file, cwd: directory };
       const output = await backend.invoke<string>("harness_exec", { ...args, args: ["--version"] });
-      expect(output.trim()).toBe(String(binaryProvider === "opencode"));
+      expect(output.trim()).toBe(expected);
       await backend.invoke("harness_spawn", { ...args, sessionId: binaryProvider, args: [] });
-      await vi.waitFor(() => expect(lines).toEqual([String(binaryProvider === "opencode")]));
+      await vi.waitFor(() => expect(lines).toEqual([expected]));
       lines.length = 0;
       expect("OPENROUTER_API_KEY" in process.env).toBe(false);
+      expect("DEEPSEEK_API_KEY" in process.env).toBe(false);
     }
   } finally {
     vi.unstubAllEnvs();
@@ -157,6 +159,11 @@ it("passes the private OpenRouter key only to OpenCode catalog and session comma
     await backend.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+it("reads the keys the app sends, ignoring blank ones", () => {
+  expect(parseProviderKeys('{"openrouter":null,"deepseek":" key "}')).toEqual({ deepseek: "key" });
+  expect(parseProviderKeys('{"openrouter":"or","deepseek":" "}')).toEqual({ openrouter: "or" });
 });
 
 it("resolves every provider and runs only allowed provider commands", async () => {

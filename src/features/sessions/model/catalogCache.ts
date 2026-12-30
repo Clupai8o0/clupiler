@@ -27,6 +27,7 @@ const harnesses: readonly HarnessId[] = [
   "hermes",
   "antigravity",
   "devin",
+  "deepseek",
 ];
 
 export function loadCachedCatalogs(): CachedCatalogs {
