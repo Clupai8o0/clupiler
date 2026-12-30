@@ -583,6 +583,29 @@ fn quit_treats_recovery_from_a_dead_engine_as_a_start_under_way() {
 }
 
 #[test]
+fn quit_drops_a_count_from_an_engine_that_recovery_forgot_meanwhile() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let mut host = super::LocalEngineHost::from_env();
+    host.disabled = false;
+    let dir = &fixture.root;
+    std::fs::write(running_path(dir), r#"{"pid":4242,"port":5100}"#).unwrap();
+    *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+    // The engine is dead and its record unchanged. Recovery starts while it
+    // is asked: the silence is not an answer about the replacement.
+    let mut recovery = None;
+    let mut asked = 0;
+    let count = host.count_on_exit(dir, Duration::from_millis(30), |owned| {
+        asked += 1;
+        assert!(owned.unwrap().current(dir));
+        recovery = Some(host.lock_lifecycle());
+        host.forget_lost_owner(&ops, dir);
+        0
+    });
+    assert_eq!((count, asked), (1, 1));
+}
+
+#[test]
 fn quit_counts_an_engine_whose_start_has_not_recorded_ownership_yet() {
     let fixture = TempFixture::new();
     let ops = FakeEngineOps::new("v24.15.0", 5100);

@@ -284,7 +284,12 @@ impl LocalEngineHost {
                 return 1;
             };
             let busy = count(owned.as_ref());
-            let same = owned.as_ref().is_some_and(|owned| owned.current(dir));
+            // The engine asked must still be the one on record: a start may
+            // have forgotten it meanwhile, even with its file unchanged.
+            let same = matches!(
+                (&owned, &self.peek_owned()),
+                (Some(asked), Some(now)) if asked.generation == now.generation && now.current(dir)
+            );
             if same || !self.votes_on_exit(dir) {
                 return busy;
             }
