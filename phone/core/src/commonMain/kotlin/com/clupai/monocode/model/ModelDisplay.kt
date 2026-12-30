@@ -61,6 +61,7 @@ private val HARNESS_TITLES = mapOf(
     "hermes" to "Hermes Agent",
     "antigravity" to "Antigravity",
     "devin" to "Devin",
+    "deepseek" to "DeepSeek",
 )
 
 /** Same title rule as the Mac tab strip, then strip Markdown marks for phone rows. */

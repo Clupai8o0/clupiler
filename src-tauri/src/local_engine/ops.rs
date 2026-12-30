@@ -64,6 +64,14 @@ pub(super) fn apply_engine_env(cmd: &mut Command) {
     }
 }
 
+/// What the engine reads from stdin at start: one JSON object, or nothing.
+fn provider_keys_payload(openrouter: Option<String>, deepseek: Option<String>) -> Option<String> {
+    if openrouter.is_none() && deepseek.is_none() {
+        return None;
+    }
+    Some(serde_json::json!({ "openrouter": openrouter, "deepseek": deepseek }).to_string())
+}
+
 impl EngineOps for SystemEngineOps {
     fn resolve_node(&self, env_override: Option<&str>) -> Result<PathBuf, String> {
         if let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
@@ -95,8 +103,11 @@ impl EngineOps for SystemEngineOps {
     ) -> Result<CommandOutput, String> {
         let mut cmd = Command::new(node);
         crate::harness::apply_gui_env(&mut cmd);
-        let openrouter_key = if args.get(1).is_some_and(|action| action == "start") {
-            crate::harness::openrouter_api_key()
+        let provider_keys = if args.get(1).is_some_and(|action| action == "start") {
+            provider_keys_payload(
+                crate::harness::openrouter_api_key(),
+                crate::harness::deepseek_api_key(),
+            )
         } else {
             None
         };
@@ -111,17 +122,17 @@ impl EngineOps for SystemEngineOps {
             }
         }
         cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // Pass the key privately to the OpenCode backend, never via argv or
-        // the environment inherited by project commands and other providers.
-        if openrouter_key.is_some() {
-            cmd.arg("--openrouter-stdin").stdin(Stdio::piped());
+        // Pass each key privately to its own backend (OpenCode, DeepSeek), never via
+        // argv or the environment inherited by project commands and other providers.
+        if provider_keys.is_some() {
+            cmd.arg("--provider-keys-stdin").stdin(Stdio::piped());
         } else {
             cmd.stdin(Stdio::null());
         }
         let mut child = cmd
             .spawn()
             .map_err(|error| format!("Failed to launch {}: {error}", node.display()))?;
-        if let (Some(mut pipe), Some(key)) = (child.stdin.take(), openrouter_key) {
+        if let (Some(mut pipe), Some(key)) = (child.stdin.take(), provider_keys) {
             thread::spawn(move || {
                 let _ = pipe.write_all(key.as_bytes());
             });

@@ -24,8 +24,9 @@ pub const CLI_WORDS: &[&str] = &["cli", "projects", "sessions", "settings", "hel
 /// The CLI defaults the engine keeps (`settings.get` / `settings.set`).
 /// Every harness the CLI can start; the engine only lists newer ones to a
 /// client that says it knows them (same list as the app's REMOTE_PROVIDERS).
-pub const SUPPORTED_PROVIDERS: [&str; 11] = [
+pub const SUPPORTED_PROVIDERS: [&str; 12] = [
     "codex", "claude", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "devin",
+    "deepseek",
 ];
 
 pub const SETTING_KEYS: &[&str] = &[

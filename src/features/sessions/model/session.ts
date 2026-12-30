@@ -29,7 +29,8 @@ export type BuiltInHarness =
   | "fx"
   | "hermes"
   | "antigravity"
-  | "devin";
+  | "devin"
+  | "deepseek";
 
 /** An agent someone added. It is a row of data (`addedAgents.ts`), never named in code.
  * No colon in the id: model ids and routes read `agent:model`. */
@@ -50,6 +51,7 @@ export const HARNESSES: BuiltInHarness[] = [
   "hermes",
   "antigravity",
   "devin",
+  "deepseek",
 ];
 
 export type BlockRole =
@@ -718,6 +720,7 @@ export const HARNESS_LABEL: Record<BuiltInHarness, string> = {
   hermes: "hermes",
   antigravity: "antigravity",
   devin: "devin",
+  deepseek: "deepseek",
 };
 
 export const HARNESS_TITLE: Record<BuiltInHarness, string> = {
@@ -732,6 +735,7 @@ export const HARNESS_TITLE: Record<BuiltInHarness, string> = {
   hermes: "Hermes Agent",
   antigravity: "Antigravity",
   devin: "Devin",
+  deepseek: "DeepSeek",
 };
 
 export function harnessTitle(id: HarnessId): string {

@@ -28,7 +28,8 @@ fun queueTitle(count: Int, status: String?): String =
 
 fun queuedRows(messages: List<QueuedMessage>, harness: String, working: Boolean, editable: Boolean): List<QueuedRow>
 {
-    val waits = harness == "grok" || harness == "devin" || harness == "fx" || harness == "antigravity"
+    val waits = harness == "grok" || harness == "devin" || harness == "fx" || harness == "antigravity" ||
+        harness == "deepseek"
     return messages.mapIndexed { index, message ->
         val completion = message.monoSessionCompletion
         val text = message.text.trim()

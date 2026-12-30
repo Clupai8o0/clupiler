@@ -17,6 +17,7 @@ export const REMOTE_PROVIDERS = [
   "hermes",
   "antigravity",
   "devin",
+  "deepseek",
 ] as const;
 /** An agent a machine can run: a built-in one, or one added there. */
 export type RemoteProvider = (typeof REMOTE_PROVIDERS)[number] | AddedHarness;

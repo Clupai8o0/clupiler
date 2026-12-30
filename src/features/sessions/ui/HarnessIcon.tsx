@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import claude from "../../../assets/providers/claude.svg";
 import codex from "../../../assets/providers/codex.svg";
 import cursor from "../../../assets/providers/cursor.svg";
+import deepseek from "../../../assets/providers/deepseek.svg";
 import devin from "../../../assets/providers/devin.svg";
 import fx from "../../../assets/providers/fx.svg";
 import grok from "../../../assets/providers/grok.svg";
@@ -25,6 +26,7 @@ export const HARNESS_ICONS: Record<BuiltInHarness, string> = {
   hermes,
   antigravity,
   devin,
+  deepseek,
 };
 
 /** White marks that must follow `currentColor` so they stay visible in light mode. */
@@ -36,6 +38,7 @@ export const MONOCHROME_HARNESSES = new Set<HarnessId>([
   "fx",
   "hermes",
   "devin",
+  "deepseek",
 ]);
 
 function MonoIcon({
@@ -83,7 +86,7 @@ export function HarnessIcon({
       </MonoIcon>
     );
   }
-  if (harness === "hermes" || harness === "devin") {
+  if (harness === "hermes" || harness === "devin" || harness === "deepseek") {
     const mark = HARNESS_ICONS[harness];
     return (
       <span

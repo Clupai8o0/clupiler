@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HostChildBackend } from "./child-backend";
+import { HostChildBackend, parseProviderKeys } from "./child-backend";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
@@ -100,7 +100,7 @@ it("keeps provider, account and session settings ahead of conflicting secrets", 
   const directory = mkdtempSync(join(tmpdir(), "monocode-child-secret-"));
   const file = join(directory, "environment.cjs");
   addAccount(directory, { id: "work", provider: "codex", home: directory });
-  const backend = new HostChildBackend({}, directory, () => ({ SESSION_KEY: "session" }), "provider",
+  const backend = new HostChildBackend({}, directory, () => ({ SESSION_KEY: "session" }), { openrouter: "provider" },
     async () => ({
       env: {
         CODEX_HOME: "ignored", OPENAI_API_KEY: "ignored", OPENROUTER_API_KEY: "ignored",
@@ -135,23 +135,26 @@ it("keeps provider, account and session settings ahead of conflicting secrets", 
   }
 });
 
-it("passes the private OpenRouter key only to OpenCode catalog and session commands", async () => {
+it("passes each private key only to its own agent, for catalog and session commands", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-provider-env-"));
   const file = join(directory, "provider.cjs");
-  writeFileSync(file, 'console.log("OPENROUTER_API_KEY" in process.env);');
-  const backend = new HostChildBackend({ opencode: file, fx: file }, directory, undefined, "fixture");
+  writeFileSync(file, 'console.log([process.env.OPENROUTER_API_KEY, process.env.DEEPSEEK_API_KEY].join("|"));');
+  const backend = new HostChildBackend({ opencode: file, fx: file, deepseek: file }, directory, undefined, { openrouter: "fixture", deepseek: "ds" });
   const lines: string[] = [];
   const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
   vi.stubEnv("OPENROUTER_API_KEY", undefined);
+  vi.stubEnv("DEEPSEEK_API_KEY", undefined);
   try {
-    for (const binaryProvider of ["opencode", "fx"]) {
+    for (const [binaryProvider, expected] of [["opencode", "fixture|"], ["fx", "|"], ["deepseek", "|ds"]]) {
       const args = { binaryProvider, command: file, cwd: directory };
       const output = await backend.invoke<string>("harness_exec", { ...args, args: ["--version"] });
-      expect(output.trim()).toBe(String(binaryProvider === "opencode"));
+      expect(output.trim()).toBe(expected);
       await backend.invoke("harness_spawn", { ...args, sessionId: binaryProvider, args: [] });
-      await vi.waitFor(() => expect(lines).toEqual([String(binaryProvider === "opencode")]));
+      // What OpenCode prints is masked, so its key shows as set without showing.
+      await vi.waitFor(() => expect(lines).toEqual([expected.replace("fixture", "[redacted]")]));
       lines.length = 0;
       expect("OPENROUTER_API_KEY" in process.env).toBe(false);
+      expect("DEEPSEEK_API_KEY" in process.env).toBe(false);
     }
   } finally {
     vi.unstubAllEnvs();
@@ -165,7 +168,7 @@ it("masks credentials from the OpenCode child's data folder on stdout and its se
   const directory = mkdtempSync(join(tmpdir(), "monocode-opencode-child-"));
   const file = join(directory, "opencode.cjs");
   const data = join(directory, "data");
-  const backend = new HostChildBackend({}, directory, () => ({ XDG_DATA_HOME: data }), "fixture-router");
+  const backend = new HostChildBackend({}, directory, () => ({ XDG_DATA_HOME: data }), { openrouter: "fixture-router" });
   const lines: string[] = [];
   const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
   try {
@@ -254,6 +257,11 @@ it("masks credentials from the OpenCode child's data folder on stdout and its se
     await backend.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+it("reads the keys the app sends, ignoring blank ones", () => {
+  expect(parseProviderKeys('{"openrouter":null,"deepseek":" key "}')).toEqual({ deepseek: "key" });
+  expect(parseProviderKeys('{"openrouter":"or","deepseek":" "}')).toEqual({ openrouter: "or" });
 });
 
 it("resolves every provider and runs only allowed provider commands", async () => {
@@ -442,7 +450,7 @@ it("refreshes v2 credentials only for errors and delivers masked frames in order
     response.end(JSON.stringify({ data: [{ value }] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const backend = new HostChildBackend({}, undefined, undefined, "fixture-router");
+  const backend = new HostChildBackend({}, undefined, undefined, { openrouter: "fixture-router" });
   const events: string[] = [];
   const unlisten = await backend.listen<{ data: string }>("harness-sse", ({ payload }) => events.push(payload.data));
   try {

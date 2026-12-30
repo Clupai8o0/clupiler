@@ -51,7 +51,7 @@ const HOUR = 3_600_000;
 const dayTime = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 const names: Partial<Record<HarnessId, string>> = {
   claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok", opencode: "OpenCode",
-  pi: "Pi", omp: "omp", fx: "fx", hermes: "Hermes", antigravity: "Antigravity", devin: "Devin",
+  pi: "Pi", omp: "omp", fx: "fx", hermes: "Hermes", antigravity: "Antigravity", devin: "Devin", deepseek: "DeepSeek",
 };
 
 function nameOf(harness: HarnessId): string {

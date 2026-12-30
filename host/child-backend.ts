@@ -299,6 +299,18 @@ function launchRedactor(values: string[], stored: Set<string>): OpenCodeLaunch["
   };
 }
 
+/** Keys the app hands over at start; each reaches only its own agent. */
+export type ProviderKeys = { openrouter?: string; deepseek?: string };
+
+export function parseProviderKeys(text: string): ProviderKeys {
+  const raw = JSON.parse(text) as Record<string, unknown>;
+  const key = (name: string) => {
+    const value = raw[name];
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  };
+  return { openrouter: key("openrouter"), deepseek: key("deepseek") };
+}
+
 /** Native process implementation for the headless execution proof. */
 export class HostChildBackend implements ChildBackend {
   private events = new EventEmitter();
@@ -313,7 +325,7 @@ export class HostChildBackend implements ChildBackend {
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
     private readonly directory = join(homedir(), HOST_DIR_NAME),
     private readonly sessionEnv: (id: string) => NodeJS.ProcessEnv = () => ({}),
-    private readonly openRouterKey?: string,
+    private readonly keys: ProviderKeys = {},
     private readonly secretEnv?: () => Promise<{
       env: Record<string, string>;
       errors: Record<string, string>;
@@ -329,8 +341,11 @@ export class HostChildBackend implements ChildBackend {
         name !== "MONOCODE_OP_TOKEN_FILE" && name !== "MONOCODE_OP_BIN" &&
         !CONTROL_ENV.some((control) => control === name);
     }));
-    if (provider === "opencode" && this.openRouterKey) {
-      env.OPENROUTER_API_KEY = this.openRouterKey;
+    if (provider === "opencode" && this.keys.openrouter) {
+      env.OPENROUTER_API_KEY = this.keys.openrouter;
+    }
+    if (provider === "deepseek" && this.keys.deepseek) {
+      env.DEEPSEEK_API_KEY = this.keys.deepseek;
     }
     return env;
   }
@@ -381,8 +396,8 @@ export class HostChildBackend implements ChildBackend {
     }
     const stored = launch?.stored ?? this.serviceSecrets.get(url.origin) ?? new Set<string>();
     if (!launch) {
-      if (this.openRouterKey) {
-        stored.add(this.openRouterKey);
+      if (this.keys.openrouter) {
+        stored.add(this.keys.openrouter);
       }
       this.serviceSecrets.set(url.origin, stored);
     }

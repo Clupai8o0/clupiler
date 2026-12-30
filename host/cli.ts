@@ -18,7 +18,7 @@ import {
   configureChildBackend,
   acquireHarnessBridge,
 } from "../src/integrations/harness/core/child";
-import { HostChildBackend } from "./child-backend";
+import { HostChildBackend, parseProviderKeys } from "./child-backend";
 import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 import { HostStore } from "./store";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
@@ -51,7 +51,7 @@ process.env.PATH = [dirname(process.execPath), process.env.PATH ?? ""].join(
 );
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
-const openRouterStdin = args.includes("--openrouter-stdin");
+const providerKeysStdin = args.includes("--provider-keys-stdin");
 const option = (name: string, fallback: string): string => {
   const i = args.indexOf(`--${name}`);
   if (i < 0) return fallback;
@@ -300,12 +300,12 @@ Connect another computer using an SSH forward to the loopback port.`);
         String(port),
         ...(cliPath ? ["--cli-path", cliPath] : []),
         ...(operatorPolicyPath ? ["--operator-policy", operatorPolicyPath] : []),
-        ...(openRouterStdin ? ["--openrouter-stdin"] : []),
+        ...(providerKeysStdin ? ["--provider-keys-stdin"] : []),
       ],
       {
         detached: true,
         windowsHide: true,
-        stdio: [openRouterStdin ? 0 : "ignore", log, log],
+        stdio: [providerKeysStdin ? 0 : "ignore", log, log],
         env: process.env,
       },
     );
@@ -377,11 +377,13 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     return;
   }
-  const openRouterKey = openRouterStdin ? readFileSync(0, "utf8") : process.env.OPENROUTER_API_KEY;
+  const keys = providerKeysStdin ? parseProviderKeys(readFileSync(0, "utf8")) : {
+    openrouter: process.env.OPENROUTER_API_KEY,
+  };
   delete process.env.OPENROUTER_API_KEY;
   const releaseOwner = ownsDirectory!;
   const backend = new HostChildBackend(
-    {}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey,
+    {}, directory, (id) => engine?.control.childEnv(id) ?? {}, keys,
     async () => engine ? engine.secrets.resolve(store.listSecretRefs()) : { env: {}, errors: {} },
   );
   let cleaned = false;

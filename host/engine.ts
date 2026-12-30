@@ -1976,7 +1976,7 @@ export class HostEngine {
     // the host process alive until its own timeout (monocode-bugs#3).
     await Promise.all(
       Object.values(this.providers).map((provider) =>
-        provider.shutdown?.().catch((error) =>
+        provider?.shutdown?.().catch((error) =>
           console.error("[monocode] provider shutdown", error),
         ),
       ),

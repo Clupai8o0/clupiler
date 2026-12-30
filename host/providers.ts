@@ -11,6 +11,7 @@ import * as omp from "../src/integrations/harness/providers/omp/omp";
 import * as fx from "../src/integrations/harness/providers/fx/fx";
 import * as hermes from "../src/integrations/harness/providers/hermes/hermes";
 import * as antigravity from "../src/integrations/harness/providers/antigravity/antigravity";
+import * as deepseek from "../src/integrations/harness/providers/deepseek/deepseek";
 import * as devin from "../src/integrations/harness/providers/devin/devin";
 import type {
   SendTurnInput,
@@ -169,6 +170,14 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     stop: antigravity.forgetAntigravitySession,
     bind: antigravity.bindAntigravitySession,
     approve: antigravity.respondAntigravityApproval,
+    answer: unsupportedQuestion,
+  },
+  deepseek: {
+    send: deepseek.sendDeepSeekTurn,
+    cancel: deepseek.cancelDeepSeekTurn,
+    stop: deepseek.forgetDeepSeekSession,
+    bind: deepseek.bindDeepSeekSession,
+    approve: deepseek.respondDeepSeekApproval,
     answer: unsupportedQuestion,
   },
   devin: {
