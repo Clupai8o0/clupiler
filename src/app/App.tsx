@@ -815,6 +815,7 @@ import {
   disposeRuntime,
   adoptWindowQueue,
   directTurnRunning,
+  windowTookOver,
   ensureRuntime,
   loadRuntimeState,
   owningRuntime,
@@ -9004,6 +9005,11 @@ function Workspace({
         dismissNoticesForContinuedSession(sessionId);
         return true;
       }
+      // The window runs this one itself: what a runtime saved for the chat
+      // earlier must not come back over the window's queue after a restart.
+      if (!options?.runtimeTurn) {
+        windowTookOver(sessionId);
+      }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
       // Slot 3: a chat's first send gets its own worktree unless the user
@@ -10894,6 +10900,15 @@ function Workspace({
       // so the merge can remove the folder. The next message starts it again
       // in the project folder.
       await disposeRuntime(sessionId, false);
+      // No send is in flight once the runtime is gone; a marker left behind
+      // would read as a turn the window is still running.
+      updateSessionState(sessionsRef, setSessions, (prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
+            ? { ...entry, sendingQueuedMessageId: undefined }
+            : entry,
+        ),
+      );
       await Promise.all(
         sessionChildHarnesses(session).map((harness) =>
           stopHarnessSession(harness, sessionId).catch(() => undefined),
@@ -12535,6 +12550,9 @@ function Workspace({
           );
           return true;
         }
+        // A queue the window kept is taken over while the limit still
+        // shows, so its pause is the limit's and goes when the turn starts.
+        queueRuntime(sessionId);
         onUsageLimitDismiss(sessionId);
         if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
           continuation: true,
@@ -12553,7 +12571,7 @@ function Workspace({
           ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
       return false;
     },
-    [armedResumes, submitSession, onUsageLimitDismiss],
+    [armedResumes, submitSession, onUsageLimitDismiss, queueRuntime],
   );
 
   mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
@@ -12804,7 +12822,9 @@ function Workspace({
         const known = chatRuntime(sessionId, current)?.snapshot();
         const carried = carriedFollowUps(
           current,
-          known ? userPausedHolds(known.holds) : target?.queuePaused,
+          // What was remembered before the continuation's own Stop wins:
+          // a runtime made since then took that Stop's pause as the user's.
+          target?.queuePaused ?? (known ? userPausedHolds(known.holds) : undefined),
           known?.holds,
         );
         // One list for the brief and for clearing the old queue.

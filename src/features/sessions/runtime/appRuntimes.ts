@@ -12,6 +12,8 @@ import {
   getHarness,
 } from "../../../integrations/harness/core/registry";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
+import { pausedForRowErrors } from "../model/messageQueue";
+import type { QueueHold } from "../model/queueHolds";
 import { harnessTitle, type QueuedMessage, type Session } from "../model/session";
 import type { UserQuestionReply } from "../model/userQuestion";
 import { isProviderTurn, sameJobs } from "./providerTurns";
@@ -266,11 +268,52 @@ export function directTurnRunning(session: Session): boolean {
 }
 
 /**
+ * The window starts a turn itself: whatever a runtime saved for this chat
+ * before is out of date, and must not come back over the window's queue.
+ */
+export function windowTookOver(sessionId: string): void {
+  if (!runtimes.has(sessionId)) {
+    removeRuntimeState(sessionId);
+  }
+}
+
+/**
+ * Who holds each row of a queue the window kept, in the runtime's terms. A
+ * row the agent may already have waits for the user, as a refused steer does;
+ * a usage limit's pause goes when the limit does; the user's own pause stays.
+ * The rest is held the way a restart holds it, for the caller to release.
+ */
+function windowHolds(session: Session): QueueHold[] {
+  const queue = session.queuedMessages ?? [];
+  const holds: QueueHold[] = queue
+    .filter((row) => row.error)
+    .map((row, index) => ({
+      owner: "failure",
+      key: `refused:${row.id}`,
+      ids: [row.id],
+      seq: index + 1,
+    }));
+  const all = queue.map((row) => row.id);
+  const seq = holds.length + 1;
+  if (session.usageLimit && !session.usageLimit.queueWasPaused) {
+    holds.push({ owner: "failure", key: "failure", ids: all, seq });
+  } else if (session.queueStatus !== "active" && !pausedForRowErrors(session)) {
+    holds.push({ owner: "user", key: "user", ids: all, seq });
+  } else {
+    const free = queue.filter((row) => !row.error).map((row) => row.id);
+    if (free.length) {
+      holds.push({ owner: "quit", key: "quit", ids: free, seq });
+    }
+  }
+  return holds;
+}
+
+/**
  * The chat's runtime, made from the queue the window kept while it ran the
- * chat itself. Unlike a restart, that queue is live: it wins over state an
- * earlier runtime saved, the row being edited stays locked, a handoff's hold
- * stays, and the rest goes on by itself. `release` is false when the caller's
- * own message is about to start a turn, which the queue then follows.
+ * chat itself. Unlike a restart, that queue is live: the row being edited
+ * stays locked, a handoff's hold stays, and the rest goes on by itself.
+ * `release` is false when the caller's own message is about to start a turn,
+ * which the queue then follows.
  */
 export function adoptWindowQueue(
   session: Session,
@@ -280,14 +323,6 @@ export function adoptWindowQueue(
   const existing = runtimes.get(session.id);
   if (existing) {
     return existing;
-  }
-  const saved = loadRuntimeState(session.id);
-  const queue = session.queuedMessages ?? [];
-  if (
-    saved &&
-    (saved.queue.length !== queue.length || saved.queue.some((m, i) => m.id !== queue[i].id))
-  ) {
-    removeRuntimeState(session.id);
   }
   const runtime = ensureRuntime(session, hooks);
   const editing = session.editingQueuedMessageId;
@@ -328,13 +363,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
-          // A usage limit's own pause goes when the limit does; the user's stays.
-          holdReason:
-            session.queueStatus === "active"
-              ? undefined
-              : session.usageLimit && !session.usageLimit.queueWasPaused
-                ? "failed"
-                : "paused",
+          holds: windowHolds(session),
           // The session store already judged this queue's age.
           savedAt: Date.now(),
         }

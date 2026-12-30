@@ -26,6 +26,7 @@ import {
   saveRuntimeState,
   takeOverMovedQueue,
   usesSessionRuntime,
+  windowTookOver,
   type AppTurnHooks,
 } from "./appRuntimes";
 import type {
@@ -696,7 +697,7 @@ describe("a turn the window started itself", () => {
     expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
   });
 
-  it("takes the window's queue over state an earlier runtime saved", async () => {
+  it("forgets what an earlier runtime saved once the window starts a turn itself", async () => {
     const h = hooks();
     const session = claudeSession({
       queuedMessages: [message("a")],
@@ -704,10 +705,61 @@ describe("a turn the window started itself", () => {
     });
     // Saved before the switch (a merge-back drops the runtime, not its state).
     saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
+    windowTookOver(session.id);
+    expect(loadRuntimeState(session.id)).toBeUndefined();
     const runtime = adoptWindowQueue(session, () => h.value);
     await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0].request.id).toBe("a");
     expect(runtime.snapshot().queue).toEqual([]);
+    // A chat with a runtime keeps what it saved.
+    saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
+    windowTookOver(session.id);
+    expect(loadRuntimeState(session.id)).toBeDefined();
+  });
+
+  it("does not send again a row the agent may already have, and sends the rest", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [{ ...message("a"), error: "may have arrived" }, message("b")],
+      queueStatus: "active",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("b");
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
+    // Correcting the row sends it, as with a steer the runtime refused itself.
+    h.turns[0].finish({ status: "completed" });
+    await runtimeIdle(runtime);
+    runtime.dispatch({ type: "queue.edit", id: "a", text: "fixed" });
+    // The editor closing is what lets the queue go on.
+    runtime.dispatch({ type: "queue.editing" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1].request.text).toBe("fixed");
+  });
+
+  it("does not take the pause for rows with errors as the user's pause", () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [{ ...message("a"), error: "may have arrived" }],
+      queueStatus: "paused",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    expect(userPaused(runtime.snapshot().holds)).toBe(false);
+    expect(runtime.snapshot().holds.map((hold) => hold.key)).toEqual(["refused:a"]);
+  });
+
+  it("holds the queue for a usage limit that left it active", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+      usageLimit: {},
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    runtime.dispatch({ type: "queue.release", owner: "failure" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
   });
 
   it("does not send a row the user is editing", async () => {
