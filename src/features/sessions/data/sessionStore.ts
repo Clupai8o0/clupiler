@@ -1591,7 +1591,7 @@ function sanitizeRewindNotes(value: unknown): PendingRewindNote[] | undefined {
         messageNumber,
         ...(maybeHeard === true ? { maybeHeard } : {}),
         ...(kind === "refused" && typeof reason === "string"
-          ? { reason: reason.slice(0, 300) }
+          ? { reason: reason.replace(/\s+/g, " ").trim().slice(0, 300) }
           : {}),
       });
     }

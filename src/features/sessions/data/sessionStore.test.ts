@@ -712,6 +712,19 @@ describe("sanitizeSessionForPersist", () => {
     ).toEqual([good]);
     expect(load(good)).toBeUndefined();
     expect(load([])).toBeUndefined();
+    // A stored reason goes into a one-line note: no line breaks, 300 at most.
+    const refused = { ...good, kind: "refused" };
+    expect(
+      load([
+        { ...refused, reason: ` a\n\nb\t${"x".repeat(400)}` },
+        { ...refused, undoId: "u-2", reason: 7 },
+        { ...good, undoId: "u-3", reason: "only a refusal has one" },
+      ]),
+    ).toEqual([
+      { ...refused, reason: `a b ${"x".repeat(296)}` },
+      { ...refused, undoId: "u-2" },
+      { ...good, undoId: "u-3" },
+    ]);
   });
 
   it("round-trips the list of earlier handoff links", () => {
