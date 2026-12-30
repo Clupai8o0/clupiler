@@ -1,5 +1,5 @@
 import type { AgentAppHost } from "./agentApp";
-import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
+import { CLIENT_HARNESSES, clientHarnessNames } from "../../orchestration/model/modelRoles";
 import { isLocalProject, sameProjectPath } from "../../projects/model/recents";
 import {
   cleanMonoAsks,
@@ -254,7 +254,7 @@ export async function handleAgentMonos(
     throw new Error("Invalid caller permission mode");
   const requireAllowedHarness = (harness: HarnessId) => {
     if (client && !CLIENT_HARNESSES.includes(harness)) {
-      throw new Error("This client project requires a Claude or Codex Mono");
+      throw new Error(`This client project requires a Mono on ${clientHarnessNames("or")}`);
     }
   };
   // A new chat inherits the caller's provider. An existing one keeps its own.

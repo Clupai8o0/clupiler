@@ -32,6 +32,7 @@ import {
   modelsFor,
   subscribeModels,
 } from "../../sessions/model/models";
+import { clientHarnessNames } from "../../orchestration/model/modelRoles";
 import { Group } from "../../settings/ui/settingsControls";
 import {
   chatModels,
@@ -292,7 +293,7 @@ function Providers({
       <Group
         id="connected-providers"
         title="Connected"
-        description="You pick these models under OpenCode in the model menu. Private projects stay on Claude Code and Codex, whatever you connect here."
+        description={`You pick these models under OpenCode in the model menu. Private projects stay on ${clientHarnessNames("and")}, whatever you connect here.`}
       >
         <div className="py-1.5">
           {endpoints.map((endpoint) => (

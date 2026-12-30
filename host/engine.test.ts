@@ -21,7 +21,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function setup(harness: "codex" | "claude" | "grok" = "codex", orchestrate = false, accept = true) {
+function setup(harness: "codex" | "claude" | "grok" | "antigravity" = "codex", orchestrate = false, accept = true) {
   const directory = mkdtempSync(join(tmpdir(), "monocode-engine-test-"));
   const store = new HostStore(join(directory, "host.db"));
   const project = store.addProject(directory, "Test");
@@ -1443,7 +1443,7 @@ describe("headless session ownership", () => {
     writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
     engine.command({ type: "send", commandId: "first", sessionId: id, text: "Read the plan" });
     await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
-    expect(store.session(id).session.blocks.at(-1)?.text).toBe("Grok Build is not allowed in a client project. Use Claude or Codex here.");
+    expect(store.session(id).session.blocks.at(-1)?.text).toBe("Grok Build is not allowed in a client project. Use Claude Code, Codex or Antigravity here.");
     expect(provider.send).not.toHaveBeenCalled();
     expect(provider.generateTitle).not.toHaveBeenCalled();
   });
@@ -1451,16 +1451,17 @@ describe("headless session ownership", () => {
   it("refuses to create an ordinary outside chat in a client project", () => {
     const { directory, engine, project, policyPath, store } = setup();
     const before = store.sessions().length;
-    const create = (harness: "grok" | "antigravity" | "claude" | "codex") => engine.command({
+    const create = (harness: "grok" | "opencode" | "antigravity" | "claude" | "codex") => engine.command({
       type: "create", commandId: `create-${harness}`, projectId: project.id, harness, model: `${harness}:test`, runtimeMode: "supervised",
     });
     writeFileSync(policyPath, JSON.stringify({ projects: { [join(directory, "elsewhere")]: { client: true } } }));
     create("grok");
     writeFileSync(policyPath, JSON.stringify({ projects: { [project.cwd]: { client: true } } }));
-    expect(() => create("antigravity")).toThrow(/Antigravity is not allowed in a client project/);
+    expect(() => create("opencode")).toThrow(/OpenCode is not allowed in a client project/);
     create("claude");
     create("codex");
-    expect(store.sessions()).toHaveLength(before + 3);
+    create("antigravity");
+    expect(store.sessions()).toHaveLength(before + 4);
   });
 
   it("keeps a queued message out of an outside chat whose project became private mid-turn", async () => {
@@ -1566,8 +1567,8 @@ describe("headless session ownership", () => {
     expect(prompt).toHaveBeenCalledOnce();
   });
 
-  it("still runs Claude and Codex in a client project when the policy file is broken", async () => {
-    const { engine, policyPath, provider, store, id } = setup("claude");
+  it.each(["claude", "antigravity"] as const)("still runs %s in a client project when the policy file is broken", async (harness) => {
+    const { engine, policyPath, provider, store, id } = setup(harness);
     writeFileSync(policyPath, "{ not json");
     engine.command({ type: "send", commandId: "first", sessionId: id, text: "Hello" });
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(1));
@@ -1595,7 +1596,7 @@ describe("headless session ownership", () => {
     writeFileSync(policyPath, JSON.stringify({ projects: { [project.cwd]: { client: true } } }));
     await engine.control.beforeTurn(id, "Coordinate");
     const run = engine.control.orchestrator.run(id)!;
-    expect(run.allowedHarnesses).toEqual(["codex", "claude"]);
+    expect([...run.allowedHarnesses!].sort()).toEqual(["antigravity", "claude", "codex"]);
     await expect(engine.control.handle({
       namespace: "control", sessionId: id, action: "delegate", requestId: "delegate",
       input: { harness: "grok", title: "Work", prompt: "Work", files: ["."] },

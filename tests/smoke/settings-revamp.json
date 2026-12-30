@@ -92,7 +92,7 @@
     },
     {
       "do": "waitFor",
-      "text": "Private project: only Claude Code and Codex can run here.",
+      "text": "Private project: only Claude Code, Codex and Antigravity can run here.",
       "timeout": 5000
     },
     {

@@ -4,6 +4,7 @@ import { openProjectSettings } from "../../features/projects/model/projectSettin
 import { usePrivateProject } from "../../features/projects/hooks/usePrivateProject";
 import { useProjectAccess } from "../../features/projects/hooks/useProjectAccess";
 import { windowRealPath } from "../../features/orchestration/model/modelAvailability";
+import { clientHarnessNames } from "../../features/orchestration/model/modelRoles";
 import {
   AppWindow,
   Archive,
@@ -227,7 +228,7 @@ function projectMenuExtraItems(
       description:
         !rulesRead
           ? "Can't tell right now, because the saved rules could not be read."
-          : "Other projects can't see its chats, and only Claude Code and Codex run here.",
+          : `Other projects can't see its chats, and only ${clientHarnessNames("and")} run here.`,
       icon: Lock,
       checked: isPrivate ?? undefined,
       disabled: isPrivate === null,

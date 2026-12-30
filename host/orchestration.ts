@@ -252,7 +252,7 @@ export class EngineOrchestrationHost implements OrchestrationHost {
 }
 
 export class EngineControl {
-  /** A client project's work goes to Claude and Codex only, whoever started the chat. */
+  /** A client project's work goes to the agents in CLIENT_HARNESSES only, whoever started the chat. */
   checkClientHarness(harness: HarnessId, project: string, checkout: string) {
     if (!CLIENT_HARNESSES.includes(harness) && clientWorkspace(this.policy.read(), project, checkout)) {
       throw new Error(clientHarnessError(harness));

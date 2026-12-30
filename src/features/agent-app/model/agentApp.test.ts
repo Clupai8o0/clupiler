@@ -2685,7 +2685,7 @@ describe("slot 6b: sessions a session starts", () => {
       .rejects.toThrow("above");
     await expect(handleAgentApp(restored, "outside", "sessions.start", {
       prompt: "Review this", harness: "grok",
-    }, host)).rejects.toThrow("Claude or Codex");
+    }, host)).rejects.toThrow("Claude Code, Codex or Antigravity");
     // Even identical text typed into the composer starts an independent turn.
     restored.habitTurn = habitTurnForSubmit(restored);
     restored.blocks.push({ id: "u2", role: "user", text: CONTINUE_PROMPT });
@@ -2721,7 +2721,10 @@ describe("slot 6b: sessions a session starts", () => {
     expect(head.habitTurn).toEqual(source.habitTurn);
     const limits = habitTurnForSubmit(restored, { queuedMessageId: head.id });
     expect(limits).toEqual(source.habitTurn);
-    expect(habitTargetDenial(limits!, { harness: "grok", runtimeMode: "supervised" })).toMatch(/Claude or Codex/);
+    expect(habitTargetDenial(limits!, { harness: "grok", runtimeMode: "supervised" })).toBe(
+      "This client habit can only delegate to Claude Code, Codex or Antigravity.",
+    );
+    expect(habitTargetDenial(limits!, { harness: "antigravity", runtimeMode: "supervised" })).toBeUndefined();
     expect(habitTargetDenial(limits!, { harness: "codex", runtimeMode: "full-access" })).toMatch(/above/);
   });
 
@@ -2745,7 +2748,7 @@ describe("slot 6b: sessions a session starts", () => {
     availableHarnesses.add("grok");
     source.habitDelegation = { runtimeMode: "supervised" };
     source.habitTurn = { runtimeMode: "auto", clientOnly: true };
-    expect(() => habitHandoffPatch(source, "grok")).toThrow("Claude or Codex");
+    expect(() => habitHandoffPatch(source, "grok")).toThrow("Claude Code, Codex or Antigravity");
     expect(() => habitHandoffPatch({ ...source, runtimeMode: "full-access" }, "claude")).toThrow("above");
     const replacement = {
       ...newSession("claude", source.cwd, undefined, source.runtimeMode),
@@ -2757,7 +2760,7 @@ describe("slot 6b: sessions a session starts", () => {
     }, host)).rejects.toThrow("above");
     await expect(handleAgentApp(replacement, "outside", "sessions.start", {
       prompt: "Continue", harness: "grok",
-    }, host)).rejects.toThrow("Claude or Codex");
+    }, host)).rejects.toThrow("Claude Code, Codex or Antigravity");
     expect(host.start).not.toHaveBeenCalled();
   });
 
@@ -2799,7 +2802,7 @@ describe("slot 6b: sessions a session starts", () => {
       for (const caller of [source, child, relay]) {
         await expect(handleAgentApp(caller, "outside", action, {
           ...target, prompt: "Confidential review",
-        }, host)).rejects.toThrow("Claude or Codex");
+        }, host)).rejects.toThrow("Claude Code, Codex or Antigravity");
       }
       expect(host.start).toHaveBeenCalledOnce();
       expect(host.send).not.toHaveBeenCalled();
@@ -2892,10 +2895,11 @@ describe("slot 6b: sessions a session starts", () => {
     expect(vi.mocked(host.start).mock.calls[0][0].worktreeCwd).toBeUndefined();
   });
 
-  it("starts only Claude or Codex in a client project", async () => {
+  it("starts only the allowed agents in a client project", async () => {
     const { source, host } = fixture();
     availableHarnesses.add("cursor");
     availableHarnesses.add("claude");
+    availableHarnesses.add("antigravity");
     host.policy = async () => ({
       version: 1,
       clientFolders: ["/tmp"],
@@ -2909,10 +2913,13 @@ describe("slot 6b: sessions a session starts", () => {
         { prompt: "x", harness: "cursor" },
         host,
       ),
-    ).rejects.toThrow("is a client project; start a claude or codex session");
+    ).rejects.toThrow("is a client project; start a claude, codex or antigravity session there");
     await expect(
       handleAgentApp(source, "client-codex", "sessions.start", { prompt: "x" }, host),
     ).resolves.toMatchObject({ harness: "codex", cwd: source.cwd });
+    await expect(
+      handleAgentApp(source, "client-agy", "sessions.start", { prompt: "x", harness: "antigravity" }, host),
+    ).resolves.toMatchObject({ harness: "antigravity", cwd: source.cwd });
     await expect(
       handleAgentApp(
         source,

@@ -85,7 +85,7 @@ describe("slot 8b: reviewers from the table", () => {
     expect(results.secondReview).toBeUndefined();
   });
 
-  it("a client project never reviews outside Claude and Codex", async () => {
+  it("a client project never reviews with an agent it may not run", async () => {
     const h = host({
       list: () => [{ harness: "cursor", model: "cursor:grok-4", weight: 90 }],
       explicit: () => false,

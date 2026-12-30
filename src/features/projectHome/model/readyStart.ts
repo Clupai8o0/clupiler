@@ -4,7 +4,7 @@ import { pathKey } from "../../../shared/lib/paths";
 import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
 import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
 import { habitRunMono } from "../../monos/model/monoHabits";
-import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
+import { CLIENT_HARNESSES, clientHarnessNames } from "../../orchestration/model/modelRoles";
 import { supportsExactModel } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
 import { newChatRuntimeMode } from "../../sessions/model/session";
@@ -64,7 +64,7 @@ export async function checkedReadyLaunch(
   if (access.denial) throw new Error(access.denial.message);
   if (!access.operator) throw new Error("Operator is off in this project.");
   if (access.client && !CLIENT_HARNESSES.includes(harness)) {
-    throw new Error("Private projects can only start Claude or Codex chats.");
+    throw new Error(`Private projects can only start chats with ${clientHarnessNames("or")}.`);
   }
   if (worktreeCwd && pathKey(worktreeCwd) !== pathKey(cwd)) {
     // Check both ends: an old registration can survive reuse of the directory.

@@ -38,11 +38,22 @@ export const MODEL_ROLE_LABEL: Record<ModelRole, string> = {
   secondReviewer: "Second reviewer",
 };
 
-/** Client projects may only run these harnesses. */
-export const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
+/** Client projects may only run these harnesses. Anything else is refused there,
+ * an agent someone added or an id nobody knows included. */
+export const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex", "antigravity"];
+
+/** The list as a sentence needs it: "Claude Code, Codex and Antigravity". */
+export function clientHarnessNames(
+  word: "and" | "or",
+  name: (harness: HarnessId) => string = harnessTitle,
+): string
+{
+  const names = CLIENT_HARNESSES.map(name);
+  return `${names.slice(0, -1).join(", ")} ${word} ${names[names.length - 1]}`;
+}
 
 export function clientHarnessError(harness: HarnessId): string {
-  return `${harnessTitle(harness)} is not allowed in a client project. Use Claude or Codex here.`;
+  return `${harnessTitle(harness)} is not allowed in a client project. Use ${clientHarnessNames("or")} here.`;
 }
 
 export const DEFAULT_WEIGHT = 50;

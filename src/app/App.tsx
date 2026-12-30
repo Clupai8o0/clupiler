@@ -12314,7 +12314,7 @@ function Workspace({
     [],
   );
   // Slot 11b: at a limit with no account of the same harness left, the
-  // harness the work continues in (Claude <-> Codex; client projects only those).
+  // harness the work continues in (Claude <-> Codex; client projects only those two).
   const freshHandoffElsewhere = useCallback(
     (session: Session, offer: HandoffOffer, client?: boolean): HarnessId | null => {
       if (offer.reason !== "limit") return null;

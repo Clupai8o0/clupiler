@@ -28,6 +28,7 @@ describe("operatorNote", () => {
   it("tells a client session it is walled in", () => {
     const note = operatorNote({ cli, reason: "default", client: true });
     expect(note).toContain("This is a client project");
+    expect(note).toContain("run on Claude Code, Codex or Antigravity only.");
     expect(note).not.toContain('pass `"project"`');
   });
 

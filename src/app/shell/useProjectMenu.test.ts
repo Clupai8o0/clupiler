@@ -169,7 +169,7 @@ describe("project menu access items", () => {
     expect(client.getAttribute("role")).toBe("menuitemcheckbox");
     expect(client.getAttribute("aria-checked")).toBe("true");
     expect(client.getAttribute("aria-description")).toBe(
-      "Other projects can't see its chats, and only Claude Code and Codex run here.",
+      "Other projects can't see its chats, and only Claude Code, Codex and Antigravity run here.",
     );
     expect(item("Let chats run other chats").getAttribute("aria-checked")).toBe("true");
   });
@@ -309,7 +309,7 @@ describe("What can run here dialog", () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("What can run here");
     expect(dialog?.textContent).toContain(
-      "Private project: only Claude Code and Codex can run here.",
+      "Private project: only Claude Code, Codex and Antigravity can run here.",
     );
 
     await act(async () => {

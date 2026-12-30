@@ -8,7 +8,7 @@ import type { HarnessId } from "./session";
 
 /** Harnesses that can take a limited chat's work, in fallback order. */
 export const CONTINUE_POOL: readonly HarnessId[] = ["claude", "codex", "cursor"];
-/** Client projects only run Claude and Codex. */
+/** The ones of these a client project may run (CLIENT_HARNESSES). */
 export const CLIENT_POOL: readonly HarnessId[] = ["claude", "codex"];
 
 const PREFERRED: Partial<Record<HarnessId, HarnessId>> = {

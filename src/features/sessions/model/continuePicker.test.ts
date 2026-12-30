@@ -31,8 +31,8 @@ describe("orderHarnesses", () => {
 });
 
 describe("pickerWalls", () => {
-  it("walls every harness outside Claude and Codex in a client project", () => {
-    expect(pickerWalls(["claude", "codex", "cursor", "grok"], { client: true, hidden: [] })).toEqual([
+  it("walls every harness a client project may not run", () => {
+    expect(pickerWalls(["claude", "codex", "antigravity", "cursor", "grok"], { client: true, hidden: [] })).toEqual([
       { harness: "cursor", reason: "private project" },
       { harness: "grok", reason: "private project" },
     ]);

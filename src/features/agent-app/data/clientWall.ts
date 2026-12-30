@@ -23,7 +23,7 @@ const canonical = (path: string) => invoke<string>("operator_path_canonical", { 
 /** A client's worktree can sit anywhere, and be opened as a project of its own. */
 const worktreeProject = (path: string) => invoke<string | null>("operator_worktree_project", { path });
 
-/** Keeps client projects to Claude and Codex, for every prompt the window sends. */
+/** Keeps client projects to the agents allowed there, for every prompt the window sends. */
 export function createClientWall(source: ClientWallSource): ProjectWall
 {
   return {

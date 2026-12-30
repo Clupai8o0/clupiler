@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CLIENT_HARNESSES } from "../../features/orchestration/model/modelRoles";
+import { CLIENT_HARNESSES, clientHarnessNames } from "../../features/orchestration/model/modelRoles";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
   newSession,
@@ -194,7 +194,7 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       let outcome: ControlOutcome;
       try {
         if (habit.clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
-          throw new Error("This client habit requires Claude or Codex.");
+          throw new Error(`This client habit requires ${clientHarnessNames("or")}.`);
         }
         // /operator gives the run the same app access the Mono has.
         const prompt = `/operator ${habitRunPrompt(look, files, habit, now)}`;

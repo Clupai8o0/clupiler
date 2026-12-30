@@ -41,7 +41,7 @@ Open Settings → More agents. The page lists agents already on your computer an
 - You only see the controls the agent says it supports.
 - If the agent has a mode that asks before it acts, Clupiler switches to it unless the chat has full access. Some agents have none and edit files on their own. The chat tells you the first time Clupiler sees it.
 
-Projects you mark as private never use your own keys, local models or added agents. They stay on Claude Code and Codex.
+Projects you mark as private never use your own keys, local models or added agents. They stay on Claude Code, Codex and Antigravity.
 
 ## Start a chat
 

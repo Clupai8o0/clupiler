@@ -26,18 +26,21 @@ describe("client wall", () => {
     mocks.project.mockResolvedValue(null);
   });
 
-  it("lets Claude and Codex through without reading the policy", async () => {
+  it("lets the allowed agents through without reading the policy", async () => {
     mocks.load.mockRejectedValue(new Error("broken policy"));
     await wall().check("claude", "/work/clients/acme");
     await wall().check("codex", "/work/clients/acme");
+    await wall().check("antigravity", "/work/clients/acme");
     expect(mocks.load).not.toHaveBeenCalled();
   });
 
   it("keeps every other agent out of a client project, and out of nothing else", async () => {
     await expect(wall().check("grok", "/work/clients/acme")).rejects.toThrow(
-      "Grok Build is not allowed in a client project. Use Claude or Codex here.",
+      "Grok Build is not allowed in a client project. Use Claude Code, Codex or Antigravity here.",
     );
-    await expect(wall().check("opencode", "/work/clients/acme")).rejects.toThrow(/client project/);
+    for (const other of ["opencode", "cursor", "acp-antigravity", "acp-qwen", "unknown"]) {
+      await expect(wall().check(other as "opencode", "/work/clients/acme")).rejects.toThrow(/client project/);
+    }
     await wall().check("grok", "/work/own");
     expect(mocks.load).toHaveBeenCalledWith({ fresh: true });
   });
@@ -72,9 +75,9 @@ describe("client wall", () => {
     await expect(wall().check("grok", "/work/own")).rejects.toThrow("broken policy");
   });
 
-  it("has something to check for every agent but Claude and Codex", () => {
-    expect(["claude", "codex", "grok", "opencode"].map((harness) => wall().limits(harness as "grok")))
-      .toEqual([false, false, true, true]);
+  it("has something to check for every agent but the allowed ones", () => {
+    expect(["claude", "codex", "antigravity", "grok", "acp-antigravity"].map((harness) => wall().limits(harness as "grok")))
+      .toEqual([false, false, false, true, true]);
   });
 
   it("answers defaults from the policy in memory", () => {

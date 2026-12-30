@@ -168,7 +168,8 @@ Actions:
                   Create or edit only when asked. Suggestions alone do not
                   authorize scheduling work. Both actions require an ordinary
                   project chat. No project override, shared or starter Monos,
-                  or deletion. Client work stays on Claude or Codex.
+                  or deletion. Client work stays on Claude, Codex or
+                  Antigravity.
                   Enable Monos in Settings first. Pass name to create or reuse
                   a same-name Mono, or id from monos.list to edit or rename.
                   Pass job, one line on what it does (up to 60 characters), and

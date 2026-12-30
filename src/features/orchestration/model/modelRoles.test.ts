@@ -4,6 +4,7 @@ import { DEFAULT_ROUTING, harnessState } from "./routingPolicy";
 import {
   blockedReason,
   blockedText,
+  clientHarnessNames,
   DEFAULT_WEIGHT,
   defaultModelRoleTable,
   effectiveRoleList,
@@ -280,11 +281,11 @@ describe("blockedReason and pickForRole", () => {
     expect(pickForRole([entries[2]], availability).why).toBeUndefined();
   });
 
-  it("blocks non-Claude/Codex harnesses on client projects", () => {
+  it("blocks every harness outside the list on client projects", () => {
     const availability: ModelAvailability = { installed: baseInstalled, client: true };
-    expect(blockedReason({ harness: "antigravity", model: "gemini-4" }, availability)).toEqual({
-      harness: "antigravity",
-      model: "gemini-4",
+    expect(blockedReason({ harness: "grok", model: "grok-4" }, availability)).toEqual({
+      harness: "grok",
+      model: "grok-4",
       reason: "client",
     });
     expect(blockedReason({ harness: "cursor", model: "composer-2" }, availability)).toEqual({
@@ -338,6 +339,7 @@ describe("blockedReason and pickForRole", () => {
     expect(unknownReset).not.toHaveProperty("until");
 
     expect(blockedReason({ harness: "claude", model: "sonnet" }, availability)).toBeNull();
+    expect(blockedReason({ harness: "antigravity", model: "gemini-4" }, availability)).toBeNull();
   });
 
   it("slot 11c: asks quota per model, so one Antigravity pool can be out", () => {
@@ -392,7 +394,7 @@ describe("blockedReason and pickForRole", () => {
     const resetAt = new Date(2026, 0, 1, 14, 5).getTime();
     const entries: ModelRoleEntry[] = [
       { harness: "claude", model: "sonnet", weight: 50 },
-      { harness: "antigravity", model: "gemini-4", weight: 90 },
+      { harness: "grok", model: "grok-4", weight: 90 },
       { harness: "codex", model: "missing", weight: 80 },
       { harness: "codex", model: "gpt-6", weight: 70 },
       { harness: "claude", model: "extra", weight: 10 },
@@ -408,11 +410,21 @@ describe("blockedReason and pickForRole", () => {
     expect(result).toEqual({
       pick: { harness: "claude", model: "sonnet", weight: 50 },
       skipped: [
-        { harness: "antigravity", model: "gemini-4", reason: "client" },
+        { harness: "grok", model: "grok-4", reason: "client" },
         { harness: "codex", model: "missing", reason: "not-installed" },
         { harness: "codex", model: "gpt-6", reason: "quota", until: resetAt },
       ],
     });
+  });
+
+  it("picks Antigravity for a client project, and no agent outside the list", () => {
+    const client: ModelAvailability = {
+      installed: [...baseInstalled, { harness: "acp-antigravity", models: [{ id: "gemini-4" }] }],
+      client: true,
+    };
+    const row = { harness: "antigravity" as const, model: "gemini-4", weight: 90 };
+    expect(pickForRole([row], client)).toEqual({ pick: row, skipped: [] });
+    expect(blockedReason({ harness: "acp-antigravity", model: "gemini-4" }, client)).toMatchObject({ reason: "client" });
   });
 
   it("skips excludeFamily rows silently across harnesses", () => {
@@ -457,6 +469,13 @@ describe("blockedReason and pickForRole", () => {
   });
 });
 
+describe("clientHarnessNames", () => {
+  it("names every agent a client project may run", () => {
+    expect(clientHarnessNames("and")).toBe("Claude Code, Codex and Antigravity");
+    expect(clientHarnessNames("or", (id) => id)).toBe("claude, codex or antigravity");
+  });
+});
+
 describe("blockedText and skippedText", () => {
   it("formats blocked reasons and local HH:MM quota reset times", () => {
     const until = new Date(2026, 0, 1, 14, 5).getTime();
@@ -470,8 +489,8 @@ describe("blockedText and skippedText", () => {
       skippedText({ harness: "codex", model: "gpt-6", reason: "quota", until }),
     ).toBe("Codex skipped: out of quota until 14:05");
     expect(
-      skippedText({ harness: "antigravity", model: "gemini-4", reason: "client" }),
-    ).toBe("Antigravity skipped: private project");
+      skippedText({ harness: "cursor", model: "composer-2.5", reason: "client" }),
+    ).toBe("Cursor skipped: private project");
     expect(
       skippedText({ harness: "claude", model: "sonnet", reason: "not-installed" }),
     ).toBe("Claude Code skipped: not installed");

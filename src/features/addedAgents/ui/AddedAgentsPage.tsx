@@ -16,6 +16,7 @@ import { Search } from "../../../shared/ui/icons";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { useRemoteMachines } from "../../connections/model/connections";
 import { isLocalEngineMachine } from "../../connections/model/localEngine";
+import { clientHarnessNames } from "../../orchestration/model/modelRoles";
 import { modelCount } from "../../providers/model/modelProviders";
 import type { AddedAgent } from "../../sessions/model/addedAgents";
 import { getModelSnapshot, modelsFor, subscribeModels } from "../../sessions/model/models";
@@ -264,7 +265,7 @@ function Agents({
       <Group
         id="added-agents"
         title="Added"
-        description="You pick these in the model menu like any other agent. They can't run Clupiler or lead other agents, and private projects stay on Claude Code and Codex."
+        description={`You pick these in the model menu like any other agent. They can't run Clupiler or lead other agents, and private projects stay on ${clientHarnessNames("and")}.`}
       >
         {here && behind ? (
           <div className="px-4 pt-3">

@@ -7,6 +7,7 @@ import { projectName } from "../../../shared/lib/paths";
 import { X } from "../../../shared/ui/icons";
 import type { OperatorPolicy } from "../../agent-app/model/operatorPolicy";
 import { windowModelAvailability } from "../../orchestration/model/modelAvailability";
+import { clientHarnessNames } from "../../orchestration/model/modelRoles";
 import {
   projectModelRows,
   type ProjectModelRow,
@@ -151,7 +152,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
             <p className="mt-1 text-[12px] leading-snug text-content/55">
               {displayName}
               {client
-                ? " · Private project: only Claude Code and Codex can run here."
+                ? ` · Private project: only ${clientHarnessNames("and")} can run here.`
                 : ""}
             </p>
           </div>

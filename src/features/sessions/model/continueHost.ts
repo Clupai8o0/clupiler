@@ -10,7 +10,7 @@ export type ContinueWhenBusy = "wait" | "stop";
 
 export type ContinueHost = {
   /**
-   * The project is a client project (only Claude and Codex allowed). With a
+   * The project is a client project (only CLIENT_HARNESSES allowed). With a
    * session id, its project root decides, not a worktree path.
    */
   client: (project: string | undefined, sessionId?: string) => boolean;

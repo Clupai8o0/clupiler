@@ -16,6 +16,7 @@ import {
 } from "../../agent-app/model/operatorPolicy";
 import { remoteProjectFor } from "../../connections/model/remoteProjects";
 import { windowProjectClient, windowRealPath } from "../../orchestration/model/modelAvailability";
+import { clientHarnessNames } from "../../orchestration/model/modelRoles";
 import {
   loadProjectProviderSettings,
   projectChatsUseWorktrees,
@@ -494,7 +495,7 @@ function PrivacyAndAccess({ path, settings }: { path: string; settings: ProjectP
         id="project-private"
         label="Private project"
         description={
-          "For client or sensitive work. Other projects can't see its chats, and only Claude Code and Codex run here." +
+          `For client or sensitive work. Other projects can't see its chats, and only ${clientHarnessNames("and")} run here.` +
           (folder ? ` On because it is inside ${prettyCwd(folder)}.` : "")
         }
       >

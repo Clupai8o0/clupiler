@@ -106,7 +106,8 @@ then those models are reachable through OpenCode. Anthropic supports Claude Code
 ## Rules for the builder
 
 - **Client wall:** new agents and providers are never allowed in client projects. The wall stays an allowlist
-  (`CLIENT_HARNESSES`), so an unknown id is refused by default, in the window and in the engine.
+  (`CLIENT_HARNESSES`), so an unknown id is refused by default, in the window and in the engine. Antigravity joined
+  Claude Code and Codex on it on 30 Dec 2026, by the owner's choice.
 - **Running programs:** the Mac shell and the engine each keep a list of approved commands and check every launch
   against it. The engine has no such check today. Only a person can add one, in Settings, after seeing the exact
   command. Agents using the app's CLI cannot. Approved commands never sync: each computer asks again.

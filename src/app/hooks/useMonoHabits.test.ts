@@ -302,7 +302,7 @@ it("refuses to send a client habit after the Mono switches to an outside provide
   mountHost(host);
   await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
   expect(host.run).not.toHaveBeenCalled();
-  expect(stored[0].lastError).toContain("Claude or Codex");
+  expect(stored[0].lastError).toContain("requires Claude Code, Codex or Antigravity");
 });
 
 it("puts the sessions a run started on its report", async () => {

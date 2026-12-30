@@ -72,6 +72,7 @@ import { consumeOperatorCommand } from "../../sessions/model/operatorCommand";
 import { sessionConversationPage, type SessionReadOptions } from "./sessionConversation";
 import {
   CLIENT_HARNESSES,
+  clientHarnessNames,
   pickForRole,
   rolePickNote,
   WORKER_ROLES,
@@ -501,7 +502,7 @@ export function habitTargetDenial(
   target: Pick<Session, "runtimeMode" | "harness">,
 ): string | undefined {
   if (limits.clientOnly && !CLIENT_HARNESSES.includes(target.harness))
-    return "This client habit can only delegate to Claude or Codex.";
+    return `This client habit can only delegate to ${clientHarnessNames("or")}.`;
   if (!RUNTIME_MODES.includes(limits.runtimeMode) || !RUNTIME_MODES.includes(target.runtimeMode))
     return "Habit delegation requires valid permission modes";
   if (RUNTIME_MODES.indexOf(target.runtimeMode) > RUNTIME_MODES.indexOf(limits.runtimeMode))
@@ -958,13 +959,13 @@ async function startLaunch(
   const chosenHarness = harness as HarnessId;
   if (!isHarnessAvailable(chosenHarness))
     throw new Error(`${chosenHarness} is not available in Clupiler`);
-  // A client project's work stays with Claude and Codex.
+  // A client project's work stays with the agents allowed there.
   if (
     !CLIENT_HARNESSES.includes(chosenHarness) &&
     (await clientProject(host, await operatorPolicy(host), cwd, currentWorktree, source.worktreeCwd))
   )
     throw new Error(
-      `${projectName(cwd)} is a client project; start a claude or codex session there`,
+      `${projectName(cwd)} is a client project; start a ${clientHarnessNames("or", (id) => id)} session there`,
     );
   const requestedModel = rolePick?.model ?? optionalString(input.model, "model");
   const model = requestedModel

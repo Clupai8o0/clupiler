@@ -4,7 +4,7 @@ import type { ModelAvailability } from "./modelRoles";
 import { projectModelRows } from "./projectModels";
 
 describe("projectModelRows", () => {
-  it("allows only claude and codex on a client project and blocks every other harness with client project", () => {
+  it("allows only the listed harnesses on a client project and blocks every other one with a reason", () => {
     const all = [
       {
         harness: "cursor" as const,
@@ -61,6 +61,7 @@ describe("projectModelRows", () => {
       "claude",
       "claude",
       "codex",
+      "antigravity",
     ]);
     expect(allowed.every((row) => row.reason === undefined)).toBe(true);
 
@@ -77,14 +78,6 @@ describe("projectModelRows", () => {
       {
         harness: "grok",
         title: HARNESS_TITLE.grok,
-        allowed: false,
-        reason: "private project",
-      },
-      {
-        harness: "antigravity",
-        title: HARNESS_TITLE.antigravity,
-        model: "antigravity:gemini-4",
-        modelName: "Gemini 4",
         allowed: false,
         reason: "private project",
       },

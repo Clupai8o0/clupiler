@@ -10,7 +10,7 @@
   "seed": {
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
-      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\", \"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy\"}",
       "monocode.providerAccounts.v1": "{\"claude\": [{\"id\": \"account-cx\", \"provider\": \"claude\", \"label\": \"cx\"}], \"codex\": [{\"id\": \"account-codex-3\", \"provider\": \"codex\", \"label\": \"codex-3\"}]}",
       "monocode.smoke.accounts": "{\"claude:default\": {\"plan\": \"Ultra\", \"headroom\": 50}, \"claude:account-cx\": {\"plan\": \"Pro\", \"headroom\": 90}, \"codex:default\": {\"plan\": \"Pro Lite\", \"headroom\": 60}, \"codex:account-codex-3\": {\"plan\": \"Team\", \"headroom\": 99}}"
     }
@@ -51,7 +51,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "is a client project; start a claude or codex session",
+      "text": "is a client project; start a claude, codex or antigravity session there",
       "timeout": 30000
     },
     {
@@ -123,6 +123,26 @@
     {
       "do": "snapshot",
       "name": "04-codex-worker-on-default-not-codex-3"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:reply>> in client\",\"harness\":\"antigravity\",\"reveal\":true}']] try antigravity"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Fake agy reply.",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-antigravity-runs-in-client-project"
     },
     {
       "do": "quit"
