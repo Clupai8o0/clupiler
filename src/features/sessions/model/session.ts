@@ -568,9 +568,12 @@ export type CodeRewind = {
 };
 
 export type PendingRewindNote = {
-  kind: "rewind" | "undo";
+  /** "refused": the user tried to undo this rewind and the store said no. */
+  kind: "rewind" | "undo" | "refused";
   undoId: string;
   messageNumber: number;
+  /** Why an undo was refused, in the store's words. */
+  reason?: string;
   /** Its send failed, so the agent may or may not have read it. */
   maybeHeard?: true;
 };

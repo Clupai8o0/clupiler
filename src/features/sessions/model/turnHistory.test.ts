@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterRewind,
   afterUndo,
+  afterUndoRefused,
   keepRewindNotes,
   listRewinds,
   rewindNote,
   takeRewindNotes,
+  undoRefusedNote,
   undoRewind,
   undoRewindNote,
 } from "./turnHistory";
@@ -70,6 +72,51 @@ describe("notes on the next send", () => {
     expect(takeRewindNotes(afterUndo(failed, "r1", 2), "next")).toBe(
       `${undoRewindNote(2)}\n\nnext`,
     );
+  });
+
+  describe("a refused undo", () => {
+    const refusal =
+      "Cannot undo this rewind: files changed since it (a.txt). Commit them first, then undo again.";
+
+    it("tells the agent it was tried, why it was refused, and that nothing changed", () => {
+      const state = afterUndoRefused({}, "r1", 2, refusal);
+      expect(takeRewindNotes(state, "next")).toBe(
+        "[Note from Clupiler: the user tried to undo the code rewind to before their message 2, " +
+          "but it was refused: files changed since it (a.txt). Commit them first, then undo again. " +
+          "No file was changed.]\n\nnext",
+      );
+    });
+
+    it("comes after the rewind's own note, and leaves the bar alone", () => {
+      const state = afterUndoRefused(afterRewind({}, rewind), "r1", 2, refusal);
+      expect(state.codeRewind).toEqual(rewind);
+      expect(takeRewindNotes(state, "next")).toBe(
+        `${rewindNote(2)}\n\n${undoRefusedNote(2, refusal)}\n\nnext`,
+      );
+    });
+
+    it("is said once per rewind, with the latest reason", () => {
+      const first = afterUndoRefused({}, "r1", 2, "Cannot undo the rewind: one.");
+      const state = afterUndoRefused(first, "r1", 2, "two");
+      expect(state.pendingRewindNotes).toEqual([
+        { kind: "refused", undoId: "r1", messageNumber: 2, reason: "two" },
+      ]);
+    });
+
+    it("is dropped once the same undo goes through", () => {
+      const heard = afterUndo(afterUndoRefused({}, "r1", 2, refusal), "r1", 2);
+      expect(takeRewindNotes(heard, "next")).toBe(`${undoRewindNote(2)}\n\nnext`);
+      const unsent = afterUndoRefused(afterRewind({}, rewind), "r1", 2, refusal);
+      expect(takeRewindNotes(afterUndo(unsent, "r1", 2), "next")).toBe("next");
+    });
+
+    it("keeps the reason short and on one line, and needs a message to name", () => {
+      const long = afterUndoRefused({}, "r1", 2, `a\nb ${"x".repeat(400)}`);
+      const reason = long.pendingRewindNotes![0].reason!;
+      expect(reason.startsWith("a b xxx")).toBe(true);
+      expect(reason).toHaveLength(300);
+      expect(afterUndoRefused({}, "r1", undefined, refusal).pendingRewindNotes).toBeUndefined();
+    });
   });
 
   it("honours a saved bar from before the queue existed", () => {

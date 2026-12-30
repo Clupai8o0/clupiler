@@ -628,6 +628,7 @@ import { rewindTurnId } from "../features/sessions/ui/useSessionTurns";
 import {
   afterRewind,
   afterUndo,
+  afterUndoRefused,
   keepRewindNotes,
   pendingRewindNotes,
   rewindSessionCode,
@@ -10744,10 +10745,22 @@ function Workspace({
       try {
         await undoRewind(sessionId, cwd, id);
       } catch (error) {
-        throw nameRewindBlockers(error, (id) => {
+        const refusal = nameRewindBlockers(error, (id) => {
           const other = sessionsRef.current.find((entry) => entry.id === id);
           return other && sessionDisplayTitle(other.title, other.harness);
         });
+        // The agent hears about a refused undo too, with its next message.
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  ...afterUndoRefused(entry, id, messageNumber, refusal.message),
+                }
+              : entry,
+          ),
+        );
+        throw refusal;
       }
       setSessions((prev) =>
         prev.map((entry) =>

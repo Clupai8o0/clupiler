@@ -678,6 +678,7 @@ describe("sanitizeSessionForPersist", () => {
     session.pendingRewindNotes = [
       { kind: "undo", undoId: "u-1", messageNumber: 2 },
       { kind: "rewind", undoId: "u-2", messageNumber: 1, maybeHeard: true },
+      { kind: "refused", undoId: "u-2", messageNumber: 1, reason: "files changed since it (a.txt)." },
     ];
     expect(persistFingerprint(session)).not.toBe(before);
     const saved = sanitizeSessionForPersist(session);

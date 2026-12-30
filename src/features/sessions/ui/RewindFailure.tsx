@@ -1,14 +1,12 @@
 import { useState } from "react";
 import { BlockedByChats } from "../model/rewindBlocked";
+import { undoRefusalReason } from "../model/turnHistory";
 import { AskChatsToCommit } from "./AskChatsToCommit";
 
 export type RewindCommitActions = {
   getChatsToAsk?: (chatIds: string[]) => string[];
   onAskChatsToCommit?: (chatIds: string[]) => number | void | Promise<number>;
 };
-
-/** How the store starts its own refusals of an Undo. */
-const SAID_ALREADY = /^Cannot undo (?:this|the) rewind: /;
 
 export function RewindFailure({
   error,
@@ -35,7 +33,7 @@ export function RewindFailure({
         className={`text-[11px] text-red-400${undo ? " pb-1" : ""}`}
       >
         {undo
-          ? `Couldn’t undo the rewind: ${error.message.replace(SAID_ALREADY, "")}`
+          ? `Couldn’t undo the rewind: ${undoRefusalReason(error.message)}`
           : error.message}
       </p>
       <AskChatsToCommit

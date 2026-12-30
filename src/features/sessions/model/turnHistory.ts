@@ -134,6 +134,22 @@ export function undoRewindNote(messageNumber: number): string {
   );
 }
 
+/** How the store starts its own refusals of an Undo. */
+const UNDO_REFUSAL_START = /^Cannot undo (?:this|the) rewind: /;
+const REASON_MAX = 300;
+
+/** The store's reason for refusing an Undo, without its repeated opening. */
+export function undoRefusalReason(message: string): string {
+  return message.replace(UNDO_REFUSAL_START, "");
+}
+
+export function undoRefusedNote(messageNumber: number, reason: string): string {
+  return (
+    `[Note from Clupiler: the user tried to undo the code rewind to before their message ${messageNumber}, ` +
+    `but it was refused: ${undoRefusalReason(reason)} No file was changed.]`
+  );
+}
+
 type RewindState = Pick<Session, "codeRewind" | "pendingRewindNotes">;
 
 export function pendingRewindNotes(state: RewindState): PendingRewindNote[] {
@@ -168,7 +184,11 @@ export function afterUndo(
   const unsent = pending.find(
     (note) => note.kind === "rewind" && note.undoId === undoId,
   );
-  const notes = pending.filter((note) => note !== unsent);
+  // The undo went through, so an earlier refusal of it is no longer news.
+  const notes = pending.filter(
+    (note) =>
+      note !== unsent && (note.kind !== "refused" || note.undoId !== undoId),
+  );
   // Only tell the agent about an undo if it heard of this rewind, or may have.
   if ((!unsent || unsent.maybeHeard) && messageNumber !== undefined) {
     notes.push({ kind: "undo", undoId, messageNumber });
@@ -201,9 +221,37 @@ export function keepRewindNotes(
   return notes.length ? notes : undefined;
 }
 
+/** An Undo the store refused: the agent's next message says it was tried. */
+export function afterUndoRefused(
+  state: RewindState,
+  undoId: string,
+  messageNumber: number | undefined,
+  reason: string,
+): RewindState {
+  if (messageNumber === undefined) return state;
+  const notes = pendingRewindNotes(state).filter(
+    (note) => note.kind !== "refused" || note.undoId !== undoId,
+  );
+  notes.push({
+    kind: "refused",
+    undoId,
+    messageNumber,
+    reason: undoRefusalReason(reason)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, REASON_MAX),
+  });
+  return { codeRewind: state.codeRewind, pendingRewindNotes: notes };
+}
+
 export function takeRewindNotes(state: RewindState, text: string): string {
-  const notes = pendingRewindNotes(state).map(({ kind, messageNumber }) =>
-    kind === "rewind" ? rewindNote(messageNumber) : undoRewindNote(messageNumber),
+  const notes = pendingRewindNotes(state).map(
+    ({ kind, messageNumber, reason }) =>
+      kind === "rewind"
+        ? rewindNote(messageNumber)
+        : kind === "undo"
+          ? undoRewindNote(messageNumber)
+          : undoRefusedNote(messageNumber, reason ?? "no reason was given."),
   );
   return [...notes, text].join("\n\n");
 }

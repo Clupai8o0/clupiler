@@ -10,7 +10,7 @@ import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/mod
 import { commitRequest } from "../features/sessions/model/rewindBlocked";
 import { buildPlanPrompt } from "../features/sessions/model/plan";
 import { rewindNote, undoRewindNote } from "../features/sessions/model/turnHistory";
-import { useSessionTurns } from "../features/sessions/ui/useSessionTurns";
+import { rewindTurnId, useSessionTurns } from "../features/sessions/ui/useSessionTurns";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { createProjectTerminal } from "../features/projects/model/projectTerminal";
 import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab,
@@ -513,6 +513,47 @@ it.each(["message", "plan build"])("consumes the saved notes and bar on the next
     });
   } finally {
     harness.mockRestore();
+  }
+}, 30_000);
+
+it("queues a note for the agent when an undo is refused, and still shows the refusal", async () => {
+  const chat = newSession("codex", "/repo");
+  chat.worktreeCwd = "/work";
+  chat.blocks = [{ id: "first", role: "user", text: "one", checkpointTurnId: "t1" }];
+  const props = () => pane.mock.lastCall![0];
+  const session = () => props().sessions.find((s) => s.id === chat.id)!;
+  const refusal =
+    "Cannot undo this rewind: files changed since it (a.txt). Commit them first, then undo again.";
+  pane.mockImplementation(function Pane() {
+    useSessionTurns(chat.id, false, "/work");
+    return null;
+  });
+  try {
+    await withWorkspace([chat], async () => {
+      await vi.waitFor(() => expect(rewindTurnId(chat.id, "/work", "older")).toBe("t1"));
+      let shown: unknown;
+      await act(async () => {
+        shown = await props().onUndoRewind!(chat.id, "older").catch((error: unknown) => error);
+      });
+      expect((shown as Error).message).toBe(refusal);
+      expect(session().pendingRewindNotes).toEqual([
+        {
+          kind: "refused",
+          undoId: "older",
+          messageNumber: 1,
+          reason: "files changed since it (a.txt). Commit them first, then undo again.",
+        },
+      ]);
+    }, [], (cmd) => {
+      if (cmd === "session_checkpoint_turns") return [];
+      if (cmd === "session_checkpoint_rewinds") {
+        return [{ undoId: "older", turnId: "t1", files: 1, createdAt: 1 }];
+      }
+      if (cmd === "session_checkpoint_rewind_undo") throw refusal;
+      return new Promise(() => {});
+    });
+  } finally {
+    pane.mockImplementation(() => null);
   }
 }, 30_000);
 
