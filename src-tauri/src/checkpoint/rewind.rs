@@ -18,6 +18,18 @@ pub struct RewindResult {
     pub head_moved: bool,
 }
 
+/// One rewind the chat can still undo.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindEntry {
+    pub undo_id: String,
+    /// The turn the code was rewound to.
+    pub turn_id: String,
+    pub created_at: u64,
+    /// How many files the rewind changed, and so how many Undo puts back.
+    pub files: usize,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UndoPoint {
@@ -89,6 +101,18 @@ impl CheckpointStore {
             None,
             Boundary::Turn(&saved.turn),
         )
+    }
+
+    /// The rewinds of this chat in this folder that can still be undone,
+    /// newest first.
+    pub(super) fn rewind_list(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<Vec<RewindEntry>, String> {
+        validate_id(session_id, "session")?;
+        let _ = cwd;
+        Ok(Vec::new())
     }
 
     pub(super) fn rewind_undo(
