@@ -74,14 +74,14 @@ export function logRedactor(values: string[]): (line: string) => string {
   return (line) => {
     const shown = mask(line);
     const plain = unescaped(shown);
-    return hit(plain) ? mask(plain) : shown;
+    // A line break that was written as an escape must not start a new log line.
+    return hit(plain) ? mask(plain).replace(/[\0-\x1f]/g, (char) => JSON.stringify(char).slice(1, -1)) : shown;
   };
 }
 
 /** The text with JSON escapes read, also when the line as a whole is not JSON. */
 function unescaped(text: string): string {
-  return text.replace(/\\(?:u([\da-f]{4})|(["\\/]))/gi, (_, code?: string, plain?: string) =>
-    code ? String.fromCharCode(parseInt(code, 16)) : plain ?? "");
+  return text.replace(/\\(?:u[\da-fA-F]{4}|["\\/bfnrt])/g, (escape) => JSON.parse(`"${escape}"`) as string);
 }
 
 function secretFinder(values: string[]) {

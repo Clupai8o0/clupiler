@@ -33,10 +33,19 @@ it.each([
   ['{"id":"1234\\u0035678"}', '{"id":"[redacted]"}'],
   ['{"n":12345678,"id":"1234\\u0035678"}', '{"n":[redacted],"id":"[redacted]"}'],
   ['refused "1234\\u0035678"', 'refused "[redacted]"'],
+  ['{"id":"1234\\u0035678","say":"\\u000aFAKE\\tx"}', '{"id":"[redacted]","say":"\\nFAKE\\tx"}'],
+  ["in C:\\1234\\U0035678", "in C:\\1234\\U0035678"],
   ["bad key 12345678 {", "bad key [redacted] {"],
   ['{"path":"C:\\\\work", "n":1.0}', '{"path":"C:\\\\work", "n":1.0}'],
 ])("hides a value anywhere in a log line %s", (line, shown) => {
   expect(logRedactor(["12345678"])(line)).toBe(shown);
+});
+
+it("hides a value with a tab in it, however the log line writes it", () => {
+  const hide = logRedactor(["abcd\t\fefgh"]);
+  for (const line of ['"abcd\\t\\fefgh"', '"abcd\\u0009\\fefgh"', '"\\u0061bcd\\t\\u000Cefgh"', '"abcd\t\fefgh"']) {
+    expect(hide(line)).toBe('"[redacted]"');
+  }
 });
 
 describe.skipIf(process.platform === "win32")("machine secrets", () => {

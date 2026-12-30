@@ -99,11 +99,24 @@ impl Redactor {
         if shown.contains('\\') {
             let plain = unescaped(&shown);
             if hit(&self.given, &plain) {
-                return mask(&self.given, &plain);
+                return one_line(&mask(&self.given, &plain));
             }
         }
         shown
     }
+}
+
+/// A line break that was written as an escape must not start a new log line.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for char in text.chars() {
+        if char < ' ' {
+            line.extend(char.escape_default());
+        } else {
+            line.push(char);
+        }
+    }
+    line
 }
 
 /// The text with JSON escapes read, also when the line as a whole is not JSON.
@@ -114,15 +127,24 @@ fn unescaped(text: &str) -> String {
         units.extend(rest[..at].encode_utf16());
         rest = &rest[at + 1..];
         let code = rest
-            .strip_prefix(['u', 'U'])
+            .strip_prefix('u')
             .and_then(|hex| hex.get(..4))
             .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        let short = match rest.bytes().next() {
+            Some(byte @ (b'"' | b'\\' | b'/')) => Some(byte),
+            Some(b'b') => Some(0x08),
+            Some(b'f') => Some(0x0c),
+            Some(b'n') => Some(b'\n'),
+            Some(b'r') => Some(b'\r'),
+            Some(b't') => Some(b'\t'),
+            _ => None,
+        };
         if let Some(code) = code {
             units.push(code);
             rest = &rest[5..];
-        } else if rest.starts_with(['"', '\\', '/']) {
-            units.extend(rest[..1].encode_utf16());
+        } else if let Some(byte) = short {
+            units.push(u16::from(byte));
             rest = &rest[1..];
         } else {
             units.push(u16::from(b'\\'));
@@ -372,11 +394,31 @@ mod tests {
                 r#"{"n":[redacted],"id":"[redacted]"}"#,
             ),
             (
+                r#"{"id":"1234567\u003890123","say":"\u000aFAKE\tx"}"#,
+                r#"{"id":"[redacted]","say":"\nFAKE\tx"}"#,
+            ),
+            (
                 r#"refused "1234567\u003890123" in C:\work\u12"#,
                 r#"refused "[redacted]" in C:\work\u12"#,
             ),
         ] {
             assert_eq!(hide.stderr(line.into()), shown);
+        }
+    }
+
+    #[test]
+    fn a_key_with_a_tab_is_hidden_however_a_log_line_writes_it() {
+        let hide = redactor(json!([]), json!({}), &[("KEY", "abcd\t\u{c}efgh")]);
+        for line in [
+            r#""abcd\t\fefgh""#,
+            r#""abcd\u0009\fefgh""#,
+            r#""\u0061bcd\t\u000Cefgh""#,
+            "\"abcd\t\u{c}efgh\"",
+        ] {
+            assert_eq!(hide.stderr(line.into()), r#""[redacted]""#);
+        }
+        for odd in [r"\", r"\u", r"\u00é9", r"\ud83d", r"é\"] {
+            assert_eq!(hide.stderr(odd.into()), odd);
         }
     }
 
