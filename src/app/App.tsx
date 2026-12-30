@@ -46,7 +46,7 @@ import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
-import { sessionActivity, workingHarnesses } from "./model/sessionActivity";
+import { activitySnapshot, sessionActivity, workingHarnesses } from "./model/sessionActivity";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { noteStreamApplied } from "../features/sessions/model/streamingPerformance";
 import { updateSessionState } from "./model/sessionState";
@@ -2628,8 +2628,7 @@ function Workspace({
   // Detaching an idle transcript must not hide its runs or cancel their expiry.
   const activitySessions = useMemo(() => {
     if (!reportedSessions.length) return sessions;
-    const attached = new Set(sessions.map((session) => session.id));
-    return [...sessions, ...reportedSessions.filter((s) => !attached.has(s.id))];
+    return activitySnapshot(sessions, reportedSessions);
   }, [sessions, reportedSessions]);
   useModelRunExpiry(activitySessions, reportRun);
 
@@ -15193,7 +15192,9 @@ function Workspace({
         if (previous) {
           if (previous.signature !== signature)
             throw new Error("Request ID was already used with different input");
-          if (!freshRead) return previous.promise;
+          // A list retry keeps its signature but must recheck project access
+          // before Rust merges live activity into the authorized rows.
+          if (!freshRead && payload.action !== "sessions.list") return previous.promise;
         }
         if (payload.receiptOnly)
           throw new Error("The request receipt is unavailable. Check the session before retrying.");
@@ -15318,7 +15319,11 @@ function Workspace({
           source,
           payload.requestId,
           payload.action,
-          payload.input,
+          // Rust applies this filter after merging turns from other windows.
+          // Keep the original request in the receipt signature above.
+          payload.namespace === "app" && payload.action === "sessions.list" && payload.input.workingOnly === true
+            ? { ...payload.input, workingOnly: false }
+            : payload.input,
           {
             policy: policyNow,
             chatSummaries: async (since, sessionId) => {
@@ -15451,6 +15456,10 @@ function Workspace({
             },
             sessions: async (cwd): Promise<AppSessionListing[]> => {
               const stored = await listSessionsByProject(cwd);
+              const { workingIds } = sessionActivity(
+                activitySnapshot(sessionsRef.current, windowRuns.values()),
+                Date.now(),
+              );
               const byId = new Map<string, AppSessionListing>();
               for (const session of stored) {
                 if (session.orchestrationLeadId) continue;
@@ -15460,6 +15469,7 @@ function Workspace({
                   harness: session.harness,
                   model: session.model,
                   busy: false,
+                  working: workingIds.has(session.id),
                   hasDraft: !!session.draft,
                   archived: !!session.archived,
                 });
@@ -15477,6 +15487,7 @@ function Workspace({
                   harness: session.harness,
                   model: session.model,
                   busy: !!session.busy,
+                  working: workingIds.has(session.id),
                   hasDraft: !!sessionDraftBlock(session),
                   archived: byId.get(session.id)?.archived ?? false,
                   ...(session.inboxAsk ? { inboxAsk: true } : {}),

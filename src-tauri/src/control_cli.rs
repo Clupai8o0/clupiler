@@ -223,7 +223,9 @@ Actions:
   chats.read     {"sessionId":"...","only":"user","before":"<turnId>","limit":3,"maxChars":1200}
                   Coach only. Same pages and limits as sessions.read.
                   Omit only to include replies. Pass nextBefore for older turns.
-  sessions.list  {}  Project sessions with IDs, busy status, hasDraft and archived.
+  sessions.list  {"workingOnly":true}  Omit workingOnly to include idle chats.
+                  busy means a live turn. working also includes local background jobs,
+                  model runs and active workers. Rows include IDs, hasDraft and archived.
   sessions.read  {"sessionId":"...","before":"<turnId>","limit":3,"maxChars":1200}
                   Read up to 3 recent user/assistant exchanges. Tools and
                   reasoning are omitted. Omit before for the newest page;

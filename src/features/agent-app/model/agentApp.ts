@@ -151,6 +151,8 @@ export type AppSessionListing = {
   harness: HarnessId;
   model: string;
   busy: boolean;
+  /** Includes background work even when the chat can take a new turn. */
+  working?: boolean;
   hasDraft: boolean;
   archived: boolean;
   /** A side conversation from the inbox; never listed to other projects. */
@@ -391,7 +393,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ["projects.look", ["project"]],
   ["projects.look.set", ["label", "color", "mascot", "project"]],
   ["projects.create", ["name", "parent"]],
-  ["sessions.list", ["project"]],
+  ["sessions.list", ["project", "workingOnly"]],
   ["sessions.read", ["sessionId", "before", "limit", "maxChars", "project"]],
   ["sessions.send", ["sessionId", "prompt", "project", "notifyOnComplete"]],
   ["sessions.draft", ["sessionId", "prompt", "project"]],
@@ -1710,9 +1712,15 @@ export async function handleAgentApp(
     }
     case "sessions.list": {
       const cwd = await requireProject(source, input, host);
-      const listed = (await host.sessions(cwd)).map((session) =>
-        session.id === source.id ? { ...session, self: true } : session,
-      );
+      if (input.workingOnly !== undefined && typeof input.workingOnly !== "boolean")
+        throw new Error("workingOnly must be a boolean");
+      const listed = (await host.sessions(cwd))
+        .map((session) => ({
+          ...session,
+          working: session.busy || !!session.working,
+          ...(session.id === source.id ? { self: true } : {}),
+        }))
+        .filter((session) => !input.workingOnly || session.working);
       if (isMcpSource(source.id))
         return {
           cwd,

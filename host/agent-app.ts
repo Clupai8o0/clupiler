@@ -120,13 +120,23 @@ export async function handleEngineApp(
     canonical,
     projects: async () => policyError ? [project.cwd] : engine.store.projects().map((entry) => entry.cwd),
     session: async (id) => session(id),
-    sessions: async (cwd) => engine.sessions().filter((value) =>
-      pathKey(projectFor(value).cwd) === pathKey(cwd) && !value.movedTo &&
-      (pathKey(cwd) === pathKey(project.cwd) || (!value.session.orchestrationLeadId && !value.session.inboxAsk)),
-    ).map(({ session, status, archived }) => ({
-      id: session.id, title: session.title, harness: session.harness, model: session.model,
-      busy: status === "running", archived: !!archived, hasDraft: session.blocks.some((block) => block.draft),
-    })),
+    sessions: async (cwd) => {
+      const rows = engine.sessions().filter(value =>
+        !value.movedTo && pathKey(projectFor(value).cwd) === pathKey(cwd));
+      const working = new Set<string>();
+      for (const { session, status, archived } of rows) {
+        if (archived || (status !== "running" && !engine.hasBackgroundWork(session.id))) continue;
+        working.add(session.id);
+        if (session.orchestrationLeadId) working.add(session.orchestrationLeadId);
+      }
+      const own = pathKey(cwd) === pathKey(project.cwd);
+      return rows.filter(({ session }) => own || (!session.orchestrationLeadId && !session.inboxAsk))
+        .map(({ session, status, archived }) => ({
+          id: session.id, title: session.title, harness: session.harness, model: session.model,
+          busy: status === "running", working: working.has(session.id),
+          archived: !!archived, hasDraft: session.blocks.some((block) => block.draft),
+        }));
+    },
     async send(id, text, commandId) {
       const before = engine.session(id)!.revision;
       const receipt = engine.command({ type: "send", commandId: boundedId(commandId), sessionId: id, text }, { agent: true });

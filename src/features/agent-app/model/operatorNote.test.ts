@@ -19,6 +19,7 @@ describe("operatorNote", () => {
     expect(note).toContain(`Run \`${cli} --help\``);
     expect(note).toContain('pass `"project"`');
     expect(note).toContain("Client projects are walled off");
+    expect(note).toContain(`${cli} sessions.list --json '{"workingOnly":true}'`);
     expect(note).not.toContain("/operator");
     expect(note.endsWith("</monocode_app>")).toBe(true);
     expect(note).toContain("Project home, shown under every new chat");

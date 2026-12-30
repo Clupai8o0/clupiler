@@ -2,6 +2,12 @@ import type { NeedsKind } from "../../features/needsYou/model/needsYou";
 import { sessionWorking } from "../../features/sessions/model/modelRuns";
 import type { HarnessId, Session } from "../../features/sessions/model/session";
 
+/** An attached chat has the freshest state. Detached model runs still count. */
+export function activitySnapshot(attached: readonly Session[], detached: Iterable<Session>) {
+  const ids = new Set(attached.map((session) => session.id));
+  return [...attached, ...Array.from(detached).filter((session) => !ids.has(session.id))];
+}
+
 /** A worker also lights up its lead. Reply counts still follow individual turns. */
 export function sessionActivity(sessions: readonly Session[], now: number) {
   const workingIds = new Set<string>();

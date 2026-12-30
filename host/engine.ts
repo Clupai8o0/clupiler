@@ -586,6 +586,11 @@ export class HostEngine {
     return runs;
   }
 
+  hasBackgroundWork(id: string): boolean {
+    const now = Date.now();
+    return !!this.work.get(id)?.length || !!this.reports.get(id)?.runs.some(run => run.expiresAt > now);
+  }
+
   sessions(): HostSession[] {
     return this.store.sessions().map((value) => this.live.get(value.session.id)?.value ?? value);
   }

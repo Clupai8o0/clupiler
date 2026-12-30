@@ -167,6 +167,16 @@ describe("background Operator", () => {
     await expect(f.call(source, "sessions.send", { sessionId: personal, prompt: "hello" }, "app")).rejects.toThrow("version must be 1");
   });
 
+  it("lists live model runs after the turn ends and removes them on completion", async () => {
+    const { f, source, same } = await setup();
+    const list = () => f.call(source, "sessions.list", { workingOnly: true }, "app");
+    f.engine.reportRun(same, { action: "start", id: "review", route: "codex" });
+    const row = expect.objectContaining({ id: same, busy: false, working: true });
+    expect(await list()).toMatchObject({ sessions: expect.arrayContaining([row]) });
+    f.engine.reportRun(same, { action: "end", id: "review" });
+    expect(await list()).toMatchObject({ sessions: expect.not.arrayContaining([row]) });
+  });
+
   it("supports start, draft, list, stop, archive and host models", async () => {
     const { f, source, same } = await setup();
     const models = await f.call(source, "models.list", {}, "app") as any;
@@ -232,6 +242,9 @@ describe("background Operator", () => {
     const list = await f.call(source, "sessions.list", { project: "other" }, "app") as any;
     expect(list.sessions.map((session: any) => session.id)).toEqual([personal]);
     expect(list.sessions.map((session: any) => session.id)).not.toContain(worker);
+    f.engine.reportRun(worker, { action: "start", id: "review", route: "codex" });
+    expect(await f.call(source, "sessions.list", { project: "other", workingOnly: true }, "app"))
+      .toMatchObject({ sessions: [{ id: personal, busy: false, working: true }] });
   });
 
   it.each(["notes.list", "memory.read", "habits.list", "artifacts.list", "folders.list", "worktrees.list", "soul.read", "chat.card", "sessions.delete"])("rejects unavailable action %s explicitly", async (action) => {
