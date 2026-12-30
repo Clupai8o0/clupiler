@@ -121,9 +121,17 @@ impl CheckpointStore {
         others.sort_by(|(a, _, x), (b, _, y)| {
             (a, x.started_at, x.finished_at).cmp(&(b, y.started_at, y.finished_at))
         });
-        let mut theirs: BTreeMap<(String, String), (Option<Blob>, Option<Blob>)> = BTreeMap::new();
+        let mut theirs: BTreeMap<(String, String, usize), (Option<Blob>, Option<Blob>)> =
+            BTreeMap::new();
         let mut unknown = BTreeSet::new();
-        for (id, cwd, turn) in others {
+        for (index, (id, cwd, turn)) in others.into_iter().enumerate() {
+            // Turns saved by older versions carry no times, so their order is
+            // unknown. Judge each of those by itself instead of joining them.
+            let slot = if turn.started_at.is_some() {
+                0
+            } else {
+                index + 1
+            };
             let Some(before) = turn.before.as_deref() else {
                 // Nothing was recorded, so any file could be this turn's work.
                 unknown.insert(id);
@@ -150,7 +158,7 @@ impl CheckpointStore {
                 let Some(path) = relative_to(&root, base, &change.relative) else {
                     continue;
                 };
-                match theirs.entry((id.clone(), path)) {
+                match theirs.entry((id.clone(), path, slot)) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         entry.insert((change.before, change.after));
                     }
@@ -163,11 +171,18 @@ impl CheckpointStore {
 
         let mut files = BTreeSet::new();
         let mut chats = BTreeSet::new();
-        for ((id, path), (before, after)) in &theirs {
+        for ((id, path, _), (before, after)) in &theirs {
             let Some((now, wanted)) = at_risk.get(path) else {
                 continue;
             };
-            if wanted == after || now == before || committed.get(path) == Some(after) {
+            // Nothing of this chat's is lost when its changes cancelled out,
+            // the restore keeps its result, the path is back as it found it,
+            // or its result is committed.
+            if before == after
+                || wanted == after
+                || now == before
+                || committed.get(path) == Some(after)
+            {
                 continue;
             }
             files.insert(path.clone());

@@ -356,6 +356,52 @@ fn an_edit_report_does_not_clear_a_file_another_chat_wrote_to_later() {
 }
 
 #[test]
+fn changes_another_chat_made_and_took_back_do_not_block_later() {
+    let f = Fixture::new();
+    turn(&f, "mine", "one", &[("a.txt", "my turn\n")]);
+    turn(&f, "other", "t1", &[("a.txt", "my turn\ntheir line\n")]);
+    turn(&f, "other", "t2", &[("a.txt", "my turn\n")]);
+    turn(&f, "mine", "two", &[("a.txt", "my second turn\n")]);
+
+    f.store.rewind("mine", f.cwd(), "one", false).unwrap();
+    assert_eq!(read(&f, "a.txt"), "original\n");
+}
+
+#[test]
+fn old_turns_without_times_are_judged_one_by_one() {
+    // Whichever order the two files are read in, one of these runs reads the
+    // later turn first.
+    for (first, second) in [("x1", "x2"), ("x2", "x1")] {
+        let f = Fixture::new();
+        turn(&f, "other", first, &[("a.txt", "their first\n")]);
+        turn(&f, "mine", "one", &[("c.txt", "my turn\n")]);
+        turn(&f, "other", second, &[("a.txt", "their second\n")]);
+        let now = std::time::SystemTime::now();
+        for id in [first, second] {
+            let path = f
+                .dir
+                .join("checkpoints/other/turns")
+                .join(format!("{id}.json"));
+            let mut saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            saved["turn"]["startedAt"] = serde_json::Value::Null;
+            saved["turn"]["finishedAt"] = serde_json::Value::Null;
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now)
+                .unwrap();
+        }
+
+        let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+        assert_refused_for(&error, "other");
+        assert_eq!(read(&f, "a.txt"), "their second\n");
+    }
+}
+
+#[test]
 fn listing_history_does_not_make_an_old_turn_look_recent() {
     // Turns saved by older versions have no times inside, only the file's own.
     let f = Fixture::new();
