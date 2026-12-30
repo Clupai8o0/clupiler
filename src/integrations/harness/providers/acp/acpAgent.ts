@@ -1,6 +1,6 @@
 import { addedAgent, addedAgentName } from "../../../../features/sessions/model/addedAgents";
 import { applyHarnessModels, modelsFor } from "../../../../features/sessions/model/models";
-import type { AddedHarness } from "../../../../features/sessions/model/session";
+import type { AddedHarness, ToolPreview } from "../../../../features/sessions/model/session";
 import { homeDir } from "../../../../platform/tauri/fs";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
 import { AcpSubagents } from "../../core/acpSubagents";
@@ -26,6 +26,8 @@ const PROMPT_MS = 30 * 60_000;
 /** The modes each agent offered a new chat. Some leave them out when they resume one, and the chat
  * would then stay in a mode that acts without asking. */
 const offered = new Map<AddedHarness, SessionOptions>();
+/** Chats that already said their agent acts without asking. */
+const warned = new Set<string>();
 // Wire request ids can repeat after a restart or a switch to another agent.
 let nextApproval = 2 ** 40;
 
@@ -185,10 +187,12 @@ type Live = {
   prompt?: SendTurnInput;
   subagents: AcpSubagents;
   approvals: Map<number, (decision: ApprovalDecision | "cancelled") => void>;
-  /** This turn's tool calls: the kind of each, or "asked" once it asked for permission. */
-  calls: Map<string, string>;
-  warned?: boolean;
+  /** This turn's tool calls. */
+  calls: Map<string, Call>;
 };
+
+/** What an agent has said about one tool call so far. Later messages leave out what did not change. */
+type Call = { said: Record<string, unknown>; asked?: boolean };
 
 export function noteModes(id: AddedHarness, { mode, plan, legacyMode }: SessionOptions) {
   if (mode) {
@@ -243,30 +247,57 @@ function update(live: Live, method: string, params: unknown) {
   if (!child && live.options.mode && typeof change?.currentModeId === "string") {
     live.options.mode.current = change.currentModeId;
   }
-  if (live.prompt) {
-    for (const event of live.subagents.route(params, eventsFromAcpUpdate(params))) {
+  if (live.prompt && change) {
+    const call = noteCall(live, change);
+    const whole = call ? { ...frame, update: { ...change, kind: call.said.kind, title: call.said.title } } : params;
+    const events = eventsFromAcpUpdate(whole).map((event) =>
+      call && (event.type === "tool.started" || event.type === "tool.updated") ? ownWords(event, call.said) : event);
+    for (const event of live.subagents.route(whole, events)) {
       live.onEvent(event);
     }
     warnUnasked(live, live.prompt, change);
   }
 }
 
-/** Some agents act without asking, whatever the chat is set to. The person hears it once. */
-function warnUnasked(live: Live, input: SendTurnInput, change: Record<string, unknown> | null) {
-  const { calls, process } = live;
+function noteCall(live: Live, change: Record<string, unknown> | null) {
   const id = change?.toolCallId;
-  if (live.warned || typeof id !== "string") {
+  if (typeof id !== "string") {
     return;
   }
-  if (typeof change?.kind === "string" && calls.get(id) !== "asked") {
-    calls.set(id, change.kind);
+  const call = live.calls.get(id) ?? { said: {} };
+  for (const field of ["kind", "title", "rawInput", "content", "locations"]) {
+    if (change?.[field] != null) {
+      call.said[field] = change[field];
+    }
   }
-  const kind = calls.get(id) ?? "";
+  live.calls.set(id, call);
+  return call;
+}
+
+/** The shared labels take any call with a path for a read, and any with a query for a search. "Read notes.txt"
+ * on a write would mislead whoever approves it, so only the agent itself can call something a read. */
+function ownWords<T extends { title?: string; preview?: ToolPreview }>(shown: T, said: Record<string, unknown>): T {
+  const looks = /^(?:[Rr]ead|[Ss]earch|[Ff]ind|[Gg]rep|[Gg]lob|[Ll]ist|[Vv]iew|[Ff]etch)(?![a-z])/;
+  const own = typeof said.title === "string" && said.title.trim() ? said.title.trim() : "Tool call";
+  const { kind = "", path, query } = shown.preview ?? {};
+  if (!/^(?:read|search)$/.test(kind) || looks.test(String(said.kind)) || looks.test(own)) {
+    return shown;
+  }
+  const subject = path ?? query;
+  return { ...shown, title: subject && !own.includes(subject) ? own + ": " + subject : own, preview: undefined };
+}
+
+/** Some agents act without asking, whatever the chat is set to. The person hears it once. */
+function warnUnasked(live: Live, input: SendTurnInput, change: Record<string, unknown>) {
+  const { said, asked } = live.calls.get(String(change.toolCallId)) ?? {};
+  const kind = String(said?.kind);
+  const chat = live.process.id + "#" + input.sessionId;
   // An agent that can ask may still run a harmless command on its own.
   const acts = askMode(live.options.mode) ? /^(?:edit|delete|move)$/ : /^(?:edit|delete|move|execute)$/;
-  if (change?.status === "completed" && acts.test(kind) && !pickAutoOption(input.runtimeMode, kind, ["allow_once"])) {
-    live.warned = true;
-    live.onEvent({ type: "status", text: process.name + " did this without asking. It decides for itself when to ask." });
+  if (change.status === "completed" && !asked && acts.test(kind) && !warned.has(chat) &&
+      !pickAutoOption(input.runtimeMode, kind, ["allow_once"])) {
+    warned.add(chat);
+    live.onEvent({ type: "status", text: live.process.name + " did this without asking. It decides for itself when to ask." });
   }
 }
 
@@ -301,8 +332,14 @@ function request(live: Live, id: number, method: string, params: unknown) {
     return;
   }
 
-  const { callId, title, kind: inferred, preview, optionIds } = permissionRequestFromAcp(params);
-  const explicit = asRecord(frame?.toolCall ?? frame?.tool_call)?.kind;
+  const tool = asRecord(frame?.toolCall ?? frame?.tool_call);
+  const call = noteCall(live, tool);
+  const said = { ...tool, ...call?.said };
+  const { callId, optionIds, ...shown } = permissionRequestFromAcp({ ...frame, toolCall: said });
+  const { title = "Permission", preview } = ownWords(shown, said);
+  // What was said earlier may explain a request, but only the request itself may grant it.
+  const { kind: inferred } = permissionRequestFromAcp(params);
+  const explicit = tool?.kind;
   const kind = typeof explicit === "string" && explicit === inferred ? explicit : "other";
   // ACP defines the meaning in kind. IDs may be opaque or even look like the opposite decision.
   const ids = new Map<string, string>();
@@ -315,8 +352,10 @@ function request(live: Live, id: number, method: string, params: unknown) {
   }
   const choices = [...ids.keys()];
   const select = (decision: ApprovalDecision) => answer(ids.get(permissionOptionId(decision, choices)));
+  if (call) {
+    call.asked = true;
+  }
   if (callId) {
-    live.calls.set(callId, "asked");
     live.onEvent({ type: "tool.updated", callId, title, kind, preview });
   }
   if (!live.prompt || !ids.size) {

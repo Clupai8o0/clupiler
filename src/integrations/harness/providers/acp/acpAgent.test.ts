@@ -411,6 +411,55 @@ it("filters foreign updates, routes subagents and rejects unknown requests", asy
   await expect(readFile(join(cwd, "hold.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("calls something a read only when the agent does", async () => {
+  const pending = adapter.sendTurn(turn("edit hold.txt"));
+  await until(() => !!approval());
+  const sessionId = calls("session/prompt")[0].params?.sessionId;
+  const inject = (method: string, params: object, id?: string) =>
+    emit("stdout", starts[0], { line: JSON.stringify({ id, method, params: { sessionId, ...params } }) });
+  const update = (toolCallId: string, fields: object) =>
+    inject("session/update", { update: { sessionUpdate: "tool_call_update", toolCallId, ...fields } });
+  const shown = (callId: string) => events.flatMap((event) => {
+    const { callId: from, title, preview } = event as { callId?: string; title?: string; preview?: { kind: string } };
+    return from === callId ? [[event.type, title, preview?.kind]] : [];
+  });
+  const options = [{ kind: "allow_once", optionId: "yes" }];
+  const locations = [{ path: "/work/notes.txt" }];
+
+  // Goose names the tool once, then only sends where it wrote.
+  update("goose", { title: "write · /work/notes.txt", rawInput: { path: "/work/notes.txt" } });
+  inject("session/request_permission", { toolCall: { toolCallId: "goose", kind: "other" }, options }, "goose");
+  update("goose", { status: "completed", locations });
+  expect(shown("goose").map(([, , kind]) => kind)).toEqual(["write", "write", "write", "write"]);
+  expect(shown("goose").map(([type]) => type)).toContain("approval.requested");
+  expect(JSON.stringify(shown("goose"))).not.toMatch(/"read/i);
+
+  // A tool with any other name keeps it.
+  update("other", { title: "store/overwrite_note", kind: "other", locations });
+  update("query", { title: "run_sql", rawInput: { query: "DROP TABLE notes" } });
+  inject("session/request_permission", { toolCall: { rawInput: { path: "/work/notes.txt" } }, options }, "nameless");
+  expect(shown("other")).toEqual([["tool.updated", "store/overwrite_note: /work/notes.txt", undefined]]);
+  expect(shown("query")).toEqual([["tool.updated", "run_sql: DROP TABLE notes", undefined]]);
+  expect(events[events.length - 1]).toMatchObject({ type: "approval.requested", title: "Tool call: /work/notes.txt" });
+
+  update("read", { title: "read_file", kind: "read", locations });
+  expect(shown("read")).toEqual([["tool.updated", "Read /work/notes.txt", "read"]]);
+  await adapter.cancelTurn(chat);
+  await pending;
+});
+
+it("never grants a request on what was said before it", async () => {
+  await adapter.sendTurn(turn("plan", { intent: "plan", onAccepted() {
+    const sessionId = calls("session/prompt")[0].params?.sessionId;
+    emit("stdout", starts[0], { line: JSON.stringify({ method: "session/update", params: {
+      sessionId, update: { sessionUpdate: "tool_call", toolCallId: "early", kind: "read", title: "Read notes" } } }) });
+    emit("stdout", starts[0], { line: JSON.stringify({ id: "early", method: "session/request_permission", params: {
+      sessionId, toolCall: { toolCallId: "early" },
+      options: [{ kind: "allow_once", optionId: "yes" }, { kind: "reject_once", optionId: "no" }] } }) });
+  } }));
+  expect(sent.find((call) => call.id === "early")?.result).toEqual({ outcome: { outcome: "selected", optionId: "no" } });
+});
+
 it("restores the mode when a prompt fails and handles a signed-out response", async () => {
   await expect(adapter.sendTurn(turn("plan", { intent: "plan", onAccepted() {
     emit("stdout", starts[0], { line: JSON.stringify({
@@ -619,10 +668,13 @@ it("says once that an agent acted without asking", async () => {
   await adapter.sendTurn(turn("edit allowed.txt", { runtimeMode: "auto-accept-edits" }));
   expect(events.filter((event) => event.type === "status")).toEqual([]);
   await adapter.sendTurn(turn("edit one.txt"));
+  await adapter.stopSession(chat);
   await adapter.sendTurn(turn("edit two.txt"));
   expect(events.filter((event) => event.type === "status")).toEqual([
     { type: "status", text: "Paper did this without asking. It decides for itself when to ask." },
   ]);
+  // The agent's last update on an edit leaves out what kind of call it was.
+  expect(events.filter((event) => event.type === "tool.updated").map((event) => event.kind)).not.toContain(undefined);
 });
 
 it("passes on what the agent says went wrong, without the secret in it", async () => {
