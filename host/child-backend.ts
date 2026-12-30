@@ -17,7 +17,8 @@ import {
   isRemoteProvider,
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
-import { providerLaunch, resolveProvider } from "./process";
+import { agentEnvAllowed, isAddedHarness, type AddedAgent } from "../src/features/sessions/model/addedAgents";
+import { agentLaunch, approvedAgent, providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
 import { openCodeAuthPath, openCodeSecrets, openCodeState } from "./opencode-store";
 import { isSecretName, REDACT_MIN_LENGTH, secretRedactor } from "./secrets";
@@ -311,6 +312,96 @@ export function parseProviderKeys(text: string): ProviderKeys {
   return { openrouter: key("openrouter"), deepseek: key("deepseek") };
 }
 
+const SAFE_ENV = [
+  "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TERM",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+const WINDOWS_ENV = [
+  "SystemRoot", "SystemDrive", "windir", "PATHEXT", "APPDATA", "LOCALAPPDATA", "ProgramData",
+  "ProgramFiles", "ProgramFiles(x86)", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "ComSpec", "USERNAME",
+];
+
+export function addedAgentEnvironment(agent: AddedAgent, source: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const windows = platform === "win32";
+  const key = (name: string) => windows ? name.toUpperCase() : name;
+  const allowed = (name: string) => agentEnvAllowed(name) && name.toUpperCase() !== "SSH_AUTH_SOCK";
+  const names = new Set([...SAFE_ENV, ...(windows ? WINDOWS_ENV : []), ...agent.env.filter(allowed)].map(key));
+  const env = new Map<string, [string, string]>();
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && (names.has(key(name)) || key(name).startsWith("LC_"))) {
+      env.set(key(name), [name, value]);
+    }
+  }
+  for (const [name, value] of Object.entries(agent.vars ?? {})) {
+    if (allowed(name)) {
+      env.set(key(name), [name, value]);
+    }
+  }
+  return Object.fromEntries(env.values());
+}
+
+function proxySecrets(value: string): string[] {
+  // Network tools can report a credential separately from the proxy URL.
+  try {
+    const source = value.startsWith("//") ? "http:" + value : value.includes("://") ? value : "http://" + value;
+    const url = new URL(source);
+    if (!url.username && !url.password && !url.search && !url.hash && (!url.pathname || url.pathname === "/")) {
+      return [];
+    }
+    const values = [value, url.username, url.password];
+    // URL can normalize just part of an already escaped credential.
+    const raw = /^[^:]+:\/\/([^/?#]*)@/.exec(source)?.[1];
+    if (raw) {
+      const colon = raw.indexOf(":");
+      values.push(...(colon < 0 ? [raw] : [raw.slice(0, colon), raw.slice(colon + 1)]));
+    }
+    for (const field of [url.username, url.password]) {
+      try {
+        values.push(decodeURIComponent(field));
+      } catch {
+        // The encoded form is still masked for an invalid percent escape.
+      }
+    }
+    return values;
+  } catch {
+    return [value];
+  }
+}
+
+function agentRedactors(agent: AddedAgent, env: NodeJS.ProcessEnv) {
+  const key = (name: string) => process.platform === "win32" ? name.toUpperCase() : name;
+  const plain = new Set([...SAFE_ENV, ...(process.platform === "win32" ? WINDOWS_ENV : [])].map(key));
+  const fixed = new Set(Object.keys(agent.vars ?? {}).map(key));
+  const proxy = /^(HTTP|HTTPS|ALL)_PROXY$/i;
+  const values: string[] = [];
+  const sensitive: string[] = [];
+  for (const [name, value] of Object.entries(env)) {
+    if (!value) {
+      continue;
+    }
+    values.push(value);
+    const field = key(name);
+    const locale = /^LC_(ALL|COLLATE|CTYPE|MESSAGES|MONETARY|NUMERIC|TIME)$/.test(field);
+    if (proxy.test(name)) {
+      sensitive.push(...proxySecrets(value));
+    } else if (!fixed.has(field) && !plain.has(field) && !locale) {
+      sensitive.push(value);
+    }
+  }
+  const diagnostics = secretRedactor([...values, ...sensitive]);
+  const protocol = secretRedactor(sensitive);
+  const stdout = (line: string) => {
+    // An error inside a tool result is data. Preserve sibling paths and model ids.
+    const frame = /^\s*\{/.test(line) ? parseFrame(line) : undefined;
+    return frame && typeof frame === "object" && "jsonrpc" in frame && frame.jsonrpc === "2.0" && !("error" in frame)
+      ? protocol(line)
+      : diagnostics(line);
+  };
+  return { stdout, diagnostics };
+}
+
 /** Native process implementation for the headless execution proof. */
 export class HostChildBackend implements ChildBackend {
   private events = new EventEmitter();
@@ -351,7 +442,9 @@ export class HostChildBackend implements ChildBackend {
   }
 
   async resolve(provider: RemoteProvider): Promise<string> {
-    if (this.binaries[provider]) return this.binaries[provider]!;
+    if (!isAddedHarness(provider) && this.binaries[provider]) {
+      return this.binaries[provider]!;
+    }
     return resolveProvider(provider);
   }
 
@@ -419,9 +512,12 @@ export class HostChildBackend implements ChildBackend {
     args: Record<string, unknown> = {},
   ): Promise<T> {
     const id = String(args.sessionId ?? "");
+    if (command === "harness_resolve_agent") {
+      return { path: await this.resolve(approvedAgent(args.agent).id) } as T;
+    }
     if (command.startsWith("harness_resolve_")) {
       const provider = command.slice("harness_resolve_".length);
-      if (!isRemoteProvider(provider))
+      if (!isRemoteProvider(provider) || isAddedHarness(provider))
         throw new Error(`Unsupported provider: ${provider}`);
       const path = await this.resolve(provider);
       return {
@@ -445,7 +541,7 @@ export class HostChildBackend implements ChildBackend {
       }
       case "harness_exec": {
         const provider = args.binaryProvider;
-        if (!isRemoteProvider(provider))
+        if (!isRemoteProvider(provider) || isAddedHarness(provider))
           throw new Error("Unsupported headless catalog command");
         const commandPath = await this.resolve(provider);
         if (
@@ -525,7 +621,12 @@ export class HostChildBackend implements ChildBackend {
           throw new Error("Binary file is not readable as text");
         return new TextDecoder("utf-8", { fatal: true }).decode(bytes) as T;
       }
+      case "harness_spawn_agent":
+        return (await this.start(id, args, approvedAgent(args.agent))) as T;
       case "harness_spawn":
+        if (isAddedHarness(args.binaryProvider) || args.agent !== undefined) {
+          throw new Error("Choose the agent in Settings → More agents.");
+        }
         return (await this.start(id, args)) as T;
       case "harness_write": {
         const child = this.children.get(id);
@@ -629,6 +730,7 @@ export class HostChildBackend implements ChildBackend {
   private async start(
     id: string,
     args: Record<string, unknown>,
+    agent?: AddedAgent,
   ): Promise<number> {
     if (this.closing) throw new Error("Host is stopping");
     const stopped = this.kill(id);
@@ -641,6 +743,22 @@ export class HostChildBackend implements ChildBackend {
     try {
       await stopped;
       ensureCurrent();
+      if (agent) {
+        const path = await this.resolve(agent.id);
+        const launch = await agentLaunch(path, agent.args);
+        ensureCurrent();
+        // An edit or removal may have arrived during the file checks.
+        if (approvedAgent(agent.id) !== agent) {
+          throw new Error("This agent changed. Try again.");
+        }
+        const env = addedAgentEnvironment(agent, process.env, process.platform);
+        const { stdout, diagnostics } = agentRedactors(agent, env);
+        // Node otherwise copies this from its own environment even with an explicit env.
+        if (!Object.hasOwn(env, "NODE_V8_COVERAGE")) {
+          env.NODE_V8_COVERAGE = undefined;
+        }
+        return await this.spawnChild(id, String(args.cwd), launch, env, stdout, undefined, diagnostics);
+      }
       return await this.launch(id, args, ensureCurrent);
     } finally {
       if (this.starting.get(id) === generation) this.starting.delete(id);
@@ -705,6 +823,21 @@ export class HostChildBackend implements ChildBackend {
     }
     const values = Object.values(secrets);
     const redact = isOpenCode ? launchRedactor(values, stored) : secretRedactor(values);
+    const port = isOpenCode && commandArgs[0] === "serve"
+      ? commandArgs.find((arg) => arg.startsWith("--port="))?.slice(7)
+      : undefined;
+    return this.spawnChild(id, String(args.cwd), launch, childEnv, redact, port ? { port, values, stored } : undefined);
+  }
+
+  private async spawnChild(
+    id: string,
+    cwd: string,
+    launch: { command: string; args: string[] },
+    childEnv: NodeJS.ProcessEnv,
+    redact: OpenCodeLaunch["redact"],
+    openCode?: { port: string; values: string[]; stored: Set<string> },
+    redactStderr = redact,
+  ): Promise<number> {
     const child = spawn(
       process.execPath,
       [
@@ -713,7 +846,7 @@ export class HostChildBackend implements ChildBackend {
         ...launch.args,
       ],
       {
-        cwd: String(args.cwd),
+        cwd,
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
@@ -725,22 +858,19 @@ export class HostChildBackend implements ChildBackend {
       /* write callbacks report failures */
     });
     // OpenCode v1 sends replies over its own local server, not the stdio pipes.
-    const port = args.binaryProvider === "opencode" && commandArgs[0] === "serve"
-      ? commandArgs.find((arg) => arg.startsWith("--port="))?.slice(7)
-      : undefined;
-    if (port) {
-      this.openCodeRedactors.set(port, {
+    if (openCode) {
+      this.openCodeRedactors.set(openCode.port, {
         redact,
         env: { HOME: childEnv.HOME, XDG_DATA_HOME: childEnv.XDG_DATA_HOME },
-        values,
-        stored,
+        values: openCode.values,
+        stored: openCode.stored,
       });
     }
     this.lines(child, id, "stdout", redact);
-    this.lines(child, id, "stderr", redact);
+    this.lines(child, id, "stderr", redactStderr);
     child.on("close", (code) => {
-      if (port && this.openCodeRedactors.get(port)?.redact === redact) {
-        this.openCodeRedactors.delete(port);
+      if (openCode && this.openCodeRedactors.get(openCode.port)?.redact === redact) {
+        this.openCodeRedactors.delete(openCode.port);
       }
       if (this.children.get(id) === child) this.children.delete(id);
       this.emit("harness-exit", { sessionId: id, code, pid: child.pid });

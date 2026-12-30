@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { PHONE_NEEDS, PhoneAccess } from "./access";
+import { mcpActionAllowed } from "../src/features/agent-app/model/mcpAccess";
 import { searchChats } from "./chat-actions";
 import { HostEngine } from "./engine";
 import { parseRights } from "./relay/commands";
@@ -78,6 +79,30 @@ it("has a decision for every method the engine answers", () => {
   const methods = [...source.matchAll(/^ {6}case "([\w.]+)":/gm)].map((match) => match[1]);
   expect(methods.length).toBeGreaterThan(40);
   expect(Object.keys(PHONE_NEEDS).sort()).toEqual([...new Set(methods)].sort());
+});
+
+it("keeps agent settings out of phones, the command line, MCP and both agent control routes", async () => {
+  const { phone, engine, folder } = setup();
+  const { call } = phone(PHONE_RIGHTS);
+  const rust = join(import.meta.dirname, "../src-tauri/src");
+  const sources = ["monocode_cli/commands.rs", "monocode_cli/engine.rs", "mcp_access/stdio.rs"]
+    .map(path => readFileSync(join(rust, path), "utf8"));
+  const project = await engine.openProject(folder("project"));
+  const { sessionId } = engine.command({
+    type: "create", commandId: "lead", projectId: project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised",
+  });
+  for (const action of ["agents.list", "agents.save", "agents.remove", "agents.check"]) {
+    expect(PHONE_NEEDS[action]).toBe("never");
+    expect((await call(action)).status).toBe(403);
+    expect(mcpActionAllowed("full", action)).toBe(false);
+    for (const source of sources) {
+      expect(source).not.toContain(`"${action}"`);
+    }
+    for (const namespace of ["app", "control"] as const) {
+      await expect(engine.control.handle({ sessionId, namespace, action, requestId: action, input: {} }))
+        .rejects.toThrow(namespace === "app" ? "not available" : "Unknown action");
+    }
+  }
 });
 
 it("refuses everything about the computer itself, and methods it does not know", async () => {

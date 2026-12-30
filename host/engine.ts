@@ -9,6 +9,9 @@ import {
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
+import { addedAgent, isAddedHarness } from "../src/features/sessions/model/addedAgents";
+import { acpHostProvider } from "../src/integrations/harness/providers/acp/acpAdapter";
+import { MISSING_AGENT } from "./process";
 import { applyModelRunOp, type ModelRunOp } from "../src/features/sessions/model/modelRuns";
 import { runningWork } from "../src/features/phoneHub/model/running";
 import { composeNoteMessage, noteCardMeta } from "../src/features/notes/notes";
@@ -23,7 +26,7 @@ import {
 import {
   harnessLabel,
   RUNTIME_MODES,
-  HARNESSES,
+  isKnownHarness,
   canReplaceSessionTitle,
   formatSessionTitle,
   titleFromPrompt,
@@ -160,7 +163,7 @@ function parseRequest(input: unknown, queued?: QueuedMessage): HostCommand {
         Object.keys(settings).some((key) => !["allowedHarnesses", "maxWorkers"].includes(key)) ||
         (settings.maxWorkers !== undefined && (!Number.isInteger(settings.maxWorkers) || Number(settings.maxWorkers) < 1 || Number(settings.maxWorkers) > 4)) ||
         (settings.allowedHarnesses !== undefined && (!Array.isArray(settings.allowedHarnesses) || !settings.allowedHarnesses.length ||
-          settings.allowedHarnesses.some((id) => !HARNESSES.includes(id as never))))) {
+          settings.allowedHarnesses.some((id) => !isKnownHarness(id))))) {
         throw new Error("Invalid orchestration settings");
       }
       orchestrate = {
@@ -437,11 +440,14 @@ export class HostEngine {
   /** Steps that run now and are in no chat's way, such as a push. */
   private steps = 0;
   private running = new Map<string, ActiveTurn>();
+  private readonly agentProviders = new Map<string, HostProvider>();
+  private readonly pendingBindings = new Set<string>();
   /** Running sessions, including streamed events not yet written to disk. */
   private live = new Map<
     string,
     {
       value: HostSession;
+      provider: HostProvider;
       events: (HarnessEvent | { type: "background" })[];
       timer?: ReturnType<typeof setTimeout>;
     }
@@ -540,7 +546,7 @@ export class HostEngine {
     const live = this.live.get(id);
     if (live) {
       live.events.push({ type: "background" });
-      this.scheduledFlush(id, this.provider(live.value.session.harness));
+      this.scheduledFlush(id, live.provider);
     } else if (this.revisions.has(id)) {
       const value = this.store.session(id);
       this.save(value, { type: "background" }, value.updatedAt);
@@ -608,7 +614,7 @@ export class HostEngine {
       this.work.release(id);
       this.backgroundChanged(id);
       await this.work.ready(id);
-    } else {
+    } else if (!isAddedHarness(value.session.harness) || addedAgent(value.session.harness)) {
       await this.provider(value.session.harness).stop(id);
       // stop forgets the provider conversation, including during orchestration recovery.
       const retained = this.session(id);
@@ -781,6 +787,17 @@ export class HostEngine {
   }
 
   private provider(id: string): HostProvider {
+    if (isAddedHarness(id)) {
+      if (!addedAgent(id)) {
+        throw new Error(MISSING_AGENT);
+      }
+      let provider = this.providers[id] ?? this.agentProviders.get(id);
+      if (!provider) {
+        provider = acpHostProvider(id);
+        this.agentProviders.set(id, provider);
+      }
+      return provider;
+    }
     const provider = this.providers[id as RemoteProvider];
     if (!provider) throw new Error(`${id} is not available on this host`);
     return provider;
@@ -795,9 +812,14 @@ export class HostEngine {
     if (!session.providerSessionId) {
       return;
     }
+    if (isAddedHarness(session.harness) && !addedAgent(session.harness)) {
+      this.pendingBindings.add(session.id);
+      return;
+    }
     const provider = this.provider(session.harness);
     const owner = this.store.providerAccount(session.id) ?? session.providerAccountId ?? "default";
     provider.bind(session.id, session.providerSessionId, session.cwd, owner);
+    this.pendingBindings.delete(session.id);
   }
 
   private save(value: HostSession, event: unknown, updatedAt = Date.now()): HostSession {
@@ -910,6 +932,7 @@ export class HostEngine {
     this.work.release(id);
     this.control.grants.revoke(id);
     this.revisions.delete(id);
+    this.pendingBindings.delete(id);
     this.push.changed(id);
     this.listRevision++;
     this.watches.notify();
@@ -1074,13 +1097,13 @@ export class HostEngine {
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         if (this.gitStepIn(project.id, cwd))
           throw new Error("Wait for the branch switch to finish");
-        this.provider(command.harness);
         if (command.orchestrate && !this.control.options.cliPath) {
           throw new Error("Background orchestration requires serve --cli-path <path>");
         }
         accountEnv(this.store.directory, command.harness, command.accountId);
         this.control.checkClientSeat(command.harness, command.accountId, project.id);
         this.control.checkClientHarness(command.harness, project.cwd, cwd);
+        this.provider(command.harness);
         this.store.adoptProject(project.id);
         const now = Date.now();
         value = {
@@ -1121,7 +1144,6 @@ export class HostEngine {
           this.gitStepIn(value.projectId, value.session.worktreeCwd ?? value.session.cwd)
         )
           throw new Error("Wait for the branch switch to finish");
-        const provider = this.provider(value.session.harness);
         if (command.type === "retire") {
           if (value.status === "running") {
             throw new Error("Stop the turn before moving this session");
@@ -1219,6 +1241,7 @@ export class HostEngine {
         } else if (command.type === "sendQueued" || command.type === "moveQueued" ||
           command.type === "removeQueued" || command.type === "editQueued") {
           const { sessionId, messageId } = command;
+          const provider = command.type === "sendQueued" ? this.provider(value.session.harness) : undefined;
           const message = waitingMessage(value.session, messageId);
           const active = this.running.get(sessionId);
           if (value.unconfirmedSteers?.includes(messageId)) throw new Error("This message is already being sent");
@@ -1230,7 +1253,7 @@ export class HostEngine {
             value = { ...value, session: editQueuedMessage(value.session, messageId, command.text) };
           } else if (command.type === "moveQueued") {
             value = { ...value, session: moveQueued(value.session, message, "up") };
-          } else if (!provider.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message) ||
+          } else if (!provider?.steer || !active?.acceptingSteers || active.cancelled || needsOwnTurn(message) ||
             (active.providerStart != null && !this.work.pendingTurn(sessionId))) {
             const session = moveQueued(value.session, { ...message, error: undefined }, 0);
             // Choosing a message releases a held queue once this turn ends well.
@@ -1243,6 +1266,7 @@ export class HostEngine {
             effect = saved => this.steer(active, saved, provider, message);
           }
         } else if (command.type === "send" || command.type === "compact") {
+          const provider = this.provider(value.session.harness);
           if (
             value.status === "running" &&
             (command.type === "compact" ||
@@ -1412,6 +1436,8 @@ export class HostEngine {
             throw new Error(
               "This request belongs to a finished or replaced turn",
             );
+          // Approval and cancellation still belong to the live turn after removal.
+          const provider = this.live.get(command.sessionId)?.provider ?? this.provider(value.session.harness);
           if (command.type === "cancel") {
             effect = () => {
               const active = this.running.get(command.sessionId);
@@ -1499,10 +1525,10 @@ export class HostEngine {
 
   private generateFirstTurnNames(
     value: HostSession,
+    provider: HostProvider,
     message: string,
     generateTitle: boolean,
   ): void {
-    const provider = this.provider(value.session.harness);
     const { id, cwd, harness, title } = value.session;
     if (generateTitle && provider.generateTitle) {
       void provider
@@ -1668,6 +1694,7 @@ export class HostEngine {
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
+    const agent = addedAgent(session.harness);
     const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
       runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
@@ -1675,7 +1702,7 @@ export class HostEngine {
       acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
     this.running.set(session.id, active);
-    this.live.set(session.id, { value, events: [] });
+    this.live.set(session.id, { value, provider, events: [] });
     active.done = Promise.resolve()
       .then(async () => {
         let error: string | undefined;
@@ -1697,9 +1724,16 @@ export class HostEngine {
             if (this.closing || active.cancelled) {
               throw new Error("Turn stopped before provider startup");
             }
+            if (agent && agent !== addedAgent(session.harness)) {
+              throw new Error(addedAgent(session.harness) ? "This agent changed. Try again." : MISSING_AGENT);
+            }
+            // An agent missing at startup may have been added back since.
+            if (this.pendingBindings.has(session.id)) {
+              this.bindProvider(value);
+            }
             // Naming helpers also receive the prompt, so wait for policy checks.
             if (firstTurnTitle !== undefined && prompt !== null) {
-              this.generateFirstTurnNames(value, prompt, firstTurnTitle);
+              this.generateFirstTurnNames(value, provider, prompt, firstTurnTitle);
             }
             const input: HarnessSessionInput = {
               sessionId: session.id,
@@ -1760,7 +1794,9 @@ export class HostEngine {
               : active.cancelled
               ? "Stopped by you."
               : error;
-          const clean = !active.cancelled && !error && !this.closing && !active.persistenceFailed && !latest.unconfirmedSteers?.length;
+          // A queued message may not be sent to a replacement agent.
+          const clean = !active.cancelled && !error && !this.closing && !active.persistenceFailed &&
+            !latest.unconfirmedSteers?.length && agent === addedAgent(session.harness);
           let next = this.settled(
             latest,
             this.closing || active.persistenceFailed || (interrupted && !active.cancelled) ? "interrupted" : "idle",
@@ -1863,10 +1899,10 @@ export class HostEngine {
     this.control.observe(id, event);
     live.events.push(event);
     if (!BATCHED.has(event.type))
-      this.scheduledFlush(id, this.provider(session.harness));
+      this.scheduledFlush(id, live.provider);
     else
       live.timer ??= setTimeout(
-        () => this.scheduledFlush(id, this.provider(session.harness)),
+        () => this.scheduledFlush(id, live.provider),
         FLUSH_MS,
       );
   }
@@ -1958,8 +1994,8 @@ export class HostEngine {
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     await Promise.all(
-      [...this.running.keys()].map((id) =>
-        this.stopProvider(id, this.provider(this.store.session(id).session.harness)),
+      [...this.live].map(([id, live]) =>
+        this.stopProvider(id, live.provider),
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
@@ -1975,7 +2011,7 @@ export class HostEngine {
     // Title and branch helpers run outside a turn; a pending one would keep
     // the host process alive until its own timeout (monocode-bugs#3).
     await Promise.all(
-      Object.values(this.providers).map((provider) =>
+      [...Object.values(this.providers), ...this.agentProviders.values()].map((provider) =>
         provider?.shutdown?.().catch((error) =>
           console.error("[monocode] provider shutdown", error),
         ),

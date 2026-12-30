@@ -10,7 +10,77 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveProvider } from "./process";
+import { agentLaunch, fullAgentPath, resolveAgentCommand, resolveProvider } from "./process";
+import { setAddedAgents } from "../src/features/sessions/model/addedAgents";
+
+it("requires a drive or network share for full Windows paths", () => {
+  expect(fullAgentPath("C:\\tools\\example.exe", "win32")).toBe(true);
+  expect(fullAgentPath("\\\\server\\share\\example.exe", "win32")).toBe(true);
+  expect(fullAgentPath("\\example.js", "win32")).toBe(false);
+  expect(fullAgentPath("/example.js", "win32")).toBe(false);
+  expect(fullAgentPath("C:example.js", "win32")).toBe(false);
+});
+
+it("checks the script behind a Windows wrapper stays inside the smoke folder", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-wrapper-"));
+  const bin = join(directory, "bin");
+  const modules = join(directory, "modules");
+  mkdirSync(bin);
+  mkdirSync(join(modules, "@openai", "codex", "bin"), { recursive: true });
+  const wrapper = join(bin, "codex.cmd");
+  writeFileSync(wrapper, "");
+  writeFileSync(join(modules, "@openai", "codex", "bin", "codex.js"), "");
+  symlinkSync(modules, join(bin, "node_modules"), "junction");
+  vi.stubEnv("MONOCODE_SMOKE", "test");
+  vi.stubEnv("MONOCODE_FAKE_AGENTS", bin);
+  try {
+    await expect(agentLaunch(wrapper, [], "win32")).rejects.toThrow("installed");
+    vi.stubEnv("MONOCODE_FAKE_AGENTS", directory);
+    expect((await agentLaunch(wrapper, ["one"], "win32")).args.at(-1)).toBe("one");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform !== "win32")("checks added programs without running them and confines smoke paths and links", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-check-"));
+  const bin = join(directory, ".local", "bin");
+  mkdirSync(bin, { recursive: true });
+  const program = join(bin, "example");
+  const outside = join(directory, "elsewhere");
+  const marker = join(directory, "ran");
+  writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o700 });
+  writeFileSync(outside, "#!/bin/sh\n", { mode: 0o700 });
+  symlinkSync(outside, join(bin, "escape"));
+  vi.stubEnv("HOME", directory);
+  vi.stubEnv("PATH", directory);
+  vi.stubEnv("MONOCODE_SMOKE", "");
+  setAddedAgents([{ id: "acp-example", name: "Example", command: "example", args: [], env: [] }]);
+  try {
+    expect(await resolveProvider("acp-example")).toBe(program);
+    expect(await resolveAgentCommand("~/.local/bin/example")).toBe(program);
+    expect(await resolveAgentCommand("elsewhere")).toBe(outside);
+    expect(await resolveAgentCommand("./example")).toBeNull();
+    expect(await resolveAgentCommand(bin)).toBeNull();
+    vi.stubEnv("MONOCODE_SMOKE", "1");
+    vi.stubEnv("MONOCODE_FAKE_AGENTS", bin);
+    expect(await resolveProvider("acp-example")).toBe(program);
+    expect(await resolveAgentCommand(program)).toBe(program);
+    expect(await resolveAgentCommand(outside)).toBeNull();
+    expect(await resolveAgentCommand("elsewhere")).toBeNull();
+    expect(await resolveAgentCommand("escape")).toBeNull();
+    chmodSync(program, 0o600);
+    expect(await resolveAgentCommand(program)).toBeNull();
+    vi.stubEnv("MONOCODE_FAKE_AGENTS", "");
+    await expect(resolveProvider("acp-example")).rejects.toThrow("installed");
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    setAddedAgents([]);
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it.runIf(process.platform !== "win32")("finds agy and prefers a legacy .par across search directories", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-agy-resolver-"));

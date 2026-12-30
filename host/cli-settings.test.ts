@@ -3,12 +3,29 @@ import { HostStore } from "./store";
 import { CLI_SETTING_KEYS, readCliSettings, writeCliSetting } from "./cli-settings";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { RUNTIME_MODES } from "../src/features/sessions/model/session";
+import { setAddedAgents } from "../src/features/sessions/model/addedAgents";
 
 const stores: HostStore[] = [];
 afterEach(() => {
+  setAddedAgents([]);
   for (const store of stores.splice(0)) {
     store.close();
   }
+});
+
+it("accepts an added default only while it is on this computer's list", () => {
+  const store = setup();
+  setAddedAgents([{ id: "acp-example", name: "Example", command: "example", args: [], env: [] }]);
+  expect(writeCliSetting(store, "sessions.harness", "acp-example")).toBe("acp-example");
+  writeCliSetting(store, "sessions.model", "acp-example:sample");
+  expect(readCliSettings(store)["sessions.harness"]).toBe("acp-example");
+  setAddedAgents([]);
+  expect(readCliSettings(store)).toMatchObject({ "sessions.harness": null, "sessions.model": null });
+  writeCliSetting(store, "sessions.harness", null);
+  expect(readCliSettings(store)["sessions.model"]).toBeNull();
+  writeCliSetting(store, "sessions.model", "codex:test");
+  expect(readCliSettings(store)["sessions.model"]).toBe("codex:test");
+  expect(() => writeCliSetting(store, "sessions.harness", "acp-example")).toThrow("Unknown harness");
 });
 
 function setup() {

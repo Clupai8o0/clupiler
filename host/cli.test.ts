@@ -88,6 +88,8 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
     try {
       // A stale legacy PID now belongs to this unrelated test process.
       writeFileSync(join(directory, "owner.lock"), String(process.pid));
+      const agent = { id: "acp-example", name: "Example", command: process.execPath, env: [], args: [] };
+      writeFileSync(join(directory, "agents.json"), JSON.stringify({ version: 1, agents: [agent] }), { mode: 0o600 });
       expect((await run("start")).stdout).toContain("Host started");
       expect((await run("status")).stdout).toContain("Host is running");
       expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });
@@ -121,19 +123,23 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
       const device = JSON.parse(
         (await run("pair", "--name", "Test laptop")).stdout,
       ) as { id: string; token: string; environmentId: string };
-      const describe = () =>
+      const describe = (params = {}) =>
         fetch(`http://127.0.0.1:${port}/rpc`, {
           method: "POST",
           headers: { Authorization: `Bearer ${device.token}` },
           body: JSON.stringify({
             version: 1,
             method: "environment.describe",
-            params: {},
+            params,
           }),
         });
       const response = await describe();
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      expect(result).not.toHaveProperty("agents");
+      const optedIn = await (await describe({ supportedProviders: [agent.id], addedAgents: true })).json();
+      expect(optedIn.result.providers).toEqual([]);
+      expect(optedIn.result.agents).toEqual([{ id: agent.id, name: agent.name }]);
       expect(result.environmentId).toBe(device.environmentId);
       expect(result.build).toStrictEqual(runtime ? { version, id: runtime } : { version });
       if (process.platform !== "win32") {

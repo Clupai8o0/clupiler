@@ -19,11 +19,20 @@ import { HostStore } from "./store";
 import { createHostRpc, createHostServer } from "./server";
 import { HostChildBackend } from "./child-backend";
 import { configureChildBackend } from "../src/integrations/harness/core/child";
+import { isHarnessAvailable } from "../src/integrations/harness/core/availabilityState";
+import { setAddedAgents } from "../src/features/sessions/model/addedAgents";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
 const modelProbe = vi.hoisted(() => vi.fn());
+const agentProbe = vi.hoisted(() => vi.fn());
+vi.mock("../src/integrations/harness/providers/acp/acpCatalog", () => ({
+  discoverAcpModels: agentProbe,
+}));
+vi.mock("../src/integrations/harness/providers/acp/acpAdapter", () => ({
+  acpHostProvider: () => ({ send: vi.fn(), cancel: vi.fn(), stop: vi.fn(), bind: vi.fn(), approve: vi.fn(), answer: vi.fn() }),
+}));
 vi.mock("../src/integrations/harness/providers/codex/codexCatalog", () => ({
   discoverCodexModels: modelProbe,
 }));
@@ -122,6 +131,131 @@ async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string, 
     finish: () => finish(),
   };
 }
+
+describe("this computer's added agents", () => {
+  const agent = { id: "acp-example", name: "Example", command: process.execPath, env: [], args: [] };
+  const first = { id: "acp-example:first", name: "First", harness: agent.id };
+  const next = { ...first, id: "acp-example:next", name: "Next" };
+
+  afterEach(() => {
+    setAddedAgents([]);
+    agentProbe.mockReset();
+    modelProbe.mockReset();
+  });
+
+  it("offers only installed agents to clients that ask, and checks a command without running it", async () => {
+    const { call, directory, project, engine } = await setup();
+    const marker = join(directory, "ran");
+    const file = join(directory, "check.cjs");
+    writeFileSync(file, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")`, { mode: 0o700 });
+    expect((await call("agents.check", { command: file })).value.result).toEqual({ path: file });
+    expect(existsSync(marker)).toBe(false);
+    expect((await call("agents.check", { command: join(directory, "missing") })).value.result).toEqual({ path: null });
+    expect((await call("agents.list", {}, "invalid")).status).toBe(401);
+    expect((await call("agents.save", { agent: { ...agent, id: "codex" } })).status).toBe(400);
+    expect((await call("agents.list")).value.result).toEqual({ agents: [], unavailable: {} });
+    expect((await call("agents.save", { agent })).value.result).toEqual({ agents: [agent], unavailable: {} });
+    expect(isHarnessAvailable("acp-example")).toBe(true);
+    expect(engine.control.choices().map(choice => choice.harness)).toContain(agent.id);
+    const missing = { ...agent, id: "acp-missing", command: join(directory, "missing") };
+    const saved = await call("agents.save", { agent: missing });
+    const reason = saved.value.result.unavailable[missing.id];
+    expect(reason).toContain("installed");
+    expect((await call("agents.list")).value.result).toEqual(saved.value.result);
+    expect((await call("models.list", { harness: missing.id })).value.result.errors[missing.id]).toBe(reason);
+    const supportedProviders = ["codex", agent.id, missing.id];
+    const old = await call("environment.describe", { supportedProviders });
+    expect(old.value.result.providers).toEqual(["codex"]);
+    expect(old.value.result).not.toHaveProperty("agents");
+    const current = await call("environment.describe", { supportedProviders, addedAgents: true });
+    expect(current.value.result.agents).toEqual([{ id: agent.id, name: agent.name }]);
+    expect(current.value.result.providers).toEqual(["codex"]);
+    const create = (harness: string) => call("commands.dispatch", {
+      type: "create", commandId: harness, projectId: project.id, harness, model: `${harness}:default`, runtimeMode: "supervised",
+    });
+    expect((await create(missing.id)).status).toBe(400);
+    expect((await create(agent.id)).status).toBe(200);
+    expect((await call("agents.remove", { id: missing.id })).value.result).toEqual({ agents: [agent], unavailable: {} });
+    expect((await call("agents.remove", { id: agent.id })).value.result).toEqual({ agents: [], unavailable: {} });
+    expect(isHarnessAvailable("acp-example")).toBe(false);
+    expect(engine.control.choices().map(choice => choice.harness)).toEqual(["codex"]);
+    expect((await create(agent.id)).value.error).toContain("Settings → More agents");
+    expect((await call("models.list", { harness: agent.id })).status).toBe(400);
+  });
+
+  it("refreshes both catalogs on changes and isolates an agent that cannot list models", async () => {
+    const { call, project } = await setup([]);
+    const all = async () => (await call("models.list", { projectId: project.id })).value.result;
+    const one = async () => (await call("models.list", { projectId: project.id, harness: agent.id })).value.result;
+    expect((await all()).models).toEqual({});
+    await call("agents.save", { agent });
+    agentProbe.mockResolvedValueOnce([first]).mockResolvedValue([next]);
+    expect((await all()).models[agent.id]).toEqual([first]);
+    expect(agentProbe).toHaveBeenCalledWith(agent.id, project.cwd);
+    expect((await one()).models[agent.id]).toEqual([first]);
+    expect(agentProbe).toHaveBeenCalledTimes(1);
+    await call("agents.save", { agent: { ...agent, args: ["--new"] } });
+    expect((await one()).models[agent.id]).toEqual([next]);
+    expect((await all()).models[agent.id]).toEqual([next]);
+    const broken = { ...agent, id: "acp-broken" };
+    await call("agents.save", { agent: broken });
+    agentProbe.mockImplementation(async id => {
+      if (id === broken.id) {
+        throw new Error("Sign in first.");
+      }
+      return [next];
+    });
+    expect(await all()).toEqual({ models: { [agent.id]: [next] }, errors: { [broken.id]: "Sign in first." } });
+    await call("agents.remove", { id: broken.id });
+    await call("agents.remove", { id: agent.id });
+    expect(await all()).toEqual({ models: {}, errors: {} });
+    await call("agents.save", { agent: { ...agent, args: ["--new"] } });
+    agentProbe.mockResolvedValueOnce([first]);
+    expect((await one()).models[agent.id]).toEqual([first]);
+  });
+
+  it("does not start an added agent in a client folder to ask about models", async () => {
+    const { call, engine, project } = await setup([]);
+    await call("agents.save", { agent });
+    const policy = engine.control.policy;
+    vi.spyOn(policy, "read").mockReturnValue({ ...policy.read(), clientFolders: [project.cwd] });
+    for (const params of [{}, { harness: agent.id }]) {
+      const reply = await call("models.list", { projectId: project.id, ...params });
+      expect(reply.value.result.errors[agent.id]).toContain("not allowed in a client project");
+    }
+    expect(agentProbe).not.toHaveBeenCalled();
+  });
+
+  it("hides cached models when a project becomes a client's", async () => {
+    const { call, engine, project } = await setup([]);
+    await call("agents.save", { agent });
+    agentProbe.mockResolvedValueOnce([first]);
+    const params = { projectId: project.id };
+    expect((await call("models.list", params)).value.result.models[agent.id]).toEqual([first]);
+    const policy = engine.control.policy;
+    vi.spyOn(policy, "read").mockReturnValue({ ...policy.read(), clientFolders: [project.cwd] });
+    for (const query of [params, { ...params, harness: agent.id }]) {
+      const reply = await call("models.list", query);
+      expect(reply.value.result.models[agent.id]).toBeUndefined();
+      expect(reply.value.result.errors[agent.id]).toContain("not allowed in a client project");
+    }
+    expect(agentProbe).toHaveBeenCalledOnce();
+  });
+
+  it("drops a late model result for an agent removed while it was answering", async () => {
+    const { call } = await setup([]);
+    await call("agents.save", { agent });
+    let finish!: () => void;
+    agentProbe.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve([first]);
+    }));
+    const pending = call("models.list");
+    await vi.waitFor(() => expect(agentProbe).toHaveBeenCalledOnce());
+    await call("agents.remove", { id: agent.id });
+    finish();
+    expect((await pending).value.result).toEqual({ models: {}, errors: {} });
+  });
+});
 
 function syncFixture() {
   const store = new HostStore(":memory:");

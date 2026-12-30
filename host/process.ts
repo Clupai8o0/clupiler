@@ -4,8 +4,9 @@ import { promisify } from "node:util";
 import { access, readFile, realpath, readlink, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, extname, join, basename, isAbsolute } from "node:path";
-import type { RemoteProvider } from "../src/features/connections/model/protocol";
+import { delimiter, dirname, extname, join, basename, isAbsolute, relative, sep, win32 } from "node:path";
+import type { BuiltInProvider, RemoteProvider } from "../src/features/connections/model/protocol";
+import { addedAgent, isAddedHarness } from "../src/features/sessions/model/addedAgents";
 
 const npmEntries: Record<string, string> = {
   codex: "node_modules/@openai/codex/bin/codex.js",
@@ -13,7 +14,7 @@ const npmEntries: Record<string, string> = {
   dsh: "node_modules/@deepseek-ai/dsh/lib/bin.js",
 };
 
-const binaryNames: Record<RemoteProvider, string[]> = {
+const binaryNames: Record<BuiltInProvider, string[]> = {
   codex: ["codex"],
   claude: ["claude"],
   cursor: ["cursor-agent", "agent"],
@@ -38,11 +39,11 @@ export function smokeAgentDirectories(
   return fake && isAbsolute(fake) ? [fake] : [];
 }
 
-const providerDirectories = (provider: RemoteProvider): string[] => {
+const providerDirectories = (provider?: BuiltInProvider): string[] => {
   const smoke = smokeAgentDirectories();
   if (smoke) return smoke;
   const home = homedir();
-  const extra: Partial<Record<RemoteProvider, string[]>> = {
+  const extra: Partial<Record<BuiltInProvider, string[]>> = {
     claude: [
       join(home, ".claude", "local"),
       join(home, ".local", "share", "claude"),
@@ -74,7 +75,7 @@ const providerDirectories = (provider: RemoteProvider): string[] => {
       join(home, ".cargo", "bin"),
       join(home, "n", "bin"),
       join(home, ".bun", "bin"),
-      ...(extra[provider] ?? []),
+      ...(provider ? extra[provider] ?? [] : []),
       ...(process.platform === "win32"
         ? [join(process.env.APPDATA ?? join(home, "AppData", "Roaming"), "npm")]
         : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/snap/bin"]),
@@ -85,7 +86,7 @@ const providerDirectories = (provider: RemoteProvider): string[] => {
 /** Verify that an ambiguous launcher name belongs to requested provider. */
 async function matchesProvider(
   candidate: string,
-  provider: RemoteProvider,
+  provider: BuiltInProvider,
   name: string,
 ): Promise<boolean> {
   if (provider === "antigravity" && name === "agy") {
@@ -202,10 +203,84 @@ async function isPiLaunchCandidate(candidate: string): Promise<boolean> {
   return false;
 }
 
+export const MISSING_AGENT = "This agent isn't on this machine's list. Add it in Settings → More agents.";
+export const AGENT_NOT_INSTALLED = "This agent isn't installed. Check its command in Settings → More agents.";
+
+export function approvedAgent(id: unknown) {
+  const agent = isAddedHarness(id) && addedAgent(id);
+  if (!agent) {
+    throw new Error(MISSING_AGENT);
+  }
+  return agent;
+}
+
+function inside(directory: string, path: string): boolean {
+  const rest = relative(directory, path);
+  return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+}
+
+export function fullAgentPath(path: string, platform = process.platform): boolean {
+  // A single leading slash on Windows means the current drive, which can
+  // change when the guard switches to the project folder.
+  return platform === "win32" ? win32.isAbsolute(path) && win32.parse(path).root.length > 1 : isAbsolute(path);
+}
+
+export async function agentLaunch(path: string, args: string[], platform = process.platform) {
+  const smoke = smokeAgentDirectories();
+  const launch = await providerLaunch(path, args, platform);
+  if (smoke) {
+    const wrapper = platform === "win32" && /\.(cmd|bat)$/i.test(path);
+    for (const file of wrapper ? [path, launch.args[0]] : [path]) {
+      if (!smoke[0] || !inside(smoke[0], file) || !inside(await realpath(smoke[0]), await realpath(file))) {
+        throw new Error(AGENT_NOT_INSTALLED);
+      }
+    }
+  }
+  return launch;
+}
+
+/** No identity probes here. Checking a command must never run it, even with --help. */
+export async function resolveAgentCommand(command: string): Promise<string | null> {
+  const windows = process.platform === "win32";
+  const path = command.startsWith("~/") || (windows && command.startsWith("~\\"))
+    ? join(homedir(), command.slice(2)) : command;
+  const bare = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/.test(path);
+  const supported = /\.(exe|cmd|bat|com|cjs|mjs|js)$/i.test(path);
+  if (!bare && (!fullAgentPath(path) || (windows && !supported))) {
+    return null;
+  }
+  const extensions = windows && bare && !supported
+    ? [".exe", ".cmd", ".bat", ".com"] : [""];
+  const directories = bare ? providerDirectories().map(dir => dir.replace(/^"|"$/g, "")).filter(dir => fullAgentPath(dir)) : [""];
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = bare ? join(directory, path + extension) : path;
+      try {
+        await access(candidate, windows ? constants.F_OK : constants.X_OK);
+        if (!(await stat(candidate)).isFile()) {
+          continue;
+        }
+        await agentLaunch(candidate, []);
+        return candidate;
+      } catch {
+        // Missing, not executable, or an unsupported Windows wrapper.
+      }
+    }
+  }
+  return null;
+}
+
 /** Resolve executable launcher for remote provider without running it. */
 export async function resolveProvider(
   provider: RemoteProvider,
 ): Promise<string> {
+  if (isAddedHarness(provider)) {
+    const path = await resolveAgentCommand(approvedAgent(provider).command);
+    if (!path) {
+      throw new Error(AGENT_NOT_INSTALLED);
+    }
+    return path;
+  }
   const windows = process.platform === "win32";
   if (windows && provider === "antigravity")
     throw new Error("Antigravity ACP is not available on Windows");
