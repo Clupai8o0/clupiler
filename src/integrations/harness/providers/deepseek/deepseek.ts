@@ -279,7 +279,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
         // Start over only when dsh says the conversation is gone. Anything else
         // may pass, so keep the binding for a retry.
         const detail = error instanceof Error ? error.message : String(error);
-        if (!/not resumable|not found|unknown session/i.test(detail)) throw deepseekStartupError(error);
+        if (!/not resumable/i.test(detail)) throw deepseekStartupError(error);
         setup = undefined;
         acpSessionId = undefined;
       }
