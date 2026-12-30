@@ -1,0 +1,28 @@
+{
+  "short": [
+    "hello",
+    "claude-stop",
+    "codex-stop",
+    "claude-queue",
+    "codex-queue",
+    "claude-quit-b",
+    "codex-quit-b",
+    "claude-deaf",
+    "codex-deaf",
+    "compact-stop",
+    "shared-worktree-rewind",
+    "shared-worktree-merge",
+    "rewind-undo-later",
+    "mono-asks",
+    "operator-walls",
+    "needs-you",
+    "limit-resume-b",
+    "merge-back",
+    "added-agents-b"
+  ],
+  "skip": {
+    "phone-hub-android": "needs an Android emulator",
+    "phone-hub-ios": "needs an iOS simulator"
+  },
+  "known": {}
+}
