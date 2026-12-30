@@ -5,7 +5,14 @@ import { dangerReason } from "../../../../features/sessions/model/dangerousComma
 import { readOnlyCommand } from "../../../../features/sessions/model/readOnlyCommand";
 import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { report } from "../../../../platform/errors/report";
-import { ClaudeControl } from "./claudeControl";
+import { ClaudeControl, ClaudeControlTimeout } from "./claudeControl";
+import {
+  ClaudeRecovery,
+  claudeExitReason,
+  connectionStatus,
+  slowStart,
+  startTimeout,
+} from "./claudeRecovery";
 import { ClaudeJobs } from "./claudeJobs";
 import {
   claudeSettings,
@@ -87,7 +94,6 @@ import {
   sentFilesMarkdown,
   type SentFile,
   tryParseJsonRecord,
-  turnStatusFromResult,
   usageLimitFromRateLimitEvent,
   type ClaudeControlRequest,
 } from "./claudeProtocol";
@@ -180,6 +186,14 @@ export type Live = {
   alive: boolean;
   settings: ClaudeSettings;
   control: ClaudeControl;
+  /** Goes up with every process, so a late reply for a dead one is ignored. */
+  generation: number;
+  /** Resolves when the current process is reported gone. */
+  exited: Promise<void>;
+  initializing: boolean;
+  /** The chat shows that Claude is slow to start. */
+  slowStart: boolean;
+  recovery: ClaudeRecovery;
   jobs: ClaudeJobs;
   deferredReason?: string;
   providerEligible: boolean;
@@ -264,7 +278,7 @@ export function setClaudeBinaryResolver(
 }
 
 export function sendClaudeTurn(input: SendTurnInput): Promise<void> {
-  return queueClaudeTurn(input, (live) => runTurn(live, input));
+  return queueClaudeTurn(input, (live) => runTurn(live, input), input.signal);
 }
 
 export function compactClaudeContext(
@@ -296,15 +310,29 @@ export function compactClaudeContext(
 function queueClaudeTurn(
   input: HarnessSessionInput,
   operation: (live: Live) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const start = async () => {
     try {
       const { work } = await serializeSettings(input.sessionId, async () => {
         const before = liveByThread.get(input.sessionId);
-        const live = await ensureLive(input);
+        if (cancelledThreads.delete(input.sessionId) || signal?.aborted) {
+          return { work: Promise.resolve() };
+        }
+        const abort = () => {
+          void cancelClaudeTurn(input.sessionId).catch((error) =>
+            report(error, "claude.cancel"),
+          );
+        };
+        signal?.addEventListener("abort", abort, { once: true });
+        const live = await ensureLive(input).finally(() =>
+          signal?.removeEventListener("abort", abort),
+        );
         // A cancel that arrived while this turn was starting Claude must still stop the turn.
         if (
           cancelledThreads.delete(input.sessionId) ||
+          signal?.aborted ||
+          live.muteUpdates ||
           (live !== before && live.cancelled)
         ) {
           return { work: Promise.resolve() };
@@ -339,6 +367,7 @@ function queueClaudeTurn(
   void settled.then(() => {
     if (turnTails.get(input.sessionId) === settled) {
       turnTails.delete(input.sessionId);
+      cancelledThreads.delete(input.sessionId);
     }
   });
   return current;
@@ -346,7 +375,7 @@ function queueClaudeTurn(
 
 export async function steerClaudeTurn(input: SteerTurnInput): Promise<void> {
   const live = liveByThread.get(input.sessionId);
-  if (!live?.alive || !live.activeTurn)
+  if (!live?.activeTurn || live.cancelled)
     throw new TurnNotReadyError("No active turn to steer");
 
   const message = buildClaudeUserMessage({
@@ -357,7 +386,7 @@ export async function steerClaudeTurn(input: SteerTurnInput): Promise<void> {
   const content = (message.message as { content: unknown[] }).content;
   if (content.length === 0) return;
 
-  await writeJson(input.sessionId, message);
+  await live.recovery.steer(() => writeJson(input.sessionId, message));
 }
 
 export function respondClaudeApproval(
@@ -395,6 +424,14 @@ export async function cancelClaudeTurn(
     return;
   }
   live.cancelled = true;
+  if (live.initializing || !live.alive) {
+    await stopClaudeSession(sessionId);
+    return;
+  }
+  if (live.recovery.waiting) {
+    finishActiveTurn(live, { status: "interrupted" });
+    return;
+  }
   for (const [, pending] of live.approvals) pending.resolve("deny");
   live.approvals.clear();
   for (const [, pending] of live.questions)
@@ -410,14 +447,22 @@ export async function cancelClaudeTurn(
 }
 
 export async function stopClaudeSession(sessionId: string): Promise<void> {
-  cancelledThreads.delete(sessionId);
   const live = liveByThread.get(sessionId);
+  if (!live && turnTails.has(sessionId)) {
+    // The executable may still be resolving, before there is a child to stop.
+    cancelledThreads.add(sessionId);
+  } else {
+    cancelledThreads.delete(sessionId);
+  }
   liveByThread.delete(sessionId);
   remoteControlEnded(sessionId);
   if (live) {
     live.alive = false;
     live.control.close();
     live.jobs.clear();
+    // Take back "still waiting" and "carrying on" while events still get out.
+    live.recovery.cancel();
+    endSlowStart(live);
     live.muteUpdates = true;
     for (const [, pending] of live.approvals) pending.resolve("deny");
     live.approvals.clear();
@@ -493,14 +538,19 @@ function sendRemoteControl(
       ? { status: "starting" }
       : { status: "stopping", url: remoteControlUrl(sessionId) },
   );
+  const { generation } = live;
+  const current = () =>
+    liveByThread.get(sessionId) === live &&
+    live.alive &&
+    live.generation === generation;
   void live.control
     .request(remoteControlSwitch(enabled))
     .then((reply) => {
-      if (liveByThread.get(sessionId) !== live) return;
+      if (!current()) return;
       noteRemoteControlReply(sessionId, enabled, reply);
     })
     .catch((error: unknown) => {
-      if (liveByThread.get(sessionId) !== live) return;
+      if (!current()) return;
       const message =
         error instanceof Error ? error.message : String(error);
       noteRemoteControlError(sessionId, enabled, message);
@@ -558,7 +608,7 @@ export async function stopClaudeJob(
 
 export function hasClaudeLiveWork(sessionId: string): boolean {
   const live = liveByThread.get(sessionId);
-  return !!live?.alive && (live.activeTurn || live.jobs.size > 0);
+  return !!live && (live.activeTurn || (live.alive && live.jobs.size > 0));
 }
 
 export function applyClaudeSettings(
@@ -566,14 +616,30 @@ export function applyClaudeSettings(
 ): Promise<ApplySettingsResult> {
   return serializeSettings(input.sessionId, async () => {
     const live = liveByThread.get(input.sessionId);
-    if (!live?.alive) {
+    if (!live) {
       return { status: "applied" };
     }
     // A change made between sends keeps a running plan turn in plan mode;
     // the next send says again whether it plans.
     const planning =
       input.intent === undefined && live.planning && live.activeTurn;
-    return applyLiveSettings(planning ? { ...input, intent: "plan" } : input, live);
+    const next = planning ? { ...input, intent: "plan" as const } : input;
+    if (!live.alive) {
+      // Between a killed child and its replacement, which launches with these.
+      // The conversation stays in its folder and on the account that owns it;
+      // the next send still sees either change and restarts for it.
+      live.settings = {
+        ...claudeSettings(next),
+        cwd: live.settings.cwd,
+        account: live.settings.account,
+      };
+      live.settingsKey = JSON.stringify(live.settings);
+      live.runtimeMode = next.runtimeMode;
+      live.planning = next.intent === "plan";
+      live.deferredReason = undefined;
+      return { status: "applied" };
+    }
+    return applyLiveSettings(next, live);
   });
 }
 
@@ -681,7 +747,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     return spawnLive(input);
   }
   await applyLiveSettings(input, existing);
-  const live = liveByThread.get(input.sessionId)!;
+  const live = liveByThread.get(input.sessionId) ?? existing;
   live.sessionEvent = input.onEvent;
   return live;
 }
@@ -755,8 +821,8 @@ async function startClaudeProcess(
   input: HarnessSessionInput,
   path: string,
   resumeId?: string,
+  retried = false,
 ): Promise<Live> {
-  const liveRef: { current: Live | null } = { current: null };
   const claudeSessionId = resumeId ?? crypto.randomUUID();
   const retained = tasksByThread.get(input.sessionId);
   const claudeTasks =
@@ -767,15 +833,28 @@ async function startClaudeProcess(
     providerSessionId: claudeSessionId,
     tasks: claudeTasks,
   });
-  const launch = launchOptions(input, resumeId, claudeSessionId);
-
   const live: Live = {
     alive: true,
+    initializing: true,
+    slowStart: false,
+    recovery: new ClaudeRecovery(
+      (event) => live.onEvent(event),
+      () =>
+        writeJson(
+          input.sessionId,
+          buildClaudeUserMessage({ text: "Continue from where you left off." }),
+        ),
+      (error) => {
+        void writeFailed(live, error);
+      },
+    ),
     settings: claudeSettings(input),
     control: new ClaudeControl(
       () => nextControlId(live),
       (frame) => writeJson(input.sessionId, frame),
     ),
+    generation: 0,
+    exited: Promise.resolve(),
     jobs: new ClaudeJobs(
       (jobs) => watchers.get(input.sessionId)?.jobs(jobs),
       () => {
@@ -787,12 +866,6 @@ async function startClaudeProcess(
     lastCostUsd: 0,
     cwd: input.cwd,
     claudeSessionId,
-    pendingResume: resumeId
-      ? {
-          missingMessage: `No conversation found with session ID: ${claudeSessionId}`,
-          missing: false,
-        }
-      : undefined,
     providerAccountId: input.providerAccountId,
     runtimeMode: input.runtimeMode,
     planning: input.intent === "plan",
@@ -832,61 +905,176 @@ async function startClaudeProcess(
     manualCompaction: false,
     compactionConfirmed: false,
   };
-  liveRef.current = live;
+  const { sessionId } = input;
+  liveByThread.set(sessionId, live);
+  if (cancelledThreads.has(sessionId)) {
+    await stopClaudeSession(sessionId);
+    return live;
+  }
+  try {
+    await launchChild(input, path, live, resumeId);
+  } catch (error) {
+    if (live.cancelled || live.muteUpdates) return live;
+    const missing = live.pendingResume?.missing;
+    const timedOut = error instanceof ClaudeControlTimeout;
+    const died = error instanceof ClaudeExit;
+    if (missing || (!retried && (timedOut || died))) {
+      // No user message has been written. Keep the original resume target, but
+      // never reuse a fresh --session-id that the failed process may own.
+      if (missing) {
+        resumeByThread.delete(sessionId);
+        tasksByThread.delete(sessionId);
+        input.onEvent({
+          type: "status",
+          text: "The earlier conversation is no longer available, so this continues in a new one.",
+        });
+      }
+      return startClaudeProcess(input, path, missing ? undefined : resumeId, true);
+    }
+    liveByThread.delete(sessionId);
+    if (died && !missing) {
+      live.onEvent({ type: "session.ended", code: error.code });
+    }
+    throw timedOut ? new Error(startTimeout) : error;
+  }
+  return live;
+}
+
+class ClaudeExit extends Error {
+  constructor(readonly code: number | null) {
+    super(claudeExitReason(code));
+  }
+}
+
+function restartKilledChild(
+  input: HarnessSessionInput,
+  path: string,
+  live: Live,
+  exit: ClaudeExit,
+): boolean {
+  if (
+    exit.code !== 137 ||
+    !live.activeTurn ||
+    live.cancelled ||
+    live.muteUpdates ||
+    live.manualCompaction ||
+    live.pendingResume?.missing
+  ) {
+    return false;
+  }
+  const { sessionId } = input;
+  return live.recovery.restart(() =>
+    serializeSettings(sessionId, async () => {
+      if (live.cancelled || live.muteUpdates || !live.activeTurn) return;
+      try {
+        await launchChild(input, path, live, live.claudeSessionId);
+      } catch (error) {
+        if (live.cancelled || live.muteUpdates) return;
+        if (
+          error instanceof ClaudeExit &&
+          restartKilledChild(input, path, live, error)
+        ) {
+          return;
+        }
+        liveByThread.delete(sessionId);
+        const code = error instanceof ClaudeExit ? error.code : null;
+        live.onEvent({ type: "session.ended", code });
+        failClaudeTurn(
+          live,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }),
+  );
+}
+
+async function launchChild(
+  input: HarnessSessionInput,
+  path: string,
+  live: Live,
+  resumeId?: string,
+): Promise<void> {
+  const { sessionId } = input;
+  const launch = launchOptions(live.settings, resumeId, live.claudeSessionId);
+  live.pendingResume = resumeId
+    ? {
+        missingMessage: `No conversation found with session ID: ${resumeId}`,
+        missing: false,
+      }
+    : undefined;
+  live.alive = true;
+  live.initializing = true;
+  live.generation += 1;
+  live.lastCostUsd = 0;
+  let exit: ClaudeExit | undefined;
+  let spawned = false;
+  let noteExit = () => {};
+  live.exited = new Promise<void>((resolve) => {
+    noteExit = resolve;
+  });
+  // A limit the last process reported says nothing about this one.
+  live.usageLimit = null;
+  const current = () =>
+    liveByThread.get(sessionId) === live && !live.muteUpdates && !exit;
 
   watchChild(
-    input.sessionId,
+    sessionId,
     (line) => {
-      const current = liveRef.current;
-      if (!current) return;
-      if (current.held) {
-        current.held.push(() => handleLine(input.sessionId, current, line));
-        return;
+      if (!current()) return;
+      if (live.held) {
+        live.held.push(() => handleLine(sessionId, live, line));
+      } else {
+        handleLine(sessionId, live, line);
       }
-      handleLine(input.sessionId, current, line);
     },
     (code) => {
-      const current = liveRef.current;
       const ended = () => {
-        const other = liveByThread.get(input.sessionId);
-        if (other === current) {
-          liveByThread.delete(input.sessionId);
+        if (!current()) return;
+        exit = new ClaudeExit(code ?? null);
+        noteExit();
+        live.alive = false;
+        live.control.close();
+        live.jobs.clear();
+        if (live.initializing) return;
+        remoteControlEnded(sessionId);
+        if (restartKilledChild(input, path, live, exit)) {
+          // The old process cannot receive a reply. Close its requests
+          // without writing their control responses to the replacement.
+          for (const pending of live.approvals.values()) {
+            pending.resolve("cancelled");
+          }
+          for (const pending of live.questions.values()) {
+            pending.resolve("cancelled");
+          }
+          live.turnResultSeen = true;
+          return;
         }
-        // An exit that waited may find the chat already running again.
-        if (!other || other === current) {
-          remoteControlEnded(input.sessionId);
-        }
-        if (!current?.muteUpdates && !current?.pendingResume?.missing) {
-          (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
-        }
-        if (current) {
-          current.alive = false;
-          current.control.close();
-          current.jobs.clear();
-          failClaudeTurn(current, new Error("Claude Code exited"));
-        }
-        if (current) {
-          current.turnDone = null;
-          current.turnFailed = null;
-        }
+        liveByThread.delete(sessionId);
+        live.onEvent({ type: "session.ended", code });
+        failClaudeTurn(live, exit);
       };
       // The exit waits its turn too, behind the lines that came before it.
-      if (current?.held) {
-        current.held.push(ended);
+      if (live.held) {
+        live.held.push(ended);
       } else {
         ended();
       }
     },
     (line) => {
-      if (live.pendingResume && line.trim() === live.pendingResume.missingMessage) {
+      if (
+        current() &&
+        live.pendingResume &&
+        line.trim() === live.pendingResume.missingMessage
+      ) {
         live.pendingResume.missing = true;
       }
     },
   );
 
+  let warning: ReturnType<typeof setTimeout> | undefined;
   try {
     await spawnChild(
-      input.sessionId,
+      sessionId,
       path,
       buildClaudeSpawnArgs(launch),
       input.cwd,
@@ -894,48 +1082,93 @@ async function startClaudeProcess(
       "claude",
       undefined,
       undefined,
-      effortAutoFor(input.sessionId, input.ephemeral),
+      effortAutoFor(sessionId, input.ephemeral),
     );
-  } catch (error) {
-    live.alive = false;
-    live.control.close();
-    unwatchChild(input.sessionId);
-    throw error;
-  }
-
-  liveByThread.set(input.sessionId, live);
-  resumeByThread.set(input.sessionId, {
-    sessionId: claudeSessionId,
-    cwd: input.cwd,
-    providerAccountId: input.providerAccountId ?? "default",
-  });
-
-  try {
-    const initReply = await live.control.request({ subtype: "initialize" });
+    spawned = true;
+    // The bridge can deliver an early exit before spawnChild returns.
+    if (exit) throw exit;
+    if (!current()) return;
+    warning = setTimeout(() => {
+      live.slowStart = true;
+      live.onEvent(connectionStatus(slowStart));
+    }, 5000);
+    const reply = await live.control.request({ subtype: "initialize" }, 60000);
+    if (exit) throw exit;
+    if (!current()) return;
+    live.initializing = false;
     live.pendingResume = undefined;
-    startRemoteControlAfterInit(input.sessionId, live, initReply);
-    live.onEvent({
-      type: "session.providerBound",
-      providerSessionId: live.claudeSessionId,
+    resumeByThread.set(sessionId, {
+      sessionId: live.claudeSessionId,
+      cwd: input.cwd,
+      providerAccountId: input.providerAccountId ?? "default",
     });
-    live.onEvent({ type: "session.started" });
-    return live;
-  } catch (error) {
-    // Claude rejects a missing transcript before initialize, so the queued
-    // turn has not been written yet. A fresh spawn has no resume to retry.
-    if (live.pendingResume?.missing && !live.cancelled && !live.muteUpdates) {
-      // Forget stops the child and clears any cancellation queued before spawn.
-      const cancelled = cancelledThreads.has(input.sessionId);
-      await forgetClaudeSession(input.sessionId);
-      if (cancelled) cancelledThreads.add(input.sessionId);
-      input.onEvent({
-        type: "status",
-        text: "The earlier conversation is no longer available, so this continues in a new one.",
+    startRemoteControlAfterInit(sessionId, live, reply);
+    if (!live.activeTurn) {
+      live.onEvent({
+        type: "session.providerBound",
+        providerSessionId: live.claudeSessionId,
       });
-      return startClaudeProcess(input, path);
+      live.onEvent({ type: "session.started" });
     }
-    await stopClaudeSession(input.sessionId);
-    throw error;
+  } catch (error) {
+    // Writing to a dead process can fail before its exit is reported.
+    if (
+      spawned &&
+      !exit &&
+      !live.muteUpdates &&
+      !(error instanceof ClaudeControlTimeout)
+    ) {
+      await exitReported(live);
+    }
+    if (!live.muteUpdates) {
+      live.alive = false;
+      live.control.close();
+      unwatchChild(sessionId);
+      await killChild(sessionId).catch((reason) => report(reason, "claude.stop"));
+    }
+    throw exit ?? error;
+  } finally {
+    clearTimeout(warning);
+    endSlowStart(live);
+  }
+}
+
+/** Writing to a dead process fails a moment before its exit is reported. */
+function exitReported(live: Live): Promise<unknown> {
+  return Promise.race([
+    live.exited,
+    new Promise((resolve) => setTimeout(resolve, 1000)),
+  ]);
+}
+
+/** The message that carries the turn on could not be written. */
+async function writeFailed(live: Live, error: Error): Promise<void> {
+  const { generation, turnDone } = live;
+  await exitReported(live);
+  // The exit has already restarted or ended the turn, or it was stopped.
+  if (
+    !live.alive ||
+    live.generation !== generation ||
+    live.turnDone !== turnDone ||
+    !live.activeTurn ||
+    live.muteUpdates
+  ) {
+    return;
+  }
+  if (live.cancelled) {
+    finishActiveTurn(live, { status: "interrupted" });
+    return;
+  }
+  if (!live.turnFailed) {
+    live.onEvent({ type: "session.error", message: error.message });
+  }
+  failClaudeTurn(live, error);
+}
+
+function endSlowStart(live: Live): void {
+  if (live.slowStart) {
+    live.slowStart = false;
+    live.onEvent(connectionStatus(""));
   }
 }
 
@@ -965,10 +1198,17 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   live.activeTurn = true;
 
   try {
-    await writeJson(input.sessionId, message);
+    if (joiningProvider) {
+      await live.recovery.steer(() => writeJson(input.sessionId, message));
+    } else {
+      await writeJson(input.sessionId, message);
+    }
+    live.recovery.accepted = true;
     input.onAccepted?.();
     await turnPromise;
   } catch (error) {
+    // A failed write can also end the turn before we start waiting for it.
+    void turnPromise.catch(() => undefined);
     input.onEvent({
       type: "session.error",
       message: error instanceof Error ? error.message : String(error),
@@ -1028,9 +1268,12 @@ function handleLine(sessionId: string, live: Live, line: string): void {
   const control = parseControlRequest(rec);
   if (control) {
     const turn = live.turnDone;
+    const { generation } = live;
     void handleControlRequest(sessionId, live, control).catch(
       (error: unknown) => {
         if (live.muteUpdates || live.turnDone !== turn) return;
+        // The process that asked is gone, so nobody is waiting for the answer.
+        if (!live.alive || live.generation !== generation) return;
         const failure =
           error instanceof Error ? error : new Error(String(error));
         if (live.turnFailed) {
@@ -1104,12 +1347,18 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     return;
   }
   if (type === "stream_event") {
-    if (!isSubagentMessage(rec)) noteClaudeTurnStarted(live);
+    if (!isSubagentMessage(rec)) {
+      noteClaudeTurnStarted(live);
+      live.recovery.woke();
+    }
     handleStreamEvent(live, rec);
     return;
   }
   if (type === "assistant") {
-    if (!isSubagentMessage(rec)) noteClaudeTurnStarted(live);
+    if (!isSubagentMessage(rec)) {
+      noteClaudeTurnStarted(live);
+      if (live.recovery.assistant(rec)) return;
+    }
     handleAssistant(live, rec);
     return;
   }
@@ -1126,6 +1375,13 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     return;
   }
   if (type === "system") {
+    if (rec.subtype === "init" && !isSubagentMessage(rec)) {
+      live.recovery.woke();
+    }
+    if (rec.subtype === "api_retry" && !live.cancelled && !isSubagentMessage(rec)) {
+      live.recovery.retry(rec);
+      return;
+    }
     const text = statusTextFromSystem(rec);
     if (text) {
       if ((stringField(rec, "subtype") ?? "").startsWith("compact")) {
@@ -1220,6 +1476,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
   const delta = streamDeltaFromEvent(rec);
   if (delta) {
     if (subagent) return;
+    live.recovery.reconnected();
     if (delta.kind === "assistant") {
       closePendingAssistantMessage(live);
       live.emittedAssistant = joinStreamText(live.emittedAssistant, delta.text);
@@ -1237,6 +1494,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
       noteSubagentTool(live, rec, started.id, started.name, started.input);
       return;
     }
+    live.recovery.reconnected();
     const tool: InFlightTool = {
       id: started.id,
       name: started.name,
@@ -1381,6 +1639,7 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
     return;
   }
   for (const result of toolResultsFromUserMessage(rec)) {
+    live.recovery.progress();
     const tool = live.toolsById.get(result.toolUseId);
     if (!tool) continue;
     live.onEvent({
@@ -1581,6 +1840,11 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
   if (isReplayedTaskNotificationResult(rec)) {
     // A limit reported for the replay must not carry over to the real turn.
     live.usageLimit = null;
+    // It can also be what held back a continue after a dropped reply.
+    if (live.recovery.wakeEnded() && live.cancelled) {
+      // Nothing is running, so no result will come to end the turn.
+      finishActiveTurn(live, { status: "interrupted" });
+    }
     return;
   }
   // A /compact result reports the summarizer call's usage, not the rebuilt
@@ -1603,22 +1867,39 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
       ...(hasCost ? { costUsd } : {}),
     });
 
-  const result = turnStatusFromResult(rec);
+  // A replacement can report a zero-turn startup error before it exits.
+  // Initialization owns that failure, not the turn waiting for its continue.
+  if (live.initializing) return;
+  const usageLimit = live.usageLimit ?? (isUsageLimitResult(rec) ? {} : null);
+  live.usageLimit = null;
+  const queued =
+    typeof rec.queued_turn_count === "number" && rec.queued_turn_count > 0;
+  const result = live.recovery.result(
+    rec,
+    {
+      limited: !!usageLimit,
+      cancelled: live.cancelled || live.muteUpdates,
+      canContinue: !queued && !live.manualCompaction,
+    },
+    (diagnostic) => handleAssistant(live, diagnostic),
+  );
+  if (!result) {
+    live.turnResultSeen = true;
+    return;
+  }
   if (result.status === "failed" && result.error && !live.cancelled) {
     live.onEvent({ type: "session.error", message: result.error });
   }
   // A refused window can still fall back to another model, so only a turn
   // that ended in error was stopped by it.
   const turnErrored = rec.is_error === true || result.status === "failed";
-  const usageLimit = live.usageLimit ?? (isUsageLimitResult(rec) ? {} : null);
-  live.usageLimit = null;
   if (usageLimit && turnErrored && !live.cancelled) {
     live.onEvent({ type: "usage.limited", ...usageLimit });
   }
   live.turnResultSeen = true;
   // The next queued message may be the user's own.
   live.habitAppCli = undefined;
-  if (typeof rec.queued_turn_count === "number" && rec.queued_turn_count > 0) {
+  if (queued) {
     return;
   }
   finishActiveTurn(
@@ -1751,7 +2032,7 @@ async function handleControlRequest(
   const undoable = !dangerGuarded(sessionId) || guardedAllow;
   if ((live.runtimeMode === "full-access" && undoable) ||
       (toolName === "Bash" && !input.dangerouslyDisableSandbox &&
-        habitAppRead(live.habitAppCli, input.command))) {
+        !live.recovery.busy && habitAppRead(live.habitAppCli, input.command))) {
     await writeJson(
       sessionId,
       buildControlResponse(
@@ -2199,6 +2480,7 @@ function settingsKeyFor(input: HarnessSessionInput): string {
 /** Exported for tests. */
 export function __claudeTestReset(): void {
   for (const live of liveByThread.values()) {
+    live.recovery.cancel();
     live.control.close();
   }
   liveByThread.clear();

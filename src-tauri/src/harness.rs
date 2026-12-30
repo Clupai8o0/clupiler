@@ -112,6 +112,17 @@ where
     (tx, done_rx)
 }
 
+fn provider_exit_code(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Some(128 + signal);
+        }
+    }
+    status.code()
+}
+
 /// Waits until both output streams have delivered everything, or `wait` has
 /// passed. One deadline covers both, so a pipe held open delays the exit once.
 fn wait_for_output(stdout: &mpsc::Receiver<()>, stderr: &mpsc::Receiver<()>, wait: Duration) {
@@ -1267,7 +1278,7 @@ fn spawn_child(
     let wait_id = session_id;
     let wait_pid = pid;
     thread::spawn(move || {
-        let code = child.wait().ok().and_then(|status| status.code());
+        let code = child.wait().ok().and_then(provider_exit_code);
         // Deliver the last lines of both streams before the exit that follows
         // them: an agent's reason for stopping is often only on stderr.
         wait_for_output(&stdout_drained, &stderr_drained, OUTPUT_DRAIN_WAIT);
@@ -3784,6 +3795,17 @@ mod smoke_resolver_tests {
 #[cfg(unix)]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_exit_preserves_signals_and_normal_codes() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(9)), Some(137));
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(15)), Some(143));
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(1 << 8)), Some(1));
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(0)), Some(0));
+    }
+
     #[test]
     fn added_lookup_keeps_stops_and_newer_launches() {
         let host = HarnessHost::new();
