@@ -21,6 +21,8 @@ mod history;
 mod rewind;
 mod turn;
 
+pub(crate) use history::index_hides_files;
+
 #[derive(Clone)]
 pub struct CheckpointStore {
     root: PathBuf,

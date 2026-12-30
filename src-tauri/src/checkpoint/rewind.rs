@@ -151,8 +151,9 @@ impl CheckpointStore {
         let mut rollback = recovery::Rollback::new(root)?;
         let undo_id = uuid::Uuid::new_v4().to_string();
         let reference = format!("refs/monocode/rewinds/{session_id}/{undo_id}");
+        let capture = WorkspaceCapture::Checkpoint(&reference);
         let (snapshot, (current_head, shared, index_tree)) =
-            capture_workspace_checked(root, &reference, |current, tip| {
+            capture_workspace_checked(root, capture, |current, tip| {
                 let shared =
                     self.check_shared_rewind(session_id, root, boundary, current, target, tip)?;
                 // write-tree can refresh the real index. Wait until the guard passes.

@@ -5,6 +5,30 @@ use crate::checkpoint::turn::review_comparison_path;
 pub(super) enum Boundary<'a> {
     Turn(&'a RecordedTurn),
     Undo(u64),
+    Merge,
+}
+
+impl Boundary<'_> {
+    fn since(&self) -> u64 {
+        match self {
+            Self::Turn(turn) => turn.started_at.unwrap_or(0),
+            Self::Undo(time) => *time,
+            Self::Merge => 0,
+        }
+    }
+}
+
+struct OtherTurn {
+    id: String,
+    cwd: PathBuf,
+    turn: RecordedTurn,
+    same_repo: bool,
+}
+
+struct NetChange {
+    before: Option<Blob>,
+    after: Option<Blob>,
+    first_head: Option<String>,
 }
 
 pub(super) fn modified_ms(path: &Path) -> Result<u64, String> {
@@ -47,6 +71,50 @@ fn relative_to(root: &Path, cwd: &Path, path: &str) -> Option<String> {
     cwd.join(path).strip_prefix(root).ok().map(path_to_js)
 }
 
+// Merge looks back through the whole chat. A later commit may already have
+// replaced its result. Only count a commit that put this blob at this path:
+// --find-object also matches a commit that merely removed the blob.
+fn committed_since(root: &Path, path: &str, change: &NetChange, tip: &str) -> Result<bool, String> {
+    let (Some(start), Some(blob)) = (&change.first_head, &change.after) else {
+        return Ok(false);
+    };
+    if start == tip {
+        return Ok(false);
+    }
+    let raw = run_git(
+        root,
+        &[
+            "log",
+            "--format=",
+            "--raw",
+            "-z",
+            "--no-color",
+            "--no-abbrev",
+            "--no-renames",
+            "--full-history",
+            "-m",
+            &format!("--find-object={}", blob.oid),
+            "--end-of-options",
+            &format!("{start}..{tip}"),
+            "--",
+            path,
+        ],
+    )?;
+    // With renames off, each raw header is followed by exactly one path.
+    // A pathspec also matches children if this used to be a directory.
+    let mut records = raw.split(|b| *b == 0);
+    while let (Some(header), Some(name)) = (records.next(), records.next()) {
+        let mut fields = header.split(|b| *b == b' ');
+        if name == path.as_bytes()
+            && fields.nth(1) == Some(blob.mode.as_bytes())
+            && fields.nth(1) == Some(blob.oid.as_bytes())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl CheckpointStore {
     /// Refuse a restore that would overwrite a file another chat's turn changed
     /// here since the boundary, unless that change is committed, already gone,
@@ -71,16 +139,67 @@ impl CheckpointStore {
         target: &str,
         head: Option<&str>,
     ) -> Result<bool, String> {
-        // A rewind goes back to how the folder was when its turn began, so
-        // its target is also the folder's state at the boundary. A rewind
-        // never runs while another chat's turn is active, so no turn is ever
-        // still running at an undo point.
-        let (since, action, at_boundary) = match boundary {
-            Boundary::Turn(turn) => (turn.started_at.unwrap_or(0), "rewind", Some(target)),
-            Boundary::Undo(time) => (time, "undo the rewind", None),
-        };
         let root = review_comparison_path(root);
-        let repo = repository_root(&root).ok();
+        let (others, elsewhere) = self.other_turns(session, &root, &boundary)?;
+        if others.is_empty() {
+            return Ok(elsewhere);
+        }
+        if let Some(reason) = self.shared_blocker(&root, others, boundary, current, target, head)? {
+            return Err(reason);
+        }
+        Ok(true)
+    }
+
+    /// Merge stages every change in the folder, including untracked files.
+    pub(crate) fn check_shared_merge(
+        &self,
+        session: &str,
+        root: &Path,
+    ) -> Result<Option<String>, String> {
+        self.exclusive(|store| {
+            let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+            let mut active = Vec::new();
+            for (dir, _) in store.active_turns(&root, session)? {
+                let id = dir.file_name().ok_or("Missing active chat id")?;
+                active.push(id.to_string_lossy().into_owned());
+            }
+            if !active.is_empty() {
+                active.sort();
+                let ids = active.join(",");
+                return Ok(Some(format!(
+                    "Cannot merge: another chat is working in this folder right now. Wait for its turn to end. [chats:{ids}]"
+                )));
+            }
+            if !store.root.try_exists().map_err(|e| e.to_string())?
+                || run_git(&root, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty()
+            {
+                return Ok(None);
+            }
+            let boundary = Boundary::Merge;
+            let (others, _) = store.other_turns(session, &root, &boundary)?;
+            if others.is_empty() {
+                return Ok(None);
+            }
+            let (_, reason) = capture_workspace_checked(&root, WorkspaceCapture::MergePreview, |current, tip| {
+                let head = tip.ok_or("Cannot merge: could not read the worktree's HEAD.")?;
+                store.shared_blocker(&root, others, boundary, current, head, Some(head))
+            })?;
+            Ok(reason)
+        })
+    }
+
+    fn other_turns(
+        &self,
+        session: &str,
+        root: &Path,
+        boundary: &Boundary<'_>,
+    ) -> Result<(Vec<OtherTurn>, bool), String> {
+        let since = boundary.since();
+        // Only restore needs to know about sibling folders in the same repo.
+        let repo = match boundary {
+            Boundary::Merge => None,
+            _ => repository_root(root).ok(),
+        };
         let mut elsewhere = false;
         let mut others = Vec::new();
         for entry in std::fs::read_dir(&self.root).map_err(|e| e.to_string())? {
@@ -95,50 +214,74 @@ impl CheckpointStore {
                 let same_repo = repo.as_deref().is_some_and(|repo| {
                     std::fs::canonicalize(&saved.repo).is_ok_and(|theirs| theirs == repo)
                 });
-                if cwd.starts_with(&root) || root.starts_with(&cwd) {
-                    others.push((
-                        entry.file_name().to_string_lossy().into_owned(),
+                if cwd.starts_with(root) || root.starts_with(&cwd) {
+                    others.push(OtherTurn {
+                        id: entry.file_name().to_string_lossy().into_owned(),
                         cwd,
-                        saved.turn,
+                        turn: saved.turn,
                         same_repo,
-                    ));
+                    });
                 } else if same_repo {
                     elsewhere = true;
                 }
             }
         }
-        if others.is_empty() {
-            return Ok(elsewhere);
-        }
+        Ok((others, elsewhere))
+    }
 
-        // Every path the restore would change: how it is now, and how it would be.
-        let mut at_risk: BTreeMap<_, _> = tree_changes(&root, current, target, false)?
+    fn shared_blocker(
+        &self,
+        root: &Path,
+        mut others: Vec<OtherTurn>,
+        boundary: Boundary<'_>,
+        current: &str,
+        target: &str,
+        head: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let since = boundary.since();
+        // Only a rewind has a snapshot of the folder at the boundary.
+        let (action, at_boundary) = match boundary {
+            Boundary::Turn(_) => ("rewind", Some(target)),
+            Boundary::Undo(_) => ("undo the rewind", None),
+            Boundary::Merge => ("merge", None),
+        };
+        // Merge compares against HEAD, so every uncommitted path is at risk.
+        let mut at_risk: BTreeMap<_, _> = tree_changes(root, current, target, false)?
             .into_iter()
             .map(|change| (change.relative, (change.before, change.after)))
             .collect();
         // Committed work is safe: the branch keeps it whatever the folder holds.
         let mut committed = BTreeMap::new();
-        if let Some(head) = head {
-            committed = tree_changes(&root, current, head, false)?
+        if let Some(head) = head.filter(|head| *head != target) {
+            committed = tree_changes(root, current, head, false)?
                 .into_iter()
                 .map(|change| (change.relative, change.after))
                 .collect();
             at_risk.retain(|path, _| committed.contains_key(path));
         }
         if at_risk.is_empty() {
-            return Ok(true);
+            return Ok(None);
         }
 
         // What each chat did to each path over the whole period: how the path
         // was before its first change and how its last change left it. A chat
         // that moved its work away again leaves the path as it found it.
-        others.sort_by(|(a, _, x, _), (b, _, y, _)| {
-            (a, x.started_at, x.finished_at).cmp(&(b, y.started_at, y.finished_at))
+        others.sort_by(|a, b| {
+            (&a.id, a.turn.started_at, a.turn.finished_at).cmp(&(
+                &b.id,
+                b.turn.started_at,
+                b.turn.finished_at,
+            ))
         });
-        let mut theirs: BTreeMap<(String, String, usize), (Option<Blob>, Option<Blob>)> =
-            BTreeMap::new();
+        let mut theirs: BTreeMap<(String, String, usize), NetChange> = BTreeMap::new();
         let mut unknown = BTreeSet::new();
-        for (index, (id, cwd, turn, same_repo)) in others.into_iter().enumerate() {
+        for (index, other) in others.into_iter().enumerate() {
+            let OtherTurn {
+                id,
+                cwd,
+                turn,
+                same_repo,
+            } = other;
             // Turns saved by older versions carry no times, so their order is
             // unknown. Judge each of those by itself instead of joining them.
             let slot = if turn.started_at.is_some() {
@@ -167,7 +310,7 @@ impl CheckpointStore {
             let after = turn.after.as_deref().unwrap_or(current);
             // A deletion may have removed a nested chat's entire folder.
             // Its snapshots are still readable from the containing checkout.
-            let base = if cwd.is_dir() { &cwd } else { &root };
+            let base = if cwd.is_dir() { &cwd } else { root };
             let changed = match tree_changes(base, before, after, false) {
                 Ok(changed) => changed,
                 // The folder is gone and so are its snapshots (it was its own
@@ -180,15 +323,22 @@ impl CheckpointStore {
                 if !base.join(&change.relative).starts_with(&cwd) {
                     continue;
                 }
-                let Some(path) = relative_to(&root, base, &change.relative) else {
+                let Some(path) = relative_to(root, base, &change.relative) else {
                     continue;
                 };
+                if !at_risk.contains_key(&path) {
+                    continue;
+                }
                 match theirs.entry((id.clone(), path, slot)) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert((change.before, change.after));
+                        entry.insert(NetChange {
+                            before: change.before,
+                            after: change.after,
+                            first_head: turn.head.clone(),
+                        });
                     }
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        entry.get_mut().1 = change.after;
+                        entry.get_mut().after = change.after;
                     }
                 }
             }
@@ -196,7 +346,8 @@ impl CheckpointStore {
 
         let mut files = BTreeSet::new();
         let mut chats = BTreeSet::new();
-        for ((id, path, _), (before, after)) in &theirs {
+        for ((id, path, _), change) in &theirs {
+            let (before, after) = (&change.before, &change.after);
             let Some((now, wanted)) = at_risk.get(path) else {
                 continue;
             };
@@ -207,6 +358,8 @@ impl CheckpointStore {
                 || wanted == after
                 || now == before
                 || committed.get(path) == Some(after)
+                || (matches!(boundary, Boundary::Merge)
+                    && committed_since(root, path, change, target)?)
             {
                 continue;
             }
@@ -223,22 +376,10 @@ impl CheckpointStore {
                 n => format!(" and {n} more"),
             };
             let ids = chats.into_iter().collect::<Vec<_>>().join(",");
-            return Err(format!(
+            return Ok(Some(format!(
                 "Cannot {action}: files in this folder changed while another chat was working here ({first}{more}). Commit or move those changes first. [chats:{ids}]"
-            ));
+            )));
         }
-        Ok(true)
-    }
-}
-
-impl CheckpointStore {
-    /// Why merging `session`'s folder would take another chat's work with it,
-    /// or `None` when it would not. Merge stages every change in the folder.
-    pub(crate) fn check_shared_merge(
-        &self,
-        _session: &str,
-        _root: &Path,
-    ) -> Result<Option<String>, String> {
         Ok(None)
     }
 }

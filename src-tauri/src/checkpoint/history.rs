@@ -384,7 +384,7 @@ pub(super) fn seed_private_index(root: &Path, index: &Path) -> bool {
 /// (lowercase tag) or skip-worktree (`S`), or can't be read. A copied index
 /// keeps those marks, so `add -A` would record HEAD's bytes for such a file
 /// instead of what is on disk.
-pub(super) fn index_hides_files(root: &Path) -> bool {
+pub(crate) fn index_hides_files(root: &Path) -> bool {
     let Ok(listing) = run_git(root, &["ls-files", "-v", "-z"]) else {
         return true;
     };
@@ -395,13 +395,20 @@ pub(super) fn index_hides_files(root: &Path) -> bool {
 }
 
 pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
-    capture_workspace_checked(root, reference, |_, _| Ok(())).map(|(commit, ())| commit)
+    capture_workspace_checked(root, WorkspaceCapture::Checkpoint(reference), |_, _| Ok(()))
+        .map(|(commit, ())| commit)
 }
 
-/// Let rewind inspect the exact tree it would save before publishing any refs.
+pub(super) enum WorkspaceCapture<'a> {
+    Checkpoint(&'a str),
+    MergePreview,
+}
+
+/// Inspect the private index's tree before publishing a checkpoint. A merge
+/// preview returns the tree itself and never creates a commit or ref.
 pub(super) fn capture_workspace_checked<T>(
     root: &Path,
-    reference: &str,
+    capture: WorkspaceCapture<'_>,
     check: impl FnOnce(&str, Option<&str>) -> Result<T, String>,
 ) -> Result<(String, T), String> {
     if run_git(root, &["config", "--bool", "core.sparseCheckout"])
@@ -426,7 +433,13 @@ pub(super) fn capture_workspace_checked<T>(
     let head = run_git(root, &["rev-parse", "--verify", "HEAD"])
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string());
-    if head.is_some() {
+    if matches!(capture, WorkspaceCapture::MergePreview) {
+        // Preview the same add -A that merge will run. Resetting to HEAD
+        // would hide a staged addition that an ignore rule now covers.
+        if !seed_private_index(root, &index.0) {
+            return Err("Cannot merge: could not copy the worktree's Git index.".into());
+        }
+    } else if head.is_some() {
         // Starting from the repository's own index keeps Git's file stats, so
         // `add -A` hashes only changed files (about 20 ms instead of 400 ms on
         // a mid-sized repo). `--reset` still makes the entries match HEAD.
@@ -451,6 +464,9 @@ pub(super) fn capture_workspace_checked<T>(
     let tree = String::from_utf8(run(&[durable.as_slice(), &["write-tree"]].concat())?)
         .map_err(|e| e.to_string())?;
     let checked = check(tree.trim(), head.as_deref())?;
+    let WorkspaceCapture::Checkpoint(reference) = capture else {
+        return Ok((tree.trim().to_string(), checked));
+    };
     let mut commit_args = durable.to_vec();
     commit_args.extend([
         "commit-tree",

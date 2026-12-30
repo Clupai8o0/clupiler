@@ -91,6 +91,48 @@ it("blocks file and working-copy opens during cleanup, then opens a restored cha
   }
 }, 60_000);
 
+it("shows the blocking chat's title when Decide cannot merge the shared folder", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockWindows("main");
+  const shared = { branch: "mc/x", worktreeCwd: "/tmp/project-worktrees/x" };
+  const mine = { ...newSession("codex", "/tmp/project"), ...shared, mergeTarget: "main" };
+  const other = { ...newSession("codex", mine.cwd), ...shared, title: "Edit file B" };
+  mine.blocks.push({ id: "prompt", role: "user", text: "Hello" });
+  mockIPC((command) => {
+    if (command === "harness_kill") return null;
+    if (command === "git_worktree_merge_status") {
+      return { branch: shared.branch, target: "main", ahead: 0, dirty: true };
+    }
+    if (command === "git_worktree_merge_back") {
+      return { status: "blocked", removed: false, reason: `Cannot merge. [chats:${other.id}]` };
+    }
+    return new Promise(() => {});
+  }, { shouldMockEvents: true });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    const { default: App } = await import("../../../app/App");
+    const tabs = [newTab(mine.id), newTab(other.id)];
+    await act(async () => root.render(createElement(App, {
+      resumed: { sessions: [mine, other], tabs, activeTabId: tabs[0].id, projectCwd: mine.cwd },
+    })));
+    let decision!: Promise<boolean>;
+    await act(async () => {
+      decision = control.onArchive(mine.id, true, { quiet: false, keepFolder: vi.fn() });
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[data-close-unmerged-merge]")!.click();
+      await expect(decision).rejects.toThrow('Cannot merge. Working here: "Edit file B".');
+    });
+  } finally {
+    await act(async () => root.unmount());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.body.replaceChildren();
+    localStorage.clear();
+    clearMocks();
+    vi.unstubAllGlobals();
+  }
+}, 60_000);
+
 it("asks only on Decide, fails closed on a lost status and never forces a discard", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");

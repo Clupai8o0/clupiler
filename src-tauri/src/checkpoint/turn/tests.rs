@@ -9,6 +9,9 @@ mod data_loss_tests;
 #[path = "shared_rewind_tests.rs"]
 mod shared_rewind_tests;
 
+#[path = "shared_merge_tests.rs"]
+mod shared_merge_tests;
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,

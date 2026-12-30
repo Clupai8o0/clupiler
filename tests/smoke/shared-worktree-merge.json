@@ -1,0 +1,65 @@
+{
+  "name": "shared-worktree-merge",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": { "keep.txt": "keep\n" }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Workspace New worktree\"]:enabled" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:edit path=a.txt]] first chat" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote a.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-merge-work]", "timeout": 10000 },
+    { "do": "file", "path": "{{worktree}}/a.txt", "equals": "Written by fake-agent.\n" },
+
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Workspace New worktree\"]:enabled" },
+    { "do": "click", "selector": "button[aria-label=\"Workspace New worktree\"]" },
+    { "do": "waitFor", "in": "[data-workspace-picker]", "text": "Existing worktree…" },
+    { "do": "click", "text": "Existing worktree…" },
+    { "do": "waitFor", "in": "[data-existing-worktrees-submenu]", "text": "mc/" },
+    { "do": "click", "selector": "[data-existing-worktrees-submenu] button[role=\"menuitem\"]" },
+    { "do": "waitFor", "selector": "[aria-label=\"Workspace Worktree\"]" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:edit path=b.txt]] second chat" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote b.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-turn-changes-files]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[data-session-select][aria-current=\"true\"]" },
+    { "do": "press", "selector": "[data-session-select][aria-current=\"true\"]", "key": "F2" },
+    { "do": "waitFor", "selector": "[data-session-list] input:not([placeholder])" },
+    { "do": "type", "selector": "[data-session-list] input:not([placeholder])", "text": "Edit file B" },
+    { "do": "press", "selector": "[data-session-list] input:not([placeholder])", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-title-tab-active]", "text": "Edit file B" },
+
+    { "do": "click", "selector": "[data-session-list] [data-session-select]:not([aria-current])" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote a.txt" },
+    { "do": "waitFor", "in": "[data-merge-back]", "text": "Merge into main" },
+    {
+      "do": "measure",
+      "name": "shared-merge-refusal",
+      "action": { "do": "click", "text": "Merge into main" },
+      "in": "[data-merge-back]",
+      "text": "Cannot merge: files in this folder changed while another chat was working here (b.txt). Commit or move those changes first. Working here: \"Edit file B\".",
+      "timeout": 300
+    },
+    { "do": "snapshot", "name": "refusal-names-second-chat" },
+    { "do": "file", "path": "{{project}}/a.txt", "missing": true },
+    { "do": "file", "path": "{{project}}/b.txt", "missing": true },
+    { "do": "git", "cwd": "{{project}}", "args": ["branch", "--show-current"], "expect": "main" },
+    { "do": "git", "cwd": "{{project}}", "args": ["branch", "--list", "mc/*"], "expect": "mc/" },
+    { "do": "file", "path": "{{worktree}}/a.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "file", "path": "{{worktree}}/b.txt", "equals": "Written by fake-agent.\n" }
+  ]
+}

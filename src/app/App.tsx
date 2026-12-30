@@ -615,7 +615,10 @@ import {
 import { isEditTool } from "../integrations/harness/core/preview";
 import { withoutStaleEffort } from "../integrations/harness/providers/codex/accountModels";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
-import { nameRewindBlockers } from "../features/sessions/model/rewindBlocked";
+import {
+  nameBlockingChats,
+  nameRewindBlockers,
+} from "../features/sessions/model/rewindBlocked";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
   rewindNote,
@@ -6968,6 +6971,10 @@ function Workspace({
                 text: `${why.replace(/\.$/, "")}. The chat stays open.`,
               });
               flushHarnessEvents();
+              // Decide shows errors in the open Tidy panel, above the chat.
+              if (tidy && result.status === "blocked" && result.reason) {
+                throw new Error(result.reason);
+              }
               return false;
             }
           }
@@ -10760,6 +10767,15 @@ function Workspace({
         sessionDisplayTitle(session.title, session.harness),
         sessionId,
       );
+      if (result.status === "blocked" && result.reason) {
+        return {
+          ...result,
+          reason: nameBlockingChats(result.reason, (id) => {
+            const other = sessionsRef.current.find((entry) => entry.id === id);
+            return other && sessionDisplayTitle(other.title, other.harness);
+          }),
+        };
+      }
       if (result.status === "merged" || result.status === "nothing") {
         // The merge row unmounts with the worktree, so say it in the chat.
         const branch = session.branch ?? "the branch";

@@ -18,6 +18,10 @@ pub(super) fn ignored_cleanup_reason(
     checkout: &Path,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<Option<String>, String> {
+    // Both status and worktree remove overlook edits hidden by index flags.
+    if crate::checkpoint::index_hides_files(checkout) {
+        return Ok(Some("Git could not check every tracked file for local changes".into()));
+    }
     let ignored = git_stdout_env(
         checkout,
         &[

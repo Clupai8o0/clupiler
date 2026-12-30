@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nameRewindBlockers } from "./rewindBlocked";
+import { nameBlockingChats, nameRewindBlockers } from "./rewindBlocked";
 
 const refusal =
   "Cannot rewind: files in this folder changed while another chat was working here (b.txt). " +
@@ -7,6 +7,31 @@ const refusal =
 
 const titles: Record<string, string> = { s1: "Fix login", s2: "Tidy tests" };
 const titleOf = (id: string) => titles[id];
+
+describe("nameBlockingChats", () => {
+  it("names the chat blocking a merge", () => {
+    expect(nameBlockingChats("Cannot merge. [chats:s1]", titleOf)).toBe(
+      'Cannot merge. Working here: "Fix login".',
+    );
+  });
+
+  it("keeps both chats in the supplied order", () => {
+    expect(nameBlockingChats("Wait. [chats:s2,s1]", titleOf)).toBe(
+      'Wait. Working here: "Tidy tests", "Fix login".',
+    );
+  });
+
+  it("describes a chat with no known title", () => {
+    expect(nameBlockingChats("Wait. [chats:gone]", titleOf)).toBe(
+      "Wait. Working here: a chat that is no longer open.",
+    );
+  });
+
+  it("leaves a reason without a marker unchanged", () => {
+    const reason = "Resolve unmerged files before merging.";
+    expect(nameBlockingChats(reason, titleOf)).toBe(reason);
+  });
+});
 
 describe("nameRewindBlockers", () => {
   it("names the chats the checkpoint store listed, in its order", () => {

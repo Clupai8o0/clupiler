@@ -474,3 +474,28 @@ fn merge_back_keeps_ignored_private_files_but_removes_rebuildable_directories() 
         }
     }
 }
+
+#[test]
+fn merge_keeps_other_chats_edits_hidden_from_git_status() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let repo = TempRepo::new();
+        let wt = repo.add_worktree("mc/hidden", "main");
+        commit_file(&wt, "a.txt", "ready\n", "own change");
+        git_checked(&wt, &["update-index", flag, "README.md"]).unwrap();
+        let store = crate::checkpoint::CheckpointStore::for_tests(repo.dir.join("checkpoints"));
+        store.begin_test_turn("other", &wt, "one");
+        std::fs::write(wt.join("README.md"), "draft\n").unwrap();
+        store.finish_test_turn("other", &wt, "one");
+        assert!(git_out(&wt, &["status", "--porcelain"]).is_empty());
+
+        let result = merge_back_core(
+            &repo.root, &wt, "main", "merge", &[], &|| false,
+            &|root| store.check_shared_merge("mine", root), false,
+        ).unwrap();
+        assert_eq!(result.status, MergeOutcome::Merged);
+        assert!(!result.removed, "{flag}");
+        assert!(branch_exists(&repo.root, "mc/hidden"));
+        assert_eq!(std::fs::read(wt.join("README.md")).unwrap(), b"draft\n");
+        assert_eq!(std::fs::read(repo.root.join("README.md")).unwrap(), b"# Repo\n");
+    }
+}
