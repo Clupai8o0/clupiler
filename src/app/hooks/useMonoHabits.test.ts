@@ -335,6 +335,19 @@ it("asks today's policy about the Mono's folder and its projects before each run
   expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBeUndefined();
 });
 
+it("asks about the folder the Mono's chat really works in, when that is a worktree", async () => {
+  const host = makeHost("Review complete.");
+  host.sessions()[0].worktreeCwd = "/tmp/tree";
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.clientToday.mock.calls[0][0]).toEqual(
+    expect.arrayContaining(["/code/app", "/tmp/tree"]),
+  );
+  // A folder that was asked about is not "added during the check".
+  expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBeUndefined();
+});
+
 it("refuses an outside agent once the habit's project is a client project, flag or no flag", async () => {
   const host = makeHost("Should never run");
   host.sessions()[0].harness = "grok";

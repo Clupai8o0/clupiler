@@ -176,7 +176,9 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       if (stopped || !record) {
         return;
       }
-      const paths = [mono.cwd, ...record.projects];
+      // The chat's own checkout counts too: a client can own just the worktree.
+      const chatFolders = [mono.cwd, ...(mono.worktreeCwd ? [mono.worktreeCwd] : [])];
+      const paths = [...chatFolders, ...record.projects];
       let client: boolean;
       let policyError: string | undefined;
       try {
@@ -197,7 +199,7 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
         return;
       }
       // Operator uses the live roster. A folder added during the read was never checked.
-      const unchecked = [mono.cwd, ...current.projects].some((path) => !paths.includes(path));
+      const unchecked = [...chatFolders, ...current.projects].some((path) => !paths.includes(path));
       const clientOnly = client || unchecked || habit.clientOnly;
       const look = monoLook(current);
       // Legacy habits keep their existing mode; approvals go to the user below.
