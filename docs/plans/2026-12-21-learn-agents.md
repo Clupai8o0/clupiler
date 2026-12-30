@@ -160,6 +160,14 @@ small change, leave it and say so in the handback.
 - Known limit: two laptops syncing to Notion at the same moment can each create a row for a new step. Nothing is
   deleted and the oldest row wins.
 
+## Daily lessons (30 Dec 2026)
+
+- [x] An editor can schedule ordered step IDs by local date in the same save as researched links and exercises.
+- [x] Learn shows today's list and completion beside the existing weekly plan. MCP reads return the schedule.
+- [x] Invalid schedules fail before writing. Repeating a save preserves progress and skips an extra backup.
+
+See [the MCP example](../agent-access.md#plan-a-lesson-with-grokbot).
+
 ## Left out
 
 - Agents marking steps done or changing XP. Progress is Sam's.

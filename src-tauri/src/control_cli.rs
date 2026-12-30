@@ -154,10 +154,11 @@ Actions:
                   routing.settings and routing.notes explain usage priorities and reserves.
                   Each harness reports routing.state (burn, reserve, normal or unknown),
                   left, resetsAt (Unix ms) and pace when known. Accounts may show resetsAt and burn.
-  learn.status   {}  Courses, progress, cards due and this week's steps. Learn is off in client projects.
-  learn.pack.read {"pack":"slug","cards":false}  Steps and links. Set cards:true for full cards.
+  learn.status   {}  Local date, today's plan, courses, progress, cards due and this week's steps. Learn is off in client projects.
+  learn.pack.read {"pack":"slug","cards":false}  Scheduled days, steps and links. Set cards:true for full cards.
   learn.roadmap.save {"pack":{"slug":"demo","title":"Demo","units":[]},"mode":"merge"}
                   Add or update units, steps, cards and links by id. Use create for new packs only.
+                  Schedule steps with pack.days [{"date":"YYYY-MM-DD","steps":["step-id"]}]. Each date replaces that day's list.
                   Leave out notes, tutor prompts, exercise files and commands.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.

@@ -83,21 +83,21 @@ const TOOLS: [Tool; 9] = [
     Tool {
         name: "monocode_learn_status",
         action: "learn.status",
-        description: "List learning packs, progress, cards due and this week's steps.",
+        description: "Get the local date, today's scheduled steps, learning packs, progress, cards due and this week's steps.",
         required: &[],
         optional: &[],
     },
     Tool {
         name: "monocode_learn_pack_read",
         action: "learn.pack.read",
-        description: "Read a pack by slug, including steps, links and progress. Set cards to true for full cards.",
+        description: "Read a pack by slug, including scheduled days, step IDs, links and progress. Set cards to true for full cards.",
         required: &[("pack", "string")],
         optional: &[("cards", "boolean")],
     },
     Tool {
         name: "monocode_learn_roadmap_save",
         action: "learn.roadmap.save",
-        description: "Create or update a roadmap by id. Supply titles for new items. Omitted fields are kept. Up to 256 KB and 400 steps total.",
+        description: "Create or update a learning roadmap by ID. Add researched links, exercises and cards to steps. Schedule a lesson using pack.days and the local date from monocode_learn_status. Supply titles for new items. Omitted fields are kept. Up to 256 KB and 400 input steps.",
         required: &[("pack", "object")],
         optional: &[("mode", "string"), ("requestId", "string")],
     },
@@ -144,9 +144,19 @@ fn roadmap_schema() -> Value {
         "type":"object", "additionalProperties":false, "required":["id","steps"],
         "properties":{"id":id, "title":title, "steps":{"type":"array", "maxItems":400, "items":step}}
     });
+    let day = json!({
+        "type":"object", "additionalProperties":false, "required":["date","steps"],
+        "properties":{
+            "date":{"type":"string", "format":"date", "description":"Local YYYY-MM-DD."},
+            "steps":{"type":"array", "uniqueItems":true, "maxItems":40, "items":id,
+                "description":"Ordered step IDs from this pack, including newly supplied steps. [] clears this date."}
+        }
+    });
     json!({
-        "type":"object", "additionalProperties":false, "required":["slug","units"],
+        "type":"object", "additionalProperties":false, "required":["slug"],
         "properties":{"slug":slug_schema(), "title":title, "links":links,
+            "days":{"type":"array", "items":day,
+                "description":"Replace each listed date once. Other dates and progress stay unchanged."},
             "units":{"type":"array", "maxItems":60, "items":unit}}
     })
 }
@@ -455,6 +465,10 @@ mod tests {
         assert_eq!(schema["required"], json!(["pack"]));
         assert_eq!(args["mode"]["enum"], json!(["merge", "create"]));
         let pack = &args["pack"]["properties"];
+        assert_eq!(args["pack"]["required"], json!(["slug"]));
+        let day = &pack["days"]["items"];
+        assert_eq!(day["required"], json!(["date", "steps"]));
+        assert_eq!(day["properties"]["steps"]["maxItems"], 40);
         assert_eq!(pack["units"]["maxItems"], 60);
         assert_eq!(
             pack["links"]["items"]["properties"]["url"]["maxLength"],

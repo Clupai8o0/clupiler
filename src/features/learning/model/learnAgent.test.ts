@@ -138,6 +138,7 @@ it("serves status from cache with progress, due reviews and this week's steps, f
   const { call, readText, refresh, settings } = fixture(original);
   expect(await call("learn.status")).toEqual({
     folder, notion: true, hub: "Desk", xp: 17, streak: 2,
+    date: "2026-12-21", today: [],
     packs: [{ slug: "tiles", title: "Tiles", units: 1, steps: 2, stepsDone: 1, percent: 50, cardsDue: 1 }],
     thisWeek: [{ pack: "tiles", step: "s", title: "One", done: true }],
     problems: [{ file: "bad", message: "Invalid" }],
@@ -177,7 +178,7 @@ it("hides stale data and refuses writes until a folder is set", async () => {
 it("creates and refreshes, skips repeats, and backs up the second real edit", async () => {
   const { save, write, disk, snapshot, refresh } = fixture();
   expect(await save(pack, "create")).toEqual({
-    slug: "tiles", created: true, added: { units: 1, steps: 1, cards: 1 }, updated: zero, file, backup: null,
+    slug: "tiles", created: true, changed: true, added: { units: 1, steps: 1, cards: 1 }, updated: zero, file, backup: null,
   });
   expect(snapshot.packs[0].pack.units[0].steps[0].xp).toBe(10);
   expect(disk()).toBe(JSON.stringify(JSON.parse(disk()!), null, 2) + "\n");
@@ -262,4 +263,69 @@ it("stops after three conflicts and never retries other errors", async () => {
   await expect(save(patch({ minutes: 8 }))).rejects.toMatch(/changed/);
   expect(write).toHaveBeenCalledTimes(4);
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it("roundtrips saved days through pack.read and status today, and repeats without writing", async () => {
+  const { call, save, write } = fixture(original);
+  const days = [
+    { date: "2026-12-21", steps: ["b", "s", "fresh"] },
+    { date: "2026-12-22", steps: ["b"] },
+  ];
+  const input = {
+    slug: "tiles",
+    units: [{ id: "u", steps: [
+      { id: "s", minutes: 10 }, { id: "b", minutes: 20 }, { id: "fresh", title: "Fresh", minutes: 30 },
+    ] }],
+    days,
+  };
+  await save(input);
+  expect(await call("learn.pack.read", { pack: "tiles" })).toMatchObject({ days });
+  expect(await call("learn.status")).toMatchObject({
+    date: "2026-12-21",
+    today: [
+      { pack: "tiles", step: "b", title: "Two", minutes: 20, done: false },
+      { pack: "tiles", step: "s", title: "One", minutes: 10, done: true },
+      { pack: "tiles", step: "fresh", title: "Fresh", minutes: 30, done: false },
+    ],
+  });
+  await save(input);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("replaces one date, clears an emptied date and keeps omitted dates", async () => {
+  const { call, save } = fixture(original);
+  await save({ slug: "tiles", days: [
+    { date: "2026-12-21", steps: ["s"] }, { date: "2026-12-22", steps: ["b"] },
+  ] });
+  await save({ slug: "tiles", days: [{ date: "2026-12-21", steps: ["b", "s"] }] });
+  expect(await call("learn.pack.read", { pack: "tiles" })).toMatchObject({ days: [
+    { date: "2026-12-21", steps: ["b", "s"] }, { date: "2026-12-22", steps: ["b"] },
+  ] });
+  await save({ slug: "tiles", days: [{ date: "2026-12-22", steps: [] }] });
+  expect(await call("learn.pack.read", { pack: "tiles" }))
+    .toMatchObject({ days: [{ date: "2026-12-21", steps: ["b", "s"] }] });
+});
+
+it.each([
+  ["date|day", [{ date: "2026-12-21", steps: ["s"] }, { date: "2026-12-21", steps: ["b"] }]],
+  ["date|day", [{ date: "2026-02-30", steps: ["s"] }]],
+  ["date|day", [{ date: "2026-13-01", steps: ["s"] }]],
+  ["date|day", [{ date: "21-12-2026", steps: ["s"] }]],
+  ["missing|step|unknown", [{ date: "2026-12-21", steps: ["missing"] }]],
+  ["duplicate|step", [{ date: "2026-12-21", steps: ["s", "s"] }]],
+  ["extra", [{ date: "2026-12-21", steps: ["s"], extra: 1 }]],
+] as const)("rejects invalid days (%s) and writes nothing", async (field, days) => {
+  const { save, write } = fixture(original);
+  await expect(save({ slug: "tiles", days })).rejects.toThrow(new RegExp(field, "i"));
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("rejects more than 40 steps scheduled for one date and writes nothing", async () => {
+  const { save, write } = fixture();
+  const steps = Array.from({ length: 41 }, (_, index) => ({ id: `s${index}`, title: `S${index}` }));
+  await expect(save({
+    slug: "tiles", title: "Tiles", units: [{ id: "u", title: "Unit", steps }],
+    days: [{ date: "2026-12-21", steps: steps.map(step => step.id) }],
+  })).rejects.toThrow(/40/);
+  expect(write).not.toHaveBeenCalled();
 });

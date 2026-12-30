@@ -155,6 +155,7 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
         )}
       </div>
       <LearnLinks links={step.links} />
+      {!runnable && step.exercise && <p className="break-words">{step.exercise.title}</p>}
       {runnable && <Exercise key={commands} commands={commands} pack={pack} step={step} passed={passed} />}
       {complete ? (
         <button className="min-h-8 rounded-md px-2 text-xs text-content/60 hover:bg-selection hover:text-content"

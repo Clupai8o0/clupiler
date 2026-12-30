@@ -75,10 +75,13 @@ export type PackUnit = {
   steps: PackStep[];
 };
 
+export type StudyDay = { date: string; steps: string[] };
+
 export type Pack = {
   schema: 1;
   /** Folder-safe id, e.g. "js-algorithms". Must match ^[a-z0-9][a-z0-9-]{0,63}$. */
   slug: string;
+  days?: StudyDay[];
   title: string;
   links?: PackLink[];
   /** Optional tutor prompt for "Teach me". Placeholders: {pack} {unit} {step} {note} {exercise}. */
@@ -221,11 +224,13 @@ export type PathUnit = {
   total: number;
 };
 
+export type PlannedStep = { pack: LoadedPack; unit: PackUnit; step: PackStep };
+
 export type TodayPlan = {
   /** Cards to review now, due first then new ones, capped. */
   review: ReviewItem[];
-  /** The first unfinished step of the first pack with one, if any. */
-  next?: { pack: LoadedPack; unit: PackUnit; step: PackStep };
+  scheduled?: PlannedStep[];
+  next?: PlannedStep;
 };
 
 // Settings. Stored apart from settings.ts under monocode.learn.* keys.

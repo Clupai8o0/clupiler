@@ -46,6 +46,32 @@ function webUrl(value: unknown, name: string): string
   return url;
 }
 
+export function readDays(value: unknown, stepIds?: Set<string>)
+{
+  const dates = new Set<string>();
+  return list(value, "days").map(raw => {
+    const item = record(raw, "day");
+    const date = uniqueId(item.date, dates, "date");
+    const time = Date.parse(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(time) ||
+      new Date(time).toISOString().slice(0, 10) !== date) {
+      throw new Error("Use a real calendar date in YYYY-MM-DD format.");
+    }
+    const ids = new Set<string>();
+    const steps = list(item.steps, "step IDs");
+    if (steps.length > 40) {
+      throw new Error("Schedule at most 40 steps per day.");
+    }
+    for (const step of steps) {
+      const id = uniqueId(step, ids, "scheduled step");
+      if (stepIds && !stepIds.has(id)) {
+        throw new Error(`Unknown step "${id}" on ${date}. Use a step ID from this pack.`);
+      }
+    }
+    return { date, steps: [...ids] };
+  });
+}
+
 function readLinks(value: unknown): PackLink[]
 {
   const links = list(value, "links");
@@ -253,6 +279,9 @@ export function checkedPack(raw: unknown): Pack
   };
   if (value.tutor !== undefined) {
     pack.tutor = text(value.tutor, "tutor prompt");
+  }
+  if (value.days !== undefined) {
+    pack.days = readDays(value.days, stepIds);
   }
   if (value.links !== undefined) {
     pack.links = readLinks(value.links);

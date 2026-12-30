@@ -1,10 +1,11 @@
 import { joinPath, pathKey } from "../../../shared/lib/paths";
 import { cachedMachineName } from "../../connections/model/connections";
 import { notionCache, thisWeekSteps } from "../notion/sync";
+import { localDate } from "../notion/setup";
 import { matchesDatabase } from "../ui/syncStatus";
 import { exerciseRunnable } from "./exercise";
 import { loadLearnSettings } from "./learnSettings";
-import { checkedPack, packSlug } from "./packParser";
+import { checkedPack, packSlug, readDays } from "./packParser";
 import { PACK_FILE, packsSnapshot, readPackText, refreshPacks, writePack } from "./packs";
 import { packPercent, todayPlan } from "./plan";
 import { deriveProgress, loadEvents } from "./progress";
@@ -87,7 +88,7 @@ function setLinks(target: Fields, input: Fields)
 
 const cardFields = ["id", "kind", "prompt", "answer", "example", "why"];
 const stepFields = ["id", "title", "minutes", "xp", "video", "exercise", "cards", "links"];
-const packFields = ["slug", "title", "links", "units"];
+const packFields = ["slug", "title", "links", "units", "days"];
 
 function counts()
 {
@@ -205,6 +206,21 @@ export function mergeRoadmap(raw: unknown, input: unknown, stepsDone?: ReadonlyS
       }
     });
   }
+  if (change.days !== undefined) {
+    const patches = list(change.days, "days").map(day => fields(day, "day", ["date", "steps"]));
+    const existing = (pack as Pack).days ?? [];
+    const days = new Map(existing.map(day => [day.date, day]));
+    for (const day of readDays(patches)) {
+      if (day.steps.length) {
+        days.set(day.date, { ...days.get(day.date), ...day });
+      } else {
+        days.delete(day.date);
+      }
+    }
+    if (days.size || existing.length) {
+      pack.days = [...days.values()];
+    }
+  }
   checkedPack(pack);
   return { pack: pack as Pack, added, updated, changed: JSON.stringify(raw) !== JSON.stringify(pack) };
 }
@@ -254,7 +270,7 @@ async function save(input: Fields, folder: string, deps: LearnAgentDeps)
     }
     const { stepsDone } = deriveProgress(deps.events(), [], deps.now());
     const { pack, added, updated, changed } = mergeRoadmap(readRaw(expected), input.pack, stepsDone);
-    const result = { slug, created: expected === null, added, updated, file };
+    const result = { slug, created: expected === null, added, updated, file, changed };
     if (!changed) {
       return { ...result, backup: null };
     }
@@ -292,7 +308,7 @@ export async function handleLearnAction(action: string, input: Fields, deps: Lea
   const progress = deriveProgress(events, packs, now);
   const done = (slug: string, id: string) => progress.stepsDone.has(`${slug}/${id}`);
   if (action === "learn.status") {
-    const { review, next } = todayPlan(packs, progress, now, newPerDay, currentPack);
+    const { review, next, scheduled = [] } = todayPlan(packs, progress, now, newPerDay, currentPack);
     const due = new Map<string, number>();
     for (const item of review) {
       due.set(item.pack, (due.get(item.pack) ?? 0) + 1);
@@ -303,6 +319,10 @@ export async function handleLearnAction(action: string, input: Fields, deps: Lea
     return {
       folder: folder || null, notion: !!notionDatabase, hub: hub ? deps.hubName(hub) ?? hub : null,
       xp: progress.xp, streak: progress.streak, problems,
+      date: localDate(new Date(now)),
+      today: scheduled.map(({ pack: { pack }, step }) => ({
+        pack: pack.slug, step: step.id, title: step.title, minutes: step.minutes ?? null, done: done(pack.slug, step.id),
+      })),
       packs: packs.map(loaded => {
         const { slug, title, units } = loaded.pack;
         const steps = units.flatMap(unit => unit.steps);
@@ -333,7 +353,7 @@ export async function handleLearnAction(action: string, input: Fields, deps: Lea
     }
   }
   return {
-    slug, title: pack.title, links: pack.links ?? [],
+    slug, title: pack.title, links: pack.links ?? [], days: pack.days ?? [],
     units: pack.units.map(unit => ({
       id: unit.id, title: unit.title,
       steps: unit.steps.map(step => {

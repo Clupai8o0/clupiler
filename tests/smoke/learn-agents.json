@@ -58,6 +58,7 @@
           "arguments": {
             "pack": {
               "slug": "demo",
+              "days": [{ "date": "2032-02-29", "steps": ["s2", "s1"] }],
               "links": [
                 {
                   "url": "https://example.com/course",
@@ -91,6 +92,7 @@
           "arguments": {
             "pack": {
               "slug": "demo",
+              "days": [{ "date": "2032-02-29", "steps": ["s2", "s1"] }],
               "links": [
                 {
                   "url": "https://example.com/course",
@@ -125,6 +127,11 @@
             "pack": "demo"
           },
           "expect": "https://example.com/added"
+        },
+        {
+          "tool": "monocode_learn_pack_read",
+          "arguments": { "pack": "demo" },
+          "expect": "2032-02-29"
         }
       ]
     },

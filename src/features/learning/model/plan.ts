@@ -1,8 +1,10 @@
+import { localDate } from "../notion/setup";
 import { isDue } from "./schedule";
 import type {
   DerivedProgress,
   LoadedPack,
   PathUnit,
+  PlannedStep,
   ReviewItem,
   TodayPlan,
 } from "./types";
@@ -45,7 +47,7 @@ export function reviewQueue(
   return due.map(({ item }) => item).concat(fresh);
 }
 
-/** `next` comes from `currentPack` when it has an unfinished step, else the first pack that has one. */
+/** Resolve the local day's ordered steps across courses, keeping completed rows visible. */
 export function todayPlan(
   packs: readonly LoadedPack[],
   progress: DerivedProgress,
@@ -56,15 +58,40 @@ export function todayPlan(
   const review = reviewQueue(packs, progress, now, newPerDay);
   const selected = packs.find(p => p.pack.slug === currentPack);
   const ordered = selected ? [selected, ...packs.filter(p => p !== selected)] : packs;
+  const date = localDate(new Date(now));
+  const scheduled: PlannedStep[] = [];
+  let fallback: PlannedStep | undefined;
   for (const pack of ordered) {
+    const days = pack.pack.days ?? [];
+    const today = days.find(day => day.date === date);
+    let firstUnfinished: PlannedStep | undefined;
+    const byId = new Map<string, PlannedStep>();
     for (const unit of pack.pack.units) {
-      const step = unit.steps.find(s => !progress.stepsDone.has(`${pack.pack.slug}/${s.id}`));
-      if (step) {
-        return { review, next: { pack, unit, step } };
+      for (const step of unit.steps) {
+        if (today) {
+          byId.set(step.id, { pack, unit, step });
+        }
+        if (!firstUnfinished && !progress.stepsDone.has(`${pack.pack.slug}/${step.id}`)) {
+          firstUnfinished = { pack, unit, step };
+        }
+      }
+    }
+    // If the next step is reserved for later, don't skip ahead in this course.
+    const firstId = firstUnfinished?.step.id;
+    if (!fallback && firstId && !days.some(day => day.date > date && day.steps.includes(firstId))) {
+      fallback = firstUnfinished;
+    }
+    for (const id of today?.steps ?? []) {
+      const item = byId.get(id);
+      if (item) {
+        scheduled.push(item);
       }
     }
   }
-  return { review };
+  const next = scheduled.length
+    ? scheduled.find(({ pack, step }) => !progress.stepsDone.has(`${pack.pack.slug}/${step.id}`))
+    : fallback;
+  return { review, scheduled, next };
 }
 
 /**
