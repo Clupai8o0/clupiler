@@ -210,7 +210,7 @@ export type RuntimeCommand =
   /** Put a message ahead of every waiting one, steers that miss their turn
    * included. The app uses it to finish a turn that stopped for more effort. */
   | { type: "queue.first"; message: QueuedMessage }
-  /** Stop the running turn. Idle within `STOP_KILL_AFTER_MS` plus one tick. */
+  /** Stop the running turn. The agent's stop deadline bounds the wait. */
   | { type: "stop" }
   | { type: "queue.edit"; id: string; text: string; attachments?: QueuedMessage["attachments"] }
   | { type: "queue.remove"; id: string }
@@ -371,9 +371,24 @@ export type PersistedRuntime = {
   unconfirmed?: string[];
 };
 
+export type RuntimeAbilities = {
+  /** False: the agent cannot take a message mid-turn. A follow-up meant for
+   * the running turn waits in the queue, in the order sent. */
+  steer?: boolean;
+  /** "kill": the agent gives no sign an interrupt landed. Stop asks it to
+   * stop, then kills it at once instead of waiting for an ending. */
+  stop?: "kill";
+  /** How long Stop waits for the turn's own ending before killing.
+   * Default `STOP_KILL_AFTER_MS`. Ignored with `stop: "kill"`. */
+  stopKillAfterMs?: number;
+};
+
 export type RuntimeDeps = {
   sessionId: string;
   port: TurnPort;
+  /** What this chat's agent can do. Left out: it can steer, and Stop waits
+   * `STOP_KILL_AFTER_MS` for the turn's own ending before killing. */
+  abilities?: RuntimeAbilities;
   /** Provider events for the transcript (already filtered to the live turn). */
   onEvent?: (event: HarnessEvent) => void;
   /** Called synchronously after each change with the persisted fields. */
@@ -404,12 +419,12 @@ export interface SessionRuntime {
   /** Listener runs synchronously after each change. Returns unsubscribe. */
   subscribe(listener: (snapshot: RuntimeSnapshot) => void): () => void;
   dispatch(command: RuntimeCommand): RuntimeReceipt;
-  /** Settles once the child a stop fallback killed is gone and no steer is
+  /** Settles once the child Stop killed is gone and no steer is
    * waiting for its answer (at once when neither is pending); rejects when
    * that kill failed. */
   stopped(): Promise<void>;
   /** Stop listening to the port; a running turn is cancelled, and its child
-   * killed if it has not ended `STOP_KILL_AFTER_MS` later. Later dispatches
+   * killed if it has not ended by the stop deadline. Later dispatches
    * are refused with `disposed`. */
   dispose(): Promise<void>;
 }

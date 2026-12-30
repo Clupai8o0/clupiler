@@ -99,11 +99,10 @@ export async function updateClaudeSettings(
 }
 
 export function launchOptions(
-  input: HarnessSessionInput,
+  settings: ClaudeSettings,
   resume: string | undefined,
   sessionId: string,
 ) {
-  const settings = claudeSettings(input);
   return {
     model: settings.model,
     effort: settings.effort,

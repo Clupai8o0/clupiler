@@ -226,7 +226,13 @@ const emit = createWire(async (frame) => {
     return;
   }
   if (frame.type === "user") {
-    queue.push({ prompt: userText(frame.message?.content) });
+    // A resumed Claude is given messages again in case it never saw them. This
+    // one saved them before it was killed, so like Claude it leaves them be.
+    const content = frame.message?.content;
+    const again = Array.isArray(content)
+      ? content.findIndex((block) => block.text?.startsWith("The messages below may not have reached you."))
+      : -1;
+    queue.push({ prompt: userText(again < 0 ? content : content.slice(0, again)) });
     pump();
     return;
   }
@@ -488,6 +494,13 @@ async function run(turn) {
           args.includes("--dangerously-skip-permissions"),
         say,
         peerSend,
+        cutOff: (kind) => {
+          if (kind === "killed") {
+            transcript.save({ user: turn.prompt, assistant: turn.text, status: "interrupted", model, effort });
+            process.kill(process.pid, "SIGKILL");
+          }
+          return "dropped";
+        },
         hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
         long: (secs) => say("", 0, secs),
         shell: async (secs) => {
@@ -607,6 +620,26 @@ async function run(turn) {
     status = signal.aborted ? "interrupted" : "failed";
     error = caught.message;
   }
+  // As Claude Code 2.1 reports it: subtype "success" with an error flag.
+  const dropped = status === "dropped";
+  if (dropped) {
+    status = "completed";
+    turn.text = "API Error: Connection lost mid-response. The response above may be incomplete.";
+    emit({
+      type: "assistant",
+      session_id,
+      parent_tool_use_id: null,
+      is_api_error_message: true,
+      error: "server_error",
+      api_error: "connection_failed",
+      message: {
+        id: uniqueId("message"),
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text: turn.text }],
+      },
+    });
+  }
   const limited = status === "limit";
   if (limited) {
     emit({
@@ -635,7 +668,8 @@ async function run(turn) {
     type: "result",
     session_id,
     subtype: status === "completed" ? "success" : "error_during_execution",
-    is_error: status !== "completed",
+    is_error: dropped || status !== "completed",
+    ...(dropped ? { terminal_reason: "api_error" } : {}),
     result: limited ? error : turn.text,
     num_turns: 1,
     queued_turn_count: queue.filter((queued) => !queued.origin).length,
