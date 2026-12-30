@@ -157,6 +157,29 @@ describe("host orchestration", () => {
     expect(f.engine.control.orchestrator.run(lead)).toBeFalsy();
   });
 
+  it.each([
+    ["an empty place", [null]],
+    ["a task with no id or chat", [{ title: "half a task", status: "running" }]],
+  ])("sets aside a run file with the right header and tasks it cannot read: %s", async (_name, tasks) => {
+    const f = await orchestrationFixture();
+    cleanups.push(() => f.close());
+    const lead = f.create(true);
+    f.send(lead, "[[fake:hang]] coordinate");
+    await f.running(lead);
+    const folder = join(f.directory, "orchestration");
+    const path = join(folder, `${lead}.json`);
+    const broken = JSON.stringify({ version: 2, leadId: lead, cwd: f.directory, tasks });
+    await f.restart(() => writeFileSync(path, broken));
+    const kept = readdirSync(folder).filter((name) => name.startsWith(`${lead}.json.damaged-`));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(join(folder, kept[0]), "utf8")).toBe(broken);
+    expect(existsSync(path)).toBe(false);
+    expect(f.engine.control.orchestrator.run(lead)).toBeFalsy();
+    // The chat is not stuck: the next message runs.
+    f.send(lead, "[[fake:hang]] again");
+    await f.running(lead);
+  });
+
   it("leaves a run file it cannot open in place, and never starts a new run over it", async () => {
     const f = await orchestrationFixture();
     cleanups.push(() => f.close());

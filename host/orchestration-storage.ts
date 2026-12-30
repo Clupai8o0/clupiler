@@ -116,10 +116,18 @@ export function orchestrationStorage(directory: string, cliPath?: string): Stora
         if (!(error instanceof SyntaxError)) throw error;
         return setAside(id, path);
       }
-      if (!run || (run.version !== 1 && run.version !== 2) || run.leadId !== id || !Array.isArray(run.tasks)) {
+      if (!run || (run.version !== 1 && run.version !== 2) || run.leadId !== id || !Array.isArray(run.tasks)
+        || !run.tasks.every((task) => typeof task?.id === "string" && typeof task.sessionId === "string" && typeof task.status === "string")) {
         return setAside(id, path);
       }
-      return normalizeOrchestrationRun(run);
+      let normal: OrchestrationRun;
+      try {
+        normal = normalizeOrchestrationRun(run);
+      } catch {
+        // The bytes were read: what they hold is not a run, so waiting will not help.
+        return setAside(id, path);
+      }
+      return normal;
     },
     async enable() {
       if (!cliPath) {
