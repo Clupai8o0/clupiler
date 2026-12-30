@@ -12,6 +12,7 @@ import {
   isInFlightSession,
   markTurnInterrupted,
   quitWhileBusyMessage,
+  updateWhileBusyMessage,
   shouldWriteInFlightSnapshot,
   workspaceFromResumed,
 } from "./inFlight";
@@ -208,6 +209,17 @@ describe("quitWhileBusyMessage", () => {
   it("mentions resume on reopen", () => {
     expect(quitWhileBusyMessage(1)).toContain("1 chat is still running");
     expect(quitWhileBusyMessage(3)).toContain("3 chats are still running");
+  });
+});
+
+describe("updateWhileBusyMessage", () => {
+  it("counts the chats and says they resume", () => {
+    expect(updateWhileBusyMessage(1)).toBe(
+      "1 chat is still running, counting background work. Update and restart anyway? Its work stops now, and the chat resumes when Clupiler reopens.",
+    );
+    expect(updateWhileBusyMessage(3)).toBe(
+      "3 chats are still running, counting background work. Update and restart anyway? Their work stops now, and the chats resume when Clupiler reopens.",
+    );
   });
 });
 
