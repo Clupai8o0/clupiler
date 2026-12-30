@@ -158,9 +158,11 @@ describe("host orchestration", () => {
   });
 
   it.each([
-    ["an empty place", [null]],
-    ["a task with no id or chat", [{ title: "half a task", status: "running" }]],
-  ])("sets aside a run file with the right header and tasks it cannot read: %s", async (_name, tasks) => {
+    ["an empty place", () => [null]],
+    ["a task with no id or chat", () => [{ title: "half a task", status: "running" }]],
+    ["a task whose dependencies are not a list", (task: object) => [{ ...task, dependsOn: null }]],
+    ["a task whose files are not a list", (task: object) => [{ ...task, files: "a.txt" }]],
+  ])("sets aside a run file with the right header and tasks it cannot read: %s", async (_name, damage) => {
     const f = await orchestrationFixture();
     cleanups.push(() => f.close());
     const lead = f.create(true);
@@ -168,8 +170,15 @@ describe("host orchestration", () => {
     await f.running(lead);
     const folder = join(f.directory, "orchestration");
     const path = join(folder, `${lead}.json`);
-    const broken = JSON.stringify({ version: 2, leadId: lead, cwd: f.directory, tasks });
-    await f.restart(() => writeFileSync(path, broken));
+    await f.call(lead, "delegate", { title: "long", harness: "claude", model: "claude:sonnet-5", files: ["long.txt"], prompt: "[[fake:hang]]" });
+    await vi.waitFor(() => expect(f.engine.control.orchestrator.run(lead)?.tasks[0].workspace).toBeDefined());
+    let broken = "";
+    await f.restart(() => {
+      // A real saved run, damaged in one place only.
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      broken = JSON.stringify({ ...saved, tasks: damage(saved.tasks[0]) });
+      writeFileSync(path, broken);
+    });
     const kept = readdirSync(folder).filter((name) => name.startsWith(`${lead}.json.damaged-`));
     expect(kept).toHaveLength(1);
     expect(readFileSync(join(folder, kept[0]), "utf8")).toBe(broken);

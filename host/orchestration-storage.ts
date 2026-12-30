@@ -63,6 +63,48 @@ export async function resolveScopes(cwd: string, files: string[]): Promise<strin
   }));
 }
 
+const text = (value: unknown): value is string => typeof value === "string";
+const texts = (value: unknown) => Array.isArray(value) && value.every(text);
+const record = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+const maybe = (value: unknown, check: (value: unknown) => boolean) => value === undefined || check(value);
+const workspace = (value: unknown) =>
+  record(value) && text(value.id) && text(value.projectCwd) && text(value.checkoutCwd);
+
+function isTask(value: unknown): boolean {
+  return record(value)
+    && [value.id, value.sessionId, value.title, value.harness, value.model, value.prompt, value.result, value.status].every(text)
+    && [value.files, value.scopes, value.dependsOn].every(texts)
+    && typeof value.accepted === "boolean"
+    && maybe(value.delivered, (v) => typeof v === "boolean")
+    && maybe(value.touchedFiles, texts) && maybe(value.writeScopes, texts)
+    && maybe(value.workspace, workspace);
+}
+
+function isDispatch(value: unknown): boolean {
+  return record(value)
+    && [value.id, value.taskId, value.sessionId, value.state, value.stage].every(text)
+    && workspace(value.workspace);
+}
+
+/**
+ * The fields the engine reads without checking them. A file that parses but
+ * fails here is not a run: loading it would only fail later, half way through.
+ */
+function isRun(value: unknown, id: string): value is OrchestrationRun {
+  return record(value)
+    && (value.version === 1 || value.version === 2)
+    && value.leadId === id
+    && text(value.cwd) && text(value.cli)
+    && ["active", "paused", "stopped", "finished"].includes(value.status as string)
+    && texts(value.allowedHarnesses)
+    && typeof value.maxWorkers === "number" && typeof value.continuations === "number"
+    && record(value.requests)
+    && Array.isArray(value.tasks) && value.tasks.every(isTask)
+    && maybe(value.dispatches, (v) => Array.isArray(v) && v.every(isDispatch))
+    && maybe(value.workspace, workspace);
+}
+
 export class DamagedRunFile extends Error {
   readonly keptAs: string;
 
@@ -109,15 +151,14 @@ export function orchestrationStorage(directory: string, cliPath?: string): Stora
         }
         throw error;
       }
-      let run: OrchestrationRun;
+      let run: unknown;
       try {
         run = JSON.parse(raw);
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         return setAside(id, path);
       }
-      if (!run || (run.version !== 1 && run.version !== 2) || run.leadId !== id || !Array.isArray(run.tasks)
-        || !run.tasks.every((task) => typeof task?.id === "string" && typeof task.sessionId === "string" && typeof task.status === "string")) {
+      if (!isRun(run, id)) {
         return setAside(id, path);
       }
       let normal: OrchestrationRun;
