@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
+import { setTimeout as delay } from "node:timers/promises";
+import { Orchestrator, type ControlOutcome, type OrchestrationHost, type Storage } from "../src/features/orchestration/model/orchestration";
 import { everyHarness, type HarnessId } from "../src/features/sessions/model/session";
 import { modelsFor } from "../src/features/sessions/model/models";
 import { setHarnessAvailability } from "../src/integrations/harness/core/availabilityState";
@@ -12,7 +13,7 @@ import { ControlGrants } from "./control-grants";
 import type { ControlCall } from "./control-server";
 import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
 import { operatorProject, operatorProjectClientSync, operatorReach, operatorVerifyCommand, withCanonicalPathsSync, type OperatorPolicy } from "../src/features/agent-app/model/operatorPolicy";
-import { orchestrationStorage } from "./orchestration-storage";
+import { DamagedRunFile, orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
 import { accountEnv, listAccounts } from "./accounts";
@@ -251,6 +252,8 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   }
 }
 
+class BusyRunWorker extends Error {}
+
 export class EngineControl {
   /** A client project's work goes to the agents in CLIENT_HARNESSES only, whoever started the chat. */
   checkClientHarness(harness: HarnessId, project: string, checkout: string) {
@@ -283,12 +286,30 @@ export class EngineControl {
   stopping = false;
   private available: RemoteProvider[];
   private transitions = new Set<Promise<void>>();
+  private readonly unloaded = new Set<string>();
+  private readonly storage: Storage;
+  private readonly hydrating = new Set<string>();
 
   constructor(private readonly engine: HostEngine, readonly options: EngineControlOptions, providers: RemoteProvider[]) {
     this.available = options.availableProviders ?? providers;
     this.refreshAvailability();
     this.policy = new HostOperatorPolicy(options.operatorPolicyPath);
-    this.orchestrator = new Orchestrator(orchestrationStorage(engine.store.directory, options.cliPath));
+    this.storage = orchestrationStorage(engine.store.directory, options.cliPath);
+    this.orchestrator = new Orchestrator({
+      ...this.storage,
+      load: async (id) => {
+        const run = await this.storage.load(id);
+        // A worker may have started a new turn since boot. Recovery would stop it.
+        if (this.unloaded.has(id) && run?.tasks.some(task =>
+          (task.status === "running" || task.status === "cancelling") && engine.session(task.sessionId)?.status === "running")) {
+          throw new BusyRunWorker(`Clupiler could not open this chat's saved run "${id}.json" because a worker is busy. Nothing was changed. Wait for the worker to finish before retrying.`);
+        }
+        return run;
+      },
+      // loadRun awaits the recovery write itself. A normal failed commit would
+      // pause even a finished run and leave the failed write queued for shutdown.
+      save: (run) => this.hydrating.has(run.leadId) ? Promise.resolve() : this.storage.save(run),
+    });
     this.orchestrator.bind(new EngineOrchestrationHost(engine, this));
     this.grants = new ControlGrants((id, namespace, action) => {
       const session = engine.session(id);
@@ -318,13 +339,62 @@ export class EngineControl {
     });
     this.ready = Promise.resolve().then(async () => {
       for (const value of engine.store.sessions()) {
-        if (!value.session.orchestrationLeadId) {
-          await this.orchestrator.hydrate(value.session.id);
+        const { id, orchestrationLeadId } = value.session;
+        if (!orchestrationLeadId && !(await this.loadRun(id))) {
+          this.unloaded.add(id);
+          await this.runLoadNotice(id,
+            `Clupiler could not open this chat's saved run "${id}.json". It left the file in place and will try again with your next message.`);
         }
       }
     });
     // Startup callers await ready; retain a rejection handler until they do.
     void this.ready.catch((error) => console.error("Could not load background orchestration:", error));
+  }
+
+  private async runLoadNotice(id: string, text: string): Promise<void> {
+    // After a rename there is no original file to prompt a notice on restart.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return this.engine.addRunLoadNotice(id, text);
+      } catch (error) {
+        if (attempt === 3) {
+          console.error(`Could not save an error notice for ${id}:`, error);
+          return;
+        }
+        await delay(100);
+      }
+    }
+  }
+
+  /** Only a run we could neither load nor set aside must block a new turn. */
+  private async loadRun(id: string): Promise<boolean> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        this.hydrating.add(id);
+        try {
+          await this.orchestrator.hydrate(id);
+        } finally {
+          this.hydrating.delete(id);
+        }
+        // hydrate already has the normalized run if only this write failed.
+        const recovered = this.orchestrator.run(id);
+        if (recovered) await this.storage.save(recovered);
+        return true;
+      } catch (error) {
+        if (error instanceof DamagedRunFile) {
+          console.error(error.message);
+          const next = this.unloaded.has(id) ? "" : " Send a message to start a new run.";
+          await this.runLoadNotice(id,
+            `Clupiler could not read this chat's saved run, so it kept the file as "${error.keptAs}" and left the run out. The chat and any worker checkouts are untouched.${next}`);
+          return true;
+        }
+        if (attempt === 3) {
+          if (error instanceof BusyRunWorker && this.unloaded.has(id)) throw error;
+          return false;
+        }
+        await delay(100);
+      }
+    }
   }
 
   /** Set by the server: runs model discovery, which fills modelsFor. */
@@ -357,8 +427,24 @@ export class EngineControl {
       !operatorReach(policy, from, to) && !operatorReach(policy, canonicalPath(from), canonicalPath(to));
   }
 
-  async beforeTurn(id: string, text: string | null, ownerSend = false): Promise<string> {
+  async beforeTurn(id: string, text: string | null, ownerSend = false, turn?: { cancelled: boolean }): Promise<string> {
     await this.ready;
+    if (!this.stopping && this.unloaded.has(id)) {
+      if (this.startingLeads.has(id)) throw new Error("This chat's saved run is still loading. Nothing was changed.");
+      // Keep hydrate's stop of the old lead from cancelling this turn.
+      this.startingLeads.add(id);
+      try {
+        if (!(await this.loadRun(id))) {
+          throw new Error(`Clupiler could not open this chat's saved run "${id}.json". Nothing was changed.`);
+        }
+        this.unloaded.delete(id);
+        if (turn?.cancelled || this.engine.session(id)?.archived) {
+          throw new Error("Turn stopped before provider startup");
+        }
+      } finally {
+        this.startingLeads.delete(id);
+      }
+    }
     if (this.stopping) {
       throw new Error("Host is stopping");
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Storage, OrchestrationRun } from "../src/features/orchestration/model/orchestration";
 import { normalizeOrchestrationRun } from "../src/features/orchestration/model/orchestrationState";
@@ -63,22 +63,61 @@ export async function resolveScopes(cwd: string, files: string[]): Promise<strin
   }));
 }
 
+export class DamagedRunFile extends Error {
+  readonly keptAs: string;
+
+  constructor(readonly leadId: string, readonly keptAt: string) {
+    super(`Damaged run for ${leadId} kept at ${keptAt}`);
+    this.keptAs = basename(keptAt);
+  }
+}
+
+async function setAside(id: string, path: string): Promise<never> {
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const base = `${path}.damaged-${stamp}`;
+  let keptAt = base;
+  // Reserve the name first: rename alone would replace an earlier damaged file.
+  for (;;) {
+    try {
+      await writeFile(keptAt, "", { flag: "wx", mode: 0o600 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      keptAt = `${base}-${randomUUID().slice(0, 8)}`;
+    }
+  }
+  try {
+    await rename(path, keptAt);
+  } catch (error) {
+    await rm(keptAt, { force: true }); // Only the empty reservation.
+    throw error;
+  }
+  throw new DamagedRunFile(id, keptAt);
+}
+
 export function orchestrationStorage(directory: string, cliPath?: string): Storage {
   return {
     save: (run) => atomicPrivateWrite(join(directory, "orchestration", `${safeId(run.leadId)}.json`), `${JSON.stringify(run)}\n`),
     async load(id) {
+      const path = resolve(directory, "orchestration", `${safeId(id)}.json`);
       let raw: string;
       try {
-        raw = await readFile(join(directory, "orchestration", `${safeId(id)}.json`), "utf8");
+        raw = await readFile(path, "utf8");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           return null;
         }
         throw error;
       }
-      const run = JSON.parse(raw) as OrchestrationRun;
+      let run: OrchestrationRun;
+      try {
+        run = JSON.parse(raw);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        return setAside(id, path);
+      }
       if (!run || (run.version !== 1 && run.version !== 2) || run.leadId !== id || !Array.isArray(run.tasks)) {
-        throw new Error("Unsupported orchestration history");
+        return setAside(id, path);
       }
       return normalizeOrchestrationRun(run);
     },
