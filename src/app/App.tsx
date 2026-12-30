@@ -836,6 +836,7 @@ import {
 } from "../features/sessions/model/usageLimit";
 import {
   ARMED_RESUMES_KEY,
+  ARMED_RESUME_HEAD_START_MS,
   ARMED_RESUME_RETRY_MS,
   armedChatGone,
   dueArmedResumes,
@@ -12471,13 +12472,9 @@ function Workspace({
             if (recovered && stillLimited() && !openSessionIds(tabsRef.current).has(sessionId)) {
               armedResumes.forget(sessionId);
               updateSessionState(sessionsRef, setSessions, (prev) => prev.filter((s) => s.id !== sessionId));
-            } else {
-              // An open copy stops waiting too, or it would be saved still
-              // armed and send a second continue after a restart.
-              updateSessionState(sessionsRef, setSessions, (prev) => prev.map((entry) =>
-                entry.id === sessionId && !entry.busy && entry.usageLimit === session.usageLimit
-                  ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
             }
+            // An open copy is left exactly as it is. Changing it would save
+            // this stale copy over the continued chat.
             return false;
           }
         }
@@ -13077,7 +13074,10 @@ function Workspace({
     if (Object.keys(armed).length && getCurrentWindow().label === "main") {
       const loaded = new Set(sessions.map((session) => session.id));
       for (const id of loadingResumes.current) loaded.add(id);
-      for (const id of dueArmedResumes(armed, loaded, now)) {
+      // A window that has the chat loaded continues it there, in view. Its
+      // head start keeps this one from loading the chat unseen at the same moment.
+      const recoverAt = now - ARMED_RESUME_HEAD_START_MS;
+      for (const id of dueArmedResumes(armed, loaded, recoverAt)) {
         loaded.add(id);
         loadingResumes.current.add(id);
         // A different window may have armed the chat after we cached it.
@@ -13098,7 +13098,7 @@ function Workspace({
           else if (chat.usageLimit?.resumeAtReset) recoveredLimits.current.add(chat.usageLimit);
         });
       }
-      nextCheck = nextArmedCheck(armed, loaded, now) ?? nextCheck;
+      nextCheck = nextArmedCheck(armed, loaded, recoverAt) ?? nextCheck;
     }
     for (const session of sessions) {
       const limit = session.usageLimit;

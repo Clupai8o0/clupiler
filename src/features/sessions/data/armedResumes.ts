@@ -28,14 +28,12 @@ export function createArmedResumeStore() {
   }
 
   let local = read();
-  function write(shared: ArmedResumes): boolean {
+  function write(shared: ArmedResumes) {
     try {
       localStorage.setItem(ARMED_RESUMES_KEY, JSON.stringify(shared));
-      return true;
     } catch (error) {
       available = false;
       report(error, "usageLimitResume.save");
-      return false;
     }
   }
 
@@ -91,8 +89,10 @@ export function createArmedResumeStore() {
         const shared = { ...read() };
         if (available && shared[id] !== at) return false;
         delete shared[id];
-        // Left on the shared list, another window could take this reset too.
-        return !available || write(shared);
+        // A failed write still lets this window continue its own chat. Refusing
+        // would leave it waiting with nothing to wake it.
+        if (available) write(shared);
+        return true;
       });
     },
   };

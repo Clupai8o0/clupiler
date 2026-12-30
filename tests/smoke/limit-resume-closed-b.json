@@ -1,0 +1,76 @@
+{
+  "name": "limit-resume-closed-b",
+  "timeoutMs": 300000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "selector": "[data-title-tab-strip]",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-title-tab]:not([data-title-tab-active])",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "text": "Resuming at reset",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened-chat-not-open"
+    },
+    {
+      "do": "wait",
+      "ms": 90000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-title-tab]:not([data-title-tab-active])",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "[data-session-list] [data-session-select]:not([aria-current])"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: Continue from where you left off",
+      "timeout": 60000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-reset",
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-usage-limit]",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-needs=\"held\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-needs=\"limit\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-continued-with-no-tab-open"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

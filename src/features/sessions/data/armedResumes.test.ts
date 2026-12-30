@@ -62,14 +62,13 @@ describe("the shared list of chats set to resume at reset", () => {
     await Promise.resolve();
     expect(shared()).toEqual({});
     expect(await b.take("c", 500, always)).toBe(false);
-    // Its copy is then disarmed, so nothing is listed after a restart either.
-    b.sync([disarmed("c", 500)]);
-    await Promise.resolve();
-    expect(createArmedResumeStore().sync([disarmed("c", 500)])).toEqual({});
+    // However often its timer asks again.
+    b.sync([armed("c", 500)]);
+    expect(await b.take("c", 500, always)).toBe(false);
     expect(shared()).toEqual({});
   });
 
-  it("refuses a reset it could not take off the shared list", async () => {
+  it("still continues its own chat when the shared list cannot be written", async () => {
     const a = createArmedResumeStore();
     a.sync([armed("c", 500)]);
     await Promise.resolve();
@@ -81,8 +80,8 @@ describe("the shared list of chats set to resume at reset", () => {
         throw new Error("storage is full");
       },
     });
-    // Another window could still take the same reset, so this one must not.
-    expect(await a.take("c", 500, always)).toBe(false);
+    // Refusing would leave the chat waiting with nothing to wake it.
+    expect(await a.take("c", 500, always)).toBe(true);
     expect(JSON.parse(real.getItem(ARMED_RESUMES_KEY) ?? "{}")).toEqual({ c: 500 });
   });
 

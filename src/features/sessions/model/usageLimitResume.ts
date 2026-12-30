@@ -4,6 +4,9 @@ import { USAGE_LIMIT_RESUME_GRACE_MS } from "./usageLimit";
 /** Chat id → epoch ms of its limit reset, for chats set to resume then. */
 export type ArmedResumes = Readonly<Record<string, number>>;
 export const ARMED_RESUMES_KEY = "monocode.usageLimitResume.v1";
+/** How long the main window waits, past the grace, before it loads an armed
+ * chat itself: a window that already has the chat loaded goes first. */
+export const ARMED_RESUME_HEAD_START_MS = 10_000;
 /** How long to wait before loading an armed chat again after a failed read. */
 export const ARMED_RESUME_RETRY_MS = 60_000;
 
