@@ -142,6 +142,7 @@
       { "do": "type", "selector": "form[aria-label=\"Add your own command\"] input:not([placeholder])", "text": "FAKE_AGENT_SCENARIO" },
       { "do": "click", "selector": "form[aria-label=\"Add your own command\"] button[type=\"submit\"]" },
       { "do": "waitFor", "in": "[aria-label=\"Approve {{agent.label}}\"]", "text": "/tests/fake-agent/bin/fake-any" },
+      { "do": "waitFor", "selector": "[aria-label=\"Approve {{agent.label}}\"] button:first-child:not([disabled])", "timeout": 10000 },
       { "do": "click", "selector": "[aria-label=\"Approve {{agent.label}}\"] button" },
       { "do": "waitFor", "selector": "button[aria-label=\"Remove {{agent.label}}\"]", "timeout": 30000 },
       { "do": "waitFor", "text": " models · ", "timeout": 30000 },
