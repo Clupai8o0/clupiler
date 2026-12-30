@@ -161,6 +161,8 @@ function makeHost(reply: string, approve?: { wait: Promise<void> }) {
       return { status: "completed" as const, text: reply };
     }),
     remove: vi.fn(async () => {}),
+    // Today's policy: none of the Mono's folders is a client project.
+    clientToday: vi.fn(async (_paths: string[]) => false),
     post: vi.fn(),
     // Like the app: the request is relayed, so later polls skip it.
     askApproval: vi.fn(
@@ -303,6 +305,93 @@ it("refuses to send a client habit after the Mono switches to an outside provide
   await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
   expect(host.run).not.toHaveBeenCalled();
   expect(stored[0].lastError).toContain("requires Claude Code, Codex or Antigravity");
+});
+
+/** A habit saved before its folder was marked as a client's: no flag on it. */
+function unflaggedHabit(): Habit {
+  return {
+    id: "old",
+    name: "Review",
+    instructions: "Review changes",
+    schedule: { scheduleKind: "daily", time: "09:00", minute: 0, dayOfWeek: 1 },
+    enabled: true,
+    createdAt: 0,
+    nextRunAt: Date.now() - 60_000,
+    runtimeMode: "supervised",
+  };
+}
+
+it("asks today's policy about the Mono's folder and its projects before each run", async () => {
+  const host = makeHost("Review complete.");
+  host.sessions()[0].cwd = "/data/monos/a";
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.clientToday).toHaveBeenCalledTimes(1);
+  expect(host.clientToday.mock.calls[0][0]).toEqual(
+    expect.arrayContaining(["/data/monos/a", "/code/app"]),
+  );
+  // Not a client project today: the run carries no client limit.
+  expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBeUndefined();
+});
+
+it("refuses an outside agent once the habit's project is a client project, flag or no flag", async () => {
+  const host = makeHost("Should never run");
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockResolvedValue(true);
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].lastOutcome).toBe("failed");
+  expect(stored[0].lastError).toContain("requires Claude Code, Codex or Antigravity");
+  // The check reads the rule; it never writes it onto the habit.
+  expect(stored[0].clientOnly).toBeUndefined();
+});
+
+it("runs an allowed agent as a client habit once its project is a client project", async () => {
+  const host = makeHost("Review complete.");
+  host.sessions()[0].harness = "codex";
+  host.clientToday.mockResolvedValue(true);
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.add.mock.calls[0][0]).toMatchObject({
+    harness: "codex",
+    habitDelegation: { runtimeMode: "supervised", clientOnly: true },
+  });
+  expect(stored[0].clientOnly).toBeUndefined();
+});
+
+it("treats rules it cannot read as a client's: an outside agent is refused with the reason", async () => {
+  const host = makeHost("Should never run");
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockRejectedValue(new Error("Could not read Operator policy: bad file"));
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].lastError).toContain("Could not read Operator policy: bad file");
+  expect(stored[0].lastError).toContain("Claude Code, Codex or Antigravity");
+});
+
+it("still runs an allowed agent, as a client habit, when the rules cannot be read", async () => {
+  const host = makeHost("Review complete.");
+  host.clientToday.mockRejectedValue(new Error("Could not read Operator policy: bad file"));
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.add.mock.calls[0][0].habitDelegation).toMatchObject({ clientOnly: true });
+});
+
+it("keeps a saved client flag even when today's policy no longer lists the folder", async () => {
+  const host = makeHost("Should never run");
+  host.sessions()[0].harness = "grok";
+  stored = [{ ...unflaggedHabit(), clientOnly: true }];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].clientOnly).toBe(true);
 });
 
 it("puts the sessions a run started on its report", async () => {

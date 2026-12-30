@@ -6,6 +6,7 @@ import { orchestrationFixture, git } from "./orchestration.testkit";
 import { APP_TURN_INACTIVE, CONTROL_ENV } from "./control-grants";
 import { request } from "./control-client.testkit";
 import { clientSeatCwd, setClientSeatConfig } from "../src/features/providers/model/autoAccount";
+import { resetHarnessModelOverlays, setHarnessModels } from "../src/features/sessions/model/models";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -165,6 +166,29 @@ describe("background Operator", () => {
     expect(await f.call(source, "sessions.read", { sessionId: personal }, "app")).toBeDefined();
     writeFileSync(f.policyPath, JSON.stringify({ version: 99 }));
     await expect(f.call(source, "sessions.send", { sessionId: personal, prompt: "hello" }, "app")).rejects.toThrow("version must be 1");
+  });
+
+  it("refuses an agent not allowed for clients while the policy cannot be read, and says why", async () => {
+    const { f, source } = await setup();
+    setHarnessModels("grok", [{ id: "grok:fake", nativeId: "fake", name: "Fake Grok", harness: "grok" }]);
+    cleanups.push(async () => resetHarnessModelOverlays());
+    f.engine.control.refreshAvailability(["claude", "grok"]);
+    writeFileSync(f.policyPath, "{");
+    const before = f.engine.sessions().length;
+    const refused = f.call(source, "sessions.start", { harness: "grok", prompt: "later", draft: true }, "app");
+    await expect(refused).rejects.toThrow("Could not read Operator policy");
+    await expect(refused).rejects.toThrow("Claude Code, Codex or Antigravity");
+    expect(f.engine.sessions().length).toBe(before);
+  });
+
+  it("carries on inside one project with an allowed agent while the policy cannot be read", async () => {
+    const { f, source, same } = await setup();
+    writeFileSync(f.policyPath, "{");
+    const started = await f.call(source, "sessions.start", { prompt: "later", draft: true }, "app") as { id: string };
+    expect(f.engine.session(started.id)?.session.harness).toBe("claude");
+    expect(await f.call(source, "sessions.draft", { sessionId: same, prompt: "later" }, "app")).toMatchObject({ saved: true });
+    expect(await f.call(source, "sessions.send", { sessionId: same, prompt: "[[fake:reply]] hello" }, "app")).toMatchObject({ submitted: true });
+    await vi.waitFor(() => expect(f.store.session(same).status).toBe("idle"));
   });
 
   it("lists live model runs after the turn ends and removes them on completion", async () => {
