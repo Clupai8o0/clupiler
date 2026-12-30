@@ -10,6 +10,7 @@
 //!     ├── SOUL.md           who it is; edited by the user or at their request
 //!     ├── MEMORY.md         what it has learned; loads into every turn
 //!     ├── habits.json       what it does on its own, on a schedule
+//!     ├── habits.backup.json  original file if some habits were unreadable
 //!     └── memory/           topic notes read on demand, and archive.md
 //! ```
 //!
@@ -17,6 +18,7 @@
 //! that was a project's Mono passes that project along until its old folder
 //! has moved under its id.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -32,6 +34,7 @@ const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
+const HABITS_BACKUP: &str = "habits.backup.json";
 /// Larger than anything that would load: the soul and memory both have far
 /// smaller prompt budgets, this only stops a runaway write.
 const FILE_MAX: usize = 256 * 1024;
@@ -43,7 +46,9 @@ static INDEX_LOCK: Mutex<()> = Mutex::new(());
 
 /// All windows share this store. Keep initialization and hash-checked writes
 /// serialized so only one caller can save over a version of a file.
-static FILES_LOCK: Mutex<()> = Mutex::new(());
+/// Keep the text each Mono backed up during this app run in memory, shared
+/// across windows. Only the frontend knows which entries it couldn't read.
+static FILES_LOCK: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AgentIndex {
@@ -65,6 +70,7 @@ pub struct AgentFile {
     pub text: Option<String>,
     /// Hash of the text, or of "" for a missing file.
     pub hash: String,
+    pub backed_up_habits: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,10 +89,10 @@ pub struct AgentFiles {
 }
 
 /// The files the app reads and writes for an agent, relative to its folder:
-/// SOUL.md, MEMORY.md, habits.json, or one `memory/<name>.md`. Nothing nested, nothing
+/// SOUL.md, MEMORY.md, habits and their backup, or one `memory/<name>.md`. Nothing nested, nothing
 /// hidden, so a path from the agent's CLI can never leave the folder.
 fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
-    if relative == SOUL_FILE || relative == MEMORY_FILE || relative == HABITS_FILE {
+    if matches!(relative, SOUL_FILE | MEMORY_FILE | HABITS_FILE | HABITS_BACKUP) {
         return Ok(dir.join(relative));
     }
     let name = relative
@@ -258,10 +264,15 @@ fn read(
     legacy_project: Option<&str>,
     relative: &str,
 ) -> Result<AgentFile, String> {
-    let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
+    let backups = FILES_LOCK.lock().map_err(|e| e.to_string())?;
     let dir = agent_dir(root, mono, legacy_project)?;
     let text = read_optional(&resolve_file(&dir, relative)?)?;
     Ok(AgentFile {
+        backed_up_habits: if relative == HABITS_FILE {
+            backups.get(&dir).cloned()
+        } else {
+            None
+        },
         hash: content_hash(text.as_deref().unwrap_or("")),
         text,
     })
@@ -280,7 +291,7 @@ fn save(
     if text.len() > FILE_MAX {
         return Err(format!("{relative} is too large"));
     }
-    let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
+    let mut backups = FILES_LOCK.lock().map_err(|e| e.to_string())?;
     let dir = agent_dir(root, mono, legacy_project)?;
     let path = resolve_file(&dir, relative)?;
     if let Some(expected) = expected_hash {
@@ -290,6 +301,9 @@ fn save(
         }
     }
     write_atomic(&path, text)?;
+    if relative == HABITS_BACKUP {
+        backups.insert(dir, text.to_string());
+    }
     Ok(content_hash(text))
 }
 
@@ -486,6 +500,32 @@ mod tests {
         let saved = read(&root, "m", None, HABITS_FILE).unwrap();
         assert_eq!(saved.text.as_ref(), Some(&winners[0].0));
         assert_eq!(saved.hash, content_hash(&winners[0].0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn another_window_knows_which_habits_file_has_a_backup() {
+        let root = temp_root();
+        let hash = save(&root, "m", None, HABITS_FILE, "[null]", None).unwrap();
+        save(&root, "m", None, HABITS_BACKUP, "[null]", None).unwrap();
+        save(&root, "m", None, HABITS_FILE, "[\n  null\n]", Some(&hash)).unwrap();
+        let file = read(&root, "m", None, HABITS_FILE).unwrap();
+        assert_eq!(file.backed_up_habits.as_deref(), Some("[null]"));
+        assert_eq!(file.text.as_deref(), Some("[\n  null\n]"));
+        let other = read(&root, "other", None, HABITS_FILE).unwrap();
+        assert_eq!(other.backed_up_habits, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn keeps_the_habits_backup_beside_the_original() {
+        let root = temp_root();
+        save(&root, "m", None, "habits.backup.json", "{broken", None).unwrap();
+        save(&root, "m", None, HABITS_FILE, "[]", None).unwrap();
+        let backup = read(&root, "m", None, "habits.backup.json").unwrap();
+        assert_eq!(backup.text.as_deref(), Some("{broken"));
+        assert!(resolve_file(&root, "../habits.backup.json").is_err());
+        assert!(resolve_file(&root, "other.backup.json").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

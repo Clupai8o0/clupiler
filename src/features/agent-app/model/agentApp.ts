@@ -1310,11 +1310,11 @@ async function handleMemory(
   throw new Error(`Unknown app action: ${action}`);
 }
 
-export function habitView(habit: Habit) {
+export function habitView(habit: Habit, monoId: string) {
   return {
     ...habitSummary(habit),
     nextRun: habit.enabled ? new Date(habit.nextRunAt).toLocaleString() : null,
-    ...(habitRunningSince(habit.id) != null ? { running: true } : {}),
+    ...(habitRunningSince(habit.id, monoId) != null ? { running: true } : {}),
     ...(habit.lastRunAt
       ? {
           lastRun: new Date(habit.lastRunAt).toLocaleString(),
@@ -1347,7 +1347,7 @@ async function handleHabits(
   };
   switch (action) {
     case "habits.list":
-      return { habits: (await habits.load(monoId)).map(habitView) };
+      return { habits: (await habits.load(monoId)).map((habit) => habitView(habit, monoId)) };
     case "habits.add": {
       const name = requiredString(input.name, "name", 80);
       const instructions = requiredString(input.instructions, "instructions", 4_000);
@@ -1361,7 +1361,7 @@ async function handleHabits(
         };
         return { habits: [...list, created], result: created };
       });
-      return { habit: habitView(habit) };
+      return { habit: habitView(habit, monoId) };
     }
     case "habits.update": {
       const patch = {
@@ -1401,10 +1401,10 @@ async function handleHabits(
           result: next,
         };
       });
-      return { habit: habitView(habit) };
+      return { habit: habitView(habit, monoId) };
     }
     case "habits.run": {
-      const running = habitRunningSince(requiredString(input.id, "id", 128));
+      const running = habitRunningSince(requiredString(input.id, "id", 128), monoId);
       if (running != null)
         throw new Error(
           `That habit is already running (started ${new Date(running).toLocaleTimeString()}); its result will be posted here when it ends`,
@@ -1423,7 +1423,7 @@ async function handleHabits(
       });
       checkHabitsNow();
       return {
-        habit: habitView(habit),
+        habit: habitView(habit, monoId),
         note: "It starts now, on its own. Whatever it finds is posted to this chat, or nothing if there is nothing to say.",
       };
     }

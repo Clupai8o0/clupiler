@@ -284,6 +284,7 @@ export function MonoOverview({
         node: (
           <HabitPage
             habit={habit}
+            monoId={monoId}
             color={agent.color}
             cwd={cwd}
             onBack={back}

@@ -3,7 +3,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Habit } from "../model/monoHabits";
-import { HabitsList, type HabitActions } from "./MonoHabits";
+import { HabitPage } from "./HabitPage";
+import { HabitsList, TodayHabits, type HabitActions } from "./MonoHabits";
 
 let root: Root;
 let container: HTMLElement;
@@ -63,4 +64,50 @@ it("separates what is still to come today from what ran and the rest", () => {
     ["Done today", ["Morning digest"]],
     ["Later", ["Weekly report", "Paused"]],
   ]);
+});
+
+it("shows the reason for a skipped run when its row is opened", () => {
+  const reason = "Missed while the app was asleep.";
+  act(() =>
+    root.render(
+      createElement(HabitPage, {
+        habit: habit("Digest", {
+          runs: [
+            { at: at(8), durationMs: 0, outcome: "skipped", reason },
+            { at: -1e20, durationMs: 0, outcome: "skipped", reason },
+          ],
+        }),
+        color: "#fff",
+        cwd: "/code",
+        onBack: vi.fn(),
+        onRunNow: vi.fn(),
+        onToggle: vi.fn(),
+        onRemove: vi.fn(),
+      }),
+    ),
+  );
+  const row = container.querySelector("li button") as HTMLButtonElement;
+  expect(row.textContent).toContain("Skipped");
+  expect(container.textContent).not.toContain(reason);
+  act(() => row.click());
+  expect(container.textContent).toContain(reason);
+});
+
+it.each([{ List: HabitsList }, { List: TodayHabits }])("shows today's skip under Done in $List.name", ({ List }) => {
+  act(() =>
+    root.render(
+      createElement(List, {
+        habits: [
+          habit("Digest", {
+            nextRunAt: at(13),
+            runs: [{ at: at(8), durationMs: 0, outcome: "skipped" }],
+          }),
+        ],
+        actions: {} as HabitActions,
+        onOpen: vi.fn(),
+      }),
+    ),
+  );
+  expect(container.textContent).toContain("Done");
+  expect(container.querySelector("li")?.textContent).toContain("Skipped");
 });

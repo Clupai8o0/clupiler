@@ -334,3 +334,15 @@ it("shows a habit skipped today as done and skipped", () => {
     { habit: skipped, state: "done", at: at(5, 9), outcome: "skipped" },
   ]);
 });
+
+it("holds a copied habit id only on the Mono that is running it", () => {
+  const copy = habit();
+  const now = at(5, 9);
+  setHabitRunning(copy.id, now, "first");
+  try {
+    expect(dueHabits([copy], now, "first").run).toEqual([]);
+    expect(dueHabits([copy], now, "second").run).toEqual([copy]);
+  } finally {
+    setHabitRunning(copy.id, undefined, "first");
+  }
+});

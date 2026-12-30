@@ -33,6 +33,7 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 
 export function when(at: number, now = Date.now()): string {
   const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return "Unknown time";
   const today = new Date(now);
   if (date.toDateString() === today.toDateString())
     return `Today ${new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(at)}`;
@@ -53,11 +54,13 @@ const OUTCOME: Record<HabitRun["outcome"], { label: string; dot: string }> = {
   posted: { label: "Messaged you", dot: "bg-[var(--mono-color)]" },
   quiet: { label: "Nothing to report", dot: "bg-content/25" },
   failed: { label: "Couldn't finish", dot: "bg-red-500/70" },
+  skipped: { label: "Skipped", dot: "bg-content/25" },
 };
 
 /** One habit up close: what it does, when, and how its recent runs went. */
 export function HabitPage({
   habit,
+  monoId,
   color,
   cwd,
   onBack,
@@ -66,6 +69,7 @@ export function HabitPage({
   onRemove,
 }: {
   habit: Habit;
+  monoId?: string;
   /** The Mono's color, for runs that reached the user. */
   color: string;
   cwd: string;
@@ -74,7 +78,7 @@ export function HabitPage({
   onToggle: () => void;
   onRemove: () => void;
 }) {
-  const runningSince = useHabitRunning(habit.id);
+  const runningSince = useHabitRunning(habit.id, monoId);
   const starting = runningSince == null && habitStarting(habit);
   const runs = habit.runs ?? [];
   return (
@@ -170,9 +174,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** When the habit's current run started, or undefined while it is idle. */
-export function useHabitRunning(habitId: string): number | undefined {
+export function useHabitRunning(habitId: string, monoId?: string): number | undefined {
   return useSyncExternalStore(subscribeHabitsRunning, () =>
-    habitRunningSince(habitId),
+    habitRunningSince(habitId, monoId),
   );
 }
 
@@ -199,7 +203,7 @@ function RunningRow({ since }: { since: number }) {
 
 function RunRow({ run, cwd }: { run: HabitRun; cwd: string }) {
   const [open, setOpen] = useState(false);
-  const detail = run.report ?? run.error;
+  const detail = run.outcome === "skipped" ? run.reason : run.report ?? run.error;
   const outcome = OUTCOME[run.outcome];
   const expanded = open && !!detail;
   return (
@@ -227,7 +231,9 @@ function RunRow({ run, cwd }: { run: HabitRun; cwd: string }) {
       {expanded ? (
         // 8px row padding + 8px dot + 10px gap: the outcome text's left edge.
         <div className="pb-3 pl-[26px] pr-3 text-[12px] leading-5 text-content/75">
-          {run.report ? (
+          {run.outcome === "skipped" ? (
+            <p className="whitespace-pre-wrap">{run.reason}</p>
+          ) : run.report ? (
             <AgentMarkdown
               className="agent-chat-bubble-md mono-run-report"
               text={run.report}
