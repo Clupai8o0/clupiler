@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { nameBlockingChats, nameRewindBlockers } from "./rewindBlocked";
+import {
+  BlockedByChats,
+  blockingChatIds,
+  chatsToAsk,
+  commitRequest,
+  nameBlockingChats,
+  nameRewindBlockers,
+} from "./rewindBlocked";
 
 const refusal =
   "Cannot rewind: files in this folder changed while another chat was working here (b.txt). " +
@@ -7,6 +14,55 @@ const refusal =
 
 const titles: Record<string, string> = { s1: "Fix login", s2: "Tidy tests" };
 const titleOf = (id: string) => titles[id];
+
+describe("blockingChatIds", () => {
+  it("keeps the first occurrence of each id in marker order", () => {
+    expect(blockingChatIds("Wait. [chats:s-2,s1,s-2,s_3,s1]")).toEqual([
+      "s-2",
+      "s1",
+      "s_3",
+    ]);
+  });
+
+  it("requires a complete trailing marker", () => {
+    expect(blockingChatIds("No marker")).toEqual([]);
+    expect(blockingChatIds("odd [chats:s1] text")).toEqual([]);
+    expect(blockingChatIds("Wait. [chats:s1,]")).toEqual([]);
+  });
+});
+
+describe("chatsToAsk", () => {
+  it("keeps only open, idle chats in the refusal's order", () => {
+    const sessions = [
+      { id: "s1" },
+      { id: "busy", busy: true },
+      { id: "archived", archived: true },
+      { id: "settling", runtimeBusy: true },
+      { id: "removed", worktreeRemoved: true },
+      { id: "s2", busy: false },
+    ];
+    expect(
+      chatsToAsk(
+        ["s2", "busy", "unknown", "archived", "settling", "removed", "s1"],
+        sessions,
+      ),
+    ).toEqual(["s2", "s1"]);
+  });
+});
+
+describe("commitRequest", () => {
+  it("asks for the chat's finished work before a merge", () => {
+    expect(commitRequest("merge")).toBe(
+      "Another chat that shares this folder wants to merge the branch, and it is blocked because this chat has uncommitted changes here. Commit the changes you have finished, staging only the files this chat changed. If something is not ready to commit, say which files and why instead.",
+    );
+  });
+
+  it("asks for the chat's finished work before a rewind", () => {
+    expect(commitRequest("rewind")).toBe(
+      "Another chat that shares this folder wants to rewind its code, and it is blocked because this chat has uncommitted changes here. Commit the changes you have finished, staging only the files this chat changed. If something is not ready to commit, say which files and why instead.",
+    );
+  });
+});
 
 describe("nameBlockingChats", () => {
   it("names the chat blocking a merge", () => {
@@ -37,10 +93,21 @@ describe("nameRewindBlockers", () => {
   it("names the chats the checkpoint store listed, in its order", () => {
     const error = nameRewindBlockers(new Error(refusal), titleOf);
     expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(BlockedByChats);
+    expect(error).toMatchObject({ chatIds: ["s1", "s2"] });
     expect(error.message).toBe(
       "Cannot rewind: files in this folder changed while another chat was working here (b.txt). " +
         'Commit or move those changes first. Working here: "Fix login", "Tidy tests".',
     );
+  });
+
+  it("retains unknown ids and removes repeats for undo too", () => {
+    const error = nameRewindBlockers(
+      "Cannot undo the rewind: wait. [chats:gone,s1,gone]",
+      titleOf,
+    );
+    expect(error).toBeInstanceOf(BlockedByChats);
+    expect(error).toMatchObject({ chatIds: ["gone", "s1"] });
   });
 
   it("accepts the plain string a Tauri command rejects with", () => {

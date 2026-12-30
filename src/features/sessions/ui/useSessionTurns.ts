@@ -8,6 +8,7 @@ import {
 } from "react";
 import { subscribeReviewChanged } from "../model/checkpoint";
 import { listSessionTurns, type TurnSummary } from "../model/turnHistory";
+import type { RewindCommitActions } from "./RewindFailure";
 
 /**
  * Slot 3: one chat's recorded turns, shared by every chip and rewind action
@@ -155,7 +156,7 @@ export function useSessionTurns(
 }
 
 /** What the transcript's chips and rewind actions need from their chat. */
-export type TurnTools = {
+export type TurnTools = RewindCommitActions & {
   sessionId: string;
   busy: boolean;
   turns: ReadonlyMap<string, TurnSummary> | null;

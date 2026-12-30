@@ -51,7 +51,7 @@
       "name": "shared-merge-refusal",
       "action": { "do": "click", "text": "Merge into main" },
       "in": "[data-merge-back]",
-      "text": "Cannot merge: files in this folder changed while another chat was working here (b.txt). Commit or move those changes first. Working here: \"Edit file B\".",
+      "text": "Can’t merge yet: files in this folder changed while another chat was working here (b.txt). Commit or move those changes first. Working here: \"Edit file B\".",
       "timeout": 300
     },
     { "do": "snapshot", "name": "refusal-names-second-chat" },
@@ -60,6 +60,35 @@
     { "do": "git", "cwd": "{{project}}", "args": ["branch", "--show-current"], "expect": "main" },
     { "do": "git", "cwd": "{{project}}", "args": ["branch", "--list", "mc/*"], "expect": "mc/" },
     { "do": "file", "path": "{{worktree}}/a.txt", "equals": "Written by fake-agent.\n" },
-    { "do": "file", "path": "{{worktree}}/b.txt", "equals": "Written by fake-agent.\n" }
+    { "do": "file", "path": "{{worktree}}/b.txt", "equals": "Written by fake-agent.\n" },
+
+    { "do": "click", "selector": "[data-ask-chats-to-commit]" },
+    { "do": "waitFor", "in": "[data-merge-back]", "text": "Asked. Merge again once the work is committed." },
+    { "do": "snapshot", "name": "asked-second-chat-to-commit" },
+    { "do": "click", "selector": "[data-session-list] [data-session-select]:not([aria-current])" },
+    { "do": "waitFor", "in": "[data-title-tab-active]", "text": "Edit file B" },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content] [data-chat-message-role=\"user\"]",
+      "text": "Another chat that shares this folder wants to merge the branch, and it is blocked because this chat has uncommitted changes here. Commit the changes you have finished, staging only the files this chat changed. If something is not ready to commit, say which files and why instead.",
+      "timeout": 20000
+    },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Fake reply", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "git", "cwd": "{{worktree}}", "args": ["add", "b.txt"], "expectNot": "fatal:", "timeout": 0 },
+    {
+      "do": "git",
+      "cwd": "{{worktree}}",
+      "args": ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-m", "Commit b.txt", "--", "b.txt"],
+      "expect": "Commit b.txt",
+      "timeout": 0
+    },
+
+    { "do": "click", "selector": "[data-session-list] [data-session-select]:not([aria-current])" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote a.txt" },
+    { "do": "waitFor", "in": "[data-merge-back]", "text": "Merge into main" },
+    { "do": "click", "text": "Merge into main" },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "Written by fake-agent.\n", "timeout": 20000 },
+    { "do": "file", "path": "{{project}}/b.txt", "equals": "Written by fake-agent.\n" }
   ]
 }

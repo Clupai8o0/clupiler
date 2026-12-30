@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { formatSessionTitle, newSession, type Session } from "../features/sessions/model/session";
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
+import { commitRequest } from "../features/sessions/model/rewindBlocked";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { createProjectTerminal } from "../features/projects/model/projectTerminal";
 import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab,
@@ -425,6 +426,39 @@ it("reveals an open chat in another project from an approval over an app view", 
         activeSessionId: target.id,
       });
     }
+  });
+}, 30_000);
+
+it("rechecks blocking chats before sending a commit request to another tab", async () => {
+  const chat = (title: string): Session => ({
+    ...newSession("codex", "/repo"),
+    title, branch: "mc/shared", worktreeCwd: "/repo-worktrees/shared",
+    blocks: [{ id: "first", role: "user", text: title }],
+  });
+  const mine = { ...chat("Merge"), mergeTarget: "main" };
+  const b = chat("Edit file B");
+  const c = chat("Edit file C");
+  const props = () => pane.mock.lastCall![0];
+  const session = (id: string) => props().sessions.find((s) => s.id === id)!;
+  await withWorkspace([mine, b, c], async () => {
+    const { onMergeBack, onAskChatsToCommit } = props();
+    const result = await onMergeBack!(mine.id);
+    expect(result.askChats).toEqual([b.id, c.id]);
+    expect(result.reason).toContain('Working here: "Edit file B", "Edit file C".');
+    await act(async () => onAskChatsToCommit!("rewind", [b.id]));
+    expect(session(b.id).blocks.at(-1)?.text).toBe(commitRequest("rewind"));
+    expect(session(b.id).busy).toBe(true);
+    await act(async () => onAskChatsToCommit!("merge", result.askChats!));
+    expect(session(b.id).queuedMessages ?? []).toEqual([]);
+    expect(session(b.id).blocks).toHaveLength(2);
+    expect(session(c.id).blocks.at(-1)?.text).toBe(commitRequest("merge"));
+    expect(session(mine.id).blocks).toHaveLength(1);
+  }, [], (cmd) => {
+    if (cmd === "harness_kill") return null;
+    if (cmd === "git_worktree_merge_back") {
+      return { status: "blocked", reason: `Cannot merge: files changed. [chats:${b.id},${c.id}]` };
+    }
+    return new Promise(() => {});
   });
 }, 30_000);
 

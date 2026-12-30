@@ -25,6 +25,8 @@ export type MergeResult = {
   conflicts: string[];
   /** Why it was blocked, in plain words. */
   reason: string | null;
+  /** Open, idle chats whose work blocked the merge. */
+  askChats?: string[];
   /** The worktree and branch were removed. */
   removed: boolean;
 };

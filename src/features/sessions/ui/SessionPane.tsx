@@ -256,6 +256,8 @@ export type SessionPaneProps = {
   ) => Promise<MergeResult>;
   /** Slot 3: ask the agent to resolve a merge-back conflict. */
   onAskAgentToFixMerge?: (sessionId: string, conflicts: string[]) => void;
+  getChatsToAsk?: TurnTools["getChatsToAsk"];
+  onAskChatsToCommit?: (action: "merge" | "rewind", chatIds: string[]) => void;
   /** Slot 6: Hand off to a fresh session. */
   freshHandoff?: FreshHandoffControls;
   onUsageLimitResume: (sessionId: string) => void;
@@ -418,6 +420,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onDismissRewind,
   onMergeBack,
   onAskAgentToFixMerge,
+  getChatsToAsk,
+  onAskChatsToCommit,
   freshHandoff,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
@@ -540,6 +544,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
             busy: !!session.busy,
             turns: sessionTurns.turns,
             onRewindCode: session.worktreeRemoved ? undefined : rewindCode,
+            getChatsToAsk,
+            onAskChatsToCommit: onAskChatsToCommit
+              ? (ids) => onAskChatsToCommit("rewind", ids)
+              : undefined,
           }
         : null,
     [
@@ -549,6 +557,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
       session.worktreeRemoved,
       sessionTurns.turns,
       rewindCode,
+      getChatsToAsk,
+      onAskChatsToCommit,
     ],
   );
   // A Mono shows only its own background, never the project's or the app's.
@@ -974,9 +984,12 @@ const LocalSessionPane = memo(function LocalSessionPane({
     >
       {turnToolsEnabled ? (
         <RewindCodeBar
+          key={session.codeRewind?.undoId}
           rewind={session.codeRewind}
           busy={!!session.busy}
           onUndo={onUndoRewind ? () => onUndoRewind(session.id) : undefined}
+          getChatsToAsk={getChatsToAsk}
+          onAskChatsToCommit={turnTools?.onAskChatsToCommit}
           onDismiss={
             onDismissRewind ? () => onDismissRewind(session.id) : undefined
           }
@@ -1080,6 +1093,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
               onAskAgentToFix={
                 onAskAgentToFixMerge
                   ? (conflicts) => onAskAgentToFixMerge(session.id, conflicts)
+                  : undefined
+              }
+              onAskChatsToCommit={
+                onAskChatsToCommit
+                  ? (ids) => onAskChatsToCommit("merge", ids)
                   : undefined
               }
             />

@@ -616,6 +616,9 @@ import { isEditTool } from "../integrations/harness/core/preview";
 import { withoutStaleEffort } from "../integrations/harness/providers/codex/accountModels";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import {
+  blockingChatIds,
+  chatsToAsk,
+  commitRequest,
   nameBlockingChats,
   nameRewindBlockers,
 } from "../features/sessions/model/rewindBlocked";
@@ -10722,6 +10725,11 @@ function Workspace({
     );
   }, []);
 
+  const getChatsToAsk = useCallback(
+    (chatIds: string[]) => chatsToAsk(chatIds, sessionsRef.current),
+    [],
+  );
+
   const onMergeBack = useCallback(
     async (
       sessionId: string,
@@ -10768,8 +10776,10 @@ function Workspace({
         sessionId,
       );
       if (result.status === "blocked" && result.reason) {
+        const ids = blockingChatIds(result.reason);
         return {
           ...result,
+          askChats: ids.length ? getChatsToAsk(ids) : undefined,
           reason: nameBlockingChats(result.reason, (id) => {
             const other = sessionsRef.current.find((entry) => entry.id === id);
             return other && sessionDisplayTitle(other.title, other.harness);
@@ -10810,7 +10820,7 @@ function Workspace({
       }
       return result;
     },
-    [enqueueHarnessEvent, flushHarnessEvents],
+    [enqueueHarnessEvent, flushHarnessEvents, getChatsToAsk],
   );
 
   const onAskAgentToFixMerge = useCallback(
@@ -10824,6 +10834,15 @@ function Workspace({
       );
     },
     [submitSession],
+  );
+  const onAskChatsToCommit = useCallback(
+    (action: "merge" | "rewind", chatIds: string[]) => {
+      // A blocking chat may have closed or started a new turn since the refusal.
+      for (const id of getChatsToAsk(chatIds)) {
+        submitSession(id, commitRequest(action));
+      }
+    },
+    [getChatsToAsk, submitSession],
   );
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
@@ -17793,6 +17812,8 @@ function Workspace({
     onDismissRewind,
     onMergeBack,
     onAskAgentToFixMerge,
+    getChatsToAsk,
+    onAskChatsToCommit,
     freshHandoff: freshHandoffControls,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,

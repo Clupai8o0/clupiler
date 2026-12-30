@@ -1,9 +1,57 @@
+const chatMarker = /\[chats:([\w-]+(?:,[\w-]+)*)\]$/;
+
+export function blockingChatIds(text: string): string[] {
+  const marker = chatMarker.exec(text);
+  return marker ? [...new Set(marker[1].split(","))] : [];
+}
+
+export class BlockedByChats extends Error {
+  readonly chatIds: string[];
+
+  constructor(message: string, chatIds: string[]) {
+    super(message);
+    this.chatIds = chatIds;
+  }
+}
+
+/** Archiving removes a live session. Saved summaries can also carry archived. */
+export function chatsToAsk(
+  ids: string[],
+  sessions: readonly {
+    id: string;
+    busy?: boolean;
+    runtimeBusy?: boolean;
+    worktreeRemoved?: boolean;
+    archived?: boolean;
+  }[],
+): string[] {
+  return ids.filter((id) => {
+    const chat = sessions.find((session) => session.id === id);
+    return (
+      chat &&
+      !chat.busy &&
+      !chat.runtimeBusy &&
+      !chat.worktreeRemoved &&
+      !chat.archived
+    );
+  });
+}
+
+export function commitRequest(action: "merge" | "rewind"): string {
+  const goal = action === "merge" ? "merge the branch" : "rewind its code";
+  return (
+    `Another chat that shares this folder wants to ${goal}, and it is blocked because this chat has uncommitted changes here. ` +
+    "Commit the changes you have finished, staging only the files this chat changed. " +
+    "If something is not ready to commit, say which files and why instead."
+  );
+}
+
 /** Replace the checkpoint store's trailing session IDs with current chat titles. */
 export function nameBlockingChats(
   text: string,
   titleOf: (sessionId: string) => string | undefined,
 ): string {
-  const marker = /\[chats:([\w-]+(?:,[\w-]+)*)\]$/.exec(text);
+  const marker = chatMarker.exec(text);
   if (!marker) {
     return text;
   }
@@ -29,6 +77,9 @@ export function nameRewindBlockers(
   titleOf: (sessionId: string) => string | undefined,
 ): Error {
   const original = error instanceof Error ? error : new Error(String(error));
-  const message = nameBlockingChats(original.message, titleOf);
-  return message === original.message ? original : new Error(message);
+  const ids = blockingChatIds(original.message);
+  if (!ids.length) {
+    return original;
+  }
+  return new BlockedByChats(nameBlockingChats(original.message, titleOf), ids);
 }

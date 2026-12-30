@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nameRewindBlockers } from "../model/rewindBlocked";
 import type { Block } from "../model/session";
 import type { TurnSummary } from "../model/turnHistory";
 import { RewindCodeAction } from "./RewindCodeConfirm";
@@ -126,5 +127,57 @@ describe("RewindCodeAction", () => {
     expect(alert?.textContent).toBe("Another chat is mid-turn in this folder");
     act(() => button("Cancel")!.click());
     expect(document.querySelector("[data-rewind-confirm]")).toBeNull();
+  });
+
+  it("asks only the available chat, then lets the person retry", async () => {
+    const error = nameRewindBlockers("Cannot rewind. [chats:b,c]", (id) => id);
+    const tools = render(message(), {
+      onRewindCode: vi
+        .fn()
+        .mockRejectedValueOnce(error)
+        .mockResolvedValue(undefined),
+      getChatsToAsk: vi.fn(() => ["b"]),
+      onAskChatsToCommit: vi.fn(),
+    });
+    act(() => trigger()!.click());
+    await act(async () => {
+      button("Rewind")!.click();
+    });
+    expect(tools.getChatsToAsk).toHaveBeenCalledWith(["b", "c"]);
+    expect(document.querySelector("[role='alert']")?.textContent).toBe(
+      error.message,
+    );
+    const ask = button("Ask that chat to commit")!;
+    expect(ask.hasAttribute("data-ask-chats-to-commit")).toBe(true);
+    act(() => ask.click());
+    expect(tools.onAskChatsToCommit).toHaveBeenCalledExactlyOnceWith(["b"]);
+    expect(tools.onRewindCode).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[role='alert']")).toBeNull();
+    expect(document.querySelector("[data-ask-chats-to-commit]")).toBeNull();
+    expect(document.body.textContent).toContain(
+      "Asked. Rewind again once the work is committed.",
+    );
+    await act(async () => {
+      button("Rewind")!.click();
+    });
+    expect(tools.onRewindCode).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("[data-rewind-confirm]")).toBeNull();
+  });
+
+  it("keeps a busy chat's refusal text only", async () => {
+    const error = nameRewindBlockers("Wait. [chats:b]", () => "Edit file B");
+    render(message(), {
+      onRewindCode: vi.fn().mockRejectedValue(error),
+      getChatsToAsk: () => [],
+      onAskChatsToCommit: vi.fn(),
+    });
+    act(() => trigger()!.click());
+    await act(async () => {
+      button("Rewind")!.click();
+    });
+    expect(document.querySelector("[role='alert']")?.textContent).toBe(
+      error.message,
+    );
+    expect(document.querySelector("[data-ask-chats-to-commit]")).toBeNull();
   });
 });

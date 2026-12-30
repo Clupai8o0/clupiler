@@ -2,13 +2,10 @@ import { useRef, useState } from "react";
 import { RotateCcw } from "../../../shared/ui/icons";
 import { Popover } from "../../../shared/ui/Popover";
 import type { Block } from "../model/session";
+import { RewindFailure, type RewindCommitActions } from "./RewindFailure";
 import { useTurnTools } from "./useSessionTurns";
 
 export const REWIND_BUSY_REASON = "Wait for the agent to finish this turn";
-
-function message(caught: unknown): string {
-  return caught instanceof Error ? caught.message : String(caught);
-}
 
 /**
  * The confirm step for a code rewind: what happens, Rewind / Cancel, and
@@ -18,13 +15,15 @@ export function RewindCodeConfirm({
   busy,
   onConfirm,
   onCancel,
-}: {
+  getChatsToAsk,
+  onAskChatsToCommit,
+}: RewindCommitActions & {
   busy: boolean;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const confirm = () => {
     if (running || busy) return;
     setRunning(true);
@@ -33,7 +32,7 @@ export function RewindCodeConfirm({
       () => setRunning(false),
       (caught: unknown) => {
         setRunning(false);
-        setError(message(caught));
+        setError(caught instanceof Error ? caught : new Error(String(caught)));
       },
     );
   };
@@ -47,9 +46,11 @@ export function RewindCodeConfirm({
         <p className="text-[11px] text-content/50">{REWIND_BUSY_REASON}.</p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-[11px] text-red-400">
-          {error}
-        </p>
+        <RewindFailure
+          error={error}
+          getChatsToAsk={getChatsToAsk}
+          onAskChatsToCommit={onAskChatsToCommit}
+        />
       ) : null}
       <div className="flex justify-end gap-1">
         <button
@@ -118,6 +119,8 @@ export function RewindCodeAction({ block }: { block: Block }) {
         >
           <RewindCodeConfirm
             busy={busy}
+            getChatsToAsk={tools.getChatsToAsk}
+            onAskChatsToCommit={tools.onAskChatsToCommit}
             onCancel={() => setOpen(false)}
             onConfirm={async () => {
               await onRewindCode(block.id);
