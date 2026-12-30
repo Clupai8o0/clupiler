@@ -1807,7 +1807,7 @@ const KILL_ESCALATE: Duration = Duration::from_secs(2);
 const KILL_ALL_GRACE: Duration = Duration::from_millis(300);
 #[cfg(not(windows))]
 const KILL_ALL_KILL_WAIT: Duration = Duration::from_millis(150);
-const HARNESS_PARENT_ENV: &str = "MONOCODE_HARNESS_PARENT";
+pub(crate) const HARNESS_PARENT_ENV: &str = "MONOCODE_HARNESS_PARENT";
 
 /// An interactive shell has to source the user's whole rc file; nvm alone can
 /// take a second.
@@ -2085,10 +2085,26 @@ pub(crate) fn reap_orphaned_harness_processes() {
 fn reap_snapshots(rows: &[ProcessSnapshot], our_pid: u32) {
     let pids: Vec<u32> = rows
         .iter()
-        .filter(|row| should_reap_process(row, our_pid, process_alive))
+        .filter(|row| should_reap_process(row, our_pid, process_alive) && !run_by_engine(rows, row))
         .map(|row| row.pid)
         .collect();
     terminate_all(&pids);
+}
+
+/// The engine outlives the app that started it, and can pass that app's marker on.
+/// Its guard already stops its agents when it ends, so whatever sits below it is in use.
+#[cfg(any(unix, test))]
+fn run_by_engine(rows: &[ProcessSnapshot], proc: &ProcessSnapshot) -> bool {
+    let mut current = Some(proc);
+    // Bounded: a pid reused while `ps` ran could make the chain loop.
+    for _ in 0..64 {
+        let Some(row) = current else { return false };
+        if row.args.contains("/monocode-host.mjs") || row.args.contains("/provider-guard.mjs") {
+            return true;
+        }
+        current = rows.iter().find(|parent| parent.pid == row.ppid);
+    }
+    false
 }
 
 #[cfg(any(unix, test))]
@@ -5072,6 +5088,21 @@ mod reap_logic_tests {
         );
         assert!(should_reap_process(&proc, 42, |_| false));
         assert!(!should_reap_process(&proc, 42, |_| true));
+    }
+
+    #[test]
+    fn engine_agents_and_what_they_started_are_not_orphans() {
+        let rows = [
+            row(5, 1, "node /App/host/monocode-host.mjs serve", None),
+            row(6, 5, "node /App/host/provider-guard.mjs /bin/claude", Some(999)),
+            row(7, 6, "/bin/claude --verbose", Some(999)),
+            row(8, 7, "/bin/zsh -c codex exec", Some(999)),
+            row(9, 8, "/opt/codex exec", Some(999)),
+            row(10, 1, "/bin/claude --verbose", Some(999)),
+        ];
+        let spared: Vec<u32> = rows.iter().filter(|proc| run_by_engine(&rows, proc)).map(|proc| proc.pid).collect();
+        assert_eq!(spared, [5, 6, 7, 8, 9]);
+        assert!(!run_by_engine(&[row(1, 2, "a", None), row(2, 1, "b", None)], &row(3, 1, "claude", None)));
     }
 
     #[test]

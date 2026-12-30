@@ -19,6 +19,7 @@ vi.mock("../src/integrations/harness/core/child", () => ({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   vi.resetModules();
 });
@@ -38,12 +39,14 @@ describe("host startup stop", () => {
       }
       return once(event, listener);
     });
+    vi.stubEnv("MONOCODE_HARNESS_PARENT", "1851");
     let finishResolve!: (path: string) => void;
     mocks.resolve.mockImplementationOnce(() => new Promise<string>((resolve) => { finishResolve = resolve; }));
     try {
       process.argv = [process.execPath, "monocode-host", "serve", "--data-dir", directory];
       await import("./cli");
       await vi.waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(1));
+      expect(process.env).not.toHaveProperty("MONOCODE_HARNESS_PARENT");
       expect(existsSync(join(directory, "boot.json"))).toBe(true);
       expect(handlers.has(signal)).toBe(true);
       handlers.get(signal)!();
