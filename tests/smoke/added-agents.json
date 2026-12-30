@@ -220,7 +220,7 @@
     },
     {
       "do": "file",
-      "path": "{{project}}/made.txt",
+      "path": "{{worktree}}/made.txt",
       "equals": "Written by fake-any.\n",
       "timeout": 10000
     },

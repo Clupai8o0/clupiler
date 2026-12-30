@@ -113,8 +113,14 @@ function edit(turn, file) {
   return new Promise((resolve) => { turn.decide = resolve; }).then(finish);
 }
 
-async function prompt(turn, blocks) {
+/** What the person typed. The app adds its own notes, whose words must not set anything off. */
+function typed(blocks) {
   const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ");
+  return text.replace(/<(monocode_\w+)>[\s\S]*?<\/\1>/g, "").trim();
+}
+
+async function prompt(turn, blocks) {
+  const text = typed(blocks);
   if (args.includes("--crash-mid-turn")) {
     save();
     chunk("Before crash.");
