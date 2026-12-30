@@ -435,14 +435,16 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     }
   });
 
-  it("recycles a prompt that outlives the hard timeout and resumes once", async () => {
+  it("keeps a prompt running for hours, and Stop recovers a stuck one", async () => {
     vi.useFakeTimers();
     try {
-      const turn = provider.send(input);
+      let settled = false;
+      const turn = provider.send(input).finally(() => { settled = true; });
       await flush();
-      const outcome = turn.then(() => "resolved").catch((e: Error) => e.message);
-      await vi.advanceTimersByTimeAsync(31 * 60_000);
-      await expect(outcome).resolves.toMatch(/timed out/);
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(settled).toBe(false);
+      await provider.cancel("thread");
+      await turn;
     } finally {
       vi.useRealTimers();
     }

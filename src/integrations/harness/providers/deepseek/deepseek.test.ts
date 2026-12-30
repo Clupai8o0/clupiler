@@ -106,6 +106,26 @@ describe("DeepSeek session", () => {
     await turn;
   });
 
+  it("lets a task run past 30 minutes and then sends the next message", async () => {
+    vi.useFakeTimers();
+    try {
+      const events: HarnessEvent[] = [];
+      const one = deepseek.sendDeepSeekTurn(input(events));
+      await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+      const two = deepseek.sendDeepSeekTurn(input([]));
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(events.some((event) => event.type === "session.error")).toBe(false);
+      expect(prompts()).toHaveLength(1);
+      finish(prompts()[0].id);
+      await one;
+      await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+      finish(prompts()[1].id);
+      await two;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not send a turn that was cancelled while it waited", async () => {
     const abort = new AbortController();
     const one = deepseek.sendDeepSeekTurn(input([]));

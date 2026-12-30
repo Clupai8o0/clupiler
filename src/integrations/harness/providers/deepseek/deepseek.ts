@@ -62,7 +62,7 @@ const INIT_TIMEOUT_MS = 20_000;
 const SESSION_TIMEOUT_MS = 45_000;
 const CONTROL_TIMEOUT_MS = 20_000;
 const CANCEL_TIMEOUT_MS = 5_000;
-const PROMPT_TIMEOUT_MS = 30 * 60_000;
+// No limit on session/prompt: a long task is normal, and Stop or a dead process ends it.
 
 const CLIENT_CAPABILITIES = {
   fs: { readTextFile: false, writeTextFile: false },
@@ -379,7 +379,6 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     const pending = live.acp.request(
       "session/prompt",
       { sessionId: live.acpSessionId, prompt: blocks },
-      PROMPT_TIMEOUT_MS,
     );
     live.answered = pending.catch(() => undefined);
     input.onAccepted?.();

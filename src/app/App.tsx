@@ -9175,6 +9175,8 @@ function Workspace({
         const steerable =
           isLiveHarness(current.harness) && canSteerHarness(current.harness);
         const followUpBehavior =
+          // An agent that can't take a message mid-turn gets it next instead.
+          !steerable ||
           current.worktreePreparing ||
           intent === "plan" ||
           intent === "orchestrate" ||
@@ -9188,9 +9190,7 @@ function Workspace({
               : // Messaging a Mono mid-reply is like texting a friend twice:
                 // it reads the new message now, or right after if it can't.
                 mono
-                ? steerable
-                  ? "steer"
-                  : "queue"
+                ? "steer"
                 : (options?.followUpBehavior ?? loadFollowUpBehavior());
         if (followUpBehavior === "queue") {
           setSessions((prev) =>
@@ -9221,16 +9221,6 @@ function Workspace({
           );
           dismissNoticesForContinuedSession(sessionId);
           return true;
-        }
-        if (!steerable) {
-          // Harnesses that cannot steer (fx) used to drop the message on the
-          // floor here, so a follow-up sent mid-turn just vanished. Say so.
-          enqueueHarnessEvent(sessionId, {
-            type: "status",
-            text: `${current.harness} cannot take a follow-up mid-turn — wait for this turn to finish, or stop it first.`,
-          });
-          flushHarnessEvents();
-          return false;
         }
         dismissNoticesForContinuedSession(sessionId);
         const visible = displayAttachments(attachments);
