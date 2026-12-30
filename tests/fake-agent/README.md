@@ -151,10 +151,12 @@ Use the absolute path to `bin/fake-any` as the approved command in a disposable
 folder. It runs `fake-any.mjs` with arguments only. By default it advertises
 models, reasoning, fast mode, planning, images, resume and load. Try `what are you`
 to see the current choices, `edit sample.txt` to request permission to write a
-file, or `recall` to read earlier messages from the working folder's `.fake-any/`.
+file, `recall` to read earlier messages from the working folder's `.fake-any/`, or
+`out of credit` for a failed reply.
 
 - `--without=models,modes,resume,load,images,config` disables any listed features.
 - `--old-models` uses the older model list. `--text-ids` uses text permission IDs.
+- `--free` starts in a mode that edits without asking and offers one that asks. `--never-asks` never asks.
 - `--signed-out` requires sign-in on startup. `--version=2` changes the protocol version.
 - `--silent` never answers. `--crash-mid-turn` exits during a reply.
 - `--slow-stop` sends a late update and waits seven seconds before confirming a stop.

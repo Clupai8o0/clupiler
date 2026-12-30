@@ -1,4 +1,4 @@
-import { addedAgentName } from "../../../../features/sessions/model/addedAgents";
+import { addedAgent, addedAgentName } from "../../../../features/sessions/model/addedAgents";
 import { applyHarnessModels, modelsFor } from "../../../../features/sessions/model/models";
 import type { AddedHarness } from "../../../../features/sessions/model/session";
 import { homeDir } from "../../../../platform/tauri/fs";
@@ -11,30 +11,39 @@ import {
   asRecord, eventsFromAcpUpdate, permissionOptionId, permissionRequestFromAcp, pickAutoOption, sessionIdFromResult,
 } from "../grok/grokProtocol";
 import {
-  acpPrompt, AgentError, InputError, capabilities, configChange, initializeParams, isSignedOut, missingSession,
-  readOptions, safeDetail, signInMethods, type Selector, type SessionOptions, type SignInMethod,
+  acpPrompt, AgentError, agentSaid, askMode, InputError, capabilities, configChange, initializeParams, isSignedOut,
+  missingSession, readOptions, safeDetail, signInMethods, type Selector, type SessionOptions, type SignInMethod,
 } from "./acpProtocol";
 
 const CONTROL_MS = 20_000;
-const SESSION_MS = 45_000;
+export const SESSION_MS = 45_000;
+const START_MS = 45_000;
+// These fetch the agent before its first start.
+const FETCHES = /(?:^|[/\\])(?:npx|npm|pnpx|pnpm|yarn|bunx|uvx|uv|pipx|docker)(?:\.\w+)?$/i;
+const FETCH_START_MS = 4 * 60_000;
+const SLOW_START_MS = 10_000;
 const PROMPT_MS = 30 * 60_000;
+/** The modes each agent offered a new chat. Some leave them out when they resume one, and the chat
+ * would then stay in a mode that acts without asking. */
+const offered = new Map<AddedHarness, SessionOptions>();
 // Wire request ids can repeat after a restart or a switch to another agent.
 let nextApproval = 2 ** 40;
 
-function failure(name: string, error: unknown, fallback: string): Error
-{
+function failure(name: string, error: unknown, problem: string, advice = "Try again."): Error {
   if (error instanceof AgentError) {
     return error;
   }
   if (isSignedOut(error)) {
-    return new AgentError(name + " is signed out. Sign in under Settings → Agents and try again.");
+    return new AgentError(name + " is signed out. Sign in under Settings → More agents and try again.");
   }
-  return new AgentError(name + " " + fallback);
+  const said = agentSaid(error);
+  return new AgentError(name + " " + problem + " " + (said ? "It said: " + said : advice));
 }
 
 class AgentProcess {
   readonly client: AcpClient;
   readonly name: string;
+  readonly fetches: boolean;
   closed = false;
   private lastLine = "";
   private readonly key: string;
@@ -42,22 +51,21 @@ class AgentProcess {
   readonly ended = new Promise<void>((resolve) => { this.finish = resolve; });
 
   constructor(readonly id: AddedHarness, readonly cwd: string, thread: string,
-    handlers: AcpHandlers = {}, private readonly onExit?: (error: Error, code: number | null) => void)
-  {
+    handlers: AcpHandlers = {}, private readonly onExit?: (error: Error, code: number | null) => void) {
     // Stdout has no pid. A delayed batch from a killed process must never reach its replacement.
     this.key = thread + "#" + crypto.randomUUID();
     this.name = addedAgentName(id);
+    this.fetches = FETCHES.test(addedAgent(id)?.command ?? "");
     this.client = new AcpClient(this.key, handlers);
   }
 
-  async start(): Promise<unknown>
-  {
+  async start(): Promise<unknown> {
     watchChild(this.key, (line) => this.client.pushLine(line), (code) => {
       this.closed = true;
       this.finish();
       unwatchChild(this.key);
-      const detail = this.lastLine ? " " + this.lastLine : " Send your message again.";
-      const error = failure(this.name, this.lastLine, "stopped unexpectedly." + detail);
+      const advice = this.lastLine || "Send your message again.";
+      const error = failure(this.name, this.lastLine, "stopped unexpectedly.", advice);
       this.client.close(error);
       this.onExit?.(error, code);
     }, (line) => {
@@ -69,7 +77,8 @@ class AgentProcess {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Start timed out")), CONTROL_MS);
+        timer = setTimeout(() => reject(new Error("Start timed out")),
+          this.fetches ? FETCH_START_MS : START_MS);
       });
       const started = spawnAddedAgent(this.key, this.id, this.cwd).then(async () => {
         if (this.closed) {
@@ -91,14 +100,13 @@ class AgentProcess {
       }
       return hello;
     } catch (error) {
-      throw failure(this.name, error, "did not start. Check the command in Settings → Agents and try again.");
+      throw failure(this.name, error, "did not start.", "Check the command in Settings → More agents and try again.");
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async close(): Promise<void>
-  {
+  async close(): Promise<void> {
     if (this.closed) {
       return;
     }
@@ -109,8 +117,7 @@ class AgentProcess {
   }
 }
 
-async function probeFolder(): Promise<string>
-{
+async function probeFolder(): Promise<string> {
   if (hasHeadlessChildBackend() && typeof process !== "undefined") {
     return process.env.HOME || process.env.USERPROFILE || process.cwd();
   }
@@ -121,8 +128,7 @@ export async function withAcpProbe<T>(
   id: AddedHarness, cwd: string | undefined,
   run: (client: AcpClient, hello: unknown, folder: string) => Promise<T>,
   signal?: AbortSignal,
-): Promise<T>
-{
+): Promise<T> {
   const probe = new AgentProcess(id, cwd ?? await probeFolder(), "agent-probe");
   const cancel = () => void probe.close();
   signal?.addEventListener("abort", cancel, { once: true });
@@ -130,20 +136,18 @@ export async function withAcpProbe<T>(
     const hello = await probe.start();
     return await run(probe.client, hello, probe.cwd);
   } catch (error) {
-    throw failure(probe.name, error, "could not open a chat. Try again.");
+    throw failure(probe.name, error, "could not open a chat.");
   } finally {
     signal?.removeEventListener("abort", cancel);
     await probe.close();
   }
 }
 
-export function acpSignInMethods(id: AddedHarness): Promise<SignInMethod[]>
-{
+export function acpSignInMethods(id: AddedHarness): Promise<SignInMethod[]> {
   return withAcpProbe(id, undefined, async (_, hello) => signInMethods(hello));
 }
 
-export function signInAcpAgent(id: AddedHarness, methodId?: string): Promise<void>
-{
+export function signInAcpAgent(id: AddedHarness, methodId?: string): Promise<void> {
   return withAcpProbe(id, undefined, async (client, hello) => {
     const name = addedAgentName(id);
     const methods = signInMethods(hello);
@@ -160,7 +164,7 @@ export function signInAcpAgent(id: AddedHarness, methodId?: string): Promise<voi
     try {
       await client.request("authenticate", { methodId: method.id }, 5 * 60_000);
     } catch (error) {
-      throw failure(name, error, "could not sign in. Try again.");
+      throw failure(name, error, "could not sign in.");
     }
   });
 }
@@ -181,10 +185,26 @@ type Live = {
   prompt?: SendTurnInput;
   subagents: AcpSubagents;
   approvals: Map<number, (decision: ApprovalDecision | "cancelled") => void>;
+  /** This turn's tool calls: the kind of each, or "asked" once it asked for permission. */
+  calls: Map<string, string>;
+  warned?: boolean;
 };
 
-async function openSession(process: AgentProcess, saved?: Binding)
-{
+export function noteModes(id: AddedHarness, { mode, plan, legacyMode }: SessionOptions) {
+  if (mode) {
+    offered.set(id, { mode, plan, legacyMode, settings: new Map() });
+  }
+}
+
+/** A copy, because a chat keeps its current mode in it. */
+function offeredModes(id: AddedHarness): SessionOptions | undefined {
+  const known = offered.get(id);
+  return known && {
+    ...known, mode: known.mode && { ...known.mode }, legacyMode: known.legacyMode && { ...known.legacyMode },
+  };
+}
+
+async function openSession(process: AgentProcess, saved?: Binding) {
   const hello = capabilities(await process.start());
   const { client, cwd } = process;
   const method = hello.resume ? "session/resume" : hello.load ? "session/load" : undefined;
@@ -207,8 +227,7 @@ async function openSession(process: AgentProcess, saved?: Binding)
   return { result, sessionId, hello, restored: false };
 }
 
-function update(live: Live, method: string, params: unknown)
-{
+function update(live: Live, method: string, params: unknown) {
   if (method !== "session/update" || !live.binding.sessionId) {
     return;
   }
@@ -228,18 +247,36 @@ function update(live: Live, method: string, params: unknown)
     for (const event of live.subagents.route(params, eventsFromAcpUpdate(params))) {
       live.onEvent(event);
     }
+    warnUnasked(live, live.prompt, change);
   }
 }
 
-function cancelApprovals(live: Live)
-{
+/** Some agents act without asking, whatever the chat is set to. The person hears it once. */
+function warnUnasked(live: Live, input: SendTurnInput, change: Record<string, unknown> | null) {
+  const { calls, process } = live;
+  const id = change?.toolCallId;
+  if (live.warned || typeof id !== "string") {
+    return;
+  }
+  if (typeof change?.kind === "string" && calls.get(id) !== "asked") {
+    calls.set(id, change.kind);
+  }
+  const kind = calls.get(id) ?? "";
+  // An agent that can ask may still run a harmless command on its own.
+  const acts = askMode(live.options.mode) ? /^(?:edit|delete|move)$/ : /^(?:edit|delete|move|execute)$/;
+  if (change?.status === "completed" && acts.test(kind) && !pickAutoOption(input.runtimeMode, kind, ["allow_once"])) {
+    live.warned = true;
+    live.onEvent({ type: "status", text: process.name + " did this without asking. It decides for itself when to ask." });
+  }
+}
+
+function cancelApprovals(live: Live) {
   for (const answer of live.approvals.values()) {
     answer("cancelled");
   }
 }
 
-function request(live: Live, id: number, method: string, params: unknown)
-{
+function request(live: Live, id: number, method: string, params: unknown) {
   const client = live.process.client;
   if (method !== "session/request_permission") {
     void client.respondError(id, { code: -32601, message: "Method not found" }).catch(() => undefined);
@@ -279,6 +316,7 @@ function request(live: Live, id: number, method: string, params: unknown)
   const choices = [...ids.keys()];
   const select = (decision: ApprovalDecision) => answer(ids.get(permissionOptionId(decision, choices)));
   if (callId) {
+    live.calls.set(callId, "asked");
     live.onEvent({ type: "tool.updated", callId, title, kind, preview });
   }
   if (!live.prompt || !ids.size) {
@@ -310,15 +348,15 @@ function request(live: Live, id: number, method: string, params: unknown)
   live.onEvent({ type: "approval.requested", requestId, title, kind, callId, preview });
 }
 
-async function setConfig(live: Live, change: object)
-{
+async function setConfig(live: Live, change: object) {
   const result = await live.process.client.request("session/set_config_option",
     { sessionId: live.binding.sessionId, ...change }, CONTROL_MS);
-  replaceOptions(live, result);
+  if (Array.isArray(asRecord(result)?.configOptions)) {
+    replaceOptions(live, result);
+  }
 }
 
-function replaceOptions(live: Live, result: unknown)
-{
+function replaceOptions(live: Live, result: unknown) {
   live.options = readOptions(result, live.options);
   live.binding.options = live.options;
   if (live.binding.omitted && Array.isArray(asRecord(result)?.configOptions)) {
@@ -328,8 +366,7 @@ function replaceOptions(live: Live, result: unknown)
 }
 
 /** Discovery sees only the initial model's options. Learn the others as they are selected. */
-function refreshSettings(live: Live)
-{
+function refreshSettings(live: Live) {
   const { id } = live.process;
   const native = live.options.model?.current;
   const models = modelsFor(id);
@@ -351,8 +388,7 @@ function refreshSettings(live: Live)
   applyHarnessModels(id, next);
 }
 
-async function selectModel(live: Live, input: SendTurnInput, signal: AbortSignal)
-{
+async function selectModel(live: Live, input: SendTurnInput, signal: AbortSignal) {
   const { id, name, client } = live.process;
   const native = input.model.startsWith(id + ":") ? input.model.slice(id.length + 1) : input.model;
   const model = live.options.model;
@@ -363,6 +399,7 @@ async function selectModel(live: Live, input: SendTurnInput, signal: AbortSignal
     if (native !== model.current) {
       if (model.configId) {
         await setConfig(live, { configId: model.configId, value: native });
+        model.current = native;
       } else {
         const reply = await client.request("session/set_model", { sessionId: live.binding.sessionId, modelId: native }, CONTROL_MS);
         model.current = native;
@@ -383,18 +420,16 @@ async function selectModel(live: Live, input: SendTurnInput, signal: AbortSignal
   }
 }
 
-async function switchMode(live: Live, mode: Selector, modeId: string)
-{
+async function switchMode(live: Live, mode: Selector, modeId: string) {
   if (mode.configId) {
     await setConfig(live, { configId: mode.configId, value: modeId });
   } else {
     await live.process.client.request("session/set_mode", { sessionId: live.binding.sessionId, modeId }, CONTROL_MS);
-    mode.current = modeId;
   }
+  mode.current = modeId;
 }
 
-async function restoreMode(live: Live)
-{
+async function restoreMode(live: Live) {
   const { mode } = live.options;
   const previous = live.binding.restoreMode;
   if (!previous || live.process.closed) {
@@ -412,8 +447,7 @@ async function restoreMode(live: Live)
   }
 }
 
-async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal)
-{
+async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal) {
   const { client, name } = live.process;
   const prompt = acpPrompt(name, live.images, input.text, input.attachments);
   if (!prompt.length) {
@@ -436,12 +470,19 @@ async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal)
       live.binding.restoreMode = mode.current ? { ...mode } : undefined;
       await switchMode(live, mode, plan);
     }
+  } else if (input.runtimeMode !== "full-access") {
+    // Many agents start in a mode that edits files freely. The chat's own setting decides instead.
+    const ask = askMode(mode);
+    if (mode && ask && mode.current !== ask) {
+      await switchMode(live, mode, ask);
+    }
   }
   try {
     if (signal.aborted) {
       return;
     }
     live.prompt = input;
+    live.calls.clear();
     const pending = client.request("session/prompt", { sessionId: live.binding.sessionId, prompt }, PROMPT_MS);
     input.onAccepted?.();
     const result = asRecord(await pending);
@@ -456,8 +497,7 @@ async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal)
   }
 }
 
-function reuseOptions(live: Live, known: SessionOptions, omitted: NonNullable<Binding["omitted"]>)
-{
+function reuseOptions(live: Live, known: SessionOptions, omitted: NonNullable<Binding["omitted"]>) {
   if (!live.options.model && known.model && (known.model.configId ? omitted.config : omitted.models)) {
     live.options.model = known.model;
     if (!known.model.configId) {
@@ -475,8 +515,7 @@ function reuseOptions(live: Live, known: SessionOptions, omitted: NonNullable<Bi
 }
 
 /** Cold resumes can omit selectors. Ordinary messages don't need a second process. */
-async function discoverMissingOptions(live: Live, input: SendTurnInput, signal: AbortSignal)
-{
+async function discoverMissingOptions(live: Live, input: SendTurnInput, signal: AbortSignal) {
   const omitted = live.binding.omitted;
   if (!omitted) {
     return;
@@ -489,7 +528,7 @@ async function discoverMissingOptions(live: Live, input: SendTurnInput, signal: 
     return;
   }
   const fresh = await withAcpProbe(live.process.id, input.cwd, async (client, _, cwd) =>
-    readOptions(await client.request("session/new", { cwd, mcpServers: [] }, CONTROL_MS)), signal);
+    readOptions(await client.request("session/new", { cwd, mcpServers: [] }, SESSION_MS)), signal);
   // A probe supplies choices. Only use its default mode as a fallback for restoration.
   if (fresh.model) {
     fresh.model.current = "";
@@ -512,35 +551,30 @@ export class AcpChat {
 
   constructor(private readonly id: AddedHarness) {}
 
-  bind(sessionId: string, cwd: string)
-  {
+  bind(sessionId: string, cwd: string) {
     if (sessionId.trim() && cwd.trim() && (this.saved?.sessionId !== sessionId || this.saved.cwd !== cwd)) {
       this.saved = { sessionId, cwd };
     }
   }
 
-  respond(requestId: number, decision: ApprovalDecision)
-  {
+  respond(requestId: number, decision: ApprovalDecision) {
     this.live?.approvals.get(requestId)?.(decision);
   }
 
-  cancel()
-  {
+  cancel() {
     for (const controller of this.pending) {
       controller.abort();
     }
   }
 
-  async stop()
-  {
+  async stop() {
     this.cancel();
     const live = this.live;
     this.live = undefined;
     await live?.process.close();
   }
 
-  send(input: SendTurnInput): Promise<void>
-  {
+  send(input: SendTurnInput): Promise<void> {
     const controller = new AbortController();
     const { signal } = controller;
     const abort = () => controller.abort();
@@ -566,8 +600,7 @@ export class AcpChat {
     return Promise.race([run, stopped]);
   }
 
-  private create(input: SendTurnInput): Live
-  {
+  private create(input: SendTurnInput): Live {
     const handlers: AcpHandlers = {};
     const process = new AgentProcess(this.id, input.cwd, input.sessionId, handlers, (error, code) => {
       if (this.live !== live) {
@@ -582,7 +615,7 @@ export class AcpChat {
     });
     const live: Live = {
       process, binding: { sessionId: "", cwd: input.cwd }, options: readOptions({}), images: false, onEvent: input.onEvent,
-      subagents: new AcpSubagents(), approvals: new Map(),
+      subagents: new AcpSubagents(), approvals: new Map(), calls: new Map(),
     };
     handlers.onNotification = (method, params) => update(live, method, params);
     handlers.onRequest = (id, method, params) => request(live, id, method, params);
@@ -590,22 +623,34 @@ export class AcpChat {
     return live;
   }
 
-  private async run(live: Live, input: SendTurnInput, signal: AbortSignal)
-  {
+  private async run(live: Live, input: SendTurnInput, signal: AbortSignal) {
     if (!live.binding.sessionId) {
       const saved = this.saved;
-      const setup = await openSession(live.process, saved);
+      const slow = setTimeout(() => {
+        if (!signal.aborted) {
+          input.onEvent({ type: "status", text: live.process.name + " is still starting." +
+            (live.process.fetches ? " The first start can take a few minutes while it downloads." : "") });
+        }
+      }, SLOW_START_MS);
+      const setup = await openSession(live.process, saved).finally(() => clearTimeout(slow));
       if (signal.aborted || live.process.closed) {
         return;
       }
       live.images = setup.hello.images;
       live.options = readOptions(setup.result);
+      if (!setup.restored) {
+        noteModes(this.id, readOptions(setup.result));
+      }
       if (setup.restored && saved) {
         live.binding.restoreMode = saved.restoreMode;
         const frame = asRecord(setup.result);
         const omitted = { config: frame?.configOptions == null, models: frame?.models == null, modes: frame?.modes == null };
         if (saved.options) {
           reuseOptions(live, saved.options, omitted);
+        }
+        const known = offeredModes(this.id);
+        if (known) {
+          reuseOptions(live, { ...known, settings: live.options.settings }, omitted);
         }
         if (!saved.options) {
           live.binding.omitted = omitted;
@@ -632,8 +677,7 @@ export class AcpChat {
     }
   }
 
-  private async turn(input: SendTurnInput, signal: AbortSignal)
-  {
+  private async turn(input: SendTurnInput, signal: AbortSignal) {
     if (this.live && this.live.process.cwd !== input.cwd) {
       await this.live.process.close();
       this.live = undefined;
@@ -676,7 +720,7 @@ export class AcpChat {
         await retire();
       }
       if (!signal.aborted) {
-        throw failure(process.name, error, "could not finish the request. Try again.");
+        throw failure(process.name, error, "could not finish the request.");
       }
     } finally {
       clearTimeout(deadline);

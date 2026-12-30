@@ -3,8 +3,12 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 
 // A made-up model server that speaks the OpenAI format, for checking OpenCode
-// against an address of your own. A message holding "[[write /some/file]]"
-// makes its model write that file; anything else gets a one-line answer.
+// against an address of your own, and for giving real agents a model that
+// costs nothing. What a message holds decides the answer:
+//   [[write /some/file]]   its model writes that file
+//   [[count]]              a slow answer, to stop halfway
+//   [[secret word]]        the word given earlier as "[[word: apple]]"
+// Anything else gets a one-line answer.
 //
 //   node tests/fake-agent/model-server.mjs 18797 the-key    runs for 5 minutes
 
@@ -44,6 +48,13 @@ export async function startModelServer({ key, port = 0 }) {
       return;
     }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
+    if (answer.slow) {
+      for (let count = 1; count <= 600 && !response.destroyed; count += 1) {
+        const choice = { index: 0, delta: { role: "assistant", content: `${count} ` }, finish_reason: null };
+        response.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [choice] })}\n\n`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
     for (const choice of [
       { index: 0, delta: answer.message, finish_reason: null },
       { index: 0, delta: {}, finish_reason: answer.finish },
@@ -68,17 +79,41 @@ export async function startModelServer({ key, port = 0 }) {
 }
 
 function reply({ messages, tools = [] }) {
-  const tool = tools.find((item) => /^write/i.test(item.function.name));
-  const asked = messages.filter((message) => message.role === "user").at(-1);
-  const path = /\[\[write ([^\]]+)\]\]/.exec(JSON.stringify(asked?.content ?? ""))?.[1];
-  if (!tool || !path || messages.at(-1)?.role === "tool") {
-    return { message: { role: "assistant", content: path ? "All written." : "Hello from your own server." }, finish: "stop" };
+  const text = (message) => JSON.stringify(message?.content ?? "");
+  // Agents add messages of their own, so look for ours from the end.
+  const marks = messages.flatMap((message, at) =>
+    message.role === "user" ? [...text(message).matchAll(/\[\[(.+?)\]\]/g)].map((found) => ({ at, mark: found[1] })) : []);
+  const { at = -1, mark = "" } = marks.at(-1) ?? {};
+  const say = (content) => ({ message: { role: "assistant", content }, finish: "stop" });
+  if (mark === "secret word") {
+    const word = marks.map((item) => /^word: (.+)/.exec(item.mark)?.[1]).filter(Boolean).at(-1);
+    return say(word ? `The word is ${word}.` : "You gave no word.");
   }
-  // OpenCode 1 and 2 name this argument differently.
-  const place = Object.keys(tool.function.parameters?.properties ?? {}).find((name) => /path/i.test(name)) ?? "filePath";
-  const call = { name: tool.function.name, arguments: JSON.stringify({ [place]: path, content: "made by your own server\n" }) };
+  if (mark === "count") {
+    return { ...say("done"), slow: true };
+  }
+  const path = /^write (.+)/.exec(mark)?.[1];
+  const functions = tools.map((tool) => tool.function);
+  const tool = functions.find((item) => /(^|_)(write|write_file|write_to_file|create_file)$/i.test(item.name)) ??
+    functions.find((item) => /^write/i.test(item.name)) ??
+    functions.find((item) => /editor/i.test(item.name));
+  if (!path) {
+    return say("Hello from your own server.");
+  }
+  if (!tool || messages.slice(at).some((message) => message.role === "tool")) {
+    return say(tool ? "All written." : `No tool to write with, only: ${functions.map((item) => item.name).join(", ")}`);
+  }
+  // Every agent names these arguments its own way.
+  const names = Object.keys(tool.parameters?.properties ?? {});
+  const place = names.find((name) => /path/i.test(name)) ?? "filePath";
+  const body = names.find((name) => /content|text/i.test(name)) ?? "content";
+  const extra = names.includes("command") ? { command: "write" } : {};
+  const args = JSON.stringify({ ...extra, [place]: path, [body]: "made by your own server\n" });
   return {
-    message: { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: call }] },
+    message: {
+      role: "assistant",
+      tool_calls: [{ index: 0, id: `call_${messages.length}`, type: "function", function: { name: tool.name, arguments: args } }],
+    },
     finish: "tool_calls",
   };
 }

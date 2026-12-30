@@ -8,11 +8,9 @@ import { discoverAcpModels } from "./acpCatalog";
 
 export { acpSignInMethods, signInAcpAgent } from "./acpAgent";
 
-export function acpAdapter(id: AddedHarness): HarnessAdapter
-{
+export function acpAdapter(id: AddedHarness): HarnessAdapter {
   const chats = new Map<string, AcpChat>();
-  function chat(thread: string)
-  {
+  function chat(thread: string) {
     let current = chats.get(thread);
     if (!current) {
       current = new AcpChat(id);
@@ -39,8 +37,7 @@ export function acpAdapter(id: AddedHarness): HarnessAdapter
   };
 }
 
-export function acpHostProvider(id: AddedHarness): HostProvider
-{
+export function acpHostProvider(id: AddedHarness): HostProvider {
   const adapter = acpAdapter(id);
   return {
     send: adapter.sendTurn,

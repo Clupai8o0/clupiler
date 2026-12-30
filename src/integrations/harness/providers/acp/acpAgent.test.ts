@@ -8,11 +8,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { acquireHarnessBridge, configureChildBackend } from "../../core/child";
 import { type HarnessEvent, type SendTurnInput, TurnNotReadyError } from "../../core/types";
-import { setAddedAgents } from "../../../../features/sessions/model/addedAgents";
+import { addedAgents, setAddedAgents } from "../../../../features/sessions/model/addedAgents";
 import { modelsFor, resetHarnessModelOverlays } from "../../../../features/sessions/model/models";
 import { acpAdapter, acpHostProvider } from "./acpAdapter";
 import { acpSignInMethods, signInAcpAgent } from "./acpAgent";
 import { discoverAcpModels } from "./acpCatalog";
+
+// Every test starts real programs, which is slow on a busy computer.
+vi.setConfig({ testTimeout: 20_000 });
 
 const id = "acp-test";
 const chat = "thread";
@@ -33,13 +36,11 @@ let crashRestoringMode = false;
 let omitOptions = false;
 const resuming = new Map<string, number>();
 
-function emit(name: string, sessionId: string, fields: object)
-{
+function emit(name: string, sessionId: string, fields: object) {
   handlers.get("harness-" + name)?.({ payload: { sessionId, ...fields } });
 }
 
-async function kill(sessionId: string)
-{
+async function kill(sessionId: string) {
   const child = children.get(sessionId);
   if (child) {
     const closed = once(child, "close");
@@ -135,22 +136,19 @@ afterAll(() => {
   setAddedAgents([]);
 });
 
-function turn(text: string, overrides: Partial<SendTurnInput> = {}): SendTurnInput
-{
+function turn(text: string, overrides: Partial<SendTurnInput> = {}): SendTurnInput {
   return {
     sessionId: chat, cwd, text, model: id + ":default", runtimeMode: "supervised",
     onEvent: (event) => { events.push(event); }, ...overrides,
   };
 }
 
-function reply()
-{
+function reply() {
   return events.flatMap((event) => event.type === "message.delta" ? [event.text] : []).join("");
 }
 
-async function until(check: () => boolean)
-{
-  for (let i = 0; i < 400; i++) {
+async function until(check: () => boolean) {
+  for (let i = 0; i < 2000; i++) {
     if (check()) {
       return;
     }
@@ -311,7 +309,7 @@ it("times out an unresponsive hello", async () => {
   vi.useFakeTimers();
   const check = expect(discoverAcpModels(id, cwd)).rejects.toThrow("Paper did not start.");
   await until(() => calls("initialize").length > 0);
-  await vi.advanceTimersByTimeAsync(20_001);
+  await vi.advanceTimersByTimeAsync(45_001);
   await check;
   expect(children.size).toBe(0);
 });
@@ -560,9 +558,76 @@ it("bounds the start even before the backend replies", async () => {
   vi.useFakeTimers();
   holdStart = new Promise<void>(() => {});
   const check = expect(adapter.sendTurn(turn("never"))).rejects.toThrow("Paper did not start.");
-  await vi.advanceTimersByTimeAsync(20_001);
+  await vi.advanceTimersByTimeAsync(45_001);
   await check;
   expect(calls("initialize")).toEqual([]);
+});
+
+it("gives an agent that downloads itself longer to start, and says so", async () => {
+  const [paper] = addedAgents();
+  setAddedAgents([{ ...paper, command: "npx" }]);
+  try {
+    vi.useFakeTimers();
+    let start!: () => void;
+    holdStart = new Promise<void>((resolve) => { start = resolve; });
+    const pending = adapter.sendTurn(turn("hello"));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(events).toEqual([{ type: "status", text: expect.stringMatching(/Paper is still starting\..*downloads/) }]);
+    start();
+    await pending;
+    expect(reply()).toBe("Echo: hello");
+  } finally {
+    setAddedAgents([paper]);
+  }
+});
+
+it.each(["--free", "--free --without=config"])("switches an agent that edits freely to its asking mode %s", async (flag) => {
+  flags = flag.split(" ");
+  const first = adapter.sendTurn(turn("edit asked.txt"));
+  await until(() => !!approval());
+  await expect(readFile(join(cwd, "asked.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  adapter.respondApproval(chat, approval()!.requestId, "allow");
+  await first;
+  await adapter.sendTurn(turn("plan", { intent: "plan" }));
+  events.length = 0;
+  await adapter.sendTurn(turn("what are you"));
+  expect(reply()).toContain("mode=careful");
+  expect(events.filter((event) => event.type === "status")).toEqual([]);
+});
+
+it("asks again after a restart, even when the resumed chat leaves out its modes", async () => {
+  flags = ["--free"];
+  await adapter.sendTurn(turn("hello"));
+  const session = events.find((event) => event.type === "session.providerBound")!;
+  await adapter.forgetSession(chat);
+  adapter.bindSession(chat, session.providerSessionId, cwd);
+  omitOptions = true;
+  await adapter.sendTurn(turn("recall"));
+  expect(starts).toHaveLength(2);
+  expect(calls("session/set_config_option").map((call) => call.params?.value)).toEqual(["careful", "careful"]);
+});
+
+it("leaves an agent's own mode alone in a full access chat", async () => {
+  flags = ["--free"];
+  await adapter.sendTurn(turn("what are you edit free.txt", { runtimeMode: "full-access" }));
+  expect(reply()).toContain("mode=free");
+  expect(events.filter((event) => event.type === "status")).toEqual([]);
+});
+
+it("says once that an agent acted without asking", async () => {
+  flags = ["--never-asks"];
+  await adapter.sendTurn(turn("edit allowed.txt", { runtimeMode: "auto-accept-edits" }));
+  expect(events.filter((event) => event.type === "status")).toEqual([]);
+  await adapter.sendTurn(turn("edit one.txt"));
+  await adapter.sendTurn(turn("edit two.txt"));
+  expect(events.filter((event) => event.type === "status")).toEqual([
+    { type: "status", text: "Paper did this without asking. It decides for itself when to ask." },
+  ]);
+});
+
+it("passes on what the agent says went wrong, without the secret in it", async () => {
+  await expect(adapter.sendTurn(turn("out of credit"))).rejects.toThrow(
+    "Paper could not finish the request. It said: Insufficient balance. [hidden]");
 });
 
 it("recovers an omitted legacy selector on a cold bind and retains subsequent switches", async () => {

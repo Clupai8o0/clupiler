@@ -14,36 +14,34 @@ let sessionId;
 let history = [];
 let model = "small";
 let effort = "low";
-let mode = "chat";
+// "free" writes without asking until it is switched to "careful".
+const free = args.includes("--free");
+let mode = free ? "free" : "chat";
 let fast = false;
 let active;
 let sequence = 0;
 const models = ["large", "small"];
-const modes = ["chat", "plan"];
+const modes = free ? ["free", "careful", "plan"] : ["chat", "plan"];
+const about = { free: "Edits files on its own", careful: "Ask before every tool call" };
 
-function send(frame)
-{
+function send(frame) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
 }
 
-function update(fields)
-{
+function update(fields) {
   send({ method: "session/update", params: { sessionId, update: fields } });
 }
 
-function chunk(text)
-{
+function chunk(text) {
   update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 }
 
-function select(id, category, currentValue, values)
-{
-  const options = values.map((value) => ({ value, name: value }));
+function select(id, category, currentValue, values) {
+  const options = values.map((value) => ({ value, name: value, ...(about[value] && { description: about[value] }) }));
   return { id, category, name: id, type: "select", currentValue, options };
 }
 
-function options()
-{
+function options() {
   const result = [];
   if (has("models") && !legacy) {
     result.push(select("engine", "model", model, models));
@@ -56,8 +54,7 @@ function options()
   return result;
 }
 
-function setup()
-{
+function setup() {
   const result = { sessionId };
   if (has("config")) {
     result.configOptions = options();
@@ -66,13 +63,12 @@ function setup()
     result.models = { currentModelId: model, availableModels: models.map((modelId) => ({ modelId, name: modelId })) };
   }
   if (has("modes") && !has("config")) {
-    result.modes = { currentModeId: mode, availableModes: modes.map((id) => ({ id, name: id })) };
+    result.modes = { currentModeId: mode, availableModes: modes.map((id) => ({ id, name: id, description: about[id] })) };
   }
   return result;
 }
 
-function historyFile()
-{
+function historyFile() {
   if (!/^[a-f0-9-]{36}$/.test(sessionId)) {
     throw new Error("Unknown session");
   }
@@ -84,17 +80,26 @@ function historyFile()
   return path;
 }
 
-function save()
-{
+function save() {
   writeFileSync(historyFile(), JSON.stringify({ history, mode, model, effort, fast }), {
     mode: 0o600, flag: constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW,
   });
 }
 
-function edit(turn, file)
-{
+function edit(turn, file) {
   const toolCall = { toolCallId: "edit-" + ++sequence, title: "Edit " + file, kind: "edit", rawInput: { path: file } };
   update({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
+  const finish = (allowed) => {
+    if (allowed && !turn.stopped) {
+      writeFileSync(file, "Written by fake-any.\n", {
+        flag: constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW,
+      });
+    }
+    update({ sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: allowed ? "completed" : "failed" });
+  };
+  if (mode === "free" || args.includes("--never-asks")) {
+    return finish(true);
+  }
   turn.permission = args.includes("--text-ids") ? "permission-" + sequence : sequence;
   send({
     id: turn.permission, method: "session/request_permission",
@@ -105,23 +110,20 @@ function edit(turn, file)
       ],
     },
   });
-  return new Promise((resolve) => { turn.decide = resolve; }).then((allowed) => {
-    if (allowed && !turn.stopped) {
-      writeFileSync(file, "Written by fake-any.\n", {
-        flag: constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW,
-      });
-    }
-    update({ sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: allowed ? "completed" : "failed" });
-  });
+  return new Promise((resolve) => { turn.decide = resolve; }).then(finish);
 }
 
-async function prompt(turn, blocks)
-{
+async function prompt(turn, blocks) {
   const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ");
   if (args.includes("--crash-mid-turn")) {
     save();
     chunk("Before crash.");
     process.stderr.write("fake-any: scripted crash\n", () => process.exit(1));
+    return;
+  }
+  if (/^out of credit$/i.test(text)) {
+    active = undefined;
+    send({ id: turn.id, error: { code: -32603, message: "Internal error", data: { details: "Insufficient balance. key=sample" } } });
     return;
   }
   const file = /\bedit\s+([a-z0-9][\w.-]*)(?=\s|$)/i.exec(text)?.[1];
@@ -150,8 +152,7 @@ async function prompt(turn, blocks)
   send({ id: turn.id, result: { stopReason: turn.stopped ? "cancelled" : "end_turn" } });
 }
 
-function handle({ id, method, params = {}, result })
-{
+function handle({ id, method, params = {}, result }) {
   const ok = (result = {}) => send({ id, result });
   const fail = (code, message) => send({ id, error: { code, message } });
   if (!method) {

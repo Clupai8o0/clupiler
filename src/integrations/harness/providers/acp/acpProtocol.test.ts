@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Attachment } from "../../../../features/sessions/model/session";
 import {
-  acpPrompt, capabilities, configChange, fileUri, modelsFromSession, readOptions,
+  acpPrompt, askMode, capabilities, configChange, fileUri, modelsFromSession, readOptions,
   isSignedOut, missingSession, signInMethods, safeDetail,
 } from "./acpProtocol";
 
@@ -70,6 +70,31 @@ describe("added agent protocol", () => {
     const [fallback] = modelsFromSession(id, capabilities({}), {});
     expect(fallback).toMatchObject({ id: "acp-paper:default", name: "Default" });
     expect(fallback).not.toHaveProperty("nativeId");
+  });
+
+  // Modes as these agents describe them today.
+  it.each([
+    ["approve", { auto: "Automatically approve tool calls", approve: "Ask before every tool call",
+      smart_approve: "Ask only for sensitive tool calls", chat: "Chat only, no tool calls" }],
+    ["default", { plan: "Analyze only, do not modify files or execute commands",
+      default: "Require approval for file edits or shell commands", yolo: "Automatically approve all tools" }],
+    ["read-only", { "read-only": "Requires approval to edit files and run commands.",
+      auto: "Edits the workspace freely. Asks before using the network without approval." }],
+    ["default", { default: "Standard behavior, prompts for dangerous operations", acceptEdits: "Auto-accept file edits",
+      dontAsk: "Don't prompt for permissions, deny if not pre-approved", bypassPermissions: "Bypass all permission checks" }],
+    [undefined, { agent: "Default agent", ask: "Answers questions about the code" }],
+    [undefined, { default: "Never asks for approval" }],
+    [undefined, { plan: "Asks before it changes anything" }],
+  ])("finds the mode that asks first: %s", (expected, modes) => {
+    const choices = Object.entries(modes).map(([value, description]) => ({ value, label: value, description }));
+    expect(askMode({ current: choices[0].value, choices })).toBe(expected);
+  });
+
+  it("leaves the agent's own choice of company to the agent", () => {
+    const [model] = modelsFromSession(id, hello, { configOptions: [
+      select("engine", "model", ["a"]), select("provider", "other", ["one", "two"]), select("theme", "other", ["light"]),
+    ] });
+    expect(model.settings?.map((setting) => setting.id)).toEqual(["theme"]);
   });
 
   it("links paths without interpreting path punctuation as URI syntax", () => {

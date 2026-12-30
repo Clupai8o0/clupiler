@@ -3,6 +3,7 @@ import { promptText, type PromptContentBlock } from "../../../../features/sessio
 import type { AgentModel, ModelSetting, ModelSettingChoice } from "../../../../features/sessions/model/models";
 import type { AddedHarness, Attachment } from "../../../../features/sessions/model/session";
 import { redactSecrets } from "../../../../shared/lib/redactSecrets";
+import { JsonRpcError } from "../../core/jsonRpc";
 import { asRecord } from "../grok/grokProtocol";
 
 /** Only messages written by the app can pass through the transport error boundary. */
@@ -19,8 +20,7 @@ export const initializeParams = {
   },
 };
 
-export function capabilities(hello: unknown)
-{
+export function capabilities(hello: unknown) {
   const agent = asRecord(asRecord(hello)?.agentCapabilities);
   const resume = asRecord(agent?.sessionCapabilities)?.resume;
   return {
@@ -30,7 +30,7 @@ export function capabilities(hello: unknown)
   };
 }
 
-type Choice = ModelSettingChoice & { provider?: AgentModel["provider"] };
+type Choice = ModelSettingChoice & { description?: string; provider?: AgentModel["provider"] };
 export type Selector = { configId?: string; current: string; choices: Choice[] };
 type Setting = {
   configId: string;
@@ -47,25 +47,24 @@ export type SessionOptions = {
   legacyMode?: Selector;
 };
 
-function text(value: unknown): string
-{
+function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function list(value: unknown): unknown[]
-{
+function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function choices(raw: unknown, field = "value"): Choice[]
-{
+function choices(raw: unknown, field = "value"): Choice[] {
   const found = new Map<string, Choice>();
-  function add(item: unknown, provider?: AgentModel["provider"])
-  {
+  function add(item: unknown, provider?: AgentModel["provider"]) {
     const row = asRecord(item);
     const value = text(row?.[field]);
     if (value && !found.has(value)) {
-      found.set(value, { value, label: text(row?.name) || value, ...(provider && { provider }) });
+      const description = text(row?.description);
+      found.set(value, {
+        value, label: text(row?.name) || value, ...(description && { description }), ...(provider && { provider }),
+      });
     }
   }
   for (const item of list(raw)) {
@@ -82,8 +81,7 @@ function choices(raw: unknown, field = "value"): Choice[]
   return [...found.values()];
 }
 
-function legacy(raw: unknown, field: "model" | "mode"): Selector | undefined
-{
+function legacy(raw: unknown, field: "model" | "mode"): Selector | undefined {
   const state = asRecord(raw);
   const model = field === "model";
   const values = choices(model ? state?.availableModels : state?.availableModes, model ? "modelId" : "id");
@@ -92,14 +90,24 @@ function legacy(raw: unknown, field: "model" | "mode"): Selector | undefined
   }
 }
 
-function planMode(mode?: Selector): string | undefined
-{
+function planMode(mode?: Selector): string | undefined {
   const plan = /^(plan|architect)$/i;
   return mode?.choices.find(({ value, label }) => plan.test(value) || plan.test(label))?.value;
 }
 
-function settingFor(option: Record<string, unknown>, id: string, values: Choice[]): Setting
-{
+/** The mode in which an agent asks before it acts. What it says about a mode comes first: one agent's
+ * "ask" only answers questions, and another's "default" edits files freely. */
+export function askMode(mode?: Selector): string | undefined {
+  const asks = /\b(?:asks?|requires?|prompts?|requests?|confirms?)\b[^.]*\b(?:approv|permission|confirm|before\b)/i;
+  const partly = /\b(?:not|never|without|only|unless|decides?|skips?|bypass\w*|auto\w*)\b|n['’]t\b/i;
+  const usual = /^(?:default|approve|manual|supervised|always[ _-]?ask|confirm)$/i;
+  const plan = planMode(mode);
+  const open = (mode?.choices ?? []).filter(({ value }) => value !== plan);
+  return (open.find(({ description = "" }) => asks.test(description) && !partly.test(description))
+    ?? open.find(({ value, description = "" }) => usual.test(value) && !partly.test(description)))?.value;
+}
+
+function settingFor(option: Record<string, unknown>, id: string, values: Choice[]): Setting {
   const name = text(option.name) || id;
   const effort = option.category === "thought_level";
   const speed = option.category === "speed";
@@ -137,8 +145,7 @@ function settingFor(option: Record<string, unknown>, id: string, values: Choice[
 }
 
 /** Config replies replace the entire list. Legacy selectors live outside that list. */
-export function readOptions(result: unknown, previous?: SessionOptions): SessionOptions
-{
+export function readOptions(result: unknown, previous?: SessionOptions): SessionOptions {
   const frame = asRecord(result);
   const legacyModel = legacy(frame?.models, "model") ?? previous?.legacyModel;
   const legacyMode = legacy(frame?.modes, "mode") ?? previous?.legacyMode;
@@ -149,6 +156,10 @@ export function readOptions(result: unknown, previous?: SessionOptions): Session
     const option = asRecord(item);
     const id = text(option?.id);
     if (!id || !option || (option.type !== "select" && option.type !== "boolean")) {
+      continue;
+    }
+    // Which company serves the models is set up in the agent. Changing it here would swap the model list mid-chat.
+    if (id === "provider") {
       continue;
     }
     const values = choices(option.options);
@@ -178,8 +189,7 @@ export function readOptions(result: unknown, previous?: SessionOptions): Session
   return { model: model ?? legacyModel, mode, plan: planMode(mode), settings, legacyModel, legacyMode };
 }
 
-export function configChange(state: SessionOptions, settingId: string, value: string)
-{
+export function configChange(state: SessionOptions, settingId: string, value: string) {
   const entry = state.settings.get(settingId);
   if (!entry || (!entry.unconfirmed && entry.setting.value === value) || !entry.setting.options.some((v) => v.value === value)) {
     return;
@@ -190,8 +200,7 @@ export function configChange(state: SessionOptions, settingId: string, value: st
 
 export function modelsFromSession(
   id: AddedHarness, hello: ReturnType<typeof capabilities>, setup: unknown,
-): AgentModel[]
-{
+): AgentModel[] {
   const { model, settings, plan } = readOptions(setup);
   const can: AgentAbility[] = [];
   if (hello.images) {
@@ -216,8 +225,7 @@ export function modelsFromSession(
   }));
 }
 
-export function fileUri(path: string): string
-{
+export function fileUri(path: string): string {
   const windows = /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
   const normalized = windows ? path.replace(/\\/g, "/") : path;
   const encoded = normalized.split("/").map((part, i) =>
@@ -231,8 +239,7 @@ export function fileUri(path: string): string
 
 export function acpPrompt(
   name: string, images: boolean, message: string, attachments: Attachment[] = [],
-): PromptContentBlock[]
-{
+): PromptContentBlock[] {
   const body = promptText(message, attachments);
   const blocks: PromptContentBlock[] = body ? [{ type: "text", text: body }] : [];
   for (const file of attachments) {
@@ -251,8 +258,7 @@ export function acpPrompt(
   return blocks;
 }
 
-export function safeDetail(raw: string): string
-{
+export function safeDetail(raw: string): string {
   const plain = raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/\b(?:api[ _-]?key|token|password|secret|bearer)\b\s+[^=\n]*[:=].*/gi, "[hidden]");
   const masked = redactSecrets(plain, () => "[hidden]");
@@ -263,19 +269,28 @@ export function safeDetail(raw: string): string
     .replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
-function detail(error: unknown): string
-{
+function detail(error: unknown): string {
   return text(asRecord(error)?.message ?? error);
 }
 
-export function isSignedOut(error: unknown): boolean
-{
+/** The agent's own words on what went wrong, with anything secret hidden. Empty when it gave none. */
+export function agentSaid(error: unknown): string {
+  if (!(error instanceof JsonRpcError)) {
+    return "";
+  }
+  if (!/^(?:(?:acp|internal|server|unknown) )?error[\s.:]*-?\d*$/i.test(error.message.trim())) {
+    return safeDetail(error.message);
+  }
+  const data = asRecord(error.data);
+  return safeDetail(text(data?.details) || text(data?.message) || text(error.data));
+}
+
+export function isSignedOut(error: unknown): boolean {
   return asRecord(error)?.code === -32000 ||
     /not (?:signed in|logged in|authenticated)|signed out|unauthori[sz]ed|(?:login|sign[ -]?in|authentication|auth)[ _-]required|please (?:log in|sign in|authenticate)|(?:invalid|expired) (?:credentials|token)/i.test(detail(error));
 }
 
-export function missingSession(error: unknown): boolean
-{
+export function missingSession(error: unknown): boolean {
   const message = detail(error);
   const data = asRecord(asRecord(error)?.data);
   if (/\bsession (?:file|path) (?:not found|does not exist|is missing)/i.test(message)) {
@@ -295,8 +310,7 @@ export type SignInMethod = {
   kind: "agent" | "terminal" | "env";
 };
 
-export function signInMethods(hello: unknown): SignInMethod[]
-{
+export function signInMethods(hello: unknown): SignInMethod[] {
   const result: SignInMethod[] = [];
   for (const entry of list(asRecord(hello)?.authMethods)) {
     const method = asRecord(entry);
