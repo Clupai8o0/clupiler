@@ -1642,7 +1642,7 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
     return;
   }
   for (const result of toolResultsFromUserMessage(rec)) {
-    live.recovery.progress();
+    live.recovery.toolResult();
     const tool = live.toolsById.get(result.toolUseId);
     if (!tool) continue;
     live.onEvent({

@@ -53,6 +53,12 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
+      "text": "Reconnected to Claude.",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
       "text": "You said: Continue from where you left off.",
       "timeout": 10000
     },
@@ -60,12 +66,6 @@
       "do": "expectNot",
       "selector": "button[aria-label=\"Stop\"]",
       "timeout": 15000
-    },
-    {
-      "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "Reconnected to Claude.",
-      "timeout": 3000
     },
     {
       "do": "expectNot",

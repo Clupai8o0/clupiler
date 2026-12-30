@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+vi.hoisted(() => Object.defineProperty(process, "platform", { value: "darwin" }));
 import {
   claude, emit, events, flush, input, providerEvents, result, start, watcher, wire,
 } from "./claudeSession.testkit";
@@ -770,6 +771,29 @@ it("brings a steer the reply under way could not have seen, but not one a later 
   wire.exit(137);
   await vi.advanceTimersByTimeAsync(3000);
   expect(allText(-1)).toEqual([carryOn]);
+  result();
+  await turn;
+});
+
+it("brings a steer sent before the reply to the prompt had started, or after a tool result", async () => {
+  const { turn } = await start();
+  const started = (id: string) => emit({ type: "stream_event", event: { type: "message_start", message: { id } } });
+  const reply = (id: string) => emit({ type: "assistant", message: { id, model: "claude", content: [{ type: "text", text: id }] } });
+  await claude.steerClaudeTurn({ ...input(), text: "also this" });
+  started("m1");
+  reply("m1");
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn, unseen, "also this"]);
+  started("m2");
+  reply("m2");
+  emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } });
+  await claude.steerClaudeTurn({ ...input(), text: "and that" });
+  started("m3");
+  reply("m3");
+  wire.exit(137);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(allText(-1)).toEqual([carryOn, unseen, "and that"]);
   result();
   await turn;
 });

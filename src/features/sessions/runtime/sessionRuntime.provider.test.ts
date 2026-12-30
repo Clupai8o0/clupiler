@@ -223,6 +223,9 @@ describe("SessionRuntime provider turns and jobs", () => {
     "Claude stopped unexpectedly (exit code 1).",
     "Claude stopped unexpectedly.",
     "macOS stopped Claude, most likely to free up memory.",
+    "The computer stopped Claude, most likely to free up memory.",
+    "Claude was stopped and did not start again within 60 seconds.",
+    "Claude keeps losing its connection. Check the internet connection.",
   ])("shows a Claude exit reason once: %s", (error) => {
     const h = setup({ providerLabel: "Claude" });
     h.watch.turnStarted("job");

@@ -2156,7 +2156,7 @@ fn runs_script(args: &str, name: &str) -> bool {
     let from_path = program.is_empty() || program.ends_with('/');
     from_path
         && script.find(name).is_some_and(|at| {
-            !script[..at].contains(" /") && !script[..at].contains(" -")
+            !script[..at].contains(' ') || Path::new(&script[..at + name.len()]).is_file()
         })
 }
 
@@ -5203,16 +5203,22 @@ mod reap_logic_tests {
 
     #[test]
     fn only_a_process_running_the_engine_script_counts_as_the_engine() {
+        let spaced = std::env::temp_dir().join(format!("My App {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&spaced).unwrap();
+        let script = spaced.join("monocode-host.mjs");
+        std::fs::write(&script, "").unwrap();
         for args in [
-            "node /App/host/monocode-host.mjs serve",
-            "/opt/node/26/bin/node --no-warnings /Apps/My App.app/host/monocode-host.mjs serve",
+            "node /App/host/monocode-host.mjs serve".into(),
+            format!("/opt/node/26/bin/node --no-warnings {} serve", script.display()),
         ] {
-            assert!(runs_script(args, "/monocode-host.mjs"), "{args}");
+            assert!(runs_script(&args, "/monocode-host.mjs"), "{args}");
         }
+        std::fs::remove_dir_all(&spaced).unwrap();
         for args in [
             "/bin/claude fix /repo/host/monocode-host.mjs",
             "/opt/bin/node /opt/codex exec /repo/host/monocode-host.mjs",
             "/opt/bin/node cli.js --file host/monocode-host.mjs",
+            "node /opt/bin/codex exec review host/monocode-host.mjs",
             "vim /repo/host/monocode-host.mjs",
         ] {
             assert!(!runs_script(args, "/monocode-host.mjs"), "{args}");

@@ -63,6 +63,9 @@ export function buildFailure(
   const described =
     error.startsWith(`${label} stopped unexpectedly`) ||
     error.startsWith(`macOS stopped ${label},`) ||
+    error.startsWith(`The computer stopped ${label},`) ||
+    error.startsWith(`${label} was stopped and `) ||
+    error.startsWith(`${label} keeps losing its connection.`) ||
     error.startsWith(`${label} did not start within `) ||
     error.startsWith(`${label} lost its connection `);
   let message = error;

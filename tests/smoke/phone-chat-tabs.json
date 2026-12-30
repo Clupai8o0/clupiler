@@ -172,6 +172,78 @@
       "timeout": 500
     },
     {
+      "do": "cli",
+      "name": "cli.start-long",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "phone-one",
+        "--harness",
+        "codex",
+        "--prompt",
+        "[[fake:long secs=14]] busy-phone",
+        "--title",
+        "Busy phone",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "Busy phone",
+      "timeout": 8000
+    },
+    {
+      "do": "click",
+      "text": "Busy phone"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-title-tab-active] [data-harness-status=\"busy\"]",
+      "timeout": 4000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-phone-chat-working"
+    },
+    {
+      "do": "click",
+      "selector": "[data-title-tab-id]:nth-child(1) [data-title-tab]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: mac-chat hello",
+      "timeout": 8000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "expect",
+      "selector": "[data-title-tab-strip] [data-harness-status=\"busy\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "05-hidden-phone-chat-still-working"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-title-tab-strip] [data-harness-status=\"busy\"]",
+      "timeout": 25000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-title-tab-id]:nth-child(3) [data-harness-status=\"done\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "06-hidden-phone-chat-done"
+    },
+    {
       "do": "wait",
       "ms": 1500
     },

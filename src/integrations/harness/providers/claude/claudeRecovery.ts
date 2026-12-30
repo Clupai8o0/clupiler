@@ -1,3 +1,4 @@
+import { IS_MAC } from "../../../../platform/tauri/platform";
 import { TurnNotReadyError, type HarnessEvent } from "../../core/types";
 import { asRecord, buildClaudeUserMessage, stringField, turnStatusFromResult } from "./claudeProtocol";
 
@@ -7,9 +8,8 @@ const maxRestarts = 2;
 // step that fails the same way each time would go on, and cost, forever.
 const maxTurnRestarts = 5;
 const maxTurnDrops = 20;
-// The engine can run on a Linux machine. The window only ever does on a Mac
-// for these, since Windows has no signals to report.
-const onMac = typeof process === "undefined" || !process.platform || process.platform === "darwin";
+// This runs in the engine, which has a process, and in the window, which has not.
+const onMac = typeof process !== "undefined" && process.platform ? process.platform === "darwin" : IS_MAC;
 const machine = onMac ? "Mac" : "computer";
 const busyMachine = `This ${machine} is busy or low on memory.`;
 export const startTimeout =
@@ -100,9 +100,11 @@ export class ClaudeRecovery {
   private turnDrops = 0;
   private turnDeaths = 0;
   /** What the user sent that no reply has followed yet. A killed Claude may
-   * have taken these with it. `during`: the reply under way at the time. */
-  private unanswered: Array<{ content: unknown[]; during?: string }> = [];
+   * have taken these with it. `during`: the reply that was made without it.
+   * `early`: that reply had been asked for but had not started. */
+  private unanswered: Array<{ content: unknown[]; during?: string; early: boolean }> = [];
   private replyId?: string;
+  private asked = false;
   private replaced = false;
   private reconnecting = false;
   private pending?: Pending;
@@ -130,12 +132,13 @@ export class ClaudeRecovery {
     this.turnDeaths = 0;
     this.unanswered = [];
     this.replaced = false;
+    this.asked = false;
     this.progress();
   }
 
   /** Writes the user's message, and keeps it until Claude replies to it. */
   async send(message: Message): Promise<void> {
-    const sent = { content: contentOf(message), during: this.replyId };
+    const sent = { content: contentOf(message), during: this.replyId, early: this.asked };
     const write = this.deliver(message);
     this.unanswered.push(sent);
     try {
@@ -149,14 +152,32 @@ export class ClaudeRecovery {
   /** The first message to a replacement brings what the last one may have lost. */
   private deliver(message: Message): Promise<void> {
     const lost = this.replaced ? this.unanswered.flatMap(({ content }) => content) : [];
+    if (this.replaced) {
+      this.unanswered = this.unanswered.map(({ content }) => ({ content, during: this.replyId, early: false }));
+    }
     this.replaced = false;
+    this.asked = true;
     if (!lost.length) return this.write(message);
     const content = [...contentOf(message), { type: "text", text: unseen }, ...lost];
     return this.write({ ...message, message: { ...asRecord(message.message), content } });
   }
 
   replyStarted(id: string | undefined): void {
-    if (id) this.replyId = id;
+    this.asked = false;
+    if (!id) return;
+    this.replyId = id;
+    for (const sent of this.unanswered) {
+      if (sent.early) {
+        sent.early = false;
+        sent.during = id;
+      }
+    }
+  }
+
+  /** Claude asks for its next reply with this. */
+  toolResult(): void {
+    this.progress();
+    this.asked = true;
   }
 
   retry(rec: Record<string, unknown>): void {
@@ -208,9 +229,9 @@ export class ClaudeRecovery {
       this.progress();
       this.reconnected();
       const id = stringField(message, "id");
-      // A reply that was already under way has not seen what came during it.
-      this.unanswered = this.unanswered.filter(({ during }) => id && during === id);
       this.replyStarted(id);
+      // A reply that was already asked for has not seen what came after that.
+      this.unanswered = this.unanswered.filter(({ during }) => id && during === id);
     }
     return false;
   }
@@ -229,6 +250,7 @@ export class ClaudeRecovery {
   ): ReturnType<typeof turnStatusFromResult> | undefined {
     const diagnostic = this.apiError;
     this.apiError = undefined;
+    this.asked = false;
     const result = turnStatusFromResult(rec);
     if (options.cancelled) {
       // A wake that ends well does not finish the turn that was stopped.
