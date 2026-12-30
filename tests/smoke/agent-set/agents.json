@@ -1,0 +1,163 @@
+[
+  {
+    "id": "claude",
+    "name": "Claude",
+    "vars": {
+      "label": "Sonnet 5",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 2000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+        "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "codex",
+    "name": "Codex",
+    "vars": {
+      "label": "Fake Codex",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 2000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+        "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "cursor",
+    "name": "Cursor",
+    "vars": {
+      "label": "Gemini Neon",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"cursor\",\"model\":\"cursor:gemini-4-neon\"}",
+        "monocode.providerBinaryPaths.v1": "{\"cursor\":\"{{repo}}/tests/fake-agent/bin/cursor-agent\"}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" },
+      { "do": "waitFor", "selector": "button[aria-label^=\"Cursor\"][aria-keyshortcuts]", "timeout": 10000 },
+      { "do": "click", "selector": "button[aria-label^=\"Cursor\"][aria-keyshortcuts]" },
+      { "do": "waitFor", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "click", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "waitFor", "selector": "input[placeholder=\"Search models\"]" },
+      { "do": "type", "selector": "input[placeholder=\"Search models\"]", "text": "{{agent.label}}" },
+      { "do": "waitFor", "in": "[role=\"option\"]", "text": "{{agent.label}}", "timeout": 20000 },
+      { "do": "press", "selector": "input[placeholder=\"Search models\"]", "key": "Enter" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "grok",
+    "name": "Grok Build",
+    "vars": {
+      "label": "Grok Build",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"grok\",\"model\":\"grok:grok-4.7\"}",
+        "monocode.providerBinaryPaths.v1": "{\"grok\":\"{{repo}}/tests/fake-agent/bin/grok\"}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "antigravity",
+    "name": "Antigravity",
+    "vars": {
+      "label": "Gemini 4 Neon",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"antigravity\",\"model\":\"antigravity:gemini-4-neon-high\"}",
+        "monocode.providerBinaryPaths.v1": "{\"antigravity\":\"{{repo}}/tests/fake-agent/bin/agy\"}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" },
+      { "do": "waitFor", "selector": "button[aria-label^=\"Antigravity\"][aria-keyshortcuts]", "timeout": 10000 },
+      { "do": "click", "selector": "button[aria-label^=\"Antigravity\"][aria-keyshortcuts]" },
+      { "do": "waitFor", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "click", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "waitFor", "selector": "input[placeholder=\"Search models\"]" },
+      { "do": "type", "selector": "input[placeholder=\"Search models\"]", "text": "{{agent.label}}" },
+      { "do": "waitFor", "in": "[role=\"option\"]", "text": "{{agent.label}}", "timeout": 20000 },
+      { "do": "press", "selector": "input[placeholder=\"Search models\"]", "key": "Enter" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "added",
+    "name": "Paper",
+    "vars": {
+      "label": "Paper",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+        "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+," },
+      { "do": "waitFor", "selector": "[data-settings-page=\"added-agents\"]" },
+      { "do": "click", "selector": "[data-settings-page=\"added-agents\"]" },
+      { "do": "waitFor", "text": "None yet. Add one below.", "timeout": 10000 },
+      { "do": "click", "text": "Add a command" },
+      { "do": "waitFor", "selector": "form[aria-label=\"Add your own command\"]" },
+      { "do": "type", "selector": "form[aria-label=\"Add your own command\"] input[placeholder=\"My agent\"]", "text": "{{agent.label}}" },
+      { "do": "type", "selector": "form[aria-label=\"Add your own command\"] input[placeholder=\"my-agent --acp\"]", "text": "\"{{repo}}/tests/fake-agent/bin/fake-any\"" },
+      { "do": "type", "selector": "form[aria-label=\"Add your own command\"] input:not([placeholder])", "text": "FAKE_AGENT_SCENARIO" },
+      { "do": "click", "selector": "form[aria-label=\"Add your own command\"] button[type=\"submit\"]" },
+      { "do": "waitFor", "in": "[aria-label=\"Approve {{agent.label}}\"]", "text": "/tests/fake-agent/bin/fake-any" },
+      { "do": "click", "selector": "[aria-label=\"Approve {{agent.label}}\"] button" },
+      { "do": "waitFor", "selector": "button[aria-label=\"Remove {{agent.label}}\"]", "timeout": 30000 },
+      { "do": "waitFor", "text": " models · ", "timeout": 30000 },
+      { "do": "press", "key": "Escape" },
+      { "do": "wait", "ms": 300 },
+      { "do": "press", "key": "Meta+t" },
+      { "do": "waitFor", "selector": "button[aria-keyshortcuts$=\".\"]" },
+      { "do": "click", "selector": "button[aria-keyshortcuts$=\".\"]" },
+      { "do": "waitFor", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "click", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "waitFor", "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"{{agent.label}}\"]" },
+      { "do": "click", "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"{{agent.label}}\"]" },
+      { "do": "waitFor", "selector": "[role=\"option\"][aria-label$=\", {{agent.label}}\"]" },
+      { "do": "click", "selector": "[role=\"option\"][aria-label$=\", {{agent.label}}\"]" },
+      { "do": "press", "key": "Escape" }
+    ],
+    "knownGaps": {}
+  }
+]

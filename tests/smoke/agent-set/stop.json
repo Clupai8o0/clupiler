@@ -1,0 +1,52 @@
+{
+  "name": "stop",
+  "timeoutMs": 180000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "env": { "FAKE_AGENT_SCENARIO": "reply" },
+  "seed": { "localStorage": { "monocode.followUpBehavior": "queue" } },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 20000 },
+    { "do": "click", "text": "Not now" },
+    { "use": "pick" },
+    { "do": "waitFor", "selector": "button[aria-keyshortcuts][aria-label*=\"{{agent.label}}\"]", "timeout": 15000 },
+
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:hang]] stop-1" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "{{agent.hangText}}", "timeout": 15000 },
+    { "do": "measure", "name": "stop-to-idle-1", "timeout": "{{agent.stopBudgetMs}}",
+      "action": { "do": "click", "selector": "button[aria-label=\"Stop\"]" },
+      "selector": "button[aria-label=\"Stop\"]", "gone": true },
+
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:hang]] stop-2" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "stop-2" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "{{agent.hangText}}", "timeout": 15000 },
+    { "do": "measure", "name": "stop-to-idle-2", "timeout": "{{agent.stopBudgetMs}}",
+      "action": { "do": "click", "selector": "button[aria-label=\"Stop\"]" },
+      "selector": "button[aria-label=\"Stop\"]", "gone": true },
+
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:hang]] stop-3" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "stop-3" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "{{agent.hangText}}", "timeout": 15000 },
+    { "do": "measure", "name": "stop-to-idle-3", "timeout": "{{agent.stopBudgetMs}}",
+      "action": { "do": "click", "selector": "button[aria-label=\"Stop\"]" },
+      "selector": "button[aria-label=\"Stop\"]", "gone": true },
+
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:hang]] stop-queue" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "stop-queue" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "{{agent.hangText}}", "timeout": 15000 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "after-stop" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-message-queue]", "text": "after-stop" },
+    { "do": "click", "selector": "button[aria-label=\"Stop\"]" },
+    { "do": "waitFor", "text": "Queue paused because you interrupted", "timeout": 3000 },
+    { "do": "wait", "ms": 1500 },
+    { "do": "expect", "in": "[data-message-queue]", "text": "after-stop" },
+    { "do": "expectNot", "in": "[data-transcript-content]", "text": "after-stop" },
+    { "do": "click", "text": "Resume" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: after-stop", "timeout": 15000 },
+    { "do": "quit" }
+  ]
+}

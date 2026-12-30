@@ -1,0 +1,16 @@
+{
+  "name": "quit-b",
+  "timeoutMs": 120000,
+  "env": { "FAKE_AGENT_SCENARIO": "reply" },
+  "steps": [
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "quit-tag", "timeout": 15000 },
+    { "do": "expect", "text": "nterrupted" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: Continue from where you left off", "timeout": 30000 },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: queued-before-quit", "timeout": 30000 },
+    { "do": "expectNot", "selector": "[data-session-needs=\"held\"]", "timeout": 2000 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:reply]] after-reopen" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: after-reopen", "timeout": 20000 },
+    { "do": "quit" }
+  ]
+}

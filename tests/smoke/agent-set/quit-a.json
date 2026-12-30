@@ -1,0 +1,22 @@
+{
+  "name": "quit-a",
+  "timeoutMs": 180000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "env": { "FAKE_AGENT_SCENARIO": "reply" },
+  "seed": { "localStorage": { "monocode.followUpBehavior": "queue" } },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 20000 },
+    { "do": "click", "text": "Not now" },
+    { "use": "pick" },
+    { "do": "waitFor", "selector": "button[aria-keyshortcuts][aria-label*=\"{{agent.label}}\"]", "timeout": 15000 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:long secs=60]] quit-tag" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Streaming step", "timeout": 20000 },
+    { "do": "wait", "ms": 1500 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "queued-before-quit" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-message-queue]", "text": "queued-before-quit" },
+    { "do": "quit" }
+  ]
+}

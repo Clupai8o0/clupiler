@@ -206,6 +206,27 @@ export function cleanPrompt(text) {
   return text.replace(token, "").trim() || "hello";
 }
 
+/** ACP prompts can include app notes. Only the user's text drives the fake. */
+export function acpText(text) {
+  return text.replace(/<(monocode_\w+)>[\s\S]*?<\/\1>/g, "").trim();
+}
+
+export function acpReply(text) {
+  const message = text.replace(token, "").trim();
+  return message ? `You said: ${message}` : "";
+}
+
+export async function acpStream(scenario, signal, emit) {
+  if (scenario.name === "long") {
+    await longStream(scenario.secs, signal, emit);
+    signal.throwIfAborted();
+    emit("Long stream completed.\n");
+  } else {
+    emit("Waiting for interrupt.\n");
+    await waitForAbort(signal);
+  }
+}
+
 export function waitForCompaction(armed, signal) {
   return armed?.deaf ? waitForAbort(signal) : delay(armed?.secs ?? 0.05, signal);
 }
