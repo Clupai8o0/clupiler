@@ -410,6 +410,29 @@ export async function runSmokeStep(
           },
         };
       }
+      case "quitCount": {
+        const deadline = started + (step.until ?? 0);
+        let count: unknown = "unknown";
+        let failure = "";
+        do {
+          try {
+            count = await ctx.invoke("quit_busy_count");
+            const late = Boolean(step.until) && ctx.now() > deadline;
+            if (count === step.equals && !late) return { ok: true, ms: ctx.now() - started };
+            failure = late ? " (after deadline)" : "";
+          } catch (error) {
+            failure = ` (${String(error)})`;
+          }
+          const left = deadline - ctx.now();
+          if (left <= 0) break;
+          await ctx.sleep(Math.min(250, left));
+        } while (ctx.now() < deadline);
+        return {
+          ok: false,
+          ms: ctx.now() - started,
+          error: `${step.name}: quit counted ${count}, wanted ${step.equals}${failure}`,
+        };
+      }
       case "rss": {
         const bytes = await ctx.invoke("smoke_rss");
         if (typeof bytes !== "number" || !Number.isFinite(bytes)) {

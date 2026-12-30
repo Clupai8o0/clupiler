@@ -170,6 +170,7 @@ pub struct LocalEngineHost {
     owned: Mutex<Option<OwnedEngine>>,
 }
 
+#[derive(Clone)]
 struct OwnedEngine {
     node: PathBuf,
     // Each start writes a fresh running.json, even if pid and port recur.
@@ -213,6 +214,14 @@ impl LocalEngineHost {
         self.lifecycle_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn peek_owned(&self) -> Option<OwnedEngine> {
+        if self.disabled {
+            return None;
+        }
+        // Never wait for pairing or hold up shutdown while Node answers.
+        self.owned.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn take_owned_on_exit(&self) -> Option<OwnedEngine> {
@@ -566,6 +575,63 @@ pub(crate) fn repair_credential(
         &cred.environment_id,
         &cred.token,
     )
+}
+
+fn exit_engine(app: &AppHandle) -> Option<(OwnedEngine, PathBuf)> {
+    let owned = app.try_state::<LocalEngineHost>()?.peek_owned()?;
+    let dir = app.path().app_data_dir().ok()?.join("engine");
+    Some((owned, dir))
+}
+
+pub fn owns_current_engine(app: &AppHandle) -> bool {
+    exit_engine(app).is_some_and(|(owned, dir)| owned.current(&dir))
+}
+
+pub fn busy_on_exit(app: &AppHandle) -> u32 {
+    let Some((owned, dir)) = exit_engine(app) else {
+        return 0;
+    };
+    let resource_dir = app.path().resource_dir().ok();
+    let script = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
+    busy_owned(&SystemEngineOps, Some(&owned), &dir, script)
+}
+
+fn busy_owned(
+    ops: &dyn EngineOps,
+    owned: Option<&OwnedEngine>,
+    dir: &Path,
+    script: Result<PathBuf, String>,
+) -> u32 {
+    let Some(owned) = owned.filter(|owned| owned.current(dir)) else {
+        return 0;
+    };
+    if !read_json::<HostRunning>(&running_path(dir)).is_some_and(|r| ops.is_engine_pid(r.pid, dir)) {
+        return 0;
+    }
+    let Ok(script) = script else {
+        return 1;
+    };
+    let args = [
+        script.to_string_lossy().into_owned(),
+        "busy".into(),
+        "--data-dir".into(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    #[derive(Deserialize)]
+    struct Reply {
+        busy: u32,
+    }
+    let result = ops.run_node(&owned.node, &args, Duration::from_millis(1500));
+    // The CLI may have replaced the engine while Node was starting.
+    if !owned.current(dir) {
+        return 0;
+    }
+    // A live engine that cannot answer counts as busy, just like a window.
+    result
+        .ok()
+        .filter(|output| output.success)
+        .and_then(|output| serde_json::from_str::<Reply>(&output.stdout).ok())
+        .map_or(1, |reply| reply.busy)
 }
 
 pub fn shutdown(app: &AppHandle) {

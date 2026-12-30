@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { parseSmokeScript } from "./validate";
 
 describe("parseSmokeScript", () => {
+  it("accepts a named quit count with an optional retry deadline", () => {
+    const step = { do: "quitCount", name: "idle", equals: 0 };
+    const parse = (changes: object) =>
+      parseSmokeScript({ name: "quit", steps: [{ ...step, ...changes }] }).steps[0];
+    expect(parse({})).toEqual(step);
+    expect(parse({ until: 500 })).toEqual({ ...step, until: 500 });
+    expect(() => parse({ name: "" })).toThrow(/name/);
+    for (const equals of [-1, 1.5, "2", undefined]) {
+      expect(() => parse({ equals })).toThrow(/equals/);
+    }
+    expect(() => parse({ until: -1 })).toThrow(/until/);
+  });
+
   it("accepts paste as a step and a measure action", () => {
     const paste = { do: "paste", text: "line\n", repeat: 3, selector: "#prompt" };
     const script = parseSmokeScript({

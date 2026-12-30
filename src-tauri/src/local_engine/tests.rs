@@ -61,6 +61,8 @@ struct FakeEngineOps {
     issued_tokens: Mutex<Vec<String>>,
     accepted_tokens: Mutex<HashSet<String>>,
     calls: Mutex<Vec<Vec<String>>>,
+    busy_result: Result<CommandOutput, String>,
+    replace_during_busy: bool,
     fail_start: Mutex<bool>,
     stray_stops: Mutex<Vec<PathBuf>>,
 }
@@ -76,6 +78,8 @@ impl FakeEngineOps {
             issued_tokens: Mutex::new(Vec::new()),
             accepted_tokens: Mutex::new(HashSet::new()),
             calls: Mutex::new(Vec::new()),
+            busy_result: Err("Timed out".into()),
+            replace_during_busy: false,
             fail_start: Mutex::new(false),
             stray_stops: Mutex::new(Vec::new()),
         }
@@ -107,9 +111,9 @@ impl EngineOps for FakeEngineOps {
 
     fn run_node(
         &self,
-        _node: &Path,
+        node: &Path,
         args: &[String],
-        _timeout: Duration,
+        timeout: Duration,
     ) -> Result<CommandOutput, String> {
         self.calls.lock().unwrap().push(args.to_vec());
         if args.first().map(String::as_str) == Some("--version") {
@@ -121,6 +125,15 @@ impl EngineOps for FakeEngineOps {
         }
         let subcommand = args.get(1).map(String::as_str).unwrap_or("");
         match subcommand {
+            "busy" => {
+                assert_eq!(node, self.node_path);
+                assert_eq!(timeout, Duration::from_millis(1500));
+                if self.replace_during_busy {
+                    let record = running_path(Path::new(&args[3]));
+                    std::fs::write(record, r#"{"pid":4242,"port":5102}"#).unwrap();
+                }
+                self.busy_result.clone()
+            }
             "stop" => Ok(CommandOutput {
                 success: true,
                 stdout: "Host is stopped\n".into(),
@@ -406,6 +419,77 @@ fn exit_waits_for_ownership_from_an_in_flight_start() {
         super::stop_owned(&ops, owned, &paths.data_dir, Ok(paths.script_path.clone())).unwrap();
     });
     assert_eq!(ops.recorded_commands(), ["--version", "stop", "start", "pair", "stop"]);
+}
+
+#[test]
+fn quit_only_polls_a_live_engine_we_still_own() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let dir = &fixture.root;
+    let record = running_path(dir);
+    let count = |owned| super::busy_owned(&ops, owned, dir, Ok("host".into()));
+    std::fs::write(&record, r#"{"pid":4242,"port":5100}"#).unwrap();
+    let owned = super::OwnedEngine::started(&ops.node_path, dir).unwrap();
+    ops.alive_pids.lock().unwrap().insert(4242);
+    assert_eq!(count(None), 0);
+    std::fs::write(&record, r#"{"pid":4242,"port":5101}"#).unwrap();
+    assert_eq!(count(Some(&owned)), 0);
+    let replacement = super::OwnedEngine::started(&ops.node_path, dir).unwrap();
+    ops.alive_pids.lock().unwrap().clear();
+    assert_eq!(count(Some(&replacement)), 0);
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(count(Some(&replacement)), 0);
+    assert!(ops.recorded_commands().is_empty());
+}
+
+#[test]
+fn quit_reads_the_engine_count_without_taking_ownership_or_waiting_for_startup() {
+    let fixture = TempFixture::new();
+    let mut ops = FakeEngineOps::new("v24.15.0", 5100);
+    let mut host = super::LocalEngineHost::from_env();
+    host.disabled = false;
+    let dir = &fixture.root;
+    std::fs::write(running_path(dir), r#"{"pid":4242,"port":5100}"#).unwrap();
+    ops.alive_pids.lock().unwrap().insert(4242);
+    *host.owned.lock().unwrap() = super::OwnedEngine::started(&ops.node_path, dir);
+    let starting = host.lock_lifecycle();
+    let owned = host.peek_owned();
+    drop(starting);
+    for (success, stdout, expected) in [
+        (true, r#"{"busy":3}"#, 3),
+        (true, r#"{"busy":0}"#, 0),
+        (false, r#"{"busy":0}"#, 1),
+        (true, "garbage", 1),
+        (true, r#"{"busy":-1}"#, 1),
+        (true, r#"{"busy":2.5}"#, 1),
+        (true, r#"{"busy":"3"}"#, 1),
+    ] {
+        ops.busy_result = Ok(CommandOutput {
+            success,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        });
+        assert_eq!(super::busy_owned(&ops, owned.as_ref(), dir, Ok("host".into())), expected);
+    }
+    ops.busy_result = Err("Timed out".into());
+    assert_eq!(super::busy_owned(&ops, owned.as_ref(), dir, Ok("host".into())), 1);
+    assert_eq!(ops.calls.lock().unwrap()[0], ["host", "busy", "--data-dir", dir.to_str().unwrap()]);
+    host.disabled = true;
+    assert!(host.peek_owned().is_none());
+    assert!(host.take_owned_on_exit().unwrap().current(dir));
+}
+
+#[test]
+fn quit_discards_an_answer_from_a_replacement_engine() {
+    let fixture = TempFixture::new();
+    let mut ops = FakeEngineOps::new("v24.15.0", 5100);
+    ops.replace_during_busy = true;
+    ops.alive_pids.lock().unwrap().insert(4242);
+    let dir = &fixture.root;
+    std::fs::write(running_path(dir), r#"{"pid":4242,"port":5100}"#).unwrap();
+    let owned = super::OwnedEngine::started(&ops.node_path, dir);
+    assert_eq!(super::busy_owned(&ops, owned.as_ref(), dir, Ok("host".into())), 0);
+    assert_eq!(ops.recorded_commands(), ["busy"]);
 }
 
 #[test]

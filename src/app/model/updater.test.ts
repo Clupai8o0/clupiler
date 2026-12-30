@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   downloadAndInstall: vi.fn(),
   getVersion: vi.fn(),
   message: vi.fn(),
+  installed: vi.fn(),
   relaunch: vi.fn(),
   remember: vi.fn(),
 }));
@@ -25,7 +26,10 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: mocks.check }));
 vi.mock("../../features/settings/model/sounds", () => ({ announceUpdateAvailable: mocks.announce }));
-vi.mock("./updateNotice", () => ({ rememberInstalledUpdate: mocks.remember }));
+vi.mock("./updateNotice", () => ({
+  rememberInstalledUpdate: mocks.remember,
+  readInstalledUpdate: mocks.installed,
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -137,6 +141,67 @@ describe("installPendingUpdate", () => {
     expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
   });
 
+  it("shares the answer between clicks while the count is pending", async () => {
+    chatsRunning(2);
+    mocks.ask.mockResolvedValue(false);
+    const updater = await updaterWithPendingUpdate();
+    const results = await Promise.all([
+      updater.installPendingUpdate(),
+      updater.installPendingUpdate(),
+    ]);
+    expect(results.map((result) => result.phase)).toEqual(["available", "available"]);
+    expect(mocks.ask).toHaveBeenCalledOnce();
+    expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
+  });
+
+  it("leaves an install already under way in another window alone", async () => {
+    const updater = await updaterWithPendingUpdate();
+    const request = vi.fn((_name, _options, work) => work(null));
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      expect((await updater.installPendingUpdate()).phase).toBe("available");
+      expect(request).toHaveBeenCalledWith(expect.any(String), { ifAvailable: true }, expect.any(Function));
+      expect(mocks.invoke).not.toHaveBeenCalled();
+      expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the running version visible while restart is pending", async () => {
+    mocks.downloadAndInstall.mockResolvedValue(undefined);
+    const updater = await updaterWithPendingUpdate();
+    const display = vi.fn();
+    await updater.installPendingUpdate(display);
+    expect(display).toHaveBeenLastCalledWith({
+      phase: "installed", currentVersion: "0.1.22", availableVersion: "0.1.23",
+    });
+  });
+
+  it("does not ask or install again once another window requested a restart", async () => {
+    const updater = await updaterWithPendingUpdate();
+    mocks.installed.mockReturnValueOnce({ version: "0.1.23" });
+    expect((await updater.installPendingUpdate()).phase).toBe("installed");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
+    expect((await updater.installPendingUpdate()).phase).toBe("idle");
+  });
+
+  it("leaves a declined menu update visible to the sidebar and settings", async () => {
+    chatsRunning(2);
+    mocks.ask.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const updater = await updaterWithPendingUpdate();
+    const display = vi.fn();
+    const unsubscribe = updater.subscribeMenuUpdates(display);
+    await updater.runUpdateFlow(true);
+    unsubscribe();
+    expect(display).toHaveBeenLastCalledWith({
+      phase: "available", currentVersion: "0.1.22", availableVersion: "0.1.23",
+    });
+    expect(mocks.downloadAndInstall).not.toHaveBeenCalled();
+  });
+
   it("does not record or restart after installation fails", async () => {
     mocks.downloadAndInstall.mockRejectedValue(new Error("install failed"));
     const updater = await updaterWithPendingUpdate();
@@ -147,6 +212,17 @@ describe("installPendingUpdate", () => {
     expect(mocks.remember).not.toHaveBeenCalled();
     expect(restarts()).toEqual([]);
     expect(mocks.relaunch).not.toHaveBeenCalled();
+  });
+
+  it("explains a restart failure without offering to install the same update again", async () => {
+    mocks.downloadAndInstall.mockResolvedValue(undefined);
+    mocks.invoke.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("restart failed"));
+    const updater = await updaterWithPendingUpdate();
+
+    expect((await updater.installPendingUpdate()).phase).toBe("error");
+    expect(mocks.remember).toHaveBeenCalledWith("0.1.23");
+    expect(mocks.message.mock.calls[0]?.[0]).toMatch(/Couldn't restart.*update is installed.*next time/i);
+    expect((await updater.installPendingUpdate()).phase).toBe("idle");
   });
 
   it("does not record when no update is pending", async () => {

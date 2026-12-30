@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
   bindHarnessSession,
   forgetHarnessSession,
@@ -11,6 +11,7 @@ import {
   isInFlightSession,
   markTurnInterrupted,
   quitWhileBusyMessage,
+  updateWhileBusyMessage,
   wasTurnInterrupted,
   workspaceFromResumed,
   type ResumedWorkspace,
@@ -216,15 +217,17 @@ export async function reportQuitPoll(id: number): Promise<void> {
 export async function askQuitConfirmation(
   id: number,
   inFlight: number,
+  restart = false,
 ): Promise<void> {
   let confirmed = false;
   if (!quitDialogOpen) {
     quitDialogOpen = true;
     try {
-      confirmed = await ask(quitWhileBusyMessage(inFlight), {
+      const question = restart ? updateWhileBusyMessage(inFlight) : quitWhileBusyMessage(inFlight);
+      confirmed = await ask(question, {
         title: "Clupiler",
         kind: "warning",
-        okLabel: "Quit",
+        okLabel: restart ? "Update and restart" : "Quit",
       });
     } catch {
       confirmed = false;
@@ -233,6 +236,11 @@ export async function askQuitConfirmation(
     }
   }
   await invoke("quit_decision", { id, confirmed }).catch(() => undefined);
+  if (restart && !confirmed) {
+    await message("The update is installed. It starts the next time you quit and reopen Clupiler.", {
+      title: "Clupiler",
+    });
+  }
 }
 
 export async function commitQuit(id: number): Promise<void> {

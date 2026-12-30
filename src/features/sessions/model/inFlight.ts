@@ -88,6 +88,13 @@ export function quitWhileBusyMessage(count: number): string {
   return `${count} chats are still running, counting background work. Quit anyway? Their work stops now, and the chats resume when you reopen Clupiler.`;
 }
 
+export function updateWhileBusyMessage(count: number): string {
+  if (count === 1) {
+    return "1 chat is still running, counting background work. Update and restart anyway? Its work stops now, and the chat resumes when Clupiler reopens.";
+  }
+  return `${count} chats are still running, counting background work. Update and restart anyway? Their work stops now, and the chats resume when Clupiler reopens.`;
+}
+
 /**
  * Seal streams/tools and record that a real quit cut the turn short.
  * Idempotent for the current turn only — a later turn after Continue still

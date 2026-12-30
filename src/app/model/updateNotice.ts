@@ -26,14 +26,32 @@ export function rememberInstalledUpdate(
   }
 }
 
+// Opening a window before the restart must leave the next launch's notice intact.
+export async function consumeRunningUpdate(
+  getVersion: () => Promise<string>,
+  store?: UpdateNoticeStore,
+): Promise<InstalledUpdate | null> {
+  if (!readInstalledUpdate(store)) return null;
+  const running = await getVersion().catch(() => null);
+  if (readInstalledUpdate(store)?.version !== running) return null;
+  return consumeInstalledUpdate(store);
+}
+
 export function consumeInstalledUpdate(
   store?: UpdateNoticeStore,
+): InstalledUpdate | null {
+  return readInstalledUpdate(store, true);
+}
+
+export function readInstalledUpdate(
+  store?: UpdateNoticeStore,
+  consume = false,
 ): InstalledUpdate | null {
   try {
     const target = store ?? window.localStorage;
     const stored = target.getItem(INSTALLED_UPDATE_KEY);
     if (stored == null) return null;
-    target.removeItem(INSTALLED_UPDATE_KEY);
+    if (consume) target.removeItem(INSTALLED_UPDATE_KEY);
     return parseInstalledUpdate(JSON.parse(stored));
   } catch {
     return null;

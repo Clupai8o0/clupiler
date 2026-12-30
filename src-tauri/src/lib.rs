@@ -758,6 +758,8 @@ pub fn run() {
             window::hide_window,
             window::destroy_window,
             window::quit_poll_reply,
+            window::quit_busy_count,
+            window::restart_for_update,
             window::quit_decision,
             window::quit_ready,
             window::set_window_glass_enabled,
@@ -876,7 +878,8 @@ pub fn run() {
             }
         }
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            if window::allow_exit() {
+            // Tauri ignores prevent_exit for restarts.
+            if window::allow_exit() || code == Some(tauri::RESTART_EXIT_CODE) {
                 return;
             }
             api.prevent_exit();

@@ -17579,7 +17579,7 @@ function Workspace({
       listen("open_inbox", () => actions.current.onOpenInbox()),
       listen("open_notes", () => actions.current.onOpenNotes()),
       listen("open_settings", () => actions.current.openSettings()),
-      listen("check_for_updates", () => {
+      getCurrentWindow().listen("check_for_updates", () => {
         void runUpdateFlow(true);
       }),
       listen("sidebar_opacity", () => {

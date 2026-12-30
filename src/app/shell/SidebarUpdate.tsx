@@ -4,6 +4,7 @@ import {
   installPendingUpdate,
   probeForUpdate,
   readAppVersion,
+  subscribeMenuUpdates,
   type UpdaterSnapshot,
 } from "../model/updater";
 import type { InstalledUpdate } from "../model/updateNotice";
@@ -30,6 +31,8 @@ export function SidebarUpdateFooter({
     phase: "idle",
     currentVersion: "…",
   });
+
+  useEffect(() => subscribeMenuUpdates(setSnapshot), []);
 
   // The automatic probe runs on mount whether or not it ends up rendering
   // anything, so a newly published version still surfaces on its own. The
