@@ -492,7 +492,7 @@ impl CheckpointStore {
     }
 }
 
-fn review_comparison_path(path: &Path) -> PathBuf {
+pub(super) fn review_comparison_path(path: &Path) -> PathBuf {
     // path_to_js replaces Windows separators, including in canonical verbatim
     // paths. Restore native separators before comparing path components.
     if cfg!(windows) {
@@ -608,7 +608,7 @@ fn resolved_turn_paths(
         .collect())
 }
 
-fn git_paths(root: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
+pub(super) fn git_paths(root: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
     run_git(root, args)?
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())

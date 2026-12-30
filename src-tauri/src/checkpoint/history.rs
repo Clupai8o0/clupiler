@@ -388,6 +388,15 @@ pub(super) fn index_hides_files(root: &Path) -> bool {
 }
 
 pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
+    capture_workspace_checked(root, reference, |_, _| Ok(())).map(|(commit, ())| commit)
+}
+
+/// Let rewind inspect the exact tree it would save before publishing any refs.
+pub(super) fn capture_workspace_checked<T>(
+    root: &Path,
+    reference: &str,
+    check: impl FnOnce(&str, Option<&str>) -> Result<T, String>,
+) -> Result<(String, T), String> {
     if run_git(root, &["config", "--bool", "core.sparseCheckout"])
         .ok()
         .is_some_and(|bytes| bytes.starts_with(b"true"))
@@ -434,6 +443,7 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
     run(&[durable.as_slice(), &["add", "-A", "--", "."]].concat())?;
     let tree = String::from_utf8(run(&[durable.as_slice(), &["write-tree"]].concat())?)
         .map_err(|e| e.to_string())?;
+    let checked = check(tree.trim(), head.as_deref())?;
     let mut commit_args = durable.to_vec();
     commit_args.extend([
         "commit-tree",
@@ -452,13 +462,22 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
         &["update-ref", reference, commit.trim()],
     ]
     .concat())?;
-    Ok(commit.trim().to_string())
+    Ok((commit.trim().to_string(), checked))
 }
 
 pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, String> {
     let before = turn.before.as_deref().ok_or("Missing turn baseline")?;
     let after = turn.after.as_deref().ok_or("Missing turn result")?;
-    let args = [
+    tree_changes(root, before, after, true)
+}
+
+pub(super) fn tree_changes(
+    root: &Path,
+    before: &str,
+    after: &str,
+    line_counts: bool,
+) -> Result<Vec<Change>, String> {
+    let mut args = vec![
         "diff",
         "--relative",
         "--no-ext-diff",
@@ -466,20 +485,25 @@ pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, S
         "--no-renames",
         "--no-abbrev",
         "-z",
+        "--raw",
     ];
-    let raw = run_git(
-        root,
-        &[args.as_slice(), &["--raw", before, after, "--", "."]].concat(),
-    )?;
-    let numstat = run_git(
-        root,
-        &[args.as_slice(), &["--numstat", before, after, "--", "."]].concat(),
-    )?;
-    let mut stats = BTreeMap::new();
-    for row in numstat
-        .split(|byte| *byte == 0)
+    if line_counts {
+        args.push("--numstat");
+    }
+    args.extend([before, after, "--", "."]);
+    let diff = run_git(root, &args)?;
+    // Git emits all raw header/path pairs before the line counts. Consume
+    // paths in pairs since a literal filename can itself start with ':'.
+    let mut records = diff
+        .split(|b| *b == 0)
         .filter(|row| !row.is_empty())
-    {
+        .peekable();
+    let mut raw = Vec::new();
+    while let Some(header) = records.next_if(|row| row.starts_with(b":")) {
+        raw.push((header, records.next().ok_or("Invalid checkpoint path")?));
+    }
+    let mut stats = BTreeMap::new();
+    for row in records {
         let mut fields = row.splitn(3, |byte| *byte == b'\t');
         let additions = fields.next().ok_or("Invalid checkpoint line counts")?;
         let deletions = fields.next().ok_or("Invalid checkpoint line counts")?;
@@ -494,10 +518,8 @@ pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, S
         };
         stats.insert(path.to_vec(), (count(additions)?, count(deletions)?));
     }
-    let mut records = raw.split(|byte| *byte == 0).filter(|row| !row.is_empty());
     let mut out = Vec::new();
-    while let Some(header) = records.next() {
-        let path = records.next().ok_or("Invalid checkpoint path")?;
+    for (header, path) in raw {
         let fields: Vec<_> = std::str::from_utf8(header)
             .map_err(|e| e.to_string())?
             .split_whitespace()
@@ -511,7 +533,11 @@ pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, S
                 oid: oid.into(),
             })
         };
-        let (additions, deletions) = stats.remove(path).ok_or("Missing checkpoint line counts")?;
+        let (additions, deletions) = if line_counts {
+            stats.remove(path).ok_or("Missing checkpoint line counts")?
+        } else {
+            (0, 0)
+        };
         out.push(Change {
             relative: String::from_utf8(path.to_vec()).map_err(|e| e.to_string())?,
             before: blob(&fields[0][1..], fields[2]),

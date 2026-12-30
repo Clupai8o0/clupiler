@@ -21,7 +21,11 @@ fn assert_no_undo_points(f: &Fixture, session: &str) {
     assert_eq!(saved, 0, "a refused rewind left an undo point");
     let refs = run_git(
         &f.repo,
-        &["for-each-ref", "--format=%(refname)", "refs/monocode/rewinds/"],
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/monocode/rewinds/",
+        ],
     )
     .unwrap();
     assert!(refs.is_empty(), "{}", String::from_utf8_lossy(&refs));
@@ -41,10 +45,7 @@ fn rewind_refuses_when_another_chat_changed_files_since_the_turn() {
     std::fs::remove_file(f.repo.join("delete.txt")).unwrap();
     f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
 
-    let error = f
-        .store
-        .rewind("mine", f.cwd(), "one", false)
-        .unwrap_err();
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "other");
     assert_eq!(read(&f, "a.txt"), "my turn\n");
     assert_eq!(read(&f, "b.txt"), "their new file\n");
@@ -56,7 +57,12 @@ fn rewind_refuses_when_another_chat_changed_files_since_the_turn() {
 fn rewind_refuses_when_this_chat_later_edited_on_top_of_the_other_chats_work() {
     let f = Fixture::new();
     turn(&f, "mine", "one", &[("a.txt", "my first turn\n")]);
-    turn(&f, "other", "theirs", &[("a.txt", "my first turn\ntheir line\n")]);
+    turn(
+        &f,
+        "other",
+        "theirs",
+        &[("a.txt", "my first turn\ntheir line\n")],
+    );
     turn(
         &f,
         "mine",
@@ -64,10 +70,7 @@ fn rewind_refuses_when_this_chat_later_edited_on_top_of_the_other_chats_work() {
         &[("a.txt", "my first turn\ntheir line\nmy second turn\n")],
     );
 
-    let error = f
-        .store
-        .rewind("mine", f.cwd(), "one", false)
-        .unwrap_err();
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "other");
     assert_eq!(
         read(&f, "a.txt"),
@@ -84,10 +87,7 @@ fn rewind_names_every_blocking_chat_once_in_a_stable_order() {
     turn(&f, "alpha", "a1", &[("b.txt", "alpha\n")]);
     turn(&f, "alpha", "a2", &[("c.txt", "alpha again\n")]);
 
-    let error = f
-        .store
-        .rewind("mine", f.cwd(), "one", false)
-        .unwrap_err();
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "alpha,zeta");
 }
 
@@ -177,9 +177,7 @@ fn rewind_undo_refuses_when_another_chat_changed_files_after_the_rewind() {
         .exists());
 
     run_git(&f.repo, &["commit", "-am", "their work"]).unwrap();
-    f.store
-        .rewind_undo("mine", f.cwd(), &undo.undo_id)
-        .unwrap();
+    f.store.rewind_undo("mine", f.cwd(), &undo.undo_id).unwrap();
     assert_eq!(read(&f, "a.txt"), "my turn\n");
 }
 
@@ -209,10 +207,7 @@ fn overlapping_turns_block_only_for_files_the_other_chat_may_have_written() {
         .unwrap();
     f.store.finish_turn("mine", f.cwd(), "one").unwrap();
     f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
-    let error = f
-        .store
-        .rewind("mine", f.cwd(), "one", false)
-        .unwrap_err();
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "other");
     assert_eq!(read(&f, "b.txt"), "their turn\n");
 
@@ -223,12 +218,29 @@ fn overlapping_turns_block_only_for_files_the_other_chat_may_have_written() {
     f.write("a.txt", "written by a shell command\n");
     f.store.finish_turn("mine", f.cwd(), "one").unwrap();
     f.store.finish_turn("other", f.cwd(), "theirs").unwrap();
-    let error = f
-        .store
-        .rewind("mine", f.cwd(), "one", false)
-        .unwrap_err();
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
     assert_refused_for(&error, "other");
     assert_eq!(read(&f, "a.txt"), "written by a shell command\n");
+}
+
+#[test]
+fn an_edit_report_does_not_clear_a_file_another_chat_wrote_to_later() {
+    // This chat reported writing a.txt. Later two other chats overlapped and
+    // one of them changed a.txt with a shell command, which reports nothing.
+    let f = Fixture::new();
+    f.store.begin_turn("mine", f.cwd(), "one").unwrap();
+    f.write("a.txt", "my turn\n");
+    f.store.capture("mine", f.cwd(), &["a.txt".into()]).unwrap();
+    f.store.finish_turn("mine", f.cwd(), "one").unwrap();
+    f.store.begin_turn("bee", f.cwd(), "b1").unwrap();
+    f.store.begin_turn("cee", f.cwd(), "c1").unwrap();
+    f.write("a.txt", "my turn\nshell edit by another chat\n");
+    f.store.finish_turn("bee", f.cwd(), "b1").unwrap();
+    f.store.finish_turn("cee", f.cwd(), "c1").unwrap();
+
+    let error = f.store.rewind("mine", f.cwd(), "one", false).unwrap_err();
+    assert_refused_for(&error, "bee,cee");
+    assert_eq!(read(&f, "a.txt"), "my turn\nshell edit by another chat\n");
 }
 
 #[test]
@@ -239,7 +251,11 @@ fn a_chat_alone_in_its_folder_rewinds_as_before_however_many_other_chats_exist()
     std::fs::create_dir_all(&elsewhere).unwrap();
     run_git(&elsewhere, &["init"]).unwrap();
     run_git(&elsewhere, &["config", "user.name", "Test"]).unwrap();
-    run_git(&elsewhere, &["config", "user.email", "test@example.invalid"]).unwrap();
+    run_git(
+        &elsewhere,
+        &["config", "user.email", "test@example.invalid"],
+    )
+    .unwrap();
     for chat in ["c1", "c2", "c3"] {
         f.store
             .begin_turn(chat, elsewhere.to_str().unwrap(), "t")

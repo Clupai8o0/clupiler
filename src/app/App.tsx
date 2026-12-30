@@ -615,6 +615,7 @@ import {
 import { isEditTool } from "../integrations/harness/core/preview";
 import { withoutStaleEffort } from "../integrations/harness/providers/codex/accountModels";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
+import { nameRewindBlockers } from "../features/sessions/model/rewindBlocked";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
   rewindNote,
@@ -10634,12 +10635,19 @@ function Workspace({
       }
       const ownWorktree =
         !!session.worktreeCwd && !!session.branch?.startsWith("mc/");
-      const result = await rewindSessionCode(
-        sessionId,
-        sessionWorkCwd(session),
-        turnId,
-        ownWorktree,
-      );
+      let result;
+      try {
+        result = await rewindSessionCode(
+          sessionId,
+          sessionWorkCwd(session),
+          turnId,
+          ownWorktree,
+        );
+      } catch (error) {
+        throw nameRewindBlockers(error, (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title,
+        );
+      }
       pendingRewindNotes.current.set(sessionId, messageNumber);
       setSessions((prev) =>
         prev.map((entry) =>
@@ -10665,7 +10673,13 @@ function Workspace({
     const rewind = session?.codeRewind;
     if (!session || !rewind) return;
     if (session.busy) throw new Error("Stop the running turn first.");
-    await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
+    try {
+      await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
+    } catch (error) {
+      throw nameRewindBlockers(error, (id) =>
+        sessionsRef.current.find((entry) => entry.id === id)?.title,
+      );
+    }
     // Undone before the agent heard of it: nothing to tell it.
     pendingRewindNotes.current.delete(sessionId);
     setSessions((prev) =>
