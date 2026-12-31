@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyHarnessEvents } from "../../../integrations/harness/core/apply";
+import { canSteerHarness } from "../../../integrations/harness/core/registry";
 import { acquireHarnessBridge, configureChildBackend, killChild, spawnChild } from "../../../integrations/harness/core/child";
 import { buildFreshHandoffBrief, carriedFollowUps, handoffOffer, handoffStillValid } from "../model/freshHandoff";
 import { userPaused } from "../model/queueHolds";
@@ -8,6 +9,9 @@ import { STOP_KILL_AFTER_MS } from "./runtimeTypes";
 import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
 import {
+  KILL_WAIT_MS,
+  adoptWindowQueue,
+  directTurnRunning,
   disposeRuntime,
   ensureRuntime,
   loadRuntimeState,
@@ -15,12 +19,14 @@ import {
   projectRuntime,
   resetRuntimes,
   retryOptions,
+  runtimeAbilities,
   runtimeFor,
   runtimeIdle,
   runtimeNotice,
   saveRuntimeState,
   takeOverMovedQueue,
   usesSessionRuntime,
+  windowTookOver,
   type AppTurnHooks,
 } from "./appRuntimes";
 import type {
@@ -80,12 +86,195 @@ afterEach(() => {
 });
 
 describe("usesSessionRuntime", () => {
-  it("covers local Codex and Claude chats only", () => {
+  it("covers local Codex, Claude and Cursor chats", () => {
     expect(usesSessionRuntime({ harness: "codex" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "codex" }, true)).toBe(false);
     expect(usesSessionRuntime({ harness: "claude" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "claude" }, true)).toBe(false);
-    expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(false);
+    expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(true);
+    expect(usesSessionRuntime({ harness: "cursor" }, true)).toBe(false);
+  });
+
+  it("leaves the agents not yet moved on the older path", () => {
+    for (const harness of ["grok", "antigravity", "opencode", "acp-generic"] as const) {
+      expect(usesSessionRuntime({ harness: harness as Session["harness"] }, false)).toBe(false);
+    }
+  });
+});
+
+describe("runtimeAbilities", () => {
+  it("keeps Codex and Claude on the runtime's own defaults", () => {
+    expect(runtimeAbilities("codex")).toBeUndefined();
+    expect(runtimeAbilities("claude")).toBeUndefined();
+  });
+
+  it("has a moved agent killed on Stop, and steered only if it can be", () => {
+    expect(runtimeAbilities("cursor")).toEqual({
+      steer: canSteerHarness("cursor"),
+      stop: "kill",
+      limitFromError: true,
+    });
+  });
+});
+
+describe("a Cursor chat on the runtime", () => {
+  function cursorSession(extra: Partial<Session> = {}): Session {
+    return { ...newSession("cursor", "/project"), ...extra };
+  }
+
+  it("is killed as soon as Stop's cancel is done, with no wait for the turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const kill = vi.fn(async () => undefined);
+      // Cursor's cancel settles at once and its turn promise is left open.
+      const { value, turns } = hooks({ cancelTurn: async () => {}, killTurn: kill });
+      const runtime = ensureRuntime(cursorSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      // No timer runs: the kill must not sit behind the 1.5 s fallback.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(kill).toHaveBeenCalledOnce();
+      expect(runtime.snapshot().phase).toBe("idle");
+      expect(runtime.snapshot().lastEnding?.status).toBe("stopped");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the stopped turn's checkpoint wait for the kill", async () => {
+    vi.useFakeTimers();
+    try {
+      const order: string[] = [];
+      let killed: Promise<void> | undefined;
+      let finishKill!: () => void;
+      const { value, turns } = hooks({
+        cancelTurn: async (_id, gate) => {
+          killed = gate;
+          void gate?.then(() => order.push("checkpoint may be taken"));
+          order.push("interrupt sent");
+        },
+        killTurn: () =>
+          new Promise<void>((resolve) => {
+            order.push("kill asked");
+            finishKill = () => {
+              order.push("kill sent");
+              resolve();
+            };
+          }),
+      });
+      const runtime = ensureRuntime(cursorSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(killed).toBeInstanceOf(Promise);
+      // Idle at once; the checkpoint still waits for the kill.
+      expect(runtime.snapshot().phase).toBe("idle");
+      expect(order).toEqual(["interrupt sent", "kill asked"]);
+      finishKill();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(order).toEqual(["interrupt sent", "kill asked", "kill sent", "checkpoint may be taken"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never holds the checkpoint for ever when the kill does not come", async () => {
+    vi.useFakeTimers();
+    try {
+      let released = false;
+      const { value, turns } = hooks({
+        // The interrupt never answers, and the kill hook hangs.
+        cancelTurn: (_id, gate) => {
+          void gate?.then(() => {
+            released = true;
+          });
+          return new Promise<void>(() => {});
+        },
+        killTurn: () => new Promise<void>(() => {}),
+      });
+      const runtime = ensureRuntime(cursorSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(KILL_WAIT_MS - 1);
+      expect(released).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(released).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives Codex and Claude no kill to wait for", async () => {
+    for (const session of [codexSession(), claudeSession()]) {
+      const cancelTurn = vi.fn(async () => undefined);
+      const { value, turns } = hooks({ cancelTurn });
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      expect(cancelTurn).toHaveBeenCalledExactlyOnceWith(session.id);
+      turns[0].finish({ status: "interrupted" });
+      await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("idle"));
+    }
+  });
+
+  it("leaves a Codex chat waiting for its turn to end before any kill", async () => {
+    vi.useFakeTimers();
+    try {
+      const kill = vi.fn(async () => undefined);
+      const { value, turns } = hooks({ cancelTurn: async () => {}, killTurn: kill });
+      const runtime = ensureRuntime(codexSession(), () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS - 1);
+      expect(kill).not.toHaveBeenCalled();
+      expect(runtime.snapshot().phase).toBe("stopping");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names Cursor, not Codex, when its turn fails", async () => {
+    const { value, turns } = hooks();
+    const runtime = ensureRuntime(cursorSession(), () => value);
+    runtime.dispatch({ type: "send", message: message("x") });
+    turns[0].finish({ status: "failed", error: "no binary" });
+    await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
+    const text = runtimeNotice(runtime.snapshot())?.text ?? "";
+    expect(text).toContain("Cursor");
+    expect(text).not.toContain("Codex");
+  });
+
+  it("reads a plain usage-limit error as a limit for Cursor only", async () => {
+    const failed = async (session: Session) => {
+      const { value, turns } = hooks();
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].sink.accepted();
+      turns[0].sink.event({ type: "session.error", message: "Usage limit reached" });
+      turns[0].finish({ status: "failed", error: "Usage limit reached" });
+      await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
+      return runtime.snapshot().failure?.kind;
+    };
+    expect(await failed(cursorSession())).toBe("limit");
+    // Codex and Claude send `usage.limited`; theirs stays as it was.
+    expect(await failed(codexSession())).toBe("crash");
+    expect(await failed(claudeSession())).toBe("crash");
+  });
+
+  it("still names Claude and Codex when theirs fail", async () => {
+    for (const [session, name] of [[claudeSession(), "Claude"], [codexSession(), "Codex"]] as const) {
+      const { value, turns } = hooks();
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      turns[0].finish({ status: "failed", error: "no binary" });
+      await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
+      expect(runtimeNotice(runtime.snapshot())?.text).toContain(name);
+    }
   });
 });
 
@@ -492,6 +681,227 @@ describe("owningRuntime", () => {
     await runtimeIdle(runtime);
     expect(owningRuntime(session.id, false)).toBeUndefined();
     expect(owningRuntime("missing", true)).toBeUndefined();
+  });
+});
+
+describe("a turn the window started itself", () => {
+  // The first turn after a switch of agent starts before the chat has a
+  // runtime. A runtime made while it runs would start a second turn over it.
+  it("is a busy chat with no runtime, or one whose follow-up is still on its way", () => {
+    const session = claudeSession({ busy: true });
+    expect(directTurnRunning(session)).toBe(true);
+    expect(directTurnRunning({ ...session, busy: false })).toBe(false);
+    expect(
+      directTurnRunning({ ...session, busy: false, sendingQueuedMessageId: "a" }),
+    ).toBe(true);
+    ensureRuntime(session, () => hooks().value);
+    expect(directTurnRunning(session)).toBe(false);
+  });
+
+  it("hands its follow-ups to the runtime once: the first is sent, the rest wait", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "active",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("a");
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["b"]);
+    expect(adoptWindowQueue(session, () => h.value)).toBe(runtime);
+    expect(h.turns).toHaveLength(1);
+  });
+
+  it("keeps a paused queue paused when the runtime takes it", async () => {
+    const h = hooks();
+    const session: Session = {
+      ...newSession("cursor", "/project"),
+      queuedMessages: [message("a")],
+      queueStatus: "paused",
+    };
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    expect(userPaused(runtime.snapshot().holds)).toBe(true);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
+  });
+
+  it("forgets what an earlier runtime saved once the window starts a turn itself", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+    });
+    // Saved before the switch (a merge-back drops the runtime, not its state).
+    saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
+    windowTookOver(session.id);
+    expect(loadRuntimeState(session.id)).toBeUndefined();
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("a");
+    expect(runtime.snapshot().queue).toEqual([]);
+    // A chat with a runtime keeps what it saved.
+    saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
+    windowTookOver(session.id);
+    expect(loadRuntimeState(session.id)).toBeDefined();
+  });
+
+  it("does not send again a row the agent may already have, and sends the rest", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [{ ...message("a"), error: "may have arrived" }, message("b")],
+      queueStatus: "active",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("b");
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
+    // Correcting the row sends it, as with a steer the runtime refused itself.
+    h.turns[0].finish({ status: "completed" });
+    await runtimeIdle(runtime);
+    runtime.dispatch({ type: "queue.edit", id: "a", text: "fixed" });
+    // The editor closing is what lets the queue go on.
+    runtime.dispatch({ type: "queue.editing" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1].request.text).toBe("fixed");
+  });
+
+  it("does not take the pause for rows with errors as the user's pause", () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [{ ...message("a"), error: "may have arrived" }],
+      queueStatus: "paused",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    expect(userPaused(runtime.snapshot().holds)).toBe(false);
+    expect(runtime.snapshot().holds.map((hold) => hold.key)).toEqual(["refused:a"]);
+  });
+
+  it("holds the queue for a usage limit that left it active", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+      usageLimit: {},
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    runtime.dispatch({ type: "queue.release", owner: "failure" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+  });
+
+  it("does not send a row the user is editing", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "active",
+      editingQueuedMessageId: "b",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(runtime.snapshot().editingId).toBe("b");
+    h.turns[0].finish({ status: "completed" });
+    await runtimeIdle(runtime);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(1);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["b"]);
+  });
+
+  it("keeps a hold a handoff put on the window's queue", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+      queueHolds: [{ owner: "handoff", key: "k", ids: ["a"], seq: 1 }],
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    expect(runtime.snapshot().holds.map((hold) => [hold.owner, hold.key])).toEqual([
+      ["handoff", "k"],
+    ]);
+    runtime.dispatch({ type: "queue.release", owner: "handoff", key: "k" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+  });
+
+  it("lets a new message go first when its send made the runtime", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+    });
+    const runtime = adoptWindowQueue(session, () => h.value, false);
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    runtime.dispatch({ type: "send", message: message("new") });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("new");
+    h.turns[0].finish({ status: "completed" });
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1].request.id).toBe("a");
+  });
+
+  it("keeps a restart's hold when a queue button makes the runtime again", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "paused",
+    });
+    // Cut off by a quit and waiting for Continue; a merge back then dropped
+    // the runtime and kept what it saved.
+    saveRuntimeState({
+      sessionId: session.id,
+      phase: "interrupted",
+      queue: [message("a"), message("b")],
+      queuePaused: true,
+      holds: [{ owner: "quit", key: "quit", ids: ["a", "b"], seq: 1 }],
+      savedAt: Date.now(),
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    runtime.dispatch({ type: "queue.remove", id: "b" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
+    expect(runtime.snapshot().queuePaused).toBe(true);
+  });
+
+  it("sends on a live queue whose runtime a merge back dropped", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+    });
+    saveRuntimeState({
+      sessionId: session.id,
+      phase: "idle",
+      queue: [message("a")],
+      queuePaused: false,
+      savedAt: Date.now(),
+    });
+    adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("a");
+  });
+
+  it("holds a queue a usage limit paused as the limit's, not as the user's pause", () => {
+    const h = hooks();
+    const limited = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "paused",
+      usageLimit: {},
+    });
+    const runtime = adoptWindowQueue(limited, () => h.value);
+    expect(userPaused(runtime.snapshot().holds)).toBe(false);
+    expect(runtime.snapshot().holds.map((hold) => hold.owner)).toEqual(["failure"]);
+
+    const paused = codexSession({
+      queuedMessages: [message("a")],
+      queueStatus: "paused",
+      usageLimit: { queueWasPaused: true },
+    });
+    expect(userPaused(adoptWindowQueue(paused, () => h.value).snapshot().holds)).toBe(true);
   });
 });
 

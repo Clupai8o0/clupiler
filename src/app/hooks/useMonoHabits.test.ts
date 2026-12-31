@@ -280,6 +280,14 @@ it("carries clientOnly into a Codex habit run", async () => {
   });
 });
 
+it("runs a Cursor Mono's habit as a Cursor session", async () => {
+  const host = setup("Review complete.", undefined, false, "supervised");
+  host.sessions()[0].harness = "cursor";
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.add.mock.calls[0][0]).toMatchObject({ harness: "cursor" });
+  expect(host.run).toHaveBeenCalled();
+});
+
 it("refuses to send a client habit after the Mono switches to an outside provider", async () => {
   const host = makeHost("Should never run");
   host.sessions()[0].harness = "grok";

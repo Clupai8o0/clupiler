@@ -245,6 +245,17 @@ export function buildFreshHandoffBrief(input: {
 }
 
 /**
+ * Whether the user has paused a queue the window drains itself. The pause a
+ * usage limit put on it does not count, unless the queue was paused before.
+ */
+export function userPausedWindowQueue(session: Session): boolean {
+  return (
+    session.queueStatus === "paused" &&
+    (!session.usageLimit || !!session.usageLimit.queueWasPaused)
+  );
+}
+
+/**
  * Follow-ups still queued in the old chat that move into the fresh session's
  * brief. Left behind they would never send (the chat is at its limit) or
  * would run twice. Nothing moves while the user has the queue paused (a hold
@@ -260,12 +271,7 @@ export function carriedFollowUps(
   userPaused?: boolean,
   holds = session.queueHolds,
 ): QueuedMessage[] {
-  // On an app-drained queue, distinguish an earlier pause from the limit's own.
-  const paused =
-    userPaused ??
-    (session.queueStatus === "paused" &&
-      (!session.usageLimit || session.usageLimit.queueWasPaused));
-  if (paused) return [];
+  if (userPaused ?? userPausedWindowQueue(session)) return [];
   return (session.queuedMessages ?? []).filter(
     (row) =>
       !holds?.some((hold) => hold.owner === "quit" && hold.ids.includes(row.id)) &&

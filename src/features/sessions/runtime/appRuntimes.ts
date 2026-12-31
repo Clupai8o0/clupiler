@@ -7,16 +7,24 @@
  */
 import { report } from "../../../platform/errors/report";
 import { stopAndWaitForChildExit } from "../../../integrations/harness/core/child";
+import {
+  canSteerHarness,
+  getHarness,
+} from "../../../integrations/harness/core/registry";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
-import type { QueuedMessage, Session } from "../model/session";
+import { pausedForRowErrors } from "../model/messageQueue";
+import type { QueueHold } from "../model/queueHolds";
+import { harnessTitle, type QueuedMessage, type Session } from "../model/session";
 import type { UserQuestionReply } from "../model/userQuestion";
 import { isProviderTurn, sameJobs } from "./providerTurns";
 import { createSessionRuntime } from "./sessionRuntime";
 import {
   BUSY_PHASES,
+  STOP_KILL_AFTER_MS,
   type PersistedRuntime,
   type PortSessionHandler,
   type PortTurnResult,
+  type RuntimeAbilities,
   type RuntimeSnapshot,
   type SessionRuntime,
   type SteerGuard,
@@ -28,7 +36,10 @@ export type AppTurnHooks = {
   startTurn(sessionId: string, request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
   compactTurn?(sessionId: string, sink: TurnSink): Promise<PortTurnResult>;
   steerTurn(sessionId: string, message: QueuedMessage, guard: SteerGuard): Promise<void>;
-  cancelTurn(sessionId: string): Promise<void>;
+  /** Interrupt the turn. `killed` is given for an agent the runtime kills on
+   * Stop: it settles once that kill has been sent, and the stopped turn's
+   * checkpoint must wait for it (the agent may write until it dies). */
+  cancelTurn(sessionId: string, killed?: Promise<void>): Promise<void>;
   killTurn(sessionId: string): Promise<void>;
   respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
   respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void | Promise<boolean>;
@@ -49,10 +60,38 @@ export type AppTurnHooks = {
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
 
-/** Slot 1–2 move Codex and Claude onto the runtime; other providers keep the
- * old path until their slot. Remote (host) sessions have their own owner. */
+/** How long a stopped turn's checkpoint waits for the runtime's kill. */
+export const KILL_WAIT_MS = STOP_KILL_AFTER_MS + 1000;
+
+/** The local harnesses moved onto the runtime. Every other provider keeps the
+ * old path until its slot. Remote (host) sessions have their own owner. */
+const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
+  "codex",
+  "claude",
+  "cursor",
+]);
+
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {
-  return (session.harness === "codex" || session.harness === "claude") && !remote;
+  return !remote && RUNTIME_HARNESSES.has(session.harness);
+}
+
+/** What a moved agent can do; Codex and Claude keep the runtime defaults. */
+export function runtimeAbilities(harness: Session["harness"]): RuntimeAbilities | undefined {
+  if (harness === "codex" || harness === "claude") {
+    return undefined;
+  }
+  return { steer: canSteerHarness(harness), stop: "kill", limitFromError: true };
+}
+
+/** Whether the agent has a runtime slot (Codex and Claude keep every slot). */
+function hasRuntimeSlot(
+  harness: Session["harness"],
+  slot: "compactContext" | "watchSession" | "stopJob",
+): boolean {
+  if (harness === "codex" || harness === "claude") {
+    return true;
+  }
+  return getHarness(harness)?.[slot] != null;
 }
 
 export function loadRuntimeState(sessionId: string): PersistedRuntime | undefined {
@@ -219,6 +258,102 @@ function registryChanged(): void {
 }
 
 /**
+ * The window still runs this chat's turn itself: the first turn after a switch
+ * of agent or account starts before the chat has a runtime, and a follow-up
+ * the window sent into it may still be on its way. A runtime made now would
+ * start a second turn over it and drop the rest of its reply, so until it ends
+ * the window's own queue keeps the follow-ups.
+ */
+export function directTurnRunning(session: Session): boolean {
+  return (
+    !runtimes.has(session.id) && (!!session.busy || session.sendingQueuedMessageId !== undefined)
+  );
+}
+
+/**
+ * The window starts a turn itself: whatever a runtime saved for this chat
+ * before is out of date, and must not come back over the window's queue.
+ */
+export function windowTookOver(sessionId: string): void {
+  if (!runtimes.has(sessionId)) {
+    removeRuntimeState(sessionId);
+  }
+}
+
+/**
+ * Who holds each row of a queue the window kept, in the runtime's terms. A
+ * row the agent may already have waits for the user, as a refused steer does;
+ * a usage limit's pause goes when the limit does; the user's own pause stays.
+ * The rest is held the way a restart holds it, for the caller to release.
+ */
+function windowHolds(session: Session, pausedByMove = false): QueueHold[] {
+  const queue = session.queuedMessages ?? [];
+  const holds: QueueHold[] = queue
+    .filter((row) => row.error)
+    .map((row, index) => ({
+      owner: "failure",
+      key: `refused:${row.id}`,
+      ids: [row.id],
+      seq: index + 1,
+    }));
+  const all = queue.map((row) => row.id);
+  const seq = holds.length + 1;
+  const paused = session.queueStatus !== "active" && !pausedForRowErrors(session);
+  if (
+    (session.usageLimit && !session.usageLimit.queueWasPaused) ||
+    // The app paused it to move the chat to another account.
+    (paused && pausedByMove)
+  ) {
+    holds.push({ owner: "failure", key: "failure", ids: all, seq });
+  } else if (paused) {
+    holds.push({ owner: "user", key: "user", ids: all, seq });
+  } else {
+    const free = queue.filter((row) => !row.error).map((row) => row.id);
+    if (free.length) {
+      holds.push({ owner: "quit", key: "quit", ids: free, seq });
+    }
+  }
+  return holds;
+}
+
+/**
+ * The chat's runtime, made from the queue the window kept while it ran the
+ * chat itself. Unlike a restart, that queue is live: the row being edited
+ * stays locked, a handoff's hold stays, and the rest goes on by itself.
+ * `release` is false when the caller's own message is about to start a turn,
+ * which the queue then follows.
+ */
+export function adoptWindowQueue(
+  session: Session,
+  hooks: () => AppTurnHooks,
+  release = true,
+): SessionRuntime {
+  const existing = runtimes.get(session.id);
+  if (existing) {
+    return existing;
+  }
+  const runtime = ensureRuntime(session, hooks);
+  const editing = session.editingQueuedMessageId;
+  if (editing !== undefined && runtime.snapshot().queue.some((m) => m.id === editing)) {
+    runtime.dispatch({ type: "queue.editing", id: editing });
+  }
+  for (const hold of session.queueHolds ?? []) {
+    if (
+      (hold.owner === "handoff" || hold.owner === "continue") &&
+      !runtime.snapshot().holds.some((h) => h.owner === hold.owner && h.key === hold.key)
+    ) {
+      runtime.dispatch({ type: "queue.hold", owner: hold.owner, key: hold.key });
+    }
+  }
+  // Only a queue that was running goes on: one a restart holds for Continue
+  // stays held, whichever button made the runtime.
+  if (release && session.queueStatus === "active") {
+    runtime.dispatch({ type: "queue.release", owner: "quit" });
+  }
+  return runtime;
+}
+
+/**
  * The session's runtime, created on first use. Restores the state saved
  * before the last quit; without one, a queue restored by the session store
  * is adopted (paused, as the store restores it).
@@ -239,35 +374,69 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
-          holdReason:
-            session.queueStatus === "active"
-              ? undefined
-              : initialHooks.queuePausedByMove?.(sessionId)
-                ? "failed"
-                : "paused",
+          holds: windowHolds(session, !!initialHooks.queuePausedByMove?.(sessionId)),
           // The session store already judged this queue's age.
           savedAt: Date.now(),
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;
+  const compact =
+    initialHooks.compactTurn &&
+    hasRuntimeSlot(session.harness, "compactContext");
+  const watch =
+    initialHooks.watchSession && hasRuntimeSlot(session.harness, "watchSession");
+  const stopJob = initialHooks.stopJob && hasRuntimeSlot(session.harness, "stopJob");
+  const abilities = runtimeAbilities(session.harness);
+  // Stop for an agent that is killed at once: the kill follows the interrupt,
+  // and whoever checkpoints the stopped turn waits for it through `killed`.
+  let killSent: (() => void) | undefined;
+  const cancel = (): Promise<void> => {
+    if (abilities?.stop !== "kill") {
+      return hooks().cancelTurn(sessionId);
+    }
+    killSent?.();
+    const killed = new Promise<void>((resolve) => {
+      // A kill that never comes must not hold the checkpoint for ever.
+      const timer = setTimeout(resolve, KILL_WAIT_MS);
+      killSent = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    return hooks().cancelTurn(sessionId, killed);
+  };
+  const kill = async (): Promise<void> => {
+    try {
+      await hooks().killTurn(sessionId);
+    } finally {
+      killSent?.();
+      killSent = undefined;
+    }
+  };
   const runtime = createSessionRuntime({
     sessionId,
     restore,
-    providerLabel: session.harness === "claude" ? "Claude" : "Codex",
+    abilities,
+    providerLabel:
+      session.harness === "claude"
+        ? "Claude"
+        : session.harness === "codex"
+          ? "Codex"
+          : harnessTitle(session.harness),
     port: {
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
-      ...(initialHooks.compactTurn
+      ...(compact
         ? { compact: (sink: TurnSink) => hooks().compactTurn!(sessionId, sink) }
         : {}),
       steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
-      cancel: () => hooks().cancelTurn(sessionId),
-      kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
+      cancel,
+      kill: () => stopAndWaitForChildExit(sessionId, kill),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
-      ...(initialHooks.watchSession
+      ...(watch
         ? { watch: (handler) => hooks().watchSession!(sessionId, handler) }
         : {}),
-      ...(initialHooks.stopJob
+      ...(stopJob
         ? { stopJob: (id) => hooks().stopJob!(sessionId, id) }
         : {}),
     },
