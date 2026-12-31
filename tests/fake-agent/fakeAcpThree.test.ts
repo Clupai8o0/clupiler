@@ -162,7 +162,7 @@ describe("fake fx over ACP", () => {
     const opened = (await fx.rpc("session/new", { cwd: fx.cwd, mcpServers: [] })).result;
     const sessionId = sessionIdFromResult(opened)!;
     expect(sessionId).toBeTruthy();
-    const model = readConfigOptions(opened).find((option) => option.id === "model");
+    const model = readConfigOptions((opened as { configOptions?: unknown }).configOptions).find((option) => option.id === "model");
     expect(model).toBeTruthy();
     expect((await fx.rpc("session/set_config_option", { sessionId, configId: "model", value: "fake/fake-model" })).error)
       .toBeUndefined();

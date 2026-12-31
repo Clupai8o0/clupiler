@@ -1,0 +1,3 @@
+#!/bin/sh
+# Hermes Agent — named hermes so the app accepts it as a Hermes CLI path (smoke runs).
+FAKE_ACP_FLAVOR="${FAKE_ACP_FLAVOR:-hermes}" exec "$(dirname "$0")/../fake-acp.mjs" "$@"

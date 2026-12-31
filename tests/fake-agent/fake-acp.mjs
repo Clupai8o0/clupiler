@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fake ACP server and CLI for Antigravity (agy), Grok Build (grok), and Cursor.
+// Fake ACP server and CLI for Antigravity (agy), Grok Build (grok), Cursor, fx, Hermes Agent and DeepSeek Harness.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,11 +39,29 @@ const CURSOR_DEFAULT_MODELS = [
   { id: "gemini-4-neon", name: "Gemini Neon" },
 ];
 
+const FX_DEFAULT_MODELS = [
+  { id: "fake/fake-model", name: "Fake fx" },
+];
+
+const HERMES_DEFAULT_MODELS = [
+  { id: "fake-model", name: "Fake Hermes" },
+];
+
+const DEEPSEEK_DEFAULT_MODELS = [
+  { id: "deepseek-official/deepseek-flash", name: "DeepSeek V4 Flash" },
+  { id: "deepseek-official/deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+];
+
 const DEFAULT_MODELS = {
   agy: AGY_DEFAULT_MODELS,
   grok: GROK_DEFAULT_MODELS,
   cursor: CURSOR_DEFAULT_MODELS,
+  fx: FX_DEFAULT_MODELS,
+  hermes: HERMES_DEFAULT_MODELS,
+  deepseek: DEEPSEEK_DEFAULT_MODELS,
 };
+
+const NEW_FLAVORS = new Set(["fx", "hermes", "deepseek"]);
 
 const ACP_USAGE = {
   inputTokens: 100,
@@ -57,6 +75,13 @@ const EFFORT_OPTIONS = [
   { value: "low", name: "Low" },
   { value: "medium", name: "Medium" },
   { value: "high", name: "High" },
+];
+
+const DEEPSEEK_EFFORT_OPTIONS = [
+  { value: "off", name: "Off" },
+  { value: "low", name: "Low" },
+  { value: "high", name: "High" },
+  { value: "max", name: "Max" },
 ];
 
 const EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -73,6 +98,7 @@ const VALUE_FLAGS = new Set([
   "-c",
   "--config",
   "--uid",
+  "--profile",
 ]);
 
 const CONTEXT_WINDOW = 200000;
@@ -84,14 +110,20 @@ function resolveFlavor() {
     if (env === "agy" || env === "antigravity") return "agy";
     if (env === "grok") return "grok";
     if (env === "cursor" || env === "cursor-agent") return "cursor";
+    if (env === "fx") return "fx";
+    if (env === "hermes") return "hermes";
+    if (env === "deepseek" || env === "dsh") return "deepseek";
     throw new Error(`Unknown FAKE_ACP_FLAVOR: ${process.env.FAKE_ACP_FLAVOR}`);
   }
   const base = basename(process.argv[1] ?? "").toLowerCase();
   if (base.startsWith("agy") || base.includes("antigravity")) return "agy";
   if (base.startsWith("grok")) return "grok";
   if (base.startsWith("cursor")) return "cursor";
+  if (base.startsWith("fx")) return "fx";
+  if (base.startsWith("hermes")) return "hermes";
+  if (base.startsWith("dsh") || base.includes("deepseek")) return "deepseek";
   throw new Error(
-    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok|cursor`,
+    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok|cursor|fx|hermes|deepseek`,
   );
 }
 
@@ -264,6 +296,19 @@ function printCursorListModels() {
   }
 }
 
+function printFxModels() {
+  const models = modelsForFlavor("fx").map(({ id, name }) => ({
+    id,
+    name,
+    contextWindow: CONTEXT_WINDOW,
+  }));
+  writeLine(JSON.stringify(models));
+}
+
+function printFxStatus() {
+  writeLine(JSON.stringify({ model: modelsForFlavor("fx")[0].id }));
+}
+
 let flavor;
 try {
   flavor = resolveFlavor();
@@ -288,6 +333,14 @@ if (promptFlag === undefined && (args.includes("--help") || args.includes("-h"))
     writeLine(
       "Cursor fake CLI — Usage: cursor-agent acp | cursor-agent --list-models",
     );
+  } else if (flavor === "fx") {
+    writeLine(
+      "fx fake CLI — Usage: fx acp [--model ID] | fx models --json | fx status --json | modes: ask, code",
+    );
+  } else if (flavor === "hermes") {
+    writeLine("Hermes Agent fake CLI — Usage: hermes acp");
+  } else if (flavor === "deepseek") {
+    writeLine("DeepSeek Harness fake CLI — Usage: dsh --profile acp");
   } else {
     writeLine(
       "Antigravity fake CLI — Agent Client Protocol: agy acp | agy models | agy -p /quota --output-format json",
@@ -304,7 +357,7 @@ if (flavor === "agy" && promptFlag?.trim() === "/quota") {
 const positionals = positionalArgs(args);
 
 if (
-  positionals[0] === "models" ||
+  (positionals[0] === "models" && ["agy", "grok", "cursor", "fx"].includes(flavor)) ||
   (flavor === "cursor" &&
     promptFlag === undefined &&
     args.includes("--list-models"))
@@ -313,9 +366,16 @@ if (
     printAgyModels();
   } else if (flavor === "cursor") {
     printCursorListModels();
+  } else if (flavor === "fx") {
+    printFxModels();
   } else {
     printGrokModels();
   }
+  process.exit(0);
+}
+
+if (flavor === "fx" && positionals[0] === "status") {
+  printFxStatus();
   process.exit(0);
 }
 
@@ -348,7 +408,44 @@ const startup =
     ? delay(startupScenario.secs)
     : Promise.resolve();
 
+function buildFxConfigOptions(session) {
+  const options = modelOptions("fx");
+  if (session.model && !options.some((option) => option.value === session.model)) {
+    options.unshift({ value: session.model, name: session.model });
+  }
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: session.model,
+      options,
+    },
+  ];
+}
+
+function buildDeepSeekConfigOptions(session) {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: session.model,
+      options: modelOptions("deepseek"),
+    },
+    {
+      id: "reasoning_effort",
+      name: "Reasoning Effort",
+      category: "thought_level",
+      currentValue: session.effort,
+      options: DEEPSEEK_EFFORT_OPTIONS,
+    },
+  ];
+}
+
 function buildConfigOptions(session) {
+  if (flavor === "fx") return buildFxConfigOptions(session);
+  if (flavor === "deepseek") return buildDeepSeekConfigOptions(session);
   return [
     {
       id: "model",
@@ -407,7 +504,27 @@ function buildModelsState(session) {
   };
 }
 
+function buildHermesModelsState(session) {
+  return {
+    currentModelId: session.model,
+    availableModels: modelsForFlavor("hermes").map((model) => ({
+      modelId: model.id,
+      name: model.name,
+      description: "",
+    })),
+  };
+}
+
 function sessionSetupResult(session) {
+  if (flavor === "fx") {
+    return { sessionId: session.id, configOptions: buildConfigOptions(session) };
+  }
+  if (flavor === "hermes") {
+    return { sessionId: session.id, models: buildHermesModelsState(session) };
+  }
+  if (flavor === "deepseek") {
+    return { sessionId: session.id, configOptions: buildConfigOptions(session) };
+  }
   return {
     sessionId: session.id,
     configOptions: buildConfigOptions(session),
@@ -448,8 +565,18 @@ const emit = createWire(async (frame) => {
     const target = params.sessionId
       ? sessions.get(params.sessionId)
       : [...sessions.values()].find((s) => s.active);
-    if (target?.active && !target.active.deaf) {
-      target.active.controller.abort();
+    const turn = target?.active;
+    if (turn) {
+      if (flavor === "fx" || flavor === "hermes") {
+        // fx and Hermes move on without waiting for the cancelled turn's answer.
+        target.active = null;
+        if (turn.deaf) {
+          turn.abandoned = true;
+        }
+        turn.controller.abort();
+      } else if (!turn.deaf) {
+        turn.controller.abort();
+      }
     }
     if (frame.id !== undefined) {
       respond({});
@@ -569,6 +696,12 @@ const emit = createWire(async (frame) => {
 
   if (frame.method === "session/prompt") {
     if (session.active) {
+      if (flavor === "hermes") {
+        const steerText = userText(params.prompt ?? params.text ?? "");
+        notifyText(session.id, `Steer received: ${steerText}\n`);
+        respond({ stopReason: "end_turn" });
+        return;
+      }
       reject("A prompt is already in progress for this session");
       return;
     }
@@ -592,6 +725,7 @@ const emit = createWire(async (frame) => {
       explicitSecs,
       controller: new AbortController(),
       deaf: scenario.name === "deaf",
+      abandoned: false,
     };
     session.active = turn;
     void runPrompt(session, turn).catch(fatal);
@@ -651,6 +785,17 @@ async function runPrompt(session, turn) {
       await delay(scenario.secs, signal);
     }
 
+    if (scenario.name === "limit" && NEW_FLAVORS.has(flavor)) {
+      signal.throwIfAborted();
+      if (session.active === turn) session.active = null;
+      emit({
+        jsonrpc: "2.0",
+        id: turn.id,
+        error: { code: -32603, message: "Usage limit reached" },
+      });
+      return;
+    }
+
     if (scenario.name === "crash") {
       await streamChunks("Before crash.\n", 0.05, signal, sendChunk);
       fatal(new Error("scripted crash"));
@@ -662,7 +807,10 @@ async function runPrompt(session, turn) {
       await streamChunks(scenario.text, secs, signal, sendChunk);
     } else {
       const secs = turn.explicitSecs ? scenario.secs : 0.03;
-      const echo = session.scripted && !textHelperMode ? acpReply(turn.text) : "";
+      const echo =
+        (session.scripted || NEW_FLAVORS.has(flavor)) && !textHelperMode
+          ? acpReply(turn.text)
+          : "";
       const suffix = scenario.close
         ? `\n${scenario.close}`
         : effortReport(turn.promptText, session.effort);
@@ -677,6 +825,7 @@ async function runPrompt(session, turn) {
       size: CONTEXT_WINDOW,
     });
   } catch (error) {
+    if (turn.abandoned) return;
     if (signal.aborted) {
       stopReason = "cancelled";
     } else {
@@ -690,15 +839,19 @@ async function runPrompt(session, turn) {
     }
   }
 
+  if (turn.abandoned) return;
   if (session.active === turn) {
     session.active = null;
   }
+  const result =
+    stopReason === "end_turn"
+      ? flavor === "deepseek"
+        ? { stopReason }
+        : { stopReason, usage: ACP_USAGE }
+      : { stopReason };
   emit({
     jsonrpc: "2.0",
     id: turn.id,
-    result:
-      stopReason === "end_turn"
-        ? { stopReason, usage: ACP_USAGE }
-        : { stopReason },
+    result,
   });
 }

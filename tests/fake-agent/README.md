@@ -149,6 +149,30 @@ Use `agy acp` for ACP JSON-RPC; `agy` without a subcommand exits `1` with an err
   `used` from `[[fake:reply context=N]]` or `50000` and `size: 200000` +
   `stopReason: "end_turn"`), and `session/cancel` (`stopReason: "cancelled"`).
 
+## fx, Hermes Agent and DeepSeek ACP fakes
+
+`bin/fx`, `bin/hermes` and `bin/dsh` run `fake-acp.mjs` with
+`FAKE_ACP_FLAVOR=fx|hermes|deepseek`.
+
+- `fx`: one-shot `fx models --json`, `fx status --json` and `fx --help`;
+  long-lived `fx acp [--model <id>]`. `session/new`, `session/resume`,
+  `session/load` return `configOptions` with a `model` option.
+  `session/set_config_option` and `session/set_mode` (`code`, `ask`) succeed.
+- `hermes`: long-lived `hermes acp`. `session/new` and `session/load` return
+  a `models` state (`fake-model` / `Fake Hermes`); `session/set_model` and
+  `session/set_mode` (`default`, `accept_edits`, `dont_ask`) succeed. A second
+  `session/prompt` mid-turn is a steer: answered at once with `end_turn` while
+  the running turn emits `Steer received: <text>`.
+- `deepseek`: long-lived `dsh --profile acp`. `session/new` and
+  `session/resume` return `configOptions` for `model` (`deepseek-flash` and
+  `deepseek-v4-pro`) and `reasoning_effort` (`off`, `low`, `high`, `max`).
+  `session/set_config_option` returns the updated options; `session/prompt`
+  answers `end_turn` and a cancelled `hang` answers `cancelled`.
+- All three accept the usual scenarios and report `[[fake:limit]]` as a
+  JSON-RPC error whose message says `Usage limit reached`. fx and hermes accept
+  the next prompt after a cancel, abandoning a deaf turn without answering it;
+  deepseek keeps a deaf turn open after cancel until the host kills it.
+
 ## OpenCode fake
 
 `bin/opencode` runs `fake-opencode.mjs`, a fake OpenCode v1 CLI and server for

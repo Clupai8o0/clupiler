@@ -1,0 +1,3 @@
+#!/bin/sh
+# fx (vercel-labs/fx) — named fx so the app accepts it as an fx CLI path (smoke runs).
+FAKE_ACP_FLAVOR="${FAKE_ACP_FLAVOR:-fx}" exec "$(dirname "$0")/../fake-acp.mjs" "$@"

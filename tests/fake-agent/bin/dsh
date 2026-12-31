@@ -1,0 +1,3 @@
+#!/bin/sh
+# DeepSeek Harness (dsh, @deepseek-ai/dsh) — named dsh so the app accepts it as a DeepSeek CLI path (smoke runs).
+FAKE_ACP_FLAVOR="${FAKE_ACP_FLAVOR:-deepseek}" exec "$(dirname "$0")/../fake-acp.mjs" "$@"

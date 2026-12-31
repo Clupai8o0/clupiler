@@ -145,6 +145,69 @@
     "knownGaps": {}
   },
   {
+    "id": "fx",
+    "name": "fx",
+    "vars": {
+      "label": "Fake fx",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"fx\",\"model\":\"fx:fake/fake-model\"}",
+        "monocode.providerBinaryPaths.v1": "{\"fx\":\"{{repo}}/tests/fake-agent/bin/fx\"}",
+        "monocode.modelCatalog.v1": "{\"fx\":{\"at\":0,\"models\":[{\"id\":\"fx:fake/fake-model\",\"harness\":\"fx\",\"name\":\"Fake fx\",\"nativeId\":\"fake/fake-model\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "hermes",
+    "name": "Hermes Agent",
+    "vars": {
+      "label": "Fake Hermes",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"hermes\",\"model\":\"hermes:fake-model\"}",
+        "monocode.providerBinaryPaths.v1": "{\"hermes\":\"{{repo}}/tests/fake-agent/bin/hermes\"}",
+        "monocode.modelCatalog.v1": "{\"hermes\":{\"at\":0,\"models\":[{\"id\":\"hermes:fake-model\",\"harness\":\"hermes\",\"name\":\"Fake Hermes\",\"nativeId\":\"fake-model\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "vars": {
+      "label": "Fake DeepSeek",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 8000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"deepseek\",\"model\":\"deepseek:deepseek-official/deepseek-flash\"}",
+        "monocode.providerBinaryPaths.v1": "{\"deepseek\":\"{{repo}}/tests/fake-agent/bin/dsh\"}",
+        "monocode.modelCatalog.v1": "{\"deepseek\":{\"at\":0,\"models\":[{\"id\":\"deepseek:deepseek-official/deepseek-flash\",\"harness\":\"deepseek\",\"name\":\"Fake DeepSeek\",\"nativeId\":\"deepseek-official/deepseek-flash\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
     "id": "added",
     "name": "Paper",
     "vars": {
