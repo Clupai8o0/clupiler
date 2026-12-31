@@ -149,6 +149,30 @@ Use `agy acp` for ACP JSON-RPC; `agy` without a subcommand exits `1` with an err
   `used` from `[[fake:reply context=N]]` or `50000` and `size: 200000` +
   `stopReason: "end_turn"`), and `session/cancel` (`stopReason: "cancelled"`).
 
+## OpenCode fake
+
+`bin/opencode` runs `fake-opencode.mjs`, a fake OpenCode v1 CLI and server for
+the agent-set smokes. One-shot commands:
+
+- `--version`: prints `1.19.6`.
+- `models --verbose`: prints `fake/fake-model` and the model JSON with a
+  200,000-token context.
+- `agent list`: prints `build (primary)` and `plan (primary)`.
+- Unknown commands exit `0` quietly.
+
+`serve --hostname=127.0.0.1 --port=N` prints
+`opencode server listening on http://127.0.0.1:N` once listening (or after
+`FAKE_AGENT_SCENARIO="slow-start secs=S"`). It implements `POST /session`,
+`GET`/`PATCH`/`DELETE /session/<id>`, `GET /session/<id>/message`,
+`POST /session/<id>/message` (plain title reply), `POST /session/<id>/prompt_async`,
+`POST /session/<id>/abort`, and the `GET /event` SSE stream. Events emitted
+before a stream connects are buffered and flushed to the next stream.
+
+Scenarios: `reply` (default), `say`, `long`, `hang`, `deaf`, `crash`, `limit`,
+and `slow-start`. A prompt arriving during a running turn is treated as a
+steer: both answers stream before the single idle event. Aborts answer `204`
+and emit no events when no turn is running.
+
 ## Added agents
 
 Use the absolute path to `bin/fake-any` as the approved command in a disposable

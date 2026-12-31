@@ -116,6 +116,35 @@
     "knownGaps": {}
   },
   {
+    "id": "opencode",
+    "name": "OpenCode",
+    "vars": {
+      "label": "Fake OpenCode",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"opencode\",\"model\":\"opencode:fake/fake-model\"}",
+        "monocode.providerBinaryPaths.v1": "{\"opencode\":\"{{repo}}/tests/fake-agent/bin/opencode\"}",
+        "monocode.modelCatalog.v1": "{\"opencode\":{\"at\":0,\"models\":[{\"id\":\"opencode:fake/fake-model\",\"harness\":\"opencode\",\"name\":\"Fake OpenCode\",\"nativeId\":\"fake/fake-model\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" },
+      { "do": "waitFor", "selector": "button[aria-label^=\"OpenCode\"][aria-keyshortcuts]", "timeout": 10000 },
+      { "do": "click", "selector": "button[aria-label^=\"OpenCode\"][aria-keyshortcuts]" },
+      { "do": "waitFor", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "click", "selector": "[aria-label=\"Model and settings\"] [data-model-row]" },
+      { "do": "waitFor", "selector": "input[placeholder=\"Search models\"]" },
+      { "do": "type", "selector": "input[placeholder=\"Search models\"]", "text": "{{agent.label}}" },
+      { "do": "waitFor", "in": "[role=\"option\"]", "text": "{{agent.label}}", "timeout": 20000 },
+      { "do": "press", "selector": "input[placeholder=\"Search models\"]", "key": "Enter" }
+    ],
+    "knownGaps": {}
+  },
+  {
     "id": "added",
     "name": "Paper",
     "vars": {
