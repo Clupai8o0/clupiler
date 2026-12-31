@@ -186,6 +186,22 @@
       "timeout": 2000
     },
     {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] list-nudge"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: list-nudge",
+      "timeout": 20000
+    },
+    {
       "do": "waitFor",
       "selector": "[data-session-list] [data-session-select]:not([aria-current])",
       "timeout": 10000
