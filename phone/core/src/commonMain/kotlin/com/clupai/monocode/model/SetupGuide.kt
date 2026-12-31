@@ -20,6 +20,37 @@ val SETUP_STARTERS: List<SetupStarter> = listOf(
         "Work out how to run this project and its tests, and tell me the commands. Don't change anything."),
 )
 
+/** Letters that fit one line of a whole-screen word, and of a word on the last page, before they get too thin to read. */
+const val POSTER_PAGE = 9
+const val POSTER_WALL = 18
+
+/** Breaks a long name where it already has a break, into as few lines of about [width] letters as it takes. */
+fun posterLines(name: String, width: Int): List<String>
+{
+    if (name.length <= width) {
+        return listOf(name)
+    }
+    val pieces = Regex("[^\\s._-]*[._-]+|[^\\s._-]+|\\s+").findAll(name).map { it.value }.toList()
+
+    fun pack(most: Int): List<String>
+    {
+        val lines = mutableListOf<String>()
+        for (piece in pieces) {
+            if (lines.isNotEmpty() && (lines.last() + piece).trim().length <= most) {
+                lines += lines.removeAt(lines.lastIndex) + piece
+            } else {
+                lines += piece
+            }
+        }
+        return lines.map(String::trim).filter(String::isNotEmpty)
+    }
+
+    val most = (width..name.length).first { pack(it).size <= 4 }
+    val count = pack(most).size
+    // The same number of lines, but as even as they go.
+    return pack((1..most).first { pack(it).size == count }).ifEmpty { listOf(name) }
+}
+
 /** The first message belongs to the sheet, even when it moves between projects. */
 internal const val NEW_CHAT = "new-chat"
 

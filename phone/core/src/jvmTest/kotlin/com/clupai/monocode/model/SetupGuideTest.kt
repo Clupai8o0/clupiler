@@ -239,6 +239,22 @@ class SetupGuideTest
         }
     }
 
+    @Test fun longNamesBreakIntoEvenLinesAndKeepEveryLetter()
+    {
+        fun page(name: String) = posterLines(name, POSTER_PAGE)
+        assertEquals(listOf("proj"), page("proj"))
+        assertEquals(listOf("Samridhs-", "MacBook-", "Pro.local"), page("Samridhs-MacBook-Pro.local"))
+        assertEquals(listOf("Sam's", "MacBook", "Pro"), page("Sam's MacBook Pro"))
+        assertEquals(listOf("my-", "website"), page("my-website"))
+        assertEquals(listOf("unbreakablename"), page("unbreakablename"))
+        assertEquals(listOf("----------"), page("----------"))
+        assertTrue(page("a b c d e f g h i j k l m n o p q r s t u v w x y z").size <= 4)
+        assertEquals(listOf("Samridhs-MacBook-", "Pro.local"), posterLines("Samridhs-MacBook-Pro.local", POSTER_WALL))
+        for (name in listOf("one_two-three.four", " spaced  out name ", "-lead-and-trail-", "x".repeat(40) + " y")) {
+            assertEquals(name.filterNot(Char::isWhitespace), page(name).joinToString("").filterNot(Char::isWhitespace))
+        }
+    }
+
     @Test fun startersOnlyReplaceUntouchedSuggestionsAndNeverSend()
     {
         Machine("Mac").use { machine ->

@@ -47,6 +47,7 @@ import com.clupai.monocode.AlertSettings
 import com.clupai.monocode.MainActivity
 import com.clupai.monocode.MonoApp
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.model.POSTER_WALL
 import com.clupai.monocode.model.RealPhoneModel
 import com.clupai.monocode.model.SETUP_STARTERS
 import com.clupai.monocode.model.SetupGuide
@@ -113,7 +114,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     LaunchedEffect(project?.id) { project?.let { projectId = it.id } }
     val machine = project?.machine ?: feed.machines.firstOrNull()?.name
     val words = listOf(
-        Word(Computer, listOf(machine ?: "my computer"), fill = if (mustPair) .24f else 1f),
+        Word(Computer, listOf(machine ?: "my computer"), fill = if (mustPair) .36f else 1f),
         Word(Ring, listOf("Ring me", "Stay quiet"), if (quiet) 1 else 0, if (state.enabled != quiet) 1f else .36f),
         Word(Project, projects.map { it.project.displayName }.ifEmpty { listOf("one project") },
             projects.indexOf(project).coerceAtLeast(0), if (project == null) .24f else 1f),
@@ -422,7 +423,7 @@ private fun SetupWall(words: List<Word>, diameter: Dp, margin: Dp, change: (Setu
             val end = if (word.part == Job) diameter + 10.dp else 0.dp
             SetupPoster(listOf(word.name), word.fill, word.part.color, SetupInk,
                 Modifier.weight(1f).fillMaxWidth().padding(end = end)
-                    .tap { change(word.part) }.semantics { contentDescription = word.change })
+                    .tap { change(word.part) }.semantics { contentDescription = word.change }, width = POSTER_WALL)
         }
     }
 }

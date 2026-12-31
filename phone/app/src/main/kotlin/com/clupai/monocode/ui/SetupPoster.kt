@@ -42,6 +42,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.model.POSTER_PAGE
+import com.clupai.monocode.model.posterLines
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
@@ -59,7 +61,7 @@ private class Glyph(text: String, paint: Paint)
 }
 
 /** Cache only names that have actually come into view. Scale the ink bounds, not the font's line box. */
-private class Poster(private val names: List<String>, private val split: Boolean)
+private class Poster(private val names: List<String>, private val split: Boolean, private val width: Int)
 {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = posterFace
@@ -88,7 +90,7 @@ private class Poster(private val names: List<String>, private val split: Boolean
                     val index = (centre + offset).mod(names.size)
                     val row = lines.getOrPut(index) {
                         val name = names[index].uppercase()
-                        (if (split) name.split(' ') else listOf(name)).map { Glyph(it, paint) }
+                        (if (split) name.split(' ') else posterLines(name, width)).map { Glyph(it, paint) }
                     }
                     val line = (h - min(8.dp.toPx(), h * .12f)) / row.size
                     val canvas = drawContext.canvas.nativeCanvas
@@ -129,10 +131,11 @@ private class Poster(private val names: List<String>, private val split: Boolean
 @Composable
 internal fun SetupPoster(
     names: List<String>, fill: Float, ink: Color, paper: Color, modifier: Modifier, split: Boolean = false,
+    width: Int = POSTER_PAGE,
     position: () -> Float = { 0f },
 )
 {
-    val poster = remember(names, split) { Poster(names, split) }
+    val poster = remember(names, split, width) { Poster(names, split, width) }
     val amount by animateFloatAsState(fill, tween(if (fill == 1f) 700 else 0, easing = LinearEasing), label = "stripes")
     Canvas(modifier) { poster.draw(this, position(), ink, paper, min(fill, amount), amount < fill) }
 }

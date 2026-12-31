@@ -56,8 +56,8 @@ struct SetupGuidePage: View {
     ]
 
     private var computer: SetupWord {
-        guard let first = feed.machines.first else { return SetupWord(name: "my computer", fill: 0.24, split: true) }
-        return SetupWord(name: project?.machine ?? first.name, fill: mustPair ? 0.24 : 1)
+        guard let first = feed.machines.first else { return SetupWord(name: "my computer", fill: 0.36, split: true) }
+        return SetupWord(name: project?.machine ?? first.name, fill: mustPair ? 0.36 : 1)
     }
 
     private var ring: [SetupWord] {

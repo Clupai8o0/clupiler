@@ -1,4 +1,5 @@
 import CoreText
+import MonoCore
 import SwiftUI
 
 // The reference closes 11% of the remaining distance every 16.7 ms.
@@ -103,7 +104,7 @@ struct SetupPoster: View, Animatable, Equatable {
         if fill < 0.995 {
             let pitch: CGFloat = rect.height > 200 ? 15 : rect.height > 70 ? 10 : 6
             // Stripes travel one point per 40 ms during the 700 ms fill.
-            let base = word.split && words.count > 1 ? 0.36 : 0.24
+            let base = 0.36
             let offset = fill == word.fill ? 0 : (fill - base) / (1 - base) * 17.5
             var stripes = Path()
             for y in stride(from: rect.minY + offset.truncatingRemainder(dividingBy: pitch) - pitch,
@@ -113,7 +114,8 @@ struct SetupPoster: View, Animatable, Equatable {
             pen.clip(to: stripes)
         }
         let text = word.name.uppercased()
-        let lines = word.split && !wall ? text.components(separatedBy: " ") : [text]
+        let lines = word.split && !wall ? text.components(separatedBy: " ")
+            : Self.broken(text, width: wall ? SetupGuideKt.POSTER_WALL : SetupGuideKt.POSTER_PAGE)
         let height = (rect.height - min(8, rect.height * 0.12)) / CGFloat(lines.count)
         for (index, line) in lines.enumerated() {
             let gap = index < lines.count - 1 ? min(8, height * 0.1) : 0
@@ -133,6 +135,19 @@ struct SetupPoster: View, Animatable, Equatable {
             brush.translateBy(x: -box.minX, y: -box.maxY)
             brush.fill(Path(path), with: .foreground)
         }
+    }
+
+    private static let breaks = NSCache<NSString, NSArray>()
+
+    // Asked for on every frame of a spin.
+    private static func broken(_ text: String, width: Int32) -> [String]
+    {
+        let key = "\(width) \(text)" as NSString
+        if let cached = breaks.object(forKey: key) as? [String] { return cached }
+        let lines = SetupGuideKt.posterLines(name: text, width: width)
+        breaks.countLimit = 64
+        breaks.setObject(lines as NSArray, forKey: key)
+        return lines
     }
 
     private static let outlines = NSCache<NSString, CGPath>()
