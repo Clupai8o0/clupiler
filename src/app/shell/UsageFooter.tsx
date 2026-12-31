@@ -135,6 +135,7 @@ export function UsageFooter({
     : (onNewTerminal ?? onToggleProjectTerminal);
   const hasHarnessUsageChip =
     session?.harness === "antigravity" ||
+    session?.harness === "deepseek" ||
     session?.harness === "grok" ||
     session?.harness === "opencode";
   const ariaLabel =
@@ -547,7 +548,11 @@ export function UsageChips({
   if (session?.harness === "cursor") {
     return <CursorUsageChip variant={variant} />;
   }
-  if (session?.harness === "antigravity" || session?.harness === "grok") {
+  if (
+    session?.harness === "antigravity" ||
+    session?.harness === "deepseek" ||
+    session?.harness === "grok"
+  ) {
     if (session.authRequired && supportsHarnessLogin(session.harness)) {
       return <>{fallback}</>;
     }

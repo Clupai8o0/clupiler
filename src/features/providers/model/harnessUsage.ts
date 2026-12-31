@@ -9,7 +9,7 @@ import {
 import { homeDir } from "../../../platform/tauri/fs";
 import { RATE_LIMIT_MIN_REFETCH_MS } from "./rateLimits";
 
-export type UsageHarness = "antigravity" | "grok" | "opencode";
+export type UsageHarness = "antigravity" | "deepseek" | "grok" | "opencode";
 export type HarnessUsagePool = {
   id: string;
   group: string;
@@ -22,14 +22,22 @@ export type HarnessUsage = {
   status: "idle" | "fetching" | "ok" | "none" | "error";
   pools: HarnessUsagePool[];
   note: string | null;
+  /** DeepSeek only: what is left, or null when it could not be read. */
+  balance?: { amount: number; text: string } | null;
+  /** DeepSeek only: estimated from this Mac's session logs, in dollars. */
+  spend?: { today: number; week: number; month: number } | null;
   lastLimitAt: number | null;
   updatedAt: number;
 };
 
-type ParsedUsage = Pick<HarnessUsage, "status" | "pools" | "note">;
+type ParsedUsage = Pick<
+  HarnessUsage,
+  "status" | "pools" | "note" | "balance" | "spend"
+>;
 type Fetchers = Record<UsageHarness, () => Promise<string>>;
 const LAST_LIMIT_KEY = "monocode.harnessLastLimit.v1";
 const SMOKE_KEY = "monocode.smoke.openrouterKey";
+const DEEPSEEK_SMOKE_KEY = "monocode.smoke.deepseekUsage";
 const current = new Map<UsageHarness, HarnessUsage>();
 const lastSuccess = new Map<UsageHarness, HarnessUsage>();
 const pending = new Map<UsageHarness, Promise<void>>();
@@ -189,6 +197,90 @@ export function parseOpenRouterKey(body: string): ParsedUsage {
   };
 }
 
+function numeric(value: unknown): number | null {
+  if (finite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function deepseekBalance(
+  value: unknown,
+): { amount: number; currency: string } | null {
+  const balance = record(value);
+  const infos = Array.isArray(balance?.balance_infos)
+    ? balance.balance_infos
+    : [];
+  const rows: { amount: number; currency: string }[] = [];
+  for (const raw of infos) {
+    const row = record(raw);
+    if (!row) continue;
+    const amount = numeric(row.total_balance);
+    if (amount === null) continue;
+    const currency =
+      typeof row.currency === "string"
+        ? row.currency.trim().toUpperCase()
+        : "";
+    rows.push({ amount, currency });
+  }
+  return rows.find((row) => row.currency === "USD") ?? rows[0] ?? null;
+}
+
+function deepseekSpend(
+  value: unknown,
+): { today: number; week: number; month: number } | null {
+  const spend = record(value);
+  if (!spend) return null;
+  if (
+    !finite(spend.today) ||
+    !finite(spend.week) ||
+    !finite(spend.month)
+  ) {
+    return null;
+  }
+  return { today: spend.today, week: spend.week, month: spend.month };
+}
+
+export function parseDeepseekUsage(body: string): ParsedUsage {
+  const parsed = readJson(body);
+  const found = deepseekBalance(parsed?.balance);
+  const spend = deepseekSpend(parsed?.spend);
+  if (!found && !spend) return noData();
+  const parts: string[] = [];
+  let balance: HarnessUsage["balance"] = null;
+  if (found) {
+    const symbol = found.currency === "CNY" ? "¥" : "$";
+    const sign = found.amount < 0 ? "-" : "";
+    const text = `${sign}${symbol}${Math.abs(found.amount).toFixed(2)} left`;
+    balance = { amount: found.amount, text };
+    parts.push(text);
+  } else {
+    const error = parsed?.balanceError;
+    parts.push(typeof error === "string" && error ? error : "No balance");
+  }
+  if (spend) parts.push(`$${spend.month.toFixed(2)} this month`);
+  return { status: "ok", pools: [], note: parts.join(" · "), balance, spend };
+}
+
+function deepseekWindowArgs(now = new Date()) {
+  const weekday = (now.getDay() + 6) % 7;
+  return {
+    dayStart: new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    ).getTime(),
+    weekStart: new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - weekday,
+    ).getTime(),
+    monthStart: new Date(now.getFullYear(), now.getMonth(), 1).getTime(),
+  };
+}
+
 function readStorage(key: string): string | null {
   try {
     if (typeof localStorage === "undefined") return null;
@@ -227,7 +319,12 @@ export function lastHarnessUsage(h: UsageHarness) {
 }
 
 function isUsageHarness(h: string): h is UsageHarness {
-  return h === "antigravity" || h === "grok" || h === "opencode";
+  return (
+    h === "antigravity" ||
+    h === "deepseek" ||
+    h === "grok" ||
+    h === "opencode"
+  );
 }
 
 export function recordHarnessLimit(h: string, at = Date.now()): void {
@@ -298,6 +395,7 @@ const fetchers: Fetchers = {
     return execChild(path, ["usage", "--json"], await homeDir(), "grok");
   },
   opencode: () => invoke<string>("openrouter_key_status"),
+  deepseek: () => invoke<string>("deepseek_usage", deepseekWindowArgs()),
 };
 
 export function setHarnessUsageFetchers(partial: Partial<Fetchers>): void {
@@ -308,6 +406,7 @@ const parsers: Record<UsageHarness, (body: string) => ParsedUsage> = {
   antigravity: parseAgyQuota,
   grok: parseGrokUsage,
   opencode: parseOpenRouterKey,
+  deepseek: parseDeepseekUsage,
 };
 
 export function loadHarnessUsage(
@@ -317,7 +416,12 @@ export function loadHarnessUsage(
   const inflight = pending.get(h);
   if (inflight) return inflight;
   const cached = getHarnessUsage(h);
-  const seed = h === "opencode" ? readStorage(SMOKE_KEY) : null;
+  const seed =
+    h === "opencode"
+      ? readStorage(SMOKE_KEY)
+      : h === "deepseek"
+        ? readStorage(DEEPSEEK_SMOKE_KEY)
+        : null;
   if (
     seed === null &&
     !force &&
@@ -338,7 +442,9 @@ export function loadHarnessUsage(
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      const missingKey = h === "opencode" && /^no key$/i.test(message.trim());
+      const missingKey =
+        (h === "opencode" || h === "deepseek") &&
+        /^no key$/i.test(message.trim());
       const refusal =
         h === "grok" &&
         /can['’]t show your plan['’]s usage here yet/i.test(message);
@@ -347,7 +453,9 @@ export function loadHarnessUsage(
         status: missingKey || refusal ? "none" : "error",
         pools: [],
         note: missingKey
-          ? "No OpenRouter key"
+          ? h === "deepseek"
+            ? "No DeepSeek key"
+            : "No OpenRouter key"
           : refusal
             ? "No usage data"
             : message,

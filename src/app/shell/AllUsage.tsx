@@ -29,6 +29,7 @@ import {
 import {
   loadHarnessUsage,
   useHarnessUsage,
+  type HarnessUsage,
   type UsageHarness,
 } from "../../features/providers/model/harnessUsage";
 import {
@@ -54,11 +55,16 @@ import { Popover, type PopoverDismissReason } from "../../shared/ui/Popover";
 import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "./UsageProviderChip";
 
 const CLOCK_MS = 30_000;
+/** Under this much left, the balance turns amber. */
+const DEEPSEEK_LOW_BALANCE = 0.5;
+const DEEPSEEK_SPEND_TITLE =
+  "Spend is estimated from DeepSeek's own session logs on this Mac";
 
 const USAGE_HARNESSES: readonly { harness: UsageHarness; name: string }[] = [
   { harness: "antigravity", name: "Antigravity" },
   { harness: "grok", name: "Grok Build" },
   { harness: "opencode", name: "OpenCode" },
+  { harness: "deepseek", name: "DeepSeek" },
 ];
 
 type UsageBar = {
@@ -373,6 +379,14 @@ function HarnessSection({
       ? "Loading…"
       : formatHarnessStatusNote(usage, now);
 
+  if (harness === "deepseek") {
+    return (
+      <UsageSection name={name} harness={harness}>
+        <DeepSeekRow usage={usage} statusText={statusText} />
+      </UsageSection>
+    );
+  }
+
   return (
     <UsageSection name={name} harness={harness}>
       {groups.length > 0 ? (
@@ -412,21 +426,73 @@ function HarnessSection({
   );
 }
 
+function DeepSeekRow({
+  usage,
+  statusText,
+}: {
+  usage: HarnessUsage;
+  statusText: string;
+}) {
+  const { balance, spend } = usage;
+  if (usage.status !== "ok") {
+    return (
+      <UsageRow
+        rowKey="deepseek:default"
+        label="Balance"
+        title={DEEPSEEK_SPEND_TITLE}
+      >
+        <StatusNote title={statusText}>{statusText}</StatusNote>
+      </UsageRow>
+    );
+  }
+  const low = balance != null && balance.amount < DEEPSEEK_LOW_BALANCE;
+  const spendText = spend
+    ? `$${spend.today.toFixed(2)} today · $${spend.week.toFixed(2)} this week · $${spend.month.toFixed(2)} this month`
+    : null;
+  return (
+    <UsageRow
+      rowKey="deepseek:default"
+      label="Balance"
+      title={DEEPSEEK_SPEND_TITLE}
+    >
+      <span className="flex min-w-0 flex-col">
+        <span
+          className={`block truncate ${low ? "text-amber-400" : balance ? "text-content" : "text-content/45"}`}
+          title={DEEPSEEK_SPEND_TITLE}
+        >
+          {balance?.text ?? usage.note?.split(" · ")[0]}
+        </span>
+        {spendText ? (
+          <span
+            className="block truncate text-[10px] text-content/45"
+            title={DEEPSEEK_SPEND_TITLE}
+          >
+            {spendText}
+          </span>
+        ) : null}
+      </span>
+    </UsageRow>
+  );
+}
+
 function UsageRow({
   rowKey,
   label,
   meterOnly = false,
+  title,
   children,
 }: {
   rowKey: string;
   label: string;
   meterOnly?: boolean;
+  title?: string;
   children: ReactNode;
 }) {
   return (
     <div
       data-usage-row={rowKey}
       data-meter-account={meterOnly ? "" : undefined}
+      title={title}
       className="flex min-w-0 items-center gap-2.5"
     >
       <span className="flex w-32 shrink-0 items-center gap-1.5 min-w-0">

@@ -19,7 +19,7 @@ const {
     byHarness: {} as Record<
       string,
       {
-        harness: "antigravity" | "grok" | "opencode";
+        harness: "antigravity" | "grok" | "opencode" | "deepseek";
         status: "idle" | "fetching" | "ok" | "none" | "error";
         pools: {
           id: string;
@@ -29,6 +29,8 @@ const {
           resetsAt: number | null;
         }[];
         note: string | null;
+        balance?: { amount: number; text: string } | null;
+        spend?: { today: number; week: number; month: number } | null;
         lastLimitAt: number | null;
         updatedAt: number;
       }
@@ -64,7 +66,9 @@ vi.mock("../../features/providers/model/rateLimitsCache", () => ({
 }));
 vi.mock("../../features/providers/model/harnessUsage", () => ({
   loadHarnessUsage,
-  useHarnessUsage: (harness: "antigravity" | "grok" | "opencode") =>
+  useHarnessUsage: (
+    harness: "antigravity" | "grok" | "opencode" | "deepseek",
+  ) =>
     harnessUsageState.byHarness[harness] ?? {
       harness,
       status: "idle" as const,
@@ -286,6 +290,7 @@ describe("AllUsagePanel and AllUsageChip", () => {
     expect(loadHarnessUsage).toHaveBeenCalledWith("antigravity", true);
     expect(loadHarnessUsage).toHaveBeenCalledWith("grok", true);
     expect(loadHarnessUsage).toHaveBeenCalledWith("opencode", true);
+    expect(loadHarnessUsage).toHaveBeenCalledWith("deepseek", true);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("cursor_usage");
   });
 
@@ -450,6 +455,89 @@ describe("AllUsagePanel and AllUsageChip", () => {
       openrouterRow?.querySelector('[data-pool="openrouter-credits"]'),
     ).not.toBeNull();
     expect(openrouterRow?.textContent).toContain("38% used");
+  });
+
+  it("renders DeepSeek balance and spend without bars, warning under $0.50 left", async () => {
+    availableHarnesses.add("deepseek");
+    const now = 1_800_000_000_000;
+    harnessUsageState.byHarness.deepseek = {
+      harness: "deepseek",
+      status: "ok",
+      pools: [],
+      note: "$1.70 left · $13.02 this month",
+      balance: { amount: 1.7, text: "$1.70 left" },
+      spend: { today: 0.8, week: 13.02, month: 13.02 },
+      lastLimitAt: null,
+      updatedAt: now,
+    };
+    invoke.mockImplementation((command: string) =>
+      command === "meter_accounts"
+        ? Promise.resolve([])
+        : Promise.resolve({ status: "unavailable", message: "Not connected" }),
+    );
+
+    await act(async () => {
+      root.render(createElement(AllUsagePanel));
+    });
+
+    const section = container.querySelector('[aria-label="DeepSeek"]');
+    expect(section).not.toBeNull();
+    const row = section!.querySelector('[data-usage-row="deepseek:default"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("Balance");
+    expect(row?.textContent).toContain("$1.70 left");
+    expect(row?.textContent).toContain(
+      "$0.80 today · $13.02 this week · $13.02 this month",
+    );
+    expect(row?.querySelector("[data-pool]")).toBeNull();
+    expect(
+      row?.querySelector(
+        '[title="Spend is estimated from DeepSeek\'s own session logs on this Mac"]',
+      ),
+    ).not.toBeNull();
+    const amount = Array.from(row!.querySelectorAll("span")).find(
+      (span) => span.textContent === "$1.70 left",
+    );
+    expect(amount?.className).toContain("text-content");
+    const spend = Array.from(row!.querySelectorAll("span")).find(
+      (span) =>
+        span.textContent ===
+        "$0.80 today · $13.02 this week · $13.02 this month",
+    );
+    expect(spend?.className).toContain("text-content/45");
+
+    harnessUsageState.byHarness.deepseek = {
+      ...harnessUsageState.byHarness.deepseek,
+      note: "$0.40 left · $0.20 this month",
+      balance: { amount: 0.4, text: "$0.40 left" },
+      spend: { today: 0.1, week: 0.2, month: 0.2 },
+    };
+    await act(async () => {
+      root.render(createElement(AllUsagePanel));
+    });
+    const lowRow = container.querySelector(
+      '[data-usage-row="deepseek:default"]',
+    );
+    const lowAmount = Array.from(lowRow!.querySelectorAll("span")).find(
+      (span) => span.textContent === "$0.40 left",
+    );
+    expect(lowAmount?.className).toContain("text-amber-400");
+
+    // The balance could not be read: say so, keep the spend.
+    harnessUsageState.byHarness.deepseek = {
+      ...harnessUsageState.byHarness.deepseek,
+      note: "Could not reach DeepSeek · $0.20 this month",
+      balance: null,
+    };
+    await act(async () => {
+      root.render(createElement(AllUsagePanel));
+    });
+    const offlineRow = container.querySelector(
+      '[data-usage-row="deepseek:default"]',
+    );
+    expect(offlineRow?.textContent).toContain("Could not reach DeepSeek");
+    expect(offlineRow?.textContent).toContain("$0.20 this month");
+    expect(offlineRow?.querySelector(".text-amber-400")).toBeNull();
   });
 
   it("hides uninstalled harnesses unless status is ok, and renders no fake numbers on none", async () => {

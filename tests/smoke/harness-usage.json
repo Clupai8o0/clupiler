@@ -6,6 +6,7 @@
       "monocode.lastModel": "{\"harness\": \"antigravity\", \"model\": \"antigravity:gemini-4-neon-high\"}",
       "monocode.providerBinaryPaths.v1": "{\"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}",
       "monocode.smoke.openrouterKey": "{\"data\": {\"label\": \"fake\", \"limit\": 20, \"usage\": 7.6, \"limit_remaining\": 12.4}}",
+      "monocode.smoke.deepseekUsage": "{\"balance\": {\"is_available\": true, \"balance_infos\": [{\"currency\": \"USD\", \"total_balance\": \"1.70\"}]}, \"spend\": {\"today\": 0.8, \"week\": 13.02, \"month\": 13.02}}",
       "monocode.harnessLastLimit.v1": "{\"grok\": 1765000000000}"
     }
   },
@@ -61,6 +62,17 @@
       "do": "waitFor",
       "selector": "[data-usage-row^=\"grok:\"] [data-pool]",
       "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row=\"deepseek:default\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "text": "$1.70 left",
+      "in": "[data-usage-row=\"deepseek:default\"]",
+      "timeout": 5000
     },
     {
       "do": "snapshot",

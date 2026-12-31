@@ -148,6 +148,7 @@ export const REBUILD_KEYS = [
   "monocode.sidebarTabOrder",
   "monocode.smoke.accounts",
   "monocode.smoke.cursorUsage",
+  "monocode.smoke.deepseekUsage",
   "monocode.smoke.health",
   "monocode.smoke.meterAccounts",
   "monocode.smoke.needsLedger",

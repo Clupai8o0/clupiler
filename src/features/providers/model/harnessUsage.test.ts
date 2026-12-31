@@ -18,6 +18,16 @@ const AGY_QUOTA =
 const OPENROUTER = JSON.stringify({
   data: { limit: 20, usage: 7.6, limit_remaining: 12.4 },
 });
+const DEEPSEEK = JSON.stringify({
+  balance: {
+    is_available: true,
+    balance_infos: [
+      { currency: "CNY", total_balance: "110.00" },
+      { currency: "USD", total_balance: "1.70" },
+    ],
+  },
+  spend: { today: 0.8, week: 13.02, month: 13.02 },
+});
 let usage: typeof import("./harnessUsage");
 
 beforeEach(async () => {
@@ -164,6 +174,92 @@ describe("usage parsers", () => {
   ])("does not fabricate OpenRouter balances: %s", (body) => {
     expect(usage.parseOpenRouterKey(body).status).toBe("none");
   });
+
+  it("parses DeepSeek balance and spend, preferring the USD row", () => {
+    expect(usage.parseDeepseekUsage(DEEPSEEK)).toEqual({
+      status: "ok",
+      pools: [],
+      note: "$1.70 left · $13.02 this month",
+      balance: { amount: 1.7, text: "$1.70 left" },
+      spend: { today: 0.8, week: 13.02, month: 13.02 },
+    });
+  });
+
+  it("keeps the DeepSeek spend when the balance could not be read, and shows a debt as negative", () => {
+    const spend = { today: 0, week: 1, month: 2 };
+    expect(
+      usage.parseDeepseekUsage(
+        JSON.stringify({
+          balance: null,
+          balanceError: "Could not reach DeepSeek",
+          spend,
+        }),
+      ),
+    ).toEqual({
+      status: "ok",
+      pools: [],
+      note: "Could not reach DeepSeek · $2.00 this month",
+      balance: null,
+      spend,
+    });
+    expect(
+      usage.parseDeepseekUsage(
+        JSON.stringify({
+          balance: {
+            balance_infos: [{ currency: "USD", total_balance: "-0.12" }],
+          },
+          spend: null,
+        }),
+      ).balance,
+    ).toEqual({ amount: -0.12, text: "-$0.12 left" });
+  });
+
+  it("uses the first DeepSeek balance row (CNY shows ¥) and keeps balance only when spend is null", () => {
+    expect(
+      usage.parseDeepseekUsage(
+        JSON.stringify({
+          balance: {
+            balance_infos: [{ currency: "CNY", total_balance: "110.00" }],
+          },
+          spend: null,
+        }),
+      ),
+    ).toEqual({
+      status: "ok",
+      pools: [],
+      note: "¥110.00 left",
+      balance: { amount: 110, text: "¥110.00 left" },
+      spend: null,
+    });
+    expect(
+      usage.parseDeepseekUsage(
+        JSON.stringify({
+          balance: { balance_infos: [{ currency: "USD", total_balance: "0" }] },
+          spend: { today: 0, week: 0, month: 0 },
+        }),
+      ),
+    ).toEqual({
+      status: "ok",
+      pools: [],
+      note: "$0.00 left · $0.00 this month",
+      balance: { amount: 0, text: "$0.00 left" },
+      spend: { today: 0, week: 0, month: 0 },
+    });
+  });
+
+  it.each([
+    "broken",
+    "{}",
+    '{"balance":null,"spend":null}',
+    '{"balance":{"balance_infos":[]},"spend":null}',
+    '{"balance":{"balance_infos":[{"currency":"USD","total_balance":"abc"}]}}',
+  ])("returns no data for invalid DeepSeek balances: %s", (body) => {
+    expect(usage.parseDeepseekUsage(body)).toEqual({
+      status: "none",
+      pools: [],
+      note: "No usage data",
+    });
+  });
 });
 
 describe("usage store", () => {
@@ -232,6 +328,52 @@ describe("usage store", () => {
     await usage.loadHarnessUsage("opencode");
     expect(usage.getHarnessUsage("opencode").note).toBe("$12.40 left");
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("uses the DeepSeek smoke seed without invoking native code", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    localStorage.setItem("monocode.smoke.deepseekUsage", DEEPSEEK);
+    await usage.loadHarnessUsage("deepseek");
+    expect(usage.getHarnessUsage("deepseek")).toMatchObject({
+      status: "ok",
+      pools: [],
+      note: "$1.70 left · $13.02 this month",
+      spend: { today: 0.8, week: 13.02, month: 13.02 },
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("invokes deepseek_usage with local day, Monday week and month starts", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2027, 0, 6, 15, 30);
+    vi.setSystemTime(now);
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockResolvedValue(DEEPSEEK);
+    await usage.loadHarnessUsage("deepseek");
+    expect(invoke).toHaveBeenCalledWith("deepseek_usage", {
+      dayStart: new Date(2027, 0, 6).getTime(),
+      weekStart: new Date(2027, 0, 4).getTime(),
+      monthStart: new Date(2027, 0, 1).getTime(),
+    });
+    expect(usage.getHarnessUsage("deepseek").spend).toEqual({
+      today: 0.8,
+      week: 13.02,
+      month: 13.02,
+    });
+  });
+
+  it("reports a missing DeepSeek key as none", async () => {
+    usage.setHarnessUsageFetchers({
+      deepseek: async () => {
+        throw "no key";
+      },
+    });
+    await usage.loadHarnessUsage("deepseek");
+    expect(usage.getHarnessUsage("deepseek")).toMatchObject({
+      status: "none",
+      pools: [],
+      note: "No DeepSeek key",
+    });
   });
 
   it("handles CLI refusal, missing key and errors, then throttles failures", async () => {

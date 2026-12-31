@@ -137,6 +137,17 @@ describe("UsageFooter terminal control", () => {
     },
   );
 
+  it("shows the DeepSeek harness usage chip for a deepseek session", () => {
+    const markup = renderToStaticMarkup(
+      createElement(UsageFooter, {
+        providers: [],
+        session: { id: "ds-1", harness: "deepseek" },
+      }),
+    );
+
+    expect(markup).toContain('data-harness-usage="deepseek"');
+  });
+
   it("prefers creating a terminal when no project terminal is active", () => {
     const onNewTerminal = vi.fn();
     const onToggleProjectTerminal = vi.fn();
