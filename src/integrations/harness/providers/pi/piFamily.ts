@@ -102,7 +102,6 @@ type Live = {
   >;
   availableCommands?: NativeCommand[];
   promptId: string | null;
-  nextApprovalUiId: number;
   toolsByIndex: Map<number, InFlightTool>;
   toolsById: Map<string, InFlightTool>;
   cancelled: boolean;
@@ -143,6 +142,9 @@ type FlavorState = {
   liveByThread: Map<string, Live>;
   resumeByThread: Map<string, Resume>;
   startups: Map<string, Startup>;
+  /** The last approval or question id used per chat. Kept across processes: a retried start
+   *  must not reuse an id the turn has already seen, or its card would be ignored. */
+  uiIds: Map<string, number>;
   resolveBinary: () => Promise<{ path: string }>;
   commandListeners: Map<string, Set<(commands: NativeCommand[]) => void>>;
 };
@@ -160,6 +162,7 @@ function stateFor(flavor: PiFlavor): FlavorState {
       liveByThread: new Map(),
       resumeByThread: new Map(),
       startups: new Map(),
+      uiIds: new Map(),
       resolveBinary: flavor.resolveBinary,
       commandListeners: new Map(),
     };
@@ -329,7 +332,11 @@ export async function steerTurn(
   input: SteerTurnInput,
 ): Promise<void> {
   const live = stateFor(flavor).liveByThread.get(input.sessionId);
-  if (!live?.activeTurn) throw new TurnNotReadyError("No active turn to steer");
+  // Once the agent has ended the turn (the stats are being read), a steer would reach an agent
+  // that is done: refuse it, so the caller sends it as the next message.
+  if (!live?.activeTurn || live.settling) {
+    throw new TurnNotReadyError("No active turn to steer");
+  }
   const message = input.text.trim();
   const buildCommand =
     flavor.id === "omp" && message.startsWith("/")
@@ -380,12 +387,10 @@ export async function cancelTurn(
   live.cancelled = true;
   live.muteUpdates = true;
   live.settleToken += 1;
-  for (const [, pending] of live.approvals) pending.resolve("deny");
-  live.approvals.clear();
-  for (const question of live.questions.values())
-    question.resolve({ kind: "skipped" });
-  live.questions.clear();
+  closeOpenRequests(live);
   await live.rpc.request({ type: "abort" }, 5_000).catch(() => undefined);
+  // A later message clears the mark: this answer is then for a turn that is long over.
+  if (!live.cancelled) return;
   finishActiveTurn(live, [
     { type: "message.completed" },
     { type: "reasoning.completed" },
@@ -407,6 +412,15 @@ export async function stopSession(
   await teardownChild(flavor, sessionId);
 }
 
+/** Answers every open approval and question, so no card outlives its process. */
+function closeOpenRequests(live: Live): void {
+  for (const [, pending] of live.approvals) pending.resolve("deny");
+  live.approvals.clear();
+  for (const question of live.questions.values())
+    question.resolve({ kind: "skipped" });
+  live.questions.clear();
+}
+
 async function teardownChild(
   flavor: PiFlavor,
   sessionId: string,
@@ -417,11 +431,7 @@ async function teardownChild(
   if (live) {
     live.muteUpdates = true;
     live.settleToken += 1;
-    for (const [, pending] of live.approvals) pending.resolve("deny");
-    live.approvals.clear();
-    for (const question of live.questions.values())
-      question.resolve({ kind: "skipped" });
-    live.questions.clear();
+    closeOpenRequests(live);
     live.activeTurn = false;
     live.turnDone?.();
     live.turnDone = null;
@@ -437,6 +447,7 @@ export async function forgetSession(
   sessionId: string,
 ): Promise<void> {
   stateFor(flavor).resumeByThread.delete(sessionId);
+  stateFor(flavor).uiIds.delete(sessionId);
   await stopSession(flavor, sessionId);
 }
 
@@ -553,7 +564,6 @@ async function startLive(
     approvals: new Map(),
     questions: new Map(),
     promptId: null,
-    nextApprovalUiId: 1,
     toolsByIndex: new Map(),
     toolsById: new Map(),
     cancelled: false,
@@ -649,6 +659,7 @@ async function startLive(
     return startup.cancelled ? null : live;
   } catch (error) {
     if (startup.stopped) return dropStopped();
+    closeOpenRequests(live);
     rpc.close(error instanceof Error ? error : new Error(String(error)));
     if (liveByThread.get(input.sessionId) === live) {
       liveByThread.delete(input.sessionId);
@@ -661,6 +672,7 @@ async function startLive(
   }
 
   function dropStopped(): null {
+    closeOpenRequests(live);
     if (liveByThread.get(input.sessionId) === live) {
       liveByThread.delete(input.sessionId);
     }
@@ -1107,6 +1119,13 @@ async function settleTurn(live: Live): Promise<void> {
   if (live.settleToken === token) live.settling = false;
 }
 
+function nextUiId(flavor: PiFlavor, sessionId: string): number {
+  const { uiIds } = stateFor(flavor);
+  const id = (uiIds.get(sessionId) ?? 0) + 1;
+  uiIds.set(sessionId, id);
+  return id;
+}
+
 async function handleExtensionUi(
   flavor: PiFlavor,
   sessionId: string,
@@ -1135,7 +1154,7 @@ async function handleExtensionUi(
       request.method === "input" ||
       request.method === "editor")
   ) {
-    const uiId = live.nextApprovalUiId++;
+    const uiId = nextUiId(flavor, sessionId);
     const replyPromise = new Promise<UserQuestionReply>((resolve) => {
       live.questions.set(uiId, { id: request.id, resolve });
     });
@@ -1191,7 +1210,7 @@ async function handleExtensionUi(
     return;
   }
 
-  const uiId = live.nextApprovalUiId++;
+  const uiId = nextUiId(flavor, sessionId);
   live.onEvent({
     type: "approval.requested",
     requestId: uiId,
@@ -1267,7 +1286,8 @@ async function applyModel(
         typeof data?.enabled === "boolean" ? data.enabled : enabled;
       if (aborted()) return;
     } catch (error) {
-      if (aborted()) return;
+      // A Stop closed the connection: that is no refusal. A cancel still hears a real one.
+      if (startup?.stopped) return;
       if (enabled) {
         live.fastModeEnabled = false;
         live.onEvent({

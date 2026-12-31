@@ -113,6 +113,14 @@ const spawns = () => wire.childOps.filter((op) => op.startsWith("spawn:"));
 const errors = (events: HarnessEvent[]) => events.filter((event) => event.type === "session.error");
 /** Answers the last request of a type that was left held. */
 const answer = (type: string) => reply(sentOf(type).at(-1)!);
+/** Fails the last request of a type that was left held. */
+const refuse = (type: string, error: string) => {
+  const frame = sentOf(type).at(-1)!;
+  wire.line(JSON.stringify({ type: "response", id: frame.id, command: type, success: false, error }));
+};
+/** An extension asks the user to confirm something. */
+const ask = (id: string) =>
+  wire.line(JSON.stringify({ type: "extension_ui_request", id, method: "confirm", title: "Run it?", message: "" }));
 /** The agent says the turn is over; the adapter then asks for the session's stats. */
 const endTurn = () => wire.line(JSON.stringify({ type: "agent_end", willRetry: false }));
 const waitFor = async (pred: () => boolean, label: string) => {
@@ -451,4 +459,91 @@ describe.each(AGENTS)("$id on the session runtime", (agent) => {
     expect(sentOf("steer")).toHaveLength(1);
     await agent.stop(sid);
   });
+
+  it("refuses a steer once the agent has ended the turn, so it goes as the next message", async () => {
+    const turn = send(base());
+    await waitFor(() => turn.accepted === 1, "accepted");
+    wire.held = "get_session_stats";
+    endTurn();
+    await waitFor(() => sentOf("get_session_stats").length === 1, "the stats request");
+    await expect(
+      agent.steer({ sessionId: sid, cwd: "/repo", model: MODEL, text: "too late", attachments: [] }),
+    ).rejects.toBeInstanceOf(TurnNotReadyError);
+    expect(sentOf("steer")).toEqual([]);
+    answer("get_session_stats");
+    await waitFor(() => turn.settled, "the message to end");
+    await agent.stop(sid);
+  });
+
+  it("closes a question asked during a start that then fails", async () => {
+    wire.held = "get_state";
+    const events: HarnessEvent[] = [];
+    const turn = send(base(events));
+    await waitFor(() => sentOf("get_state").length === 1, "get_state");
+    ask("ui-1");
+    await waitFor(() => events.some((event) => event.type === "approval.requested"), "the approval card");
+    refuse("get_state", "no such model");
+    await waitFor(() => turn.settled, "the failed start to settle");
+    await tick();
+    expect(String(turn.failed)).toMatch(/no such model/);
+    const asked = events.find((event) => event.type === "approval.requested") as { requestId: number };
+    expect(events).toContainEqual({ type: "approval.resolved", requestId: asked.requestId, decision: "deny" });
+  });
+
+  it("gives a question on a retried start an id the turn has not seen", async () => {
+    agent.bind(sid, "ses-saved", "/repo");
+    wire.held = "get_state";
+    const events: HarnessEvent[] = [];
+    const turn = send(base(events));
+    await waitFor(() => sentOf("get_state").length === 1, "get_state");
+    ask("ui-1");
+    await waitFor(() => events.some((event) => event.type === "approval.requested"), "the first card");
+    refuse("get_state", "session not found");
+    await waitFor(() => sentOf("get_state").length === 2, "the fresh chat's get_state");
+    ask("ui-1");
+    const cards = () => events.filter((event) => event.type === "approval.requested") as { requestId: number }[];
+    await waitFor(() => cards().length === 2, "the second card");
+    expect(cards()[1]!.requestId).not.toBe(cards()[0]!.requestId);
+    await stop();
+    await waitFor(() => turn.settled, "the stopped start to settle");
+  });
+
+  it("does not let a late answer to an old cancel end the next message", async () => {
+    wire.held = "get_state";
+    const first = send(base());
+    await waitFor(() => sentOf("get_state").length === 1, "get_state");
+    wire.held = "abort";
+    void agent.cancel(sid);
+    await waitFor(() => sentOf("abort").length === 1, "the abort");
+    answer("get_state");
+    await waitFor(() => first.settled, "the cancelled start to settle");
+
+    const next = send(base());
+    await waitFor(() => next.accepted === 1, "the next message to be taken");
+    answer("abort");
+    await tick();
+    await tick();
+    expect(next.settled).toBe(false);
+    endTurn();
+    await waitFor(() => next.settled, "the next message to end");
+    expect(next.failed).toBeUndefined();
+    await agent.stop(sid);
+  });
+
+  if (agent.id === "omp") {
+    it("still reports a refused fast mode when a cancel lands during the request", async () => {
+      await firstMessage();
+      wire.held = "set_fast_mode";
+      const events: HarnessEvent[] = [];
+      const turn = send(base(events, { modelSettings: { fast: "true" } }));
+      await waitFor(() => sentOf("set_fast_mode").length === 1, "set_fast_mode");
+      void agent.cancel(sid);
+      await tick();
+      refuse("set_fast_mode", "Fast mode is unavailable for this model.");
+      await waitFor(() => turn.settled, "the cancelled message to settle");
+      expect(turn.failed).toBeUndefined();
+      expect(events).toContainEqual({ type: "session.configChanged", modelSettings: { fast: "false" } });
+      await agent.stop(sid);
+    });
+  }
 });
