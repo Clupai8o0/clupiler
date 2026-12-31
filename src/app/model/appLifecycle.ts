@@ -26,6 +26,7 @@ import {
 } from "../../features/projects/model/projectTerminal";
 import { canReplaceSessionTitle, sessionWorkCwd, type Session } from "../../features/sessions/model/session";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
+import { flushChatState } from "../../features/sessions/data/chatStateStore";
 import {
   flushSessionWrites,
   getSession,
@@ -535,6 +536,7 @@ export async function persistQuitState(
   if (mode === "quit" || refs.length > 0) {
     await write(replaceInFlightSessions(refs));
   }
+  await flushChatState();
 }
 
 async function persistBootingResume(workspace: ResumedWorkspace): Promise<void> {

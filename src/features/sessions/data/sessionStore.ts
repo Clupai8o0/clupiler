@@ -1,3 +1,4 @@
+import { refreshSavedChatState } from "./chatStateStore";
 import { STALE_QUEUE_MS } from "../model/queueHolds";
 import type { Checklist } from "../../checklist/model/types";
 import {
@@ -861,7 +862,9 @@ export function findMonoTranscript(
 }
 
 export async function getSession(sessionId: string): Promise<Session | null> {
-  const session = await readSession(sessionId);
+  const read = readSession(sessionId);
+  await Promise.all([read, refreshSavedChatState(sessionId)]);
+  const session = await read;
   return session ? repairSession(session) : null;
 }
 

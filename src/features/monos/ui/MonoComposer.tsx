@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,8 +15,10 @@ import type { Attachment } from "../../sessions/model/session";
 import {
   attachmentsFromFiles,
   filesFromClipboard,
+  isVisionImage,
   mergeAttachments,
   pickAttachments,
+  prepareAttachments,
   revokeAttachment,
 } from "../../sessions/model/attachments";
 import {
@@ -58,6 +61,8 @@ type Props = {
   quoteRequest?: QuoteRequest;
   onQuoteRequestConsumed?: (id: number) => void;
   onDraftChange?: (text: string) => void;
+  initialAttachments?: Attachment[];
+  onAttachmentsChange?: (attachments: Attachment[]) => void;
   /** Returns false when the message wasn't taken, so the draft stays. */
   onSubmit: (
     text: string,
@@ -91,6 +96,8 @@ export function MonoComposer({
   quoteRequest,
   onQuoteRequestConsumed,
   onDraftChange,
+  initialAttachments,
+  onAttachmentsChange,
   onSubmit,
   onFocus,
   asks,
@@ -113,6 +120,14 @@ export function MonoComposer({
   const [dropError, setDropError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const replaceAttachments = useCallback(
+    (next: Attachment[]) => {
+      attachmentsRef.current = next;
+      setAttachments(next);
+      onAttachmentsChange?.(next);
+    },
+    [onAttachmentsChange],
+  );
   const ready =
     enabled &&
     !submitting &&
@@ -221,11 +236,32 @@ export function MonoComposer({
     },
     [],
   );
+  // Files kept from before this composer opened come back once (see Composer).
+  const keptAttachmentsRef = useRef(initialAttachments);
+  const restoreAttachmentsRef = useRef(replaceAttachments);
+  restoreAttachmentsRef.current = replaceAttachments;
+  useEffect(() => {
+    const kept = keptAttachmentsRef.current;
+    if (!kept?.length) return;
+    let cancelled = false;
+    void prepareAttachments(kept).then((loaded) => {
+      if (cancelled) return;
+      keptAttachmentsRef.current = undefined;
+      if (attachmentsRef.current.length > 0) return;
+      restoreAttachmentsRef.current(
+        loaded.filter(
+          (file) => file.data || file.path || !isVisionImage(file.mimeType),
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const add = (incoming: Attachment[]) => {
     if (incoming.length === 0) return;
     const next = mergeAttachments(attachmentsRef.current, incoming);
-    attachmentsRef.current = next;
-    setAttachments(next);
+    replaceAttachments(next);
   };
   const readAttachments = useCallback(
     (read: () => Promise<Attachment[]>, dropped = false) => {
@@ -293,8 +329,7 @@ export function MonoComposer({
         return;
       }
       update("");
-      attachmentsRef.current = [];
-      setAttachments([]);
+      replaceAttachments([]);
       setDropError(null);
     };
     const result = onSubmit(message, files);
@@ -416,11 +451,9 @@ export function MonoComposer({
                 onRemove={() => {
                   if (submittingRef.current) return;
                   revokeAttachment(file);
-                  const next = attachmentsRef.current.filter(
-                    (item) => item.id !== file.id,
+                  replaceAttachments(
+                    attachmentsRef.current.filter((item) => item.id !== file.id),
                   );
-                  attachmentsRef.current = next;
-                  setAttachments(next);
                 }}
               />
             ))}

@@ -34,6 +34,11 @@ import {
   type SteerGuard,
   type TurnSink,
 } from "./runtimeTypes";
+import {
+  forgetRuntime,
+  saveRuntime,
+  savedRuntime,
+} from "../data/chatStateStore";
 
 /** The App's turn pipeline, read through a ref so closures stay current. */
 export type AppTurnHooks = {
@@ -63,8 +68,6 @@ export type AppTurnHooks = {
    * continue lets it go again (owner `failure`, never the user's own pause). */
   queuePausedByMove?(sessionId: string): boolean;
 };
-
-const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
 
 /** How long a stopped turn's checkpoint waits for the runtime's kill. */
 export const KILL_WAIT_MS = STOP_KILL_AFTER_MS + 1000;
@@ -111,55 +114,15 @@ function hasRuntimeSlot(
 }
 
 export function loadRuntimeState(sessionId: string): PersistedRuntime | undefined {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(STORAGE_PREFIX + sessionId);
-  } catch (error) {
-    report(error, "sessionRuntime.load");
-    return undefined;
-  }
-  if (!raw) {
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(raw) as PersistedRuntime;
-    if (parsed?.sessionId !== sessionId || !Array.isArray(parsed.queue)) {
-      return undefined;
-    }
-    return parsed;
-  } catch (error) {
-    report(error, "sessionRuntime.parse");
-    return undefined;
-  }
-}
-
-function withoutLiveFields(message: QueuedMessage): QueuedMessage {
-  return {
-    ...message,
-    attachments: message.attachments.map(({ copyFromPath: _drop, ...rest }) => rest),
-  };
+  return savedRuntime(sessionId);
 }
 
 export function saveRuntimeState(state: PersistedRuntime): void {
-  const stored: PersistedRuntime = {
-    ...state,
-    queue: state.queue.map(withoutLiveFields),
-    ...(state.turn ? { turn: { ...state.turn, request: withoutLiveFields(state.turn.request) } } : {}),
-    ...(state.failure ? { failure: { ...state.failure, request: withoutLiveFields(state.failure.request) } } : {}),
-  };
-  try {
-    localStorage.setItem(STORAGE_PREFIX + state.sessionId, JSON.stringify(stored));
-  } catch (error) {
-    report(error, "sessionRuntime.save");
-  }
+  saveRuntime(state);
 }
 
 export function removeRuntimeState(sessionId: string): void {
-  try {
-    localStorage.removeItem(STORAGE_PREFIX + sessionId);
-  } catch (error) {
-    report(error, "sessionRuntime.remove");
-  }
+  forgetRuntime(sessionId);
 }
 
 const runtimes = new Map<string, SessionRuntime>();

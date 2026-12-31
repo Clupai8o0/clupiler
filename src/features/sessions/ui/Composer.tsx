@@ -27,8 +27,10 @@ import {
 import {
   attachmentsFromFiles,
   filesFromClipboard,
+  isVisionImage,
   mergeAttachments,
   pickAttachments,
+  prepareAttachments,
   revokeAttachment,
 } from "../model/attachments";
 import { resizeComposer, restoreComposerSize } from "../model/composerResize";
@@ -267,6 +269,8 @@ type Props = {
   compactSupported?: boolean;
   quoteRequest?: QuoteRequest;
   initialDraft?: string;
+  initialAttachments?: Attachment[];
+  onAttachmentsChange?: (attachments: Attachment[]) => void;
   draftResetToken?: number;
   inboxCard?: InboxComposerCard;
   noteCard?: NoteComposerCard;
@@ -412,6 +416,8 @@ export function Composer({
   compactSupported = false,
   quoteRequest,
   initialDraft,
+  initialAttachments,
+  onAttachmentsChange,
   draftResetToken,
   inboxCard,
   noteCard,
@@ -540,11 +546,20 @@ export function Composer({
   const [hasValue, setHasValue] = useState(
     () =>
       (initialDraft ?? "").trim().length > 0 ||
+      (initialAttachments?.length ?? 0) > 0 ||
       !!inboxCard ||
       !!noteCard ||
       !!handoffCard,
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const replaceAttachments = useCallback(
+    (next: Attachment[]) => {
+      attachmentsRef.current = next;
+      setAttachments(next);
+      onAttachmentsChange?.(next);
+    },
+    [onAttachmentsChange],
+  );
   const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -813,18 +828,46 @@ export function Composer({
     syncHasValue(ref.current?.value ?? "", attachmentsRef.current);
   }, [inboxCard, noteCard, handoffCard, syncHasValue]);
 
+  // Files kept from before this composer opened (another tab, a restart) come
+  // back once. A kept picture has only its path, so its bytes are read first.
+  const keptAttachmentsRef = useRef(initialAttachments);
+  const restoreAttachmentsRef = useRef<(files: Attachment[]) => void>(() => undefined);
+  restoreAttachmentsRef.current = (files) => {
+    draftRevisionRef.current += 1;
+    replaceAttachments(files);
+    syncHasValue(ref.current?.value ?? "", files);
+  };
+  useEffect(() => {
+    const kept = keptAttachmentsRef.current;
+    if (!kept?.length) return;
+    let cancelled = false;
+    void prepareAttachments(kept).then((loaded) => {
+      if (cancelled) return;
+      keptAttachmentsRef.current = undefined;
+      if (attachmentsRef.current.length > 0) return;
+      // A picture whose file is gone has nothing to show or send.
+      restoreAttachmentsRef.current(
+        loaded.filter(
+          (file) => file.data || file.path || !isVisionImage(file.mimeType),
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const addAttachments = useCallback(
     (incoming: Attachment[]) => {
       if (!harnessSupportsAttachments(harness) || incoming.length === 0) return;
       const next = mergeAttachments(attachmentsRef.current, incoming);
-      attachmentsRef.current = next;
-      setAttachments(next);
       setPasteError(null);
       draftRevisionRef.current += 1;
+      replaceAttachments(next);
       syncHasValue(ref.current?.value ?? "", next);
       ref.current?.focus();
     },
-    [harness, syncHasValue],
+    [harness, replaceAttachments, syncHasValue],
   );
   // Native listener registration crosses several IPC hops. Keep changing
   // composer callbacks and capabilities out of its subscription dependencies.
@@ -893,15 +936,14 @@ export function Composer({
         revokeAttachment(removed);
       }
       const next = previous.filter((file) => file.id !== id);
-      attachmentsRef.current = next;
       draftRevisionRef.current += 1;
-      setAttachments(next);
+      replaceAttachments(next);
       setLargePaste((current) => (current?.attachmentId === id ? null : current));
       setPasteError(null);
       syncHasValue(ref.current?.value ?? "", next);
       ref.current?.focus();
     },
-    [syncHasValue],
+    [replaceAttachments, syncHasValue],
   );
   useEffect(() => {
     const lifecycle = ++attachmentLifecycleRef.current;
@@ -929,10 +971,9 @@ export function Composer({
         revokeAttachment(file);
       }
     }
-    attachmentsRef.current = [];
-    setAttachments([]);
+    replaceAttachments([]);
     syncHasValue(ref.current?.value ?? "", []);
-  }, [harness, syncHasValue]);
+  }, [harness, replaceAttachments, syncHasValue]);
   useEffect(() => {
     const refresh = () => setRunnerEnabled(loadComposerRunner());
     window.addEventListener(COMPOSER_RUNNER_CHANGE_EVENT, refresh);
@@ -1320,12 +1361,11 @@ export function Composer({
           .filter((file) => borrowedIds.has(file.id))
           .map((file) => file.id),
       );
-      attachmentsRef.current = nextAttachments;
-      setAttachments(nextAttachments);
+      replaceAttachments(nextAttachments);
       syncHasValue(text, nextAttachments);
       ref.current?.focus();
     },
-    [onDraftChange, syncHasValue],
+    [onDraftChange, replaceAttachments, syncHasValue],
   );
 
   useEffect(() => {
@@ -1351,8 +1391,7 @@ export function Composer({
         revokeAttachment(file);
       }
     }
-    attachmentsRef.current = [];
-    setAttachments([]);
+    replaceAttachments([]);
     setLargePaste(null);
     setResendEdited(false);
     onEditingLastTurnChange?.(false);
@@ -1363,7 +1402,7 @@ export function Composer({
     setSelectedMcp([]);
     syncHasValue("", []);
     ref.current?.focus();
-  }, [onDraftChange, onEditingLastTurnChange, syncHasValue]);
+  }, [onDraftChange, onEditingLastTurnChange, replaceAttachments, syncHasValue]);
 
   const recallLastTurn = useCallback(() => {
     if (!editLastTurnSupported || !lastTurnRecall) return;
@@ -1452,7 +1491,7 @@ export function Composer({
       ref.current.style.height = "auto";
       setDraft("");
       onDraftChange?.("");
-      setAttachments([]);
+      replaceAttachments([]);
       setLargePaste(null);
       setDraftSelected(false);
       setSelectedMcp([]);
@@ -1584,8 +1623,7 @@ export function Composer({
     setDraft("");
     onDraftChange?.("");
     borrowedAttachmentIdsRef.current.clear();
-    attachmentsRef.current = [];
-    setAttachments([]);
+    replaceAttachments([]);
     setLargePaste(null);
     setSelectedMcp([]);
     setResendEdited(false);

@@ -32,6 +32,11 @@ import { readSmokeConfig, startSmokeDriverIfEnabled } from "./platform/smoke/dri
 import { startOnboarding } from "./features/onboarding/model/startup";
 import { syncOnboardingStorage } from "./features/onboarding/model/onboarding";
 import { startPowerSystemWatch } from "./features/power/model/powerSystem";
+import {
+  loadSavedChatState,
+  setChatStateBackend,
+} from "./features/sessions/data/chatStateStore";
+import { tauriChatStateBackend } from "./features/sessions/data/chatStateBackend";
 
 // Fix every feature switch for this run before anything reads one.
 captureLaunchFeatures();
@@ -131,6 +136,10 @@ void Promise.all([
   appLoaded,
   startOnboarding(smokeConfig),
   addedAgentsPrimed,
+  (async () => {
+    setChatStateBackend(tauriChatStateBackend);
+    await loadSavedChatState();
+  })(),
 ]).then(
   async ([
     ,

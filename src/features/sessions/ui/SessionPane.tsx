@@ -129,7 +129,12 @@ import {
   loadNotesEnabled,
   subscribeNotesEnabled,
 } from "../../settings/model/settings";
-import { getComposerDraft, setComposerDraft } from "../model/draftCache";
+import {
+  getComposerAttachments,
+  getComposerDraft,
+  setComposerAttachments,
+  setComposerDraft,
+} from "../model/draftCache";
 import { resolveModel } from "../model/models";
 import { isAstraModel } from "../model/astraWelcome";
 import { isOpus55Model } from "../model/opusWelcome";
@@ -877,6 +882,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
           ? undefined
           : session.composerSeed)
       }
+      initialAttachments={getComposerAttachments(session.id)}
+      onAttachmentsChange={(files) => setComposerAttachments(session.id, files)}
       onDraftChange={(text) => {
         if (draftRef.current !== text) suggestion.onDraftChange();
         draftRef.current = text;
@@ -1468,6 +1475,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     enabled={visible}
                     quoteRequest={quoteRequest}
                     onQuoteRequestConsumed={acknowledgeQuote}
+                    initialAttachments={getComposerAttachments(session.id)}
+                    onAttachmentsChange={(files) =>
+                      setComposerAttachments(session.id, files)
+                    }
                     onDraftChange={(text) => {
                       draftRef.current = text;
                     }}
