@@ -154,11 +154,11 @@
     },
     {
       "do": "waitFor",
-      "selector": "[role=\"option\"][aria-label$=\", Paper\"]"
+      "selector": "[role=\"option\"][aria-label$=\"Continue in Paper\"]"
     },
     {
       "do": "click",
-      "selector": "[role=\"option\"][aria-label$=\", Paper\"]"
+      "selector": "[role=\"option\"][aria-label$=\"Continue in Paper\"]"
     },
     {
       "do": "press",
