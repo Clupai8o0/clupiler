@@ -173,6 +173,30 @@ Use `agy acp` for ACP JSON-RPC; `agy` without a subcommand exits `1` with an err
   the next prompt after a cancel, abandoning a deaf turn without answering it;
   deepseek keeps a deaf turn open after cancel until the host kills it.
 
+## Devin ACP fake
+
+`bin/devin` runs `fake-acp.mjs` with `FAKE_ACP_FLAVOR=devin`.
+
+- `devin --version`: prints `fake-devin 0.0.1`.
+- `devin auth status`: writes `api_key = "fake-devin-key"` to
+  `$FAKE_AGENT_HOME/devin/credentials.toml` (default `os.tmpdir()/fake-agent`)
+  and prints only `Credentials path: <that file>`, so the app never reads this
+  machine's real Devin login.
+- Long-lived `devin acp` or `devin --config <path> acp` (the config is ignored).
+  `initialize` advertises the `devin-browser` auth method; `authenticate`
+  answers `{}` and its `_meta.api_key` is logged as `"[redacted]"` when
+  `FAKE_AGENT_LOG` is set. `session/new` and `session/load` return
+  `configOptions` for `model` (`fake-model` / `Fake Devin`) and `thought_level`.
+  `session/load` answers `Session not found: <id>` for ids listed in the
+  comma-separated `FAKE_DEVIN_MISSING`. `session/set_config_option`,
+  `session/set_mode` (`plan`, `bypass`, `smart`, `accept-edits`) and
+  `session/delete` succeed.
+- `session/prompt` replies `Fake devin reply.` plus `You said: <text>`; a whole
+  message `/compact` waits about 50 ms and answers `end_turn` with no text.
+  `session/cancel` answers listening turns with `cancelled` and abandons a deaf
+  turn so the next prompt runs at once. The usual scenarios apply, and
+  `[[fake:limit]]` returns the `Usage limit reached` error.
+
 ## OpenCode fake
 
 `bin/opencode` runs `fake-opencode.mjs`, a fake OpenCode v1 CLI and server for
