@@ -23,6 +23,7 @@ vi.mock("../../core/child", () => ({
 }));
 
 const {
+  cancelGrokTurn,
   compactGrokContext,
   sendGrokTurn,
   respondGrokApproval,
@@ -276,5 +277,112 @@ describe("grok live turn sequence", () => {
     reply(request.id, {});
     await compact;
     await stopGrokSession("t4");
+  });
+
+  it("says the turn was accepted once the prompt is out, before any reply", async () => {
+    const accepted = vi.fn();
+    const turn = sendGrokTurn({
+      sessionId: "t5",
+      cwd: "/repo",
+      model: "grok:grok-4.6",
+      runtimeMode: "supervised",
+      text: "hey",
+      attachments: [],
+      onEvent: () => undefined,
+      onAccepted: accepted,
+    });
+    await handshake();
+    expect(accepted).not.toHaveBeenCalled();
+    await waitFor(
+      () => parse().some((m) => m.method === "session/prompt"),
+      "prompt",
+    );
+    await waitFor(() => accepted.mock.calls.length > 0, "accepted");
+    expect(accepted).toHaveBeenCalledOnce();
+    reply(parse().find((m) => m.method === "session/prompt")!.id, {
+      stopReason: "end_turn",
+    });
+    await turn;
+    expect(accepted).toHaveBeenCalledOnce();
+    await stopGrokSession("t5");
+  });
+
+  it("does not call a turn accepted when its prompt never goes out", async () => {
+    const accepted = vi.fn();
+    const turn = sendGrokTurn({
+      sessionId: "t6",
+      cwd: "/repo",
+      model: "grok:grok-4.6",
+      runtimeMode: "supervised",
+      text: "hey",
+      attachments: [],
+      onEvent: () => undefined,
+      onAccepted: accepted,
+    });
+    await waitFor(
+      () => parse().some((m) => m.method === "initialize"),
+      "initialize",
+    );
+    onExit!(1);
+    await turn.catch(() => undefined);
+    expect(accepted).not.toHaveBeenCalled();
+    await stopGrokSession("t6");
+  });
+
+  it("sends no prompt when Stop and the kill land while Grok is still starting", async () => {
+    const base = {
+      sessionId: "t7",
+      cwd: "/repo",
+      model: "grok:grok-4.6",
+      runtimeMode: "supervised" as const,
+      attachments: [],
+      onEvent: () => undefined,
+    };
+    let settled = false;
+    const turn = sendGrokTurn({ ...base, text: "stopped before it began" })
+      .catch(() => undefined)
+      .finally(() => {
+        settled = true;
+      });
+    // Stop on the runtime: the interrupt, then the kill, with no session yet.
+    await cancelGrokTurn("t7");
+    await stopGrokSession("t7");
+    // Answer whatever part of the start-up still goes on.
+    const answered = new Set<string>();
+    const answers: Record<string, unknown> = {
+      initialize: initResult,
+      authenticate: {},
+      "session/new": { sessionId: "S1", models: { currentModelId: "grok-4.6" } },
+      "session/set_mode": {},
+      // Answered only so a wrongly sent prompt fails the check below, not a timeout.
+      "session/prompt": { stopReason: "end_turn" },
+    };
+    for (let i = 0; i < 200 && !settled; i++) {
+      for (const m of parse()) {
+        if (m.method in answers && !answered.has(m.method)) {
+          answered.add(m.method);
+          reply(m.id, answers[m.method]);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await turn;
+    expect(settled).toBe(true);
+    expect(parse().some((m) => m.method === "session/prompt")).toBe(false);
+
+    // The stop is spent: the next message starts as usual.
+    await stopGrokSession("t7");
+    sent.length = 0;
+    const next = sendGrokTurn({ ...base, text: "after the stop" });
+    await handshake();
+    await waitFor(
+      () => parse().some((m) => m.method === "session/prompt"),
+      "prompt after stop",
+    );
+    reply(parse().find((m) => m.method === "session/prompt")!.id, {
+      stopReason: "end_turn",
+    });
+    await next;
+    await stopGrokSession("t7");
   });
 });

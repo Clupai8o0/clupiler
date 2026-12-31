@@ -662,6 +662,62 @@ describe("cursor background subagents", () => {
   });
 });
 
+describe("cursor stop while starting", () => {
+  it("sends no prompt when Stop and the kill land while Cursor is still starting", async () => {
+    let settled = false;
+    const turn = sendCursorTurn({
+      sessionId: "cursor-live",
+      cwd: "/repo",
+      model: "cursor:composer-2.5",
+      modelSettings: {},
+      runtimeMode: "supervised",
+      text: "stopped before it began",
+      attachments: [],
+      onEvent: () => undefined,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        settled = true;
+      });
+    // Stop on the runtime: the interrupt, then the kill, with no session yet.
+    await cancelCursorTurn("cursor-live");
+    await stopCursorSession("cursor-live");
+    // Answer whatever part of the start-up still goes on.
+    const answered = new Set<string>();
+    const answers: Record<string, unknown> = {
+      initialize: {},
+      authenticate: {},
+      "session/new": {
+        sessionId: "cursor_1",
+        configOptions: [{ id: "model", category: "model", currentValue: "composer-2.5" }],
+      },
+      "session/set_config_option": {},
+      // Answered only so a wrongly sent prompt fails the check below, not a timeout.
+      "session/prompt": { stopReason: "end_turn" },
+    };
+    for (let i = 0; i < 200 && !settled; i++) {
+      for (const m of parse()) {
+        const method = m.method as string | undefined;
+        if (method && method in answers && !answered.has(method)) {
+          answered.add(method);
+          reply(m.id as number, answers[method]);
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await turn;
+    expect(settled).toBe(true);
+    expect(outboundRequest("session/prompt")).toBeUndefined();
+
+    // The stop is spent: the next message starts as usual.
+    await stopCursorSession("cursor-live");
+    sent.length = 0;
+    const next = await startTurn("cursor-live");
+    reply(next.promptId, { stopReason: "end_turn" });
+    await next.turn;
+  });
+});
+
 describe("cursor turn metrics and usage_update", () => {
   it("maps ACP usage on session/prompt result to turn.metrics and session totals", async () => {
     const { events, promptId, turn } = await startTurn("cursor-live");

@@ -253,17 +253,17 @@ describe("Cursor runtime glue", () => {
     expect(BUSY_PHASES.has(runtime.snapshot().phase)).toBe(true);
     expect(owningRuntime(session.id, false)).toBe(runtime);
 
-    // Cursor -> Grok (older path): the old turn's queue replaces the chat's.
+    // Cursor -> OpenCode (older path): the old turn's queue replaces the chat's.
     const outgoing = usesSessionRuntime({ harness: "cursor" }, false);
     expect(outgoing).toBe(true);
-    const toGrok: Session = {
-      ...newSession("grok", "/project"),
+    const toOlder: Session = {
+      ...newSession("opencode", "/project"),
       busy: true,
       queuedMessages: [message("q1")],
       sendingQueuedMessageId: "s",
       turnReady: true,
     };
-    const chosen = takeOverMovedQueue(toGrok, [message("s"), message("q1")], outgoing);
+    const chosen = takeOverMovedQueue(toOlder, [message("s"), message("q1")], outgoing);
     expect(chosen).toMatchObject({ busy: false, turnReady: false, queueStatus: "paused" });
     expect(chosen.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
 
@@ -271,7 +271,7 @@ describe("Cursor runtime glue", () => {
     // Codex -> Cursor: Codex is outgoing too, so its queue is held.
     expect(usesSessionRuntime({ harness: "codex" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(true);
-    // Grok -> Cursor (incoming from older path): the new chat's queue comes first.
+    // OpenCode -> Cursor (incoming from older path): the new chat's queue comes first.
     const toCursor: Session = {
       ...cursorSession({
         busy: true,
