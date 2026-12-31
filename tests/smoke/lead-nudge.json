@@ -11,7 +11,7 @@
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
       "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
-      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
+      "monocode.recentProjects": "[{\"path\": \"{{project}}\", \"openedAt\": 2}, {\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
     }
   },
   "steps": [
@@ -23,6 +23,11 @@
     {
       "do": "click",
       "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"{{project}}\"][data-selected]",
+      "timeout": 15000
     },
     {
       "do": "press",

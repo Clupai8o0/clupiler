@@ -18,6 +18,22 @@ The app stays behind your other windows for the whole run and never takes the ke
 using the Mac. Its window keeps drawing while it is covered, so pictures and timings still work. For a check
 that needs the real front, set `MONOCODE_SMOKE_FRONT=1`, and only when nobody is using the Mac.
 
+## Run them all
+
+Use Node 24 and run one suite or individual smoke at a time because they share app data.
+
+```bash
+npm run smoke:suite             # All scripts, then the agent set
+npm run smoke:suite -- --short  # The subset used in CI
+npm run smoke:suite -- --list   # Print the script order without running anything
+```
+
+The suite builds once and updates `.claude/proof/suite/<timestamp>/summary.json` after each run.
+
+In [suite.json](suite.json), `short` selects scripts for CI and includes their earlier chain parts automatically.
+`skip` lists scripts to leave out and why. `known` lists expected failures and their reasons.
+When a known failure passes, the suite fails until you remove it from `known`.
+
 ## Step verbs
 
 | `do` | Purpose |
