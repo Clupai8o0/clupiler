@@ -487,7 +487,7 @@ describe("AllUsagePanel and AllUsageChip", () => {
     expect(row?.textContent).toContain("Balance");
     expect(row?.textContent).toContain("$1.70 left");
     expect(row?.textContent).toContain(
-      "$0.80 today · $13.02 this week · $13.02 this month",
+      "$0.80 today · $13.02 week · $13.02 month",
     );
     expect(row?.querySelector("[data-pool]")).toBeNull();
     expect(
@@ -502,9 +502,11 @@ describe("AllUsagePanel and AllUsageChip", () => {
     const spend = Array.from(row!.querySelectorAll("span")).find(
       (span) =>
         span.textContent ===
-        "$0.80 today · $13.02 this week · $13.02 this month",
+        "$0.80 today · $13.02 week · $13.02 month",
     );
     expect(spend?.className).toContain("text-content/45");
+    // The month is last: it wraps, it is never cut off.
+    expect(spend?.className).not.toContain("truncate");
 
     harnessUsageState.byHarness.deepseek = {
       ...harnessUsageState.byHarness.deepseek,
@@ -536,7 +538,7 @@ describe("AllUsagePanel and AllUsageChip", () => {
       '[data-usage-row="deepseek:default"]',
     );
     expect(offlineRow?.textContent).toContain("Could not reach DeepSeek");
-    expect(offlineRow?.textContent).toContain("$0.20 this month");
+    expect(offlineRow?.textContent).toContain("$0.20 month");
     expect(offlineRow?.querySelector(".text-amber-400")).toBeNull();
   });
 

@@ -444,7 +444,7 @@ function DeepSeekRow({
     );
   }
   const spendText = spend
-    ? `$${spend.today.toFixed(2)} today · $${spend.week.toFixed(2)} this week · $${spend.month.toFixed(2)} this month`
+    ? `$${spend.today.toFixed(2)} today · $${spend.week.toFixed(2)} week · $${spend.month.toFixed(2)} month`
     : null;
   return (
     <UsageRow
@@ -461,7 +461,7 @@ function DeepSeekRow({
         </span>
         {spendText ? (
           <span
-            className="block truncate text-[10px] text-content/45"
+            className="block text-[10px] text-content/45"
             title={DEEPSEEK_SPEND_TITLE}
           >
             {spendText}
