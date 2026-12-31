@@ -201,6 +201,18 @@ describe("Mac mirror", () => {
     expect(publish([...big, huge, links[3]])).toEqual([big[1], links[3]]);
   });
 
+  it("marks idle shell work as waiting on the summary", () => {
+    const active = {
+      row,
+      session: {
+        ...session,
+        jobs: [{ id: "j", description: "Build", kind: "shell" as const, startedAt: now }],
+      },
+    };
+    const entry = buildEntry(active, true);
+    expect(entry.summary).toMatchObject({ status: "idle", background: 1, waiting: true });
+  });
+
   it("refreshes an idle chat on model start, partial expiry and end with no transcript change", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {

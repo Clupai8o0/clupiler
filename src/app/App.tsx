@@ -46,7 +46,12 @@ import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { attachedSessionIds, hasScheduledResume, useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
-import { activitySnapshot, sessionActivity, workingHarnesses } from "./model/sessionActivity";
+import {
+  activitySnapshot,
+  sessionActivity,
+  waitingHarnesses,
+  workingHarnesses,
+} from "./model/sessionActivity";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { noteStreamApplied } from "../features/sessions/model/streamingPerformance";
 import { updateSessionState } from "./model/sessionState";
@@ -1562,6 +1567,8 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
       tab.more.join("\u0000") === other.more.join("\u0000") &&
       tab.harnesses.join("\u0000") === other.harnesses.join("\u0000") &&
       tab.busyHarnesses.join("\u0000") === other.busyHarnesses.join("\u0000") &&
+      (tab.waitingHarnesses ?? []).join("\u0000") ===
+        (other.waitingHarnesses ?? []).join("\u0000") &&
       (tab.doneHarnesses ?? []).join("\u0000") ===
         (other.doneHarnesses ?? []).join("\u0000") &&
       tab.needs === other.needs &&
@@ -3090,6 +3097,7 @@ function Workspace({
     [activitySessions],
   );
   const busySessionIds = useStableValue(activity.workingIds, setsEqual);
+  const waitingSessionIds = useStableValue(activity.waitingIds, setsEqual);
   const busyTurnIds = useStableValue(activity.turnIds, setsEqual);
 
   /** Probe the active session's harness for its live model catalog whenever
@@ -16620,6 +16628,7 @@ function Workspace({
               sessionCount: 0,
               harnesses: [],
               busyHarnesses: [],
+              waitingHarnesses: [],
               files: [],
             }))
         : []),
@@ -16646,6 +16655,7 @@ function Workspace({
             sessionCount: 0,
             harnesses: [],
             busyHarnesses: [],
+            waitingHarnesses: [],
             files: [],
           },
         ];
@@ -18493,7 +18503,9 @@ function Workspace({
         ? [launch.sessionId, launchedSessionState(live), live.title]
         : [
             launch.sessionId,
-            busySessionIds.has(launch.sessionId) ? "working" : "done",
+            waitingSessionIds.has(launch.sessionId)
+              ? "waiting"
+              : busySessionIds.has(launch.sessionId) ? "working" : "done",
             storedLaunchTitles.get(launch.sessionId) || launch.title,
           ];
     }),
@@ -18562,6 +18574,7 @@ function Workspace({
         launches={monoLaunches}
         sessions={sessions}
         workingIds={busySessionIds}
+        waitingIds={waitingSessionIds}
         history={history}
         documents={monoDocuments}
         activity={monoActivityView}
@@ -18648,8 +18661,9 @@ function Workspace({
     // The roster is read through its snapshot.
   }, [monosSnap, sessions, monoReplies.counts]);
   const monoRail = useStableValue(monoRailState);
-  const busyProjectPaths = useStableValue(activity.projectPaths);
-  useProjectUseTracking(busyProjectPaths, recents);
+  const usedProjectPaths = useStableValue(activity.projectPaths);
+  const busyProjectPaths = useStableValue(activity.activeProjectPaths);
+  useProjectUseTracking(usedProjectPaths, recents);
   const onOpenRailMono = useCallback(
     (monoId: string) => void onOpenMono(monoId),
     [onOpenMono],
@@ -18997,6 +19011,7 @@ function Workspace({
       searchFocusToken={searchFocusToken}
       sessions={sidebarHistory}
       busySessionIds={busySessionIds}
+      waitingSessionIds={waitingSessionIds}
       approvalSessionIds={approvalSessionIds}
       activeSessionId={activeSessionId}
       status={historyFailed ? "error" : "idle"}
@@ -20007,7 +20022,7 @@ function toTitleTab(
   dirtyFiles: Set<string>,
   unseenFinishedIds: ReadonlySet<string>,
   needsBySession: ReadonlyMap<string, NeedsKind>,
-  engineWork: Pick<EngineChatWork, "doneIds" | "tabs" | "working">,
+  engineWork: Pick<EngineChatWork, "doneIds" | "tabs" | "working" | "waitingTabs">,
 ): TitleTab {
   const paneIds = leafIds(tab.layout);
   const multiPane = paneIds.length > 1;
@@ -20097,6 +20112,7 @@ function toTitleTab(
     pane.files.some(isTerminalTab),
   );
   const focusedFile = focusedFileTab(tab);
+  const busyHarnesses = workingHarnesses(ordered, needsBySession, Date.now(), engineWork.working);
 
   return {
     id: tab.id,
@@ -20110,7 +20126,15 @@ function toTitleTab(
     more,
     sessionCount: tabSessions.length,
     harnesses,
-    busyHarnesses: workingHarnesses(ordered, needsBySession, Date.now(), engineWork.working),
+    busyHarnesses,
+    waitingHarnesses: waitingHarnesses(
+      ordered,
+      needsBySession,
+      busyHarnesses,
+      Date.now(),
+      engineWork.working,
+      engineWork.waitingTabs,
+    ),
     doneHarnesses,
     needs,
     files,

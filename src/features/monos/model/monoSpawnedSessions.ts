@@ -1,6 +1,6 @@
 import { unwrapShellCommand } from "../../../integrations/harness/core/shellIntent";
 import { monoCodeToolCall } from "../../sessions/model/monocodeToolCall";
-import { sessionWorking } from "../../sessions/model/modelRuns";
+import { sessionWaiting, sessionWorking } from "../../sessions/model/modelRuns";
 import {
   isProseBlock,
   type TurnItem,
@@ -185,7 +185,7 @@ export function monoSpawnedSessions(
 
 /** Where a launched session stands, for its card in the Mono's chat. */
 export type LaunchedSessionState =
-  "working" | "input" | "draft" | "failed" | "stopped" | "done";
+  "working" | "waiting" | "input" | "draft" | "failed" | "stopped" | "done";
 
 export type LaunchedSessionView = {
   state: LaunchedSessionState;
@@ -194,7 +194,9 @@ export type LaunchedSessionView = {
 
 export function launchedSessionState(session: Session): LaunchedSessionState {
   if (sessionNeedsInput(session)) return "input";
-  if (sessionWorking(session, Date.now())) return "working";
+  const now = Date.now();
+  if (sessionWaiting(session, now)) return "waiting";
+  if (sessionWorking(session, now)) return "working";
   if (sessionDraftBlock(session)) return "draft";
   const notice = session.blocks[session.blocks.length - 1]?.notice;
   if (notice === "error") return "failed";

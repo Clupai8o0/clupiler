@@ -121,7 +121,7 @@ describe("phone hub mirror", () => {
     const { changed } = await watch;
     expect(changed).toMatchObject([{ id: sessionId }]);
     const revision = changed[0].revision;
-    expect(await rpc("sessions.list", { projectId })).toMatchObject([{ background: 1, status: "idle" }]);
+    expect(await rpc("sessions.list", { projectId })).toMatchObject([{ background: 1, status: "idle", waiting: true }]);
     expect((await rpc("chats.list")).chats).toMatchObject([{ background: 1, updatedAt: summary.updatedAt }]);
     expect(readFileSync(join(store.directory, "node-mirror.json"), "utf8")).not.toMatch(/"background"|"Build"/);
     expect((await rpc("sessions.sync", { sessionId, revision: before })).value.session.running).toEqual(running);

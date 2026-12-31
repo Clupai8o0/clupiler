@@ -32,6 +32,27 @@ export function sessionWorking(
   );
 }
 
+/** A turn, helper agent, or outside model run is live. Shell and other jobs alone are not. */
+export function sessionActiveWorking(
+  session: Pick<Session, "busy" | "jobs" | "modelRuns">,
+  now: number,
+): boolean {
+  return (
+    !!session.busy ||
+    !!session.jobs?.some((job) => job.kind === "agent") ||
+    liveModelRuns(session.modelRuns, now).length > 0
+  );
+}
+
+/** Background shell or other work after the turn ended. Every waiting chat is also sessionWorking. */
+export function sessionWaiting(
+  session: Pick<Session, "busy" | "jobs" | "modelRuns">,
+  now: number,
+): boolean {
+  if (sessionActiveWorking(session, now)) return false;
+  return !!session.jobs?.some((job) => job.kind === "shell" || job.kind === "other");
+}
+
 export function applyModelRunOp(
   runs: readonly ModelRun[] | undefined,
   op: ModelRunOp,

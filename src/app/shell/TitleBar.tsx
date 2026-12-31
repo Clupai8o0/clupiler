@@ -45,6 +45,7 @@ import { FileTypeIcon } from "../../features/files/ui/FileTypeIcon";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
+import { WaitingMark } from "../../features/sessions/ui/WaitingMark";
 import { TabLabel } from "../../shared/ui/TabLabel";
 import { WindowControls } from "./WindowControls";
 import { PixelMascot } from "../../features/projects/ui/PixelMascot";
@@ -100,6 +101,8 @@ export type Tab = {
   harnesses: HarnessId[];
   /** Harnesses with an in-flight turn in this tab. */
   busyHarnesses: HarnessId[];
+  /** Harnesses waiting on shell or other work only. */
+  waitingHarnesses?: HarnessId[];
   /** Harnesses with a finished response that has not been focused yet. */
   doneHarnesses?: HarnessId[];
   /** Slot 5: the most urgent needs-you case among this tab's sessions. */
@@ -294,11 +297,13 @@ export function titleTabContextCloseIds(
 function TabHarnesses({
   harnesses,
   busyHarnesses,
+  waitingHarnesses,
   doneHarnesses,
   dimmed,
 }: {
   harnesses: HarnessId[];
   busyHarnesses: HarnessId[];
+  waitingHarnesses: HarnessId[];
   doneHarnesses: HarnessId[];
   dimmed: boolean;
 }) {
@@ -306,6 +311,7 @@ function TabHarnesses({
   const extra = harnesses.length - shown.length;
   const opacity = dimmed ? "opacity-55" : "opacity-100";
   const busy = new Set(busyHarnesses);
+  const waiting = new Set(waitingHarnesses);
   const done = new Set(doneHarnesses);
   // One spinner and one check a tab, after the last mark they stand for: one
   // each would crowd the title out of a narrow tab. With marks already folded
@@ -317,6 +323,15 @@ function TabHarnesses({
       : shown
           .filter((harness) => done.has(harness) && !busy.has(harness))
           .pop();
+  const waitingAfter =
+    extra > 0 && (spinnerAfter || checkAfter)
+      ? undefined
+      : shown
+          .filter(
+            (harness) =>
+              waiting.has(harness) && !busy.has(harness) && !done.has(harness),
+          )
+          .pop();
 
   return (
     <span className="flex shrink-0 items-center">
@@ -325,7 +340,9 @@ function TabHarnesses({
           ? "busy"
           : done.has(harness)
             ? "done"
-            : "idle";
+            : waiting.has(harness)
+              ? "waiting"
+              : "idle";
         return (
           <span
             key={harness}
@@ -344,6 +361,9 @@ function TabHarnesses({
                 className="size-3.5 shrink-0 text-teal-400"
                 strokeWidth={2}
               />
+            ) : null}
+            {harness === waitingAfter ? (
+              <WaitingMark className="size-3.5 shrink-0 text-content/55" />
             ) : null}
           </span>
         );
@@ -465,6 +485,7 @@ function TitleTabItem({
           <TabHarnesses
             harnesses={tab.harnesses}
             busyHarnesses={tab.busyHarnesses}
+            waitingHarnesses={tab.waitingHarnesses ?? []}
             doneHarnesses={tab.doneHarnesses ?? []}
             dimmed={!active}
           />

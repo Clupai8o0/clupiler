@@ -33,6 +33,7 @@ function tab(id: string, project: string, groupId?: string): Tab {
     sessionCount: 1,
     harnesses: [],
     busyHarnesses: [],
+    waitingHarnesses: [],
     files: [],
     ...(groupId ? { groupId } : {}),
   };

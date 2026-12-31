@@ -1058,7 +1058,7 @@ function ProjectCard({
         }
         aria-current={selected ? "true" : undefined}
         onPointerEnter={() => {
-          if (work.working) refreshTitle((n) => n + 1);
+          if (work.working || work.waiting) refreshTitle((n) => n + 1);
         }}
         className="flex min-w-0 flex-1 cursor-default items-center gap-2 text-left transition-[padding] duration-150 motion-reduce:transition-none group-hover:pr-6 group-has-[button:focus-visible]:pr-6"
       >

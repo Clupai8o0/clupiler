@@ -22,7 +22,7 @@ import { sessionDisplayTitle, type Block } from "../src/features/sessions/model/
 import { MAX_EARLIER } from "../src/features/phoneHub/model/earlier";
 import { ICON_BUDGET, MAX_ICON_BYTES, MAX_LOOKS, MAX_SEEN, pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 import { chatLine, chatRequest, chatText } from "./chat-line";
-import { publishedWork } from "../src/features/phoneHub/model/running";
+import { applyBackgroundSummary, publishedWork } from "../src/features/phoneHub/model/running";
 import { WindowRequests, type ArchiveTarget, type WindowChange } from "./project-archive";
 import { keepUploads, protectSession, readUpload, releaseUploads, resolveAttachments, sentFile, uploadKept } from "./attachments";
 import type { HostStore } from "./store";
@@ -240,7 +240,7 @@ function checkEntry(entry: Entry, projects: Set<string>, clients: boolean): void
 
 /** An offline transcript cannot vouch for live work. A matching heartbeat must refill it. */
 function withoutWork(row: Row): Row {
-  const { background, ...summary } = row.summary;
+  const { background, waiting: _waiting, ...summary } = row.summary;
   if (!background && !row.content?.session.running) return row;
   const content = row.content && { ...row.content, session: { ...row.content.session, running: undefined } };
   return { ...row, summary, content, contentKey: "", revision: 0 };
@@ -458,7 +458,7 @@ export class NodeMirror {
     for (const entry of params.sessions as Entry[]) {
       checkEntry(entry, ids, clients);
       const { contentKey } = entry;
-      const { background, ...fields } = entry.summary;
+      const { background, waiting: _waiting, ...fields } = entry.summary;
       const summary: HostSessionSummary = fields;
       const id = summary.id;
       if (sessions.has(id)) throw new Error("Duplicate session ID");
@@ -470,9 +470,14 @@ export class NodeMirror {
         content = { ...entry.content, session: { ...session, running: publishedWork(running) } };
       }
       // Prefer the validated rows, even for a publisher predating the count.
-      if (content?.session.running?.length) summary.background = content.session.running.length;
-      else if (!content && typeof background === "number" && Number.isSafeInteger(background) && background > 0)
+      if (content?.session.running?.length) {
+        applyBackgroundSummary(summary, content.session.running);
+      } else if (!content && typeof background === "number" && Number.isSafeInteger(background) && background > 0) {
         summary.background = Math.min(50, background);
+        if (entry.summary.waiting === true) summary.waiting = true;
+      } else {
+        applyBackgroundSummary(summary, undefined);
+      }
       const places = entry.content
         ? [entry.content.session.cwd, entry.content.session.worktreeCwd].filter((cwd): cwd is string => !!cwd)
         : old?.places;

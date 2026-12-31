@@ -257,13 +257,15 @@ export function mobileMessages(session: Session) {
  */
 function mobileLaunch(launch: MonoSpawnedSession, live: readonly Session[]) {
   const session = live.find((entry) => entry.id === launch.sessionId);
+  const state = session ? launchedSessionState(session) : "done";
   return {
     id: launch.sessionId,
     projectId: mobileProjectId(launch.cwd),
     project: projectName(launch.cwd),
     title: sessionDisplayTitle(session?.title ?? launch.title, launch.harness),
     harness: launch.harness,
-    state: session ? launchedSessionState(session) : ("done" as const),
+    // Phones have no waiting mark yet.
+    state: state === "waiting" ? ("working" as const) : state,
   };
 }
 /**

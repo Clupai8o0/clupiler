@@ -17,6 +17,7 @@ function tab(overrides: Partial<Tab> = {}): Tab {
     sessionCount: 1,
     harnesses: [],
     busyHarnesses: [],
+    waitingHarnesses: [],
     files: [],
     ...overrides,
   };
