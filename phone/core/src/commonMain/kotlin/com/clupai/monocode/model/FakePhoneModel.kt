@@ -666,7 +666,7 @@ class FakePhoneModel(
         setupGuide.value = null
     }
 
-    override fun openStarter(starter: SetupStarter) = fillStarter(starter)
+    override fun openStarter(starter: SetupStarter, project: FeedProject?) = fillStarter(starter, project)
 
     private val _search = MutableStateFlow(ChatSearch())
     override val search = _search.asStateFlow()

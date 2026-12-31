@@ -111,10 +111,20 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         val pages = rememberSaveableStateHolder()
         val visited = remember { mutableStateSetOf<Page>() }
         val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen, ui.folder, ui.terminal, ui.play)
+        val setup by model.setupGuide.collectAsState()
+        // The project picker switches tabs underneath its sheet. Keep the sentence in place.
+        val guide = setup?.takeIf {
+            page == Page.Pair || page == Page.Home && it.connected != null && (ui.tab == HomeTab.Chats || ui.projectFromSetup)
+        }
         val sheet = newSession.takeIf { screen !is Screen.Chat && screen != Screen.Pair }
         val covered = sheet != null || ui.addingMachine || ui.addingProject
 
         LaunchedEffect(screen) { ui.shown(screen) }
+        LaunchedEffect(setup == null) {
+            if (setup == null) {
+                pages.removeState(SETUP)
+            }
+        }
         LaunchedEffect(page) {
             // A page that was left starts afresh next time; the ones underneath keep their place.
             for (old in visited.filter { it.depth >= page.depth && it.key != page.key }) {
@@ -133,43 +143,50 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         // Last in the list wins, so the first screen leaves back to the system.
         BackHandler(enabled = ui.canGoBack, onBack = ui::back)
 
+        val horizontal = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
         Box(
             Modifier.fillMaxSize().background(Mono.Background).semantics { testTagsAsResourceId = true }
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                .then(if (guide == null || covered) Modifier.windowInsetsPadding(horizontal) else Modifier),
         ) {
-            AnimatedContent(
-                page,
-                if (covered) Modifier.clearAndSetSemantics {} else Modifier,
-                transitionSpec = { change(initialState, targetState) },
-                contentKey = { it.key },
-                label = "page",
-            ) { shown ->
-                val slide = transition
-                val counts = {
-                    backCounts(
-                        shown.key,
-                        ui.page.key,
-                        slide.currentState == EnterExitState.Visible && slide.targetState == EnterExitState.Visible,
-                    )
-                }
-                CompositionLocalProvider(LocalBackCounts provides counts) {
-                    pages.SaveableStateProvider(shown.key) {
-                        when (shown) {
-                            Page.Pair -> PairScreen(model)
-                            Page.Home -> HomeScreen(ui)
-                            Page.Machines -> MachinesScreen(ui)
-                            Page.Recall -> RecallScreen(ui)
-                            Page.Courses -> CoursesScreen(ui)
-                            Page.Play -> PlayScreen(ui)
-                            is Page.Playing -> {
-                                val prompt by model.pairingConfirmation.collectAsState()
-                                val discard by model.discardRecall.collectAsState()
-                                GameScreen(ui, shown.game, covered || prompt != null || discard != null || shown != page)
+            val base = if (covered) Modifier.clearAndSetSemantics {} else Modifier
+            if (guide != null) {
+                // An alert may open a chat halfway. Coming back finds the same word and choices.
+                pages.SaveableStateProvider(SETUP) { SetupSentence(ui, guide, base, covered) }
+            } else {
+                AnimatedContent(
+                    page,
+                    base,
+                    transitionSpec = { change(initialState, targetState) },
+                    contentKey = { it.key },
+                    label = "page",
+                ) { shown ->
+                    val slide = transition
+                    val counts = {
+                        backCounts(
+                            shown.key,
+                            ui.page.key,
+                            slide.currentState == EnterExitState.Visible && slide.targetState == EnterExitState.Visible,
+                        )
+                    }
+                    CompositionLocalProvider(LocalBackCounts provides counts) {
+                        pages.SaveableStateProvider(shown.key) {
+                            when (shown) {
+                                Page.Pair -> PairScreen(model)
+                                Page.Home -> HomeScreen(ui)
+                                Page.Machines -> MachinesScreen(ui)
+                                Page.Recall -> RecallScreen(ui)
+                                Page.Courses -> CoursesScreen(ui)
+                                Page.Play -> PlayScreen(ui)
+                                is Page.Playing -> {
+                                    val prompt by model.pairingConfirmation.collectAsState()
+                                    val discard by model.discardRecall.collectAsState()
+                                    GameScreen(ui, shown.game, covered || prompt != null || discard != null || shown != page)
+                                }
+                                is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
+                                is Page.Chat -> ChatScreen(ui, shown.chat)
+                                is Page.Folder -> FolderScreen(ui, shown.open.place, shown.open.part)
+                                is Page.Terminal -> TerminalPage(ui, shown.open.place)
                             }
-                            is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
-                            is Page.Chat -> ChatScreen(ui, shown.chat)
-                            is Page.Folder -> FolderScreen(ui, shown.open.place, shown.open.part)
-                            is Page.Terminal -> TerminalPage(ui, shown.open.place)
                         }
                     }
                 }
@@ -202,6 +219,8 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         Questions(model)
     }
 }
+
+private const val SETUP = "setup"
 
 /** Whether a notice may stand at the bottom edge: nothing floats there on these pages. */
 private fun lowNotice(page: Page): Boolean = page == Page.Pair || page == Page.Recall || page == Page.Courses ||

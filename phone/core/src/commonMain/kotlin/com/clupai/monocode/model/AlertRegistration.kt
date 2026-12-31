@@ -38,6 +38,8 @@ internal class AlertRegistration(
     private class Connection(val client: HostClient, val environment: String?, val pairing: Pairing?)
     {
         var capable: Boolean? = null
+        /** It answered, or the question got nowhere. */
+        var asked = false
     }
 
     private val capability: String? = when (kind) {
@@ -51,6 +53,9 @@ internal class AlertRegistration(
     private var version = 0L
     private val available = MutableStateFlow(false)
     val canSend = available.asStateFlow()
+    private val unanswered = MutableStateFlow(false)
+    /** A connected machine has yet to say whether it can send alerts. */
+    val asking = unanswered.asStateFlow()
     val enabled: Boolean
         get() {
             val token = store.get("alertToken") ?: return false
@@ -168,6 +173,7 @@ internal class AlertRegistration(
     private fun publish()
     {
         available.value = online.values.any { it.capable == true }
+        unanswered.value = online.values.any { it.capable == null && !it.asked }
     }
 
     private fun valid(token: String, environment: String): Boolean = when (kind) {
@@ -264,6 +270,10 @@ internal class AlertRegistration(
             } catch (_: Exception) {
                 // No host error or token goes to the UI or logs. The next connection tries again.
             } finally {
+                if (current() && !connection.asked) {
+                    connection.asked = true
+                    publish()
+                }
                 if (temporary != null) {
                     connection.client.rest()
                 }

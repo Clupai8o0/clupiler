@@ -120,6 +120,15 @@ class PageAndLayoutTest
     }
 
     @Test
+    fun setupWordAcceptsSmallTalkBackStepsAndDirectSelections()
+    {
+        assertEquals(1, setupAdjustment(0, .05f, 2))
+        assertEquals(-1, setupAdjustment(1, .95f, 2))
+        assertEquals(0, setupAdjustment(1, 1.05f, 2))
+        assertEquals(2, setupAdjustment(0, 2f, 3))
+    }
+
+    @Test
     fun noChoicesNeedNoWidths()
     {
         assertEquals(emptyList<Int>(), choiceWidths(emptyList(), 0, 8))

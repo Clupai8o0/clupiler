@@ -95,7 +95,7 @@ class SetupGuideTest
                 assertEquals(SetupGuide("Connected to Mac", "1 project ready"), phone.setupGuide.value)
             }
             withPhone { phone ->
-                assertNull(phone.setupGuide.value)
+                assertNotNull(phone.setupGuide.value)
                 until { phone.setupGuide.value?.projects == "1 project ready" }
                 phone.skipSetup()
                 phone.skipSetup()
@@ -150,7 +150,7 @@ class SetupGuideTest
         }
     }
 
-    @Test fun theFirstReadWithChatsGoesStraightToChats()
+    @Test fun aComputerWithChatsStillGetsTheWholeSetup()
     {
         Machine("Mac").use { machine ->
             val gate = CountDownLatch(1)
@@ -162,13 +162,16 @@ class SetupGuideTest
                 try {
                     until { machine.count("chats.list") > 0 }
                     assertEquals(Screen.Chats, phone.screen.value)
-                    assertNull(phone.setupGuide.value)
+                    // Up before the first list too, so Chats never flashes by.
+                    assertEquals("Connected to Mac", phone.setupGuide.value?.connected)
                 } finally {
                     gate.countDown()
                 }
                 until { phone.feed.value.earlier.isNotEmpty() }
+                assertEquals("Connected to Mac", phone.setupGuide.value?.connected)
+                assertEquals(listOf("active"), store.writes)
+                phone.skipSetup()
                 assertNull(phone.setupGuide.value)
-                assertEquals(listOf("active", "done"), store.writes)
                 phone.showSetup()
                 assertEquals("Connected to Mac", phone.setupGuide.value?.connected)
             }
@@ -184,18 +187,14 @@ class SetupGuideTest
         }
     }
 
-    @Test fun oneLoadedMachineIsEnoughAndOnlyFullControlOffersAdd()
+    @Test fun setupShowsWhileMachinesLoadAndOnlyFullControlOffersAdd()
     {
         val setup = SetupProgress(store, paired = false)
         val waiting = mac.copy(id = "p", name = "Pi", loaded = false, link = Link.Connecting)
         setup.read(Feed(machines = listOf(waiting)))
-        assertNull(setup.guide.value)
-        // It may be about to bring chats, so the guide waits for it, unless it can't be reached.
-        setup.read(Feed(machines = listOf(waiting, mac)))
-        assertNull(setup.guide.value)
+        assertEquals(SetupGuide("Connected to Pi"), setup.guide.value)
         setup.read(Feed(machines = listOf(waiting.copy(link = Link.Offline("asleep")), mac)))
         assertEquals(SetupGuide("Connected to 2 machines"), setup.guide.value)
-        // Once it shows, a computer that starts connecting again doesn't take it away.
         setup.read(Feed(machines = listOf(waiting, mac)))
         assertEquals(SetupGuide("Connected to 2 machines"), setup.guide.value)
         val feed = Feed(machines = listOf(waiting, mac.copy(full = true)))
@@ -209,7 +208,7 @@ class SetupGuideTest
         assertEquals("active", store.get("setupGuide"))
     }
 
-    @Test fun anySectionEndsFirstRunButNotReplayAndFeedUpdatesDoNotWrite()
+    @Test fun chatsNeverEndSetupAndFeedUpdatesDoNotWrite()
     {
         val chat = FeedChat("m", "Mac", null, ChatRow("s", "p"), finished = false, offline = false, answering = false)
         val empty = Feed(machines = listOf(mac))
@@ -221,6 +220,8 @@ class SetupGuideTest
             setup.read(empty)
             assertNotNull(setup.guide.value)
             setup.read(feed)
+            assertNotNull(setup.guide.value)
+            setup.finish()
             setup.read(empty)
             assertNull(setup.guide.value)
             setup.show(feed)
@@ -235,6 +236,22 @@ class SetupGuideTest
             setup.read(feed)
             assertNull(setup.guide.value)
             assertEquals(listOf("active", "done", "again", "done"), saved.writes)
+        }
+    }
+
+    @Test fun longNamesBreakIntoEvenLinesAndKeepEveryLetter()
+    {
+        fun page(name: String) = posterLines(name, POSTER_PAGE)
+        assertEquals(listOf("proj"), page("proj"))
+        assertEquals(listOf("Samridhs-", "MacBook-", "Pro.local"), page("Samridhs-MacBook-Pro.local"))
+        assertEquals(listOf("Sam's", "MacBook", "Pro"), page("Sam's MacBook Pro"))
+        assertEquals(listOf("my-", "website"), page("my-website"))
+        assertEquals(listOf("unbreakablename"), page("unbreakablename"))
+        assertEquals(listOf("----------"), page("----------"))
+        assertTrue(page("a b c d e f g h i j k l m n o p q r s t u v w x y z").size <= 4)
+        assertEquals(listOf("Samridhs-MacBook-", "Pro.local"), posterLines("Samridhs-MacBook-Pro.local", POSTER_WALL))
+        for (name in listOf("one_two-three.four", " spaced  out name ", "-lead-and-trail-", "x".repeat(40) + " y")) {
+            assertEquals(name.filterNot(Char::isWhitespace), page(name).joinToString("").filterNot(Char::isWhitespace))
         }
     }
 
@@ -289,6 +306,9 @@ class SetupGuideTest
                         gate.countDown()
                     }
                     until { phone.setupGuide.value?.projects == "2 projects ready" }
+                    val other = phone.feed.value.projects.first { it.project.id == second.project && it.machine == "Pi" }
+                    phone.openStarter(SETUP_STARTERS.last(), other)
+                    assertEquals(other.machineId, phone.newSession.value?.project?.machineId)
                 }
             }
         }

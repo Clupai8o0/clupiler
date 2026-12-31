@@ -1,7 +1,9 @@
 package com.clupai.monocode.ui
 
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.AlertSettings
+import com.clupai.monocode.MainActivity
 import com.clupai.monocode.MonoApp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.Link
@@ -128,19 +131,22 @@ fun MoreScreen(ui: PhoneUi, bottom: Dp)
     }
 }
 
+internal fun Context.openAlertSettings()
+{
+    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+}
+
 @Composable
 private fun AlertsRow(real: Boolean)
 {
     val context = LocalContext.current
+    val activity = LocalActivity.current as? MainActivity
     val alerts = (context.applicationContext as MonoApp).alerts
     val state = if (real) alerts.settings else AlertSettings(configured = alerts.settings.configured)
-    val open = {
-        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-    }
     Row(
         Modifier.fillMaxWidth().testTag("alerts-row").heightIn(min = 52.dp)
-            .then(if (state.denied) Modifier.tap(onClick = open) else Modifier).padding(horizontal = 4.dp),
+            .then(if (state.denied) Modifier.tap(onClick = context::openAlertSettings) else Modifier).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -153,9 +159,15 @@ private fun AlertsRow(real: Boolean)
             MonoIcon(R.drawable.ic_forward, 20.dp)
         } else {
             Switch(
-                checked = state.enabled,
-                onCheckedChange = alerts::setEnabled,
-                enabled = state.configured && (state.capable || state.enabled),
+                checked = state.enabled || state.registering,
+                onCheckedChange = {
+                    if (it) {
+                        activity?.checkAlerts(allow = true)
+                    } else {
+                        alerts.setEnabled(false)
+                    }
+                },
+                enabled = state.configured && (state.capable || state.enabled || state.registering),
                 modifier = Modifier.testTag("alerts-switch").semantics { contentDescription = "Alerts" },
             )
         }
