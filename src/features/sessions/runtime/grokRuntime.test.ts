@@ -261,11 +261,11 @@ describe("Grok runtime glue", () => {
     expect(BUSY_PHASES.has(runtime.snapshot().phase)).toBe(true);
     expect(owningRuntime(session.id, false)).toBe(runtime);
 
-    // Grok -> OpenCode (older path): the old turn's queue replaces the chat's.
+    // Grok -> Pi (older path): the old turn's queue replaces the chat's.
     const outgoing = usesSessionRuntime({ harness: "grok" }, false);
     expect(outgoing).toBe(true);
     const toOlder: Session = {
-      ...newSession("opencode", "/project"),
+      ...newSession("pi", "/project"),
       busy: true,
       queuedMessages: [message("q1")],
       sendingQueuedMessageId: "s",
@@ -275,7 +275,7 @@ describe("Grok runtime glue", () => {
     expect(chosen).toMatchObject({ busy: false, turnReady: false, queueStatus: "paused" });
     expect(chosen.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
 
-    // OpenCode -> Grok (incoming from the older path): the new chat's queue comes first.
+    // Pi -> Grok (incoming from the older path): the new chat's queue comes first.
     const toGrok: Session = grokSession({
       busy: true,
       queuedMessages: [message("new-1"), message("q1")],

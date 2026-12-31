@@ -253,11 +253,11 @@ describe("Cursor runtime glue", () => {
     expect(BUSY_PHASES.has(runtime.snapshot().phase)).toBe(true);
     expect(owningRuntime(session.id, false)).toBe(runtime);
 
-    // Cursor -> OpenCode (older path): the old turn's queue replaces the chat's.
+    // Cursor -> Pi (older path): the old turn's queue replaces the chat's.
     const outgoing = usesSessionRuntime({ harness: "cursor" }, false);
     expect(outgoing).toBe(true);
     const toOlder: Session = {
-      ...newSession("opencode", "/project"),
+      ...newSession("pi", "/project"),
       busy: true,
       queuedMessages: [message("q1")],
       sendingQueuedMessageId: "s",
@@ -271,7 +271,7 @@ describe("Cursor runtime glue", () => {
     // Codex -> Cursor: Codex is outgoing too, so its queue is held.
     expect(usesSessionRuntime({ harness: "codex" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(true);
-    // OpenCode -> Cursor (incoming from older path): the new chat's queue comes first.
+    // Pi -> Cursor (incoming from older path): the new chat's queue comes first.
     const toCursor: Session = {
       ...cursorSession({
         busy: true,

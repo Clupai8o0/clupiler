@@ -82,7 +82,7 @@ async function reportRun(sessionId: string, action = "start") {
 
 it("refuses an idle window's phone send when project sync fails", async () => {
   // An agent still on the window's own path: the runtime's agents take the row first and fail the turn instead.
-  const chat = newSession("opencode", "/tmp/project");
+  const chat = newSession("pi", "/tmp/project");
   chat.queuedMessages = [{ id: "q", text: "Try this", attachments: [] }];
   chat.queueStatus = "paused";
   const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");

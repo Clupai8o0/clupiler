@@ -263,11 +263,11 @@ describe("Antigravity runtime glue", () => {
     expect(BUSY_PHASES.has(runtime.snapshot().phase)).toBe(true);
     expect(owningRuntime(session.id, false)).toBe(runtime);
 
-    // Antigravity -> OpenCode (older path): the old turn's queue replaces the chat's.
+    // Antigravity -> Pi (older path): the old turn's queue replaces the chat's.
     const outgoing = usesSessionRuntime({ harness: "antigravity" }, false);
     expect(outgoing).toBe(true);
     const toOlder: Session = {
-      ...newSession("opencode", "/project"),
+      ...newSession("pi", "/project"),
       busy: true,
       queuedMessages: [message("q1")],
       sendingQueuedMessageId: "s",
@@ -277,7 +277,7 @@ describe("Antigravity runtime glue", () => {
     expect(chosen).toMatchObject({ busy: false, turnReady: false, queueStatus: "paused" });
     expect(chosen.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
 
-    // OpenCode -> Antigravity (incoming from the older path): the new chat's queue comes first.
+    // Pi -> Antigravity (incoming from the older path): the new chat's queue comes first.
     const toAgy: Session = agySession({
       busy: true,
       queuedMessages: [message("new-1"), message("q1")],
