@@ -8,6 +8,11 @@ import { runPhoneHubSmoke } from "../../scripts/phone-hub-smoke.mjs";
 
 // Exercise the wrapper without binding a socket, launching Tauri or building the host.
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(), spawn: vi.fn() }));
+// The engine build always "exists" here, so only the --no-build flag decides whether it is rebuilt.
+vi.mock("node:fs", async (original) => {
+  const real = await original();
+  return { ...real, existsSync: (path) => String(path).endsWith("monocode-host.mjs") || real.existsSync(path) };
+});
 vi.mock("node:net", () => ({
   createServer() {
     const probe = new EventEmitter();
