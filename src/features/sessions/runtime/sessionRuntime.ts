@@ -281,7 +281,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     return latest;
   }
 
-  function report(owned: QueuedMessage, atLimit = false): void {
+  function report(owned: QueuedMessage, atLimit?: boolean): void {
     const id = owned.id;
     if (
       state.queue.some((m) => m.id === id) ||
@@ -317,7 +317,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     }
     // A turn here would only hit the limit again, and take the place of the
     // Continue the limit is waiting for. The report goes on with that.
-    if (atLimit || state.failure?.kind === "limit") {
+    // The app knows whether the limit still stands (a change of model lifts
+    // it with no turn run); with no word from it, the last turn's end decides.
+    if (atLimit ?? state.failure?.kind === "limit") {
       change(
         {
           queue: [...state.queue, owned],

@@ -115,6 +115,19 @@ describe("SessionRuntime report", () => {
     expect(h.turns.map((t) => t.request.id)).toEqual(["r"]);
   });
 
+  it("starts at once when the app says the limit is over, though the last turn hit it", async () => {
+    const h = setup();
+    h.send("limited");
+    h.turns[0].sink.accepted();
+    h.turns[0].sink.event({ type: "usage.limited" });
+    h.turns[0].resolve({ status: "failed", error: "Usage limit reached" });
+    await flush();
+    // The user picked another model: the chat's limit is gone, no turn ran yet.
+    h.runtime.dispatch({ type: "report", message: message("r"), atLimit: false });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["limited", "r"]);
+  });
+
   it("is held with the rows the user paused", () => {
     const h = setup();
     h.send("a");

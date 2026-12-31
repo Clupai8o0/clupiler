@@ -780,6 +780,7 @@ import {
   harnessTitle,
   canReplaceSessionTitle,
   formatSessionTitle,
+  habitDelegation,
   habitTurnForSubmit,
   newDefaultSession,
   newSession,
@@ -835,6 +836,7 @@ import {
   retryOptions,
   runtimeFor,
   runtimeIdle,
+  monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
   type AppTurnHooks,
@@ -8684,7 +8686,7 @@ function Workspace({
           if (current.runtimeMode === "auto") guardMode = "full-access";
         }
       }
-      setSessions((prev) =>
+      const choose = (prev: Session[]) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
           let next = withHarnessChoice(s, harness, resolved.id, modelSettings);
@@ -8706,8 +8708,15 @@ function Workspace({
             next = { ...next, pendingSwitch: undefined };
           }
           return recoverLimit ? resumeUsageLimitedSession(next) : next;
-        }),
-      );
+        });
+      // A Mono shows no queue to resume: what its limit held goes on with
+      // the new model. Its runtime has to see the chat without the limit.
+      if (recoverLimit && isMonoSession(sessionId)) {
+        updateSessionState(sessionsRef, setSessions, choose);
+        runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "failure" });
+      } else {
+        setSessions(choose);
+      }
     },
     [applyLiveSettings],
   );
@@ -8954,6 +8963,9 @@ function Workspace({
       let current = options?.buildTarget
         ? withPlanBuildTarget(draftCleared, options.buildTarget)
         : draftCleared;
+      // A Mono has no Resume to press: any turn it starts at its usage limit
+      // takes what the limit held along behind it, as the Continue does.
+      const monoLeavesLimit = isMonoSession(sessionId) && !!storedCurrent.usageLimit;
       // Check the actual launch or relay again on the retry after project sync.
       const habitTurn = habitTurnForSubmit(current, options);
       const delegation = habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
@@ -10846,7 +10858,8 @@ function Workspace({
       };
       // A continue may have waited for an outstanding steer. Release only
       // once it starts, so it runs first and a new failure holds the queue again.
-      if (options?.runtimeTurn && options.resumeFromLimit) releaseLimitHolds();
+      if (options?.runtimeTurn && (options.resumeFromLimit || monoLeavesLimit))
+        releaseLimitHolds();
       return true;
     },
     [
@@ -11662,8 +11675,16 @@ function Workspace({
       if (mono && runtime) {
         const latest = current();
         // Already delivered: the turn that took it left its receipt.
-        if (latest && !mono.blocks.some((block) => block.appRequestId === latest.id))
-          runtime.dispatch({ type: "report", message: latest, atLimit: !!mono.usageLimit });
+        if (latest && !mono.blocks.some((block) => block.appRequestId === latest.id)) {
+          // The habit's limits as they stand now: a turn typed while the
+          // report waits must not loosen them.
+          const habitTurn = latest.habitTurn ?? habitDelegation(mono);
+          runtime.dispatch({
+            type: "report",
+            message: habitTurn ? { ...latest, habitTurn } : latest,
+            atLimit: !!mono.usageLimit,
+          });
+        }
         return;
       }
       setSessions((previous) => {
@@ -14966,8 +14987,7 @@ function Workspace({
       current,
       left,
       !!pending && usesSessionRuntime({ harness: pending.from }, false),
-      // A Mono shows no queue to resume: what nobody held goes on by itself.
-      isMonoSession(sessionId) && !steeringIds.length && !holds.length,
+      isMonoSession(sessionId) && monoQueueGoesOn(runtime.snapshot()),
     );
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.

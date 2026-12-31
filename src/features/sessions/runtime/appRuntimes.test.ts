@@ -24,6 +24,7 @@ import {
   runtimeIdle,
   runtimeNotice,
   saveRuntimeState,
+  monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
   windowTookOver,
@@ -976,6 +977,32 @@ describe("retryOptions", () => {
     expect(kept.resendEdited).toBeUndefined();
     expect(kept.onResendRejected).toBeUndefined();
     expect(kept.planBlockId).toBe("p");
+  });
+});
+
+describe("monoQueueGoesOn", () => {
+  const hold = (owner: "user" | "stop" | "failure" | "quit" | "handoff" | "continue", key: string = owner) =>
+    ({ owner, key, ids: ["q1"], seq: 1 });
+  const limit = { kind: "limit" as const };
+
+  it("goes on when nobody held the queue", () => {
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [] })).toBe(true);
+  });
+
+  it("goes on past the hold of a usage limit, which the move to another agent answers", () => {
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure")], failure: limit })).toBe(true);
+  });
+
+  it("waits for the user after a failure that was no limit, a Stop, a pause or a quit", () => {
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure")], failure: { kind: "crash" } })).toBe(false);
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure")] })).toBe(false);
+    for (const owner of ["user", "stop", "quit", "handoff", "continue"] as const)
+      expect(monoQueueGoesOn({ steeringIds: [], holds: [hold(owner)], failure: limit })).toBe(false);
+  });
+
+  it("waits while a follow-up may have reached the old agent, or was refused by it", () => {
+    expect(monoQueueGoesOn({ steeringIds: ["s"], holds: [] })).toBe(false);
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure", "refused:q1")], failure: limit })).toBe(false);
   });
 });
 

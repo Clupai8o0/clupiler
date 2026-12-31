@@ -212,7 +212,8 @@ export type RuntimeCommand =
   | {
       type: "report";
       message: QueuedMessage;
-      /** The chat is at its usage limit: the report waits for it, held. */
+      /** Whether the chat is at its usage limit: then the report waits for
+       * it, held. Left out, the way the last turn ended decides. */
       atLimit?: boolean;
     }
   | { type: "compact" }
