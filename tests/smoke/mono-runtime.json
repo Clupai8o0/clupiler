@@ -10,7 +10,8 @@
   "seed": {
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
-      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode:mono-roster": "[{\"id\":\"55555555-5555-4555-8555-555555555555\",\"name\":\"Runner\",\"mascot\":\"owl\",\"color\":\"#3b82f6\",\"projects\":[\"{{project}}\"]}]"
     }
   },
   "steps": [
@@ -25,26 +26,26 @@
     },
     {
       "do": "waitFor",
-      "selector": "[aria-label^=\"Fixer\"]",
+      "selector": "[aria-label^=\"Runner\"]",
       "timeout": 15000
     },
     {
       "do": "click",
-      "selector": "[aria-label^=\"Fixer\"]"
+      "selector": "[aria-label^=\"Runner\"]"
     },
     {
       "do": "waitFor",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "timeout": 10000
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "[[fake:long secs=8]] round-1"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -58,7 +59,7 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "late-1"
     },
     {
@@ -67,7 +68,7 @@
       "timeout": 300,
       "action": {
         "do": "press",
-        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "selector": "textarea[placeholder=\"Message Runner\"]",
         "key": "Enter"
       },
       "in": "[data-transcript-content]",
@@ -110,12 +111,12 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "[[fake:hang]] stop-1"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -133,7 +134,7 @@
       "timeout": 2000,
       "action": {
         "do": "press",
-        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "selector": "textarea[placeholder=\"Message Runner\"]",
         "key": "Escape"
       },
       "selector": "[data-session-busy]",
@@ -141,12 +142,12 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "after-stop"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -166,12 +167,12 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "[[fake:deaf]] deaf-1"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -189,7 +190,7 @@
       "timeout": 2000,
       "action": {
         "do": "press",
-        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "selector": "textarea[placeholder=\"Message Runner\"]",
         "key": "Escape"
       },
       "selector": "[data-session-busy]",
@@ -197,12 +198,12 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "after-deaf"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -222,12 +223,12 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "[[fake:app action=sessions.start project={{project}} json='{\"prompt\": \"child-one-task\", \"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"title\": \"Child one\"}']] start one"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -253,12 +254,12 @@
     },
     {
       "do": "type",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "text": "[[fake:app action=sessions.start project={{project}} json='{\"prompt\": \"<<fake:long secs=6>> child-two-task\", \"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"title\": \"Child two\"}']] start two"
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -272,7 +273,7 @@
       "timeout": 30000,
       "action": {
         "do": "type",
-        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "selector": "textarea[placeholder=\"Message Runner\"]",
         "text": "[[fake:long secs=12]] busy-round"
       },
       "selector": "[data-session-busy]",
@@ -280,7 +281,7 @@
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
@@ -308,7 +309,7 @@
       "timeout": 40000,
       "action": {
         "do": "type",
-        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "selector": "textarea[placeholder=\"Message Runner\"]",
         "text": "final-check"
       },
       "in": "[data-message-queue]",
@@ -317,7 +318,7 @@
     },
     {
       "do": "press",
-      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "selector": "textarea[placeholder=\"Message Runner\"]",
       "key": "Enter"
     },
     {
