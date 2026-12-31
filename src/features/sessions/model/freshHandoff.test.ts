@@ -8,6 +8,7 @@ import {
   handoffOffer,
   handoffStillValid,
   markHandedOff,
+  userPausedWindowQueue,
   DEFAULT_CONTEXT_MARK,
   HANDOFF_OFFER_AGAIN_TOKENS,
 } from "./freshHandoff";
@@ -440,6 +441,18 @@ describe("queued follow-ups move with the handoff", () => {
         (r) => r.id,
       ),
     ).toEqual(["g"]);
+  });
+
+  it("does not take a usage limit's pause for the user's", () => {
+    const limited = { ...queued(), queueStatus: "paused" as const, usageLimit: {} };
+    expect(userPausedWindowQueue(limited)).toBe(false);
+    expect(carriedFollowUps(limited).length).toBeGreaterThan(0);
+    // Paused before the limit hit: still the user's pause.
+    const both = { ...limited, usageLimit: { queueWasPaused: true } };
+    expect(userPausedWindowQueue(both)).toBe(true);
+    expect(carriedFollowUps(both)).toEqual([]);
+    expect(userPausedWindowQueue({ ...queued(), queueStatus: "paused" })).toBe(true);
+    expect(userPausedWindowQueue(queued())).toBe(false);
   });
 
   it("keeps restricted work out of an unrestricted handoff brief", () => {

@@ -583,6 +583,7 @@ import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
   carriedFollowUps,
+  userPausedWindowQueue,
   dismissHandoffOffer,
   CONTEXT_MARK_KEY,
   freshHandoffIntent,
@@ -2147,6 +2148,9 @@ function Workspace({
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
   const queueDispatchingRef = useRef(new Set<string>());
+  // Chats whose worktree is being merged back: no queued follow-up may start
+  // a turn in a folder that is about to go.
+  const mergingBack = useRef(new Set<string>());
   const repairedIdleQueues = useRef(new Set<string>());
   // Chats whose Continue after a quit was refused: their follow-ups stop
   // waiting for it.
@@ -10868,6 +10872,79 @@ function Workspace({
     [],
   );
 
+  const mergeBackNow = useCallback(
+    async (
+      sessionId: string,
+      session: Session,
+      worktreeCwd: string,
+      mergeTarget: string,
+      tidy?: boolean,
+    ): Promise<MergeResult> => {
+      // This chat's own provider process still runs in the worktree; stop it
+      // so the merge can remove the folder. The next message starts it again
+      // in the project folder.
+      await disposeRuntime(sessionId, false);
+      await Promise.all(
+        sessionChildHarnesses(session).map((harness) =>
+          stopHarnessSession(harness, sessionId).catch(() => undefined),
+        ),
+      );
+      const merge = tidy ? mergeForTidy : mergeWorktreeBack;
+      const result = await merge(
+        session.cwd,
+        worktreeCwd,
+        mergeTarget,
+        sessionDisplayTitle(session.title, session.harness),
+        sessionId,
+      );
+      if (result.status === "blocked" && result.reason) {
+        const ids = blockingChatIds(result.reason);
+        return {
+          ...result,
+          askChats: ids.length ? getChatsToAsk(ids) : undefined,
+          reason: nameBlockingChats(result.reason, (id) => {
+            const other = sessionsRef.current.find((entry) => entry.id === id);
+            return other && sessionDisplayTitle(other.title, other.harness);
+          }),
+        };
+      }
+      if (result.status === "merged" || result.status === "nothing") {
+        // The merge row unmounts with the worktree, so say it in the chat.
+        const branch = session.branch ?? "the branch";
+        const done =
+          result.status === "merged"
+            ? `Merged ${branch} into ${mergeTarget}.`
+            : `Nothing to merge from ${branch}.`;
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: result.removed
+            ? `${done} Worktree removed; this chat now works in the project folder.`
+            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
+        });
+        flushHarnessEvents();
+      }
+      if (result.removed) {
+        const target = mergeTarget;
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  worktreeCwd: undefined,
+                  branch: target,
+                  workspaceMode: "current",
+                  mergeTarget: undefined,
+                  codeRewind: undefined,
+                }
+              : entry,
+          ),
+        );
+      }
+      return result;
+    },
+    [enqueueHarnessEvent, flushHarnessEvents, getChatsToAsk],
+  );
+
   const onMergeBack = useCallback(
     async (
       sessionId: string,
@@ -10896,78 +10973,37 @@ function Workspace({
       }
       if (session.busy) throw new Error("Wait for the turn to end first.");
       await flushSessionCheckpoint(sessionId);
-      // This chat's own provider process still runs in the worktree; stop it
-      // so the merge can remove the folder. The next message starts it again
-      // in the project folder.
-      await disposeRuntime(sessionId, false);
-      // No send is in flight once the runtime is gone; a marker left behind
-      // would read as a turn the window is still running.
-      updateSessionState(sessionsRef, setSessions, (prev) =>
-        prev.map((entry) =>
-          entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
-            ? { ...entry, sendingQueuedMessageId: undefined }
-            : entry,
-        ),
-      );
-      await Promise.all(
-        sessionChildHarnesses(session).map((harness) =>
-          stopHarnessSession(harness, sessionId).catch(() => undefined),
-        ),
-      );
-      const merge = options?.tidy ? mergeForTidy : mergeWorktreeBack;
-      const result = await merge(
-        session.cwd,
-        session.worktreeCwd,
-        session.mergeTarget,
-        sessionDisplayTitle(session.title, session.harness),
-        sessionId,
-      );
-      if (result.status === "blocked" && result.reason) {
-        const ids = blockingChatIds(result.reason);
-        return {
-          ...result,
-          askChats: ids.length ? getChatsToAsk(ids) : undefined,
-          reason: nameBlockingChats(result.reason, (id) => {
-            const other = sessionsRef.current.find((entry) => entry.id === id);
-            return other && sessionDisplayTitle(other.title, other.harness);
-          }),
-        };
-      }
-      if (result.status === "merged" || result.status === "nothing") {
-        // The merge row unmounts with the worktree, so say it in the chat.
-        const branch = session.branch ?? "the branch";
-        const done =
-          result.status === "merged"
-            ? `Merged ${branch} into ${session.mergeTarget}.`
-            : `Nothing to merge from ${branch}.`;
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: result.removed
-            ? `${done} Worktree removed; this chat now works in the project folder.`
-            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
-        });
-        flushHarnessEvents();
-      }
-      if (result.removed) {
-        const target = session.mergeTarget;
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? {
-                  ...entry,
-                  worktreeCwd: undefined,
-                  branch: target,
-                  workspaceMode: "current",
-                  mergeTarget: undefined,
-                  codeRewind: undefined,
-                }
-              : entry,
-          ),
+      // Until the merge is over nothing takes this chat's queue: a runtime
+      // made now would start a follow-up in the folder being merged.
+      const hadRuntime = !!runtimeFor(sessionId);
+      mergingBack.current.add(sessionId);
+      try {
+        return await mergeBackNow(
+          sessionId,
+          session,
+          session.worktreeCwd,
+          session.mergeTarget,
+          options?.tidy,
         );
+      } finally {
+        mergingBack.current.delete(sessionId);
+        // The dropped runtime can no longer clear its own send marker, and
+        // one left behind would read as a turn the window still runs. A
+        // send the window made itself clears its own.
+        if (hadRuntime) {
+          updateSessionState(sessionsRef, setSessions, (prev) =>
+            prev.map((entry) =>
+              entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
+                ? { ...entry, sendingQueuedMessageId: undefined }
+                : entry,
+            ),
+          );
+        }
+        // The queue waited for the merge: look at it again.
+        setQueueDispatchVersion((value) => value + 1);
       }
-      return result;
     },
-    [enqueueHarnessEvent, flushHarnessEvents, getChatsToAsk],
+    [mergeBackNow],
   );
 
   const onAskAgentToFixMerge = useCallback(
@@ -12040,6 +12076,7 @@ function Workspace({
       if (
         runtimeEligible(session) &&
         !runtimeFor(session.id) &&
+        !mergingBack.current.has(session.id) &&
         canDispatchQueuedHead(session)
       ) {
         const id = session.id;
@@ -12052,6 +12089,7 @@ function Workspace({
               latest &&
               runtimeEligible(latest) &&
               !runtimeFor(id) &&
+              !mergingBack.current.has(id) &&
               canDispatchQueuedHead(latest)
             ) {
               adoptWindowQueue(latest, runtimeHooks);
@@ -12217,7 +12255,14 @@ function Workspace({
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
       // A direct turn's follow-ups stay in the window's queue until it ends.
-      if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
+      if (
+        !session ||
+        !runtimeEligible(session) ||
+        directTurnRunning(session) ||
+        mergingBack.current.has(sessionId)
+      ) {
+        return undefined;
+      }
       return adoptWindowQueue(session, runtimeHooks);
     },
     [runtimeHooks],
@@ -14511,7 +14556,7 @@ function Workspace({
           const queuePaused = chatRuntime(sessionId, s)
             ? undefined
             : (pendingContinue.current.get(sessionId)?.queuePaused ??
-              s.queueStatus === "paused");
+              userPausedWindowQueue(s));
           const paused = queuePaused !== undefined ? { queuePaused } : {};
           // A stop is already under way: only the latest pick goes ahead.
           const waiting = pendingContinue.current.get(sessionId);
