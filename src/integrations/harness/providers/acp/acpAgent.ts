@@ -59,7 +59,8 @@ class AgentProcess {
   private outdated = false;
   closed = false;
   private lastLine = "";
-  private stopped?: Error;
+  /** Why the program ended by itself. Unset while it runs and after the app closed it. */
+  stopped?: Error;
   private readonly key: string;
   private finish!: () => void;
   readonly ended = new Promise<void>((resolve) => { this.finish = resolve; });
@@ -216,6 +217,8 @@ type Live = {
   approvals: Map<number, (decision: ApprovalDecision | "cancelled") => void>;
   /** This turn's tool calls. */
   calls: Map<string, Call>;
+  /** The exit already told the chat what went wrong. */
+  errorSent?: boolean;
 };
 
 /** What an agent has said about one tool call so far. Later messages leave out what did not change. */
@@ -560,7 +563,10 @@ async function runPrompt(live: Live, input: SendTurnInput, signal: AbortSignal) 
     live.calls.clear();
     // No limit: a long task is normal, and Stop or a dead process ends it.
     const pending = client.request("session/prompt", { sessionId: live.binding.sessionId, prompt });
-    input.onAccepted?.();
+    // A program that died during the set-up above never got the message.
+    if (!live.process.closed) {
+      input.onAccepted?.();
+    }
     const result = asRecord(await pending);
     if (!signal.aborted && result?.stopReason !== "cancelled") {
       live.onEvent({ type: "message.completed" });
@@ -703,6 +709,7 @@ export class AcpChat {
       this.live = undefined;
       cancelApprovals(live);
       if (live.prompt) {
+        live.errorSent = true;
         live.onEvent({ type: "session.error", message: error.message });
       }
       live.onEvent({ type: "session.ended", code });
@@ -727,7 +734,14 @@ export class AcpChat {
         }
       }, SLOW_START_MS);
       const setup = await openSession(live.process, saved).finally(() => clearTimeout(slow));
-      if (signal.aborted || live.process.closed) {
+      if (signal.aborted) {
+        return;
+      }
+      if (live.process.closed) {
+        // It answered and then died: the message was never sent, so say so.
+        if (live.process.stopped) {
+          throw live.process.stopped;
+        }
         return;
       }
       live.images = setup.hello.images;
@@ -819,7 +833,12 @@ export class AcpChat {
         await retire();
       }
       if (!signal.aborted) {
-        throw failure(process.name, error, "could not finish the request.");
+        const failed = failure(process.name, error, "could not finish the request.");
+        // The event is what the chat's owner reads, e.g. to see a usage limit as one.
+        if (!live.errorSent) {
+          live.onEvent({ type: "session.error", message: failed.message });
+        }
+        throw failed;
       }
     } finally {
       clearTimeout(deadline);

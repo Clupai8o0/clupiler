@@ -36,6 +36,8 @@ let failAnswer = false;
 let crashRestoringMode = false;
 let omitOptions = false;
 let refuseResume = false;
+let refusePrompt: string | undefined;
+let dieAfterReplyTo: string | undefined;
 const resuming = new Map<string, number>();
 
 function emit(name: string, sessionId: string, fields: object) {
@@ -100,6 +102,17 @@ beforeAll(async () => {
             return undefined as T;
           }
         }
+        if (refusePrompt && frame.method === "session/prompt") {
+          const error = { code: -32603, message: refusePrompt };
+          emit("stdout", sessionId, { line: JSON.stringify({ jsonrpc: "2.0", id: frame.id, error }) });
+          return undefined as T;
+        }
+        if (dieAfterReplyTo && dieAfterReplyTo === frame.method) {
+          children.get(sessionId)!.stdin.write(args.line + "\n");
+          // The agent's reply has arrived; the app's own write has not returned yet.
+          await delay(300);
+          return await kill(sessionId) as T;
+        }
         if (failAnswer && frame.result?.outcome) {
           throw new Error("Pipe closed");
         }
@@ -137,6 +150,8 @@ afterEach(async () => {
   crashRestoringMode = false;
   omitOptions = false;
   refuseResume = false;
+  refusePrompt = undefined;
+  dieAfterReplyTo = undefined;
   resuming.clear();
   resetHarnessModelOverlays();
   await adapter.forgetSession(chat);
@@ -376,6 +391,7 @@ it("fails on a crash, reports a clean last line, ends the session and resumes", 
   flags = ["--crash-mid-turn"];
   await expect(adapter.sendTurn(turn("crash"))).rejects.toThrow(/Paper.*scripted crash/);
   expect(events.slice(-2)).toMatchObject([{ type: "session.error" }, { type: "session.ended" }]);
+  expect(events.filter((event) => event.type === "session.error")).toHaveLength(1);
   flags = [];
   await adapter.sendTurn(turn("next"));
   expect(calls("session/resume")).toHaveLength(1);
@@ -955,4 +971,25 @@ it("recovers plan and reasoning without a model selector after a cold resume", a
   await adapter.sendTurn(turn("what are you", { intent: "plan", modelSettings: { effort: "low" } }));
   expect(reply()).toContain("effort=low mode=plan");
   expect(calls("session/set_config_option").map((f) => f.params?.value)).toEqual(["medium", "low", "plan", "chat"]);
+});
+
+it("reports a refused message as an error event too, so a limit is seen as a limit", async () => {
+  refusePrompt = "Individual quota reached. Resets in 2h";
+  const failed = await adapter.sendTurn(turn("one")).then(() => undefined, (error: Error) => error);
+  expect(failed?.message).toMatch(/Individual quota reached\. Resets in 2h/);
+  const errors = events.filter((event) => event.type === "session.error");
+  expect(errors).toEqual([{ type: "session.error", message: failed?.message }]);
+});
+
+it("fails the message when the agent dies right after it opened the chat", async () => {
+  dieAfterReplyTo = "session/new";
+  await expect(adapter.sendTurn(turn("lost"))).rejects.toThrow(/Paper/);
+  expect(calls("session/prompt")).toHaveLength(0);
+});
+
+it("does not call a message accepted when the agent died while it was being set up", async () => {
+  dieAfterReplyTo = "session/set_config_option";
+  const onAccepted = vi.fn();
+  await expect(adapter.sendTurn(turn("lost", { intent: "plan", onAccepted }))).rejects.toThrow(/Paper/);
+  expect(onAccepted).not.toHaveBeenCalled();
 });
