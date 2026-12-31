@@ -125,10 +125,10 @@ class MainActivity : ComponentActivity()
         }
     }
 
-    private fun checkAlerts()
+    internal fun checkAlerts(allow: Boolean = false)
     {
         if (active && !demo && !locked) {
-            model?.let { app.alerts.check(it) { permission.launch(Manifest.permission.POST_NOTIFICATIONS) } }
+            model?.let { app.alerts.check(it, allow) { permission.launch(Manifest.permission.POST_NOTIFICATIONS) } }
         }
     }
 

@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,7 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -71,8 +71,9 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 /** Google's own scanner page: the app itself never sees the camera, so it asks for no permission. */
-private fun scan(context: Context, model: PhoneModel)
+internal fun scan(context: Context, model: PhoneModel)
 {
+    model.dismissNotice()
     val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
     GmsBarcodeScanning.getClient(context, options).startScan()
         .addOnSuccessListener { model.receive(it.rawValue.orEmpty()) }
@@ -84,29 +85,13 @@ private fun scan(context: Context, model: PhoneModel)
 internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
 {
     val busy by model.pairingBusy.collectAsState()
-    // Keep the heading still while the page fades away after pairing.
-    val setup = remember(model, close == null) { close == null && model.setupGuide.value != null }
     var manual by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
-    LaunchedEffect(model, close != null) {
-        var was = false
-        var before = model.pairing.value
-        model.pairingBusy.collect { now ->
-            if (!was && now) {
-                before = model.pairing.value
-            }
-            // A failure leaves its reason on screen, and the form with it. So does a "no" to a question on the way.
-            if (pairingDone(was, now, model.notice.value, before, model.pairing.value)) {
-                close?.invoke()
-            }
-            was = now
-        }
-    }
+    OnPaired(model) { close?.invoke() }
 
     Box(
         Modifier.fillMaxSize().background(Mono.Background)
-            .then(if (setup) Modifier.testTag("setup-guide") else Modifier)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -122,22 +107,14 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
                 }
             }
             Text(
-                when {
-                    setup -> "Set up Clupiler"
-                    close == null -> "Connect a machine"
-                    else -> "Connect another machine"
-                },
+                if (close == null) "Connect a machine" else "Connect another machine",
                 Modifier.testTag("pair-needed").semantics { heading() },
                 style = Type.Title2.semibold,
             )
-            if (setup) {
-                SetupIntro()
-                SetupHeading("Connect your computer")
-            }
             if (manual) {
                 AddressForm(model, busy)
             } else {
-                CodeForm(model, busy, setup)
+                CodeForm(model, busy)
             }
             TextTap(
                 if (manual) "Use a code instead" else "Use an address and a token",
@@ -148,10 +125,26 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
                 Modifier.fillMaxWidth().testTag("pair-manual"),
                 Mono.TextMuted,
             )
-            if (setup) {
-                SetupHeading("Open a project", muted = true)
-                SetupHeading("Send a first message", muted = true)
+        }
+    }
+}
+
+@Composable
+internal fun OnPaired(model: PhoneModel, done: () -> Unit)
+{
+    val then by rememberUpdatedState(done)
+    LaunchedEffect(model) {
+        var was = false
+        var before = model.pairing.value
+        model.pairingBusy.collect { now ->
+            if (!was && now) {
+                before = model.pairing.value
             }
+            // A failure leaves its reason on screen, and the form with it. So does a "no" to a question on the way.
+            if (pairingDone(was, now, model.notice.value, before, model.pairing.value)) {
+                then()
+            }
+            was = now
         }
     }
 }
@@ -170,9 +163,42 @@ private fun AppMark()
 }
 
 @Composable
-private fun CodeForm(model: PhoneModel, busy: Boolean, setup: Boolean)
+private fun CodeForm(model: PhoneModel, busy: Boolean)
 {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    Help("On your Mac, open Clupiler's settings, choose Devices, then Connect a phone. On a server, run ",
+        "monocode-host connect", ".")
+    PrimaryButton("Scan the code", !busy, {
+        focus.clearFocus()
+        scan(context, model)
+    }, Modifier.testTag("pair-scan"))
+    LinkForm(model, busy, "Or paste the link")
+}
+
+@Composable
+internal fun SetupPairSheet(model: PhoneModel, manual: Boolean, busy: Boolean, close: () -> Unit)
+{
+    Column(
+        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))
+            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        TextTap("Close", close, Modifier.align(Alignment.End).testTag("pair-close"), Mono.TextMuted, !busy)
+        Text(if (manual) "Use an address" else "Paste a link", Modifier.semantics { heading() }, style = Type.Title2.semibold)
+        if (manual) {
+            AddressForm(model, busy)
+        } else {
+            Hint("In Clupiler on your computer, open Settings, Devices, Connect a phone. Copy the link beside the code.",
+                style = Type.Subheadline)
+            LinkForm(model, busy, "Link")
+        }
+    }
+}
+
+@Composable
+private fun LinkForm(model: PhoneModel, busy: Boolean, label: String)
+{
     val focus = LocalFocusManager.current
     // Not saved with the page: the link holds a secret.
     var link by remember { mutableStateOf("") }
@@ -186,29 +212,8 @@ private fun CodeForm(model: PhoneModel, busy: Boolean, setup: Boolean)
         }
     }
 
-    Help("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run ",
-        "monocode-host connect", ".")
-    if (setup) {
-        val browser = LocalUriHandler.current
-        Hint(
-            buildAnnotatedString {
-                append("No Clupiler on your computer yet? Get it at ")
-                withStyle(SpanStyle(Mono.Text)) {
-                    append("clupiler.clupai.com")
-                }
-            },
-            Modifier.fillMaxWidth().testTag("setup-get").tap {
-                runCatching { browser.openUri("https://clupiler.clupai.com") }
-                    .onFailure { model.showNotice("Couldn't open the browser.") }
-            }.heightIn(min = 48.dp).padding(vertical = 8.dp), style = Type.Subheadline)
-    }
-    PrimaryButton("Scan the code", !busy, {
-        focus.clearFocus()
-        model.dismissNotice()
-        scan(context, model)
-    }, Modifier.testTag("pair-scan"))
     // Masked like the token: a pasted link carries a secret.
-    Field("Or paste the link", link, { link = it }, "pair-link", "monocode://connect…", KeyboardType.Uri, ImeAction.Go,
+    Field(label, link, { link = it }, "pair-link", "monocode://connect…", KeyboardType.Uri, ImeAction.Go,
         ::connect, hidden = true)
     PrimaryButton("Connect", link.isNotBlank(), ::connect, Modifier.testTag("pair-connect"), busy)
 }

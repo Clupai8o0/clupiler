@@ -84,7 +84,8 @@ function pair(data, name) {
 
 export async function runPhoneHubSmoke(args) {
   if (!args.length) throw new Error("usage: node scripts/phone-hub-smoke.mjs <script.json> [smoke options]");
-  if (!existsSync(hostCli)) {
+  // The hub starts before smoke.mjs rebuilds the engine, so build it here: an old build could pass.
+  if (!existsSync(hostCli) || !args.includes("--no-build")) {
     execFileSync("npm", ["run", "host:build"], { cwd: repo, stdio: "inherit" });
   }
   const port = await freePort();

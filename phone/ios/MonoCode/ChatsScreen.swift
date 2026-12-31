@@ -6,15 +6,6 @@ struct ChatsScreen: View {
     @EnvironmentObject private var board: FeedState
 
     var body: some View {
-        if let guide = state.setupGuide, guide.connected != nil {
-            SetupGuidePage(guide: guide)
-                .onAppear(perform: state.firstChatAppeared)
-        } else {
-            chats
-        }
-    }
-
-    private var chats: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 PageTitle(text: "Chats") {

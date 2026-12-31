@@ -9,5 +9,12 @@ appId: com.clupai.monocode.next
     optional: true
 - extendedWaitUntil:
     visible:
+      id: "setup-skip|chats-list"
+    timeout: 20000
+- tapOn:
+    id: "setup-skip"
+    optional: true
+- extendedWaitUntil:
+    visible:
       id: "chats-list"
     timeout: 20000

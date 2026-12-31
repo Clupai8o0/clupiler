@@ -18,10 +18,14 @@ nonisolated final class SetupGuideTests: XCTestCase {
         XCTAssertFalse(app.addingProject)
         XCTAssertTrue(model.screen.value is ScreenChats)
         XCTAssertTrue(app.path.isEmpty)
-        let starter = SetupGuideKt.SETUP_STARTERS[0]
-        model.openStarter(starter: starter)
+        let project = try XCTUnwrap(model.feed.value.projects.last)
+        let starter = SetupGuideKt.SETUP_STARTERS[1]
+        model.openStarter(starter: starter, project: project)
         let sheet = try XCTUnwrap(model.newSession.value)
+        XCTAssertEqual(sheet.project?.id, project.id)
         XCTAssertEqual(model.draft(sessionId: sheet.draftKey), starter.message)
+        XCTAssertFalse(sheet.starting)
+        XCTAssertNotNil(model.setupGuide.value)
         XCTAssertTrue(model.screen.value is ScreenChats)
         model.startNewSession(firstMessage: starter.message)
         let deadline = ContinuousClock.now + .seconds(2)

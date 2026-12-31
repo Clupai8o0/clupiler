@@ -106,6 +106,25 @@ describe("agent set runner with a simulated child process", () => {
     }
   });
 
+  it("keeps asking for a build until a part has left a result", () => {
+    const out = mkdtempSync(join(tmpdir(), "agent-set-"));
+    const builds: boolean[] = [];
+    try {
+      runSet(parseAgentArgs(["--agent", "added", "--out", out]), (args: string[]) => {
+        builds.push(!args.includes("--no-build"));
+        if (builds.length === 1) {
+          // The build failed: nothing ran, nothing was written.
+          return 1;
+        }
+        writeFileSync(join(args[2], "result.json"), JSON.stringify({ ok: true }));
+        return 0;
+      });
+      expect(builds).toEqual([true, true, false, false, false]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
   it("does not pass a part that ends cleanly without a result of its own saying it passed", () => {
     const out = mkdtempSync(join(tmpdir(), "agent-set-"));
     try {

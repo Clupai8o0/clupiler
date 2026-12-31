@@ -45,15 +45,21 @@ extension AlertID {
 @MainActor
 final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published private(set) var canSend = false
+    /// A connected computer has yet to say whether it can send alerts.
+    @Published private(set) var asking = false
     @Published private(set) var enabled = false
     @Published private(set) var denied = false
+    @Published private(set) var registering = false
+    /// The last try to turn them on got nowhere.
+    @Published private(set) var failed = false
     private weak var state: AppState?
     private var phone: RealPhoneModel? { state?.model as? RealPhoneModel }
     private var pending: AlertID?
     private var active = false
     private var checking = false
     private var asked = false
-    private var registering = false
+    private var requested = false
+    private var attempt = 0
     private var muted: Bool {
         get { UserDefaults.standard.bool(forKey: "alertsMuted") }
         set { UserDefaults.standard.set(newValue, forKey: "alertsMuted") }
@@ -93,6 +99,12 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
                     if canSend { checkSettings() }
                 }
             }
+            Task { [weak self] in
+                for await waiting in phone.askingAlerts {
+                    guard let self, self.phone === phone else { return }
+                    asking = waiting.boolValue
+                }
+            }
         }
         guard active else { return }
         if let pending { open(pending) }
@@ -109,9 +121,15 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
             let center = UNUserNotificationCenter.current()
             var status = await center.notificationSettings().authorizationStatus
             guard active else { return }
-            if status == .notDetermined && canSend && !muted && !asked {
+            // During setup, only Allow may bring up the permission prompt.
+            let mayAsk = requested || phone.setupGuide.value == nil
+            requested = false
+            if status == .notDetermined && canSend && !muted && !asked && mayAsk {
                 asked = true
-                guard (try? await center.requestAuthorization(options: [.alert, .sound])) != nil else { return }
+                guard (try? await center.requestAuthorization(options: [.alert, .sound])) != nil else {
+                    failed = true
+                    return
+                }
                 status = await center.notificationSettings().authorizationStatus
             }
             denied = status == .denied
@@ -119,20 +137,37 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
                 if phone.alertsEnabled { disable() }
             } else if status != .notDetermined && canSend && !registering {
                 registering = true
+                failed = false
                 UIApplication.shared.registerForRemoteNotifications()
+                giveUpLater()
             }
+        }
+    }
+
+    /// Without internet, Apple may never answer at all.
+    private func giveUpLater()
+    {
+        attempt += 1
+        let mine = attempt
+        Task {
+            try? await Task.sleep(for: .seconds(20))
+            guard registering, mine == attempt else { return }
+            registering = false
+            failed = true
         }
     }
 
     func setEnabled(_ on: Bool)
     {
-        guard !denied else { return }
+        // A "no" is always kept, also while iPhone Settings already blocks them.
         if on {
-            guard canSend else { return }
+            guard canSend, !denied else { return }
             asked = false
+            requested = true
             muted = false
             checkSettings()
         } else if disable() {
+            requested = false
             muted = true
         }
     }
@@ -142,6 +177,7 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
         guard phone?.alertsOff() == true else { return false }
         enabled = false
         registering = false
+        failed = false
         UIApplication.shared.unregisterForRemoteNotifications()
         return true
     }
@@ -153,12 +189,15 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
         let hex = token.map { String(format: "%02x", $0) }.joined()
         if phone.setAlerts(token: hex, environment: PushEnvironment.current) {
             enabled = true
+        } else {
+            failed = true
         }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error)
     {
         registering = false
+        failed = true
     }
 
     private func open(_ id: AlertID)

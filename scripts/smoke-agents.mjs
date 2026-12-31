@@ -89,9 +89,10 @@ export function runSet(options, execute) {
       if (part.keepData) {
         args.push("--keep-data");
       }
-      noBuild = true;
       const status = execute(args, part.name);
       const result = resultFrom(dir);
+      // Only a run that got as far as the app proves the build is there.
+      noBuild ||= result !== undefined;
       Object.assign(timings, result?.timings ?? {});
       // smoke.mjs passes on the app's exit code, which is 0 even when the app left early.
       return status === 0 && result?.ok === true;

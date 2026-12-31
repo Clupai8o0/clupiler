@@ -14,6 +14,7 @@
     "learn:notion-setup": "vite-node --root scripts scripts/learn-notion-setup.ts",
     "test:browser": "playwright test",
     "smoke:agents": "node scripts/smoke-agents.mjs",
+    "smoke:suite": "node scripts/smoke-suite.mjs",
     "host:build": "tsc --noEmit -p host/tsconfig.json && node host/build.mjs",
     "host:package": "npm run host:build && node host/package.mjs",
     "host": "node build/host/monocode-host.mjs",

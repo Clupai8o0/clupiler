@@ -34,7 +34,7 @@ nonisolated enum Mono {
     static let radiusComposer: CGFloat = 23
     static let radiusCard: CGFloat = 24
 
-    private static func color(_ hex: Int) -> Color
+    static func color(_ hex: Int) -> Color
     {
         Color(
             red: Double(hex >> 16) / 255,

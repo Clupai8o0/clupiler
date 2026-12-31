@@ -9,11 +9,17 @@
   },
   "seed": {
     "localStorage": {
+      "monocode.recentProjects": "[{\"path\": \"{{project}}-other\", \"openedAt\": 1}]",
       "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
       "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
     }
   },
   "steps": [
+    {
+      "do": "write",
+      "path": "{{project}}-other/README.md",
+      "text": "other\n"
+    },
     {
       "do": "waitFor",
       "text": "New session",
@@ -37,13 +43,28 @@
       "timeout": 60000
     },
     {
+      "do": "waitFor",
+      "selector": "input[aria-label=\"Folder path on the machine\"]:not([value=\"\"])",
+      "timeout": 20000
+    },
+    {
       "do": "type",
       "selector": "input[aria-label=\"Folder path on the machine\"]",
       "text": "{{project}}"
     },
     {
+      "do": "waitFor",
+      "selector": "form[aria-label=\"Open folder on a machine\"] button[type=\"submit\"]:not([disabled])",
+      "timeout": 5000
+    },
+    {
       "do": "click",
       "selector": "form[aria-label=\"Open folder on a machine\"] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "form[aria-label=\"Open folder on a machine\"]",
+      "timeout": 20000
     },
     {
       "do": "waitFor",

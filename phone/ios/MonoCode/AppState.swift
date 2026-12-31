@@ -285,8 +285,12 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Counts how often setup was asked for, so its page knows a new run from one it should pick up again.
+    var setupRun: Int { UserDefaults.standard.integer(forKey: "setupRun") }
+
     func showSetup()
     {
+        UserDefaults.standard.set(setupRun + 1, forKey: "setupRun")
         model.showSetup()
         setupGuide = model.setupGuide.value
         select(.chats)
@@ -370,6 +374,8 @@ final class AppState: ObservableObject {
 
     private func show(_ next: any Screen)
     {
+        // Both change together in the model. The normal app must not show for a frame in between.
+        setupGuide = model.setupGuide.value
         // The model closes the sheet and starts a chat together. Let UIKit finish
         // dismissal before asking the same navigation controller to push.
         if next is ScreenChat && sheetVisible { return }
