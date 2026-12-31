@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { pathKey } from "../../../shared/lib/paths";
 import { sameProjectPath } from "../../projects/model/recents";
 import { formatLiveElapsed, type LiveAgent } from "./liveAgents";
-import { sessionWorking } from "./modelRuns";
+import { sessionActiveWorking } from "./modelRuns";
 import type { Session } from "./session";
 
 export type ProjectWork = {
@@ -39,7 +39,7 @@ export function hiddenWorkPaths(
   const paths: string[] = [];
   for (const session of sessions) {
     if (session.ephemeral || !session.cwd || listed.has(session.id)) continue;
-    if (sessionWorking(session, now)) paths.push(session.cwd);
+    if (sessionActiveWorking(session, now)) paths.push(session.cwd);
   }
   return paths;
 }

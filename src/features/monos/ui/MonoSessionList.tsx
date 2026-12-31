@@ -57,6 +57,7 @@ export function MonoSessionList({
   launches,
   sessions,
   workingIds,
+  waitingIds,
   history = [],
   query = "",
   filters = DEFAULT_SESSION_SIDEBAR_FILTERS,
@@ -66,6 +67,8 @@ export function MonoSessionList({
   launches: readonly MonoSpawnedSession[];
   sessions: readonly Session[];
   workingIds?: ReadonlySet<string>;
+  /** Those of `workingIds` with only a background command left. */
+  waitingIds?: ReadonlySet<string>;
   history?: readonly SessionSummary[];
   /** Narrows the cards as the sidebar's session search does. */
   query?: string;
@@ -300,7 +303,8 @@ export function MonoSessionList({
                 updatedAt: saved?.updatedAt ?? Date.now(),
               }
             : saved;
-          const waiting = !!live && sessionWaiting(live, now);
+          const waiting = waitingIds?.has(launch.sessionId) ??
+            (!!live && sessionWaiting(live, now));
           if (summary)
             return (
               <div key={launch.sessionId} data-mono-session={launch.sessionId}>

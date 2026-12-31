@@ -215,7 +215,8 @@ export function useEngineChatWork(
     const doneIds = new Set<string>();
     for (const { state, asks, background, waiting: onlyWaiting, said: _said, project: _project, ...chat } of chats) {
       if (finished.has(chat.id)) doneIds.add(chat.id);
-      const done = !background && finished.has(chat.id);
+      const done = finished.has(chat.id) &&
+        (!background || (!!onlyWaiting && state !== "running" && state !== "needs"));
       if (!done && !background && state !== "running" && state !== "needs") continue;
       const activity = done
         ? "Done"

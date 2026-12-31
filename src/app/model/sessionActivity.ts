@@ -19,20 +19,25 @@ export function sessionActivity(sessions: readonly Session[], now: number) {
   const activeIds = new Set<string>();
   const turnIds = new Set<string>();
   const projectPaths: string[] = [];
+  const activeProjectPaths: string[] = [];
   for (const session of sessions) {
     if (!sessionWorking(session, now)) continue;
-    const kind = sessionWaiting(session, now) ? waitingIds : activeIds;
+    const waiting = sessionWaiting(session, now);
+    const kind = waiting ? waitingIds : activeIds;
     for (const id of [session.id, session.orchestrationLeadId]) {
       if (!id) continue;
       workingIds.add(id);
       kind.add(id);
       if (session.busy) turnIds.add(id);
     }
-    if (!session.ephemeral && session.cwd) projectPaths.push(session.cwd);
+    if (!session.ephemeral && session.cwd) {
+      projectPaths.push(session.cwd);
+      if (!waiting) activeProjectPaths.push(session.cwd);
+    }
   }
   // A lead with one worker busy and another waiting is working.
   for (const id of activeIds) waitingIds.delete(id);
-  return { workingIds, waitingIds, turnIds, projectPaths };
+  return { workingIds, waitingIds, turnIds, projectPaths, activeProjectPaths };
 }
 
 function sessionWorkingState(

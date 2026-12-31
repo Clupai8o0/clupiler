@@ -20,6 +20,7 @@ describe("working marks", () => {
     expect(activity.workingIds).toEqual(new Set([session.id]));
     expect(activity.waitingIds).toEqual(new Set([session.id]));
     expect(activity.projectPaths).toEqual(["/repo"]);
+    expect(activity.activeProjectPaths).toEqual([]);
     expect(workingHarnesses(sessions, new Map(), 99)).toEqual([]);
     expect(waitingHarnesses(sessions, new Map(), [], 99)).toEqual(["claude"]);
     expect(activity.turnIds.size).toBe(0);

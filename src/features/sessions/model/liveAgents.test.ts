@@ -52,6 +52,17 @@ describe("liveAgentsFromSessions", () => {
     expect(agent.waiting).toBe(true);
   });
 
+  it("shows an unread reply as done while only a command runs behind it", () => {
+    const job = { id: "j", description: "Build", kind: "shell" as const, startedAt: 1 };
+    const unread = (patch: Partial<Session>) => {
+      const session = chat("/repo", patch);
+      return liveAgentsFromSessions([session], new Set([session.id]), undefined, 0)[0].done;
+    };
+    expect(unread({ jobs: [job] })).toBe(true);
+    expect(unread({ jobs: [{ ...job, kind: "agent" }] })).toBe(false);
+    expect(unread({ jobs: [job], busy: true })).toBe(false);
+  });
+
   it("uses the supplied time to expire background runs", () => {
     const session = chat("/repo", {
       modelRuns: [{ id: "r", route: "codex", task: "review", startedAt: 1, expiresAt: 100 }],

@@ -41,8 +41,12 @@ export function liveAgentsFromSessions(
     if (excludedIds.has(session.id) || !isLiveAgentSession(session)) continue;
     const live = !session.worktreeRemoved &&
       (sessionWorking(session, now) || sessionNeedsInput(session));
-    if (live || unseenFinishedIds.has(session.id)) {
-      agents.push(toLiveAgent(session, !live, now));
+    const unseen = unseenFinishedIds.has(session.id);
+    if (live || unseen) {
+      // An unread reply is news. The command still running behind it is not.
+      const done = !live ||
+        (unseen && !sessionNeedsInput(session) && sessionWaiting(session, now));
+      agents.push(toLiveAgent(session, done, now));
     }
   }
   return agents.sort(compareLiveAgents);

@@ -18501,7 +18501,9 @@ function Workspace({
         ? [launch.sessionId, launchedSessionState(live), live.title]
         : [
             launch.sessionId,
-            busySessionIds.has(launch.sessionId) ? "working" : "done",
+            waitingSessionIds.has(launch.sessionId)
+              ? "waiting"
+              : busySessionIds.has(launch.sessionId) ? "working" : "done",
             storedLaunchTitles.get(launch.sessionId) || launch.title,
           ];
     }),
@@ -18570,6 +18572,7 @@ function Workspace({
         launches={monoLaunches}
         sessions={sessions}
         workingIds={busySessionIds}
+        waitingIds={waitingSessionIds}
         history={history}
         documents={monoDocuments}
         activity={monoActivityView}
@@ -18656,8 +18659,9 @@ function Workspace({
     // The roster is read through its snapshot.
   }, [monosSnap, sessions, monoReplies.counts]);
   const monoRail = useStableValue(monoRailState);
-  const busyProjectPaths = useStableValue(activity.projectPaths);
-  useProjectUseTracking(busyProjectPaths, recents);
+  const usedProjectPaths = useStableValue(activity.projectPaths);
+  const busyProjectPaths = useStableValue(activity.activeProjectPaths);
+  useProjectUseTracking(usedProjectPaths, recents);
   const onOpenRailMono = useCallback(
     (monoId: string) => void onOpenMono(monoId),
     [onOpenMono],

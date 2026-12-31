@@ -143,6 +143,11 @@ it("counts work that has no chat row, such as an orchestration worker", () => {
   expect(agents.map((agent) => agent.id)).toEqual(["ask", "lead"]);
   const hidden = hiddenWorkPaths(sessions, agents, Date.now());
   expect(hidden).toEqual(["/repo/"]);
+  // A worker that only waits on a command does not keep its project working.
+  const job = { id: "j", description: "Build", startedAt: 1 };
+  const idle = { ...worker, busy: false };
+  expect(hiddenWorkPaths([{ ...idle, jobs: [{ ...job, kind: "shell" }] }], [], 0)).toEqual([]);
+  expect(hiddenWorkPaths([{ ...idle, jobs: [{ ...job, kind: "agent" }] }], [], 0)).toEqual([worker.cwd]);
 
   const done = chat("lead", { done: true });
   const work = projectWork([done], "/repo", hidden);
