@@ -60,6 +60,9 @@ pub(super) fn apply_engine_env(cmd: &mut Command) {
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_OAUTH_TOKEN",
+        // An app opened from an agent's shell carries that agent's marker, and the
+        // next launch would take every agent the engine runs for a leftover.
+        crate::harness::HARNESS_PARENT_ENV,
     ] {
         cmd.env_remove(name);
     }

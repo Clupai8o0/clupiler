@@ -51,6 +51,9 @@ const names = new Set([
   "question",
   "slow-start",
   "crash",
+  // Claude only: the reply is cut off, or the process is killed, part-way.
+  "dropped",
+  "killed",
   "hang",
   "background",
   "limit",
@@ -158,6 +161,8 @@ function parseScenario(text) {
     secs,
     deaf: options.deaf === true,
     reset,
+    // The turn the finished job starts: hang never ends, limit hits the limit.
+    wake: options.wake,
     path: options.path ?? "fake-agent.txt",
     // lines=N: N numbered lines of code, for the lead nudge (slot 8b).
     text:
@@ -560,6 +565,13 @@ export async function play(scenario, driver) {
     fatal(new Error("scripted crash"));
     await waitForAbort(driver.signal);
   }
+  if (name === "dropped" || name === "killed") {
+    if (!driver.cutOff) {
+      throw new Error(`${name} is a Claude-only scenario`);
+    }
+    await driver.say("First half.\n", 0.1);
+    return driver.cutOff(name);
+  }
   if (name === "hang" || name === "deaf") {
     await driver.hang();
   }
@@ -603,7 +615,7 @@ export async function play(scenario, driver) {
       `You answered: ${JSON.stringify(answer)}. ${driver.describe()}\n`,
     );
   } else if (name === "background") {
-    await driver.background(secs);
+    await driver.background(secs, scenario.wake);
     await driver.say(`Background job started. ${driver.describe()}\n`, 0);
   } else if (name === "checklist-tool") {
     const op = JSON.parse(scenario.json);

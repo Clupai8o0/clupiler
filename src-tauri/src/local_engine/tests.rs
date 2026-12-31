@@ -228,7 +228,7 @@ fn engine_drops_the_launchers_provider_accounts() {
         "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY",
         "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
         "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "MONOCODE_HARNESS_PARENT",
     ] {
         assert!(cmd.get_envs().any(|(key, value)| key == name && value.is_none()), "{name}");
     }

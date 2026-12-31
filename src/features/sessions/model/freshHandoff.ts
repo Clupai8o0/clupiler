@@ -17,6 +17,7 @@ import {
   type QueuedMessage,
   type Session,
 } from "./session";
+import { usageLimitHasReset } from "./usageLimit";
 
 /** Context level (tokens) at which a long thread offers Hand off. */
 export const DEFAULT_CONTEXT_MARK = 150_000;
@@ -103,6 +104,38 @@ export function handoffOffer(
   const dismissed = session.handoffDismissedAt;
   if (dismissed && used < dismissed + HANDOFF_OFFER_AGAIN_TOKENS) return null;
   return { reason: "long", contextUsed: used };
+}
+
+/**
+ * The offer a person sees and clicks. A chat at its limit can still be busy: a
+ * background job that finishes wakes the agent, and that turn cannot get past
+ * the limit. The click stops it first (`limitHoldsTurn`). Automatic moves keep
+ * using `handoffOffer`, so they never end a turn.
+ */
+export function clickHandoffOffer(
+  session: Session,
+  contextMark: number = DEFAULT_CONTEXT_MARK,
+  now = Date.now(),
+): HandoffOffer | null {
+  return handoffOffer(
+    limitHoldsTurn(session, now)
+      ? { ...session, busy: false, runtimeBusy: false }
+      : session,
+    contextMark,
+  );
+}
+
+/**
+ * Busy, but at a limit that is not known to be over: a user's own turn clears
+ * the limit. A limit with no usable reset time holds too, or its notice would
+ * offer Switch account and then ignore the click.
+ */
+export function limitHoldsTurn(session: Session, now = Date.now()): boolean {
+  return (
+    !!(session.busy || session.runtimeBusy) &&
+    !!session.usageLimit &&
+    !usageLimitHasReset(session.usageLimit, now)
+  );
 }
 
 /** Recheck the source after awaiting policy, including explicit switches. */

@@ -693,6 +693,12 @@ export function appendSteerUser(
   };
 }
 
+/** A connection line that still says something is coming ("Carrying on…"). A
+ * stopped chat ignores the event that takes it back, so stopping drops it. */
+function isWaitingLine(block: Block): boolean {
+  return block.statusKey === "claude-connection" && block.text.endsWith("…");
+}
+
 export function stopStreaming(session: Session, endedAt = Date.now()): Session {
   const { backgroundTasks: _cleared, ...settled } =
     settlePendingApprovals(session);
@@ -703,7 +709,7 @@ export function stopStreaming(session: Session, endedAt = Date.now()): Session {
     pendingQuestion: undefined,
     blocks: stampTurnDuration(
       settled.blocks
-        .filter((block) => !isBareProseStream(block))
+        .filter((block) => !isBareProseStream(block) && !isWaitingLine(block))
         .map(stopBlockProgress),
       endedAt,
     ),

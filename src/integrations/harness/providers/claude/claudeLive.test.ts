@@ -1702,14 +1702,14 @@ describe("claude subagents", () => {
     );
 
     onExit?.(1);
-    await expect(second).rejects.toThrow("Claude Code exited");
+    await expect(second).rejects.toThrow("Claude stopped unexpectedly (exit code 1).");
     expect(first.events.some((event) => event.type === "session.ended")).toBe(
       false,
     );
     expect(secondEvents).toContainEqual({ type: "session.ended", code: 1 });
     expect(secondEvents).toContainEqual({
       type: "session.error",
-      message: "Claude Code exited",
+      message: "Claude stopped unexpectedly (exit code 1).",
     });
   });
 });

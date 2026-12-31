@@ -162,11 +162,11 @@ function ResumeControls({
           <Play className="size-3.5" />
           Resume
         </button>
-      ) : limit.resumeAtReset ? (
+      ) : !onResumeAtReset ? null : limit.resumeAtReset ? (
         <button
           type="button"
           title="Cancel the automatic resume"
-          onClick={() => onResumeAtReset?.(false)}
+          onClick={() => onResumeAtReset(false)}
           className={`${BUTTON} text-amber-400`}
         >
           <Clock className="size-3.5" />
@@ -176,7 +176,7 @@ function ResumeControls({
         <button
           type="button"
           title="Continue this session once the limit resets"
-          onClick={() => onResumeAtReset?.(true)}
+          onClick={() => onResumeAtReset(true)}
           className={BUTTON}
         >
           <Clock className="size-3.5" />

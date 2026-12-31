@@ -1,0 +1,228 @@
+{
+  "name": "limit-switch-busy",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.providerAccounts.v1": "{\"claude\": [{\"id\": \"account-cx\", \"provider\": \"claude\", \"label\": \"cx\"}]}",
+      "monocode.smoke.accounts": "{\"claude:default\": {\"plan\": \"max\", \"headroom\": 50}, \"claude:account-cx\": {\"plan\": \"pro\", \"headroom\": 90}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:background secs=14 wake=hang]] first"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Background job started",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:background secs=3 wake=limit]] first more"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-limit]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-usage-limit] [data-mono-account-picker]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-usage-limit] [data-handoff-start]"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "sent after the move"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Send now",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-limited-and-busy"
+    },
+    {
+      "do": "click",
+      "selector": "[data-usage-limit] [data-mono-account-picker]"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"menuitem\"][aria-label=\"cx\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Continue from where you left off.",
+      "timeout": 25000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-usage-limit]",
+      "timeout": 10000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "sent after the move",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "text": "Send now",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-continued-on-the-other-account"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:background secs=14 wake=hang]] second"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Background job started",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:background secs=3 wake=limit reset=3600]] second more"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-limit]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-usage-limit] [data-mono-account-picker]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-usage-limit] [data-handoff-start]"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-second-limited-and-busy"
+    },
+    {
+      "do": "click",
+      "selector": "[data-usage-limit] [data-handoff-start]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You are continuing work",
+      "timeout": 25000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handed-off-from]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-handed-off"
+    }
+  ]
+}

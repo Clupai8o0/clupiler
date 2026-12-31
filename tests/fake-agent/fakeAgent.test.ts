@@ -892,6 +892,25 @@ it("Claude deaf acknowledges interrupt without ending", async () => {
   expect(a.ends()).toEqual([]);
 });
 
+it("Claude dropped ends as an API error that claims success, then answers again", async () => {
+  const a = await launch("claude");
+  const results = () => a.frames.filter((frame) => frame.type === "result");
+  await a.start("[[fake:dropped]]");
+  await a.wait(() => results().length === 1);
+  expect(results()[0]).toMatchObject({ subtype: "success", is_error: true, terminal_reason: "api_error" });
+  await a.start("Continue from where you left off.");
+  await a.wait(() => results().length === 2);
+  expect(results()[1]).toMatchObject({ subtype: "success", is_error: false });
+});
+
+it("Claude killed dies from SIGKILL without a result", async () => {
+  const a = await launch("claude");
+  await a.start("[[fake:killed]]");
+  await a.wait(() => a.child.signalCode !== null);
+  expect(a.child.signalCode).toBe("SIGKILL");
+  expect(a.ends()).toEqual([]);
+});
+
 it("Claude recalls transcript context after set_model and resume", async () => {
   const a = await launch("claude");
   await a.start("remember my umbrella"); await a.wait(() => a.ends().length === 1);

@@ -52,6 +52,11 @@ export function setLocalEngineEnvironment(environmentId: string | undefined): vo
   }
 }
 
+/** True for the environment of this computer's own engine. */
+export function isLocalEngineEnvironment(environmentId: string): boolean {
+  return !!localEnvironment && environmentId === localEnvironment;
+}
+
 /** A `remote://<local engine>/<folder>` path is the folder on this computer:
  * views keyed by project (the sidebar) show the local folder for it. */
 export function localFolderFor(path: string): string {

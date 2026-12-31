@@ -973,10 +973,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
       onResumeQueue={() => onResumeQueue(session.id)}
       usageLimit={session.usageLimit}
       onUsageLimitResume={() => onUsageLimitResume(session.id)}
-      onUsageLimitResumeAtReset={(enabled) =>
-        onUsageLimitResumeAtReset(session.id, enabled)
+      // The host has no timer for this and keeps the notice, so a chat it
+      // runs shows neither button.
+      onUsageLimitResumeAtReset={
+        remoteSession
+          ? undefined
+          : (enabled) => onUsageLimitResumeAtReset(session.id, enabled)
       }
-      onUsageLimitDismiss={() => onUsageLimitDismiss(session.id)}
+      onUsageLimitDismiss={
+        remoteSession ? undefined : () => onUsageLimitDismiss(session.id)
+      }
       usageLimitHandOff={limitHandOffProps(session, freshHandoff)}
       accountPick={session.accountPick}
       providerAccountId={session.providerAccountId}

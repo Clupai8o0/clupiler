@@ -5,6 +5,7 @@ import type {
 } from "../../core/types";
 
 export function resetClaudeTurn(live: Live): void {
+  live.recovery.reset();
   live.emittedAssistant = "";
   live.emittedReasoning = "";
   live.pendingAssistantBoundary = false;
@@ -51,6 +52,7 @@ export function finishActiveTurn(
   if (!live.activeTurn) {
     return;
   }
+  live.recovery.cancel();
   live.onEvent({ type: "message.completed" });
   live.onEvent({ type: "reasoning.completed" });
   const provider = live.providerTurn;

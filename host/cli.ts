@@ -50,6 +50,9 @@ process.umask(0o077);
 process.env.PATH = [dirname(process.execPath), process.env.PATH ?? ""].join(
   delimiter,
 );
+// A host started from an agent's shell inherits its marker; passed on, the next app
+// launch would take every agent here for a leftover and stop it.
+delete process.env.MONOCODE_HARNESS_PARENT;
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
 const providerKeysStdin = args.includes("--provider-keys-stdin");

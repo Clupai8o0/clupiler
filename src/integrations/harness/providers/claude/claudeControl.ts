@@ -1,6 +1,8 @@
 import { report } from "../../../../platform/errors/report";
 import { buildControlRequest, parseControlResponse } from "./claudeProtocol";
 
+export class ClaudeControlTimeout extends Error {}
+
 /** Correlated CLI controls; registration precedes the write, including sync replies. */
 export class ClaudeControl {
   private pending = new Map<
@@ -19,17 +21,18 @@ export class ClaudeControl {
 
   async request(
     request: Record<string, unknown>,
+    timeoutMs = 5000,
   ): Promise<Record<string, unknown>> {
     const id = this.nextId();
     const response = new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(
-          new Error(
-            `Claude control ${String(request.subtype)} timed out after 5 s`,
+          new ClaudeControlTimeout(
+            `Claude control ${String(request.subtype)} timed out after ${timeoutMs / 1000} s`,
           ),
         );
-      }, 5000);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
     });
     try {

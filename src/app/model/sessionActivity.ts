@@ -26,15 +26,17 @@ export function sessionActivity(sessions: readonly Session[], now: number) {
   return { workingIds, turnIds, projectPaths };
 }
 
-/** Preserve focused-pane order and let needs-you marks take priority. */
+/** Preserve focused-pane order and let needs-you marks take priority.
+ * `engine` answers for chats the engine runs, whose copy here can be behind. */
 export function workingHarnesses(
   ordered: readonly Session[],
   needs: ReadonlyMap<string, NeedsKind>,
   now: number,
+  engine?: ReadonlyMap<string, boolean>,
 ): HarnessId[] {
   const harnesses = new Set<HarnessId>();
   for (const session of ordered) {
-    if (!needs.has(session.id) && sessionWorking(session, now)) {
+    if (!needs.has(session.id) && (engine?.get(session.id) ?? sessionWorking(session, now))) {
       harnesses.add(session.harness);
     }
   }

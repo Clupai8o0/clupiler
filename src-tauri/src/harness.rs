@@ -112,6 +112,17 @@ where
     (tx, done_rx)
 }
 
+fn provider_exit_code(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Some(128 + signal);
+        }
+    }
+    status.code()
+}
+
 /// Waits until both output streams have delivered everything, or `wait` has
 /// passed. One deadline covers both, so a pipe held open delays the exit once.
 fn wait_for_output(stdout: &mpsc::Receiver<()>, stderr: &mpsc::Receiver<()>, wait: Duration) {
@@ -1267,7 +1278,12 @@ fn spawn_child(
     let wait_id = session_id;
     let wait_pid = pid;
     thread::spawn(move || {
-        let code = child.wait().ok().and_then(|status| status.code());
+        let status = child.wait().ok();
+        #[cfg(unix)]
+        let killed = status.is_some_and(|status| {
+            std::os::unix::process::ExitStatusExt::signal(&status).is_some()
+        });
+        let code = status.and_then(provider_exit_code);
         // Deliver the last lines of both streams before the exit that follows
         // them: an agent's reason for stopping is often only on stderr.
         wait_for_output(&stdout_drained, &stderr_drained, OUTPUT_DRAIN_WAIT);
@@ -1283,6 +1299,8 @@ fn spawn_child(
         }
         #[cfg(windows)]
         let tree_exited = stopped && confirm_taskkill(taskkill_status);
+        #[cfg(unix)]
+        let stopped = stopped || (killed && sweep_tree(wait_pid));
         #[cfg(not(windows))]
         let tree_exited = confirm_tree_exit(wait_pid, stopped);
         if tree_exited {
@@ -1807,7 +1825,9 @@ const KILL_ESCALATE: Duration = Duration::from_secs(2);
 const KILL_ALL_GRACE: Duration = Duration::from_millis(300);
 #[cfg(not(windows))]
 const KILL_ALL_KILL_WAIT: Duration = Duration::from_millis(150);
-const HARNESS_PARENT_ENV: &str = "MONOCODE_HARNESS_PARENT";
+pub(crate) const HARNESS_PARENT_ENV: &str = "MONOCODE_HARNESS_PARENT";
+/// Set to "1" by the engine on every agent it starts.
+const ENGINE_CHILD_ENV: &str = "MONOCODE_HOST";
 
 /// An interactive shell has to source the user's whole rc file; nvm alone can
 /// take a second.
@@ -1824,6 +1844,9 @@ const SPAWN_CANCELLED: &str = "Harness start was cancelled";
 /// hangs is a `node` process too, and an unmarked one is unreapable.
 fn isolate_child(cmd: &mut Command) {
     cmd.env(HARNESS_PARENT_ENV, std::process::id().to_string());
+    // An app opened from an engine agent's shell inherits this, and the next
+    // launch would take what it left behind for the engine's.
+    cmd.env_remove(ENGINE_CHILD_ENV);
     isolate_process(cmd);
 }
 
@@ -1915,6 +1938,17 @@ fn confirm_tree_exit(pid: u32, stopped: bool) -> bool {
         wait_until_dead(&[pid], Instant::now() + KILL_ESCALATE + Duration::from_secs(1));
     }
     !tree_alive(pid)
+}
+
+/// An agent the system killed had no chance to stop what it started, and a
+/// replacement would run beside it. Returns whether there was anything left.
+#[cfg(unix)]
+fn sweep_tree(pid: u32) -> bool {
+    let left = tree_alive(pid);
+    if left {
+        terminate(pid);
+    }
+    left
 }
 
 fn terminate_after(pid: u32, escalate: Duration) {
@@ -2085,10 +2119,45 @@ pub(crate) fn reap_orphaned_harness_processes() {
 fn reap_snapshots(rows: &[ProcessSnapshot], our_pid: u32) {
     let pids: Vec<u32> = rows
         .iter()
-        .filter(|row| should_reap_process(row, our_pid, process_alive))
+        .filter(|row| should_reap_process(row, our_pid, process_alive) && !run_by_engine(rows, row))
         .map(|row| row.pid)
         .collect();
     terminate_all(&pids);
+}
+
+/// The engine outlives the app that started it, and can pass that app's marker on.
+/// Its guard already stops its agents when it ends, so whatever sits below it is in use.
+#[cfg(any(unix, test))]
+fn run_by_engine(rows: &[ProcessSnapshot], proc: &ProcessSnapshot) -> bool {
+    let mut current = Some(proc);
+    // Bounded: a pid reused while `ps` ran could make the chain loop.
+    for _ in 0..64 {
+        let Some(row) = current else { return false };
+        if runs_script(&row.args, "/monocode-host.mjs")
+            || runs_script(&row.args, "/provider-guard.mjs")
+        {
+            return true;
+        }
+        current = rows.iter().find(|parent| parent.pid == row.ppid);
+    }
+    false
+}
+
+/// Whether node runs this script, not just names it further on. Paths can hold
+/// spaces, so the script ends where its name does, not at the first space.
+#[cfg(any(unix, test))]
+fn runs_script(args: &str, name: &str) -> bool {
+    let Some((program, mut script)) = args.split_once("node ") else {
+        return false;
+    };
+    while script.starts_with('-') {
+        script = script.split_once(' ').map_or("", |(_, rest)| rest);
+    }
+    let from_path = program.is_empty() || program.ends_with('/');
+    from_path
+        && script.find(name).is_some_and(|at| {
+            !script[..at].contains(' ') || Path::new(&script[..at + name.len()]).is_file()
+        })
 }
 
 #[cfg(any(unix, test))]
@@ -2173,8 +2242,17 @@ fn parse_ps_row(line: &str) -> Option<ProcessSnapshot> {
     })
 }
 
+/// None for an agent the engine runs: an engine from before this was fixed
+/// passes on the marker of the app that started it, long after that app quit.
 #[cfg(any(unix, test))]
 fn harness_parent_from_bytes(buf: &[u8]) -> Option<u32> {
+    let engine_child = format!("{ENGINE_CHILD_ENV}=1");
+    if buf
+        .split(|b| *b == 0 || *b == b' ')
+        .any(|var| var == engine_child.as_bytes())
+    {
+        return None;
+    }
     let mut needle = Vec::with_capacity(HARNESS_PARENT_ENV.len() + 1);
     needle.extend_from_slice(HARNESS_PARENT_ENV.as_bytes());
     needle.push(b'=');
@@ -3769,6 +3847,17 @@ mod smoke_resolver_tests {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn provider_exit_preserves_signals_and_normal_codes() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(9)), Some(137));
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(15)), Some(143));
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(1 << 8)), Some(1));
+        assert_eq!(provider_exit_code(ExitStatus::from_raw(0)), Some(0));
+    }
+
+    #[test]
     fn added_lookup_keeps_stops_and_newer_launches() {
         let host = HarnessHost::new();
         let generation = host.reserve_agent_spawn("added-lookup");
@@ -4147,6 +4236,29 @@ mod tests {
             key == std::ffi::OsStr::new(HARNESS_PARENT_ENV)
                 && value == Some(std::ffi::OsStr::new(pid.as_str()))
         }));
+        assert!(cmd
+            .get_envs()
+            .any(|(key, value)| key == ENGINE_CHILD_ENV && value.is_none()));
+    }
+
+    #[test]
+    fn a_killed_agent_takes_what_it_started_with_it() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30 & echo ready; wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        child.wait().unwrap();
+        assert!(sweep_tree(pid));
+        assert!(confirm_tree_exit(pid, true));
+        assert!(!sweep_tree(pid));
     }
 
     #[test]
@@ -5072,6 +5184,59 @@ mod reap_logic_tests {
         );
         assert!(should_reap_process(&proc, 42, |_| false));
         assert!(!should_reap_process(&proc, 42, |_| true));
+    }
+
+    #[test]
+    fn engine_agents_and_what_they_started_are_not_orphans() {
+        let rows = [
+            row(5, 1, "node /App/host/monocode-host.mjs serve", None),
+            row(6, 5, "node /App/host/provider-guard.mjs /bin/claude", Some(999)),
+            row(7, 6, "/bin/claude --verbose", Some(999)),
+            row(8, 7, "/bin/zsh -c codex exec", Some(999)),
+            row(9, 8, "/opt/codex exec", Some(999)),
+            row(10, 1, "/bin/claude --verbose", Some(999)),
+        ];
+        let spared: Vec<u32> = rows.iter().filter(|proc| run_by_engine(&rows, proc)).map(|proc| proc.pid).collect();
+        assert_eq!(spared, [5, 6, 7, 8, 9]);
+        assert!(!run_by_engine(&[row(1, 2, "a", None), row(2, 1, "b", None)], &row(3, 1, "claude", None)));
+    }
+
+    #[test]
+    fn only_a_process_running_the_engine_script_counts_as_the_engine() {
+        let spaced = std::env::temp_dir().join(format!("My App {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&spaced).unwrap();
+        let script = spaced.join("monocode-host.mjs");
+        std::fs::write(&script, "").unwrap();
+        for args in [
+            "node /App/host/monocode-host.mjs serve".into(),
+            format!("/opt/node/26/bin/node --no-warnings {} serve", script.display()),
+        ] {
+            assert!(runs_script(&args, "/monocode-host.mjs"), "{args}");
+        }
+        std::fs::remove_dir_all(&spaced).unwrap();
+        for args in [
+            "/bin/claude fix /repo/host/monocode-host.mjs",
+            "/opt/bin/node /opt/codex exec /repo/host/monocode-host.mjs",
+            "/opt/bin/node cli.js --file host/monocode-host.mjs",
+            "node /opt/bin/codex exec review host/monocode-host.mjs",
+            "vim /repo/host/monocode-host.mjs",
+        ] {
+            assert!(!runs_script(args, "/monocode-host.mjs"), "{args}");
+        }
+    }
+
+    #[test]
+    fn an_old_engines_agent_is_not_an_orphan_though_it_has_the_marker() {
+        for env in [
+            "A=1\0MONOCODE_HOST=1\0MONOCODE_HARNESS_PARENT=999\0",
+            "/bin/claude -p A=1 MONOCODE_HARNESS_PARENT=999 MONOCODE_HOST=1",
+        ] {
+            assert_eq!(harness_parent_from_bytes(env.as_bytes()), None);
+        }
+        assert_eq!(
+            harness_parent_from_bytes(b"MONOCODE_HOST=12\0MONOCODE_HARNESS_PARENT=999\0"),
+            Some(999)
+        );
     }
 
     #[test]

@@ -53,6 +53,9 @@ export type AppTurnHooks = {
   event?(sessionId: string, event: HarnessEvent): void;
   /** Whether the chat still runs its turns on this runtime. */
   canStart?(sessionId: string): boolean;
+  /** The app paused the chat's queue to move it to another account, so the
+   * continue lets it go again (owner `failure`, never the user's own pause). */
+  queuePausedByMove?(sessionId: string): boolean;
 };
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
@@ -283,7 +286,7 @@ export function windowTookOver(sessionId: string): void {
  * a usage limit's pause goes when the limit does; the user's own pause stays.
  * The rest is held the way a restart holds it, for the caller to release.
  */
-function windowHolds(session: Session): QueueHold[] {
+function windowHolds(session: Session, pausedByMove = false): QueueHold[] {
   const queue = session.queuedMessages ?? [];
   const holds: QueueHold[] = queue
     .filter((row) => row.error)
@@ -295,9 +298,14 @@ function windowHolds(session: Session): QueueHold[] {
     }));
   const all = queue.map((row) => row.id);
   const seq = holds.length + 1;
-  if (session.usageLimit && !session.usageLimit.queueWasPaused) {
+  const paused = session.queueStatus !== "active" && !pausedForRowErrors(session);
+  if (
+    (session.usageLimit && !session.usageLimit.queueWasPaused) ||
+    // The app paused it to move the chat to another account.
+    (paused && pausedByMove)
+  ) {
     holds.push({ owner: "failure", key: "failure", ids: all, seq });
-  } else if (session.queueStatus !== "active" && !pausedForRowErrors(session)) {
+  } else if (paused) {
     holds.push({ owner: "user", key: "user", ids: all, seq });
   } else {
     const free = queue.filter((row) => !row.error).map((row) => row.id);
@@ -356,6 +364,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     return existing;
   }
   const sessionId = session.id;
+  const initialHooks = hooks();
   const saved = loadRuntimeState(sessionId);
   const restore: PersistedRuntime | undefined =
     saved ??
@@ -365,13 +374,12 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
-          holds: windowHolds(session),
+          holds: windowHolds(session, !!initialHooks.queuePausedByMove?.(sessionId)),
           // The session store already judged this queue's age.
           savedAt: Date.now(),
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;
-  const initialHooks = hooks();
   const compact =
     initialHooks.compactTurn &&
     hasRuntimeSlot(session.harness, "compactContext");

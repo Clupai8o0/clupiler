@@ -16,6 +16,7 @@ const wire = vi.hoisted(() => ({
   transfers: [] as unknown[][],
   ack: true,
   rejectUser: false,
+  rejectControl: false,
 }));
 vi.mock("../../core/child", () => ({
   resolveClaudeBinary: async () => ({ path: "/fake/claude" }),
@@ -55,6 +56,9 @@ vi.mock("../../core/child", () => ({
     const frame = JSON.parse(line);
     if (frame.type === "user" && wire.rejectUser) {
       throw new Error("write failed");
+    }
+    if (frame.type === "control_request" && wire.rejectControl) {
+      throw new Error("write EPIPE");
     }
     wire.sent.push(frame);
     if (wire.ack && frame.type === "control_request") {
@@ -125,6 +129,7 @@ beforeEach(() => {
   wire.transfers.length = 0;
   wire.ack = true;
   wire.rejectUser = false;
+  wire.rejectControl = false;
   events.length = 0;
   providerEvents.length = 0;
   vi.clearAllMocks();

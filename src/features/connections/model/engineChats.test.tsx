@@ -49,6 +49,18 @@ it("marks a phone chat as working, then done until its tab is looked at", () => 
   expect(work.agents).toEqual([]);
 });
 
+it("says whether the chat in a tab works, though a hidden tab stops reading it", () => {
+  rememberRemoteSession("tab", "a");
+  show({ chats: [chat("a", "running")] });
+  expect([...work.working]).toEqual([["tab", true]]);
+  show({ chats: [chat("a", "idle", { background: 1 })] });
+  expect([...work.working]).toEqual([["tab", true]]);
+  show({ chats: [chat("a", "needs", { background: 1 })] });
+  expect([...work.working]).toEqual([["tab", false]]);
+  show({ chats: [chat("a", "idle")] });
+  expect([...work.working]).toEqual([["tab", false]]);
+});
+
 it("counts a reply once while the project still has work", () => {
   show({ chats: [chat("a", "running")] });
   show({ chats: [chat("a", "idle", { background: 2 })] });
