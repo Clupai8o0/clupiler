@@ -435,7 +435,10 @@ it("runs a Mono's messages on its session runtime and shows a follow-up at once"
       expect(bubbles.map((block) => block.text)).toEqual(["first", "second"]);
       expect(bubbles[1].id).toBe(waiting[0].id);
       // Nothing of the window's own queue code took it as well.
-      expect(session().queuedMessages?.filter((row) => row.text === "second").length ?? 0).toBeLessThanOrEqual(1);
+      // The runtime shows its own queue in the chat; a follow-up that joined
+      // the turn is in neither. No second copy from the window's queue code.
+      expect(session().queuedMessages?.filter((row) => row.text === "second") ?? [])
+        .toHaveLength(state.queue.length);
     }, [], (cmd) => {
       if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "mono" };
       if (cmd === "session_checkpoint_begin_turn") return;
@@ -444,6 +447,44 @@ it("runs a Mono's messages on its session runtime and shows a follow-up at once"
   } finally {
     harness.mockRestore();
     // Its turn never ends, so the wait for it is not awaited.
+    void runtimes.disposeRuntime(chat.id, true);
+    removeMono(mono.id);
+  }
+}, 30_000);
+
+it("keeps a busy Mono's message for the agent it just picked in the running turn's queue", async () => {
+  const chat = newSession("claude", "/mono");
+  chat.workspaceMode = "current";
+  const mono = createMono();
+  saveMonoSessionId(mono.id, chat.id);
+  const props = () => pane.mock.lastCall![0];
+  const session = () => props().sessions.find((s) => s.id === chat.id)!;
+  const runtimes = await import("../features/sessions/runtime/appRuntimes");
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockReturnValue(new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => { void props().onSubmit(chat.id, "first", []); });
+      await vi.waitFor(() => expect(runtimes.runtimeFor(chat.id)?.snapshot().turn?.request.text).toBe("first"));
+      await act(async () => props().onModelChange(chat.id, "codex", "gpt-5.5"));
+      expect(session().pendingSwitch).toMatchObject({ from: "claude" });
+      await act(async () => { void props().onSubmit(chat.id, "for the new agent", []); });
+      // It waits for the turn to end, not joined to the old agent's turn,
+      // and the queue the chat shows is the one that holds it.
+      const state = runtimes.runtimeFor(chat.id)!.snapshot();
+      expect(state.pendingSteers).toHaveLength(0);
+      expect(state.queue.map((row) => row.text)).toEqual(["for the new agent"]);
+      expect(session().queuedMessages?.map((row) => row.text)).toEqual(["for the new agent"]);
+      const bubbles = session().blocks.filter((block) => block.role === "user");
+      expect(bubbles.map((block) => block.text)).toEqual(["first", "for the new agent"]);
+      expect(bubbles[1].id).toBe(state.queue[0].blockId);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "mono" };
+      if (cmd === "session_checkpoint_begin_turn") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
     void runtimes.disposeRuntime(chat.id, true);
     removeMono(mono.id);
   }

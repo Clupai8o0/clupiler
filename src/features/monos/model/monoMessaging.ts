@@ -68,6 +68,18 @@ export function enqueueMonoMessage(
   };
 }
 
+/**
+ * A new relay never goes behind a Mono's running turn or its outbox. A
+ * Continue picks a cut-off turn up ahead of the outbox, so only a running
+ * turn makes it wait.
+ */
+export function monoRelayMustWait(
+  session: Pick<Session, "busy" | "queuedMessages">,
+  continuation = false,
+): boolean {
+  return !!session.busy || (!!session.queuedMessages?.length && !continuation);
+}
+
 /** Acknowledgement updates the existing bubble instead of appending it again. */
 export function acknowledgeMonoMessage(
   session: Session,
@@ -175,8 +187,11 @@ export function monoPendingTranscriptBlocks(
     return { ...block, attachments: displayAttachments(message.attachments) };
   });
   for (const message of messages) {
-    if (message.blockId || blocks.some((block) => block.id === message.id))
-      continue;
+    // A row keeps the id of its bubble; a bubble that was lost is shown again.
+    const bubbleId = message.blockId ?? message.id;
+    if (blocks.some((block) => block.id === bubbleId)) continue;
+    // Its bubble may sit on an earlier page that is not loaded.
+    if (message.blockId && session.monoTranscript?.before != null) continue;
     let bubble = legacyBubbles.get(message);
     if (!bubble) {
       const preview = enqueueMonoMessage(

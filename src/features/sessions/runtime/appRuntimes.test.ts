@@ -995,6 +995,15 @@ describe("takeOverMovedQueue", () => {
     expect(next.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
   });
 
+  it("lets a Mono's queue go on by itself on the new provider", () => {
+    const session = codexSession({ busy: true, runtimeBusy: true, queuedMessages: [message("q1")] });
+    const next = takeOverMovedQueue(session, [message("q1")], true, true);
+    expect(next).toMatchObject({ busy: false, queueStatus: "active" });
+    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["q1"]);
+    // Nothing left: there is no queue to send on.
+    expect(takeOverMovedQueue(session, [], true, true).queueStatus).toBeUndefined();
+  });
+
   it("clears the old turn's queue when it left nothing", () => {
     const session = codexSession({ busy: true, queuedMessages: [message("sent")], queueStatus: "active" });
     const next = takeOverMovedQueue(session, [], true);

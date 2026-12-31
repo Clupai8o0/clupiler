@@ -10,6 +10,7 @@ import {
   enqueueMonoMessage,
   monoMessageDeliveries,
   monoPendingTranscriptBlocks,
+  monoRelayMustWait,
   showMonoMessage,
 } from "./monoMessaging";
 
@@ -215,6 +216,38 @@ describe("optimistic Mono messages", () => {
     });
     expect(accepted.blocks).toHaveLength(1);
     expect(accepted.blocks[0].text).toBe("legacy");
+  });
+});
+
+describe("a relay sent to a Mono", () => {
+  it("waits for a running turn and for an outbox", () => {
+    const idle = newSession("codex", "/tmp");
+    expect(monoRelayMustWait(idle)).toBe(false);
+    expect(monoRelayMustWait({ ...idle, busy: true })).toBe(true);
+    expect(monoRelayMustWait({ ...idle, queuedMessages: [message("waiting")] })).toBe(true);
+  });
+
+  it("lets a Continue pick the cut-off turn up ahead of the outbox, but not into a running turn", () => {
+    const cutOff = { ...newSession("codex", "/tmp"), queuedMessages: [message("waiting")] };
+    expect(monoRelayMustWait(cutOff, true)).toBe(false);
+    expect(monoRelayMustWait({ ...cutOff, busy: true }, true)).toBe(true);
+  });
+});
+
+describe("a Mono row whose bubble is gone", () => {
+  it("is shown again from the row", () => {
+    const shown = enqueueMonoMessage(newSession("codex", "/tmp"), message("m1"));
+    const lost = { ...shown, blocks: [] };
+    expect(monoPendingTranscriptBlocks(lost, lost.blocks)[0]).toMatchObject({
+      id: "m1", role: "user", text: "m1",
+    });
+    expect(monoPendingTranscriptBlocks(shown, shown.blocks)).toBe(shown.blocks);
+  });
+
+  it("is left alone while earlier pages, where the bubble may be, are not loaded", () => {
+    const shown = enqueueMonoMessage(newSession("codex", "/tmp"), message("m1"));
+    const paged = { ...shown, blocks: [], monoTranscript: { before: 12, firstBlockId: null } };
+    expect(monoPendingTranscriptBlocks(paged, paged.blocks)).toBe(paged.blocks);
   });
 });
 

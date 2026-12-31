@@ -32,6 +32,7 @@ import { resumeMonoUsageLimit } from "../features/monos/model/monoUsageLimit";
 import {
   acknowledgeMonoMessage,
   enqueueMonoMessage,
+  monoRelayMustWait,
   showMonoMessage,
 } from "../features/monos/model/monoMessaging";
 import {
@@ -9023,15 +9024,24 @@ function Workspace({
       // Not while a turn the window started itself still runs (the first
       // after a switch of agent): a runtime made now would start a second
       // turn over it, so the follow-up waits in the window's queue.
+      // A busy Mono that picked another agent for its next message: the
+      // message waits in the running turn's runtime, which owns the queue
+      // the chat shows, and goes on with the new agent after that turn.
+      const monoWaitsForSwitch =
+        !!pendingComposerSwitch(current) &&
+        isMonoSession(sessionId) &&
+        !!current.busy &&
+        !options?.queuedMessageId &&
+        !!chatRuntime(sessionId, current);
       if (
         !options?.runtimeTurn &&
-        !pendingComposerSwitch(current) &&
+        (!pendingComposerSwitch(current) || monoWaitsForSwitch) &&
         usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
         !directTurnRunning(current)
       ) {
         const monoChat = isMonoSession(sessionId);
         // Never put a new relay behind a Mono's running turn or its outbox.
-        if (monoChat && habitTurn && (current.busy || current.queuedMessages?.length))
+        if (monoChat && habitTurn && monoRelayMustWait(current, options?.continuation))
           return false;
         // A queue the window kept comes along and follows this message.
         const runtime = adoptWindowQueue(current, runtimeHooks, false);
@@ -9051,7 +9061,7 @@ function Workspace({
           // Plans and orchestration always wait for their own turn.
           // A Mono's follow-up always joins the running turn.
           mode:
-            (options?.followUpBehavior ??
+            ((monoWaitsForSwitch ? "queue" : options?.followUpBehavior) ??
               (intent === "plan" || intent === "orchestrate"
                 ? "queue"
                 : monoChat
@@ -11653,7 +11663,7 @@ function Workspace({
         const latest = current();
         // Already delivered: the turn that took it left its receipt.
         if (latest && !mono.blocks.some((block) => block.appRequestId === latest.id))
-          runtime.dispatch({ type: "report", message: latest });
+          runtime.dispatch({ type: "report", message: latest, atLimit: !!mono.usageLimit });
         return;
       }
       setSessions((previous) => {
@@ -14956,6 +14966,8 @@ function Workspace({
       current,
       left,
       !!pending && usesSessionRuntime({ harness: pending.from }, false),
+      // A Mono shows no queue to resume: what nobody held goes on by itself.
+      isMonoSession(sessionId) && !steeringIds.length && !holds.length,
     );
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.

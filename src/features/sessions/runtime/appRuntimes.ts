@@ -191,11 +191,14 @@ export function owningRuntime(sessionId: string, eligible: boolean): SessionRunt
  * and its queue; both are replaced here. Later, the chat's queue is the new
  * provider's, and what is left goes behind it in its own order (a copy the
  * chat still shows from the old turn moves back into that order).
+ * A Mono has no queue to press Resume on: with `goOn` what is left stays
+ * active and is sent on the new provider.
  */
 export function takeOverMovedQueue(
   session: Session,
   left: readonly QueuedMessage[],
   outgoing: boolean,
+  goOn = false,
 ): Session {
   const leftIds = new Set(left.map((m) => m.id));
   const have = session.queuedMessages ?? [];
@@ -213,7 +216,7 @@ export function takeOverMovedQueue(
     ...(outgoing || left.length
       ? {
           queuedMessages: queue.length ? queue : undefined,
-          queueStatus: queue.length ? (left.length ? "paused" : session.queueStatus) : undefined,
+          queueStatus: queue.length ? (left.length ? (goOn ? "active" : "paused") : session.queueStatus) : undefined,
           editingQueuedMessageId: stillEditing,
         }
       : {}),
