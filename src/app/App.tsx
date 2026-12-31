@@ -827,6 +827,7 @@ import {
   queuedMessageForSubmit,
   selectQueuedSteer,
   sendQueuedNext,
+  stopsForQueuedRow,
 } from "../features/sessions/model/messageQueue";
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
@@ -12520,11 +12521,27 @@ function Workspace({
     [queueRuntime],
   );
 
+  // Send now on a turn the window runs itself, for an agent that takes nothing
+  // mid-turn: the row to stop that turn for, by session.
+  const windowSendNow = useRef(new Map<string, string>());
+  const stopForQueueRef = useRef<(sessionId: string) => void>(() => {});
+  useEffect(() => {
+    for (const [sessionId, messageId] of [...windowSendNow.current]) {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      const running = !!session?.busy && !chatRuntime(sessionId, session);
+      if (running && !session.turnReady) continue;
+      windowSendNow.current.delete(sessionId);
+      if (running && stopsForQueuedRow(session, messageId)) {
+        stopForQueueRef.current(sessionId);
+      }
+    }
+  }, [sessions]);
+
   const onSteerQueuedMessage = useCallback(
-    (sessionId: string, messageId: string) => {
+    (sessionId: string, messageId: string, wait = false): boolean | Promise<boolean> => {
       const runtime = queueRuntime(sessionId);
       if (runtime) {
-        return runtime.dispatch({ type: "queue.sendNow", id: messageId }).accepted;
+        return runtime.dispatch({ type: "queue.sendNow", id: messageId, wait }).accepted;
       }
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
@@ -12536,7 +12553,12 @@ function Workspace({
       // A row reserved for a session being launched would run twice.
       if (session.queueHolds && !canSendNow(session.queueHolds, messageId)) return false;
       if (session.busy && (!session.turnReady || !canSteerHarness(session.harness) || needsOwnTurn(message))) {
-        setSessions(prev => prev.map(entry =>
+        // The agent takes nothing mid-turn: the effect below stops the turn once
+        // the agent has it. A runtime does this itself; this turn is the window's.
+        if (!wait && !canSteerHarness(session.harness) && !message.habitTurn) {
+          windowSendNow.current.set(sessionId, messageId);
+        }
+        updateSessionState(sessionsRef, setSessions, prev => prev.map(entry =>
           entry.id === sessionId ? sendQueuedNext(entry, message) : entry,
         ));
         return true;
@@ -12588,7 +12610,7 @@ function Workspace({
         return { accepted: false, error: "This message is already being sent" };
       if (command.type === "queue.move") {
         onMoveQueuedMessage(session.id, command.id, command.index);
-      } else if (!(await onSteerQueuedMessage(session.id, command.id))) {
+      } else if (!(await onSteerQueuedMessage(session.id, command.id, command.wait))) {
         return { accepted: false, error: "The Mac could not send this message. Try again when the chat is ready." };
       }
       return { accepted: true };
@@ -14435,11 +14457,13 @@ function Workspace({
    * provider, record the checkpoint, and mark the transcript stopped.
    * `kill` also stops the child (the old path); the runtime kills only as
    * its stop fallback. `killed`: the runtime kills this agent right after
-   * the interrupt, and the checkpoint waits for that kill. */
+   * the interrupt, and the checkpoint waits for that kill. `forQueue`: Send
+   * now stops the turn for a waiting row, so the queue is not paused; the chat
+   * stays busy until the agent is down, and its queue goes on from there. */
   // A chat without a runtime: its cancellation still under way, by session.
   const localCancels = useRef(new Map<string, Promise<void>>());
   const cancelLocalTurn = useCallback(
-    (sessionId: string, kill: boolean, killed?: Promise<void>) => {
+    (sessionId: string, kill: boolean, killed?: Promise<void>, forQueue = false) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
@@ -14478,6 +14502,9 @@ function Workspace({
           if (chatRuntime(sessionId, s)) {
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
+          if (forQueue) {
+            return { ...ready, busy: true, turnReady: false };
+          }
           if (!ready.queuedMessages?.length) {
             return ready;
           }
@@ -14510,6 +14537,28 @@ function Workspace({
         }
       };
       settled.then(forget, forget);
+      if (forQueue) {
+        const gen = turnGen.current.get(sessionId);
+        // A Stop pressed meanwhile took the chat over. An agent that may still
+        // be writing must not get a second turn: its queue waits for the user.
+        const free = (stopped: boolean) => {
+          if (turnGen.current.get(sessionId) !== gen) return;
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id !== sessionId
+                ? s
+                : {
+                    ...s,
+                    busy: false,
+                    ...(!stopped && s.queuedMessages?.length
+                      ? { queueStatus: "paused" as const, queueStopped: true as const }
+                      : {}),
+                  },
+            ),
+          );
+        };
+        settled.then(() => free(true), () => free(false));
+      }
       // The runtime sends its kill once the interrupt has answered, so that
       // answer cannot wait for the checkpoint, which waits for the kill.
       return killed ? cancelling : done;
@@ -14564,6 +14613,7 @@ function Workspace({
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
       noteEffortStop(sessionId);
+      windowSendNow.current.delete(sessionId);
       // From here a hold is the user's own pause, until a move says otherwise.
       moveHolds.current.delete(sessionId);
       if (!stoppingToMove.current) movingChats.current.delete(sessionId);
@@ -14608,6 +14658,10 @@ function Workspace({
     [cancelLocalTurn],
   );
   onStopRef.current = onStop;
+  stopForQueueRef.current = (sessionId) => {
+    noteEffortStop(sessionId);
+    void cancelLocalTurn(sessionId, true, undefined, true).catch(console.error);
+  };
 
   useEffect(() => {
     if (playDockOpen) return;

@@ -1,0 +1,296 @@
+{
+  "name": "deepseek-send-now",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\", \"deepseek\": \"{{repo}}/tests/fake-agent/bin/dsh\"}",
+      "monocode.modelCatalog.v1": "{\"deepseek\": {\"at\": 0, \"models\": [{\"id\": \"deepseek:deepseek-official/deepseek-flash\", \"harness\": \"deepseek\", \"name\": \"DeepSeek V4 Flash\", \"nativeId\": \"deepseek-official/deepseek-flash\"}]}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "before the switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: before the switch",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-keyshortcuts$=\".\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Model"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "click",
+      "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"DeepSeek\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "DeepSeek V4 Flash"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 20000,
+      "selector": "[role=\"option\"][data-continue-in=\"deepseek\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-pick-deepseek"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"option\"][data-continue-in=\"deepseek\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"DeepSeek\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=60]] first-after-switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "first-after-switch",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=6]] window-waits"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "window-waits",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "window-picked"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "window-picked",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "window-queued"
+    },
+    {
+      "do": "measure",
+      "name": "windowSendNow",
+      "in": "[data-transcript-content]",
+      "text": "You said: window-picked",
+      "timeout": 5000,
+      "action": {
+        "do": "click",
+        "selector": "[data-message-queue] .border-t button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
+      }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "window-waits",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-message-queue]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "window-both-ran"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=60]] second-long"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "second-long",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=6]] runtime-waits"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "runtime-waits",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "runtime-picked"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "runtime-picked",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "runtime-queued"
+    },
+    {
+      "do": "measure",
+      "name": "runtimeSendNow",
+      "in": "[data-transcript-content]",
+      "text": "You said: runtime-picked",
+      "timeout": 5000,
+      "action": {
+        "do": "click",
+        "selector": "[data-message-queue] .border-t button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
+      }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "runtime-waits",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-message-queue]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "runtime-both-ran"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

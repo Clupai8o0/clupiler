@@ -64,6 +64,19 @@ it("sends the selected message during the current turn", () => {
   expect(onSteer).toHaveBeenCalledWith("m1");
 });
 
+it("says Send now stops the turn for an agent that takes nothing mid-turn", () => {
+  act(() =>
+    root.render(
+      createElement(MessageQueue, {
+        messages: [{ id: "m1", text: "Also check this", attachments: [] }],
+        onSteer: vi.fn(),
+        sendNowStops: true,
+      }),
+    ),
+  );
+  expect(container.querySelector('button[aria-label="Stop the current turn and send this now"]')?.textContent?.trim()).toBe("Send now");
+});
+
 it("labels a pending completion and offers removal without editing or steering it", () => {
   const message = monoSessionCompletionMessage({
     sessionId: "worker",

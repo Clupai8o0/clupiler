@@ -18,6 +18,8 @@ export type LiveTurn = {
   seq: number;
   accepted: boolean;
   stopping: boolean;
+  /** Send now on an agent that cannot steer: stop this turn for that message. */
+  stopFor?: string;
   limited: boolean;
   /** The port's `start()` or `turnEnded()` has settled (set even after dispose). */
   ended: boolean;

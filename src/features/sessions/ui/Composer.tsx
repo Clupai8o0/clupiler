@@ -133,6 +133,7 @@ import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { QuestionForm } from "./QuestionForm";
 import { RuntimeNotice } from "../runtime/RuntimeNotice";
 import { MessageQueue } from "./MessageQueue";
+import { canSteerHarness, isLiveHarness } from "../../../integrations/harness/core/registry";
 import { SkillPicker } from "../../skills/ui/SkillPicker";
 import { pathKey, projectKey } from "../../../shared/lib/paths";
 import {
@@ -2061,6 +2062,7 @@ export function Composer({
         }}
         onEditingChange={onQueuedMessageEditingChange}
         onSteer={onSteerQueuedMessage}
+        sendNowStops={busy && !remote && isLiveHarness(harness) && !canSteerHarness(harness)}
         onMove={onMoveQueuedMessage}
         onResume={onResumeQueue}
       />

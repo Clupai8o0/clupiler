@@ -45,7 +45,7 @@ describe("an agent that cannot take a message mid-turn", () => {
     expect(h.ids()).toEqual(["b", "c", "d"]);
   });
 
-  it("moves a queued message picked with Send now to the front instead of steering it", async () => {
+  it("stops the turn for a queued message picked with Send now, then runs it before the rest", async () => {
     const h = noSteer();
     h.send("a");
     h.turns[0].sink.accepted();
@@ -53,13 +53,126 @@ describe("an agent that cannot take a message mid-turn", () => {
     h.send("c");
     expect(h.runtime.dispatch({ type: "queue.sendNow", id: "c" })).toMatchObject({ accepted: true });
     expect(h.port.steer).not.toHaveBeenCalled();
-    h.turns[0].resolve({ status: "completed" });
+    expect(h.port.cancel).toHaveBeenCalledTimes(1);
+    expect(h.runtime.snapshot()).toMatchObject({ phase: "stopping", heldIds: [] });
+    h.turns[0].resolve({ status: "interrupted" });
     await flush();
     expect(h.turns[1].request.id).toBe("c");
     h.turns[1].sink.accepted();
     h.turns[1].resolve({ status: "completed" });
     await flush();
     expect(h.turns[2].request.id).toBe("b");
+  });
+
+  it("kills an agent that must be killed to stop, then runs the message", async () => {
+    const h = setup({ abilities: { steer: false, stop: "kill" } });
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+    await flush();
+    expect(h.port.kill).toHaveBeenCalledTimes(1);
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "b"]);
+    // The stopped turn's late ending does not touch the new one.
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    h.turns[1].sink.accepted();
+    expect(h.runtime.snapshot()).toMatchObject({ phase: "running", queue: [], heldIds: [] });
+  });
+
+  it("waits for a turn that is still starting before stopping it", async () => {
+    const h = noSteer();
+    h.send("a");
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+    expect(h.port.cancel).not.toHaveBeenCalled();
+    h.turns[0].sink.accepted();
+    expect(h.port.cancel).toHaveBeenCalledTimes(1);
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns[1].request.id).toBe("b");
+  });
+
+  it("leaves a starting turn alone when the picked message was removed or is being edited", () => {
+    for (const change of [
+      { type: "queue.remove", id: "b" },
+      { type: "queue.editing", id: "b" },
+    ] as const) {
+      const h = noSteer();
+      h.send("a");
+      h.send("b");
+      h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+      h.runtime.dispatch(change);
+      h.turns[0].sink.accepted();
+      expect(h.port.cancel).not.toHaveBeenCalled();
+      expect(h.runtime.snapshot().phase).toBe("running");
+    }
+  });
+
+  it("holds the message when Stop is pressed while Send now is stopping the turn", async () => {
+    const h = noSteer();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+    h.runtime.dispatch({ type: "stop" });
+    expect(h.port.cancel).toHaveBeenCalledTimes(1);
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    expect(h.runtime.snapshot().heldIds).toEqual(["b"]);
+  });
+
+  it("does not stop a compaction", () => {
+    const h = noSteer();
+    h.runtime.dispatch({ type: "compact" });
+    h.compactions[0].sink.accepted();
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+    expect(h.port.cancel).not.toHaveBeenCalled();
+    expect(h.ids()).toEqual(["b"]);
+  });
+
+  it("only moves the message to the front when asked to wait (the phone's Send next)", () => {
+    const h = noSteer();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    h.send("c");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "c", wait: true });
+    expect(h.port.cancel).not.toHaveBeenCalled();
+    expect(h.runtime.snapshot().phase).toBe("running");
+    expect(h.ids()).toEqual(["c", "b"]);
+  });
+
+  it("holds the message for every Stop, however often Send now was pressed between", async () => {
+    const h = setup({ abilities: { steer: false, stop: "kill" } });
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    for (let i = 0; i < 2; i++) {
+      h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+      h.runtime.dispatch({ type: "stop" });
+    }
+    await flush();
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    expect(h.runtime.snapshot().heldIds).toEqual(["b"]);
+  });
+
+  it("leaves other holds alone", async () => {
+    const h = noSteer();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.pause" });
+    h.send("c");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "c" });
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns[1].request.id).toBe("c");
+    expect(h.runtime.snapshot().heldIds).toEqual(["b"]);
   });
 
   it("still steers for an agent that can", () => {

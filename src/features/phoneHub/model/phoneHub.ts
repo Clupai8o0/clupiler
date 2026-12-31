@@ -193,7 +193,8 @@ export function windowQueueError(
 export function phoneCommand(command: HostCommand, files: Attachment[] = []): RuntimeCommand | undefined {
   switch (command.type) {
     case "sendQueued":
-      return { type: "queue.sendNow", id: command.messageId };
+      // The phone calls this Send next for an agent that takes nothing mid-turn.
+      return { type: "queue.sendNow", id: command.messageId, wait: true };
     case "moveQueued":
       return { type: "queue.move", id: command.messageId, index: "up" };
     case "removeQueued":

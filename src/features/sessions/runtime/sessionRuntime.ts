@@ -743,6 +743,28 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       "provider accepted",
     );
     flushSteers(turn);
+    stopForSendNow(turn);
+  }
+
+  /** The agent takes nothing mid-turn, so the message picked with Send now
+   * stops the turn and runs next. A turn still starting is stopped once the
+   * agent has it, so the agent knows both messages. */
+  function stopForSendNow(turn: LiveTurn): void {
+    const head = state.queue[0];
+    if (
+      !turn.stopFor ||
+      !turn.accepted ||
+      turn.stopping ||
+      !live(turn) ||
+      // Removed, moved, held or opened for editing since: it waits instead.
+      head?.id !== turn.stopFor ||
+      isHeld(head) ||
+      head.id === state.editingId ||
+      deps.canStart?.() === false
+    ) {
+      return;
+    }
+    execute({ type: "stop" }, true);
   }
 
   function event(turn: LiveTurn, event: HarnessEvent): void {
@@ -881,7 +903,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
-  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue", selection?: Selection): void {
+  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue", selection?: Selection, wait = false): void {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
@@ -912,6 +934,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           },
           cannotSteer ? "cannot steer: queued to send next" : "queued to send next",
         );
+        // Also while it is stopping already, so that a Stop after this holds the row.
+        if (active && !wait && deps.abilities?.steer === false && !state.compacting && !owned.habitTurn) {
+          active.stopFor = owned.id;
+          stopForSendNow(active);
+        }
       } else change(enqueue(owned), cannotSteer ? "cannot steer: message queued" : "message queued");
     } else if (
       steering.size ||
@@ -993,7 +1020,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     change({ requests }, `question answer failed (${why}); open again`);
   }
 
-  function execute(command: RuntimeCommand): RejectReason | undefined {
+  /** The user's Stop holds everything that waits. */
+  function heldByStop(): QueueHolds {
+    return holding(state.holds, {
+      type: "hold",
+      owner: "stop",
+      ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
+    });
+  }
+
+  function execute(command: RuntimeCommand, forSendNow = false): RejectReason | undefined {
     switch (command.type) {
       case "send":
         send(command.message, command.mode);
@@ -1022,7 +1058,15 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       case "stop": {
         const turn = active;
         if (!turn) return "not-busy";
-        if (turn.stopping) break;
+        if (turn.stopping) {
+          // Stop pressed while Send now was stopping the turn: nothing starts.
+          if (turn.stopFor) {
+            turn.stopFor = undefined;
+            change({ holds: heldByStop() }, "stop requested");
+          }
+          break;
+        }
+        if (!forSendNow) turn.stopFor = undefined;
         turn.stopping = true;
         const customStop = killOnStop || customDeadline;
         // Keep the default log sequence. For a custom deadline, report the
@@ -1102,16 +1146,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         // the default port's notification order unchanged.
         if (customStop) pendingStop = turn;
         // Stop holds what waits now; anything sent while stopping runs next.
+        // Send now stops the turn for its own message, so it holds nothing.
         change(
           {
             phase: "stopping",
-            holds: holding(state.holds, {
-              type: "hold",
-              owner: "stop",
-              ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
-            }),
+            holds: forSendNow ? state.holds : heldByStop(),
           },
-          "stop requested",
+          forSendNow ? "stop requested: send now" : "stop requested",
           customStop ? requestStop : undefined,
         );
         if (!customStop) requestStop();
@@ -1220,7 +1261,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           };
           if (command.type === "queue.sendNow") {
             const selected = { ...message, error: undefined };
-            if (active) send(selected, "sendNow", selection);
+            if (active) send(selected, "sendNow", selection, command.wait);
             else if (steering.size) {
               frontOrder.set(message.id, 0);
               change({ ...selection, queue: [selected, ...queue] }, "queued to send next");

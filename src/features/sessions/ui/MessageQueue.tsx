@@ -49,6 +49,7 @@ export function MessageQueue({
   onEditLost,
   onEditingChange,
   onSteer,
+  sendNowStops = false,
   onMove,
   onResume,
   variant = "queue",
@@ -64,6 +65,8 @@ export function MessageQueue({
   onEditLost?: (text: string) => void;
   onEditingChange?: (messageId?: string) => void;
   onSteer?: (messageId: string) => void;
+  /** The agent takes nothing mid-turn: Send now stops the turn first. */
+  sendNowStops?: boolean;
   /** Move a message to a new position (0 sends first). */
   onMove?: (messageId: string, index: number) => void;
   onResume?: () => void;
@@ -73,6 +76,9 @@ export function MessageQueue({
   sessionId?: string;
 }) {
   const holdReason = useHoldReason(sessionId);
+  const sendNowLabel = sendNowStops
+    ? "Stop the current turn and send this now"
+    : "Send during the current turn instead of waiting";
   const [editingId, setEditingId] = useState<string>();
   const [editDraft, setEditDraft] = useState("");
   const onEditingChangeRef = useRef(onEditingChange);
@@ -231,8 +237,8 @@ export function MessageQueue({
                   {onSteer && !message.monoSessionCompletion ? (
                     <button
                       type="button"
-                      title="Send during the current turn instead of waiting"
-                      aria-label="Send during the current turn instead of waiting"
+                      title={sendNowLabel}
+                      aria-label={sendNowLabel}
                       disabled={sending}
                       onClick={() => onSteer?.(message.id)}
                       className="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-content/50 transition-colors hover:bg-content/8 hover:text-content/90 disabled:opacity-40"

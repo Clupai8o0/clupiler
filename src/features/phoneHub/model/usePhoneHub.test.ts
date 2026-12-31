@@ -231,7 +231,7 @@ it("routes sends and queue actions to a Grok window once and rechecks its folder
   expect(dispatchQueue).toHaveBeenNthCalledWith(5, grok, { type: "queue.remove", id: "q" });
   expect(dispatchQueue).toHaveBeenNthCalledWith(3, grok, expect.objectContaining({ type: "send" }));
   expect(dispatchQueue).toHaveBeenNthCalledWith(1, grok, { type: "queue.move", id: "q", index: "up" });
-  expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q" });
+  expect(dispatchQueue).toHaveBeenNthCalledWith(2, grok, { type: "queue.sendNow", id: "q", wait: true });
   aliases.add(chat.cwd);
   await act(async () => {
     deliver({ commands: [{ ...now, commandId: "private" }, { ...edit, commandId: "private-edit" },

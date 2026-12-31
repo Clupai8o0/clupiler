@@ -171,7 +171,7 @@ describe("fx runtime glue", () => {
     expect(runtime.snapshot().queue).toEqual([]);
   });
 
-  it("takes Send now on a queued row while a turn runs as 'send this one next', without steering", async () => {
+  it("stops the running turn for a queued row picked with Send now, then runs it, without steering", async () => {
     const { value, turns, steered } = hooks();
     const runtime = ensureRuntime(fxSession(), () => value);
     runtime.dispatch({ type: "send", message: message("first") });
@@ -182,10 +182,10 @@ describe("fx runtime glue", () => {
     await Promise.resolve();
     expect(receipt).toMatchObject({ accepted: true });
     expect(steered).toEqual([]);
-    expect(turns.map((t) => t.request.id)).toEqual(["first"]);
-    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["later", "earlier"]);
-    turns[0].finish({ status: "completed" });
     await vi.waitFor(() => expect(turns.map((t) => t.request.id)).toEqual(["first", "later"]));
+    // The rest of the queue is not held: it goes on after the picked row.
+    expect(runtime.snapshot()).toMatchObject({ heldIds: [], queuePaused: false });
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["earlier"]);
   });
 
   it("kills fx once its cancel has gone out, also when the turn settles first", async () => {
