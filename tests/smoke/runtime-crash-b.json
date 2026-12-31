@@ -4,12 +4,12 @@
   "steps": [
     {
       "do": "waitFor",
-      "selector": "[data-session-list] [data-session-select]:not([aria-current])",
+      "selector": "[data-session-list] [data-session-select]",
       "timeout": 15000
     },
     {
       "do": "click",
-      "selector": "[data-session-list] [data-session-select]:not([aria-current])"
+      "selector": "[data-session-list] [data-session-select]"
     },
     {
       "do": "waitFor",
