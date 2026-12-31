@@ -402,6 +402,8 @@ export type PersistedRuntime = {
   /** Steers the agent had not confirmed when this was saved (they may have
    * arrived, so a restart leaves them for the user to resend). */
   unconfirmed?: string[];
+  /** The agent and account the runtime was made for. Missing in older saves. */
+  madeFor?: { harness: string; account?: string };
 };
 
 export type RuntimeAbilities = {

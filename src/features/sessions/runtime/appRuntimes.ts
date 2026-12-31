@@ -12,7 +12,9 @@ import {
   getHarness,
 } from "../../../integrations/harness/core/registry";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
+import { sameProviderAccountId } from "../../providers/model/providerAccounts";
 import { isAddedHarness } from "../model/addedAgents";
+import { pendingComposerSwitch } from "../model/handoff";
 import { pausedForRowErrors } from "../model/messageQueue";
 import type { QueueHold } from "../model/queueHolds";
 import { harnessTitle, type QueuedMessage, type Session } from "../model/session";
@@ -159,9 +161,31 @@ export function removeRuntimeState(sessionId: string): void {
 
 const runtimes = new Map<string, SessionRuntime>();
 const registryListeners = new Set<() => void>();
+const runtimeMadeFor = new WeakMap<SessionRuntime, { harness: string; account?: string }>();
+const retireRuntimeCallbacks = new WeakMap<SessionRuntime, () => void>();
 
 export function runtimeFor(sessionId: string): SessionRuntime | undefined {
   return runtimes.get(sessionId);
+}
+
+/** Whether the chat's runtime was made for an agent or account the chat has moved away from. */
+export function runtimeOutgoing(session: Session): boolean {
+  const runtime = runtimes.get(session.id);
+  if (!runtime) {
+    return false;
+  }
+  const tag = runtimeMadeFor.get(runtime);
+  if (!tag) {
+    return false;
+  }
+  if (tag.harness !== session.harness) {
+    return true;
+  }
+  const pending = pendingComposerSwitch(session);
+  if (pending && !sameProviderAccountId(tag.account, session.providerAccountId)) {
+    return true;
+  }
+  return false;
 }
 
 /** Every live runtime, by session id (slot 5: the needs-you model reads them all). */
@@ -399,6 +423,16 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
   const sessionId = session.id;
   const initialHooks = hooks();
   const saved = loadRuntimeState(sessionId);
+  const pending = pendingComposerSwitch(session);
+  const tag: { harness: string; account?: string } = saved?.madeFor
+    ? saved.madeFor
+    : saved && pending
+      ? { harness: pending.from, account: pending.fromProviderAccountId }
+      : { harness: session.harness, account: session.providerAccountId };
+  let retired = false;
+  const markRetired = () => {
+    retired = true;
+  };
   const restore: PersistedRuntime | undefined =
     saved ??
     (session.queuedMessages?.length
@@ -473,9 +507,17 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
         ? { stopJob: (id) => hooks().stopJob!(sessionId, id) }
         : {}),
     },
-    onEvent: (event) => hooks().event?.(sessionId, event),
+    onEvent: (event) => {
+      if (!retired) {
+        hooks().event?.(sessionId, event);
+      }
+    },
     canStart: () => hooks().canStart?.(sessionId) ?? true,
-    persist: saveRuntimeState,
+    persist: (state) => {
+      if (!retired) {
+        saveRuntimeState({ ...state, madeFor: tag });
+      }
+    },
     log: (entry) => {
       console.debug(
         `[runtime] ${entry.sessionId.slice(0, 8)} r${entry.revision} ${entry.from} → ${entry.to}: ${entry.reason}`,
@@ -483,7 +525,12 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     },
   });
   runtimes.set(sessionId, runtime);
+  runtimeMadeFor.set(runtime, tag);
+  retireRuntimeCallbacks.set(runtime, markRetired);
   runtime.subscribe((snapshot) => {
+    if (retired) {
+      return;
+    }
     const before = previous;
     previous = snapshot;
     hooks().changed(sessionId, snapshot, before);
@@ -491,8 +538,31 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
   previous = runtime.snapshot();
   registryChanged();
   // Draw the restored state (queue, "Interrupted") before the first change.
-  hooks().changed(sessionId, previous, undefined);
+  if (!retired) {
+    hooks().changed(sessionId, previous, undefined);
+  }
   return runtime;
+}
+
+/**
+ * Take the chat's runtime out of the registry at once: the chat moved to another agent, whose runtime takes its place.
+ * What it saved goes. It tells nobody of later changes, saves nothing, and is disposed once its own turn is down.
+ * Resolves when that turn is down (at once when idle or when there is no runtime).
+ */
+export function retireRuntime(sessionId: string): Promise<void> {
+  const runtime = runtimes.get(sessionId);
+  if (!runtime) {
+    return Promise.resolve();
+  }
+  retireRuntimeCallbacks.get(runtime)?.();
+  runtimes.delete(sessionId);
+  removeRuntimeState(sessionId);
+  registryChanged();
+  return runtimeIdle(runtime)
+    .then(() => runtime.dispose())
+    .catch((error) => {
+      report(error, "sessionRuntime.retire");
+    });
 }
 
 /** Drop the runtime (session deleted or closed). Saved state goes too when `forget`. */
