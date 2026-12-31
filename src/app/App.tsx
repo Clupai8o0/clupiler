@@ -28,10 +28,8 @@ import {
   mobileQuestionReply,
 } from "../features/mobile/model/mobileWorkspace";
 import { readMonoConversation } from "../features/monos/model/monoConversation";
-import { resumeMonoUsageLimit } from "../features/monos/model/monoUsageLimit";
 import {
   acknowledgeMonoMessage,
-  enqueueMonoMessage,
   monoRelayMustWait,
   showMonoMessage,
 } from "../features/monos/model/monoMessaging";
@@ -521,10 +519,6 @@ import {
   markGuardLowered,
 } from "../features/sessions/model/guardLowered";
 import {
-  clearSteering,
-  markSteering,
-} from "../features/sessions/model/steeringMark";
-import {
   appendPreparingHandoff,
   buildDeterministicHandoff,
   buildHandoffComposerCard,
@@ -616,7 +610,6 @@ import {
   continueAfterTurn,
 } from "../features/sessions/model/continueTurn";
 import {
-  canSendNow,
   KEPT_QUIT_HOLD,
   reduceHolds,
   userPaused as userPausedHolds,
@@ -817,24 +810,13 @@ import { isAddedHarness, OPEN_ADDED_AGENTS_EVENT } from "../features/sessions/mo
 
 import {
   canDispatchQueuedHead,
-  canSteerQueuedHead,
-  dequeueQueuedMessage,
-  editQueuedMessage,
-  moveQueuedMessage,
   needsOwnTurn,
   pausedForRowErrors,
   queuedHead,
-  queuedMessageForSubmit,
-  selectQueuedSteer,
-  sendQueuedNext,
-  stopsForQueuedRow,
 } from "../features/sessions/model/messageQueue";
-import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
   disposeRuntime,
   adoptWindowQueue,
-  directTurnRunning,
-  windowTookOver,
   ensureRuntime,
   loadRuntimeState,
   owningRuntime,
@@ -1166,7 +1148,6 @@ import {
   loadMonosEnabled,
   subscribeMonosEnabled,
   loadDiffViewer,
-  loadFollowUpBehavior,
   loadSavedFollowUpBehavior,
   loadIdleAgentLimit,
   loadKeybindingOverrides,
@@ -2178,7 +2159,6 @@ function Workspace({
     ReadonlyMap<string, LinkedSessionUpdate>
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
-  const queueDispatchingRef = useRef(new Set<string>());
   // Chats whose worktree is being merged back: no queued follow-up may start
   // a turn in a folder that is about to go.
   const mergingBack = useRef(new Set<string>());
@@ -9024,14 +9004,6 @@ function Workspace({
           )
         : undefined;
       if (intent === "build" && !approvedPlan?.text.trim()) return false;
-      if (options?.queuedMessageId) {
-        const mode =
-          options.followUpBehavior === "steer" ? "steer" : "dispatch";
-        const queued = queuedMessageForSubmit(current, options.queuedMessageId, mode);
-        if (!queued) return false;
-        // Project sync may have waited through a phone edit.
-        text = queued.text;
-      }
       const noteCard =
         options && "noteCard" in options ? options.noteCard : current.noteCard;
       const handoffCard =
@@ -9060,7 +9032,6 @@ function Workspace({
         !!pendingComposerSwitch(current) &&
         isMonoSession(sessionId) &&
         !!current.busy &&
-        !options?.queuedMessageId &&
         !!chatRuntime(sessionId, current);
       // Any other message sent after a switch of agent or account: the
       // runtime the chat is leaving goes first. It stops its own turn out of
@@ -9070,12 +9041,7 @@ function Workspace({
       if (!options?.runtimeTurn && !monoWaitsForSwitch && runtimeOutgoing(current)) {
         current = leaveOutgoingRuntime.current(current);
       }
-      if (
-        !options?.runtimeTurn &&
-        (!runtimeOutgoing(current) || monoWaitsForSwitch) &&
-        usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
-        !directTurnRunning(current)
-      ) {
+      if (!options?.runtimeTurn) {
         const monoChat = isMonoSession(sessionId);
         // Never put a new relay behind a Mono's running turn or its outbox.
         if (monoChat && habitTurn && monoRelayMustWait(current, options?.continuation))
@@ -9140,11 +9106,6 @@ function Workspace({
         );
         dismissNoticesForContinuedSession(sessionId);
         return true;
-      }
-      // The window runs this one itself: what a runtime saved for the chat
-      // earlier must not come back over the window's queue after a restart.
-      if (!options?.runtimeTurn) {
-        windowTookOver(sessionId);
       }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
@@ -9237,12 +9198,7 @@ function Workspace({
       }
       // On the runtime the request itself names the bubble it already shows.
       const queuedMonoMessage =
-        options?.monoBubble ??
-        (mono && options?.queuedMessageId
-          ? current.queuedMessages?.find(
-              (message) => message.id === options.queuedMessageId,
-            )
-          : undefined);
+options?.monoBubble;
       // /operator still opts a sandboxed Codex thread into network access.
       const operatorAccess =
         !outsider &&
@@ -9278,254 +9234,6 @@ function Workspace({
         (rawCommand ? submittedText : composeNoteMessage(noteCard, promptText));
 
       const pendingSwitch = pendingComposerSwitch(current);
-
-      // A Mono accepts consecutive messages before its provider is connected.
-      // The pending head is delivered once ready; later messages cannot overtake it.
-      // The Continue after a quit picks the cut-off turn up first; the saved
-      // follow-ups wait behind it, so it never joins their queue.
-      if (
-        mono &&
-        !options?.runtimeTurn &&
-        !options?.queuedMessageId &&
-        (current.busy ||
-          (current.queuedMessages?.length && !options?.continuation))
-      ) {
-        // Never put a new relay behind a Mono's existing outbox.
-        if (habitTurn) return false;
-        const next = sessionsRef.current.map((session) =>
-          session.id === sessionId
-            ? enqueueMonoMessage(
-                {
-                  ...session,
-                  inboxCard: rawCommand ? session.inboxCard : undefined,
-                  noteCard: rawCommand ? session.noteCard : undefined,
-                  handoffCard: rawCommand ? session.handoffCard : undefined,
-                },
-                {
-                  id: crypto.randomUUID(),
-                  text,
-                  attachments,
-                  noteCard,
-                  handoffCard,
-                  intent,
-                },
-                rawCommand ? undefined : userTurnCards(noteCard),
-              )
-            : session,
-        );
-        sessionsRef.current = next;
-        setSessions(next);
-        dismissNoticesForContinuedSession(sessionId);
-        return true;
-      }
-
-      if (current.busy && options?.queuedMessageId && !options.runtimeTurn) {
-        const message = current.queuedMessages?.find(
-          (entry) => entry.id === options.queuedMessageId,
-        );
-        if (
-          !message ||
-          (mono ? !canSteerQueuedHead(current) : current.sendingQueuedMessageId || pendingSwitch || needsOwnTurn(message)) ||
-          !canSteerHarness(current.harness) ||
-          operatorCommand.matched
-        )
-          return false;
-        const gen = turnGen.current.get(sessionId);
-        const change = (update: (session: Session) => Session) => {
-          const next = sessionsRef.current.map((session) =>
-            session.id === sessionId ? update(session) : session,
-          );
-          sessionsRef.current = next;
-          setSessions(next);
-        };
-        if (!mono) {
-          change(session => selectQueuedSteer(session, message));
-        }
-        let scheduled = false;
-        const sending = deliverQueuedFollowUp({
-          message,
-          selected: !mono,
-          observe: mono ? undefined : check => sessionState.subscribe(sessionId, check),
-          current: () =>
-            sessionsRef.current.find((session) => session.id === sessionId),
-          isCurrentTurn: () => turnGen.current.get(sessionId) === gen,
-          prepare: async () => {
-            const latest = sessionsRef.current.find(
-              (session) => session.id === sessionId,
-            );
-            if (latest) await upsertSession(latest);
-            return {
-              attachments: await prepareAttachments(attachments),
-              text: await preparePrompt(harnessText, {
-                harness: current.harness,
-                sessionId,
-                cwd: initialWorkCwd,
-              }),
-            };
-          },
-          steer: (prepared, canSend) => {
-            // From here the agent may have it: a quit before the answer
-            // must not send it a second time.
-            markSteering(sessionId, message.id);
-            return steerHarnessTurn({
-              harness: current.harness,
-              sessionId,
-              cwd: initialWorkCwd,
-              model: current.model,
-              modelSettings: current.modelSettings,
-              text: inboxAskPrompt(
-                rawCommand ? undefined : current.inboxAsk,
-                prepared.text,
-              ),
-              attachments: prepared.attachments,
-            }, canSend);
-          },
-          delivered: () => {
-            // The mark stays: until the shorter queue is saved, a restart
-            // would still find this message in it. Once it has left the
-            // saved queue the mark matches nothing.
-            flushHarnessEvents();
-            change((session) =>
-              acknowledgeMonoMessage(session, message, {
-                mode: "follow-up",
-                text: submittedText,
-                attachments: displayAttachments(attachments),
-                cards: userTurnCards(noteCard),
-              }),
-            );
-          },
-          deferred: () => {
-            scheduled = true;
-            clearSteering(sessionId);
-            change((session) => ({
-              ...(mono ? session : sendQueuedNext(session, message)),
-              turnReady: false,
-            }));
-          },
-          failed: (error) => {
-            // Keep the durable mark until the next send saves this error.
-            change((session) => ({
-              ...session,
-              queueStatus: mono || !session.queuedMessages?.some(row => row.id !== message.id && !row.error)
-                ? "paused" : session.queueStatus,
-              queuedMessages: session.queuedMessages?.map((entry) =>
-                entry.id === message.id ? { ...entry, error: error || "Could not send this message" } : entry,
-              ),
-            }));
-          },
-        });
-        if (mono) return sending;
-        // Running next is a success too: a phone must not offer to send it again.
-        return sending.then(sent => sent || scheduled).finally(() => change(session =>
-          session.sendingQueuedMessageId === message.id ? { ...session, sendingQueuedMessageId: undefined } : session,
-        ));
-      }
-
-      if (current.busy && !pendingSwitch && !options?.runtimeTurn) {
-        const steerable =
-          isLiveHarness(current.harness) && canSteerHarness(current.harness);
-        const followUpBehavior =
-          // An agent that can't take a message mid-turn gets it next instead.
-          !steerable ||
-          current.worktreePreparing ||
-          intent === "plan" ||
-          intent === "orchestrate" ||
-          operatorCommand.matched
-            ? "queue"
-            : // The agent has yielded and only background work is left, which
-              // may never end (a dev server). Queuing would park the message
-              // behind it, so hand it to the agent now.
-              current.backgroundTasks?.length
-              ? "steer"
-              : // Messaging a Mono mid-reply is like texting a friend twice:
-                // it reads the new message now, or right after if it can't.
-                mono
-                ? "steer"
-                : (options?.followUpBehavior ?? loadFollowUpBehavior());
-        if (followUpBehavior === "queue") {
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === sessionId
-                ? {
-                    ...s,
-                    inboxCard: rawCommand ? s.inboxCard : undefined,
-                    noteCard: rawCommand ? s.noteCard : undefined,
-                    handoffCard: rawCommand ? s.handoffCard : undefined,
-                    queuedMessages: [
-                      ...(s.queuedMessages ?? []),
-                      {
-                        // An app request's ID, so a retried request finds it queued.
-                        id: options?.appRequestId ?? crypto.randomUUID(),
-                        text,
-                        attachments,
-                        noteCard,
-                        handoffCard,
-                        intent,
-                      },
-                    ],
-                    queueStatus:
-                      s.queueStatus === "paused" ? "paused" : "active",
-                  }
-                : s,
-            ),
-          );
-          dismissNoticesForContinuedSession(sessionId);
-          return true;
-        }
-        dismissNoticesForContinuedSession(sessionId);
-        const visible = displayAttachments(attachments);
-        const cards = userTurnCards(noteCard);
-        const nextSessions = sessionsRef.current.map((s) => {
-          if (s.id !== sessionId) return s;
-          const next: Session = {
-            ...s,
-            inboxCard: rawCommand ? s.inboxCard : undefined,
-            noteCard: rawCommand ? s.noteCard : undefined,
-            handoffCard: rawCommand ? s.handoffCard : undefined,
-          };
-          return appendSteerUser(next, submittedText, visible, {
-            ...cards,
-            ...(options?.appRequestId
-              ? { appRequestId: options.appRequestId }
-              : {}),
-          });
-        });
-        sessionsRef.current = nextSessions;
-        setSessions(nextSessions);
-        void (async () => {
-          try {
-            const prepared = await prepareAttachments(attachments);
-            const prompt = await preparePrompt(harnessText, {
-              harness: current.harness,
-              sessionId,
-              cwd: initialWorkCwd,
-            });
-            await steerHarnessTurn({
-              harness: current.harness,
-              sessionId,
-              cwd: initialWorkCwd,
-              model: current.model,
-              modelSettings: current.modelSettings,
-              text: inboxAskPrompt(
-                rawCommand ? undefined : current.inboxAsk,
-                prompt,
-              ),
-              attachments: prepared,
-            });
-          } catch (error: unknown) {
-            const message =
-              error instanceof Error
-                ? error.message
-                : `${current.harness} could not steer the active turn`;
-            enqueueHarnessEvent(sessionId, {
-              type: "session.error",
-              message,
-            });
-            flushHarnessEvents();
-          }
-        })();
-        return true;
-      }
 
       if (
         !options?.projectLocationReady &&
@@ -9600,23 +9308,10 @@ function Workspace({
           )
         : undefined;
 
-      // A runtime-owned turn stops through its runtime, which kills a child
-      // that has not ended in time; the handoff waits for that. Stopping
-      // starts a new turn generation, so it goes before this turn takes one.
-      // A turn its runtime started is busy by its own start: the runtime the
-      // chat left was already stopped by the send, and its stop is waited for.
-      let outgoingStopped: Promise<void> | undefined = options?.runtimeTurn
-        ? outgoingStops.current.get(sessionId)
-        : undefined;
-      if (pendingSwitch && current.busy && !options?.runtimeTurn) {
-        const outgoing = chatRuntime(sessionId, current);
-        if (outgoing) {
-          outgoing.dispatch({ type: "stop" });
-          outgoingStopped = runtimeIdle(outgoing);
-        } else {
-          void cancelHarnessTurn(pendingSwitch.from, sessionId);
-        }
-      }
+      // The runtime the chat left was stopped by the send that left it; the
+      // handoff waits for that stop, which kills a child that has not ended
+      // in time.
+      const outgoingStopped = outgoingStops.current.get(sessionId);
 
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
@@ -9754,9 +9449,6 @@ function Workspace({
                     : block,
                 ),
               };
-            }
-            if (options?.queuedMessageId) {
-              next = dequeueQueuedMessage(next, options.queuedMessageId);
             }
             if (!live) {
               return {
@@ -11697,12 +11389,13 @@ function Workspace({
         return;
       const mono = sessionsRef.current.find((session) => session.id === monoId);
       // The Mono's runtime owns its queue: the report goes in by a command.
-      // Only a turn the window runs itself (the first after a switch of
-      // agent) still keeps the report in the window's queue until it ends.
+      // Only until the runtime of an agent the Mono left is released does
+      // the report wait in the chat's own queue, which that runtime's
+      // successor takes.
       const runtime =
         mono &&
         (chatRuntime(monoId, mono) ??
-          (runtimeEligible(mono) && !directTurnRunning(mono)
+          (runtimeEligible(mono)
             ? adoptWindowQueue(mono, runtimeHooks)
             : undefined));
       if (mono && runtime) {
@@ -12234,7 +11927,6 @@ function Workspace({
 
   useEffect(() => {
     const timers: number[] = [];
-    const scheduled = new Set<string>();
     for (const session of sessions) {
       const next = queuedHead(session);
       // Repairing a refused message from the phone isn't a request to start a turn.
@@ -12267,9 +11959,8 @@ function Workspace({
         );
         continue;
       }
-      // A turn the window started itself (the first after a switch of agent)
-      // left follow-ups here. The chat's runtime takes them now and sends
-      // them; sending the head from here too would run it twice.
+      // A queue the window kept (taken from the runtime of an agent the chat
+      // left) goes to the chat's own runtime, which sends it.
       // Nothing starts by itself in a folder that is being merged back.
       if (mergingBack.current.has(session.id)) continue;
       if (
@@ -12294,166 +11985,20 @@ function Workspace({
             }
           }, 0),
         );
-        continue;
       }
-      if (
-        !next ||
-        !(
-          canDispatchQueuedHead(session) ||
-          (monoForSession(session.id) &&
-            canSteerQueuedHead(session) &&
-            canSteerHarness(session.harness) &&
-            !consumeOperatorCommand(next.text).matched)
-        ) ||
-        queueDispatchingRef.current.has(session.id)
-      ) {
-        continue;
-      }
-
-      queueDispatchingRef.current.add(session.id);
-      scheduled.add(session.id);
-      timers.push(
-        window.setTimeout(async () => {
-          scheduled.delete(session.id);
-          const latest = sessionsRef.current.find(
-            (entry) => entry.id === session.id,
-          );
-          const head = latest && queuedHead(latest);
-          if (
-            !latest ||
-            latest.sendingQueuedMessageId ||
-            !head ||
-            head.id !== next.id ||
-            (canAutoContinue(latest) &&
-              isLiveHarness(latest.harness) &&
-              !continueRefused.current.has(latest.id)) ||
-            !(
-              canDispatchQueuedHead(latest) ||
-              (monoForSession(latest.id) &&
-                canSteerQueuedHead(latest) &&
-                canSteerHarness(latest.harness) &&
-                !consumeOperatorCommand(head.text).matched)
-            )
-          ) {
-            queueDispatchingRef.current.delete(session.id);
-            return;
-          }
-          const steering = latest.busy;
-          if (steering)
-            setSessions((prev) =>
-              prev.map((entry) =>
-                entry.id === session.id
-                  ? { ...entry, sendingQueuedMessageId: head.id }
-                  : entry,
-              ),
-            );
-          let accepted = false;
-          try {
-            accepted = await submitSession(
-              session.id,
-              head.text,
-              head.attachments,
-              {
-                queuedMessageId: head.id,
-                followUpBehavior: steering ? "steer" : undefined,
-                noteCard: head.noteCard,
-                handoffCard: head.handoffCard,
-                intent: head.intent,
-                ...(head.monoSessionCompletion
-                  ? {
-                      monoSessionCompletion: head.monoSessionCompletion,
-                      appRequestId: head.id,
-                    }
-                  : {}),
-              },
-            );
-            // A preflight rejection must not repeatedly retry or hide the message.
-            if (!accepted && monoForSession(session.id)) {
-              const current = sessionsRef.current.find(
-                (entry) => entry.id === session.id,
-              );
-              if (
-                current &&
-                (steering
-                  ? canSteerQueuedHead(current)
-                  : canDispatchQueuedHead(current)) &&
-                queuedHead(current) === head
-              ) {
-                setSessions((prev) =>
-                  prev.map((entry) =>
-                    entry.id === session.id
-                      ? {
-                          ...entry,
-                          queueStatus: "paused",
-                          queuedMessages: entry.queuedMessages?.map(
-                            (message) =>
-                              message.id === head.id
-                                ? {
-                                    ...message,
-                                    error:
-                                      "Delivery is unavailable. Retry when the agent is ready.",
-                                  }
-                                : message,
-                          ),
-                        }
-                      : entry,
-                  ),
-                );
-              }
-            }
-          } catch (error) {
-            setSessions((prev) =>
-              prev.map((entry) =>
-                entry.id === session.id && queuedHead(entry) === head
-                  ? {
-                      ...entry,
-                      queueStatus: "paused",
-                      queuedMessages: entry.queuedMessages?.map((message) =>
-                        message.id === head.id
-                          ? {
-                              ...message,
-                              error:
-                                error instanceof Error
-                                  ? error.message
-                                  : String(error),
-                            }
-                          : message,
-                      ),
-                    }
-                  : entry,
-              ),
-            );
-          } finally {
-            queueDispatchingRef.current.delete(session.id);
-            // The head can change while project sync holds the dispatch lock.
-            const current = sessionsRef.current.find((entry) => entry.id === session.id);
-            if (accepted || steering || (current && queuedHead(current) !== head))
-              setQueueDispatchVersion((value) => value + 1);
-            if (steering)
-              setSessions((prev) =>
-                prev.map((entry) =>
-                  entry.id === session.id
-                    ? { ...entry, sendingQueuedMessageId: undefined }
-                    : entry,
-                ),
-              );
-          }
-        }, 0),
-      );
     }
     return () => {
       for (const timer of timers) window.clearTimeout(timer);
-      for (const id of scheduled) queueDispatchingRef.current.delete(id);
     };
-  }, [submitSession, sessions, queueDispatchVersion]);
+  }, [sessions, queueDispatchVersion]);
 
   const queueRuntime = useCallback(
     (sessionId: string) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
-      // A direct turn's follow-ups stay in the window's queue until it ends.
-      if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
+      // None only until the runtime of an agent the chat left is released.
+      if (!session || !runtimeEligible(session)) return undefined;
       // During a merge back the queue's buttons still work on the real
       // queue; it is released once the merge is over.
       return adoptWindowQueue(session, runtimeHooks, !mergingBack.current.has(sessionId));
@@ -12464,19 +12009,7 @@ function Workspace({
   const onMoveQueuedMessage = useCallback(
     (sessionId: string, messageId: string, index: number | "up") => {
       const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        runtime.dispatch({ type: "queue.move", id: messageId, index });
-        return;
-      }
-      setSessions((prev) =>
-        prev.map((session) => {
-          const queue = session.queuedMessages;
-          if (session.id !== sessionId || !queue) return session;
-          const message = queue.find(m => m.id === messageId);
-          if (!message) return session;
-          return { ...session, queuedMessages: moveQueuedMessage(queue, message, index) };
-        }),
-      );
+      runtime?.dispatch({ type: "queue.move", id: messageId, index });
     },
     [queueRuntime],
   );
@@ -12490,21 +12023,11 @@ function Workspace({
   const onDeleteQueuedMessage = useCallback(
     (sessionId: string, messageId: string) => {
       const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        const receipt = runtime.dispatch({
-          type: "queue.remove",
-          id: messageId,
-        });
-        if (receipt.accepted) onRuntimeQueueRemoved(messageId);
-        return;
-      }
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId
-            ? dequeueQueuedMessage(session, messageId)
-            : session,
-        ),
-      );
+      const receipt = runtime?.dispatch({
+        type: "queue.remove",
+        id: messageId,
+      });
+      if (receipt?.accepted) onRuntimeQueueRemoved(messageId);
     },
     [queueRuntime, onRuntimeQueueRemoved],
   );
@@ -12512,17 +12035,7 @@ function Workspace({
   const onQueuedMessageEditingChange = useCallback(
     (sessionId: string, messageId?: string) => {
       const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        runtime.dispatch({ type: "queue.editing", id: messageId });
-        return;
-      }
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId
-            ? { ...session, editingQueuedMessageId: messageId }
-            : session,
-        ),
-      );
+      runtime?.dispatch({ type: "queue.editing", id: messageId });
     },
     [queueRuntime],
   );
@@ -12530,76 +12043,21 @@ function Workspace({
   const onEditQueuedMessage = useCallback(
     (sessionId: string, messageId: string, text: string) => {
       const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        runtime.dispatch({ type: "queue.edit", id: messageId, text });
-        if (runtime.snapshot().editingId === messageId) {
-          runtime.dispatch({ type: "queue.editing", id: undefined });
-        }
-        return;
+      if (!runtime) return;
+      runtime.dispatch({ type: "queue.edit", id: messageId, text });
+      if (runtime.snapshot().editingId === messageId) {
+        runtime.dispatch({ type: "queue.editing", id: undefined });
       }
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId ? editQueuedMessage(session, messageId, text) : session,
-        ),
-      );
     },
     [queueRuntime],
   );
 
-  // Send now on a turn the window runs itself, for an agent that takes nothing
-  // mid-turn: the row to stop that turn for, by session.
-  const windowSendNow = useRef(new Map<string, string>());
-  const stopForQueueRef = useRef<(sessionId: string) => void>(() => {});
-  useEffect(() => {
-    for (const [sessionId, messageId] of [...windowSendNow.current]) {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      const running = !!session?.busy && !chatRuntime(sessionId, session);
-      if (running && !session.turnReady) continue;
-      windowSendNow.current.delete(sessionId);
-      if (running && stopsForQueuedRow(session, messageId)) {
-        stopForQueueRef.current(sessionId);
-      }
-    }
-  }, [sessions]);
-
   const onSteerQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, wait = false): boolean | Promise<boolean> => {
+    (sessionId: string, messageId: string, wait = false): boolean => {
       const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        return runtime.dispatch({ type: "queue.sendNow", id: messageId, wait }).accepted;
-      }
-      const session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      const message = session
-        ? queuedMessageForSubmit(session, messageId, "steer")
-        : undefined;
-      if (!session || !message || session.sendingQueuedMessageId) return false;
-      // A row reserved for a session being launched would run twice.
-      if (session.queueHolds && !canSendNow(session.queueHolds, messageId)) return false;
-      if (session.busy && (!session.turnReady || !canSteerHarness(session.harness) || needsOwnTurn(message))) {
-        // The agent takes nothing mid-turn: the effect below stops the turn once
-        // the agent has it. A runtime does this itself; this turn is the window's.
-        if (!wait && !canSteerHarness(session.harness) && !message.habitTurn) {
-          windowSendNow.current.set(sessionId, messageId);
-        }
-        updateSessionState(sessionsRef, setSessions, prev => prev.map(entry =>
-          entry.id === sessionId ? sendQueuedNext(entry, message) : entry,
-        ));
-        return true;
-      }
-      // Idle sends must wait for project sync. A busy turn owns its steer and any retry.
-      const submit = session.busy ? onSubmit : submitSession;
-      const accepted = submit(sessionId, message.text, message.attachments, {
-        followUpBehavior: "steer",
-        queuedMessageId: message.id,
-        noteCard: message.noteCard,
-        handoffCard: message.handoffCard,
-        intent: message.intent,
-      });
-      return typeof accepted === "boolean" ? accepted : accepted.catch(() => false);
+      return !!runtime?.dispatch({ type: "queue.sendNow", id: messageId, wait }).accepted;
     },
-    [onSubmit, submitSession, queueRuntime],
+    [queueRuntime],
   );
 
   const dispatchWindowQueue = useCallback(
@@ -12689,53 +12147,9 @@ function Workspace({
   const onResumeQueue = useCallback(
     (sessionId: string) => {
       const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        runtime.dispatch({ type: "queue.resume" });
-        return;
-      }
-      const session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      if (
-        !session ||
-        (session.busy && !monoForSession(sessionId)) ||
-        session.queueStatus !== "paused" ||
-        !session.queuedMessages?.length
-      ) {
-        return;
-      }
-      if (monoForSession(sessionId)) {
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? entry.usageLimit
-                ? resumeMonoUsageLimit(entry)
-                : {
-                    ...entry,
-                    queueStatus: "active",
-                    queuedMessages: entry.queuedMessages?.map((message) => ({
-                      ...message,
-                      error: undefined,
-                    })),
-                  }
-              : entry,
-          ),
-        );
-        return;
-      }
-      setSessions((prev) =>
-        prev.map((entry) =>
-          entry.id === sessionId
-            ? { ...entry, queueStatus: "resuming", queueStopped: undefined }
-            : entry,
-        ),
-      );
-      onSubmit(sessionId, CONTINUE_PROMPT, [], {
-        continuation: true,
-        followUpBehavior: "steer",
-      });
+      runtime?.dispatch({ type: "queue.resume" });
     },
-    [onSubmit, queueRuntime],
+    [queueRuntime],
   );
 
   const onUsageLimitDismiss = useCallback((sessionId: string) => {
@@ -14471,24 +13885,20 @@ function Workspace({
         return true;
       }
       const runtime = queueRuntime(sessionId);
-      if (runtime) return runtime.dispatch({ type: "compact" }).accepted;
-      void compactTurn(sessionId);
-      return true;
+      return !!runtime?.dispatch({ type: "compact" }).accepted;
     },
-    [compactTurn, queueRuntime],
+    [queueRuntime],
   );
 
   /** End the session's turn: ignore its later output, interrupt the
    * provider, record the checkpoint, and mark the transcript stopped.
    * `kill` also stops the child (the old path); the runtime kills only as
    * its stop fallback. `killed`: the runtime kills this agent right after
-   * the interrupt, and the checkpoint waits for that kill. `forQueue`: Send
-   * now stops the turn for a waiting row, so the queue is not paused; the chat
-   * stays busy until the agent is down, and its queue goes on from there. */
+   * the interrupt, and the checkpoint waits for that kill. */
   // A chat without a runtime: its cancellation still under way, by session.
   const localCancels = useRef(new Map<string, Promise<void>>());
   const cancelLocalTurn = useCallback(
-    (sessionId: string, kill: boolean, killed?: Promise<void>, forQueue = false) => {
+    (sessionId: string, kill: boolean, killed?: Promise<void>) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
@@ -14527,9 +13937,6 @@ function Workspace({
           if (chatRuntime(sessionId, s)) {
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
-          if (forQueue) {
-            return { ...ready, busy: true, turnReady: false };
-          }
           if (!ready.queuedMessages?.length) {
             return ready;
           }
@@ -14562,28 +13969,6 @@ function Workspace({
         }
       };
       settled.then(forget, forget);
-      if (forQueue) {
-        const gen = turnGen.current.get(sessionId);
-        // A Stop pressed meanwhile took the chat over. An agent that may still
-        // be writing must not get a second turn: its queue waits for the user.
-        const free = (stopped: boolean) => {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id !== sessionId
-                ? s
-                : {
-                    ...s,
-                    busy: false,
-                    ...(!stopped && s.queuedMessages?.length
-                      ? { queueStatus: "paused" as const, queueStopped: true as const }
-                      : {}),
-                  },
-            ),
-          );
-        };
-        settled.then(() => free(true), () => free(false));
-      }
       // The runtime sends its kill once the interrupt has answered, so that
       // answer cannot wait for the checkpoint, which waits for the kill.
       return killed ? cancelling : done;
@@ -14638,7 +14023,6 @@ function Workspace({
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
       noteEffortStop(sessionId);
-      windowSendNow.current.delete(sessionId);
       // From here a hold is the user's own pause, until a move says otherwise.
       moveHolds.current.delete(sessionId);
       if (!stoppingToMove.current) movingChats.current.delete(sessionId);
@@ -14658,23 +14042,6 @@ function Workspace({
       // turn and kills the child only if the turn has not ended in time.
       const runtime = chatRuntime(sessionId, remote);
       if (runtime) {
-        // The switch already stopped the old turn. Stop now cancels the
-        // waiting handoff without interrupting that provider a second time.
-        if (remote && isPreparingHandoff(remote) && runtime.snapshot().phase === "stopping") {
-          const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
-          turnGen.current.set(sessionId, gen);
-          return runtimeIdle(runtime).then(async () => {
-            if (turnGen.current.get(sessionId) !== gen) return;
-            const from = lastHandoffBlock(remote.blocks)?.handoff?.from;
-            if (from) await forgetHarnessSession(from, sessionId).catch(console.error);
-            if (turnGen.current.get(sessionId) !== gen) return;
-            updateSessionState(sessionsRef, setSessions, (prev) =>
-              prev.map((s) => s.id === sessionId && isPreparingHandoff(s)
-                ? completeHandoff(stopStreaming(s), buildDeterministicHandoff(s))
-                : s),
-            );
-          });
-        }
         runtime.dispatch({ type: "stop" });
         return runtimeIdle(runtime);
       }
@@ -14683,10 +14050,6 @@ function Workspace({
     [cancelLocalTurn],
   );
   onStopRef.current = onStop;
-  stopForQueueRef.current = (sessionId) => {
-    noteEffortStop(sessionId);
-    void cancelLocalTurn(sessionId, true, undefined, true).catch(console.error);
-  };
 
   useEffect(() => {
     if (playDockOpen) return;
@@ -15098,6 +14461,8 @@ function Workspace({
       if (runtimeFor(sessionId) === runtime)
         void disposeRuntime(sessionId, true);
     });
+    // What it left is looked at again, also when the chat shows no change.
+    setQueueDispatchVersion((value) => value + 1);
     if (updated === current) return;
     const next = sessionsRef.current.map((s) =>
       s.id === sessionId ? updated : s,
