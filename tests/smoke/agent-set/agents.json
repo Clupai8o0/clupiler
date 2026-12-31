@@ -229,6 +229,48 @@
     "knownGaps": {}
   },
   {
+    "id": "pi",
+    "name": "Pi",
+    "vars": {
+      "label": "Fake Pi",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"pi\",\"model\":\"pi:fake/fake-model\"}",
+        "monocode.providerBinaryPaths.v1": "{\"pi\":\"{{repo}}/tests/fake-agent/bin/pi\"}",
+        "monocode.modelCatalog.v1": "{\"pi\":{\"at\":0,\"models\":[{\"id\":\"pi:fake/fake-model\",\"harness\":\"pi\",\"name\":\"Fake Pi\",\"nativeId\":\"fake/fake-model\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
+    "id": "omp",
+    "name": "omp",
+    "vars": {
+      "label": "Fake omp",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"omp\",\"model\":\"omp:fake/fake-model\"}",
+        "monocode.providerBinaryPaths.v1": "{\"omp\":\"{{repo}}/tests/fake-agent/bin/omp\"}",
+        "monocode.modelCatalog.v1": "{\"omp\":{\"at\":0,\"models\":[{\"id\":\"omp:fake/fake-model\",\"harness\":\"omp\",\"name\":\"Fake omp\",\"nativeId\":\"fake/fake-model\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
     "id": "added",
     "name": "Paper",
     "vars": {

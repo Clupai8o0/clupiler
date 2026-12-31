@@ -21,6 +21,10 @@ export class PiRpc {
     private readonly label = "Pi",
   ) {}
 
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
   pushLine(line: string) {
     const rec = parseJsonLine(line);
     if (!rec) return;
