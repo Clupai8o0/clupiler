@@ -14444,6 +14444,19 @@ options?.monoBubble;
         : taken;
     };
   };
+  /** The chat's next turn waits for this: a runtime it left being down. A
+   * stop it already waits for is waited for too. */
+  const waitForOutgoing = (sessionId: string, down: Promise<void>) => {
+    const earlier = outgoingStops.current.get(sessionId);
+    const stopped = earlier
+      ? Promise.all([earlier, down]).then(() => undefined)
+      : down;
+    outgoingStops.current.set(sessionId, stopped);
+    void stopped.then(() => {
+      if (outgoingStops.current.get(sessionId) === stopped)
+        outgoingStops.current.delete(sessionId);
+    });
+  };
   const releaseMovedRuntime = useCallback((sessionId: string) => {
     const runtime = runtimeFor(sessionId);
     const current = sessionsRef.current.find((s) => s.id === sessionId);
@@ -14456,6 +14469,8 @@ options?.monoBubble;
       return;
     releasedRuntimes.current.add(runtime);
     const updated = takeFromMoved(runtime, sessionId)(current);
+    // Idle, but a kill an earlier Stop fell back to may still be landing.
+    waitForOutgoing(sessionId, runtime.stopped().catch(console.error));
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.
     queueMicrotask(() => {
@@ -14490,17 +14505,8 @@ options?.monoBubble;
       next = take(session);
     }
     // Also when it was idle: a kill an earlier Stop fell back to may still be
-    // landing. A stop this chat already waits for is waited for too.
-    const earlier = outgoingStops.current.get(sessionId);
-    const retired = retireRuntime(sessionId);
-    const stopped = earlier
-      ? Promise.all([earlier, retired]).then(() => undefined)
-      : retired;
-    outgoingStops.current.set(sessionId, stopped);
-    void stopped.then(() => {
-      if (outgoingStops.current.get(sessionId) === stopped)
-        outgoingStops.current.delete(sessionId);
-    });
+    // landing.
+    waitForOutgoing(sessionId, retireRuntime(sessionId));
     return next;
   };
   useEffect(() => {
