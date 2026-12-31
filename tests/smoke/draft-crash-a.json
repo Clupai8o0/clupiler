@@ -1,0 +1,70 @@
+{
+  "name": "draft-crash-a",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Fake Codex"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] draft-crash-first"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: draft-crash-first",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "typed-before-the-crash"
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "snapshot",
+      "name": "01-typed"
+    },
+    {
+      "do": "quit",
+      "kill": true
+    }
+  ]
+}

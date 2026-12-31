@@ -1,0 +1,41 @@
+{
+  "name": "draft-crash-b",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "draft-crash-first",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "typed-before-the-crash",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-text-back"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] sent-after-the-crash"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: sent-after-the-crash",
+      "timeout": 20000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

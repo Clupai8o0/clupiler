@@ -1,0 +1,33 @@
+{
+  "name": "runtime-crash-b",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "crash-tag",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened"
+    },
+    {
+      "do": "waitFor",
+      "text": "queued-before-crash",
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"][disabled]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-queue-back"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
