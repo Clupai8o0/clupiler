@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useMemo,
   useRef,
@@ -443,9 +444,13 @@ function DeepSeekRow({
       </UsageRow>
     );
   }
-  const spendText = spend
-    ? `$${spend.today.toFixed(2)} today · $${spend.week.toFixed(2)} week · $${spend.month.toFixed(2)} month`
-    : null;
+  const spent = spend
+    ? [
+        `$${spend.today.toFixed(2)} today`,
+        `$${spend.week.toFixed(2)} week`,
+        `$${spend.month.toFixed(2)} month`,
+      ]
+    : [];
   return (
     <UsageRow
       rowKey="deepseek:default"
@@ -459,12 +464,17 @@ function DeepSeekRow({
         >
           {balance?.text ?? usage.note?.split(" · ")[0]}
         </span>
-        {spendText ? (
+        {spent.length > 0 ? (
           <span
             className="block text-[10px] text-content/45"
             title={DEEPSEEK_SPEND_TITLE}
           >
-            {spendText}
+            {spent.map((figure, index) => (
+              <Fragment key={figure}>
+                {index > 0 ? " · " : null}
+                <span className="whitespace-nowrap">{figure}</span>
+              </Fragment>
+            ))}
           </span>
         ) : null}
       </span>

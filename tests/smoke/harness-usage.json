@@ -75,6 +75,10 @@
       "timeout": 5000
     },
     {
+      "do": "wait",
+      "ms": 500
+    },
+    {
       "do": "snapshot",
       "name": "02-all-panel"
     }
