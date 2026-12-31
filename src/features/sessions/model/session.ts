@@ -271,6 +271,10 @@ export type Attachment = {
   path?: string;
   /** Base64 payload for vision images (and pasted blobs) sent to the harness. */
   data?: string;
+  /** The app's own copy of `data` on disk, kept with a saved draft or queued
+   * message. Read back when `data` is gone; `path` may be a file that has since
+   * moved or been cleaned up. */
+  dataPath?: string;
   /** Object URL for in-session thumbnails. Not persisted. */
   previewUrl?: string;
 };

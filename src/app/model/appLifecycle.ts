@@ -507,6 +507,11 @@ export async function persistQuitState(
   // reload, where best effort is enough and failing loudly helps nobody.
   const write = <T,>(pending: Promise<T>): Promise<T | null> =>
     mode === "quit" ? pending : pending.catch(() => null);
+  // Typed text and runtime state go out beside the rest, not after it: a
+  // failed chat save must not leave them unwritten, and a failed one of
+  // theirs counts like any other.
+  const chatState = flushChatState();
+  chatState.catch(() => undefined);
 
   await Promise.all(
     sessions.map(async (session) => {
@@ -536,7 +541,7 @@ export async function persistQuitState(
   if (mode === "quit" || refs.length > 0) {
     await write(replaceInFlightSessions(refs));
   }
-  await flushChatState();
+  await write(chatState);
 }
 
 async function persistBootingResume(workspace: ResumedWorkspace): Promise<void> {

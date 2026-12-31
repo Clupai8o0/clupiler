@@ -1,4 +1,4 @@
-import { refreshSavedChatState } from "./chatStateStore";
+import { forgetDraft, refreshSavedChatState } from "./chatStateStore";
 import { STALE_QUEUE_MS } from "../model/queueHolds";
 import type { Checklist } from "../../checklist/model/types";
 import {
@@ -1086,6 +1086,10 @@ export async function deleteSession(
   imagePaths: string[] = [],
 ): Promise<void> {
   deletedSessionIds.add(sessionId);
+  // Typed text waiting to be saved must not write its row back after the
+  // chat's rows are deleted. The floating chat keeps its own under a prefix.
+  forgetDraft(sessionId);
+  forgetDraft(`floating:${sessionId}`);
   try {
     // A lead with workers still has writes in flight. Finish those before
     // the deletion transaction strips their ownership metadata.

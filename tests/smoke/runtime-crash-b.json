@@ -32,6 +32,17 @@
       "timeout": 1000
     },
     {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Continue from where you left off.",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
       "do": "snapshot",
       "name": "02-queue-back"
     },

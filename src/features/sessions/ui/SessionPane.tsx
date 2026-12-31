@@ -810,6 +810,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
     (!draftBlock && (!isEmpty || inSplit || !!session.inboxAsk || !!agent));
   const composerDockMotion = useComposerDockMotion(dockComposer);
   const draftRef = useRef<string | undefined>(getComposerDraft(session.id));
+  const draftSavedForRef = useRef(session.id);
   const suggestion = useMonoSuggestion({
     place: "chat",
     session,
@@ -885,9 +886,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
       initialAttachments={getComposerAttachments(session.id)}
       onAttachmentsChange={(files) => setComposerAttachments(session.id, files)}
       onDraftChange={(text) => {
-        if (draftRef.current !== text) suggestion.onDraftChange();
+        const edited = draftRef.current !== text;
+        if (edited) suggestion.onDraftChange();
         draftRef.current = text;
-        setComposerDraft(session.id, text);
+        // The composer reports its text on every render. Only an edit (or the
+        // chat getting another id) is saved, so a render cannot write back a
+        // draft that another window has sent since.
+        if (edited || draftSavedForRef.current !== session.id) {
+          draftSavedForRef.current = session.id;
+          setComposerDraft(session.id, text);
+        }
       }}
       inboxCard={session.inboxCard}
       noteCard={session.noteCard}
@@ -1475,10 +1483,6 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     enabled={visible}
                     quoteRequest={quoteRequest}
                     onQuoteRequestConsumed={acknowledgeQuote}
-                    initialAttachments={getComposerAttachments(session.id)}
-                    onAttachmentsChange={(files) =>
-                      setComposerAttachments(session.id, files)
-                    }
                     onDraftChange={(text) => {
                       draftRef.current = text;
                     }}

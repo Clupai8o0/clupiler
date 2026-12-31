@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   flushChatState,
   loadSavedChatState,
+  refreshSavedChatState,
   resetSavedChatState,
   setChatStateBackend,
   type ChatStateBackend,
@@ -186,5 +187,27 @@ describe("attached files are saved with the typed text", () => {
     expect(getComposerDraft("s1")).toBe("words");
     expect(getComposerAttachments("s2")).toEqual([]);
     expect(db.drafts.has("s2")).toBe(false);
+  });
+});
+
+describe("another window changed the draft", () => {
+  it("shows what the database has once the chat is read again, not this window's older copy", async () => {
+    const db = database();
+    setChatStateBackend(db.backend);
+    setComposerDraft("s1", "typed here");
+    setComposerAttachments("s1", [pasted("a")]);
+    composerDraft("s1");
+    await flushChatState();
+    // The other window sent it.
+    db.drafts.delete("s1");
+    await refreshSavedChatState("s1");
+    expect(getComposerDraft("s1")).toBeUndefined();
+    expect(getComposerAttachments("s1")).toEqual([]);
+    expect(composerDraft("s1").text).toBe("");
+    // Or typed something else.
+    db.drafts.set("s1", { text: "typed there", attachmentsJson: "[]" });
+    await refreshSavedChatState("s1");
+    expect(getComposerDraft("s1")).toBe("typed there");
+    expect(composerDraft("s1").text).toBe("typed there");
   });
 });

@@ -3,7 +3,11 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MonoComposer } from "./MonoComposer";
-import { clearComposerDraft } from "../../sessions/model/draftCache";
+import {
+  clearComposerDraft,
+  getComposerAttachments,
+  setComposerAttachments,
+} from "../../sessions/model/draftCache";
 import { saveComposerAutocorrect } from "../../settings/model/displayPrefs";
 
 const { pick } = vi.hoisted(() => ({ pick: vi.fn() }));
@@ -254,4 +258,59 @@ it("fills the empty input from a suggestion, unsent, and hides the rest", () => 
 it("shows no suggestion row without any", () => {
   render({ asks: [] });
   expect(container.querySelector("[data-mono-asks]")).toBeNull();
+});
+
+it("brings kept files back when it opens again, and does not send before they are back", async () => {
+  setComposerAttachments("chat", [file]);
+  const onSubmit = vi.fn(() => true);
+  render({ onSubmit });
+  type("With the note");
+  // The kept files are still being read: nothing goes without them.
+  act(submit);
+  expect(onSubmit).not.toHaveBeenCalled();
+  await act(async () => {});
+  act(submit);
+  expect(onSubmit).toHaveBeenCalledWith("With the note", [
+    expect.objectContaining({ id: "file" }),
+  ]);
+  expect(getComposerAttachments("chat")).toEqual([]);
+});
+
+it("keeps a file attached while the kept ones were loading", async () => {
+  setComposerAttachments("chat", [file]);
+  const other = { ...file, id: "other", name: "other.txt", path: "/tmp/other.txt" };
+  pick.mockResolvedValue([other]);
+  const onSubmit = vi.fn(() => true);
+  render({ onSubmit });
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Attach files"]')!
+      .click(),
+  );
+  await act(async () => {});
+  await act(async () => {});
+  act(submit);
+  const [, files] = onSubmit.mock.calls[0] as unknown as [string, { id: string }[]];
+  expect(files.map((item) => item.id).sort()).toEqual(["file", "other"]);
+});
+
+it("drops a kept picture whose file is gone", async () => {
+  setComposerAttachments("chat", [
+    {
+      id: "gone",
+      name: "gone.png",
+      kind: "image",
+      mimeType: "image/png",
+      size: 4,
+      path: "/tmp/gone.png",
+    },
+  ]);
+  const onSubmit = vi.fn(() => true);
+  render({ onSubmit });
+  type("Only text");
+  await act(async () => {});
+  await act(async () => {});
+  act(submit);
+  expect(onSubmit).toHaveBeenCalledWith("Only text", []);
+  expect(getComposerAttachments("chat")).toEqual([]);
 });

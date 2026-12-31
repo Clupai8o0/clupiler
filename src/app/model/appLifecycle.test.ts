@@ -727,3 +727,47 @@ describe("remembering the terminal dock side across restarts", () => {
     expect(await lastSavedDockSide()).toBe("left");
   });
 });
+
+describe("typed text and runtime state at quit", () => {
+  async function chatState(failing: boolean) {
+    const store = await import("../../features/sessions/data/chatStateStore");
+    const calls: string[] = [];
+    store.setChatStateBackend({
+      loadAll: async () => ({ runtimes: {}, drafts: {} }),
+      loadOne: async () => ({}),
+      setRuntime: async () => undefined,
+      removeRuntime: async () => undefined,
+      setDraft: async (key) => {
+        calls.push(`setDraft ${key}`);
+        if (failing) throw new Error("disk full");
+      },
+      removeDraft: async () => undefined,
+      storeAttachment: async () => "/data/file",
+    });
+    store.saveDraft("s1", { text: "typed, not sent", attachments: [] });
+    return calls;
+  }
+
+  it("is written by a quit, and a quit that could not write it is called off", async () => {
+    const calls = await chatState(true);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { persistQuitState } = await import("./appLifecycle");
+    await expect(persistQuitState([], [], "", "/repo", new Map(), "quit")).rejects.toThrow();
+    expect(calls).toEqual(["setDraft s1"]);
+    // A reload is best effort, as it is for the chats themselves.
+    await expect(
+      persistQuitState([], [], "", "/repo", new Map(), "unload"),
+    ).resolves.toBeUndefined();
+    errors.mockRestore();
+  });
+
+  it("is written even when saving a chat fails first", async () => {
+    const calls = await chatState(false);
+    const store = await import("../../features/sessions/data/sessionStore");
+    vi.mocked(store.replaceInFlightSessions).mockRejectedValueOnce(new Error("locked"));
+    const { persistQuitState } = await import("./appLifecycle");
+    await expect(persistQuitState([], [], "", "/repo", new Map(), "quit")).rejects.toThrow("locked");
+    await (await import("../../features/sessions/data/chatStateStore")).chatStateSaved();
+    expect(calls).toEqual(["setDraft s1"]);
+  });
+});

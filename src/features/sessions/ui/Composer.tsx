@@ -27,10 +27,10 @@ import {
 import {
   attachmentsFromFiles,
   filesFromClipboard,
-  isVisionImage,
   mergeAttachments,
   pickAttachments,
   prepareAttachments,
+  restorableAttachment,
   revokeAttachment,
 } from "../model/attachments";
 import { resizeComposer, restoreComposerSize } from "../model/composerResize";
@@ -828,35 +828,6 @@ export function Composer({
     syncHasValue(ref.current?.value ?? "", attachmentsRef.current);
   }, [inboxCard, noteCard, handoffCard, syncHasValue]);
 
-  // Files kept from before this composer opened (another tab, a restart) come
-  // back once. A kept picture has only its path, so its bytes are read first.
-  const keptAttachmentsRef = useRef(initialAttachments);
-  const restoreAttachmentsRef = useRef<(files: Attachment[]) => void>(() => undefined);
-  restoreAttachmentsRef.current = (files) => {
-    draftRevisionRef.current += 1;
-    replaceAttachments(files);
-    syncHasValue(ref.current?.value ?? "", files);
-  };
-  useEffect(() => {
-    const kept = keptAttachmentsRef.current;
-    if (!kept?.length) return;
-    let cancelled = false;
-    void prepareAttachments(kept).then((loaded) => {
-      if (cancelled) return;
-      keptAttachmentsRef.current = undefined;
-      if (attachmentsRef.current.length > 0) return;
-      // A picture whose file is gone has nothing to show or send.
-      restoreAttachmentsRef.current(
-        loaded.filter(
-          (file) => file.data || file.path || !isVisionImage(file.mimeType),
-        ),
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const addAttachments = useCallback(
     (incoming: Attachment[]) => {
       if (!harnessSupportsAttachments(harness) || incoming.length === 0) return;
@@ -892,6 +863,37 @@ export function Composer({
       if (pasteFlightRef.current === joined) pasteFlightRef.current = null;
     });
   }, []);
+
+  // Files kept from before this composer opened (another tab, a restart) come
+  // back once. A kept picture has only its path, so its bytes are read first;
+  // a send waits for that, like any other file still being read.
+  const keptAttachmentsRef = useRef(initialAttachments);
+  const restoreAttachmentsRef = useRef<(files: Attachment[]) => void>(() => undefined);
+  restoreAttachmentsRef.current = (kept) => {
+    // Whatever was attached while the kept files were loading stays.
+    const next = mergeAttachments(kept, attachmentsRef.current);
+    draftRevisionRef.current += 1;
+    replaceAttachments(next);
+    syncHasValue(ref.current?.value ?? "", next);
+  };
+  useEffect(() => {
+    const kept = keptAttachmentsRef.current;
+    if (!kept?.length) return;
+    let cancelled = false;
+    const generation = pasteGenerationRef.current;
+    rememberAttachmentRead(
+      prepareAttachments(kept).then((loaded) => {
+        if (cancelled) return;
+        keptAttachmentsRef.current = undefined;
+        // A send or a reset retired this draft while the files were loading.
+        if (pasteGenerationRef.current !== generation) return;
+        restoreAttachmentsRef.current(loaded.filter(restorableAttachment));
+      }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [rememberAttachmentRead]);
 
   const readDroppedAttachments = useCallback(
     (read: () => Promise<Attachment[]>) => {
@@ -1580,6 +1582,9 @@ export function Composer({
     );
     const resendSelectedMcp = selectedMcp;
     onDraftChange?.("");
+    // The files too: a composer mounted during onSubmit would take the kept
+    // ones as its own and show what was just sent. A rejected send puts both back.
+    onAttachmentsChange?.([]);
     const accepted = onSubmit(
       mcpContextText(
         taggedMcpServers(submittedText, selectedMcp),

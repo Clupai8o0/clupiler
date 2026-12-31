@@ -3,6 +3,40 @@ import type { Attachment, QueuedMessage } from "../model/session";
 import type { PersistedRuntime } from "../runtime/runtimeTypes";
 
 export const DRAFT_SAVE_MS = 300;
+/** A write that failed is tried again after this long, then after twice as long each time. */
+export const RETRY_MS = 2000;
+const RETRY_MAX_MS = 60_000;
+/**
+ * A picture whose file could not be written stays in the row only when it is
+ * small (base64 characters). The database refuses a big row whole, and the
+ * typed text or the queue must not go with the picture.
+ */
+const INLINE_PICTURE_MAX = 256 * 1024;
+/**
+ * The database's own limits (`session_store.rs`). What breaks them can never
+ * be written, so it is reported once and not tried again: a save that cannot
+ * succeed must not keep a quit waiting.
+ */
+const KEY_OK = /^[A-Za-z0-9_:~.-]{1,200}$/;
+const RUNTIME_MAX_BYTES = 8 * 1024 * 1024;
+const DRAFT_TEXT_MAX_BYTES = 2 * 1024 * 1024;
+const DRAFT_FILES_MAX_BYTES = 1024 * 1024;
+
+class Unsavable extends Error {}
+
+function tooBig(text: string, limit: number): boolean {
+  // UTF-8 takes at most three bytes for each UTF-16 unit.
+  return (
+    text.length > limit ||
+    (text.length * 3 > limit && new TextEncoder().encode(text).length > limit)
+  );
+}
+
+function checkKey(key: string): void {
+  if (!KEY_OK.test(key)) {
+    throw new Unsavable(`Chat state has an id the database cannot take: ${JSON.stringify(key.slice(0, 80))}`);
+  }
+}
 
 export type SavedDraft = { text: string; attachments: Attachment[] };
 export type SavedDraftRow = { text: string; attachmentsJson: string };
@@ -32,27 +66,192 @@ function changed(key: string): void {
   changes.set(key, (changes.get(key) ?? 0) + 1);
 }
 
-type RuntimeChain = {
-  inFlight: boolean;
-  pending: PersistedRuntime | undefined;
-  removeAfter: boolean;
-  waiters: Set<() => void>;
+/** `value` undefined removes the row. */
+type Write<T> = { value: T | undefined };
+
+/** One chat's writes to one table: in order, newest wins, a failure is retried. */
+type Chain<T> = {
+  /** The newest state the database does not have yet. */
+  want?: Write<T>;
+  timer?: ReturnType<typeof setTimeout>;
+  /** The timer waits to try a failed write again (not the wait after typing). */
+  retrying: boolean;
+  running: boolean;
+  failures: number;
+  waiters: (() => void)[];
+  /** Called once the newest state has reached the database. */
+  written: (() => void)[];
 };
 
-function emptyRuntimeChain(): RuntimeChain {
-  return { inFlight: false, pending: undefined, removeAfter: false, waiters: new Set() };
+type Table<T> = {
+  label: string;
+  chains: Map<string, Chain<T>>;
+  set(key: string, value: T): Promise<void>;
+  remove(key: string): Promise<void>;
+};
+
+function chainOf<T>(table: Table<T>, key: string): Chain<T> {
+  let chain = table.chains.get(key);
+  if (!chain) {
+    chain = { retrying: false, running: false, failures: 0, waiters: [], written: [] };
+    table.chains.set(key, chain);
+  }
+  return chain;
 }
 
-type DraftChain = {
-  timer: ReturnType<typeof setTimeout> | undefined;
-  pending: SavedDraft | undefined;
-  removeAfter: boolean;
-  inFlight: boolean;
-  waiters: Set<() => void>;
+/** Memory is newer than the database for this chat. */
+function unsaved<T>(table: Table<T>, key: string): boolean {
+  const chain = table.chains.get(key);
+  return Boolean(chain && (chain.want || chain.running));
+}
+
+/** A write is on its way or due; a failed one waiting for its next try does not count. */
+function active<T>(chain: Chain<T>): boolean {
+  return chain.running || Boolean(chain.want && !chain.retrying);
+}
+
+function stopTimer<T>(chain: Chain<T>): void {
+  if (chain.timer) {
+    clearTimeout(chain.timer);
+    chain.timer = undefined;
+  }
+  chain.retrying = false;
+}
+
+function request<T>(table: Table<T>, key: string, value: T | undefined, delayMs = 0): void {
+  if (!backend) {
+    return;
+  }
+  const chain = chainOf(table, key);
+  chain.want = { value };
+  chain.failures = 0;
+  stopTimer(chain);
+  if (delayMs > 0) {
+    chain.timer = setTimeout(() => {
+      chain.timer = undefined;
+      void run(table, key);
+    }, delayMs);
+    return;
+  }
+  void run(table, key);
+}
+
+/** Drop a write that has not started. One already on its way still lands. */
+function cancel<T>(table: Table<T>, key: string): void {
+  const chain = table.chains.get(key);
+  if (!chain) {
+    return;
+  }
+  chain.want = undefined;
+  stopTimer(chain);
+  if (!chain.running) {
+    wake(chain);
+  }
+}
+
+function wake<T>(chain: Chain<T>): void {
+  if (active(chain)) {
+    return;
+  }
+  for (const done of chain.waiters.splice(0)) {
+    done();
+  }
+}
+
+/** Tables and ids already reported as impossible to save. */
+const gaveUp = new Set<string>();
+
+async function run<T>(table: Table<T>, key: string): Promise<void> {
+  const chain = chainOf(table, key);
+  if (chain.running || !backend) {
+    return;
+  }
+  chain.running = true;
+  try {
+    while (chain.want && !chain.timer) {
+      const write = chain.want;
+      try {
+        if (write.value === undefined) {
+          await table.remove(key);
+        } else {
+          await table.set(key, write.value);
+        }
+      } catch (error) {
+        if (error instanceof Unsavable) {
+          const name = `${table.label}:${key}`;
+          if (!gaveUp.has(name)) {
+            gaveUp.add(name);
+            report(error, `chatState.${table.label}`);
+          }
+          if (chain.want === write) {
+            chain.want = undefined;
+          }
+          continue;
+        }
+        report(error, `chatState.${table.label}`);
+        // Nothing newer came in: memory still says more than the database, so try again later.
+        if (chain.want === write) {
+          chain.failures += 1;
+          chain.retrying = true;
+          chain.timer = setTimeout(
+            () => {
+              chain.timer = undefined;
+              chain.retrying = false;
+              void run(table, key);
+            },
+            Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (chain.failures - 1)),
+          );
+        }
+        continue;
+      }
+      if (chain.want === write) {
+        chain.want = undefined;
+        chain.failures = 0;
+        for (const done of chain.written.splice(0)) {
+          done();
+        }
+      }
+    }
+  } finally {
+    chain.running = false;
+    wake(chain);
+  }
+}
+
+const runtimeTable: Table<PersistedRuntime> = {
+  label: "runtime",
+  chains: new Map(),
+  async set(key, state) {
+    checkKey(key);
+    const stateJson = await serializeRuntime(state);
+    if (tooBig(stateJson, RUNTIME_MAX_BYTES)) {
+      throw new Unsavable("Chat runtime state is too large to save.");
+    }
+    await backend!.setRuntime(key, stateJson);
+    clearLsAfterWrite(key);
+  },
+  async remove(key) {
+    checkKey(key);
+    await backend!.removeRuntime(key);
+  },
 };
 
-const runtimeChains = new Map<string, RuntimeChain>();
-const draftChains = new Map<string, DraftChain>();
+const draftTable: Table<SavedDraft> = {
+  label: "draft",
+  chains: new Map(),
+  async set(key, draft) {
+    checkKey(key);
+    if (tooBig(draft.text, DRAFT_TEXT_MAX_BYTES)) {
+      throw new Unsavable("Typed text is too long to save.");
+    }
+    const row = await serializeDraft(key, draft);
+    await backend!.setDraft(key, row.text, row.attachmentsJson);
+  },
+  async remove(key) {
+    checkKey(key);
+    await backend!.removeDraft(key);
+  },
+};
 
 export function setChatStateBackend(next: ChatStateBackend | undefined): void {
   backend = next;
@@ -115,62 +314,6 @@ function draftEmpty(draft: SavedDraft): boolean {
   return !draft.text && draft.attachments.length === 0;
 }
 
-function runtimeChain(key: string): RuntimeChain {
-  let chain = runtimeChains.get(key);
-  if (!chain) {
-    chain = emptyRuntimeChain();
-    runtimeChains.set(key, chain);
-  }
-  return chain;
-}
-
-function draftChain(key: string): DraftChain {
-  let chain = draftChains.get(key);
-  if (!chain) {
-    chain = {
-      timer: undefined,
-      pending: undefined,
-      removeAfter: false,
-      inFlight: false,
-      waiters: new Set(),
-    };
-    draftChains.set(key, chain);
-  }
-  return chain;
-}
-
-function wakeRuntimeWaiters(key: string): void {
-  const chain = runtimeChains.get(key);
-  if (!chain || chain.inFlight || chain.pending || chain.removeAfter) {
-    return;
-  }
-  for (const w of chain.waiters) {
-    w();
-  }
-  chain.waiters.clear();
-}
-
-function wakeDraftWaiters(key: string): void {
-  const chain = draftChains.get(key);
-  if (!chain || chain.inFlight || chain.timer || chain.removeAfter) {
-    return;
-  }
-  for (const w of chain.waiters) {
-    w();
-  }
-  chain.waiters.clear();
-}
-
-function runtimeBusy(key: string): boolean {
-  const chain = runtimeChains.get(key);
-  return Boolean(chain?.inFlight || chain?.pending || chain?.removeAfter);
-}
-
-function draftBusy(key: string): boolean {
-  const chain = draftChains.get(key);
-  return Boolean(chain?.inFlight || chain?.timer || chain?.removeAfter);
-}
-
 async function persistAttachments(
   key: string,
   attachments: Attachment[],
@@ -179,27 +322,28 @@ async function persistAttachments(
   const out: Attachment[] = [];
   for (const att of attachments) {
     const { copyFromPath: _c, data, previewUrl: _p, ...rest } = att;
-    if (att.path) {
+    if (!data || rest.dataPath) {
       out.push(rest as Attachment);
       continue;
     }
-    if (data) {
-      const remembered = paths.get(att.id);
-      if (remembered) {
-        out.push({ ...rest, path: remembered });
-        continue;
-      }
+    // The bytes get a file of the app's own even when the attachment has a
+    // path: that path can be a temporary file, or one the user moves later.
+    let stored = paths.get(att.id);
+    if (!stored) {
       try {
-        const path = await backend!.storeAttachment(key, att.name, data);
-        paths.set(att.id, path);
-        out.push({ ...rest, path });
+        stored = await backend!.storeAttachment(key, att.name, data);
+        paths.set(att.id, stored);
       } catch (error) {
         report(error, "chatState.storeAttachment");
-        out.push({ ...rest, data });
+        out.push(
+          att.path || data.length > INLINE_PICTURE_MAX
+            ? (rest as Attachment)
+            : { ...rest, data },
+        );
+        continue;
       }
-      continue;
     }
-    out.push(rest as Attachment);
+    out.push({ ...rest, path: att.path ?? stored, dataPath: stored });
   }
   return out;
 }
@@ -222,7 +366,12 @@ async function serializeRuntime(state: PersistedRuntime): Promise<string> {
 
 async function serializeDraft(key: string, draft: SavedDraft): Promise<{ text: string; attachmentsJson: string }> {
   const attachments = await persistAttachments(key, draft.attachments);
-  return { text: draft.text, attachmentsJson: JSON.stringify(attachments) };
+  let attachmentsJson = JSON.stringify(attachments);
+  if (tooBig(attachmentsJson, DRAFT_FILES_MAX_BYTES)) {
+    // Pictures kept in the row for want of a file: the text matters more.
+    attachmentsJson = JSON.stringify(attachments.map(({ data: _drop, ...rest }) => rest));
+  }
+  return { text: draft.text, attachmentsJson };
 }
 
 function clearLsAfterWrite(sessionId: string): void {
@@ -239,164 +388,17 @@ function clearLsAfterWrite(sessionId: string): void {
   lsRemoveAfterWrite.delete(sessionId);
 }
 
-async function drainRuntime(key: string): Promise<void> {
-  const chain = runtimeChain(key);
-  if (chain.inFlight || !backend) {
+/** A state that is gone must not come back from the copy an older build left. */
+function dropOldCopy(sessionId: string): void {
+  lsRemoveAfterWrite.delete(sessionId);
+  if (typeof localStorage === "undefined") {
     return;
   }
-  if (!chain.pending && !chain.removeAfter) {
-    wakeRuntimeWaiters(key);
-    return;
-  }
-  chain.inFlight = true;
   try {
-    while (chain.removeAfter || chain.pending) {
-      if (chain.removeAfter && !chain.pending) {
-        try {
-          await backend.removeRuntime(key);
-        } catch (error) {
-          report(error, "chatState.removeRuntime");
-        }
-        chain.removeAfter = false;
-        continue;
-      }
-      const state = chain.pending;
-      chain.pending = undefined;
-      if (!state) {
-        break;
-      }
-      try {
-        const stateJson = await serializeRuntime(state);
-        await backend.setRuntime(key, stateJson);
-        clearLsAfterWrite(key);
-      } catch (error) {
-        report(error, "chatState.setRuntime");
-      }
-      if (chain.removeAfter && !chain.pending) {
-        continue;
-      }
-      if (!chain.pending) {
-        break;
-      }
-    }
-  } finally {
-    chain.inFlight = false;
-    if (chain.pending || chain.removeAfter) {
-      void drainRuntime(key);
-    } else {
-      wakeRuntimeWaiters(key);
-    }
+    localStorage.removeItem(OLD_KEY_PREFIX + sessionId);
+  } catch (error) {
+    report(error, "chatState.localStorage");
   }
-}
-
-function queueRuntimeWrite(state: PersistedRuntime): void {
-  if (!backend) {
-    return;
-  }
-  const chain = runtimeChain(state.sessionId);
-  chain.pending = state;
-  chain.removeAfter = false;
-  void drainRuntime(state.sessionId);
-}
-
-async function drainDraft(key: string): Promise<void> {
-  const chain = draftChain(key);
-  if (chain.inFlight || !backend) {
-    return;
-  }
-  if (!chain.pending && !chain.removeAfter) {
-    wakeDraftWaiters(key);
-    return;
-  }
-  chain.inFlight = true;
-  try {
-    while (chain.removeAfter || chain.pending) {
-      if (chain.removeAfter && !chain.pending) {
-        try {
-          await backend.removeDraft(key);
-        } catch (error) {
-          report(error, "chatState.removeDraft");
-        }
-        chain.removeAfter = false;
-        continue;
-      }
-      const draft = chain.pending;
-      chain.pending = undefined;
-      if (!draft || draftEmpty(draft)) {
-        break;
-      }
-      try {
-        const row = await serializeDraft(key, draft);
-        await backend.setDraft(key, row.text, row.attachmentsJson);
-      } catch (error) {
-        report(error, "chatState.setDraft");
-      }
-      if (chain.removeAfter && !chain.pending) {
-        continue;
-      }
-      if (!chain.pending) {
-        break;
-      }
-    }
-  } finally {
-    chain.inFlight = false;
-    if (chain.pending || chain.removeAfter) {
-      void drainDraft(key);
-    } else {
-      wakeDraftWaiters(key);
-    }
-  }
-}
-
-function scheduleDraftWrite(key: string): void {
-  if (!backend) {
-    return;
-  }
-  const chain = draftChain(key);
-  chain.pending = draftMemory.get(key);
-  chain.removeAfter = false;
-  void drainDraft(key);
-}
-
-function waitRuntime(key: string): Promise<void> {
-  if (!runtimeBusy(key)) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    runtimeChain(key).waiters.add(resolve);
-  });
-}
-
-function waitDraft(key: string): Promise<void> {
-  if (!draftBusy(key)) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    draftChain(key).waiters.add(resolve);
-  });
-}
-
-function collectKeys(filter?: string): string[] {
-  if (filter) {
-    return [filter];
-  }
-  const keys = new Set<string>();
-  for (const key of runtimeMemory.keys()) {
-    keys.add(key);
-  }
-  for (const key of draftMemory.keys()) {
-    keys.add(key);
-  }
-  for (const key of runtimeChains.keys()) {
-    keys.add(key);
-  }
-  for (const key of draftChains.keys()) {
-    keys.add(key);
-  }
-  for (const key of lsRemoveAfterWrite.keys()) {
-    keys.add(key);
-  }
-  return [...keys];
 }
 
 export async function loadSavedChatState(): Promise<void> {
@@ -415,6 +417,9 @@ export async function loadSavedChatState(): Promise<void> {
       draftMemory.set(key, parseDraftRow(row));
     }
 
+    if (typeof localStorage === "undefined") {
+      return;
+    }
     const lsKeys: string[] = [];
     try {
       for (let i = 0; i < localStorage.length; i++) {
@@ -471,8 +476,8 @@ export async function refreshSavedChatState(key: string): Promise<void> {
     if (!backend) {
       return;
     }
-    if (runtimeBusy(key) || draftBusy(key)) {
-      await chatStateSaved(key);
+    // What this window has not written yet is newer than the database: nothing to wait for.
+    if (unsaved(runtimeTable, key) && unsaved(draftTable, key)) {
       return;
     }
     const before = changes.get(key) ?? 0;
@@ -480,20 +485,20 @@ export async function refreshSavedChatState(key: string): Promise<void> {
     if ((changes.get(key) ?? 0) !== before) {
       return;
     }
-    if ("runtime" in loaded && loaded.runtime) {
-      const parsed = parseRuntime(key, loaded.runtime);
+    if (!unsaved(runtimeTable, key)) {
+      const parsed = loaded.runtime ? parseRuntime(key, loaded.runtime) : undefined;
       if (parsed) {
         runtimeMemory.set(key, stripForMemory(parsed));
       } else {
         runtimeMemory.delete(key);
       }
-    } else {
-      runtimeMemory.delete(key);
     }
-    if ("draft" in loaded && loaded.draft) {
-      draftMemory.set(key, parseDraftRow(loaded.draft));
-    } else {
-      draftMemory.delete(key);
+    if (!unsaved(draftTable, key)) {
+      if (loaded.draft) {
+        draftMemory.set(key, parseDraftRow(loaded.draft));
+      } else {
+        draftMemory.delete(key);
+      }
     }
   } catch (error) {
     report(error, "chatState.refresh");
@@ -507,20 +512,14 @@ export function savedRuntime(sessionId: string): PersistedRuntime | undefined {
 export function saveRuntime(state: PersistedRuntime): void {
   changed(state.sessionId);
   runtimeMemory.set(state.sessionId, stripForMemory(state));
-  queueRuntimeWrite(state);
+  request(runtimeTable, state.sessionId, state);
 }
 
 export function forgetRuntime(sessionId: string): void {
   changed(sessionId);
   runtimeMemory.delete(sessionId);
-  attachmentPaths.delete(sessionId);
-  if (!backend) {
-    return;
-  }
-  const chain = runtimeChain(sessionId);
-  chain.pending = undefined;
-  chain.removeAfter = true;
-  void drainRuntime(sessionId);
+  dropOldCopy(sessionId);
+  request(runtimeTable, sessionId, undefined);
 }
 
 export function savedDraft(key: string): SavedDraft | undefined {
@@ -528,55 +527,23 @@ export function savedDraft(key: string): SavedDraft | undefined {
 }
 
 export function saveDraft(key: string, draft: SavedDraft): void {
-  changed(key);
   const normalised: SavedDraft = {
     text: draft.text,
     attachments: stripCopyFromPath(draft.attachments),
   };
   if (draftEmpty(normalised)) {
-    draftMemory.delete(key);
-    if (!backend) {
-      return;
-    }
-    const chain = draftChain(key);
-    if (chain.timer) {
-      clearTimeout(chain.timer);
-      chain.timer = undefined;
-    }
-    chain.pending = undefined;
-    chain.removeAfter = true;
-    void drainDraft(key);
+    forgetDraft(key);
     return;
   }
+  changed(key);
   draftMemory.set(key, normalised);
-  if (!backend) {
-    return;
-  }
-  const chain = draftChain(key);
-  chain.removeAfter = false;
-  if (chain.timer) {
-    clearTimeout(chain.timer);
-  }
-  chain.timer = setTimeout(() => {
-    chain.timer = undefined;
-    scheduleDraftWrite(key);
-  }, DRAFT_SAVE_MS);
+  request(draftTable, key, normalised, DRAFT_SAVE_MS);
 }
 
 export function forgetDraft(key: string): void {
   changed(key);
   draftMemory.delete(key);
-  if (!backend) {
-    return;
-  }
-  const chain = draftChain(key);
-  if (chain.timer) {
-    clearTimeout(chain.timer);
-    chain.timer = undefined;
-  }
-  chain.pending = undefined;
-  chain.removeAfter = true;
-  void drainDraft(key);
+  request(draftTable, key, undefined);
 }
 
 export function moveDraft(from: string, to: string): void {
@@ -584,9 +551,11 @@ export function moveDraft(from: string, to: string): void {
   changed(to);
   const draft = draftMemory.get(from);
   draftMemory.delete(from);
-  if (draft) {
-    draftMemory.set(to, draft);
+  if (!draft || draftEmpty(draft)) {
+    request(draftTable, from, undefined);
+    return;
   }
+  draftMemory.set(to, draft);
   // The files stay where they were stored: the moved row still points at them.
   const paths = attachmentPaths.get(from);
   if (paths) {
@@ -596,35 +565,63 @@ export function moveDraft(from: string, to: string): void {
   if (!backend) {
     return;
   }
-  const fromChain = draftChain(from);
-  if (fromChain.timer) {
-    clearTimeout(fromChain.timer);
-    fromChain.timer = undefined;
-  }
-  fromChain.pending = undefined;
-  fromChain.removeAfter = true;
-  void drainDraft(from);
-  if (draft && !draftEmpty(draft)) {
-    saveDraft(to, draft);
-  }
+  // The new row is written at once and the old one goes only when it has
+  // landed: a crash in between leaves the text under one id or the other.
+  cancel(draftTable, from);
+  request(draftTable, to, draft);
+  chainOf(draftTable, to).written.push(() => {
+    if (!draftMemory.has(from)) {
+      request(draftTable, from, undefined);
+    }
+  });
 }
 
+function chainsFor(key?: string): Chain<unknown>[] {
+  const tables = [runtimeTable, draftTable] as unknown as Table<unknown>[];
+  return tables.flatMap((table) =>
+    key === undefined ? [...table.chains.values()] : [table.chains.get(key)].filter((c) => c !== undefined),
+  ) as Chain<unknown>[];
+}
+
+/**
+ * Resolves when nothing is on its way for the chat (or for every chat): all of
+ * it written, or a failed write waiting for its next try.
+ */
 export async function chatStateSaved(key?: string): Promise<void> {
-  const keys = collectKeys(key);
-  await Promise.all(
-    keys.flatMap((k) => [waitRuntime(k), waitDraft(k)]),
-  );
+  for (;;) {
+    const busy = chainsFor(key).filter(active);
+    if (!busy.length) {
+      return;
+    }
+    await Promise.all(
+      busy.map(
+        (chain) =>
+          new Promise<void>((resolve) => {
+            chain.waiters.push(resolve);
+          }),
+      ),
+    );
+  }
 }
 
+/**
+ * Write everything now (quit, reload): typed text that was waiting for a
+ * pause and writes that failed earlier. Rejects when something is still not
+ * in the database afterwards.
+ */
 export async function flushChatState(): Promise<void> {
-  for (const [key, chain] of draftChains) {
-    if (chain.timer) {
-      clearTimeout(chain.timer);
-      chain.timer = undefined;
-      scheduleDraftWrite(key);
+  for (const table of [runtimeTable, draftTable] as unknown as Table<unknown>[]) {
+    for (const [key, chain] of table.chains) {
+      if (chain.want && chain.timer) {
+        stopTimer(chain);
+        void run(table, key);
+      }
     }
   }
   await chatStateSaved();
+  if (chainsFor().some((chain) => chain.want)) {
+    throw new Error("Some chat state could not be saved.");
+  }
 }
 
 export function resetSavedChatState(): void {
@@ -634,15 +631,13 @@ export function resetSavedChatState(): void {
   attachmentPaths.clear();
   lsRemoveAfterWrite.clear();
   changes.clear();
-  for (const chain of runtimeChains.values()) {
-    chain.waiters.clear();
+  gaveUp.clear();
+  for (const chain of chainsFor()) {
+    stopTimer(chain);
+    chain.want = undefined;
+    chain.waiters.length = 0;
+    chain.written.length = 0;
   }
-  runtimeChains.clear();
-  for (const chain of draftChains.values()) {
-    if (chain.timer) {
-      clearTimeout(chain.timer);
-    }
-    chain.waiters.clear();
-  }
-  draftChains.clear();
+  runtimeTable.chains.clear();
+  draftTable.chains.clear();
 }

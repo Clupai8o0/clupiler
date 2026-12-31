@@ -15,14 +15,16 @@ import type { Attachment } from "../../sessions/model/session";
 import {
   attachmentsFromFiles,
   filesFromClipboard,
-  isVisionImage,
   mergeAttachments,
   pickAttachments,
   prepareAttachments,
+  restorableAttachment,
   revokeAttachment,
 } from "../../sessions/model/attachments";
 import {
+  getComposerAttachments,
   getComposerDraft,
+  setComposerAttachments,
   setComposerDraft,
 } from "../../sessions/model/draftCache";
 import { useFileDrop } from "../../sessions/hooks/useFileDrop";
@@ -61,8 +63,6 @@ type Props = {
   quoteRequest?: QuoteRequest;
   onQuoteRequestConsumed?: (id: number) => void;
   onDraftChange?: (text: string) => void;
-  initialAttachments?: Attachment[];
-  onAttachmentsChange?: (attachments: Attachment[]) => void;
   /** Returns false when the message wasn't taken, so the draft stays. */
   onSubmit: (
     text: string,
@@ -96,8 +96,6 @@ export function MonoComposer({
   quoteRequest,
   onQuoteRequestConsumed,
   onDraftChange,
-  initialAttachments,
-  onAttachmentsChange,
   onSubmit,
   onFocus,
   asks,
@@ -120,13 +118,14 @@ export function MonoComposer({
   const [dropError, setDropError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  // Attached files are kept with the typed text, under the same id.
   const replaceAttachments = useCallback(
     (next: Attachment[]) => {
       attachmentsRef.current = next;
       setAttachments(next);
-      onAttachmentsChange?.(next);
+      setComposerAttachments(sessionId, next);
     },
-    [onAttachmentsChange],
+    [sessionId],
   );
   const ready =
     enabled &&
@@ -237,27 +236,33 @@ export function MonoComposer({
     [],
   );
   // Files kept from before this composer opened come back once (see Composer).
-  const keptAttachmentsRef = useRef(initialAttachments);
-  const restoreAttachmentsRef = useRef(replaceAttachments);
-  restoreAttachmentsRef.current = replaceAttachments;
+  // Sending waits for them like any other file still being read.
+  const [kept] = useState(() => getComposerAttachments(sessionId));
+  const restoredRef = useRef(false);
+  const restoreAttachmentsRef = useRef<(files: Attachment[]) => void>(
+    () => undefined,
+  );
+  restoreAttachmentsRef.current = (files) => {
+    // Whatever was attached while the kept files were loading stays.
+    replaceAttachments(mergeAttachments(files, attachmentsRef.current));
+  };
   useEffect(() => {
-    const kept = keptAttachmentsRef.current;
-    if (!kept?.length) return;
-    let cancelled = false;
-    void prepareAttachments(kept).then((loaded) => {
-      if (cancelled) return;
-      keptAttachmentsRef.current = undefined;
-      if (attachmentsRef.current.length > 0) return;
-      restoreAttachmentsRef.current(
-        loaded.filter(
-          (file) => file.data || file.path || !isVisionImage(file.mimeType),
-        ),
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (restoredRef.current || !kept.length) return;
+    const generation = readGeneration.current;
+    pendingReadsRef.current++;
+    setPendingReads(pendingReadsRef.current);
+    void prepareAttachments(kept)
+      .then((loaded) => {
+        if (generation !== readGeneration.current) return;
+        restoredRef.current = true;
+        restoreAttachmentsRef.current(loaded.filter(restorableAttachment));
+      })
+      .finally(() => {
+        pendingReadsRef.current--;
+        if (generation === readGeneration.current)
+          setPendingReads(pendingReadsRef.current);
+      });
+  }, [kept]);
   const add = (incoming: Attachment[]) => {
     if (incoming.length === 0) return;
     const next = mergeAttachments(attachmentsRef.current, incoming);
@@ -326,6 +331,15 @@ export function MonoComposer({
       if (generation !== readGeneration.current) {
         if (getComposerDraft(sessionId) === draft)
           setComposerDraft(sessionId, "");
+        // The files went with the message: drop them unless others were
+        // attached since.
+        const keptNow = getComposerAttachments(sessionId);
+        if (
+          keptNow.length === files.length &&
+          keptNow.every((file, index) => file.id === files[index].id)
+        ) {
+          setComposerAttachments(sessionId, []);
+        }
         return;
       }
       update("");

@@ -4,6 +4,7 @@ import type { Attachment } from "../model/session";
 import type { PersistedRuntime, QueuedMessage } from "../runtime/runtimeTypes";
 import {
   DRAFT_SAVE_MS,
+  RETRY_MS,
   chatStateSaved,
   flushChatState,
   forgetDraft,
@@ -25,6 +26,11 @@ const OLD_KEY = "monocode.sessionRuntime.v1:";
 type DraftRow = { text: string; attachmentsJson: string };
 
 /** A database that answers when told to, so write order can be seen. */
+/** The database refuses a row larger than this, as the real one does. */
+const ROW_LIMIT = 1024 * 1024;
+
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 function fakeBackend() {
   const runtimes = new Map<string, string>();
   const drafts = new Map<string, DraftRow>();
@@ -32,7 +38,13 @@ function fakeBackend() {
   const calls: string[] = [];
   let held: (() => void)[] | undefined;
   let failStore = false;
-  let failNextSet = false;
+  let failWrites = 0;
+  const maybeFail = () => {
+    if (failWrites > 0) {
+      failWrites -= 1;
+      throw new Error("disk full");
+    }
+  };
   const gate = () =>
     held
       ? new Promise<void>((resolve) => {
@@ -51,25 +63,27 @@ function fakeBackend() {
     setRuntime: async (sessionId, stateJson) => {
       calls.push(`setRuntime ${sessionId}`);
       await gate();
-      if (failNextSet) {
-        failNextSet = false;
-        throw new Error("disk full");
-      }
+      maybeFail();
+      if (stateJson.length > ROW_LIMIT) throw new Error("row too large");
       runtimes.set(sessionId, stateJson);
     },
     removeRuntime: async (sessionId) => {
       calls.push(`removeRuntime ${sessionId}`);
       await gate();
+      maybeFail();
       runtimes.delete(sessionId);
     },
     setDraft: async (key, text, attachmentsJson) => {
       calls.push(`setDraft ${key}`);
       await gate();
+      maybeFail();
+      if (attachmentsJson.length > ROW_LIMIT) throw new Error("row too large");
       drafts.set(key, { text, attachmentsJson });
     },
     removeDraft: async (key) => {
       calls.push(`removeDraft ${key}`);
       await gate();
+      maybeFail();
       drafts.delete(key);
     },
     storeAttachment: async (key, name, data) => {
@@ -102,8 +116,9 @@ function fakeBackend() {
     failStore: () => {
       failStore = true;
     },
-    failNextSet: () => {
-      failNextSet = true;
+    /** The next `count` writes or removals fail. */
+    failWrites: (count = 1) => {
+      failWrites = count;
     },
   };
 }
@@ -204,23 +219,25 @@ describe("a chat's runtime state", () => {
     expect(row(db, "s1").queue[0].attachments[0].path).toMatch(/pasted\.png$/);
   });
 
-  it("drops the bytes of a file that already has a path, and never the path", async () => {
+  it("keeps its own copy of a picked picture, and never loses the path", async () => {
     const db = fakeBackend();
     setChatStateBackend(db.backend);
-    saveRuntime(
-      state("s1", {
-        queue: [message("q1", [image("picked", { path: "/Users/me/picked.png", copyFromPath: true })])],
-      }),
-    );
+    const picked = image("picked", { path: "/tmp/monocode-attachments/picked.png", copyFromPath: true });
+    saveRuntime(state("s1", { queue: [message("q1", [picked])] }));
     await chatStateSaved("s1");
     const saved = row(db, "s1").queue[0].attachments[0];
-    expect(saved.path).toBe("/Users/me/picked.png");
+    expect(saved.path).toBe("/tmp/monocode-attachments/picked.png");
     expect(saved).not.toHaveProperty("data");
     expect(saved).not.toHaveProperty("copyFromPath");
-    expect(db.calls.some((call) => call.startsWith("storeAttachment"))).toBe(false);
+    // The first path can be a temporary file: the bytes are in the app's own file too.
+    expect(db.files.get(saved.dataPath!)).toBe("QUJDRA==");
+    // Read back from a row, it is not stored again.
+    saveRuntime(state("s1", { queue: [message("q1", [{ ...saved, data: "QUJDRA==" }])] }));
+    await chatStateSaved("s1");
+    expect(db.calls.filter((call) => call.startsWith("storeAttachment"))).toHaveLength(1);
   });
 
-  it("keeps the picture in the row when its file cannot be written", async () => {
+  it("keeps a small picture in the row when its file cannot be written", async () => {
     const db = fakeBackend();
     db.failStore();
     setChatStateBackend(db.backend);
@@ -228,6 +245,21 @@ describe("a chat's runtime state", () => {
     saveRuntime(state("s1", { queue: [message("q1", [image("pasted")])] }));
     await chatStateSaved("s1");
     expect(row(db, "s1").queue[0].attachments[0].data).toBe("QUJDRA==");
+    expect(spy).toHaveBeenCalled();
+  });
+
+  it("gives up a big picture whose file cannot be written, not the text beside it", async () => {
+    const db = fakeBackend();
+    db.failStore();
+    setChatStateBackend(db.backend);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const big = image("big", { data: "A".repeat(ROW_LIMIT + 4) });
+    saveRuntime(state("s1", { queue: [message("queued text", [big])] }));
+    saveDraft("s1", { text: "typed text", attachments: [big] });
+    await flushChatState();
+    expect(row(db, "s1").queue[0].text).toBe("queued text");
+    expect(row(db, "s1").queue[0].attachments[0]).not.toHaveProperty("data");
+    expect(db.drafts.get("s1")?.text).toBe("typed text");
     expect(spy).toHaveBeenCalled();
   });
 
@@ -263,18 +295,91 @@ describe("a chat's runtime state", () => {
     expect(db.calls.at(-1)).toBe("removeRuntime s1");
   });
 
-  it("keeps saving after a write fails", async () => {
+  it("tries a failed write again, and a re-read does not undo it meanwhile", async () => {
+    vi.useFakeTimers();
     const db = fakeBackend();
     setChatStateBackend(db.backend);
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    db.failNextSet();
+    db.failWrites();
     saveRuntime(state("s1", { phase: "running" }));
     await chatStateSaved("s1");
     expect(spy).toHaveBeenCalled();
+    expect(db.runtimes.has("s1")).toBe(false);
+    // The database has nothing, but this window knows more than it.
+    await refreshSavedChatState("s1");
     expect(savedRuntime("s1")?.phase).toBe("running");
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    await chatStateSaved("s1");
+    expect(row(db, "s1").phase).toBe("running");
+  });
+
+  it("tries a failed removal again: a finished turn does not come back", async () => {
+    vi.useFakeTimers();
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    saveRuntime(state("s1", { phase: "running" }));
+    saveDraft("s1", { text: "sent", attachments: [] });
+    await flushChatState();
+    db.failWrites(2);
+    forgetRuntime("s1");
+    forgetDraft("s1");
+    await chatStateSaved("s1");
+    expect(db.runtimes.has("s1")).toBe(true);
+    expect(db.drafts.has("s1")).toBe(true);
+    await refreshSavedChatState("s1");
+    expect(savedRuntime("s1")).toBeUndefined();
+    expect(savedDraft("s1")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    await chatStateSaved("s1");
+    expect(db.runtimes.has("s1")).toBe(false);
+    expect(db.drafts.has("s1")).toBe(false);
+  });
+
+  it("writes the newest state at once after a failure, without waiting for the retry", async () => {
+    vi.useFakeTimers();
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    db.failWrites();
+    saveRuntime(state("s1", { phase: "running" }));
+    await chatStateSaved("s1");
     saveRuntime(state("s1", { phase: "idle" }));
     await chatStateSaved("s1");
     expect(row(db, "s1").phase).toBe("idle");
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 4);
+    expect(db.calls.filter((call) => call === "setRuntime s1")).toHaveLength(2);
+  });
+
+  it("gives up at once on what the database can never take, so quit is not held up", async () => {
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    saveDraft("not a key/..", { text: "typed", attachments: [] });
+    saveDraft("s1", { text: "x".repeat(2 * 1024 * 1024 + 1), attachments: [] });
+    saveRuntime(state("also not a key!", { phase: "running" }));
+    await expect(flushChatState()).resolves.toBeUndefined();
+    expect(db.calls).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(3);
+    // Still readable in this window, and reported once, not on every key.
+    expect(savedDraft("not a key/..")?.text).toBe("typed");
+    saveDraft("not a key/..", { text: "typed more", attachments: [] });
+    await flushChatState();
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("says so when quitting could not save everything", async () => {
+    vi.useFakeTimers();
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    db.failWrites(2);
+    saveRuntime(state("s1", { phase: "running" }));
+    await chatStateSaved("s1");
+    // Quit tries once more right away, and reports what is still unsaved.
+    await expect(flushChatState()).rejects.toThrow();
+    await expect(flushChatState()).resolves.toBeUndefined();
+    expect(row(db, "s1").phase).toBe("running");
   });
 
   it("waits only for the chat asked about", async () => {
@@ -358,13 +463,35 @@ describe("reading saved state at start", () => {
   it("keeps the browser-store copy when it could not be moved", async () => {
     const db = fakeBackend();
     setChatStateBackend(db.backend);
-    db.failNextSet();
+    vi.useFakeTimers();
+    db.failWrites();
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     localStorage.setItem(`${OLD_KEY}old`, JSON.stringify(state("old", { phase: "failed" })));
     await loadSavedChatState();
     await chatStateSaved();
     expect(localStorage.getItem(`${OLD_KEY}old`)).not.toBeNull();
+    // Opening the chat re-reads it: the state is not in the database yet and must stay.
+    await refreshSavedChatState("old");
+    expect(savedRuntime("old")?.phase).toBe("failed");
+    // The move is tried again, and only then is the old copy removed.
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    await chatStateSaved();
+    expect(row(db, "old").phase).toBe("failed");
+    expect(localStorage.getItem(`${OLD_KEY}old`)).toBeNull();
     spy.mockRestore();
+  });
+
+  it("drops the browser-store copy of a state that is forgotten before it was moved", async () => {
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    db.hold();
+    localStorage.setItem(`${OLD_KEY}old`, JSON.stringify(state("old", { phase: "failed" })));
+    await loadSavedChatState();
+    forgetRuntime("old");
+    expect(localStorage.getItem(`${OLD_KEY}old`)).toBeNull();
+    await db.release();
+    await chatStateSaved();
+    expect(db.runtimes.has("old")).toBe(false);
   });
 
   it("re-reads one chat when a window opens it, unless this window is saving it", async () => {
@@ -389,6 +516,20 @@ describe("reading saved state at start", () => {
     await db.release();
     await refreshed;
     expect(savedRuntime("s2")?.phase).toBe("running");
+  });
+
+  it("does not wait for typing to pause before a chat opens", async () => {
+    vi.useFakeTimers();
+    const db = fakeBackend();
+    db.drafts.set("s1", { text: "older", attachmentsJson: "[]" });
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "failed" })));
+    setChatStateBackend(db.backend);
+    saveDraft("s1", { text: "typing", attachments: [] });
+    await refreshSavedChatState("s1");
+    // No timer ran: the typed text is still waiting, and it won over the older row.
+    expect(db.calls).toEqual([]);
+    expect(savedDraft("s1")?.text).toBe("typing");
+    expect(savedRuntime("s1")?.phase).toBe("failed");
   });
 });
 
@@ -489,6 +630,53 @@ describe("a chat's typed text", () => {
     await flushChatState();
     expect(db.drafts.has("blank")).toBe(false);
     expect(db.drafts.get("real")?.text).toBe("typed first");
+  });
+
+  it("writes the new id before the old one is removed: a crash between loses nothing", async () => {
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    saveDraft("blank", { text: "typed first", attachments: [] });
+    await flushChatState();
+    db.calls.length = 0;
+    db.hold();
+    moveDraft("blank", "real");
+    await tick();
+    expect(db.calls).toEqual(["setDraft real"]);
+    expect(db.drafts.get("blank")?.text).toBe("typed first");
+    await db.release();
+    await chatStateSaved();
+    expect(db.calls).toEqual(["setDraft real", "removeDraft blank"]);
+    expect(db.drafts.has("blank")).toBe(false);
+  });
+
+  it("keeps the old row when the new one could not be written", async () => {
+    vi.useFakeTimers();
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    saveDraft("blank", { text: "typed first", attachments: [] });
+    await flushChatState();
+    db.failWrites();
+    moveDraft("blank", "real");
+    await chatStateSaved();
+    expect(db.drafts.get("blank")?.text).toBe("typed first");
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    await chatStateSaved();
+    expect(db.drafts.get("real")?.text).toBe("typed first");
+    expect(db.drafts.has("blank")).toBe(false);
+  });
+
+  it("moves text that was not saved yet without writing it under the old id", async () => {
+    vi.useFakeTimers();
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    saveDraft("blank", { text: "just typed", attachments: [] });
+    moveDraft("blank", "real");
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS * 2);
+    await flushChatState();
+    expect(db.calls.includes("setDraft blank")).toBe(false);
+    expect(db.drafts.get("real")?.text).toBe("just typed");
+    expect(db.drafts.has("blank")).toBe(false);
   });
 
   it("is back after a restart, pictures by their file", async () => {

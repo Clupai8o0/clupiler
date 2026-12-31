@@ -574,8 +574,13 @@ pub fn session_delete(
     );
     delete_session(&conn, &session_id).map_err(|e| e.to_string())?;
     drop(conn);
-    if let Err(error) = crate::fs::remove_chat_attachments_dir(&app, &session_id) {
-        eprintln!("Chat attachment cleanup will need a retry: {error}");
+    for key in [
+        session_id.clone(),
+        format!("{FLOATING_CHAT_KEY_PREFIX}{session_id}"),
+    ] {
+        if let Err(error) = crate::fs::remove_chat_attachments_dir(&app, &key) {
+            eprintln!("Chat attachment cleanup will need a retry: {error}");
+        }
     }
     if !image_paths.is_empty() {
         if let Err(error) = crate::fs::delete_generated_images_sync(&app, &image_paths) {
@@ -706,9 +711,13 @@ pub fn chat_draft_remove(
 fn chat_state_all_rows(
     conn: &Connection,
 ) -> rusqlite::Result<(ChatStateAll, ChatAttachmentSweep)> {
+    // Only text whose chat is gone ages out (a tab never sent from, a remote
+    // chat). Text in a chat that still exists is the user's until they clear it.
     conn.execute(
-        "DELETE FROM chat_drafts WHERE saved_at < ?1",
-        params![now_millis() - CHAT_DRAFT_TTL_MS],
+        "DELETE FROM chat_drafts WHERE saved_at < ?1
+           AND key NOT IN (SELECT id FROM sessions)
+           AND key NOT IN (SELECT ?2 || id FROM sessions)",
+        params![now_millis() - CHAT_DRAFT_TTL_MS, FLOATING_CHAT_KEY_PREFIX],
     )?;
     let mut runtimes = BTreeMap::new();
     let mut runtime_json = Vec::new();
@@ -852,6 +861,9 @@ fn remove_chat_draft(conn: &Connection, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A Mono's floating chat keeps its typed text under this prefix plus the chat's id.
+pub(crate) const FLOATING_CHAT_KEY_PREFIX: &str = "floating:";
+
 fn sweep_removes_chat_attachment_folder(
     folder_name: &str,
     age: Duration,
@@ -867,7 +879,8 @@ fn sweep_removes_chat_attachment_folder(
     let Some(key) = chat_key_from_folder_name(folder_name) else {
         return false;
     };
-    if session_ids.contains(&key) || draft_keys.contains(&key) || runtime_keys.contains(&key) {
+    let owner = key.strip_prefix(FLOATING_CHAT_KEY_PREFIX).unwrap_or(&key);
+    if session_ids.contains(owner) || draft_keys.contains(&key) || runtime_keys.contains(&key) {
         return false;
     }
     if draft_json.iter().any(|text| text.contains(folder_name))
@@ -2540,7 +2553,11 @@ fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
         "DELETE FROM chat_runtime WHERE session_id = ?1",
         [session_id],
     )?;
-    tx.execute("DELETE FROM chat_drafts WHERE key = ?1", [session_id])?;
+    // The chat's own text, and what was typed to it in the floating chat.
+    tx.execute(
+        "DELETE FROM chat_drafts WHERE key = ?1 OR key = ?2 || ?1",
+        params![session_id, FLOATING_CHAT_KEY_PREFIX],
+    )?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
     tx.commit()
 }
@@ -3753,13 +3770,16 @@ mod tests {
     }
 
     #[test]
-    fn chat_state_all_drops_drafts_older_than_30_days() {
+    fn chat_state_all_drops_old_drafts_only_when_their_chat_is_gone() {
         let store = SessionStore::open_in_memory().unwrap();
         let conn = store.conn.lock().unwrap();
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
         set_chat_draft(&conn, "stale", "old", "[]").unwrap();
         set_chat_draft(&conn, "fresh", "new", "[]").unwrap();
+        set_chat_draft(&conn, "s1", "kept", "[]").unwrap();
+        set_chat_draft(&conn, "floating:s1", "kept too", "[]").unwrap();
         conn.execute(
-            "UPDATE chat_drafts SET saved_at = ?1 WHERE key = 'stale'",
+            "UPDATE chat_drafts SET saved_at = ?1 WHERE key != 'fresh'",
             params![now_millis() - CHAT_DRAFT_TTL_MS - 1],
         )
         .unwrap();
@@ -3767,6 +3787,12 @@ mod tests {
         let (all, _) = chat_state_all_rows(&conn).unwrap();
         assert!(!all.drafts.contains_key("stale"));
         assert_eq!(all.drafts.get("fresh").map(|row| row.text.as_str()), Some("new"));
+        // A chat that still exists keeps its text however old it is.
+        assert_eq!(all.drafts.get("s1").map(|row| row.text.as_str()), Some("kept"));
+        assert_eq!(
+            all.drafts.get("floating:s1").map(|row| row.text.as_str()),
+            Some("kept too")
+        );
         let stale: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM chat_drafts WHERE key = 'stale'",
@@ -3787,8 +3813,15 @@ mod tests {
         set_chat_runtime(&conn, "s2", "r2").unwrap();
         set_chat_draft(&conn, "s1", "d1", "[]").unwrap();
         set_chat_draft(&conn, "s2", "d2", "[]").unwrap();
+        set_chat_draft(&conn, "floating:s1", "f1", "[]").unwrap();
+        set_chat_draft(&conn, "floating:s2", "f2", "[]").unwrap();
 
         delete_session(&conn, "s1").unwrap();
+        assert!(chat_state_rows(&conn, "floating:s1").unwrap().draft.is_none());
+        assert_eq!(
+            chat_state_rows(&conn, "floating:s2").unwrap().draft.unwrap().text,
+            "f2"
+        );
         assert_eq!(
             chat_state_rows(&conn, "s1").unwrap(),
             ChatStateGet {

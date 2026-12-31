@@ -283,19 +283,35 @@ export async function prepareAttachments(
 ): Promise<Attachment[]> {
   return Promise.all(
     files.map(async (file) => {
-      if (file.data || !file.path) return file;
+      if (file.data || !(file.dataPath || file.path)) return file;
       if (!isVisionImage(file.mimeType) || file.size > MAX_EMBED_BYTES) {
         return file;
       }
-      try {
-        const data = await invoke<string>("read_file_base64", {
-          path: file.path,
-        });
-        return { ...file, data };
-      } catch {
-        return file;
+      // The app's own copy first: the original may have moved since.
+      for (const path of [file.dataPath, file.path]) {
+        if (!path) continue;
+        try {
+          const data = await invoke<string>("read_file_base64", { path });
+          return { ...file, data };
+        } catch {
+          // Try the next place.
+        }
       }
+      return file;
     }),
+  );
+}
+
+/**
+ * Whether a file kept with a draft can go back into the composer after
+ * `prepareAttachments`. A picture whose bytes could not be read has nothing
+ * to show or send: its file is gone.
+ */
+export function restorableAttachment(file: Attachment): boolean {
+  return (
+    Boolean(file.data) ||
+    !isVisionImage(file.mimeType) ||
+    file.size > MAX_EMBED_BYTES
   );
 }
 
