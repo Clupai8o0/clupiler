@@ -52,6 +52,7 @@ import {
   type RuntimeMode,
   type WorkspaceMode,
   type ComposerTurnOptions,
+  sessionNeedsInput,
 } from "../model/session";
 import { sessionHasBtwThreads, supportsBtwHarness } from "../model/btw";
 import { BtwSheet, useBtwConversation } from "./BtwSheet";
@@ -88,6 +89,8 @@ import type { LaunchedSessionView } from "../../monos/model/monoSpawnedSessions"
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { ContextMeter } from "./ContextMeter";
 import { JobsStrip } from "./JobsStrip";
+import { ProgressBar } from "../../progress/ui/ProgressBar";
+import { progressVisible } from "../../progress/model/view";
 import { RewindCodeBar } from "./RewindCodeBar";
 import {
   TurnToolsContext,
@@ -247,6 +250,7 @@ export type SessionPaneProps = {
   onUndoRewind?: (sessionId: string, undoId?: string) => Promise<void>;
   /** Slot 3: hide the rewind bar, keeping the files as they are. */
   onDismissRewind?: (sessionId: string) => void;
+  onDismissProgress?: (sessionId: string) => void;
   /** Slot 3: merge the chat's own worktree branch into its target. */
   /** `waitForTurn`: the button may be pressed mid-turn; merge when it ends. */
   onMergeBack?: (
@@ -420,6 +424,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onRewindCode,
   onUndoRewind,
   onDismissRewind,
+  onDismissProgress,
   onMergeBack,
   onAskAgentToFixMerge,
   getChatsToAsk,
@@ -825,6 +830,15 @@ const LocalSessionPane = memo(function LocalSessionPane({
       }
     />
   );
+  const progressBar = progressVisible(session.progress, session.blocks) ? (
+    <ProgressBar
+      progress={session.progress}
+      needsInput={sessionNeedsInput(session)}
+      // A long task is one turn, so the turn alone is not close enough.
+      onJump={(blockId) => void navigateBlock(blockId)}
+      onDismiss={onDismissProgress ? () => onDismissProgress(session.id) : undefined}
+    />
+  ) : null;
   const composer = (
     <Composer
       key={session.id}
@@ -1437,6 +1451,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {jobsStrip}
+                  {progressBar}
                   {!session.inboxAsk && !remoteSession ? (
                     <ReadyCard
                       sessionId={session.id}
@@ -1547,6 +1562,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {suggestionChip}
+                  {progressBar}
                   {composer}
                 </>
               )}

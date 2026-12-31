@@ -32,6 +32,28 @@ it("persists sidebar visibility without making the session ephemeral", () => {
   expect(persistFingerprint(hidden)).not.toBe(persistFingerprint(session));
 });
 
+it("does not save a chat again only because its goals clock runs", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(10_000);
+    const session = newSession("codex", "/tmp");
+    session.progress = {
+      goals: [{ text: "Build", estMs: 300_000, spentMs: 0 }],
+      current: 0,
+      since: 10_000,
+    };
+    const before = persistFingerprint(session);
+    vi.setSystemTime(70_000);
+    expect(persistFingerprint(session)).toBe(before);
+    expect(persistFingerprint({
+      ...session,
+      progress: { ...session.progress!, current: 1 },
+    })).not.toBe(before);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps model run reports out of session saves and fingerprints", () => {
   const session = newSession("codex", "/tmp");
   const reporting: Session = {
@@ -887,6 +909,82 @@ describe("sanitizeSessionForPersist", () => {
       { text: "Four", done: false, group: "g".repeat(79) },
       { text: "Five", done: false },
     ]);
+  });
+
+  it("keeps a session's progress, folding running time and dropping since", () => {
+    const spy = vi.spyOn(Date, "now").mockReturnValue(5_000);
+    try {
+      const progress = {
+        goals: [
+          { text: "One", estMs: 360_000, spentMs: 60_000, blockId: "b1" },
+          { text: "Two", estMs: 120_000, steps: ["Step"], spentMs: 0 },
+        ],
+        current: 0,
+        since: 3_000,
+      };
+      const session = Object.assign(newSession("claude", "/tmp/project"), {
+        progress,
+      });
+      const saved = sanitizeSessionForPersist(session);
+      expect(saved.worktreeMeta?.progress).toEqual({
+        goals: [
+          { text: "One", estMs: 360_000, spentMs: 62_000, blockId: "b1" },
+          { text: "Two", estMs: 120_000, steps: ["Step"], spentMs: 0 },
+        ],
+        current: 0,
+      });
+      const loaded = recordToSession(
+        JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+      );
+      expect(loaded.progress).toEqual(saved.worktreeMeta?.progress);
+      expect(loaded.progress).not.toHaveProperty("since");
+      const bad = recordToSession({
+        ...JSON.parse(JSON.stringify(saved)),
+        worktreeMeta: { progress: { goals: "no", current: 0 } },
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      expect(bad.progress).toBeUndefined();
+      const odd = recordToSession({
+        ...JSON.parse(JSON.stringify(saved)),
+        worktreeMeta: {
+          progress: {
+            goals: [
+              {
+                text: " One ",
+                estMs: 1,
+                spentMs: -5,
+                steps: [" step ", " ", "x".repeat(200)],
+                blockId: "b2",
+              },
+              { text: "", estMs: 60_000, spentMs: 0 },
+              { text: "Two", estMs: 9_999_999_999, spentMs: 20, steps: "bad" },
+            ],
+            current: 1,
+            since: 999,
+            endedAt: 456,
+          },
+        },
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      expect(odd.progress).toEqual({
+        goals: [
+          {
+            text: "One",
+            estMs: 30_000,
+            steps: ["step", "x".repeat(160)],
+            spentMs: 0,
+            blockId: "b2",
+          },
+          { text: "Two", estMs: 36_000_000, spentMs: 20 },
+        ],
+        current: 1,
+        endedAt: 456,
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("drops invalid stored worktree meta and checkpoint ids", () => {

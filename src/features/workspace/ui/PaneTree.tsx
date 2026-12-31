@@ -136,6 +136,7 @@ type Shared = {
   onRewindCode?: SessionPaneProps["onRewindCode"];
   onUndoRewind?: SessionPaneProps["onUndoRewind"];
   onDismissRewind?: SessionPaneProps["onDismissRewind"];
+  onDismissProgress?: SessionPaneProps["onDismissProgress"];
   onMergeBack?: SessionPaneProps["onMergeBack"];
   onAskAgentToFixMerge?: SessionPaneProps["onAskAgentToFixMerge"];
   getChatsToAsk?: SessionPaneProps["getChatsToAsk"];
@@ -276,6 +277,7 @@ function PaneTreeComponent({
   onRewindCode,
   onUndoRewind,
   onDismissRewind,
+  onDismissProgress,
   onMergeBack,
   onAskAgentToFixMerge,
   getChatsToAsk,
@@ -866,6 +868,7 @@ function PaneTreeComponent({
                   onRewindCode={onRewindCode}
                   onUndoRewind={onUndoRewind}
                   onDismissRewind={onDismissRewind}
+                  onDismissProgress={onDismissProgress}
                   onMergeBack={onMergeBack}
                   onAskAgentToFixMerge={onAskAgentToFixMerge}
                   getChatsToAsk={getChatsToAsk}

@@ -9,6 +9,8 @@ import {
 import type { ReadyItem } from "../../projectHome/model/types";
 import { applyChecklistOp, EMPTY_CHECKLIST } from "../../checklist/model/checklist";
 import type { Checklist } from "../../checklist/model/types";
+import { applyProgressOp } from "../../progress/model/progress";
+import type { ProgressOp, SessionProgress } from "../../progress/model/types";
 import {
   __resetTurnStarts,
   handleAgentApp,
@@ -43,6 +45,7 @@ function fixture() {
   source.blocks = [{ id: "u1", role: "user", text: "go" } as Session["blocks"][number]];
   const ready: ReadyItem[] = [];
   let list: Checklist = EMPTY_CHECKLIST;
+  let progress: SessionProgress | undefined;
   const host: AgentAppHost = {
     start: vi.fn(async () => {}),
     sessions: vi.fn(async () => []),
@@ -65,6 +68,15 @@ function fixture() {
     checklist: vi.fn((_id: string, op) => {
       list = applyChecklistOp(list, op, "agent");
       return list;
+    }),
+    progress: vi.fn((_id: string, op: ProgressOp) => {
+      progress = applyProgressOp(
+        progress,
+        op,
+        (host.now?.() ?? new Date()).getTime(),
+        { running: true, blockId: "b1" },
+      );
+      return progress;
     }),
   } as unknown as AgentAppHost;
   return { source, host, ready };
@@ -209,6 +221,80 @@ describe("slot 13: checklist", () => {
         { number: 3, text: "Two", done: false, who: "agent" },
       ],
     });
+  });
+});
+
+describe("progress", () => {
+  it("sets, advances and finishes with numbered minutes and states", async () => {
+    const { source, host } = fixture();
+    host.now = () => new Date(1_000);
+    let result = await handleAgentApp(source, "p1", "progress", {
+      action: "set",
+      goals: [
+        { text: "Survey", minutes: 6, steps: ["Read"] },
+        { text: "Build", minutes: 12.34 },
+      ],
+    }, host);
+    expect(result).toEqual({
+      goals: [
+        { number: 1, text: "Survey", minutes: 6, spentMinutes: 0, state: "current" },
+        { number: 2, text: "Build", minutes: 12.3, spentMinutes: 0, state: "next" },
+      ],
+      finished: false,
+    });
+
+    host.now = () => new Date(181_000);
+    result = await handleAgentApp(source, "p2", "progress", { action: "next" }, host);
+    expect(result).toEqual({
+      goals: [
+        { number: 1, text: "Survey", minutes: 6, spentMinutes: 3, state: "done" },
+        { number: 2, text: "Build", minutes: 12.3, spentMinutes: 0, state: "current" },
+      ],
+      finished: false,
+    });
+
+    result = await handleAgentApp(source, "p3", "progress", { action: "next", to: 3 }, host);
+    expect(result).toMatchObject({
+      goals: [{ state: "done" }, { state: "done" }],
+      finished: true,
+    });
+
+    result = await handleAgentApp(source, "p4", "progress", { action: "clear" }, host);
+    expect(result).toEqual({ goals: [], finished: false });
+  });
+
+  it("rejects bad actions and goal input", async () => {
+    const { source, host } = fixture();
+    await expect(
+      handleAgentApp(source, "p1", "progress", { action: "explode" }, host),
+    ).rejects.toThrow(/action/);
+    await expect(
+      handleAgentApp(source, "p2", "progress", {
+        action: "set",
+        goals: [{ text: "Only", minutes: 1 }],
+      }, host),
+    ).rejects.toThrow(/2 to 12/);
+    await expect(
+      handleAgentApp(source, "p3", "progress", {
+        action: "set",
+        goals: [
+          { text: "One", minutes: 1 },
+          { text: "Two", minutes: "soon" },
+        ],
+      }, host),
+    ).rejects.toThrow(/minutes/);
+  });
+
+  it("is not available without a host method or for MCP sources", async () => {
+    const { source, host } = fixture();
+    const mcp = { ...source, id: "mcp-claude" } as Session;
+    await expect(
+      handleAgentApp(mcp, "p1", "progress", { action: "clear" }, host),
+    ).rejects.toThrow(/not available/);
+    delete host.progress;
+    await expect(
+      handleAgentApp(source, "p2", "progress", { action: "clear" }, host),
+    ).rejects.toThrow(/not available/);
   });
 });
 

@@ -1,0 +1,206 @@
+{
+  "name": "progress-bar",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=progress json='{\"action\":\"set\",\"goals\":[{\"text\":\"Read the code\",\"minutes\":2,\"steps\":[\"Find the chat box\",\"Find the clock\"]},{\"text\":\"Build the bar\",\"minutes\":6,\"steps\":[\"Draw it\",\"Wire it\"]},{\"text\":\"Check it in the app\",\"minutes\":4}]}']] set goals"
+    },
+    {
+      "do": "measure",
+      "name": "goals-to-bar",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "selector": "[data-progress-bar]",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "selector": "[data-goal=\"3\"]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "in": "[data-progress-title]",
+      "text": "Read the code"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "snapshot",
+      "name": "01-three-goals"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:tool secs=12]] keep working"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 15000,
+      "in": "[data-progress-finish]",
+      "text": "Done about"
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-clock-running"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 30000,
+      "in": "[data-progress-title]",
+      "text": "Paused"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-paused-after-the-turn"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=progress json='{\"action\":\"next\"}']] next goal"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 20000,
+      "selector": "[data-goal=\"2\"][data-goal-state=\"current\"]"
+    },
+    {
+      "do": "click",
+      "selector": "[data-progress-bar] [aria-expanded]"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 5000,
+      "in": "[data-goal-row=\"3\"]",
+      "text": "Check it in the app"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "snapshot",
+      "name": "04-every-goal"
+    },
+    {
+      "do": "click",
+      "selector": "[data-goal-row=\"1\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "snapshot",
+      "name": "05-jumped-to-goal-one"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=progress json='{\"action\":\"update\",\"goals\":[{\"text\":\"Build the bar\",\"minutes\":3},{\"text\":\"Ship it\",\"minutes\":1}]}']] new plan"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 20000,
+      "selector": "[data-goal=\"3\"][aria-label*=\"Ship it\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "06-plan-changed"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=progress json='{\"action\":\"next\"}']] next"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 20000,
+      "selector": "[data-goal=\"3\"][data-goal-state=\"current\"]"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=progress json='{\"action\":\"next\"}']] finish"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "timeout": 20000,
+      "in": "[data-progress-title]",
+      "text": "All 3 goals"
+    },
+    {
+      "do": "snapshot",
+      "name": "07-finished"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
