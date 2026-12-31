@@ -6,6 +6,7 @@ import { acquireHarnessBridge, configureChildBackend, killChild, spawnChild } fr
 import { buildFreshHandoffBrief, carriedFollowUps, handoffOffer, handoffStillValid } from "../model/freshHandoff";
 import { userPaused } from "../model/queueHolds";
 import { STOP_KILL_AFTER_MS } from "./runtimeTypes";
+import { loadSavedChatState, savedRuntime, setChatStateBackend } from "../data/chatStateStore";
 import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
 import {
@@ -16,6 +17,7 @@ import {
   loadRuntimeState,
   owningRuntime,
   projectRuntime,
+  removeRuntimeState,
   resetRuntimes,
   retryOptions,
   runtimeAbilities,
@@ -330,16 +332,40 @@ describe("saved state", () => {
     expect(loaded?.queue[0].attachments[0]).not.toHaveProperty("copyFromPath");
   });
 
-  it("ignores state saved for another session or broken JSON", () => {
-    localStorage.setItem(
-      "monocode.sessionRuntime.v1:s2",
-      JSON.stringify({ sessionId: "other", queue: [] }),
-    );
+  it("is kept by the chat state store, not the browser store", () => {
+    saveRuntimeState({ sessionId: "s2", phase: "running", queue: [], queuePaused: false });
+    expect(localStorage.getItem("monocode.sessionRuntime.v1:s2")).toBeNull();
+    expect(savedRuntime("s2")?.phase).toBe("running");
+    removeRuntimeState("s2");
+    expect(savedRuntime("s2")).toBeUndefined();
     expect(loadRuntimeState("s2")).toBeUndefined();
-    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    localStorage.setItem("monocode.sessionRuntime.v1:s3", "{");
-    expect(loadRuntimeState("s3")).toBeUndefined();
-    spy.mockRestore();
+  });
+
+  it("is restored from the database after a restart", async () => {
+    const session = codexSession();
+    const rows = {
+      [session.id]: JSON.stringify({
+        sessionId: session.id,
+        phase: "running",
+        turn: { seq: 1, request: message("t1"), startedAt: 1 },
+        queue: [message("q1")],
+        queuePaused: false,
+      }),
+    };
+    setChatStateBackend({
+      loadAll: async () => ({ runtimes: rows, drafts: {} }),
+      loadOne: async () => ({}),
+      setRuntime: async () => undefined,
+      removeRuntime: async () => undefined,
+      setDraft: async () => undefined,
+      removeDraft: async () => undefined,
+      storeAttachment: async () => "/file",
+    });
+    await loadSavedChatState();
+    const { value } = hooks();
+    const snapshot = ensureRuntime(session, () => value).snapshot();
+    expect(snapshot.phase).toBe("interrupted");
+    expect(snapshot.queue.map((m) => m.id)).toEqual(["q1"]);
   });
 });
 
