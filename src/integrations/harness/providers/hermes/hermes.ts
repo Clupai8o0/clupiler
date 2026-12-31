@@ -48,6 +48,7 @@ type Live = {
   modeId: string;
   muteUpdates: boolean;
   cancelled: boolean;
+  exited: boolean;
   runtimeMode: RuntimeMode;
   planning: boolean;
   onEvent: (event: HarnessEvent) => void;
@@ -71,18 +72,41 @@ const CLIENT_CAPABILITIES = {
 
 const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
-const cancelledThreads = new Set<string>();
+
+type Start = {
+  stopped: boolean;
+  cancelled: boolean;
+  spawned: boolean;
+  acp?: AcpClient;
+};
+
+const startingByThread = new Map<string, Start>();
+
+function beginStart(sessionId: string): Start {
+  const start: Start = { stopped: false, cancelled: false, spawned: false };
+  startingByThread.set(sessionId, start);
+  return start;
+}
+
+function endStart(sessionId: string, start: Start): void {
+  if (startingByThread.get(sessionId) === start) {
+    startingByThread.delete(sessionId);
+  }
+}
 
 /** Live Hermes Agent adapter. Spawns `hermes acp` over standard ACP. */
 export async function sendHermesTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await ensureLive(input, start);
   } catch (error) {
-    cancelledThreads.delete(input.sessionId);
+    endStart(input.sessionId, start);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  endStart(input.sessionId, start);
+  if (start.cancelled || start.stopped || !live) return;
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
@@ -142,7 +166,8 @@ export function respondHermesApproval(
 export async function cancelHermesTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    const start = startingByThread.get(sessionId);
+    if (start) start.cancelled = true;
     return;
   }
   live.cancelled = true;
@@ -156,7 +181,15 @@ export async function cancelHermesTurn(sessionId: string): Promise<void> {
 }
 
 export async function stopHermesSession(sessionId: string): Promise<void> {
-  cancelledThreads.delete(sessionId);
+  const start = startingByThread.get(sessionId);
+  if (start) {
+    start.stopped = true;
+    start.acp?.close(new Error("Hermes start stopped"));
+  }
+  await teardownHermesSession(sessionId, start);
+}
+
+async function teardownHermesSession(sessionId: string, start?: Start): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -166,6 +199,7 @@ export async function stopHermesSession(sessionId: string): Promise<void> {
     resolveApprovals(live);
   }
   live?.acp.close();
+  if (start?.acp && !start.spawned) return;
   unwatchChild(sessionId);
   await killChild(sessionId).catch(() => undefined);
 }
@@ -185,7 +219,8 @@ export function bindHermesSession(
   resumeByThread.set(threadId, { acpSessionId: sessionId, cwd });
 }
 
-async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+async function ensureLive(input: HarnessSessionInput, start: Start): Promise<Live | null> {
+  const stopped = () => start.stopped;
   const existing = liveByThread.get(input.sessionId);
   if (existing && existing.cwd === input.cwd) {
     existing.onEvent = input.onEvent;
@@ -195,7 +230,8 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   }
   if (existing) {
     resumeByThread.delete(input.sessionId);
-    await stopHermesSession(input.sessionId);
+    await teardownHermesSession(input.sessionId);
+    if (stopped()) return null;
   }
 
   const resume = resumeByThread.get(input.sessionId);
@@ -204,8 +240,17 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     resumeByThread.delete(input.sessionId);
 
   const { path } = await resolveHermesBinary();
+  if (stopped()) return null;
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
+  const abortStart = async (): Promise<null> => {
+    acp.close(new Error("Hermes start stopped"));
+    if (startingByThread.get(input.sessionId) === start) {
+      unwatchChild(input.sessionId);
+      await killChild(input.sessionId).catch(() => undefined);
+    }
+    return null;
+  };
   const liveRef: { current: Live | null } = { current: null };
   const muteGate = { current: false };
 
@@ -238,8 +283,8 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     (code) => {
       const live = liveRef.current;
       if (live) {
-        live.cancelled = true;
         live.background.clear();
+        live.exited = true;
       }
       acp.close(new Error("Hermes Agent exited"));
       liveByThread.delete(input.sessionId);
@@ -257,14 +302,20 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     },
   );
 
-  await spawnChild(
-    input.sessionId,
-    path,
-    ["acp"],
-    input.cwd,
-    undefined,
-    "hermes",
-  );
+  start.acp = acp;
+  try {
+    await spawnChild(
+      input.sessionId,
+      path,
+      ["acp"],
+      input.cwd,
+      undefined,
+      "hermes",
+    );
+  } finally {
+    start.spawned = true;
+  }
+  if (stopped()) return abortStart();
 
   try {
     try {
@@ -280,6 +331,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     } catch (error) {
       throw hermesStartupError(error);
     }
+    if (stopped()) return abortStart();
 
     let setup: unknown;
     let acpSessionId: string | undefined;
@@ -300,6 +352,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       } finally {
         muteGate.current = false;
       }
+      if (stopped()) return abortStart();
     }
 
     if (!acpSessionId) {
@@ -316,6 +369,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     }
     if (!acpSessionId)
       throw new Error("Hermes Agent did not return a session id");
+    if (stopped()) return abortStart();
 
     const live: Live = {
       subagents: new AcpSubagents(),
@@ -327,6 +381,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       modeId: "",
       muteUpdates: didLoad,
       cancelled: false,
+      exited: false,
       runtimeMode: input.runtimeMode,
       planning: input.intent === "plan",
       onEvent: input.onEvent,
@@ -344,7 +399,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     return live;
   } catch (error) {
     acp.close(error instanceof Error ? error : new Error(String(error)));
-    await stopHermesSession(input.sessionId);
+    if (startingByThread.get(input.sessionId) === start) {
+      await teardownHermesSession(input.sessionId);
+    }
+    if (stopped()) return null;
     throw error;
   }
 }
@@ -384,6 +442,8 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     if (blocks.length === 0) return;
     let accepted = false;
     for (;;) {
+      if (live.cancelled) return;
+      if (live.exited) throw new Error("Hermes Agent exited");
       const pending = live.acp.request(
         "session/prompt",
         { sessionId: live.acpSessionId, prompt: blocks },
@@ -394,13 +454,16 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
       }
       await pending;
       if (live.cancelled) return;
+      if (live.exited) throw new Error("Hermes Agent exited");
       // Close this assistant bubble without ending Clupiler's busy turn. A
       // background handoff opens a fresh assistant bubble after it arrives.
       live.onEvent({ type: "message.completed" });
       live.onEvent({ type: "reasoning.completed" });
 
       const finished = await waitForBackground(live);
-      if (live.cancelled || finished.length === 0) return;
+      if (live.cancelled) return;
+      if (live.exited) throw new Error("Hermes Agent exited");
+      if (finished.length === 0) return;
       settleBackgroundRows(live, finished);
       blocks = hermesPromptBlocks(await backgroundHandoff(finished));
     }
@@ -436,7 +499,7 @@ function handleNotification(live: Live, method: string, params: unknown): void {
 async function waitForBackground(
   live: Live,
 ): Promise<HermesBackgroundDispatch[]> {
-  while (!live.cancelled && live.background.size > 0) {
+  while (!live.cancelled && !live.exited && live.background.size > 0) {
     const entries = [...live.background.values()];
     const states = await Promise.all(
       entries.map(async (entry) => ({

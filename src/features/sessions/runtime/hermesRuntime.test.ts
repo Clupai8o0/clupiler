@@ -117,7 +117,7 @@ describe("Hermes runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "start",
-        message: "Hermes couldn't start: no binary",
+        message: "Hermes Agent couldn't start: no binary",
       });
     }
     // Crash after acceptance.
@@ -131,7 +131,7 @@ describe("Hermes runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "crash",
-        message: "Hermes stopped unexpectedly: child died",
+        message: "Hermes Agent stopped unexpectedly: child died",
       });
     }
     // Usage limit reported as a plain error (Hermes emits no usage.limited).
@@ -145,7 +145,7 @@ describe("Hermes runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "limit",
-        message: "Hermes hit its usage limit.",
+        message: "Hermes Agent hit its usage limit.",
       });
       expect(runtimeNotice(runtime.snapshot())?.text).toContain("Hermes");
     }

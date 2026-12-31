@@ -116,7 +116,7 @@ describe("fx runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "start",
-        message: "fx Build couldn't start: no binary",
+        message: "fx couldn't start: no binary",
       });
     }
     // Crash after acceptance.
@@ -130,7 +130,7 @@ describe("fx runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "crash",
-        message: "fx Build stopped unexpectedly: child died",
+        message: "fx stopped unexpectedly: child died",
       });
     }
     // A usage limit comes as a plain error (fx has no limit event).
@@ -144,7 +144,7 @@ describe("fx runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "limit",
-        message: "fx Build hit its usage limit.",
+        message: "fx hit its usage limit.",
       });
       expect(runtimeNotice(runtime.snapshot())?.text).toContain("fx");
     }

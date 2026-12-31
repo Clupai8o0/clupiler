@@ -116,7 +116,7 @@ describe("DeepSeek runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "start",
-        message: "DeepSeek Build couldn't start: no binary",
+        message: "DeepSeek couldn't start: no binary",
       });
     }
     // Crash after acceptance.
@@ -130,7 +130,7 @@ describe("DeepSeek runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "crash",
-        message: "DeepSeek Build stopped unexpectedly: child died",
+        message: "DeepSeek stopped unexpectedly: child died",
       });
     }
     // A usage limit comes as a plain error (DeepSeek has no limit event).
@@ -144,7 +144,7 @@ describe("DeepSeek runtime glue", () => {
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
       expect(runtime.snapshot().failure).toMatchObject({
         kind: "limit",
-        message: "DeepSeek Build hit its usage limit.",
+        message: "DeepSeek hit its usage limit.",
       });
       expect(runtimeNotice(runtime.snapshot())?.text).toContain("DeepSeek");
     }

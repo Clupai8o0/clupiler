@@ -89,21 +89,44 @@ const CLIENT_CAPABILITIES = {
 
 const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
-const cancelledThreads = new Set<string>();
+
+type Start = {
+  stopped: boolean;
+  cancelled: boolean;
+  spawned: boolean;
+  acp?: AcpClient;
+};
+
+const startingByThread = new Map<string, Start>();
+
+function beginStart(sessionId: string): Start {
+  const start: Start = { stopped: false, cancelled: false, spawned: false };
+  startingByThread.set(sessionId, start);
+  return start;
+}
+
+function endStart(sessionId: string, start: Start): void {
+  if (startingByThread.get(sessionId) === start) {
+    startingByThread.delete(sessionId);
+  }
+}
 
 /**
  * Live fx adapter. Spawns `fx acp` and talks Agent Client Protocol.
  * Image/audio prompt blocks are not supported; the composer hides attachments.
  */
 export async function sendFxTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await ensureLive(input, start);
   } catch (error) {
-    cancelledThreads.delete(input.sessionId);
+    endStart(input.sessionId, start);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  endStart(input.sessionId, start);
+  if (start.cancelled || start.stopped || !live) return;
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
@@ -155,7 +178,8 @@ export function respondFxApproval(
 export async function cancelFxTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    const start = startingByThread.get(sessionId);
+    if (start) start.cancelled = true;
     return;
   }
   live.cancelled = true;
@@ -167,11 +191,20 @@ export async function cancelFxTurn(sessionId: string): Promise<void> {
 }
 
 export async function stopFxSession(sessionId: string): Promise<void> {
-  cancelledThreads.delete(sessionId);
+  const start = startingByThread.get(sessionId);
+  if (start) {
+    start.stopped = true;
+    start.acp?.close(new Error("fx start stopped"));
+  }
+  await teardownFxSession(sessionId, start);
+}
+
+async function teardownFxSession(sessionId: string, start?: Start): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) live.muteUpdates = true;
   live?.acp.close();
+  if (start?.acp && !start.spawned) return;
   unwatchChild(sessionId);
   await killChild(sessionId).catch(() => undefined);
 }
@@ -191,7 +224,8 @@ export function bindFxSession(
   resumeByThread.set(threadId, { acpSessionId: sessionId, cwd });
 }
 
-async function ensureLive(input: SendTurnInput): Promise<Live> {
+async function ensureLive(input: SendTurnInput, start: Start): Promise<Live | null> {
+  const stopped = () => start.stopped;
   const existing = liveByThread.get(input.sessionId);
   if (existing && existing.cwd === input.cwd) {
     existing.onEvent = input.onEvent;
@@ -200,7 +234,8 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
   }
   if (existing) {
     resumeByThread.delete(input.sessionId);
-    await stopFxSession(input.sessionId);
+    await teardownFxSession(input.sessionId);
+    if (stopped()) return null;
   }
 
   const resume = resumeByThread.get(input.sessionId);
@@ -210,8 +245,17 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
   }
 
   const { path } = await resolveFxBinary();
+  if (stopped()) return null;
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
+  const abortStart = async (): Promise<null> => {
+    acp.close(new Error("fx start stopped"));
+    if (startingByThread.get(input.sessionId) === start) {
+      unwatchChild(input.sessionId);
+      await killChild(input.sessionId).catch(() => undefined);
+    }
+    return null;
+  };
   const liveRef: { current: Live | null } = { current: null };
   const muteGate = { current: false };
 
@@ -260,14 +304,20 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
     },
   );
 
-  await spawnChild(
-    input.sessionId,
-    path,
-    fxSpawnArgs(input.model),
-    input.cwd,
-    undefined,
-    "fx",
-  );
+  start.acp = acp;
+  try {
+    await spawnChild(
+      input.sessionId,
+      path,
+      fxSpawnArgs(input.model),
+      input.cwd,
+      undefined,
+      "fx",
+    );
+  } finally {
+    start.spawned = true;
+  }
+  if (stopped()) return abortStart();
 
   try {
     try {
@@ -283,6 +333,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
     } catch (error) {
       throw fxStartupError(error);
     }
+    if (stopped()) return abortStart();
 
     let setup: SessionSetupResult | undefined;
     let acpSessionId: string | undefined;
@@ -319,6 +370,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
           muteGate.current = false;
         }
       }
+      if (stopped()) return abortStart();
     }
 
     if (!acpSessionId) {
@@ -330,6 +382,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
       acpSessionId = sessionIdFromResult(setup);
     }
     if (!acpSessionId) throw new Error("fx did not return a session id");
+    if (stopped()) return abortStart();
 
     const configOptions = readConfigOptions(setup?.configOptions);
     const live: Live = {
@@ -360,7 +413,10 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
     return live;
   } catch (error) {
     acp.close(error instanceof Error ? error : new Error(String(error)));
-    await stopFxSession(input.sessionId);
+    if (startingByThread.get(input.sessionId) === start) {
+      await teardownFxSession(input.sessionId);
+    }
+    if (stopped()) return null;
     throw error;
   }
 }
@@ -447,13 +503,15 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
   try {
     const blocks = fxPromptBlocks(input.text);
     if (blocks.length === 0) return;
-    await live.acp.request(
+    const pending = live.acp.request(
       "session/prompt",
       {
         sessionId: live.acpSessionId,
         prompt: blocks,
       },
     );
+    input.onAccepted?.();
+    await pending;
     if (live.cancelled) return;
     live.onEvent({ type: "message.completed" });
     live.onEvent({ type: "reasoning.completed" });

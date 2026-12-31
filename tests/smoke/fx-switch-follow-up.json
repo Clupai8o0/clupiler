@@ -1,0 +1,204 @@
+{
+  "name": "fx-switch-follow-up",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\", \"fx\": \"{{repo}}/tests/fake-agent/bin/fx\"}",
+      "monocode.modelCatalog.v1": "{\"fx\": {\"at\": 0, \"models\": [{\"id\": \"fx:fake/fake-model\", \"harness\": \"fx\", \"name\": \"Fake fx\", \"nativeId\": \"fake/fake-model\"}]}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "before the switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: before the switch",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-keyshortcuts$=\".\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Model"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "click",
+      "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"fx\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "Fake fx"
+    },
+    {
+      "do": "waitFor",
+      "text": "Fake fx",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-pick-fx"
+    },
+    {
+      "do": "click",
+      "text": "Fake fx"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"fx\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=8]] first-after-switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "first-after-switch",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"follow-up-ran\"]] after-switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "after-switch",
+      "timeout": 3000
+    },
+    {
+      "do": "expect",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "follow-up-ran",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-queued-behind-first-turn"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "follow-up-ran",
+      "timeout": 60000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-message-queue]",
+      "timeout": 10000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"third-ran\"]] third"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "third-ran",
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-follow-up-sent-after"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

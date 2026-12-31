@@ -71,18 +71,41 @@ const CLIENT_CAPABILITIES = {
 
 const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
-const cancelledThreads = new Set<string>();
+
+type Start = {
+  stopped: boolean;
+  cancelled: boolean;
+  spawned: boolean;
+  acp?: AcpClient;
+};
+
+const startingByThread = new Map<string, Start>();
+
+function beginStart(sessionId: string): Start {
+  const start: Start = { stopped: false, cancelled: false, spawned: false };
+  startingByThread.set(sessionId, start);
+  return start;
+}
+
+function endStart(sessionId: string, start: Start): void {
+  if (startingByThread.get(sessionId) === start) {
+    startingByThread.delete(sessionId);
+  }
+}
 
 /** Live DeepSeek Harness adapter. Spawns `dsh --profile acp` over standard ACP. */
 export async function sendDeepSeekTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await ensureLive(input, start);
   } catch (error) {
-    cancelledThreads.delete(input.sessionId);
+    endStart(input.sessionId, start);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  endStart(input.sessionId, start);
+  if (start.cancelled || start.stopped || !live) return;
 
   live.turns = live.turns
     .catch(() => undefined)
@@ -133,7 +156,8 @@ export function respondDeepSeekApproval(
 export async function cancelDeepSeekTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    const start = startingByThread.get(sessionId);
+    if (start) start.cancelled = true;
     return;
   }
   live.cancelled = true;
@@ -155,7 +179,15 @@ export async function cancelDeepSeekTurn(sessionId: string): Promise<void> {
 }
 
 export async function stopDeepSeekSession(sessionId: string): Promise<void> {
-  cancelledThreads.delete(sessionId);
+  const start = startingByThread.get(sessionId);
+  if (start) {
+    start.stopped = true;
+    start.acp?.close(new Error("DeepSeek start stopped"));
+  }
+  await teardownDeepSeekSession(sessionId, start);
+}
+
+async function teardownDeepSeekSession(sessionId: string, start?: Start): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -163,6 +195,7 @@ export async function stopDeepSeekSession(sessionId: string): Promise<void> {
     resolveApprovals(live);
   }
   live?.acp.close();
+  if (start?.acp && !start.spawned) return;
   unwatchChild(sessionId);
   await killChild(sessionId).catch(() => undefined);
 }
@@ -182,12 +215,14 @@ export function bindDeepSeekSession(
   resumeByThread.set(threadId, { acpSessionId: sessionId, cwd });
 }
 
-async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+async function ensureLive(input: HarnessSessionInput, start: Start): Promise<Live | null> {
+  const stopped = () => start.stopped;
   const existing = liveByThread.get(input.sessionId);
   if (existing && existing.cwd === input.cwd) return existing;
   if (existing) {
     resumeByThread.delete(input.sessionId);
-    await stopDeepSeekSession(input.sessionId);
+    await teardownDeepSeekSession(input.sessionId);
+    if (stopped()) return null;
   }
 
   const resume = resumeByThread.get(input.sessionId);
@@ -196,8 +231,17 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     resumeByThread.delete(input.sessionId);
 
   const { path } = await resolveDeepSeekBinary();
+  if (stopped()) return null;
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
+  const abortStart = async (): Promise<null> => {
+    acp.close(new Error("DeepSeek start stopped"));
+    if (startingByThread.get(input.sessionId) === start) {
+      unwatchChild(input.sessionId);
+      await killChild(input.sessionId).catch(() => undefined);
+    }
+    return null;
+  };
   const liveRef: { current: Live | null } = { current: null };
 
   handlers.onNotification = (method, params) => {
@@ -229,8 +273,6 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     input.sessionId,
     (line) => acp.pushLine(line),
     (code) => {
-      const live = liveRef.current;
-      if (live) live.cancelled = true;
       acp.close(new Error("DeepSeek Harness exited"));
       liveByThread.delete(input.sessionId);
       emit({ type: "session.ended", code });
@@ -240,14 +282,20 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     },
   );
 
-  await spawnChild(
-    input.sessionId,
-    path,
-    DEEPSEEK_ACP_ARGS,
-    input.cwd,
-    undefined,
-    "deepseek",
-  );
+  start.acp = acp;
+  try {
+    await spawnChild(
+      input.sessionId,
+      path,
+      DEEPSEEK_ACP_ARGS,
+      input.cwd,
+      undefined,
+      "deepseek",
+    );
+  } finally {
+    start.spawned = true;
+  }
+  if (stopped()) return abortStart();
 
   try {
     try {
@@ -263,6 +311,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     } catch (error) {
       throw deepseekStartupError(error);
     }
+    if (stopped()) return abortStart();
 
     let setup: unknown;
     let acpSessionId: string | undefined;
@@ -283,6 +332,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
         setup = undefined;
         acpSessionId = undefined;
       }
+      if (stopped()) return abortStart();
     }
 
     if (!acpSessionId) {
@@ -299,6 +349,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     }
     if (!acpSessionId)
       throw new Error("DeepSeek Harness did not return a session id");
+    if (stopped()) return abortStart();
 
     const live: Live = {
       subagents: new AcpSubagents(),
@@ -326,7 +377,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     return live;
   } catch (error) {
     acp.close(error instanceof Error ? error : new Error(String(error)));
-    await stopDeepSeekSession(input.sessionId);
+    if (startingByThread.get(input.sessionId) === start) {
+      await teardownDeepSeekSession(input.sessionId);
+    }
+    if (stopped()) return null;
     throw error;
   }
 }
