@@ -2015,6 +2015,7 @@ export function Composer({
   return (
     <div
       data-composer
+      data-composer-attachments={attachments.length > 0 || undefined}
       className={`relative shrink-0 ${shell || compact ? "" : "p-1.5 pt-0"}`}
       onMouseDown={disabled ? undefined : onFocus}
       onKeyDownCapture={disabled ? undefined : onComposerKeyDown}

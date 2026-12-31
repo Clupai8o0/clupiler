@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
-  getHarnessAvailabilitySnapshot, hasProbedHarnessAvailability, isHarnessAvailable,
+  getHarnessAvailabilitySnapshot, isHarnessAvailable,
   probeHarnessAvailability, subscribeHarnessAvailability,
 } from "../../../integrations/harness/core/availability";
 import { isLiveHarness } from "../../../integrations/harness/core/registry";
@@ -40,7 +40,7 @@ export function useSetupAgents(cwd: string, sessionId: string, selected: Harness
   const [, changed] = useReducer((n: number) => n + 1, 0);
   useEffect(() => subscribeProviderAccounts(changed), []);
 
-  const [checking, setChecking] = useState(() => !hasProbedHarnessAvailability());
+  const [checking, setChecking] = useState(true);
   const [failed, setFailed] = useState(false);
   const loginFor = useCallback((harness: HarnessId) => {
     const pinned = selected === harness ? accountId : undefined;

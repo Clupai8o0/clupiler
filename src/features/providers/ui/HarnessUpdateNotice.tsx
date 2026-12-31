@@ -174,6 +174,7 @@ export function HarnessUpdateNotice({
     <section
       ref={panelRef}
       aria-label="Harness updates"
+      data-waits-for-setup=""
       role="status"
       style={{ zIndex: LAYER.toast, bottom: bottomOffset }}
       className="fixed right-3 isolate w-[min(340px,calc(100vw-24px))] overflow-hidden rounded-xl border border-content/10 text-content shadow-xl"

@@ -11,6 +11,7 @@ export const LAYER = {
   popover: 80,
   /** A flyout hung off an open popover. */
   submenu: 81,
+  setup: 85,
   /** Modal dialogs and the command palette. */
   dialog: 90,
   /** Menus opened from controls inside a modal dialog. */

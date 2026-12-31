@@ -48,6 +48,7 @@ export function NewLayoutNotice({
     <section
       ref={panelRef}
       aria-label="Try the Focused layout"
+      data-waits-for-setup=""
       role="status"
       style={{ zIndex: LAYER.toast, top: topOffset }}
       className="fixed right-3 isolate w-[min(340px,calc(100vw-24px))] overflow-hidden rounded-xl border border-content/10 text-content shadow-xl"
