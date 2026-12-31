@@ -85,8 +85,8 @@
     },
     {
       "do": "waitFor",
-      "text": "DeepSeek V4 Flash",
-      "timeout": 20000
+      "timeout": 20000,
+      "selector": "[role=\"option\"][data-continue-in=\"deepseek\"]"
     },
     {
       "do": "snapshot",
@@ -94,7 +94,7 @@
     },
     {
       "do": "click",
-      "text": "DeepSeek V4 Flash"
+      "selector": "[role=\"option\"][data-continue-in=\"deepseek\"]"
     },
     {
       "do": "wait",
