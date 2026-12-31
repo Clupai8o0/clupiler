@@ -659,7 +659,11 @@ function SessionChip({
   const authRequired = Boolean(
     session.authRequired && loginState !== "complete",
   );
-  const canLogin = authRequired && supportsHarnessLogin(session.harness);
+  // Signing in here would not sign the other computer in.
+  const canLogin =
+    authRequired &&
+    !session.elsewhere &&
+    supportsHarnessLogin(session.harness);
 
   useEffect(() => {
     if (!session.authRequired && loginState === "complete") {

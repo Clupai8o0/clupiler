@@ -163,6 +163,23 @@ describe("UsageFooter terminal control", () => {
     },
   );
 
+  it("offers a sign-in only for a chat on this computer", () => {
+    const footer = (elsewhere: boolean) =>
+      renderToStaticMarkup(
+        createElement(UsageFooter, {
+          providers: [],
+          session: {
+            id: "far-2",
+            harness: "grok",
+            authRequired: true,
+            elsewhere,
+          },
+        }),
+      );
+    expect(footer(false)).toMatch(/sign in/i);
+    expect(footer(true)).not.toMatch(/sign in/i);
+  });
+
   it("prefers creating a terminal when no project terminal is active", () => {
     const onNewTerminal = vi.fn();
     const onToggleProjectTerminal = vi.fn();
