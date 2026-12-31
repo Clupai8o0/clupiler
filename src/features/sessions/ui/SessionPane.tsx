@@ -52,6 +52,7 @@ import {
   type RuntimeMode,
   type WorkspaceMode,
   type ComposerTurnOptions,
+  sessionNeedsInput,
 } from "../model/session";
 import { sessionHasBtwThreads, supportsBtwHarness } from "../model/btw";
 import { BtwSheet, useBtwConversation } from "./BtwSheet";
@@ -88,6 +89,8 @@ import type { LaunchedSessionView } from "../../monos/model/monoSpawnedSessions"
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { ContextMeter } from "./ContextMeter";
 import { JobsStrip } from "./JobsStrip";
+import { ProgressBar } from "../../progress/ui/ProgressBar";
+import { progressVisible } from "../../progress/model/view";
 import { RewindCodeBar } from "./RewindCodeBar";
 import {
   TurnToolsContext,
@@ -825,6 +828,14 @@ const LocalSessionPane = memo(function LocalSessionPane({
       }
     />
   );
+  const progressBar = progressVisible(session.progress, session.blocks) ? (
+    <ProgressBar
+      progress={session.progress}
+      needsInput={sessionNeedsInput(session)}
+      // A long task is one turn, so the turn alone is not close enough.
+      onJump={(blockId) => void navigateBlock(blockId)}
+    />
+  ) : null;
   const composer = (
     <Composer
       key={session.id}
@@ -1437,6 +1448,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {jobsStrip}
+                  {progressBar}
                   {!session.inboxAsk && !remoteSession ? (
                     <ReadyCard
                       sessionId={session.id}
@@ -1547,6 +1559,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {suggestionChip}
+                  {progressBar}
                   {composer}
                 </>
               )}
