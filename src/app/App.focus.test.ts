@@ -81,10 +81,14 @@ async function reportRun(sessionId: string, action = "start") {
 }
 
 it("refuses an idle window's phone send when project sync fails", async () => {
-  // An agent still on the window's own path: the runtime's agents take the row first and fail the turn instead.
+  // A chat still on the window's own path (remote chats and Monos): the runtime's chats take the row
+  // first and fail the turn instead. Every agent's local chat is on the runtime, so the gate is held shut.
   const chat = newSession("pi", "/tmp/project");
   chat.queuedMessages = [{ id: "q", text: "Try this", attachments: [] }];
   chat.queueStatus = "paused";
+  const gate = vi
+    .spyOn(await import("../features/sessions/runtime/appRuntimes"), "usesSessionRuntime")
+    .mockReturnValue(false);
   const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
   const location = await import("../features/projects/model/projectLocation");
   const sync = vi.spyOn(location, "synchronizeProjectLocation");
@@ -102,6 +106,7 @@ it("refuses an idle window's phone send when project sync fails", async () => {
   } finally {
     sync.mockRestore();
     hub.mockRestore();
+    gate.mockRestore();
   }
 }, 30_000);
 
