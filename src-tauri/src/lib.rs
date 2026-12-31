@@ -270,6 +270,7 @@ fn should_request_quit(code: Option<i32>) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    harness::drop_inherited_parent_marker();
     let smoke = smoke::SmokeState::capture();
     let context = tauri::generate_context!();
     #[cfg(all(debug_assertions, target_os = "macos"))]

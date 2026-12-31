@@ -2102,6 +2102,14 @@ struct ProcessSnapshot {
     harness_parent: Option<u32>,
 }
 
+/// An app opened from an agent's shell inherits that agent's marker. Left in place, every
+/// terminal and tool this app starts carries it, and once that parent is gone the next launch
+/// of any copy kills them as leftovers. Agents get this app's own pid at spawn instead.
+/// Call before any thread or child starts.
+pub(crate) fn drop_inherited_parent_marker() {
+    std::env::remove_var(HARNESS_PARENT_ENV);
+}
+
 /// Kill harness trees left behind by a previous Clupiler that exited
 /// before SIGKILL ran (crash, force-quit, or the detached escalate thread).
 /// Off-thread: the sweep shells out to `ps` and then waits on a SIGKILL, and
@@ -5184,6 +5192,15 @@ mod reap_logic_tests {
         );
         assert!(should_reap_process(&proc, 42, |_| false));
         assert!(!should_reap_process(&proc, 42, |_| true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_does_not_carry_the_marker_the_app_was_opened_with() {
+        std::env::set_var(HARNESS_PARENT_ENV, "2147483646");
+        drop_inherited_parent_marker();
+        let child = Command::new("/usr/bin/env").output().unwrap();
+        assert!(harness_parent_from_bytes(&child.stdout).is_none());
     }
 
     #[test]
