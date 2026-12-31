@@ -190,7 +190,7 @@ describe("the checked-in set", () => {
 
   it("covers every agent with a fake, and the generic one no code names", () => {
     expect(agents.map((entry) => entry.id)).toEqual(
-      expect.arrayContaining(["claude", "codex", "cursor", "grok", "antigravity", "opencode", "fx", "hermes", "deepseek", "devin", "added"]),
+      expect.arrayContaining(["claude", "codex", "cursor", "grok", "antigravity", "opencode", "fx", "hermes", "deepseek", "devin", "pi", "omp", "added"]),
     );
     expect(new Set(agents.map((entry) => entry.id)).size).toBe(agents.length);
   });
