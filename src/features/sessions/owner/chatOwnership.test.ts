@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CHAT_CLAIM_RETRY_MS,
   CHAT_PUBLISH_DELAY_MS,
+  adoptsChat,
   chatOwnershipVersion,
   claimChats,
+  finishAdoption,
   publishChat,
   resetChatOwnership,
   sendToOwner,
@@ -264,11 +267,113 @@ describe("a chat another window runs", () => {
     await settle();
 
     expect(core.backend.claim).toHaveBeenLastCalledWith(["b"]);
-    expect(viewsChat("b")).toBe(false);
-    expect(viewedChatState("b")).toBeUndefined();
     expect(adopted).toHaveBeenCalledTimes(1);
     expect(adopted).toHaveBeenCalledWith("b");
-    expect(changed).toHaveBeenCalled();
+    // The copy here is old: until the fresh one is in, the chat still counts
+    // as another window's, so nothing in this window runs it.
+    expect(viewsChat("b")).toBe(true);
+    expect(adoptsChat("b")).toBe(true);
+    expect(viewedChatState("b")).toEqual({ n: 1 });
+    expect(changed).not.toHaveBeenCalled();
+    await expect(sendToOwner("b", { name: "onStop", args: [] })).rejects.toThrow(
+      "This chat is moving to this window.",
+    );
+
+    finishAdoption("b");
+    expect(viewsChat("b")).toBe(false);
+    expect(adoptsChat("b")).toBe(false);
+    expect(viewedChatState("b")).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told only once when its owner lets it go twice", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    const adopted = vi.fn();
+    subscribeAdopted(adopted);
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    expect(adopted).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again when the claim for a chat let go fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const core = fakeBackend();
+      core.owners.set("b", "window-2");
+      setChatOwnerBackend(core.backend);
+      await claimChats(["b"]);
+      const adopted = vi.fn();
+      subscribeAdopted(adopted);
+      core.owners.delete("b");
+      core.backend.claim.mockRejectedValueOnce(new Error("busy"));
+      core.emit("chat_owner_changed", { chatId: "b", owner: null });
+      await settle();
+      expect(adopted).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(CHAT_CLAIM_RETRY_MS);
+      expect(adopted).toHaveBeenCalledWith("b");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets go of what a reloaded window no longer has open with its first claim", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a"], true);
+    expect(core.backend.claim).toHaveBeenLastCalledWith(["a"], true);
+    await claimChats([], true);
+    expect(core.backend.claim).toHaveBeenLastCalledWith([], true);
+  });
+
+  it("reads who is watching again once a claim comes back as its own", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    setChatOwnerHost({ deliver: () => undefined, state: () => ({ n: 1 }) });
+    await settle();
+    // The count arrived before the claim's answer and was dropped.
+    core.emit("chat_owner_viewers", { chatId: "a", viewers: 1 });
+    expect(watchesChat("a")).toBe(false);
+    core.backend.watched.mockResolvedValue({ a: 1 });
+    await claimChats(["a"]);
+    await settle();
+    expect(watchesChat("a")).toBe(true);
+    expect(core.backend.publish).toHaveBeenCalledWith("a", { n: 1 });
+  });
+
+  it("does what was asked in order within a chat, each chat on its own", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a", "b"]);
+    const order: string[] = [];
+    let slow: () => void = () => undefined;
+    setChatOwnerHost({
+      deliver: async (chatId, action) => {
+        const step = `${chatId}:${String(action)}`;
+        if (step === "a:1") await new Promise<void>((resolve) => (slow = resolve));
+        order.push(step);
+      },
+      state: () => undefined,
+      urgent: (action) => action === "stop",
+    });
+    await settle();
+    core.queue.push(
+      { id: 1, chatId: "a", action: "1", from: "w" },
+      { id: 2, chatId: "a", action: "2", from: "w" },
+      { id: 3, chatId: "b", action: "1", from: "w" },
+      { id: 4, chatId: "a", action: "stop", from: "w" },
+    );
+    core.emit("chat_owner_request", {});
+    await settle();
+    expect([...order].sort()).toEqual(["a:stop", "b:1"]);
+    slow();
+    await settle();
+    expect(order.slice(2)).toEqual(["a:1", "a:2"]);
   });
 
   it("keeps watching when another window took the chat first", async () => {

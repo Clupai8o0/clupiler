@@ -3,6 +3,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   claimChats,
   setChatOwnerBackend,
+  viewsChat,
   type ChatOwnerBackend,
   type ChatOwnerClaim,
   type ChatOwnerRequest,
@@ -15,7 +16,8 @@ function tauriBackend(): ChatOwnerBackend {
   // window's: listening on this window keeps the others' out.
   const current = getCurrentWebviewWindow();
   return {
-    claim: (ids) => invoke<ChatOwnerClaim[]>("chat_owner_claim", { ids }),
+    claim: (ids, fresh) =>
+      invoke<ChatOwnerClaim[]>("chat_owner_claim", { ids, fresh: fresh ?? false }),
     release: (ids) => invoke("chat_owner_release", { ids }),
     publish: (chatId, state) => invoke<number>("chat_owner_publish", { chatId, state }),
     action: (chatId, action) => invoke("chat_owner_action", { chatId, action }),
@@ -40,8 +42,20 @@ export function installChatOwnership(): void {
 }
 
 /** Asks for these chats before the window does anything with them. Answers
- * the ones another window already runs. */
-export function claimOpenChats(ids: string[]): Promise<Set<string>> {
+ * the ones another window already runs. `fresh` is for a page that has just
+ * loaded: whatever it held before the load and does not ask for now is let go. */
+export function claimOpenChats(ids: string[], fresh = false): Promise<Set<string>> {
   installChatOwnership();
-  return claimChats(ids);
+  return claimChats(ids, fresh);
 }
+
+/** Whether another window runs this chat, open here or not. Its saved row,
+ * its folder and its agent are that window's to change. */
+export async function runsInAnotherWindow(chatId: string): Promise<boolean> {
+  if (viewsChat(chatId)) return true;
+  if (!isTauri()) return false;
+  return invoke<boolean>("chat_owner_elsewhere", { chatId }).catch(() => false);
+}
+
+export const RUNS_IN_ANOTHER_WINDOW =
+  "Another window runs this chat. Do this there, or close the chat there first.";

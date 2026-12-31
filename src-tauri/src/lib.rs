@@ -832,6 +832,7 @@ pub fn run() {
             chat_owner::chat_owner_take,
             chat_owner::chat_owner_reply,
             chat_owner::chat_owner_watched,
+            chat_owner::chat_owner_elsewhere,
             window_transfer::stage_window_transfer,
             window_transfer::take_window_transfer,
             chat_background::save_chat_background,

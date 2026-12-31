@@ -8,8 +8,14 @@ export type ChatOwnerEvent =
   | "chat_owner_view"
   | "chat_owner_request";
 
+/** How long to wait before asking again for a chat whose claim failed. */
+export const CHAT_CLAIM_RETRY_MS = 300;
+const CLAIM_TRIES = 3;
+
 export type ChatOwnerBackend = {
-  claim(ids: string[]): Promise<ChatOwnerClaim[]>;
+  /** `fresh` is the first claim of a page: what its window held before a
+   * reload and does not claim now is let go. */
+  claim(ids: string[], fresh?: boolean): Promise<ChatOwnerClaim[]>;
   release(ids: string[]): Promise<void>;
   publish(chatId: string, state: unknown): Promise<number>;
   action(chatId: string, action: unknown): Promise<unknown>;
@@ -24,6 +30,8 @@ export type ChatOwnerHost = {
   deliver(chatId: string, action: unknown): unknown | Promise<unknown>;
   /** The chat as this window has it now, to send to the windows that show it. */
   state(chatId: string): unknown | undefined;
+  /** Whether this must not wait behind a slower action on the same chat (a Stop). */
+  urgent?(action: unknown): boolean;
 };
 
 let backend: ChatOwnerBackend | null = null;
@@ -37,6 +45,9 @@ const claiming = new Set<string>();
 const viewed = new Map<string, string>();
 const viewedStates = new Map<string, unknown>();
 const viewedListeners = new Map<string, Set<() => void>>();
+/** Chats this window has just been given and has not read again yet. They
+ * still count as another window's, so nothing here runs them on old state. */
+const adopting = new Set<string>();
 const watched = new Set<string>();
 const ownershipListeners = new Set<() => void>();
 const adoptedListeners = new Set<(chatId: string) => void>();
@@ -45,6 +56,9 @@ const publishInFlight = new Set<string>();
 const publishAgain = new Set<string>();
 let draining = false;
 let drainAgain = false;
+const chains = new Map<string, Promise<void>>();
+let readingWatched = false;
+let readWatchedAgain = false;
 let version = 0;
 
 function unlistenAll(): void {
@@ -120,11 +134,16 @@ function notifyViewed(chatId: string): void {
 }
 
 function applyClaims(claims: ChatOwnerClaim[], before: Set<string>): void {
+  let mine = false;
   for (const claim of claims) {
     if (claim.mine) {
+      mine = true;
+      // A chat being taken over stays shown until its fresh copy is in.
+      if (adopting.has(claim.chatId)) continue;
       viewed.delete(claim.chatId);
       viewedStates.delete(claim.chatId);
     } else {
+      adopting.delete(claim.chatId);
       viewed.set(claim.chatId, claim.owner);
       if (claim.state !== undefined) {
         viewedStates.set(claim.chatId, claim.state);
@@ -132,14 +151,51 @@ function applyClaims(claims: ChatOwnerClaim[], before: Set<string>): void {
     }
   }
   notifyOwnershipIfChanged(before);
+  // Word that another window shows a chat can come before the claim's own
+  // answer does; it was dropped then, so the counts are read again.
+  if (mine) readWatched();
 }
 
 function clearViews(ids: string[], before: Set<string>): void {
   for (const id of ids) {
+    if (adopting.has(id)) continue;
     viewed.delete(id);
     viewedStates.delete(id);
   }
   notifyOwnershipIfChanged(before);
+}
+
+function readWatched(): void {
+  const b = backend;
+  if (!b || !host) return;
+  if (readingWatched) {
+    readWatchedAgain = true;
+    return;
+  }
+  readingWatched = true;
+  const myEpoch = epoch;
+  void (async () => {
+    try {
+      const counts = await b.watched();
+      if (myEpoch !== epoch || backend !== b) return;
+      for (const [chatId, count] of Object.entries(counts)) {
+        if (count > 0 && isOwnedChat(chatId) && !watched.has(chatId)) {
+          watched.add(chatId);
+          sendCurrentState(chatId);
+        }
+      }
+    } catch {
+      // The next count that changes brings it in line.
+    } finally {
+      if (myEpoch === epoch) {
+        readingWatched = false;
+        if (readWatchedAgain) {
+          readWatchedAgain = false;
+          readWatched();
+        }
+      }
+    }
+  })();
 }
 
 function claimInBackground(ids: string[]): void {
@@ -227,6 +283,33 @@ function sendCurrentState(chatId: string): void {
   );
 }
 
+async function answer(
+  request: ChatOwnerRequest,
+  b: ChatOwnerBackend,
+  h: ChatOwnerHost,
+  myEpoch: number,
+): Promise<void> {
+  if (myEpoch !== epoch || backend !== b || host !== h) return;
+  let result: unknown;
+  let failure: string | undefined;
+  try {
+    result = await h.deliver(request.chatId, request.action);
+  } catch (error) {
+    failure = errorMessage(error);
+  }
+  if (myEpoch !== epoch || backend !== b) return;
+  try {
+    await b.reply(request.id, failure === undefined ? (result ?? null) : undefined, failure);
+  } catch {
+    // The watching window may already be gone.
+  }
+}
+
+/**
+ * What other windows asked for is done in order within a chat, and each chat
+ * on its own: a slow send in one chat does not hold up a Stop in another, and
+ * a Stop does not wait behind the send it is meant to end.
+ */
 async function drainPass(myEpoch: number): Promise<void> {
   const b = backend;
   const h = host;
@@ -239,26 +322,22 @@ async function drainPass(myEpoch: number): Promise<void> {
   }
   if (myEpoch !== epoch || backend !== b || host !== h) return;
   for (const request of requests) {
-    if (myEpoch !== epoch || backend !== b || host !== h) return;
-    let result: unknown;
+    let urgent = false;
     try {
-      result = await h.deliver(request.chatId, request.action);
-    } catch (error) {
-      if (myEpoch !== epoch || backend !== b) return;
-      const message = errorMessage(error);
-      try {
-        await b.reply(request.id, undefined, message);
-      } catch {
-        // The watching window may already be gone.
-      }
+      urgent = h.urgent?.(request.action) ?? false;
+    } catch {
+      urgent = false;
+    }
+    if (urgent) {
+      void answer(request, b, h, myEpoch);
       continue;
     }
-    if (myEpoch !== epoch || backend !== b) return;
-    try {
-      await b.reply(request.id, result ?? null, undefined);
-    } catch {
-      // The watching window may already be gone.
-    }
+    const before = chains.get(request.chatId) ?? Promise.resolve();
+    const next = before.then(() => answer(request, b, h, myEpoch));
+    chains.set(request.chatId, next);
+    void next.then(() => {
+      if (chains.get(request.chatId) === next) chains.delete(request.chatId);
+    });
   }
 }
 
@@ -285,24 +364,35 @@ function drainRequests(): void {
   void drainLoop();
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function handleOwnerReleased(chatId: string): Promise<void> {
   const b = backend;
   if (!b) return;
   const myEpoch = epoch;
-  let claims: ChatOwnerClaim[];
-  try {
-    claims = await b.claim([chatId]);
-  } catch {
-    return;
+  // A chat left with no window to run it helps nobody, so a claim that fails
+  // is asked for again; past that this window takes it, as it does when a
+  // claim fails anywhere else.
+  let claim: ChatOwnerClaim | undefined;
+  for (let attempt = 0; attempt < CLAIM_TRIES; attempt += 1) {
+    if (attempt > 0) await wait(CHAT_CLAIM_RETRY_MS);
+    if (myEpoch !== epoch || backend !== b) return;
+    if (!known.has(chatId) || !viewed.has(chatId) || adopting.has(chatId)) return;
+    try {
+      claim = (await b.claim([chatId]))[0];
+      break;
+    } catch {
+      claim = undefined;
+    }
   }
   if (myEpoch !== epoch || backend !== b) return;
-  const claim = claims[0];
-  if (!claim) return;
-  if (claim.mine) {
-    const before = new Set(viewed.keys());
-    viewed.delete(chatId);
-    viewedStates.delete(chatId);
-    notifyOwnershipIfChanged(before);
+  if (!known.has(chatId) || !viewed.has(chatId) || adopting.has(chatId)) return;
+  if (!claim || claim.mine) {
+    // It stays shown as another window's until `finishAdoption`: the copy
+    // here is old, and running anything on it could send a message twice.
+    adopting.add(chatId);
     for (const listener of [...adoptedListeners]) listener(chatId);
   } else {
     viewed.set(chatId, claim.owner);
@@ -324,7 +414,7 @@ function handleEvent(event: ChatOwnerEvent, payload: unknown): void {
     }
     case "chat_owner_changed": {
       const { chatId } = payload as { chatId: string };
-      if (!known.has(chatId) || !viewed.has(chatId)) return;
+      if (!known.has(chatId) || !viewed.has(chatId) || adopting.has(chatId)) return;
       void handleOwnerReleased(chatId);
       return;
     }
@@ -377,14 +467,19 @@ export function setChatOwnerHost(next: ChatOwnerHost | null): void {
   })();
 }
 
-export async function claimChats(ids: string[]): Promise<Set<string>> {
-  if (!backend || ids.length === 0) return new Set<string>();
+/**
+ * Claims chats before this window reads them. Returns the ones another window
+ * runs. `fresh` marks the first claim of a page, which also lets go of what
+ * the window held before a reload and no longer has open.
+ */
+export async function claimChats(ids: string[], fresh = false): Promise<Set<string>> {
+  if (!backend || (ids.length === 0 && !fresh)) return new Set<string>();
   const b = backend;
   const myEpoch = epoch;
   for (const id of ids) known.add(id);
   let claims: ChatOwnerClaim[];
   try {
-    claims = await b.claim(ids);
+    claims = fresh ? await b.claim(ids, true) : await b.claim(ids);
   } catch {
     if (myEpoch !== epoch) return new Set<string>();
     const before = new Set(viewed.keys());
@@ -410,6 +505,7 @@ export function syncOpenChats(ids: string[]): void {
       known.delete(id);
       viewed.delete(id);
       viewedStates.delete(id);
+      adopting.delete(id);
       watched.delete(id);
       const timer = publishTimers.get(id);
       if (timer !== undefined) {
@@ -473,7 +569,28 @@ export function subscribeViewedChat(chatId: string, listener: () => void): () =>
 
 export async function sendToOwner(chatId: string, action: unknown): Promise<unknown> {
   if (!backend) throw new Error("No window runs this chat.");
+  if (adopting.has(chatId)) {
+    throw new Error("This chat is moving to this window. Try again in a moment.");
+  }
   return await backend.action(chatId, action);
+}
+
+/** Whether this window has been given the chat and is reading it again. */
+export function adoptsChat(chatId: string): boolean {
+  return adopting.has(chatId);
+}
+
+/**
+ * The fresh copy of a chat this window was given is in: from here on the
+ * window runs it. Call it in the same step that puts the copy in place.
+ */
+export function finishAdoption(chatId: string): void {
+  if (!adopting.delete(chatId)) return;
+  const before = new Set(viewed.keys());
+  viewed.delete(chatId);
+  viewedStates.delete(chatId);
+  notifyOwnershipIfChanged(before);
+  readWatched();
 }
 
 export function publishChat(chatId: string): void {
@@ -512,6 +629,10 @@ export function resetChatOwnership(): void {
   viewed.clear();
   viewedStates.clear();
   viewedListeners.clear();
+  adopting.clear();
+  chains.clear();
+  readingWatched = false;
+  readWatchedAgain = false;
   watched.clear();
   ownershipListeners.clear();
   adoptedListeners.clear();

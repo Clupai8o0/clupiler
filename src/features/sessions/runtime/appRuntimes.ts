@@ -278,6 +278,43 @@ function registryChanged(): void {
   for (const listener of [...registryListeners]) {
     listener();
   }
+  workChanged();
+}
+
+const workListeners = new Set<() => void>();
+
+function workChanged(): void {
+  for (const listener of [...workListeners]) {
+    listener();
+  }
+}
+
+/** Whether the runtime does something by itself: a turn, a background job,
+ * or a message it is about to send. A held queue waits for the user. */
+export function runtimeWorks(snapshot: RuntimeSnapshot): boolean {
+  return (
+    BUSY_PHASES.has(snapshot.phase) ||
+    snapshot.compacting ||
+    snapshot.jobs.length > 0 ||
+    snapshot.pendingSteers.length > 0 ||
+    snapshot.steeringIds.length > 0 ||
+    snapshot.queue.some((message) => !snapshot.heldIds.includes(message.id))
+  );
+}
+
+/** The chats whose runtime still works in this window, open or not. */
+export function workingRuntimeIds(): string[] {
+  const ids: string[] = [];
+  for (const [id, runtime] of runtimes) {
+    if (runtimeWorks(runtime.snapshot())) ids.push(id);
+  }
+  return ids;
+}
+
+/** Notified when a runtime starts or stops working, is made or is dropped. */
+export function subscribeRuntimeWork(listener: () => void): () => void {
+  workListeners.add(listener);
+  return () => workListeners.delete(listener);
 }
 
 /**
@@ -492,6 +529,9 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     const before = previous;
     previous = snapshot;
     hooks().changed(sessionId, snapshot, before);
+    if (!before || runtimeWorks(before) !== runtimeWorks(snapshot)) {
+      workChanged();
+    }
   });
   previous = runtime.snapshot();
   registryChanged();

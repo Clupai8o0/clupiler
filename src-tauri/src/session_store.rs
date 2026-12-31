@@ -250,12 +250,27 @@ pub struct SessionRecord {
     pub updated_at: i64,
 }
 
+/// Whether another workspace window runs this chat. Windows that are not
+/// workspaces (the quick composer, a floating chat) own nothing and are not
+/// held to this.
+fn saved_by_another_window(app: &AppHandle, window: &tauri::WebviewWindow, id: &str) -> bool {
+    crate::window::is_workspace_window(window.label())
+        && crate::chat_owner::runs_elsewhere(app, window.label(), id)
+}
+
 #[tauri::command(async)]
 pub fn session_upsert(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     session: SessionUpsert,
 ) -> Result<SessionSummary, String> {
     validate_id(&session.id, "session")?;
+    // Only the window that runs a chat saves it: another window's copy is
+    // older, and saving it would undo what the running one wrote.
+    if saved_by_another_window(&app, &window, &session.id) {
+        return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
+    }
     if session.cwd.trim().is_empty() {
         return Err("cwd is required".into());
     }
@@ -556,11 +571,16 @@ pub fn cancel_session_search(search_owner: String) {
 #[tauri::command(async)]
 pub fn session_delete(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     session_id: String,
     mut image_paths: Vec<String>,
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
+    // Its agent would keep running in the other window and save it back.
+    if saved_by_another_window(&app, &window, &session_id) {
+        return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
+    }
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     let persisted_paths = get_session(&conn, &session_id)
         .ok()

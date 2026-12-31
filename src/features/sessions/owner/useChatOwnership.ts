@@ -3,6 +3,8 @@ import type { Session } from "../model/session";
 import type { SessionStateStore } from "../model/sessionStateStore";
 import { floatingMonoSession } from "../../monos/model/floatingMono";
 import {
+  adoptsChat,
+  finishAdoption,
   publishChat,
   setChatOwnerHost,
   subscribeAdopted,
@@ -12,7 +14,10 @@ import {
   watchesChat,
 } from "./chatOwnership";
 import { installChatOwnership } from "./chatOwnershipTauri";
-import { runRelayedAction, viewerShell } from "./viewedChat";
+import { isRelayedAction, runRelayedAction, viewerShell } from "./viewedChat";
+
+/** What must not wait behind a slower action on the same chat. */
+const URGENT = new Set(["onStop", "onStopJob", "onApproval", "onQuestionReply"]);
 
 /** The closing owner's last save may still be landing when its chat is handed
  * to this window, so the saved chat is read a moment later. */
@@ -23,13 +28,19 @@ export type ChatOwnershipHost = {
   handlers: Partial<Record<string, unknown>>;
   /** Change this window's open chats. */
   update(change: (sessions: Session[]) => Session[]): void;
-  /** Take over a chat whose owner let it go: read it again and run it here. */
+  /** Take over a chat whose owner let it go: read it again and run it here.
+   * It calls `finishAdoption` in the step that puts the fresh copy in. */
   adopt(chatId: string): void | Promise<void>;
-  /** Chats this window still runs after their tab was closed here. They stay
-   * this window's, so no other window starts the same agent beside it. */
+  /** Chats this window holds without having them open: one being opened, or
+   * one whose agent still works after its tab was closed here. They stay this
+   * window's, so no other window starts the same agent beside it. */
   running?(): Iterable<string>;
   /** Tells when that list changes. */
   watchRunning?(listener: () => void): () => void;
+  /** This window no longer holds the chat: it is closed here and nothing of
+   * it works here. Another window may run it next, so what this window still
+   * has of it in memory is out of date from now on. */
+  released?(chatId: string): void;
 };
 
 /**
@@ -59,6 +70,7 @@ export function useChatOwnership(
         const session = current.current.store.session(chatId);
         return session ? floatingMonoSession(session) : undefined;
       },
+      urgent: (action) => isRelayedAction(action) && URGENT.has(action.name),
     });
     // A chat turns out to be another window's after it was opened here: keep
     // only its shell, so nothing in this window acts on it.
@@ -79,8 +91,12 @@ export function useChatOwnership(
     const stopAdopted = subscribeAdopted((chatId) => {
       const timer = setTimeout(() => {
         timers.delete(timer);
-        if (viewsChat(chatId)) return;
-        void Promise.resolve(current.current.host.adopt(chatId)).catch(console.error);
+        if (!adoptsChat(chatId)) return;
+        void Promise.resolve()
+          .then(() => current.current.host.adopt(chatId))
+          .catch(console.error)
+          // Whatever happened, the chat is this window's now.
+          .finally(() => finishAdoption(chatId));
       }, ADOPT_READ_DELAY_MS);
       timers.add(timer);
     });
@@ -93,10 +109,15 @@ export function useChatOwnership(
   }, []);
 
   const openKey = sessions.map((session) => session.id).join("\n");
+  const held = useRef(new Set<string>());
   useEffect(() => {
     const sync = () => {
       const ids = new Set(openKey ? openKey.split("\n") : []);
       for (const id of current.current.host.running?.() ?? []) ids.add(id);
+      const gone = [...held.current].filter((id) => !ids.has(id));
+      // Set first: letting a chat go can change the list and come back here.
+      held.current = ids;
+      for (const id of gone) current.current.host.released?.(id);
       syncOpenChats([...ids]);
     };
     sync();

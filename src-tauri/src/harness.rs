@@ -1554,12 +1554,17 @@ pub async fn harness_http(
 #[tauri::command]
 pub fn harness_sse_open(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     host: State<HarnessHost>,
     session_id: String,
     url: String,
     headers: Option<HashMap<String, String>>,
 ) -> Result<(), String> {
     assert_loopback(&url)?;
+    // The stream is kept by chat: a second one would end the running window's.
+    if crate::chat_owner::runs_elsewhere(&app, window.label(), &session_id) {
+        return Err("Another window runs this chat.".into());
+    }
     host.stop_sse(&session_id);
     let stop = Arc::new(AtomicBool::new(false));
     host.insert_sse(
@@ -1629,7 +1634,16 @@ pub fn harness_sse_open(
 }
 
 #[tauri::command]
-pub fn harness_sse_close(host: State<HarnessHost>, session_id: String) -> Result<(), String> {
+pub fn harness_sse_close(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    host: State<HarnessHost>,
+    session_id: String,
+) -> Result<(), String> {
+    // A window that only shows the chat has no stream of its own to end.
+    if crate::chat_owner::runs_elsewhere(&app, window.label(), &session_id) {
+        return Ok(());
+    }
     host.stop_sse(&session_id);
     Ok(())
 }

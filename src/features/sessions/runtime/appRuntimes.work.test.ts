@@ -1,0 +1,84 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { QueuedMessage, Session } from "../model/session";
+import { newSession } from "../model/session";
+import {
+  disposeRuntime,
+  ensureRuntime,
+  resetRuntimes,
+  subscribeRuntimeWork,
+  workingRuntimeIds,
+  type AppTurnHooks,
+} from "./appRuntimes";
+import type { PortTurnResult } from "./runtimeTypes";
+
+const message = (id: string, text = id): QueuedMessage => ({ id, text, attachments: [] });
+
+function codexSession(extra: Partial<Session> = {}): Session {
+  return { ...newSession("codex", "/project"), ...extra };
+}
+
+function hooks() {
+  const turns: { finish: (result: PortTurnResult) => void }[] = [];
+  const value: AppTurnHooks = {
+    startTurn: () =>
+      new Promise((resolve) => {
+        turns.push({ finish: resolve });
+      }),
+    steerTurn: async () => undefined,
+    cancelTurn: async () => undefined,
+    killTurn: async () => undefined,
+    respondApproval: () => undefined,
+    respondQuestion: () => undefined,
+    changed: () => undefined,
+  };
+  return { value, turns };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  resetRuntimes();
+});
+afterEach(() => {
+  resetRuntimes();
+});
+
+describe("which runtimes still work", () => {
+  it("counts a chat only while its turn runs, and tells when that changes", async () => {
+    const session = codexSession();
+    const h = hooks();
+    const changed = vi.fn();
+    const stop = subscribeRuntimeWork(changed);
+    const runtime = ensureRuntime(session, () => h.value);
+    // An idle runtime holds nothing: another window may run the chat.
+    expect(workingRuntimeIds()).toEqual([]);
+    changed.mockClear();
+
+    runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+    await flush();
+    expect(workingRuntimeIds()).toEqual([session.id]);
+    expect(changed).toHaveBeenCalled();
+    changed.mockClear();
+
+    h.turns[0].finish({ status: "completed", at: Date.now() } as PortTurnResult);
+    await flush();
+    expect(workingRuntimeIds()).toEqual([]);
+    expect(changed).toHaveBeenCalled();
+    stop();
+  });
+
+  it("tells when a runtime is dropped", async () => {
+    const session = codexSession();
+    const h = hooks();
+    ensureRuntime(session, () => h.value);
+    const changed = vi.fn();
+    const stop = subscribeRuntimeWork(changed);
+    await disposeRuntime(session.id, false);
+    expect(changed).toHaveBeenCalled();
+    stop();
+  });
+});

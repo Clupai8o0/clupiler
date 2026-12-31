@@ -12,6 +12,7 @@ import { rememberLoadedSession } from "../../features/sessions/data/sessionCache
 import { shouldPersistSession } from "../../features/sessions/data/sessionStore";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import type { Session } from "../../features/sessions/model/session";
+import { viewsChat } from "../../features/sessions/owner/chatOwnership";
 import {
   leafIds,
   type WorkspaceTab,
@@ -127,6 +128,9 @@ export function useIdleSessionDetach({
       }
       if (keepLoadedRef.current.has(session.id)) continue;
       detached = true;
+      // Another window runs this chat: its saved row, its stream and its
+      // agent are that window's, and this copy is only a tab's place.
+      if (viewsChat(session.id)) continue;
       if (shouldPersistSession(session)) {
         rememberLoadedSession(loadedSessionCache.current, session);
       }

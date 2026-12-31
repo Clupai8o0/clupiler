@@ -153,10 +153,12 @@ describe("useChatOwnership", () => {
     setChatOwnerBackend(core.backend);
     const running = new Set(["b"]);
     const listeners = new Set<() => void>();
+    const released = vi.fn();
     const host: ChatOwnershipHost = {
       handlers: {},
       update: vi.fn(),
       adopt: vi.fn(),
+      released,
       running: () => running,
       watchRunning: (listener) => {
         listeners.add(listener);
@@ -169,12 +171,16 @@ describe("useChatOwnership", () => {
     renderOwnership([session("a")], host);
     await settle();
     expect(core.backend.release).not.toHaveBeenCalled();
+    expect(released).not.toHaveBeenCalled();
 
-    // Its agent is gone: now another window may take it.
+    // Its agent is gone: now another window may take it, and what this
+    // window still holds of it is dropped.
     running.clear();
     for (const listener of [...listeners]) listener();
     await settle();
     expect(core.backend.release).toHaveBeenCalledWith(["b"]);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(released).toHaveBeenCalledWith("b");
   });
 
   it("turns a chat another window runs into a shell after claim", async () => {
@@ -315,6 +321,58 @@ describe("useChatOwnership", () => {
     await vi.advanceTimersByTimeAsync(ADOPT_READ_DELAY_MS);
     expect(adopt).toHaveBeenCalledTimes(1);
     expect(adopt).toHaveBeenCalledWith("b");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(viewsChat("b")).toBe(false);
+  });
+
+  it("keeps a chat it is taking over shown as another window's until it is read", async () => {
+    vi.useFakeTimers();
+    const core = fakeBackend();
+    core.owners.set("b", "other");
+    setChatOwnerBackend(core.backend);
+    let done: () => void = () => undefined;
+    const adopt = vi.fn(() => new Promise<void>((resolve) => (done = resolve)));
+    const host: ChatOwnershipHost = { handlers: {}, update: vi.fn(), adopt };
+    renderOwnership([session("b")], host);
+    await settle();
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    // Given to this window, not read yet: still not run here.
+    expect(viewsChat("b")).toBe(true);
+    await vi.advanceTimersByTimeAsync(ADOPT_READ_DELAY_MS);
+    expect(adopt).toHaveBeenCalledTimes(1);
+    expect(viewsChat("b")).toBe(true);
+    done();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(viewsChat("b")).toBe(false);
+  });
+
+  it("lets a Stop pass a slower action on the same chat", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let sent: () => void = () => undefined;
+    const onSubmit = vi.fn(() => new Promise<boolean>((resolve) => (sent = () => resolve(true))));
+    const onStop = vi.fn();
+    const host: ChatOwnershipHost = {
+      handlers: { onSubmit, onStop },
+      update: vi.fn(),
+      adopt: vi.fn(),
+    };
+    renderOwnership([session("a")], host);
+    await settle();
+    core.backend.take.mockResolvedValueOnce([
+      { id: 1, chatId: "a", action: { name: "onSubmit", args: ["hi"] }, from: "second" },
+      { id: 2, chatId: "a", action: { name: "onStop", args: [] }, from: "second" },
+    ]);
+    core.emit("chat_owner_request", {});
+    await settle();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith("a");
+    expect(core.backend.reply).toHaveBeenCalledWith(2, null, undefined);
+    sent();
+    await settle();
+    expect(core.backend.reply).toHaveBeenCalledWith(1, true, undefined);
   });
 
   it("stops answering owner requests after unmount", async () => {

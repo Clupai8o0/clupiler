@@ -27,6 +27,9 @@ export function useViewsChat(chatId: string): boolean {
 
 const noop = () => {};
 
+/** How the app words an answer that did not come in time (see `chat_owner.rs`). */
+const STILL_WORKING = "still working";
+
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -52,7 +55,7 @@ export function ViewedChat({
   const overrides = useMemo<ViewedChatOverrides>(() => {
     // The answer comes later than the pane can wait, so a button counts as
     // done once it is passed on, and a refusal is shown above the chat.
-    const pass = (name: RelayedHandler, args: unknown[], lost?: string) => {
+    const pass = (name: RelayedHandler, args: unknown[], lost?: string, what?: string) => {
       setProblem(undefined);
       return relayToOwner(chatId, name, args).then(
         (result) => {
@@ -60,7 +63,16 @@ export function ViewedChat({
           return result !== false;
         },
         (error: unknown) => {
-          setProblem(lost ? `${lost} ${reason(error)}` : reason(error));
+          // The owner took the request and has not answered yet: it was not
+          // refused, so saying "not taken" would invite a second send.
+          const slow = reason(error).includes(STILL_WORKING);
+          setProblem(
+            slow
+              ? `The other window has not answered yet. This may still go through${what ? `: ${what}` : "."}`
+              : lost
+                ? `${lost} ${reason(error)}`
+                : reason(error),
+          );
           return false;
         },
       );
@@ -74,6 +86,7 @@ export function ViewedChat({
           "onSubmit",
           [text, attachments, options],
           `The other window did not take this message: “${text}”.`,
+          `“${text}”`,
         );
         return true;
       },
@@ -129,6 +142,12 @@ export function ViewedChat({
       onAskChatsToCommit: undefined,
       onSecondOpinion: undefined,
       onHandoff: undefined,
+      freshHandoff: undefined,
+      // These change the chat itself, which only its owner saves.
+      onInboxCardDismiss: undefined,
+      onLinkedWorkItemUpdateCardDismiss: undefined,
+      onNoteCardDismiss: undefined,
+      onHandoffCardDismiss: undefined,
       onBtwSubmit: undefined,
       onBtwRetry: undefined,
       onBtwDelete: undefined,

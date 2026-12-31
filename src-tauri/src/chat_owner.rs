@@ -17,6 +17,8 @@ const REQUEST: &str = "chat_owner_request";
 
 const RELEASED_FAIL: &str = "The window that ran this chat let it go. Try again.";
 const CLOSED_FAIL: &str = "That window was closed.";
+const STILL_WORKING: &str = "The other window is still working on this. It may still go through.";
+pub const RUNS_ELSEWHERE: &str = "Another window runs this chat.";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -272,16 +274,31 @@ impl Inner {
         true
     }
 
-    pub fn expire(&mut self, id: u32) {
+    /// Drops a request nobody answered in time. True when its owner had
+    /// already picked it up, so it may still be carried out.
+    pub fn expire(&mut self, id: u32) -> bool {
+        let taken = self.pending.iter().any(|p| p.id == id && p.taken);
         self.pending.retain(|p| p.id != id);
+        taken
     }
 
     pub fn window_closed(&mut self, label: &str) -> Closed {
+        self.leave(label, &[])
+    }
+
+    /// A window's page started again (a reload keeps the label): it lets go of
+    /// everything but the chats it is about to claim, and what other windows
+    /// asked its old page for is answered as lost.
+    pub fn page_restarted(&mut self, label: &str, keep: &[String]) -> Closed {
+        self.leave(label, keep)
+    }
+
+    fn leave(&mut self, label: &str, keep: &[String]) -> Closed {
         let mut out = Closed::default();
         let owned: Vec<_> = self
             .owners
             .iter()
-            .filter(|(_, owner)| owner.as_str() == label)
+            .filter(|(id, owner)| owner.as_str() == label && !keep.contains(id))
             .map(|(id, _)| id.clone())
             .collect();
         for chat_id in owned {
@@ -433,16 +450,23 @@ pub fn chat_owner_claim(
     app: AppHandle,
     window: WebviewWindow,
     ids: Vec<String>,
+    fresh: Option<bool>,
 ) -> Result<Vec<Claim>, String> {
     workspace(&window)?;
     let label = window.label().to_owned();
     let live: std::collections::HashSet<_> = app.webview_windows().keys().cloned().collect();
-    let (claims, counts) = {
+    let (claims, counts, left) = {
         let owners = app.state::<ChatOwners>();
         let mut inner = owners.0.lock().unwrap();
-        let claimed = inner.claim(&label, &ids, &|l| live.contains(l));
-        claimed
+        let left = fresh
+            .unwrap_or(false)
+            .then(|| inner.page_restarted(&label, &ids));
+        let (claims, counts) = inner.claim(&label, &ids, &|l| live.contains(l));
+        (claims, counts, left)
     };
+    if let Some(left) = left {
+        emit_closed(&app, left);
+    }
     for (owner, chat_id, viewers) in counts {
         let _ = app.emit_to(
             EventTarget::webview_window(&owner),
@@ -530,10 +554,20 @@ pub async fn chat_owner_action(
         Err(_) => {
             let owners = app.state::<ChatOwners>();
             let mut inner = owners.0.lock().unwrap();
-            inner.expire(id);
-            Err("The window that runs this chat did not answer.".into())
+            if inner.expire(id) {
+                Err(STILL_WORKING.into())
+            } else {
+                Err("The window that runs this chat did not answer.".into())
+            }
         }
     }
+}
+
+/// Whether another open window runs this chat, for actions on a chat this
+/// window has not opened (its row in the list).
+#[tauri::command]
+pub fn chat_owner_elsewhere(app: AppHandle, window: WebviewWindow, chat_id: String) -> bool {
+    runs_elsewhere(&app, window.label(), &chat_id)
 }
 
 #[tauri::command]
@@ -766,6 +800,39 @@ mod tests {
             CLOSED_FAIL
         );
         assert!(rx_out.try_recv().is_err());
+    }
+
+    #[test]
+    fn chat_owner_page_restart_keeps_claimed_frees_the_rest() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["kept".into(), "gone".into()], &always_alive);
+        inner.claim("v1", &["kept".into(), "gone".into()], &always_alive);
+        inner.claim("other", &["theirs".into()], &always_alive);
+        inner.claim("main", &["theirs".into()], &always_alive);
+        let (tx, rx) = mpsc::channel();
+        inner.enqueue("v1", "kept", json!({}), Some(tx)).unwrap();
+        inner.take("main");
+        let left = inner.page_restarted("main", &["kept".into()]);
+        assert_eq!(inner.owners.get("kept").map(String::as_str), Some("main"));
+        assert!(inner.owners.get("gone").is_none());
+        assert_eq!(left.viewer_null.len(), 1);
+        assert_eq!(left.viewer_null[0].0, "gone");
+        // What the old page had picked up is lost with it.
+        assert_eq!(rx.recv().unwrap().unwrap_err(), CLOSED_FAIL);
+        assert!(!inner.viewers.get("theirs").unwrap().contains("main"));
+    }
+
+    #[test]
+    fn chat_owner_expire_says_whether_the_owner_had_it() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["c1".into()], &always_alive);
+        inner.claim("v1", &["c1".into()], &always_alive);
+        let (_, waiting) = inner.enqueue("v1", "c1", json!({}), None).unwrap();
+        assert!(!inner.expire(waiting));
+        let (_, picked) = inner.enqueue("v1", "c1", json!({}), None).unwrap();
+        inner.take("main");
+        assert!(inner.expire(picked));
+        assert!(inner.pending.is_empty());
     }
 
     #[test]

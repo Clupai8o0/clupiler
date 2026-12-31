@@ -819,7 +819,6 @@ import {
   disposeRuntime,
   adoptWindowQueue,
   ensureRuntime,
-  listRuntimes,
   loadRuntimeState,
   owningRuntime,
   projectRuntime,
@@ -828,7 +827,8 @@ import {
   runtimeFor,
   runtimeIdle,
   runtimeOutgoing,
-  subscribeRuntimeRegistry,
+  subscribeRuntimeWork,
+  workingRuntimeIds,
   monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
@@ -857,8 +857,13 @@ import {
 } from "../features/sessions/model/usageLimitResume";
 import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
 import { refreshSavedChatState } from "../features/sessions/data/chatStateStore";
+import { adoptChat } from "../features/sessions/owner/adoption";
 import { viewsChat } from "../features/sessions/owner/chatOwnership";
-import { claimOpenChats } from "../features/sessions/owner/chatOwnershipTauri";
+import {
+  claimOpenChats,
+  RUNS_IN_ANOTHER_WINDOW,
+  runsInAnotherWindow,
+} from "../features/sessions/owner/chatOwnershipTauri";
 import { useChatOwnership } from "../features/sessions/owner/useChatOwnership";
 import { viewerShell } from "../features/sessions/owner/viewedChat";
 import {
@@ -2179,6 +2184,8 @@ function Workspace({
   // Chats whose Continue after a quit was refused: their follow-ups stop
   // waiting for it.
   const continueRefused = useRef(new Set<string>());
+  // Chats taken over from a closed window with a turn its user stopped.
+  const adoptedCutOff = useRef(new Set<string>());
   const [queueDispatchVersion, setQueueDispatchVersion] = useState(0);
   const mobileUsageActions = useRef<{ resume: (id: string) => Promise<boolean>; automatic: (id: string, enabled: boolean) => void } | null>(null);
   const mobileUsagePending = useRef(new Set<string>());
@@ -6045,6 +6052,9 @@ function Workspace({
       );
       if (open) return open;
 
+      // Counted as this window's from here, so nothing lets the chat go
+      // between asking for it and its place among the open chats.
+      openingSessionIds.current.add(sessionId);
       // Another window may already run this chat. This one then only shows
       // it: the folder, the agent and what is saved stay that window's.
       const viewed = (
@@ -6059,7 +6069,6 @@ function Workspace({
           void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
         }
       }
-      openingSessionIds.current.add(sessionId);
       // Another window may have sent this chat's queue or changed its typed
       // text since this one started, so both are read again beside the chat.
       const [loaded] = await Promise.all([
@@ -6710,7 +6719,8 @@ function Workspace({
         const session = sessionsRef.current.find(
           (session) => session.id === id,
         );
-        if (session && !(await upsertSession(session))) {
+        // The window that runs a chat saves it.
+        if (session && !viewsChat(id) && !(await upsertSession(session))) {
           throw new Error(
             "Send a message in this conversation before setting a reminder.",
           );
@@ -6844,6 +6854,10 @@ function Workspace({
       const trimmed = displayTitle.trim();
       if (!trimmed || isQuitSaving() || removingSessionIds.current.has(sessionId) ||
         switchingWorktrees.current.has(sessionId)) return false;
+      if (await runsInAnotherWindow(sessionId)) {
+        void message(RUNS_IN_ANOTHER_WINDOW, { kind: "info" });
+        return false;
+      }
       invalidateLoadedSession(sessionId);
 
       if (!sessionState.session(sessionId)) await flushSessionWrites(sessionId);
@@ -6944,6 +6958,13 @@ function Workspace({
           throw new Error(
             "Wait for these sessions to finish changing before deleting the worktree.",
           );
+        }
+        for (const id of ids) {
+          if (await runsInAnotherWindow(id)) {
+            throw new Error(
+              "Another window runs a session in this worktree. Close it there first.",
+            );
+          }
         }
         for (const id of ids) {
           removingSessionIds.current.add(id);
@@ -7053,6 +7074,11 @@ function Workspace({
             ? "Another close was waiting on a question."
             : "It was already being closed or moved.",
         );
+        return false;
+      }
+      if (await runsInAnotherWindow(sessionId)) {
+        noteArchiveRefusal(sessionId, "Another window runs this chat.");
+        if (origin === "ui") void message(RUNS_IN_ANOTHER_WINDOW, { kind: "info" });
         return false;
       }
       const open = sessionsRef.current.find(
@@ -7477,7 +7503,8 @@ function Workspace({
         (session) => session.id === sessionId,
       );
       try {
-        if (open && shouldPersistSession(open) && !await upsertSession(open)) return false;
+        // The window that runs a chat saves it; the pin is kept beside it.
+        if (open && !viewsChat(sessionId) && shouldPersistSession(open) && !await upsertSession(open)) return false;
         check?.();
         await setSessionPinned(sessionId, pinned);
       } catch {
@@ -12886,7 +12913,12 @@ options?.monoBubble;
   useEffect(() => {
     const refresh = (event: StorageEvent) => {
       if (event.key !== ARMED_RESUMES_KEY) return;
-      armedResumes.refresh(sessionsRef.current, loadingResumes.current);
+      // A chat another window runs is that window's to arm: the shell kept
+      // here has no limit, and would read as "not waiting any more".
+      armedResumes.refresh(
+        sessionsRef.current.filter((session) => !viewsChat(session.id)),
+        loadingResumes.current,
+      );
       setUsageLimitTick((tick) => tick + 1);
     };
     window.addEventListener("storage", refresh);
@@ -12897,7 +12929,9 @@ options?.monoBubble;
     const timers: number[] = [];
     const scheduled = new Set<string>();
     let nextCheck = Number.POSITIVE_INFINITY;
-    const armed = armedResumes.sync(sessions);
+    const armed = armedResumes.sync(
+      sessions.filter((session) => !viewsChat(session.id)),
+    );
     // Only the main window recovers chats outside its workspace. Loading
     // adds no tab, and the chat's own saved limit decides whether to send.
     if (Object.keys(armed).length && getCurrentWindow().label === "main") {
@@ -13748,7 +13782,8 @@ options?.monoBubble;
         canAutoContinue(session) &&
         isLiveHarness(session.harness) &&
         // The window that runs the chat picks its turn up.
-        !viewsChat(session.id),
+        !viewsChat(session.id) &&
+        !adoptedCutOff.current.has(session.id),
     )
     .map((session) => session.id)
     .join("\n");
@@ -13765,7 +13800,8 @@ options?.monoBubble;
           !session ||
           !canAutoContinue(session) ||
           !isLiveHarness(session.harness) ||
-          viewsChat(session.id)
+          viewsChat(session.id) ||
+          adoptedCutOff.current.has(session.id)
         ) {
           continue;
         }
@@ -16265,6 +16301,8 @@ options?.monoBubble;
         if (
           !session ||
           session.busy ||
+          // The window that runs the chat holds the real card.
+          runsElsewhere(session) ||
           proposal?.status !== "ready" ||
           confirmingOrchestration.current.has(leadId)
         )
@@ -16289,6 +16327,9 @@ options?.monoBubble;
           const session = sessionsRef.current.find(
             (entry) => entry.id === leadId,
           );
+          if (session && runsElsewhere(session)) {
+            throw new Error(RUNS_IN_ANOTHER_WINDOW);
+          }
           proposal = session?.blocks.find(
             (block) => block.id === blockId,
           )?.orchestration;
@@ -16332,7 +16373,7 @@ options?.monoBubble;
         const proposal = session?.blocks.find(
           (block) => block.id === blockId,
         )?.orchestration;
-        if (!session || session.busy || !proposal) return;
+        if (!session || session.busy || !proposal || runsElsewhere(session)) return;
         onSubmit(leadId, proposal.request, [], {
           intent: "orchestrate",
           orchestrationRetry: proposal,
@@ -18158,40 +18199,58 @@ options?.monoBubble;
   useChatOwnership(sessions, sessionState, {
     handlers: sessionPaneProps,
     update: (change) => updateSessionState(sessionsRef, setSessions, change),
-    running: () => listRuntimes().keys(),
-    watchRunning: subscribeRuntimeRegistry,
-    adopt: async (chatId) => {
-      if (!sessionsRef.current.some((session) => session.id === chatId)) return;
-      await restoreTidyFolder(chatId, invalidateLoadedSession).catch(() =>
-        invalidateLoadedSession(chatId),
-      );
-      invalidateLoadedSession(chatId);
-      const [loaded] = await Promise.all([
-        loadStoredSession(chatId),
-        refreshSavedChatState(chatId),
-      ]);
-      if (!loaded || viewsChat(chatId)) return;
-      const restored = windowRuns.restore(loaded);
-      if (
-        !restored.worktreeRemoved &&
-        restored.providerSessionId &&
-        isLiveHarness(restored.harness)
-      ) {
-        bindHarnessSession(
-          restored.harness,
-          restored.id,
-          restored.providerSessionId,
-          sessionWorkCwd(restored),
-          restored.providerAccountId,
-          restored.blocks,
-        );
-      }
-      lastPersisted.current.set(restored.id, persistFingerprint(restored));
+    // A closed chat stays this window's only while something of it works
+    // here; an idle one is free for another window to run.
+    running: () => [...workingRuntimeIds(), ...openingSessionIds.current],
+    watchRunning: subscribeRuntimeWork,
+    released: (chatId) => {
+      // Another window may run it next: what is in memory here is then old,
+      // so the chat's runtime is made again from what is saved.
+      if (sessionsRef.current.some((session) => session.id === chatId)) return;
       runtimeRestoreChecked.current.delete(chatId);
-      updateSessionState(sessionsRef, setSessions, (open) =>
-        open.map((session) => (session.id === chatId ? restored : session)),
-      );
+      void disposeRuntime(chatId, false);
     },
+    adopt: (chatId) =>
+      adoptChat(chatId, {
+        isOpen: (id) => sessionsRef.current.some((session) => session.id === id),
+        isOpening: (id) => openingSessionIds.current.has(id),
+        read: async (id) => {
+          await restoreTidyFolder(id, invalidateLoadedSession).catch(() => undefined);
+          invalidateLoadedSession(id);
+          const [loaded] = await Promise.all([
+            loadStoredSession(id),
+            refreshSavedChatState(id),
+          ]);
+          return loaded;
+        },
+        place: (id, loaded, saved) => {
+          const restored = saved ? windowRuns.restore(loaded) : loaded;
+          if (
+            !restored.worktreeRemoved &&
+            restored.providerSessionId &&
+            isLiveHarness(restored.harness)
+          ) {
+            bindHarnessSession(
+              restored.harness,
+              restored.id,
+              restored.providerSessionId,
+              sessionWorkCwd(restored),
+              restored.providerAccountId,
+              restored.blocks,
+            );
+          }
+          // The old window's user chose to stop this turn when closing it:
+          // picking it up here by itself would undo that choice.
+          if (canAutoContinue(restored)) adoptedCutOff.current.add(id);
+          if (saved) lastPersisted.current.set(restored.id, persistFingerprint(restored));
+          // What this window still held of the chat is older than the copy.
+          void disposeRuntime(id, false);
+          runtimeRestoreChecked.current.delete(id);
+          updateSessionState(sessionsRef, setSessions, (open) =>
+            open.map((session) => (session.id === id ? restored : session)),
+          );
+        },
+      }),
   });
 
   // Renames, mascot picks and new projects show up on the rail.

@@ -222,6 +222,12 @@
       "name": "03-first-window-watches"
     },
     {
+      "do": "expectNot",
+      "window": "second",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
       "do": "closeWindow"
     },
     {

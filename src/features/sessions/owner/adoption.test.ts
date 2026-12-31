@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Session } from "../model/session";
+import { ADOPT_READ_TRIES, adoptChat, type AdoptionHost } from "./adoption";
+import {
+  adoptsChat,
+  claimChats,
+  resetChatOwnership,
+  setChatOwnerBackend,
+  syncOpenChats,
+  viewsChat,
+  type ChatOwnerBackend,
+  type ChatOwnerClaim,
+} from "./chatOwnership";
+
+type Handler = (payload: unknown) => void;
+
+/** The app core, with one chat another window runs until it lets it go. */
+function core(state: unknown) {
+  const handlers = new Map<string, Set<Handler>>();
+  let owner: string | undefined = "window-2";
+  const backend: ChatOwnerBackend = {
+    claim: async (ids): Promise<ChatOwnerClaim[]> =>
+      ids.map((chatId) =>
+        owner
+          ? { chatId, owner, mine: false, state }
+          : { chatId, owner: "me", mine: true },
+      ),
+    release: async () => undefined,
+    publish: async () => 1,
+    action: async () => undefined,
+    take: async () => [],
+    reply: async () => undefined,
+    watched: async () => ({}),
+    listen: async (event, handler) => {
+      const set = handlers.get(event) ?? new Set<Handler>();
+      set.add(handler);
+      handlers.set(event, set);
+      return () => {
+        set.delete(handler);
+      };
+    },
+  };
+  return {
+    backend,
+    letGo(chatId: string) {
+      owner = undefined;
+      for (const handler of handlers.get("chat_owner_changed") ?? []) {
+        handler({ chatId, owner: null });
+      }
+    },
+  };
+}
+
+async function settle() {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+}
+
+function chat(id: string, over: Partial<Session> = {}): Session {
+  return { id, title: id, blocks: [], busy: false, ...over } as Session;
+}
+
+/** A chat this window was just given: still "another window's" until placed. */
+async function given(state: unknown = undefined) {
+  const app = core(state);
+  setChatOwnerBackend(app.backend);
+  await claimChats(["b"]);
+  app.letGo("b");
+  await settle();
+  expect(adoptsChat("b")).toBe(true);
+  return app;
+}
+
+function host(over: Partial<AdoptionHost> = {}): AdoptionHost & {
+  place: ReturnType<typeof vi.fn>;
+} {
+  return {
+    isOpen: () => true,
+    isOpening: () => false,
+    read: async () => chat("b", { title: "saved" }),
+    wait: async () => undefined,
+    ...over,
+    place: vi.fn(over.place),
+  };
+}
+
+beforeEach(() => resetChatOwnership());
+afterEach(() => resetChatOwnership());
+
+describe("taking a chat over", () => {
+  it("puts the saved copy in, and only then is the chat this window's", async () => {
+    await given();
+    const seen: boolean[] = [];
+    const h = host({ place: () => seen.push(viewsChat("b")) });
+    await adoptChat("b", h);
+    expect(h.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "saved" }), true);
+    // Still another window's while the copy went in: nothing acted on the shell.
+    expect(seen).toEqual([true]);
+    expect(viewsChat("b")).toBe(false);
+    expect(adoptsChat("b")).toBe(false);
+  });
+
+  it("reads again when the first read finds nothing", async () => {
+    await given();
+    const read = vi
+      .fn<AdoptionHost["read"]>()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("database is locked"))
+      .mockResolvedValueOnce(chat("b", { title: "third" }));
+    const h = host({ read });
+    await adoptChat("b", h);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(h.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "third" }), true);
+  });
+
+  it("goes on from the last copy the old owner sent when nothing saved can be read", async () => {
+    await given(chat("b", { title: "last sent", busy: true }));
+    const read = vi.fn<AdoptionHost["read"]>().mockResolvedValue(null);
+    const h = host({ read });
+    await adoptChat("b", h);
+    expect(read).toHaveBeenCalledTimes(ADOPT_READ_TRIES);
+    // Not busy here: the turn belonged to the window that is gone.
+    expect(h.place).toHaveBeenCalledWith(
+      "b",
+      expect.objectContaining({ title: "last sent", busy: false }),
+      false,
+    );
+    expect(viewsChat("b")).toBe(false);
+  });
+
+  it("places nothing for a chat closed here while it was read", async () => {
+    await given();
+    const h = host({
+      read: async () => {
+        syncOpenChats([]);
+        return chat("b");
+      },
+    });
+    await adoptChat("b", h);
+    expect(h.place).not.toHaveBeenCalled();
+  });
+
+  it("waits for a chat that is still being opened here", async () => {
+    await given();
+    let polls = 0;
+    const h = host({
+      isOpen: () => polls >= 3,
+      isOpening: () => true,
+      wait: async () => {
+        polls += 1;
+      },
+    });
+    await adoptChat("b", h);
+    expect(polls).toBe(3);
+    expect(h.place).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a chat that is neither open nor opening", async () => {
+    await given();
+    const h = host({ isOpen: () => false });
+    await adoptChat("b", h);
+    expect(h.place).not.toHaveBeenCalled();
+  });
+});

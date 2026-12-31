@@ -394,7 +394,9 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   // shows them: their turns were not cut off, and nothing here repairs,
   // saves or continues them. Asked before anything is read, so a read
   // cannot write a repair over the other window's chat.
-  const viewed = await claimOpenChats([...ids]).catch(() => new Set<string>());
+  // The page has just loaded: what it held before a reload and does not open
+  // again is let go, so no chat stays held by a window that no longer has it.
+  const viewed = await claimOpenChats([...ids], true).catch(() => new Set<string>());
   const ownRefs = refs.filter((ref) => !viewed.has(ref.sessionId));
   const interrupted = new Set(ownRefs.map((ref) => ref.sessionId));
 
