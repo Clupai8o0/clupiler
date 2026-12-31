@@ -281,7 +281,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     return latest;
   }
 
-  function report(owned: QueuedMessage): void {
+  function report(owned: QueuedMessage, atLimit = false): void {
     const id = owned.id;
     if (
       state.queue.some((m) => m.id === id) ||
@@ -313,6 +313,22 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     }
     if (active) {
       change(enqueue(owned), "report queued");
+      return;
+    }
+    // A turn here would only hit the limit again, and take the place of the
+    // Continue the limit is waiting for. The report goes on with that.
+    if (atLimit || state.failure?.kind === "limit") {
+      change(
+        {
+          queue: [...state.queue, owned],
+          holds: holding(state.holds, {
+            type: "hold",
+            owner: "failure",
+            ids: [owned.id],
+          }),
+        },
+        "report waits for the usage limit",
+      );
       return;
     }
     send(owned, "queue");
@@ -869,7 +885,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         send(command.message, command.mode);
         break;
       case "report":
-        report(immutable(command.message));
+        report(immutable(command.message), command.atLimit);
         break;
       case "compact":
         // A late steer miss from the preceding turn can still start a send.

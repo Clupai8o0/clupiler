@@ -209,7 +209,12 @@ export type RuntimeCommand =
   /** A message the app delivers by itself when a chat this session started has
    * finished. Nobody typed it: it never steers into a running turn and, when
    * the queue is paused, it waits with the held rows at the end. */
-  | { type: "report"; message: QueuedMessage }
+  | {
+      type: "report";
+      message: QueuedMessage;
+      /** The chat is at its usage limit: the report waits for it, held. */
+      atLimit?: boolean;
+    }
   | { type: "compact" }
   /** Put a message ahead of every waiting one, steers that miss their turn
    * included. The app uses it to finish a turn that stopped for more effort. */

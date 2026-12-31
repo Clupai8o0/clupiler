@@ -72,6 +72,49 @@ describe("SessionRuntime report", () => {
     expect(h.turns.map((t) => t.request.id)).toEqual(["a", "q", "r"]);
   });
 
+  it("waits behind a turn that hit the usage limit, though nothing else is waiting", async () => {
+    const h = setup();
+    h.send("limited");
+    h.turns[0].sink.accepted();
+    h.turns[0].sink.event({ type: "usage.limited" });
+    h.turns[0].resolve({ status: "failed", error: "Usage limit reached" });
+    await flush();
+    expect(h.runtime.snapshot().failure).toMatchObject({ kind: "limit" });
+
+    report(h, "r");
+    expect(h.turns).toHaveLength(1);
+    expect(h.ids()).toEqual(["r"]);
+    expect(h.runtime.snapshot()).toMatchObject({ queuePaused: true, heldIds: ["r"] });
+
+    h.runtime.dispatch({ type: "queue.release", owner: "failure" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["limited", "r"]);
+  });
+
+  it("still starts at once after a turn that failed for another reason", async () => {
+    const h = setup();
+    h.send("crashed");
+    h.turns[0].sink.accepted();
+    h.turns[0].resolve({ status: "failed", error: "boom" });
+    await flush();
+    report(h, "r");
+    expect(h.turns.map((t) => t.request.id)).toEqual(["crashed", "r"]);
+  });
+
+  it("waits when the app says the chat is at its usage limit", async () => {
+    const h = setup();
+    h.runtime.dispatch({ type: "report", message: message("r"), atLimit: true });
+    expect(h.turns).toHaveLength(0);
+    expect(h.runtime.snapshot()).toMatchObject({ queuePaused: true, heldIds: ["r"] });
+    // The same report again is still one row.
+    h.runtime.dispatch({ type: "report", message: message("r"), atLimit: true });
+    expect(h.ids()).toEqual(["r"]);
+
+    h.runtime.dispatch({ type: "queue.release", owner: "failure" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["r"]);
+  });
+
   it("is held with the rows the user paused", () => {
     const h = setup();
     h.send("a");
