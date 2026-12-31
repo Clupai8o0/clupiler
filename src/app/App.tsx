@@ -14384,9 +14384,16 @@ function Workspace({
           if (chatRuntime(sessionId, s)) {
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
-          return ready.queuedMessages?.length
-            ? { ...ready, queueStatus: "paused", queueStopped: true }
-            : ready;
+          if (!ready.queuedMessages?.length) {
+            return ready;
+          }
+          // The user's Stop outlasts a limit that already shows: a switch of
+          // account must not send what this Stop paused. The app's own stop
+          // for a move is not the user's.
+          const held: Session = { ...ready, queueStatus: "paused", queueStopped: true };
+          return ready.usageLimit && !movingChats.current.has(sessionId)
+            ? { ...held, usageLimit: { ...ready.usageLimit, queueWasPaused: true } }
+            : held;
         }),
       );
       if (session) {
