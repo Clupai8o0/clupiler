@@ -1,0 +1,502 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  CHAT_PUBLISH_DELAY_MS,
+  chatOwnershipVersion,
+  claimChats,
+  publishChat,
+  resetChatOwnership,
+  sendToOwner,
+  setChatOwnerBackend,
+  setChatOwnerHost,
+  subscribeAdopted,
+  subscribeChatOwnership,
+  subscribeViewedChat,
+  syncOpenChats,
+  viewedChatState,
+  viewsChat,
+  watchesChat,
+  type ChatOwnerBackend,
+  type ChatOwnerClaim,
+  type ChatOwnerRequest,
+} from "./chatOwnership";
+
+type Event =
+  | "chat_owner_changed"
+  | "chat_owner_viewers"
+  | "chat_owner_view"
+  | "chat_owner_request";
+
+/** A stand-in for the app core: the test says who owns what. */
+function fakeBackend() {
+  const handlers = new Map<Event, Set<(payload: unknown) => void>>();
+  const owners = new Map<string, string>();
+  const states = new Map<string, unknown>();
+  const queue: ChatOwnerRequest[] = [];
+  const backend = {
+    claim: vi.fn(async (ids: string[]): Promise<ChatOwnerClaim[]> =>
+      ids.map((chatId) => {
+        const owner = owners.get(chatId) ?? "me";
+        return owner === "me"
+          ? { chatId, owner, mine: true }
+          : { chatId, owner, mine: false, state: states.get(chatId) };
+      }),
+    ),
+    release: vi.fn(async (_ids: string[]) => undefined),
+    publish: vi.fn(async (_chatId: string, _state: unknown) => 1),
+    action: vi.fn(async (_chatId: string, _action: unknown): Promise<unknown> => "done"),
+    take: vi.fn(async () => queue.splice(0)),
+    reply: vi.fn(
+      async (_id: number, _result: unknown, _error: string | undefined) => undefined,
+    ),
+    watched: vi.fn(async (): Promise<Record<string, number>> => ({})),
+    listen: vi.fn(async (event: Event, handler: (payload: unknown) => void) => {
+      const set = handlers.get(event) ?? new Set();
+      set.add(handler);
+      handlers.set(event, set);
+      return () => {
+        set.delete(handler);
+      };
+    }),
+  } satisfies ChatOwnerBackend;
+  return {
+    backend,
+    owners,
+    states,
+    queue,
+    emit(event: Event, payload: unknown) {
+      for (const handler of handlers.get(event) ?? []) handler(payload);
+    },
+    listeners: (event: Event) => handlers.get(event)?.size ?? 0,
+  };
+}
+
+/** Lets promise chains started by an event or a call run to their end. */
+async function settle() {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+}
+
+beforeEach(() => {
+  resetChatOwnership();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  resetChatOwnership();
+});
+
+describe("without the app core", () => {
+  it("treats every chat as this window's own", async () => {
+    expect(await claimChats(["a", "b"])).toEqual(new Set());
+    expect(viewsChat("a")).toBe(false);
+    syncOpenChats(["a", "b"]);
+    publishChat("a");
+    await settle();
+    expect(viewsChat("b")).toBe(false);
+    expect(watchesChat("a")).toBe(false);
+  });
+
+  it("refuses to send an action to an owner", async () => {
+    await expect(sendToOwner("a", { name: "onStop", args: [] })).rejects.toThrow();
+  });
+});
+
+describe("claiming chats", () => {
+  it("says which of the chats another window runs, and keeps what that window last sent", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    core.states.set("b", { id: "b", title: "From the owner" });
+    setChatOwnerBackend(core.backend);
+    const changed = vi.fn();
+    subscribeChatOwnership(changed);
+    const before = chatOwnershipVersion();
+
+    const viewed = await claimChats(["a", "b"]);
+
+    expect(core.backend.claim).toHaveBeenCalledWith(["a", "b"]);
+    expect(viewed).toEqual(new Set(["b"]));
+    expect(viewsChat("a")).toBe(false);
+    expect(viewsChat("b")).toBe(true);
+    expect(viewedChatState("b")).toEqual({ id: "b", title: "From the owner" });
+    expect(viewedChatState("a")).toBeUndefined();
+    expect(changed).toHaveBeenCalled();
+    expect(chatOwnershipVersion()).not.toBe(before);
+  });
+
+  it("asks nothing for an empty list", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    expect(await claimChats([])).toEqual(new Set());
+    expect(core.backend.claim).not.toHaveBeenCalled();
+  });
+
+  it("keeps the chats as this window's own when the claim fails", async () => {
+    const core = fakeBackend();
+    core.backend.claim.mockRejectedValueOnce(new Error("no such command"));
+    setChatOwnerBackend(core.backend);
+    expect(await claimChats(["a"])).toEqual(new Set());
+    expect(viewsChat("a")).toBe(false);
+  });
+
+  it("listens for each event once, however often the backend is used", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a"]);
+    await claimChats(["b"]);
+    await settle();
+    expect(core.listeners("chat_owner_changed")).toBe(1);
+    expect(core.listeners("chat_owner_viewers")).toBe(1);
+    expect(core.listeners("chat_owner_view")).toBe(1);
+    expect(core.listeners("chat_owner_request")).toBe(1);
+  });
+});
+
+describe("keeping the claims in step with the open chats", () => {
+  it("claims only the chats it has not asked about, and lets go of the ones that left", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+
+    syncOpenChats(["a", "b"]);
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledTimes(1);
+    expect(core.backend.claim).toHaveBeenLastCalledWith(["a", "b"]);
+    expect(viewsChat("b")).toBe(true);
+
+    syncOpenChats(["a", "b", "c"]);
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledTimes(2);
+    expect(core.backend.claim).toHaveBeenLastCalledWith(["c"]);
+
+    syncOpenChats(["a"]);
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledTimes(1);
+    expect(new Set(core.backend.release.mock.calls[0][0])).toEqual(new Set(["b", "c"]));
+    expect(viewsChat("b")).toBe(false);
+    expect(viewedChatState("b")).toBeUndefined();
+  });
+
+  it("does not claim a chat twice while the first claim is on its way", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    syncOpenChats(["a"]);
+    syncOpenChats(["a"]);
+    await claimChats(["a"]);
+    await settle();
+    syncOpenChats(["a"]);
+    await settle();
+    // One from the first sync, one from the explicit claim. None from the
+    // second and third sync.
+    expect(core.backend.claim).toHaveBeenCalledTimes(2);
+    expect(core.backend.release).not.toHaveBeenCalled();
+  });
+
+  it("counts chats claimed by hand as open, so a later sync can let them go", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a", "b"]);
+    syncOpenChats(["a"]);
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledTimes(1);
+    expect(core.backend.release).toHaveBeenCalledWith(["b"]);
+  });
+});
+
+describe("a chat another window runs", () => {
+  it("takes each state the owner sends and tells whoever shows the chat", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    const shown = vi.fn();
+    const other = vi.fn();
+    const stop = subscribeViewedChat("b", shown);
+    subscribeViewedChat("z", other);
+
+    core.emit("chat_owner_view", { chatId: "b", state: { n: 1 } });
+    expect(viewedChatState("b")).toEqual({ n: 1 });
+    expect(shown).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+
+    stop();
+    core.emit("chat_owner_view", { chatId: "b", state: { n: 2 } });
+    expect(viewedChatState("b")).toEqual({ n: 2 });
+    expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a state for a chat this window runs itself", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a"]);
+    core.emit("chat_owner_view", { chatId: "a", state: { n: 1 } });
+    expect(viewedChatState("a")).toBeUndefined();
+  });
+
+  it("sends an action to the owner and hands back its answer", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    core.backend.action.mockResolvedValueOnce(true);
+    await expect(sendToOwner("b", { name: "onSubmit", args: ["hi", []] })).resolves.toBe(true);
+    expect(core.backend.action).toHaveBeenCalledWith("b", {
+      name: "onSubmit",
+      args: ["hi", []],
+    });
+    core.backend.action.mockRejectedValueOnce(new Error("That window was closed."));
+    await expect(sendToOwner("b", { name: "onStop", args: [] })).rejects.toThrow(
+      "That window was closed.",
+    );
+  });
+
+  it("takes the chat over when its owner lets it go", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    core.states.set("b", { n: 1 });
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    const adopted = vi.fn();
+    const changed = vi.fn();
+    subscribeAdopted(adopted);
+    subscribeChatOwnership(changed);
+
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+
+    expect(core.backend.claim).toHaveBeenLastCalledWith(["b"]);
+    expect(viewsChat("b")).toBe(false);
+    expect(viewedChatState("b")).toBeUndefined();
+    expect(adopted).toHaveBeenCalledTimes(1);
+    expect(adopted).toHaveBeenCalledWith("b");
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it("keeps watching when another window took the chat first", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    const adopted = vi.fn();
+    subscribeAdopted(adopted);
+
+    core.owners.set("b", "window-3");
+    core.states.set("b", { n: 7 });
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+
+    expect(viewsChat("b")).toBe(true);
+    expect(viewedChatState("b")).toEqual({ n: 7 });
+    expect(adopted).not.toHaveBeenCalled();
+  });
+
+  it("does not claim a chat it no longer shows when the owner lets it go", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    syncOpenChats(["b"]);
+    await settle();
+    syncOpenChats([]);
+    await settle();
+    core.backend.claim.mockClear();
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    expect(core.backend.claim).not.toHaveBeenCalled();
+  });
+});
+
+describe("a chat this window runs that another window shows", () => {
+  it("sends the chat at once when a window starts showing it", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    setChatOwnerHost({
+      deliver: () => undefined,
+      state: (chatId) => ({ id: chatId, n: 1 }),
+    });
+    await claimChats(["a"]);
+    await settle();
+    core.backend.publish.mockClear();
+
+    core.emit("chat_owner_viewers", { chatId: "a", viewers: 1 });
+    await settle();
+
+    expect(watchesChat("a")).toBe(true);
+    expect(core.backend.publish).toHaveBeenCalledTimes(1);
+    expect(core.backend.publish).toHaveBeenCalledWith("a", { id: "a", n: 1 });
+  });
+
+  it("sends nothing once the last window stops showing it", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    setChatOwnerHost({ deliver: () => undefined, state: () => ({ n: 1 }) });
+    await claimChats(["a"]);
+    core.emit("chat_owner_viewers", { chatId: "a", viewers: 1 });
+    await settle();
+    core.emit("chat_owner_viewers", { chatId: "a", viewers: 0 });
+    await settle();
+    core.backend.publish.mockClear();
+    vi.useFakeTimers();
+
+    publishChat("a");
+    await vi.advanceTimersByTimeAsync(CHAT_PUBLISH_DELAY_MS * 3);
+
+    expect(watchesChat("a")).toBe(false);
+    expect(core.backend.publish).not.toHaveBeenCalled();
+  });
+
+  it("sends many quick changes as one, with the chat as it is when it goes", async () => {
+    const core = fakeBackend();
+    let n = 1;
+    setChatOwnerBackend(core.backend);
+    setChatOwnerHost({ deliver: () => undefined, state: () => ({ n }) });
+    await claimChats(["a"]);
+    core.emit("chat_owner_viewers", { chatId: "a", viewers: 1 });
+    await settle();
+    core.backend.publish.mockClear();
+    vi.useFakeTimers();
+
+    publishChat("a");
+    n = 2;
+    publishChat("a");
+    n = 3;
+    publishChat("a");
+    expect(core.backend.publish).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(CHAT_PUBLISH_DELAY_MS);
+
+    expect(core.backend.publish).toHaveBeenCalledTimes(1);
+    expect(core.backend.publish).toHaveBeenCalledWith("a", { n: 3 });
+  });
+
+  it("waits for a slow send to finish before the next, and then sends the newest", async () => {
+    const core = fakeBackend();
+    let n = 1;
+    setChatOwnerBackend(core.backend);
+    setChatOwnerHost({ deliver: () => undefined, state: () => ({ n }) });
+    await claimChats(["a"]);
+    core.emit("chat_owner_viewers", { chatId: "a", viewers: 1 });
+    await settle();
+    core.backend.publish.mockClear();
+    vi.useFakeTimers();
+    let finish: (count: number) => void = () => undefined;
+    core.backend.publish.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+
+    publishChat("a");
+    await vi.advanceTimersByTimeAsync(CHAT_PUBLISH_DELAY_MS);
+    expect(core.backend.publish).toHaveBeenCalledTimes(1);
+    n = 2;
+    publishChat("a");
+    n = 3;
+    publishChat("a");
+    await vi.advanceTimersByTimeAsync(CHAT_PUBLISH_DELAY_MS * 5);
+    expect(core.backend.publish).toHaveBeenCalledTimes(1);
+
+    finish(1);
+    await vi.advanceTimersByTimeAsync(CHAT_PUBLISH_DELAY_MS * 2);
+    expect(core.backend.publish).toHaveBeenCalledTimes(2);
+    expect(core.backend.publish).toHaveBeenLastCalledWith("a", { n: 3 });
+  });
+
+  it("learns who was already watching when the host is set", async () => {
+    const core = fakeBackend();
+    core.backend.watched.mockResolvedValue({ a: 2 });
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a"]);
+
+    setChatOwnerHost({ deliver: () => undefined, state: () => ({ n: 9 }) });
+    await settle();
+
+    expect(watchesChat("a")).toBe(true);
+    expect(core.backend.publish).toHaveBeenCalledWith("a", { n: 9 });
+  });
+
+  it("does what a watching window asks and sends the answer back", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const deliver = vi.fn(async (_chatId: string, action: unknown) => {
+      if ((action as { name: string }).name === "onStop") throw new Error("Nothing to stop.");
+      return true;
+    });
+    setChatOwnerHost({ deliver, state: () => undefined });
+    await settle();
+    core.backend.reply.mockClear();
+
+    core.queue.push(
+      { id: 1, chatId: "a", action: { name: "onSubmit", args: ["hi"] }, from: "window-2" },
+      { id: 2, chatId: "a", action: { name: "onStop", args: [] }, from: "window-2" },
+    );
+    core.emit("chat_owner_request", {});
+    await settle();
+
+    expect(deliver).toHaveBeenNthCalledWith(1, "a", { name: "onSubmit", args: ["hi"] });
+    expect(deliver).toHaveBeenNthCalledWith(2, "a", { name: "onStop", args: [] });
+    expect(core.backend.reply).toHaveBeenNthCalledWith(1, 1, true, undefined);
+    expect(core.backend.reply).toHaveBeenNthCalledWith(2, 2, undefined, "Nothing to stop.");
+  });
+
+  it("answers with null when the action gives nothing back", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    setChatOwnerHost({ deliver: () => undefined, state: () => undefined });
+    await settle();
+    core.queue.push({ id: 5, chatId: "a", action: { name: "onStop", args: [] }, from: "w" });
+    core.emit("chat_owner_request", {});
+    await settle();
+    // The app core needs a result or an error: a bare `undefined` is neither.
+    expect(core.backend.reply).toHaveBeenCalledWith(5, null, undefined);
+  });
+
+  it("takes a request that arrives while it is busy with another", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let finish: () => void = () => undefined;
+    const deliver = vi
+      .fn<(chatId: string, action: unknown) => unknown>()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)))
+      .mockImplementation(() => true);
+    setChatOwnerHost({ deliver, state: () => undefined });
+    await settle();
+
+    core.queue.push({ id: 1, chatId: "a", action: { name: "one" }, from: "w" });
+    core.emit("chat_owner_request", {});
+    await settle();
+    core.queue.push({ id: 2, chatId: "a", action: { name: "two" }, from: "w" });
+    core.emit("chat_owner_request", {});
+    await settle();
+    expect(deliver).toHaveBeenCalledTimes(1);
+
+    finish();
+    await settle();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(core.backend.reply).toHaveBeenCalledWith(2, true, undefined);
+  });
+
+  it("takes what was asked before the host was set", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    core.queue.push({ id: 3, chatId: "a", action: { name: "early" }, from: "w" });
+    core.emit("chat_owner_request", {});
+    await settle();
+    // Nothing can do the work yet, so it is left with the app core.
+    expect(core.backend.take).not.toHaveBeenCalled();
+
+    const deliver = vi.fn(() => true);
+    setChatOwnerHost({ deliver, state: () => undefined });
+    await settle();
+    expect(deliver).toHaveBeenCalledWith("a", { name: "early" });
+    expect(core.backend.reply).toHaveBeenCalledWith(3, true, undefined);
+  });
+});
+
+describe("starting over", () => {
+  it("forgets everything and stops listening", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    await settle();
+    resetChatOwnership();
+    expect(viewsChat("b")).toBe(false);
+    expect(core.listeners("chat_owner_view")).toBe(0);
+  });
+});
