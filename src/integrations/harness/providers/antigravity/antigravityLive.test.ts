@@ -376,7 +376,7 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     permission();
     await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested")).toBe(true));
     mock.exits.get(liveKey())!(1);
-    await turn;
+    await expect(turn).rejects.toThrow(/exited/i);
     await vi.waitFor(() =>
       expect(response()).toEqual({ outcome: { outcome: "cancelled" } }));
     expect(events).toContainEqual({ type: "session.ended", code: 1 });
@@ -857,4 +857,112 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
       mock.blockWrites = false;
     }
   });
+
+  // The runtime takes a turn only once the adapter says the agent has it
+  // (`onAccepted`). Before that a failure is "couldn't start"; after it, a crash.
+  it("reports the turn accepted once the prompt is on the wire, exactly once", async () => {
+    let releaseSpawn: () => void = () => undefined;
+    mock.spawn.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { releaseSpawn = resolve; }),
+    );
+    const onAccepted = vi.fn();
+    const turn = provider.send({ ...input, onAccepted });
+    await vi.waitFor(() => expect(mock.spawn).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(onAccepted).not.toHaveBeenCalled();
+    releaseSpawn();
+    await waitPrompt();
+    await flush();
+    expect(onAccepted).toHaveBeenCalledOnce();
+    finishPrompt();
+    await turn;
+    expect(onAccepted).toHaveBeenCalledOnce();
+  });
+
+  it("does not report acceptance when the session cannot be set up", async () => {
+    mock.fail.add("session/new");
+    const onAccepted = vi.fn();
+    await expect(provider.send({ ...input, onAccepted })).rejects.toThrow();
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(false);
+  });
+
+  it("does not report acceptance for a send that is cancelled while starting", async () => {
+    let releaseSpawn: () => void = () => undefined;
+    mock.spawn.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { releaseSpawn = resolve; }),
+    );
+    const onAccepted = vi.fn();
+    const turn = provider.send({ ...input, onAccepted });
+    await vi.waitFor(() => expect(mock.spawn).toHaveBeenCalledTimes(1));
+    await provider.cancel("thread");
+    releaseSpawn();
+    await turn;
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(false);
+  });
+
+  it("fails the turn as a crash when the process exits mid-prompt", async () => {
+    const onAccepted = vi.fn();
+    const turn = provider.send({ ...input, onAccepted });
+    const outcome = turn.then(() => "resolved", (e: Error) => e.message);
+    await waitPrompt();
+    await flush();
+    mock.exits.get(liveKey())!(1);
+    // Not a finished turn: the runtime shows "stopped unexpectedly" and holds the queue.
+    await expect(outcome).resolves.toMatch(/exited/i);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(events).toContainEqual({ type: "session.ended", code: 1 });
+    expect(events.filter((e) => e.type === "session.error")).toEqual([
+      { type: "session.error", message: expect.stringMatching(/exited/i) },
+    ]);
+    expect(events.some((e) => e.type === "message.completed")).toBe(false);
+    // The next message starts a new process and resumes the same conversation.
+    mock.autoPrompt = true;
+    await provider.send({ ...input, text: "recover" });
+    expect(mock.spawn).toHaveBeenCalledTimes(2);
+    expect(mock.sent.some((m) => m.method === "session/resume")).toBe(true);
+  });
+
+  it("ends quietly when the process exits after the user's cancel", async () => {
+    const turn = provider.send(input);
+    await waitPrompt();
+    const exit = mock.exits.get(liveKey())!;
+    await provider.cancel("thread");
+    exit(0);
+    await turn;
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+  });
+
+  it.each(["spawn", "session/new"] as const)(
+    "sends no prompt when cancel and then stop land during %s",
+    async (stage) => {
+      let releaseSpawn: () => void = () => undefined;
+      if (stage === "spawn") {
+        mock.spawn.mockImplementationOnce(
+          () => new Promise<void>((resolve) => { releaseSpawn = resolve; }),
+        );
+      } else {
+        mock.silent.add("session/new");
+      }
+      const onAccepted = vi.fn();
+      const send = provider.send({ ...input, onAccepted });
+      if (stage === "spawn") {
+        await vi.waitFor(() => expect(mock.spawn).toHaveBeenCalledTimes(1));
+      } else {
+        await vi.waitFor(() =>
+          expect(mock.sent.some((m) => m.method === "session/new")).toBe(true));
+      }
+      // The runtime's Stop: cancel first, then the kill.
+      await provider.cancel("thread");
+      await provider.stop("thread");
+      releaseSpawn();
+      await send;
+      await flush();
+      expect(mock.kill).toHaveBeenCalledWith(genKey);
+      expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(false);
+      expect(onAccepted).not.toHaveBeenCalled();
+      expect(childKeys()).toEqual([]);
+    },
+  );
 });

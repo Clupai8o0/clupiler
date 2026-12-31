@@ -95,10 +95,12 @@ describe("usesSessionRuntime", () => {
     expect(usesSessionRuntime({ harness: "cursor" }, true)).toBe(false);
     expect(usesSessionRuntime({ harness: "grok" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "grok" }, true)).toBe(false);
+    expect(usesSessionRuntime({ harness: "antigravity" }, false)).toBe(true);
+    expect(usesSessionRuntime({ harness: "antigravity" }, true)).toBe(false);
   });
 
   it("leaves the agents not yet moved on the older path", () => {
-    for (const harness of ["antigravity", "opencode", "acp-generic"] as const) {
+    for (const harness of ["opencode", "acp-generic"] as const) {
       expect(usesSessionRuntime({ harness: harness as Session["harness"] }, false)).toBe(false);
     }
   });
