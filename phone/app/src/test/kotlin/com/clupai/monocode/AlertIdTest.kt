@@ -108,15 +108,25 @@ class AlertIdTest
 
     @Test fun permissionDependsOnACapableMachineAndAnUndecidedPerson()
     {
-        assertTrue(shouldAsk(true, true, true, false))
-        assertFalse(shouldAsk(false, true, true, false))
-        assertFalse(shouldAsk(true, false, true, false))
-        assertFalse(shouldAsk(true, true, false, false))
+        assertTrue(shouldAsk(true, true, true, null))
+        assertFalse(shouldAsk(false, true, true, null))
+        assertFalse(shouldAsk(true, false, true, null))
+        assertFalse(shouldAsk(true, true, false, null))
         assertFalse(shouldAsk(true, true, true, true))
         assertEquals("Not set up in this build", AlertSettings().detail)
         assertEquals("Set up on your computer first", AlertSettings(configured = true).detail)
         assertEquals("Off in Android settings", AlertSettings(configured = true, denied = true).detail)
         assertNull(AlertSettings(configured = true, enabled = true).detail)
+    }
+
+    @Test fun setupWaitsForAllowAndRemembersStayQuiet()
+    {
+        assertFalse(shouldAsk(true, true, true, null, automatic = false))
+        assertTrue(shouldAsk(true, true, true, null, automatic = false, allow = true))
+        assertFalse(shouldAsk(true, true, true, false))
+        assertTrue(shouldAsk(true, true, true, false, allow = true))
+        assertFalse(shouldAsk(true, true, true, true, allow = true))
+        assertFalse(shouldAsk(true, false, true, null, allow = true))
     }
 
     @Test fun aTapClosesExtraPagesAndSheets()

@@ -17,6 +17,10 @@ struct RootView: View {
 
     private var onExtraPage: Bool { state.extra.last.map { $0 != .machines } ?? false }
 
+    private var guiding: Bool {
+        state.screen is ScreenChats && state.tab == .chats && state.setupGuide?.connected != nil
+    }
+
     // One id for as long as the sheet is up: it stays the same sheet when another project is picked in it.
     private struct Sheet: Identifiable {
         let value: NewSessionState
@@ -35,8 +39,12 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if state.screen is ScreenPair {
+            // Keep the same poster through pairing, outside the tab bar.
+            if state.screen is ScreenPair || guiding {
                 PairScreen()
+                    .onChange(of: guiding, initial: true) {
+                        if guiding { state.firstChatAppeared() }
+                    }
             } else {
                 NavigationStack(path: path) {
                     HomeScreen()
@@ -67,7 +75,7 @@ struct RootView: View {
         }
         .environmentObject(state.board)
         .modifier(PhoneMessages(visible: sheet.wrappedValue == nil && !state.addingMachine && !state.addingProject && !state.reading,
-                                bottom: state.screen is ScreenPair || state.screen is ScreenRecall || onExtraPage ? 12 : 88,
+                                bottom: guiding || state.screen is ScreenPair || state.screen is ScreenRecall || onExtraPage ? 12 : 88,
                                 coversChat: onExtraPage))
         .sheet(isPresented: $state.addingMachine) {
             PairScreen(adding: true)

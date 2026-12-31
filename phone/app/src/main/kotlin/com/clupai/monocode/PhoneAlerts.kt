@@ -22,6 +22,7 @@ internal data class AlertSettings(
     val capable: Boolean = false,
     val denied: Boolean = false,
     val enabled: Boolean = false,
+    val registering: Boolean = false,
 ) {
     val detail get() = when {
         !configured -> "Not set up in this build"
@@ -31,8 +32,10 @@ internal data class AlertSettings(
     }
 }
 
-internal fun shouldAsk(configured: Boolean, capable: Boolean, missing: Boolean, decided: Boolean): Boolean =
-    configured && capable && missing && !decided
+/** A saved "no" suppresses automatic requests, but the person can still press Allow later. */
+internal fun shouldAsk(
+    configured: Boolean, capable: Boolean, missing: Boolean, choice: Boolean?, automatic: Boolean = true, allow: Boolean = false,
+): Boolean = configured && capable && missing && if (allow) choice != true else automatic && choice == null
 
 internal class PhoneAlerts(private val app: MonoApp)
 {
@@ -93,23 +96,27 @@ internal class PhoneAlerts(private val app: MonoApp)
         }
     }
 
-    fun check(model: RealPhoneModel, ask: () -> Unit)
+    fun check(model: RealPhoneModel, allow: Boolean, ask: () -> Unit)
     {
         phone = model
         if (!configured) {
             return
         }
         val capable = model.canSendAlerts.value
-        val decided = prefs.contains("wanted")
-        if (shouldAsk(configured, capable, missing, decided)) {
+        val choice = if (prefs.contains("wanted")) prefs.getBoolean("wanted", false) else null
+        // During setup the green page asks, once the person presses Allow.
+        val automatic = model.setupGuide.value == null && model.feed.value.machines.any { it.loaded }
+        if (shouldAsk(configured, capable, missing, choice, automatic, allow)) {
             // Keep the choice across process death, even if the system dialog was dismissed.
             prefs.edit().putBoolean("wanted", true).apply()
             ask()
             return
         }
-        val denied = blocked && (!missing || decided)
-        settings = AlertSettings(true, capable, denied, wanted && (store.registered || requesting))
-        if (!wanted) {
+        val denied = blocked && (!missing || choice == true)
+        settings = AlertSettings(true, capable, denied, wanted && store.registered, wanted && requesting)
+        if (allow) {
+            setEnabled(true)
+        } else if (!wanted) {
             disable(model)
         } else if (capable) {
             request(model)
@@ -126,7 +133,7 @@ internal class PhoneAlerts(private val app: MonoApp)
         if (enabled) {
             request(model)
         } else {
-            settings = settings.copy(enabled = false)
+            settings = settings.copy(enabled = false, registering = false)
             disable(model)
         }
     }
@@ -139,18 +146,19 @@ internal class PhoneAlerts(private val app: MonoApp)
             return
         }
         requesting = true
-        settings = settings.copy(enabled = true)
+        settings = settings.copy(registering = true)
         prefs.edit().putBoolean("hasToken", true).apply()
         FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
             requesting = false
             if (!wanted) {
+                settings = settings.copy(enabled = false, registering = false)
                 disable(model)
                 return@addOnCompleteListener
             }
             if (task.isSuccessful) {
                 received(task.result)
             }
-            settings = settings.copy(enabled = store.registered)
+            settings = settings.copy(enabled = store.registered, registering = false)
         }
     }
 

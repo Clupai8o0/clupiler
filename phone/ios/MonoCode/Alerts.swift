@@ -53,6 +53,7 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     private var active = false
     private var checking = false
     private var asked = false
+    private var requested = false
     private var registering = false
     private var muted: Bool {
         get { UserDefaults.standard.bool(forKey: "alertsMuted") }
@@ -109,7 +110,10 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
             let center = UNUserNotificationCenter.current()
             var status = await center.notificationSettings().authorizationStatus
             guard active else { return }
-            if status == .notDetermined && canSend && !muted && !asked {
+            // During setup, only Allow may bring up the permission prompt.
+            let mayAsk = requested || phone.setupGuide.value == nil
+            requested = false
+            if status == .notDetermined && canSend && !muted && !asked && mayAsk {
                 asked = true
                 guard (try? await center.requestAuthorization(options: [.alert, .sound])) != nil else { return }
                 status = await center.notificationSettings().authorizationStatus
@@ -130,9 +134,11 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
         if on {
             guard canSend else { return }
             asked = false
+            requested = true
             muted = false
             checkSettings()
         } else if disable() {
+            requested = false
             muted = true
         }
     }
