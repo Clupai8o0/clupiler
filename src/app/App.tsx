@@ -40,6 +40,7 @@ import {
   enqueueMonoSessionCompletion,
   monoCompletionDismissals,
   monoSessionCompletionResult,
+  pinReportLimits,
   MonoSessionCompletionBatches,
 } from "../features/monos/model/monoSessionCompletion";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
@@ -780,7 +781,6 @@ import {
   harnessTitle,
   canReplaceSessionTitle,
   formatSessionTitle,
-  habitDelegation,
   habitTurnForSubmit,
   newDefaultSession,
   newSession,
@@ -11676,12 +11676,9 @@ function Workspace({
         const latest = current();
         // Already delivered: the turn that took it left its receipt.
         if (latest && !mono.blocks.some((block) => block.appRequestId === latest.id)) {
-          // The habit's limits as they stand now: a turn typed while the
-          // report waits must not loosen them.
-          const habitTurn = latest.habitTurn ?? habitDelegation(mono);
           runtime.dispatch({
             type: "report",
-            message: habitTurn ? { ...latest, habitTurn } : latest,
+            message: pinReportLimits(latest, mono),
             atLimit: !!mono.usageLimit,
           });
         }
@@ -14983,12 +14980,20 @@ function Workspace({
     // Only a switch away from this runtime's provider still shows its turn;
     // a later switch away from the provider the chat moved to does not.
     const pending = pendingComposerSwitch(current);
-    const updated = takeOverMovedQueue(
+    const goOn = isMonoSession(sessionId) && monoQueueGoesOn(runtime.snapshot());
+    const taken = takeOverMovedQueue(
       current,
       left,
       !!pending && usesSessionRuntime({ harness: pending.from }, false),
-      isMonoSession(sessionId) && monoQueueGoesOn(runtime.snapshot()),
+      goOn,
     );
+    // The agent the Mono had already picked answers the old agent's limit:
+    // what waited goes on there. A switch of account alone keeps the limit,
+    // which its Continue needs.
+    const updated =
+      goOn && left.length && pending && pending.from !== current.harness
+        ? resumeUsageLimitedSession(taken)
+        : taken;
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.
     queueMicrotask(() => {
