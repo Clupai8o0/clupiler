@@ -173,6 +173,63 @@ it.each(STAGES)(
   },
 );
 
+it.each(["version", "session", "events"] as const)(
+  "a stopped start held in %s does not tear down the next message's server",
+  async (stage) => {
+    const first = { stage, gate: gate(), reached: false };
+    held = first;
+    const stopped = send([]);
+    await until(() => first.reached, `start-up to reach ${stage}`);
+    await cancelOpenCodeTurn(CHAT);
+    await stopOpenCodeSession(CHAT);
+    const killsAfterStop = killChild.mock.calls.length;
+
+    // The next message arrives while the stopped start is still unwinding.
+    held = undefined;
+    const next = send([]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    first.gate.open();
+    await until(() => prompts() === 1, "the next prompt");
+    expect(await within(stopped.outcome, 1500)).toBe("resolved");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Only the next message went out, and its server and turn are untouched.
+    expect(prompts()).toBe(1);
+    expect(stopped.onAccepted).not.toHaveBeenCalled();
+    expect(next.onAccepted).toHaveBeenCalledOnce();
+    expect(await within(next.outcome, 100)).toBe("pending");
+    const lateKills = killChild.mock.calls.length - killsAfterStop;
+    const spawnsForNext = spawnChild.mock.calls.length - (stage === "version" ? 0 : 1);
+    // A kill may clear the stopped start's own leftovers, but never after the
+    // next message's server was spawned.
+    expect(spawnsForNext).toBe(1);
+    expect(lateKills).toBeLessThanOrEqual(1);
+    expect(Math.max(...killChild.mock.invocationCallOrder)).toBeLessThan(
+      Math.max(...spawnChild.mock.invocationCallOrder),
+    );
+    await cancelOpenCodeTurn(CHAT);
+    expect(await within(next.outcome, 1500)).toBe("resolved");
+  },
+);
+
+it("a stop marks every start in flight for the chat, not only the newest", async () => {
+  const first = { stage: "session" as const, gate: gate(), reached: false };
+  held = first;
+  const one = send([]);
+  await until(() => first.reached, "the first start to reach the session call");
+  const two = send([]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await cancelOpenCodeTurn(CHAT);
+  await stopOpenCodeSession(CHAT);
+  first.gate.open();
+  expect(await within(one.outcome, 1500)).toBe("resolved");
+  expect(await within(two.outcome, 1500)).toBe("resolved");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(prompts()).toBe(0);
+  expect(one.onAccepted).not.toHaveBeenCalled();
+  expect(two.onAccepted).not.toHaveBeenCalled();
+});
+
 it("sends no prompt when only the stop lands during start-up", async () => {
   held = { stage: "session", gate: gate(), reached: false };
   const events: HarnessEvent[] = [];

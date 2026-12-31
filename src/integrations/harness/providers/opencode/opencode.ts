@@ -146,9 +146,80 @@ type Resume = {
 const SERVER_TIMEOUT_MS = 30_000;
 // Matches the v1 summarize request timeout.
 const COMPACTION_TIMEOUT_MS = 30 * 60_000;
+// Stop must not wait long on an abort the server never answers.
+const ABORT_TIMEOUT_MS = 250;
 const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
-const cancelledThreads = new Set<string>();
+
+type Start = {
+  stopped: boolean;
+  stoppedPromise: Promise<void>;
+  resolveStopped: () => void;
+  /** Resolves once every start that was already in flight has finished. */
+  earlier: Promise<unknown>;
+  /** Resolves when this start's own set-up (or its teardown) has finished. */
+  settled: Promise<void>;
+  settle: () => void;
+};
+
+// Every send, compaction or rewind that has not begun its turn yet. A Stop
+// marks all of them, so none can send afterwards.
+const startingByThread = new Map<string, Set<Start>>();
+
+function beginStart(sessionId: string): Start {
+  let resolve!: () => void;
+  const stoppedPromise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  let settle!: () => void;
+  const settled = new Promise<void>((resolvePromise) => {
+    settle = resolvePromise;
+  });
+  const starts = startingByThread.get(sessionId) ?? new Set<Start>();
+  const start: Start = {
+    stopped: false,
+    stoppedPromise,
+    resolveStopped: () => {
+      if (start.stopped) return;
+      start.stopped = true;
+      resolve();
+    },
+    earlier: Promise.all([...starts].map((other) => other.settled)),
+    settled,
+    settle,
+  };
+  starts.add(start);
+  startingByThread.set(sessionId, starts);
+  return start;
+}
+
+function endStart(sessionId: string, start: Start): void {
+  start.settle();
+  const starts = startingByThread.get(sessionId);
+  if (!starts?.delete(start)) return;
+  if (starts.size === 0) startingByThread.delete(sessionId);
+}
+
+function stopStarts(sessionId: string): void {
+  for (const start of startingByThread.get(sessionId) ?? []) {
+    start.resolveStopped();
+  }
+}
+
+/** Starts the server for one send. Starts for a chat run one at a time, so a
+ * stopped start finishes its teardown before the next one spawns anything. */
+async function startLive(
+  input: HarnessSessionInput,
+  start: Start,
+): Promise<Live | null> {
+  try {
+    await start.earlier;
+    if (start.stopped) return null;
+    return await ensureLive(input, start);
+  } finally {
+    start.settle();
+  }
+}
 
 let resolveOpenCodeBinaryImpl: () => Promise<{ path: string }> =
   resolveOpenCodeBinary;
@@ -161,92 +232,121 @@ export function setOpenCodeBinaryResolver(
 }
 
 export async function sendOpenCodeTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await startLive(input, start);
   } catch (error) {
-    cancelledThreads.delete(input.sessionId);
+    endStart(input.sessionId, start);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (start.stopped || !live) {
+    endStart(input.sessionId, start);
+    return;
+  }
+  const active = live;
 
-  live.onEvent = input.onEvent;
-  live.runtimeMode = input.runtimeMode;
-  live.planning = input.intent === "plan";
-  live.turns = live.turns
+  active.onEvent = input.onEvent;
+  active.runtimeMode = input.runtimeMode;
+  active.planning = input.intent === "plan";
+  active.turns = active.turns
     .catch(() => undefined)
     .then(async () => {
+      endStart(input.sessionId, start);
+      if (start.stopped) return;
       // Set with its own turn: a queued habit must not grant the running one.
-      live.habitAppCli = input.habitAppCli;
-      live.cancelled = false;
-      live.muteUpdates = false;
+      active.habitAppCli = input.habitAppCli;
+      active.cancelled = false;
+      active.muteUpdates = false;
       try {
-        await runTurn(live, input);
+        await runTurn(active, input);
       } catch (error) {
-        if (live.cancelled) return;
+        if (active.cancelled) return;
         throw error;
       } finally {
-        live.habitAppCli = undefined;
+        active.habitAppCli = undefined;
       }
     });
-  await live.turns;
+  await active.turns;
 }
 
 export async function compactOpenCodeContext(
   input: CompactContextInput,
 ): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await startLive(input, start);
   } catch (error) {
-    cancelledThreads.delete(input.sessionId);
+    endStart(input.sessionId, start);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (start.stopped || !live) {
+    endStart(input.sessionId, start);
+    return;
+  }
+  const active = live;
 
   const model = parseOpenCodeModelSlug(nativeModelId(input.model));
   if (!model) {
+    endStart(input.sessionId, start);
     throw new Error(
       "OpenCode models use provider/model ids. Wait for the catalog to load, then pick a model.",
     );
   }
-  live.onEvent = input.onEvent;
-  live.turns = live.turns
+  active.onEvent = input.onEvent;
+  active.turns = active.turns
     .catch(() => undefined)
     .then(async () => {
-      live.cancelled = false;
-      live.muteUpdates = false;
+      endStart(input.sessionId, start);
+      if (start.stopped) return;
+      active.cancelled = false;
+      active.muteUpdates = false;
       try {
-        await runCompaction(live, model);
+        await runCompaction(active, model);
       } catch (error) {
-        if (live.cancelled) return;
+        if (active.cancelled) return;
         throw error;
       }
     });
-  await live.turns;
+  await active.turns;
 }
 
 export async function rewindOpenCodeLastTurn(
   input: RewindLastTurnInput,
 ): Promise<RewindLastTurnResult> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await startLive(input, start);
   } catch (error) {
-    cancelledThreads.delete(input.sessionId);
+    endStart(input.sessionId, start);
+    if (start.stopped) return { submitted: false };
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return { submitted: false };
-
-  live.onEvent = input.onEvent;
-  await live.turns;
-  if (live.activeTurn) {
-    throw new Error("Stop the current turn before editing the last message");
+  if (start.stopped || !live) {
+    endStart(input.sessionId, start);
+    return { submitted: false };
   }
+  const active = live;
 
-  const messageID = await latestOpenCodeUserMessageId(live);
-  await live.client.revertSession(live.openCodeSessionId, messageID);
-  return { submitted: false };
+  try {
+    active.onEvent = input.onEvent;
+    await active.turns;
+    if (start.stopped) return { submitted: false };
+    if (active.activeTurn) {
+      throw new Error("Stop the current turn before editing the last message");
+    }
+
+    const messageID = await latestOpenCodeUserMessageId(active);
+    if (start.stopped) return { submitted: false };
+    await active.client.revertSession(active.openCodeSessionId, messageID);
+    return { submitted: false };
+  } finally {
+    endStart(input.sessionId, start);
+  }
 }
 
 async function latestOpenCodeUserMessageId(live: Live): Promise<string> {
@@ -330,11 +430,9 @@ export function respondOpenCodeQuestion(
 }
 
 export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
+  stopStarts(sessionId);
   const live = liveByThread.get(sessionId);
-  if (!live) {
-    cancelledThreads.add(sessionId);
-    return;
-  }
+  if (!live) return;
   live.cancelled = true;
   live.muteUpdates = true;
   for (const [, pending] of live.approvals) pending.resolve("deny");
@@ -342,7 +440,7 @@ export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
   for (const [, pending] of live.questions)
     pending.resolve({ kind: "skipped" });
   live.questions.clear();
-  await live.client.abortSession(live.openCodeSessionId);
+  await abortSessionBriefly(live.client, live.openCodeSessionId);
   finishActiveTurn(live, [
     { type: "message.completed" },
     { type: "reasoning.completed" },
@@ -350,7 +448,30 @@ export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
 }
 
 export async function stopOpenCodeSession(sessionId: string): Promise<void> {
-  cancelledThreads.delete(sessionId);
+  stopStarts(sessionId);
+  await closeOpenCodeSession(sessionId);
+}
+
+async function abortSessionBriefly(
+  client: OpenCodeClient,
+  sessionId: string,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      client.abortSession(sessionId),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ABORT_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    // The server may be gone already; the kill still follows.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function closeOpenCodeSession(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -364,7 +485,7 @@ export async function stopOpenCodeSession(sessionId: string): Promise<void> {
     live.turnDone?.();
     live.turnDone = null;
     live.turnFailed = null;
-    await live.client.abortSession(live.openCodeSessionId);
+    await abortSessionBriefly(live.client, live.openCodeSessionId);
     await live.client.closeEvents(sessionId);
   } else {
     // A stream or server that ended on its own already dropped `live`, but
@@ -401,11 +522,24 @@ async function hasNewProviders(live: Live): Promise<boolean> {
   return stamp !== undefined && stamp !== live.stamp && !live.activeTurn;
 }
 
-async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+async function ensureLive(
+  input: HarnessSessionInput,
+  start: Start,
+): Promise<Live | null> {
+  const stopped = () => start.stopped;
+  const stopStart = async (): Promise<null> => {
+    await closeOpenCodeSession(input.sessionId);
+    return null;
+  };
   let existing = liveByThread.get(input.sessionId);
-  if (existing && existing.cwd === input.cwd && (await hasNewProviders(existing))) {
-    await stopOpenCodeSession(input.sessionId);
-    existing = undefined;
+  if (existing && existing.cwd === input.cwd) {
+    const restart = await hasNewProviders(existing);
+    if (stopped()) return stopStart();
+    if (restart) {
+      await closeOpenCodeSession(input.sessionId);
+      if (stopped()) return stopStart();
+      existing = undefined;
+    }
   }
   if (existing && existing.cwd === input.cwd) {
     existing.onEvent = input.onEvent;
@@ -413,13 +547,15 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       await existing.client.updateSession(existing.openCodeSessionId, {
         permission: buildOpenCodePermissionRules(input.runtimeMode),
       });
+      if (stopped()) return null;
     }
     existing.runtimeMode = input.runtimeMode;
     return existing;
   }
   if (existing) {
     resumeByThread.delete(input.sessionId);
-    await stopOpenCodeSession(input.sessionId);
+    await closeOpenCodeSession(input.sessionId);
+    if (stopped()) return null;
   }
 
   const resume = resumeByThread.get(input.sessionId);
@@ -429,16 +565,20 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   }
 
   const { path } = await resolveOpenCodeBinaryImpl();
+  if (stopped()) return stopStart();
   const generation = await assertOpenCodeVersion(path, input.cwd);
+  if (stopped()) return stopStart();
 
   const liveRef: { current: Live | null } = { current: null };
   const service =
     generation === "v2"
       ? await resolveOpenCodeV2Service(path, input.cwd)
       : undefined;
+  if (stopped()) return stopStart();
   let serverUrl = service?.url ?? "";
   let serverExited: number | null | undefined;
   const stamp = generation === "v1" ? await openCodeStamp() : undefined;
+  if (stopped()) return stopStart();
 
   if (generation === "v1") {
     watchChild(
@@ -468,6 +608,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     );
 
     const port = await freeHarnessPort();
+    if (stopped()) return stopStart();
     await spawnChild(
       input.sessionId,
       path,
@@ -476,6 +617,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       undefined,
       "opencode",
     );
+    if (stopped()) return stopStart();
   }
 
   try {
@@ -486,7 +628,9 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
             () => serverUrl,
             () => serverExited,
             SERVER_TIMEOUT_MS,
+            start,
           );
+    if (stopped() || url === null) return stopStart();
     const client = new OpenCodeClient(
       url,
       input.cwd,
@@ -498,11 +642,13 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       runtimeMode: input.runtimeMode,
       cwd: input.cwd,
     });
+    if (stopped()) return stopStart();
     if (canResume) {
       await repairUnsupportedFileTurn(client, openCodeSession.id).catch(
         (error: unknown) =>
           console.debug("[monocode] opencode attachment recovery", error),
       );
+      if (stopped()) return stopStart();
     }
 
     const live: Live = {
@@ -587,6 +733,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
           });
       },
     );
+    if (stopped()) {
+      liveRef.current = null;
+      return stopStart();
+    }
 
     live.onEvent({
       type: "session.providerBound",
@@ -595,7 +745,8 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     live.onEvent({ type: "session.started" });
     return live;
   } catch (error) {
-    await stopOpenCodeSession(input.sessionId);
+    await closeOpenCodeSession(input.sessionId);
+    if (stopped()) return null;
     throw error;
   }
 }
@@ -1615,17 +1766,39 @@ function waitForServerUrl(
   read: () => string,
   exited: () => number | null | undefined,
   timeoutMs: number,
-): Promise<string> {
+  start?: Start,
+): Promise<string | null> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: string | null | Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    };
+    if (start) {
+      if (start.stopped) {
+        finish(null);
+        return;
+      }
+      void start.stoppedPromise.then(() => finish(null));
+    }
     const started = Date.now();
     const tick = () => {
+      if (settled) return;
+      if (start?.stopped) {
+        finish(null);
+        return;
+      }
       const url = read();
       if (url) {
-        resolve(url);
+        finish(url);
         return;
       }
       if (exited() !== undefined) {
-        reject(
+        finish(
           new Error(
             `OpenCode server exited before startup completed (code: ${String(exited())}).`,
           ),
@@ -1633,10 +1806,10 @@ function waitForServerUrl(
         return;
       }
       if (Date.now() - started >= timeoutMs) {
-        reject(new Error("Timed out waiting for OpenCode server"));
+        finish(new Error("Timed out waiting for OpenCode server"));
         return;
       }
-      setTimeout(tick, 50);
+      timer = setTimeout(tick, 50);
     };
     tick();
   });
@@ -1646,5 +1819,5 @@ function waitForServerUrl(
 export function __openCodeTestReset(): void {
   liveByThread.clear();
   resumeByThread.clear();
-  cancelledThreads.clear();
+  startingByThread.clear();
 }
