@@ -564,8 +564,11 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   const queued = queue.length > 0;
   const hasJobs = snapshot.jobs.length > 0;
   const queueStatus = queued ? (snapshot.queuePaused ? "paused" : "active") : undefined;
-  // The Operator's guidance is in flight too, but it is no row of the queue.
-  const sending = snapshot.steeringIds.find((id) => queue.some((m) => m.id === id));
+  // The row being sent, when there is one. A follow-up sent straight into the
+  // turn has no row, only a bubble (a Mono marks it pending by this id); the
+  // Operator's guidance has neither, so its id marks nothing.
+  const sending =
+    snapshot.steeringIds.find((id) => queue.some((m) => m.id === id)) ?? snapshot.steeringIds[0];
   if (
     !!session.busy === busy &&
     !!session.runtimeBusy === runtimeBusy &&

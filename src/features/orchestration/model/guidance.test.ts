@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GuidanceRefused } from "../../sessions/runtime/runtimeTypes";
-import { guidanceError, guidanceMessage, requestRefused } from "./guidance";
+import { describe as group, vi } from "vitest";
+import { guidanceError, guidanceMessage, requestRefused, settleRequest } from "./guidance";
 
 describe("guidanceMessage", () => {
   it("wraps the Operator's text as guidance for the running turn", () => {
@@ -70,5 +71,30 @@ describe("requestRefused", () => {
 
   it("names any other reason", () => {
     expect(requestRefused("disposed")).toBe("The agent did not take the answer (disposed).");
+  });
+});
+
+group("settleRequest", () => {
+  it("does nothing more when the runtime took the answer", () => {
+    const direct = vi.fn();
+    settleRequest({ accepted: true, revision: 1 }, direct);
+    expect(direct).not.toHaveBeenCalled();
+  });
+
+  it("sends a request the runtime never saw straight to the agent", () => {
+    const direct = vi.fn();
+    settleRequest({ accepted: false, reason: "unknown-request", revision: 1 }, direct);
+    expect(direct).toHaveBeenCalledTimes(1);
+  });
+
+  it("is an error for the lead on any other refusal, and sends nothing", () => {
+    const direct = vi.fn();
+    expect(() =>
+      settleRequest({ accepted: false, reason: "stale-request", revision: 1 }, direct),
+    ).toThrow("nothing was sent");
+    expect(() =>
+      settleRequest({ accepted: false, reason: "already-answered", revision: 1 }, direct),
+    ).toThrow("That request was already answered.");
+    expect(direct).not.toHaveBeenCalled();
   });
 });

@@ -599,6 +599,28 @@ describe("projectRuntime", () => {
     expect(projectRuntime(projected, runtime.snapshot())).toBe(projected);
   });
 
+  it("marks a follow-up sent straight into the turn, which has no row", () => {
+    const session = codexSession();
+    const { value, turns } = hooks();
+    const runtime = ensureRuntime(session, () => value);
+    runtime.dispatch({ type: "send", message: message("x") });
+    turns[0].sink.accepted();
+    // A Mono shows this one as a bubble and marks it pending by this id.
+    const snapshot = { ...runtime.snapshot(), steeringIds: ["m1"] };
+    expect(projectRuntime(session, snapshot).sendingQueuedMessageId).toBe("m1");
+  });
+
+  it("marks the row being sent, not the Operator's guidance given before it", () => {
+    const session = codexSession();
+    const { value, turns } = hooks();
+    const runtime = ensureRuntime(session, () => value);
+    runtime.dispatch({ type: "send", message: message("x") });
+    turns[0].sink.accepted();
+    runtime.dispatch({ type: "send", message: message("y"), mode: "queue" });
+    const snapshot = { ...runtime.snapshot(), steeringIds: ["g", "y"] };
+    expect(projectRuntime(session, snapshot).sendingQueuedMessageId).toBe("y");
+  });
+
   it("projects background jobs and provider-turn busy onto a Claude session", () => {
     let watcher: PortSessionHandler | undefined;
     const stopJob = vi.fn(async () => undefined);

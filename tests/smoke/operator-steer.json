@@ -67,8 +67,13 @@
       "timeout": 30000
     },
     {
+      "do": "waitFor",
+      "selector": "[aria-label=\"Agent details: slow-worker\"][title$=\"Working\"]",
+      "timeout": 30000
+    },
+    {
       "do": "wait",
-      "ms": 6000
+      "ms": 2000
     },
     {
       "do": "snapshot",
@@ -77,7 +82,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:control action=steer json='{\"taskId\":\"%task:slow-worker%\",\"text\":\"go-left-now\"}']] steer"
+      "text": "[[fake:control action=steer json='{\"taskId\":\"%task:slow-worker%\",\"text\":\"go-\\u006ceft-now\"}']] steer"
     },
     {
       "do": "measure",
@@ -100,13 +105,19 @@
       "name": "02-steered"
     },
     {
+      "do": "expectNot",
+      "text": "go-left-now"
+    },
+    {
       "do": "click",
-      "in": "[data-session-list]",
-      "text": "slow-worker"
+      "selector": "[aria-label=\"Agent details: slow-worker\"]"
+    },
+    {
+      "do": "click",
+      "text": "See details"
     },
     {
       "do": "waitFor",
-      "in": "[data-transcript-content]",
       "text": "go-left-now",
       "timeout": 10000
     },

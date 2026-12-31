@@ -143,7 +143,7 @@ import { discoverOrchestrationSettings } from "../features/orchestration/model/o
 import {
   guidanceError,
   guidanceMessage,
-  requestRefused,
+  settleRequest,
 } from "../features/orchestration/model/guidance";
 import {
   loadRoleCatalogs,
@@ -15844,14 +15844,9 @@ function Workspace({
           respondHarnessApproval(session.harness, id, requestId, decision);
           return;
         }
-        const receipt = runtime.dispatch({ type: "approve", requestId, decision });
-        if (receipt.accepted) return;
-        // A request the runtime never saw goes straight to the agent, as before.
-        if (receipt.reason === "unknown-request") {
-          respondHarnessApproval(session.harness, id, requestId, decision);
-          return;
-        }
-        throw new Error(requestRefused(receipt.reason));
+        settleRequest(runtime.dispatch({ type: "approve", requestId, decision }), () =>
+          respondHarnessApproval(session.harness, id, requestId, decision),
+        );
       },
       answerQuestion: (id, requestId, reply) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);
@@ -15861,13 +15856,9 @@ function Workspace({
           respondHarnessQuestion(session.harness, id, requestId, reply);
           return;
         }
-        const receipt = runtime.dispatch({ type: "answer", requestId, reply });
-        if (receipt.accepted) return;
-        if (receipt.reason === "unknown-request") {
-          respondHarnessQuestion(session.harness, id, requestId, reply);
-          return;
-        }
-        throw new Error(requestRefused(receipt.reason));
+        settleRequest(runtime.dispatch({ type: "answer", requestId, reply }), () =>
+          respondHarnessQuestion(session.harness, id, requestId, reply),
+        );
       },
       stop: async (id) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);

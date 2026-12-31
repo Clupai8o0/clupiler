@@ -2,6 +2,7 @@ import type { QueuedMessage } from "../../sessions/model/session";
 import {
   GuidanceRefused,
   type RejectReason,
+  type RuntimeReceipt,
 } from "../../sessions/runtime/runtimeTypes";
 
 export function guidanceMessage(text: string): QueuedMessage {
@@ -50,4 +51,18 @@ export function requestRefused(reason: RejectReason): string {
     default:
       return `The agent did not take the answer (${reason}).`;
   }
+}
+
+/**
+ * What the Operator does with the runtime's receipt for an approval or an
+ * answer: a request the runtime never saw goes straight to the agent
+ * (`direct`), and any other refusal is an error the lead reads.
+ */
+export function settleRequest(receipt: RuntimeReceipt, direct: () => void): void {
+  if (receipt.accepted) return;
+  if (receipt.reason === "unknown-request") {
+    direct();
+    return;
+  }
+  throw new Error(requestRefused(receipt.reason));
 }
