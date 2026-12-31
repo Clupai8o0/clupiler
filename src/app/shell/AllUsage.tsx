@@ -55,8 +55,6 @@ import { Popover, type PopoverDismissReason } from "../../shared/ui/Popover";
 import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "./UsageProviderChip";
 
 const CLOCK_MS = 30_000;
-/** Under this much left, the balance turns amber. */
-const DEEPSEEK_LOW_BALANCE = 0.5;
 const DEEPSEEK_SPEND_TITLE =
   "Spend is estimated from DeepSeek's own session logs on this Mac";
 
@@ -445,7 +443,6 @@ function DeepSeekRow({
       </UsageRow>
     );
   }
-  const low = balance != null && balance.amount < DEEPSEEK_LOW_BALANCE;
   const spendText = spend
     ? `$${spend.today.toFixed(2)} today · $${spend.week.toFixed(2)} this week · $${spend.month.toFixed(2)} this month`
     : null;
@@ -457,7 +454,7 @@ function DeepSeekRow({
     >
       <span className="flex min-w-0 flex-col">
         <span
-          className={`block truncate ${low ? "text-amber-400" : balance ? "text-content" : "text-content/45"}`}
+          className={`block truncate ${balance?.low ? "text-amber-400" : balance ? "text-content" : "text-content/45"}`}
           title={DEEPSEEK_SPEND_TITLE}
         >
           {balance?.text ?? usage.note?.split(" · ")[0]}

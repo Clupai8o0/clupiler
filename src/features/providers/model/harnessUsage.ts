@@ -23,7 +23,7 @@ export type HarnessUsage = {
   pools: HarnessUsagePool[];
   note: string | null;
   /** DeepSeek only: what is left, or null when it could not be read. */
-  balance?: { amount: number; text: string } | null;
+  balance?: { amount: number; text: string; low: boolean } | null;
   /** DeepSeek only: estimated from this Mac's session logs, in dollars. */
   spend?: { today: number; week: number; month: number } | null;
   lastLimitAt: number | null;
@@ -197,6 +197,10 @@ export function parseOpenRouterKey(body: string): ParsedUsage {
   };
 }
 
+/** Under this much left, a DeepSeek balance is shown as low. */
+const LOW_BALANCE_USD = 0.5;
+const LOW_BALANCE_CNY = 3.5;
+
 function numeric(value: unknown): number | null {
   if (finite(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -225,7 +229,10 @@ function deepseekBalance(
         : "";
     rows.push({ amount, currency });
   }
-  return rows.find((row) => row.currency === "USD") ?? rows[0] ?? null;
+  // An account can list a currency it never paid in, at zero.
+  const paid = rows.filter((row) => row.amount !== 0);
+  const from = paid.length > 0 ? paid : rows;
+  return from.find((row) => row.currency === "USD") ?? from[0] ?? null;
 }
 
 function deepseekSpend(
@@ -251,10 +258,12 @@ export function parseDeepseekUsage(body: string): ParsedUsage {
   const parts: string[] = [];
   let balance: HarnessUsage["balance"] = null;
   if (found) {
-    const symbol = found.currency === "CNY" ? "¥" : "$";
+    const yuan = found.currency === "CNY";
+    const symbol = yuan ? "¥" : "$";
     const sign = found.amount < 0 ? "-" : "";
     const text = `${sign}${symbol}${Math.abs(found.amount).toFixed(2)} left`;
-    balance = { amount: found.amount, text };
+    const low = found.amount < (yuan ? LOW_BALANCE_CNY : LOW_BALANCE_USD);
+    balance = { amount: found.amount, text, low };
     parts.push(text);
   } else {
     const error = parsed?.balanceError;

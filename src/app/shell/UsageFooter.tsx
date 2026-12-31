@@ -76,6 +76,8 @@ export type UsageFooterSession = {
   model?: string;
   authRequired?: boolean;
   providerAccountId?: string;
+  /** Runs on another computer, so this one's plans and balances aren't its own. */
+  elsewhere?: boolean;
 };
 
 export function UsageFooter({
@@ -138,11 +140,13 @@ export function UsageFooter({
     session?.harness === "deepseek" ||
     session?.harness === "grok" ||
     session?.harness === "opencode";
+  const hasOwnChip =
+    !session?.elsewhere &&
+    (session?.harness === "pi" ||
+      session?.harness === "cursor" ||
+      hasHarnessUsageChip);
   const ariaLabel =
-    showUsage ||
-    session?.harness === "pi" ||
-    session?.harness === "cursor" ||
-    hasHarnessUsageChip
+    showUsage || hasOwnChip
       ? "Provider usage"
       : showTerminals || showTerminalButton
         ? "Terminals"
@@ -535,6 +539,9 @@ export function UsageChips({
       }
     : {};
 
+  if (session?.elsewhere) {
+    return <>{fallback}</>;
+  }
   if (session?.harness === "pi" && isHarnessFeatureEnabled("pi")) {
     return (
       <PiUsage

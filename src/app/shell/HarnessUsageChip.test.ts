@@ -20,7 +20,7 @@ const { loadHarnessUsage, harnessState, loadRateLimits, cachedRateLimits } =
             resetsAt: number | null;
           }[];
           note: string | null;
-          balance?: { amount: number; text: string } | null;
+          balance?: { amount: number; text: string; low: boolean } | null;
           spend?: { today: number; week: number; month: number } | null;
           lastLimitAt: number | null;
           updatedAt: number;

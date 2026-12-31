@@ -180,7 +180,7 @@ describe("usage parsers", () => {
       status: "ok",
       pools: [],
       note: "$1.70 left · $13.02 this month",
-      balance: { amount: 1.7, text: "$1.70 left" },
+      balance: { amount: 1.7, text: "$1.70 left", low: false },
       spend: { today: 0.8, week: 13.02, month: 13.02 },
     });
   });
@@ -211,7 +211,29 @@ describe("usage parsers", () => {
           spend: null,
         }),
       ).balance,
-    ).toEqual({ amount: -0.12, text: "-$0.12 left" });
+    ).toEqual({ amount: -0.12, text: "-$0.12 left", low: true });
+  });
+
+  it("skips an empty DeepSeek currency, and has a low mark per currency", () => {
+    const balance = (rows: [string, string][]) =>
+      usage.parseDeepseekUsage(
+        JSON.stringify({
+          balance: {
+            balance_infos: rows.map(([currency, total_balance]) => ({
+              currency,
+              total_balance,
+            })),
+          },
+        }),
+      ).balance;
+    expect(
+      balance([
+        ["USD", "0.00"],
+        ["CNY", "20.00"],
+      ]),
+    ).toEqual({ amount: 20, text: "¥20.00 left", low: false });
+    expect(balance([["CNY", "3.00"]])?.low).toBe(true);
+    expect(balance([["USD", "0.50"]])?.low).toBe(false);
   });
 
   it("uses the first DeepSeek balance row (CNY shows ¥) and keeps balance only when spend is null", () => {
@@ -228,7 +250,7 @@ describe("usage parsers", () => {
       status: "ok",
       pools: [],
       note: "¥110.00 left",
-      balance: { amount: 110, text: "¥110.00 left" },
+      balance: { amount: 110, text: "¥110.00 left", low: false },
       spend: null,
     });
     expect(
@@ -242,7 +264,7 @@ describe("usage parsers", () => {
       status: "ok",
       pools: [],
       note: "$0.00 left · $0.00 this month",
-      balance: { amount: 0, text: "$0.00 left" },
+      balance: { amount: 0, text: "$0.00 left", low: true },
       spend: { today: 0, week: 0, month: 0 },
     });
   });

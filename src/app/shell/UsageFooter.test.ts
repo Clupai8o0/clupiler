@@ -148,6 +148,21 @@ describe("UsageFooter terminal control", () => {
     expect(markup).toContain('data-harness-usage="deepseek"');
   });
 
+  it.each(["deepseek", "grok", "antigravity", "opencode", "cursor", "pi"] as const)(
+    "shows no usage of this computer for a %s chat on another one",
+    (harness) => {
+      const markup = renderToStaticMarkup(
+        createElement(UsageFooter, {
+          providers: [],
+          session: { id: "far-1", harness, elsewhere: true },
+        }),
+      );
+      expect(markup).not.toContain("data-harness-usage");
+      expect(markup).toContain('aria-label="Session"');
+      expect(markup).not.toContain('aria-label="Provider usage"');
+    },
+  );
+
   it("prefers creating a terminal when no project terminal is active", () => {
     const onNewTerminal = vi.fn();
     const onToggleProjectTerminal = vi.fn();

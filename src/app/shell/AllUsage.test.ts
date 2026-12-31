@@ -29,7 +29,7 @@ const {
           resetsAt: number | null;
         }[];
         note: string | null;
-        balance?: { amount: number; text: string } | null;
+        balance?: { amount: number; text: string; low: boolean } | null;
         spend?: { today: number; week: number; month: number } | null;
         lastLimitAt: number | null;
         updatedAt: number;
@@ -465,7 +465,7 @@ describe("AllUsagePanel and AllUsageChip", () => {
       status: "ok",
       pools: [],
       note: "$1.70 left · $13.02 this month",
-      balance: { amount: 1.7, text: "$1.70 left" },
+      balance: { amount: 1.7, text: "$1.70 left", low: false },
       spend: { today: 0.8, week: 13.02, month: 13.02 },
       lastLimitAt: null,
       updatedAt: now,
@@ -509,7 +509,7 @@ describe("AllUsagePanel and AllUsageChip", () => {
     harnessUsageState.byHarness.deepseek = {
       ...harnessUsageState.byHarness.deepseek,
       note: "$0.40 left · $0.20 this month",
-      balance: { amount: 0.4, text: "$0.40 left" },
+      balance: { amount: 0.4, text: "$0.40 left", low: true },
       spend: { today: 0.1, week: 0.2, month: 0.2 },
     };
     await act(async () => {

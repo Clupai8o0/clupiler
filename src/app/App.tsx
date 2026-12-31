@@ -3136,8 +3136,10 @@ function Workspace({
         (usageSource.blocks.some((block) => block.role === "user")
           ? DEFAULT_PROVIDER_ACCOUNT_ID
           : undefined),
+      elsewhere: usageElsewhere,
     };
   }, [
+    usageElsewhere,
     usageSource?.id,
     usageSource?.harness,
     usageSource?.model,

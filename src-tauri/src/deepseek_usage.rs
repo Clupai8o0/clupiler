@@ -11,6 +11,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 const MAX_OUTPUT: u64 = 256 * 1024;
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// The panel turns this into its own "no key" line.
+const NO_KEY: &str = "no key";
 const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
 const DEFAULT_MODEL: &str = "deepseek-v4-pro";
 const PEAK_WINDOWS: [(u8, u8); 2] = [(1, 4), (6, 10)];
@@ -137,9 +139,12 @@ pub async fn deepseek_usage(
         return Err("Off in smoke runs".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let key = deepseek_key().ok_or("no key")?;
+        let key = deepseek_key();
         let (balance, spend) = std::thread::scope(|scope| {
-            let balance = scope.spawn(|| fetch_balance(&key));
+            let balance = scope.spawn(|| match &key {
+                Some(key) => fetch_balance(key),
+                None => Err(NO_KEY.to_owned()),
+            });
             let spend = sessions_spend(day_start, week_start, month_start);
             let balance = balance
                 .join()
@@ -156,6 +161,7 @@ fn usage_report(balance: Result<String, String>, spend: Option<Spend>) -> Result
     let (balance, balance_error) = match balance {
         Ok(body) => (serde_json::from_str(&body).unwrap_or(Value::Null), None),
         Err(error) if spend.is_none() => return Err(error),
+        Err(error) if error == NO_KEY => (Value::Null, Some("No DeepSeek key".to_owned())),
         Err(error) => (Value::Null, Some(error)),
     };
     serde_json::to_string(&DeepSeekUsage {
@@ -290,21 +296,33 @@ fn json_time_ms(value: &Value) -> Option<i64> {
         .or_else(|| value.as_f64().map(|number| number as i64))
 }
 
-fn parse_assistant_line(line: &str, seen: &mut HashSet<(String, String)>, calls: &mut Vec<Call>) {
+/// The log lines that each stand for one paid request. Shortening a long chat is
+/// a request of its own, logged as a summary.
+const BILLED_LINES: [&str; 2] = ["assistant/message", COMPACTION_LINE];
+const COMPACTION_LINE: &str = "compaction/summary";
+
+fn parse_billed_line(line: &str, seen: &mut HashSet<(String, String)>, calls: &mut Vec<Call>) {
     let Ok(object) = serde_json::from_str::<Value>(line) else {
         return;
     };
     let Some(object) = object.as_object() else {
         return;
     };
-    if object.get("type").and_then(Value::as_str) != Some("assistant/message") {
+    let Some(kind) = object
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| BILLED_LINES.contains(kind))
+    else {
         return;
-    }
+    };
     let data = object.get("data").and_then(Value::as_object);
-    let key = (
-        json_key(data.and_then(|data| data.get("turn"))),
-        json_key(data.and_then(|data| data.get("step"))),
-    );
+    let field = |name: &str| json_key(data.and_then(|data| data.get(name)));
+    // A summary has no turn or step, only its own id.
+    let key = if kind == COMPACTION_LINE {
+        (kind.to_owned(), field("compactionId"))
+    } else {
+        (field("turn"), field("step"))
+    };
     if !seen.insert(key) {
         return;
     }
@@ -386,10 +404,10 @@ fn read_calls(path: &Path) -> Vec<Call> {
         match read_capped_line(&mut reader, &mut buf) {
             Ok(LineRead::Line) => {
                 let line = String::from_utf8_lossy(&buf);
-                if !line.contains("assistant/message") {
+                if !BILLED_LINES.iter().any(|kind| line.contains(kind)) {
                     continue;
                 }
-                parse_assistant_line(&line, &mut seen, &mut calls);
+                parse_billed_line(&line, &mut seen, &mut calls);
             }
             Ok(LineRead::TooLong) => continue,
             Ok(LineRead::Eof) | Err(_) => break,
@@ -614,6 +632,37 @@ mod tests {
     }
 
     #[test]
+    fn counts_each_compaction_summary_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.v3.jsonl.zstd");
+        let peak = utc_ms(2026, Month::January, 5, 2, 0);
+        let summary = |id: &str| {
+            serde_json::json!({
+                "type": "compaction/summary",
+                "time": peak,
+                "data": {
+                    "compactionId": id,
+                    "model": "deepseek-v4-flash",
+                    "usage": {"inputTokens": 1_000_000, "outputTokens": 0, "cacheReadTokens": 0},
+                }
+            })
+            .to_string()
+        };
+        write_zstd(
+            &path,
+            &[
+                call_line(1, 1, "deepseek-flash", 1_000_000, peak),
+                summary("a"),
+                summary("b"),
+                summary("b"),
+            ],
+        );
+        let calls = read_calls(&path);
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|call| (call.cost - 0.30).abs() < 1e-12));
+    }
+
+    #[test]
     fn sums_calls_by_window() {
         let calls = vec![
             Call {
@@ -740,6 +789,12 @@ mod tests {
             })
         );
         assert_eq!(usage_report(offline(), None), offline());
+        let no_key = || Err(NO_KEY.to_owned());
+        assert_eq!(usage_report(no_key(), None), no_key());
+        let report: Value =
+            serde_json::from_str(&usage_report(no_key(), spend()).unwrap()).unwrap();
+        assert_eq!(report["balanceError"], "No DeepSeek key");
+        assert_eq!(report["spend"]["month"], 3.0);
         let report: Value =
             serde_json::from_str(&usage_report(Ok("{\"a\":1}".into()), None).unwrap()).unwrap();
         assert_eq!(
