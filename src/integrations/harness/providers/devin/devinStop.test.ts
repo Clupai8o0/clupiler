@@ -64,6 +64,30 @@ const ANSWERS: Record<string, unknown> = {
   "session/set_mode": {},
 };
 
+/** A chat whose model and effort both differ from what the message asks for. */
+const TWO_OPTIONS = [
+  {
+    id: "model",
+    category: "model",
+    type: "select",
+    currentValue: "other-model",
+    options: [
+      { value: "fake-model", name: "Fake Devin" },
+      { value: "other-model", name: "Other" },
+    ],
+  },
+  {
+    id: "thought_level",
+    category: "thought_level",
+    type: "select",
+    currentValue: "low",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+  },
+];
+
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 const prompts = () => wire.sent.filter((frame) => frame.method === "session/prompt");
 const finish = (id?: number) =>
@@ -269,6 +293,79 @@ describe("Devin on the session runtime", () => {
     await agent.stopDevinSession("c1");
   });
 
+  it("ends a stopped start quietly when Devin exits by itself before the kill", async () => {
+    wire.held = "initialize";
+    const accepted = vi.fn();
+    let failed: unknown;
+    const turn = agent.sendDevinTurn({ ...base("q1"), onAccepted: accepted }).catch((error) => {
+      failed = error;
+    });
+    await waitFor(() => wire.sent.some((frame) => frame.method === "initialize"), "initialize");
+    await agent.cancelDevinTurn("q1");
+    // The process goes away before the runtime's kill gets there.
+    wire.exit(1);
+    await turn;
+    expect(failed).toBeUndefined();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(prompts()).toEqual([]);
+    await agent.stopDevinSession("q1");
+  });
+
+  it("fails the message when Devin dies while its mode is being set", async () => {
+    const events: HarnessEvent[] = [];
+    const accepted = vi.fn();
+    wire.held = "session/set_mode";
+    let failed: unknown;
+    const turn = agent.sendDevinTurn({ ...base("m1", events), onAccepted: accepted }).catch((error) => {
+      failed = error;
+    });
+    await waitFor(() => wire.sent.some((frame) => frame.method === "session/set_mode"), "set_mode");
+    wire.exit(1);
+    await turn;
+    expect(failed).toBeInstanceOf(Error);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(prompts()).toEqual([]);
+    expect(events.filter((event) => event.type === "session.error").length).toBeLessThanOrEqual(1);
+    expect(events.some((event) => event.type === "message.completed")).toBe(false);
+    await agent.stopDevinSession("m1");
+  });
+
+  it("sends no further setting and no message when Stop lands while a setting is applied", async () => {
+    wire.answers["session/new"] = { sessionId: "S1", configOptions: TWO_OPTIONS };
+    wire.answers["session/load"] = { sessionId: "S1", configOptions: TWO_OPTIONS };
+    wire.held = "session/set_config_option";
+    const settings = () => wire.sent.filter((frame) => frame.method === "session/set_config_option");
+    let settled = false;
+    let failed: unknown;
+    const turn = agent
+      .sendDevinTurn({ ...base("o1"), modelSettings: { effort: "high" } })
+      .catch((error) => {
+        failed = error;
+      })
+      .finally(() => {
+        settled = true;
+      });
+    await waitFor(() => settings().length === 1, "the first setting");
+    await agent.cancelDevinTurn("o1");
+    await agent.stopDevinSession("o1");
+    await waitFor(() => settled, "the stopped send to settle");
+    await turn;
+    expect(failed).toBeUndefined();
+    expect(settings()).toHaveLength(1);
+    expect(prompts()).toEqual([]);
+
+    // The next message applies both settings and goes out.
+    wire.held = undefined;
+    wire.answers["session/set_config_option"] = { configOptions: TWO_OPTIONS };
+    wire.sent.length = 0;
+    const next = agent.sendDevinTurn({ ...base("o1"), modelSettings: { effort: "high" } });
+    await waitFor(() => prompts().length === 1, "prompt after stop");
+    expect(settings().map((frame) => frame.params?.configId)).toEqual(["model", "thought_level"]);
+    finish(prompts()[0].id);
+    await next;
+    await agent.stopDevinSession("o1");
+  });
+
   it("a cancel with nothing running does not swallow the next message", async () => {
     await agent.cancelDevinTurn("idle1");
     const turn = agent.sendDevinTurn(base("idle1"));
@@ -289,7 +386,8 @@ describe("Devin on the session runtime", () => {
     wire.exit(1);
     await done;
     expect(failed).toBeInstanceOf(Error);
-    expect(events.filter((event) => event.type === "session.error").length).toBeLessThanOrEqual(1);
+    // One error event: the runtime reads its text, and two would show twice.
+    expect(events.filter((event) => event.type === "session.error")).toHaveLength(1);
     expect(events.some((event) => event.type === "message.completed")).toBe(false);
     await agent.stopDevinSession("d1");
   });
@@ -306,9 +404,12 @@ describe("Devin on the session runtime", () => {
       failed = error;
     });
     await waitFor(() => prompts().length === 2, "the /compact prompt");
+    const completedBefore = events.filter((event) => event.type === "message.completed").length;
     wire.exit(1);
     await compacting;
     expect(failed).toBeInstanceOf(Error);
+    expect(events.filter((event) => event.type === "session.error")).toHaveLength(1);
+    expect(events.filter((event) => event.type === "message.completed")).toHaveLength(completedBefore);
     await agent.stopDevinSession("k1");
   });
 

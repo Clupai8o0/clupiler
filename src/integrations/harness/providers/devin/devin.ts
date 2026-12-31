@@ -363,7 +363,9 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live | null> {
     const live = await startLive(input, startup);
     return startup.cancelled || startup.stopped ? null : live;
   } catch (error) {
-    if (startup.stopped) return null;
+    // A start the user stopped or cancelled ends quietly, also when Devin
+    // went away by itself before the kill arrived.
+    if (startup.stopped || startup.cancelled) return null;
     throw error;
   } finally {
     if (startups.get(input.sessionId) === startup) startups.delete(input.sessionId);
@@ -544,6 +546,8 @@ async function applyModelSelection(
     }
   }
   for (const [settingId, value] of Object.entries(input.modelSettings ?? {})) {
+    // Stopped between two settings: send no more of them.
+    if (live.cancelled) return;
     // Speed only picks a model variant; Devin has no fast config option.
     if (settingId === "fast") continue;
     if (settingId === "effort") {
