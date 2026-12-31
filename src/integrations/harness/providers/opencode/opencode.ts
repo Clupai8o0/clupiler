@@ -444,10 +444,14 @@ export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
   // The server stays up after a cancel, so wait for the abort: the old turn's
   // idle must arrive before the next prompt, not during it.
   await live.client.abortSession(live.openCodeSessionId);
+  const waiting = live.turnDone !== null;
   finishActiveTurn(live, [
     { type: "message.completed" },
     { type: "reasoning.completed" },
   ]);
+  // A cancel that found no turn (the message was still starting, and its start
+  // is dropped) must not leave an "ended" mark for the next message to pick up.
+  if (!waiting) live.turnEndPending = false;
 }
 
 export async function stopOpenCodeSession(sessionId: string): Promise<void> {

@@ -369,6 +369,8 @@ it("a cancel during the provider check keeps the warm server", async () => {
   await until(() => prompts() === 2, "the next prompt");
   expect(spawnChild).toHaveBeenCalledOnce();
   expect(third.onAccepted).toHaveBeenCalledOnce();
+  // The cancelled message must not leave an "ended" mark for this one.
+  expect(await within(third.outcome, 200)).toBe("pending");
   await cancelOpenCodeTurn(CHAT);
 });
 
@@ -388,9 +390,10 @@ it("a cancelled switch to full access is undone by the next supervised message",
   expect(second.onAccepted).not.toHaveBeenCalled();
 
   // The server now allows everything; a supervised message must turn it back.
-  send([]);
+  const third = send([]);
   await until(() => prompts() === 2, "the supervised prompt");
   expect(patches()).toBe(2);
+  expect(await within(third.outcome, 200)).toBe("pending");
   const lastPatch = harnessHttp.mock.calls.filter(([input]) => input.method === "PATCH").at(-1)!;
   const promptOrder = harnessHttp.mock.invocationCallOrder[
     harnessHttp.mock.calls.findLastIndex(([input]) => input.url.includes("/prompt_async"))
