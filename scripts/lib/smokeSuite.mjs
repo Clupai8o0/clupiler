@@ -52,6 +52,12 @@ export function suiteRuns(names, suite, options = {}) {
       throw new Error(`Unknown smoke script: ${name}`);
     }
   }
+  // A skipped script named outright would otherwise be left out without a word.
+  for (const name of [from, ...(only ?? [])]) {
+    if (name !== undefined && Object.hasOwn(suite.skip, name)) {
+      throw new Error(`${name} is skipped: ${suite.skip[name]}`);
+    }
+  }
   const runs = [];
   let started = from === undefined;
   for (const { chain, parts } of scriptGroups(names)) {
@@ -71,6 +77,10 @@ export function suiteRuns(names, suite, options = {}) {
         runs.push({ name, keepData: index > 0, chain });
       }
     }
+  }
+  // A selection that runs nothing must not read as a pass.
+  if (!runs.length) {
+    throw new Error("These options select no smoke script to run.");
   }
   return runs;
 }
@@ -120,11 +130,12 @@ export function suiteProblems(names, suite) {
   return problems;
 }
 
-export function partStatus({ exit, result, skipsItself }) {
+export function partStatus({ exit, result, skipsItself, launched }) {
   if (exit !== 0) {
     return "failed";
   }
-  if (result === undefined && skipsItself) {
+  // A script that got as far as the app did not skip itself: no result is a failure.
+  if (result === undefined && skipsItself && !launched) {
     return "skipped";
   }
   return result?.ok === true ? "passed" : "failed";

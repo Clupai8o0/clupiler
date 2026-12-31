@@ -72,6 +72,19 @@ describe("the runs the suite plans", () => {
     expect(() => suiteRuns(names, suite, { only: ["nope"] })).toThrow(/nope/);
     expect(() => suiteRuns(names, suite, { from: "nope" })).toThrow(/nope/);
   });
+
+  it("refuses a skipped script named outright, with its reason, instead of leaving it out", () => {
+    const skipped = Object.keys(suite.skip)[0];
+    const reason = new RegExp(`${skipped} is skipped: `);
+    expect(() => suiteRuns(names, suite, { only: ["hello", skipped] })).toThrow(reason);
+    expect(() => suiteRuns(names, suite, { from: skipped })).toThrow(reason);
+  });
+
+  it("refuses options that select nothing, so an empty run cannot pass", () => {
+    const outside = names.find((name: string) => !suite.short.includes(name) && !Object.hasOwn(suite.skip, name))!;
+    expect(() => suiteRuns(names, suite, { short: true, only: [outside] })).toThrow(/select no smoke script/);
+    expect(() => suiteRuns([], suite, {})).toThrow(/select no smoke script/);
+  });
 });
 
 describe("faults in the list itself", () => {
@@ -165,6 +178,11 @@ describe("what one finished run counts as", () => {
     expect(partStatus({ exit: 0, result: undefined, skipsItself: true })).toBe("skipped");
     expect(partStatus({ exit: 1, result: undefined, skipsItself: true })).toBe("failed");
     expect(partStatus({ exit: 0, result: { ok: true }, skipsItself: true })).toBe("passed");
+  });
+
+  it("fails a script that started the app and left no result, even one that may skip itself", () => {
+    expect(partStatus({ exit: 0, result: undefined, skipsItself: true, launched: true })).toBe("failed");
+    expect(partStatus({ exit: 0, result: undefined, skipsItself: true, launched: false })).toBe("skipped");
   });
 });
 

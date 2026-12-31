@@ -155,6 +155,44 @@ describe("smoke suite with a simulated child process", () => {
     ]);
   });
 
+  it("fails an OpenCode run that started the app and left without a result", () => {
+    // An earlier run's script.json must not make a clean skip look like a launch either.
+    mkdirSync(join(out, "claude-real"));
+    writeFileSync(join(out, "claude-real", "script.json"), "{}");
+    const result = runSuite(options("--only", "claude-real,model-providers"), (args: string[], name: string) => {
+      if (name === "model-providers") {
+        writeFileSync(join(args[2], "script.json"), "{}");
+      }
+      return 0;
+    });
+    expect(result.ok).toBe(false);
+    expect(result.rows).toEqual([
+      { name: "claude-real", state: "skipped" },
+      { name: "model-providers", state: "fail" },
+    ]);
+  });
+
+  it("says it is unfinished, and not ok, in the summary until the last run is in", () => {
+    const during: Array<{ ok: boolean; finished: boolean }> = [];
+    const result = runSuite(options("--only", "hello,mono-asks"), (args: string[]) => {
+      during.push(summary());
+      return pass(args);
+    });
+    expect(during.map(({ ok, finished }) => ({ ok, finished }))).toEqual([
+      { ok: false, finished: false },
+      { ok: false, finished: false },
+    ]);
+    expect(result).toMatchObject({ ok: true, finished: true });
+    expect(summary()).toEqual(result);
+  });
+
+  it("refuses a selection that would run nothing instead of passing", () => {
+    const child = vi.fn();
+    expect(() => runSuite(options("--only", "phone-hub-ios"), child)).toThrow(/phone-hub-ios is skipped/);
+    expect(() => runSuite(options("--short", "--only", "tidy"), child)).toThrow(/select no smoke script/);
+    expect(child).not.toHaveBeenCalled();
+  });
+
   it("keeps asking for a build until a run has left a result, so a failed build cannot pass on an old one", () => {
     const builds: boolean[] = [];
     const result = runSuite(options("--only", "claude-real,hello,mono-asks,needs-you"), (args: string[], name: string) => {

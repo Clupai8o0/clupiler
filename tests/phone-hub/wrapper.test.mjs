@@ -87,6 +87,8 @@ it("stops its own host on a setup error without launching the app", async () => 
   const host = fakeHost();
   vi.stubGlobal("fetch", async () => Response.json({ error: "not paired" }, { status: 401 }));
   await expect(runPhoneHubSmoke(["proof.json"])).rejects.toThrow(/not paired/);
+  // Without --no-build the hub's engine is built first, so the hub is never an older build.
+  expect(execFileSync.mock.calls[0].slice(0, 2)).toEqual(["npm", ["run", "host:build"]]);
   expect(spawn).toHaveBeenCalledOnce();
   expect(host.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
   expect(existsSync(dirname(spawn.mock.calls[0][1][3]))).toBe(false);

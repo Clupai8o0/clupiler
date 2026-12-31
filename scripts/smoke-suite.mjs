@@ -10,10 +10,12 @@ import { defaultOutDir } from "./smoke-lib.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const source = join(root, "tests", "smoke");
 
-function writeSummary(out, summary) {
-  // Readers (and interrupted suites) should always see a complete verdict.
+function writeSummary(out, summary, finished = false) {
+  // Readers always see a whole file. Until the last run is in it says so and is not ok,
+  // so a suite that was cut short cannot read as a pass.
+  const saved = finished ? { ...summary, finished } : { ...summary, ok: false, finished };
   const temp = join(out, `summary-${randomUUID()}.tmp`);
-  writeFileSync(temp, JSON.stringify(summary, null, 2) + "\n", { flag: "wx" });
+  writeFileSync(temp, JSON.stringify(saved, null, 2) + "\n", { flag: "wx" });
   renameSync(temp, join(out, "summary.json"));
 }
 
@@ -40,6 +42,8 @@ function resultFrom(dir) {
 function preparePart(run, out, noBuild) {
   const dir = proofDir(out, run.name);
   rmSync(join(dir, "result.json"), { force: true });
+  // smoke.mjs writes this once it has decided to start the app; an old one would hide a skip.
+  rmSync(join(dir, "script.json"), { force: true });
   // The host polls every request in this folder, including those from an older run.
   for (const file of readdirSync(dir)) {
     if (/^host-[\d-]+\.(req|res)\.json$/.test(file)) {
@@ -92,7 +96,8 @@ export function runSuite(options, execute) {
         const exit = execute(args, run.name, runner);
         // Only a run that got as far as the app proves the build is there.
         noBuild ||= existsSync(join(dir, "result.json"));
-        status = partStatus({ exit, result: resultFrom(dir), skipsItself });
+        const launched = existsSync(join(dir, "script.json"));
+        status = partStatus({ exit, result: resultFrom(dir), skipsItself, launched });
       } catch (error) {
         console.error(run.name, error.message);
         status = "failed";
@@ -119,8 +124,9 @@ export function runSuite(options, execute) {
       summary.problems.push("agent set failed");
       summary.ok = false;
     }
-    writeSummary(out, summary);
   }
+  summary = { ...summary, finished: true };
+  writeSummary(out, summary, true);
   return summary;
 }
 
