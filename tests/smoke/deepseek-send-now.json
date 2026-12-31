@@ -133,7 +133,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:say text=\"sent-now-ran\"]] picked-one"
+      "text": "picked-one"
     },
     {
       "do": "press",
@@ -153,15 +153,13 @@
     {
       "do": "measure",
       "name": "sendNowDirect",
+      "in": "[data-transcript-content]",
+      "text": "You said: picked-one",
+      "timeout": 15000,
       "action": {
         "do": "click",
         "selector": "button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
-      },
-      "until": {
-        "in": "[data-transcript-content]",
-        "text": "sent-now-ran"
-      },
-      "timeout": 15000
+      }
     },
     {
       "do": "expectNot",
@@ -205,7 +203,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:say text=\"earlier-ran\"]] earlier-row"
+      "text": "earlier-row"
     },
     {
       "do": "press",
@@ -221,7 +219,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:say text=\"later-ran\"]] later-row"
+      "text": "later-row"
     },
     {
       "do": "press",
@@ -241,13 +239,13 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "later-ran",
+      "text": "You said: later-row",
       "timeout": 15000
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "earlier-ran",
+      "text": "You said: earlier-row",
       "timeout": 15000
     },
     {
