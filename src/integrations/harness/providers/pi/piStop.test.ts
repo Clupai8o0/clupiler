@@ -315,11 +315,63 @@ describe.each(AGENTS)("$id on the session runtime", (agent) => {
     expect(turn.accepted).toBe(0);
     expect(prompts()).toEqual([]);
     expect(errors(events)).toEqual([]);
+    // The chat is open all the same, so the app must learn its id or a restart loses it.
+    expect(events).toContainEqual({ type: "session.providerBound", providerSessionId: "ses-1" });
+    expect(events).toContainEqual({ type: "session.started" });
 
     wire.held = undefined;
     const next = send(base());
     await waitFor(() => prompts().length === 1, "the prompt after a cancelled start");
     expect(spawns()).toHaveLength(1);
+    endTurn();
+    await waitFor(() => next.settled, "the next message to end");
+    expect(next.failed).toBeUndefined();
+    await agent.stop(sid);
+  });
+
+  it("still opens the chat when a cancel lands while the process starts", async () => {
+    const spawning = gate();
+    wire.spawnGate = spawning.closed;
+    const events: HarnessEvent[] = [];
+    const turn = send(base(events));
+    await waitFor(() => spawns().length === 1, "the spawn");
+    await agent.cancel(sid);
+    spawning.open();
+    await waitFor(() => turn.settled, "the cancelled start to settle");
+    await tick();
+    expect(turn.failed).toBeUndefined();
+    expect(turn.accepted).toBe(0);
+    expect(prompts()).toEqual([]);
+    expect(sentOf("get_state")).toHaveLength(1);
+    expect(events).toContainEqual({ type: "session.providerBound", providerSessionId: "ses-1" });
+
+    wire.spawnGate = undefined;
+    const next = send(base());
+    await waitFor(() => prompts().length === 1, "the prompt after a cancelled start");
+    expect(spawns()).toHaveLength(1);
+    endTurn();
+    await waitFor(() => next.settled, "the next message to end");
+    expect(next.failed).toBeUndefined();
+    await agent.stop(sid);
+  });
+
+  it("starts a new process after a cancelled start whose process died", async () => {
+    wire.held = "get_state";
+    const events: HarnessEvent[] = [];
+    const turn = send(base(events));
+    await waitFor(() => sentOf("get_state").length === 1, "get_state");
+    await agent.cancel(sid);
+    wire.exit(1);
+    await waitFor(() => turn.settled, "the cancelled start to settle");
+    await tick();
+    expect(turn.failed).toBeUndefined();
+    expect(turn.accepted).toBe(0);
+    expect(prompts()).toEqual([]);
+
+    wire.held = undefined;
+    const next = send(base());
+    await waitFor(() => prompts().length === 1, "the prompt on a new process");
+    expect(spawns()).toHaveLength(2);
     endTurn();
     await waitFor(() => next.settled, "the next message to end");
     expect(next.failed).toBeUndefined();

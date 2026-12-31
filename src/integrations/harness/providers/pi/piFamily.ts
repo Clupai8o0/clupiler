@@ -128,6 +128,13 @@ type Resume = {
   cwd: string;
 };
 
+/** A child that is still starting; stop and cancel must reach it before it is live. */
+type Startup = {
+  stopped: boolean;
+  cancelled: boolean;
+  rpc: PiRpc | null;
+};
+
 const INIT_TIMEOUT_MS = 45_000;
 const STATS_TIMEOUT_MS = 4_000;
 const COMPACT_TIMEOUT_MS = 30 * 60_000;
@@ -135,7 +142,7 @@ const COMPACT_TIMEOUT_MS = 30 * 60_000;
 type FlavorState = {
   liveByThread: Map<string, Live>;
   resumeByThread: Map<string, Resume>;
-  cancelledThreads: Set<string>;
+  startups: Map<string, Startup>;
   resolveBinary: () => Promise<{ path: string }>;
   commandListeners: Map<string, Set<(commands: NativeCommand[]) => void>>;
 };
@@ -152,7 +159,7 @@ function stateFor(flavor: PiFlavor): FlavorState {
     state = {
       liveByThread: new Map(),
       resumeByThread: new Map(),
-      cancelledThreads: new Set(),
+      startups: new Map(),
       resolveBinary: flavor.resolveBinary,
       commandListeners: new Map(),
     };
@@ -223,15 +230,8 @@ export async function sendTurn(
   flavor: PiFlavor,
   input: SendTurnInput,
 ): Promise<void> {
-  const { cancelledThreads } = stateFor(flavor);
-  let live: Live;
-  try {
-    live = await ensureLive(flavor, input);
-  } catch (error) {
-    cancelledThreads.delete(input.sessionId);
-    throw error;
-  }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  const live = await ensureLive(flavor, input);
+  if (!live) return;
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
@@ -256,12 +256,13 @@ export async function compactContext(
   const state = stateFor(flavor);
   let live = state.liveByThread.get(input.sessionId);
   if (!live || live.cwd !== input.cwd) {
-    live = await ensureLive(flavor, input);
+    const ensured = await ensureLive(flavor, input);
+    if (!ensured) return;
+    live = ensured;
   } else {
     live.onEvent = input.onEvent;
     await applyModel(flavor, live, input);
   }
-  if (state.cancelledThreads.delete(input.sessionId)) return;
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
@@ -293,7 +294,9 @@ export async function rewindLastTurn(
   const state = stateFor(flavor);
   let live = state.liveByThread.get(input.sessionId);
   if (!live || live.cwd !== input.cwd) {
-    live = await ensureLive(flavor, input);
+    const ensured = await ensureLive(flavor, input);
+    if (!ensured) throw new Error("Edit cancelled");
+    live = ensured;
   } else {
     live.onEvent = input.onEvent;
     await applyModel(flavor, live, input);
@@ -369,12 +372,11 @@ export async function cancelTurn(
   flavor: PiFlavor,
   sessionId: string,
 ): Promise<void> {
-  const { liveByThread, cancelledThreads } = stateFor(flavor);
+  const { liveByThread, startups } = stateFor(flavor);
+  const startup = startups.get(sessionId);
+  if (startup) startup.cancelled = true;
   const live = liveByThread.get(sessionId);
-  if (!live) {
-    cancelledThreads.add(sessionId);
-    return;
-  }
+  if (!live) return;
   live.cancelled = true;
   live.muteUpdates = true;
   live.settleToken += 1;
@@ -394,8 +396,22 @@ export async function stopSession(
   flavor: PiFlavor,
   sessionId: string,
 ): Promise<void> {
-  const { liveByThread, cancelledThreads } = stateFor(flavor);
-  cancelledThreads.delete(sessionId);
+  const { startups } = stateFor(flavor);
+  const startup = startups.get(sessionId);
+  if (startup) {
+    startup.stopped = true;
+    startups.delete(sessionId);
+    // Fails the in-flight get_state or setting at once.
+    startup.rpc?.close(new Error(`${flavor.label} session stopped`));
+  }
+  await teardownChild(flavor, sessionId);
+}
+
+async function teardownChild(
+  flavor: PiFlavor,
+  sessionId: string,
+): Promise<void> {
+  const { liveByThread } = stateFor(flavor);
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -438,41 +454,64 @@ export function bindSession(
 async function ensureLive(
   flavor: PiFlavor,
   input: HarnessSessionInput,
-): Promise<Live> {
-  const { liveByThread, resumeByThread } = stateFor(flavor);
-  const existing = liveByThread.get(input.sessionId);
-  const wantPlanning = input.intent === "plan";
-  if (
-    existing &&
-    existing.cwd === input.cwd &&
-    existing.planning === wantPlanning
-  ) {
-    existing.onEvent = input.onEvent;
-    await applyModel(flavor, existing, input);
-    return existing;
-  }
-  if (existing) {
-    if (existing.cwd !== input.cwd) resumeByThread.delete(input.sessionId);
-    await stopSession(flavor, input.sessionId);
-  }
-
-  const resume = resumeByThread.get(input.sessionId);
-  const canResume = resume != null && resume.cwd === input.cwd;
-  if (resume && resume.cwd !== input.cwd) {
-    resumeByThread.delete(input.sessionId);
-  }
-
+): Promise<Live | null> {
+  const { liveByThread, resumeByThread, startups } = stateFor(flavor);
+  const startup: Startup = { stopped: false, cancelled: false, rpc: null };
+  startups.set(input.sessionId, startup);
   try {
-    return await startLive(
-      flavor,
-      input,
-      canResume ? resume?.sessionId : undefined,
-    );
+    const existing = liveByThread.get(input.sessionId);
+    const wantPlanning = input.intent === "plan";
+    if (
+      existing &&
+      existing.cwd === input.cwd &&
+      existing.planning === wantPlanning
+    ) {
+      existing.onEvent = input.onEvent;
+      startup.rpc = existing.rpc;
+      await applyModel(flavor, existing, input, startup);
+      return startup.stopped || startup.cancelled ? null : existing;
+    }
+    if (existing) {
+      if (existing.cwd !== input.cwd) resumeByThread.delete(input.sessionId);
+      await teardownChild(flavor, input.sessionId);
+      if (startup.stopped || startup.cancelled) return null;
+    }
+
+    const resume = resumeByThread.get(input.sessionId);
+    const canResume = resume != null && resume.cwd === input.cwd;
+    if (resume && resume.cwd !== input.cwd) {
+      resumeByThread.delete(input.sessionId);
+    }
+
+    try {
+      const live = await startLive(
+        flavor,
+        input,
+        canResume ? resume?.sessionId : undefined,
+        startup,
+      );
+      return startup.stopped || startup.cancelled ? null : live;
+    } catch (error) {
+      if (startup.stopped || startup.cancelled) return null;
+      if (!canResume) throw error;
+      resumeByThread.delete(input.sessionId);
+      await teardownChild(flavor, input.sessionId);
+      if (startup.stopped || startup.cancelled) return null;
+      try {
+        const live = await startLive(flavor, input, undefined, startup);
+        return startup.stopped || startup.cancelled ? null : live;
+      } catch (retryError) {
+        if (startup.stopped || startup.cancelled) return null;
+        throw retryError;
+      }
+    }
   } catch (error) {
-    if (!canResume) throw error;
-    resumeByThread.delete(input.sessionId);
-    await stopSession(flavor, input.sessionId);
-    return startLive(flavor, input, undefined);
+    if (startup.stopped || startup.cancelled) return null;
+    throw error;
+  } finally {
+    if (startups.get(input.sessionId) === startup) {
+      startups.delete(input.sessionId);
+    }
   }
 }
 
@@ -480,10 +519,12 @@ async function startLive(
   flavor: PiFlavor,
   input: HarnessSessionInput,
   resume: string | undefined,
-): Promise<Live> {
+  startup: Startup,
+): Promise<Live | null> {
   const state = stateFor(flavor);
   const { liveByThread } = state;
   const { path } = await state.resolveBinary();
+  if (startup.stopped || startup.cancelled) return null;
   const native = nativeModelId(input.model);
   const modelRef = parsePiModelRef(native);
   const liveRef: { current: Live | null } = { current: null };
@@ -497,6 +538,7 @@ async function startLive(
     },
     flavor.label,
   );
+  startup.rpc = rpc;
 
   const live: Live = {
     rpc,
@@ -537,7 +579,9 @@ async function startLive(
     (line) => rpc.pushLine(line),
     (code) => {
       rpc.close(new Error(`${flavor.label} exited`));
-      liveByThread.delete(input.sessionId);
+      if (liveByThread.get(input.sessionId) === live) {
+        liveByThread.delete(input.sessionId);
+      }
       const current = liveRef.current;
       if (!current?.muteUpdates) {
         (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
@@ -559,28 +603,42 @@ async function startLive(
     },
   );
 
-  await spawnChild(
-    input.sessionId,
-    path,
-    buildPiSpawnArgs(flavor, {
-      resume,
-      model: modelRef ? native : undefined,
-      plan: input.intent === "plan",
-    }),
-    input.cwd,
-    undefined,
-    flavor.id,
-  );
-
-  liveByThread.set(input.sessionId, live);
-
   try {
+    await spawnChild(
+      input.sessionId,
+      path,
+      buildPiSpawnArgs(flavor, {
+        resume,
+        model: modelRef ? native : undefined,
+        plan: input.intent === "plan",
+      }),
+      input.cwd,
+      undefined,
+      flavor.id,
+    );
+
+    if (startup.stopped) {
+      const current = liveByThread.get(input.sessionId);
+      if (current === live) liveByThread.delete(input.sessionId);
+      if (!current || current === live) {
+        unwatchChild(input.sessionId);
+        await killChild(input.sessionId).catch(() => undefined);
+      }
+      rpc.close(new Error(`${flavor.label} session stopped`));
+      return null;
+    }
+    liveByThread.set(input.sessionId, live);
+
+    // A cancel only skips the message. The chat is still opened and reported, or the process
+    // would be kept half started and the app would never learn the chat's id.
     const stateFrame = await rpc.request(
       { type: "get_state" },
       INIT_TIMEOUT_MS,
     );
+    if (startup.stopped) return dropStopped();
     bindState(flavor, input.sessionId, live, stateFrame.data);
-    await applyModel(flavor, live, input);
+    await applyModel(flavor, live, input, startup);
+    if (startup.stopped) return dropStopped();
     if (live.providerSessionId) {
       live.onEvent({
         type: "session.providerBound",
@@ -588,10 +646,26 @@ async function startLive(
       });
     }
     live.onEvent({ type: "session.started" });
-    return live;
+    return startup.cancelled ? null : live;
   } catch (error) {
-    await stopSession(flavor, input.sessionId);
+    if (startup.stopped) return dropStopped();
+    rpc.close(error instanceof Error ? error : new Error(String(error)));
+    if (liveByThread.get(input.sessionId) === live) {
+      liveByThread.delete(input.sessionId);
+    }
+    unwatchChild(input.sessionId);
+    await killChild(input.sessionId).catch(() => undefined);
+    // A cancelled start that failed ends quietly; the next message starts again and shows it.
+    if (startup.cancelled) return null;
     throw error;
+  }
+
+  function dropStopped(): null {
+    if (liveByThread.get(input.sessionId) === live) {
+      liveByThread.delete(input.sessionId);
+    }
+    rpc.close(new Error(`${flavor.label} session stopped`));
+    return null;
   }
 }
 
@@ -601,6 +675,7 @@ async function runTurn(
   input: SendTurnInput,
 ): Promise<void> {
   await applyModel(flavor, live, input);
+  if (live.cancelled) return;
   live.emittedAssistant = "";
   live.emittedReasoning = "";
   live.turnError = null;
@@ -635,7 +710,12 @@ async function runTurn(
       ),
       turnPromise.then(() => null),
     ]);
-    input.onAccepted?.();
+    if (
+      response !== null ||
+      (!live.cancelled && !live.muteUpdates && live.rpc.isClosed !== true)
+    ) {
+      input.onAccepted?.();
+    }
     if (
       flavor.id === "omp" &&
       asRecord(response?.data)?.agentInvoked === false
@@ -1133,7 +1213,11 @@ async function applyModel(
   flavor: PiFlavor,
   live: Live,
   input: HarnessSessionInput,
+  startup?: Startup,
 ): Promise<void> {
+  const aborted = () =>
+    startup?.stopped === true || startup?.cancelled === true;
+  if (aborted()) return;
   const native = nativeModelId(input.model);
   const ref = parsePiModelRef(native);
   if (ref && native !== live.nativeModel) {
@@ -1149,16 +1233,19 @@ async function applyModel(
         ? model.contextWindow
         : undefined;
     if (window && window > 0) live.contextWindow = window;
+    if (aborted()) return;
   } else if (ref) {
     live.nativeModel = native;
   }
 
   const thinking = input.modelSettings?.thinking;
   if (isPiThinkingLevel(thinking) && thinking !== live.thinking) {
+    if (aborted()) return;
     await live.rpc
       .request({ type: "set_thinking_level", level: thinking })
       .catch(() => undefined);
     live.thinking = thinking;
+    if (aborted()) return;
   }
 
   const fast = input.modelSettings?.fast;
@@ -1167,6 +1254,7 @@ async function applyModel(
     (fast === "true" || fast === "false") &&
     (fast === "true") !== live.fastModeRequested
   ) {
+    if (aborted()) return;
     const enabled = fast === "true";
     live.fastModeRequested = enabled;
     try {
@@ -1177,7 +1265,9 @@ async function applyModel(
       const data = asRecord(response.data);
       live.fastModeEnabled =
         typeof data?.enabled === "boolean" ? data.enabled : enabled;
+      if (aborted()) return;
     } catch (error) {
+      if (aborted()) return;
       if (enabled) {
         live.fastModeEnabled = false;
         live.onEvent({
@@ -1195,6 +1285,7 @@ async function applyModel(
     }
   }
 
+  if (aborted()) return;
   if (
     flavor.id === "pi" &&
     parsePiModelRef(live.nativeModel) &&

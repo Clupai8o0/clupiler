@@ -126,7 +126,11 @@ describe("usesSessionRuntime", () => {
     for (const harness of ["pi", "omp"] as const) {
       expect(usesSessionRuntime({ harness }, false)).toBe(true);
       expect(usesSessionRuntime({ harness }, true)).toBe(false);
-      expect(runtimeAbilities(harness)).toEqual({ steer: true, stop: "kill", limitFromError: true });
+      expect(runtimeAbilities(harness)).toEqual({
+        steer: canSteerHarness(harness),
+        stop: "kill",
+        limitFromError: true,
+      });
     }
   });
 });
