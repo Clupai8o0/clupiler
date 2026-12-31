@@ -478,7 +478,8 @@ async function run(turn) {
       });
       await say(`Got message: ${turn.origin.body}`, 0);
     } else if (turn.origin) {
-      await say("Job finished.", 0);
+      await say("Job finished.", 0, undefined, turn.wake === "hang");
+      if (turn.wake === "limit") status = "limit";
     } else if (turn.compaction) {
       await waitForCompaction(turn.compaction, signal);
       emit({ type: "system", subtype: "compact_boundary", session_id });
@@ -555,7 +556,7 @@ async function run(turn) {
           });
           return response.updatedInput?.answers?.[QUESTION] ?? "skipped";
         },
-        background: async (secs) => {
+        background: async (secs, wake) => {
           const tool_use_id = tool("Bash", {
             command: SHELL_COMMAND,
             run_in_background: true,
@@ -604,6 +605,7 @@ async function run(turn) {
                 queue.push({
                   prompt: "",
                   origin: { kind: "task-notification", task_id },
+                  wake,
                 });
                 pump();
               })

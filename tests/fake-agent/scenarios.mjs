@@ -161,6 +161,8 @@ function parseScenario(text) {
     secs,
     deaf: options.deaf === true,
     reset,
+    // The turn the finished job starts: hang never ends, limit hits the limit.
+    wake: options.wake,
     path: options.path ?? "fake-agent.txt",
     // lines=N: N numbered lines of code, for the lead nudge (slot 8b).
     text:
@@ -613,7 +615,7 @@ export async function play(scenario, driver) {
       `You answered: ${JSON.stringify(answer)}. ${driver.describe()}\n`,
     );
   } else if (name === "background") {
-    await driver.background(secs);
+    await driver.background(secs, scenario.wake);
     await driver.say(`Background job started. ${driver.describe()}\n`, 0);
   } else if (name === "checklist-tool") {
     const op = JSON.parse(scenario.json);

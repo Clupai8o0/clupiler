@@ -42,6 +42,9 @@ export type AppTurnHooks = {
   event?(sessionId: string, event: HarnessEvent): void;
   /** Whether the chat still runs its turns on this runtime. */
   canStart?(sessionId: string): boolean;
+  /** The app paused the chat's queue to move it to another account, so the
+   * continue lets it go again (owner `failure`, never the user's own pause). */
+  queuePausedByMove?(sessionId: string): boolean;
 };
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
@@ -226,6 +229,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     return existing;
   }
   const sessionId = session.id;
+  const initialHooks = hooks();
   const saved = loadRuntimeState(sessionId);
   const restore: PersistedRuntime | undefined =
     saved ??
@@ -235,13 +239,17 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
-          holdReason: session.queueStatus !== "active" ? "paused" : undefined,
+          holdReason:
+            session.queueStatus === "active"
+              ? undefined
+              : initialHooks.queuePausedByMove?.(sessionId)
+                ? "failed"
+                : "paused",
           // The session store already judged this queue's age.
           savedAt: Date.now(),
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;
-  const initialHooks = hooks();
   const runtime = createSessionRuntime({
     sessionId,
     restore,

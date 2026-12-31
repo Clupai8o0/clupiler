@@ -417,6 +417,24 @@ describe("SessionRuntime", () => {
     expect(h.turns[2].request.id).toBe("waiting");
     expect(h.runtime.snapshot().heldIds).toEqual(["steer"]);
   });
+  it("does not resend an unconfirmed steer when a move lets its own stop go", async () => {
+    const h = setup();
+    h.send("woken");
+    h.turns[0].sink.accepted();
+    h.send("steer", "steer");
+    h.send("waiting", "queue");
+    h.runtime.dispatch({ type: "stop" });
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    h.send("continue");
+    h.advance(2_001);
+    expect(h.turns[1].request.id).toBe("continue");
+    h.runtime.dispatch({ type: "queue.release", owner: "stop" });
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[2].request.id).toBe("waiting");
+    expect(h.runtime.snapshot().heldIds).toEqual(["steer"]);
+  });
   it("stops once, holds what waited at Stop and runs what was sent after it", async () => {
     const h = setup();
     h.send("a");
