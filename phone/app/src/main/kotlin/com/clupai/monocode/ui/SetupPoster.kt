@@ -1,7 +1,9 @@
 package com.clupai.monocode.ui
 
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
@@ -54,10 +56,29 @@ internal val posterFace: Typeface by lazy {
     Typeface.create(Typeface.create("sans-serif-condensed", Typeface.NORMAL), 900, false)
 }
 
-private class Glyph(text: String, paint: Paint)
+private class Glyph(private val text: String, paint: Paint)
 {
-    val path = Path().apply { paint.getTextPath(text, 0, text.length, 0f, 0f, this) }
-    val bounds = RectF().also { path.computeBounds(it, true) }
+    // Emoji are pictures without an outline, so a line with one is drawn as text.
+    private val path = if (text.any { it.isSurrogate() || it == '\uFE0F' }) {
+        null
+    } else {
+        Path().apply { paint.getTextPath(text, 0, text.length, 0f, 0f, this) }.takeUnless { it.isEmpty }
+    }
+    val bounds = RectF().also { box ->
+        path?.computeBounds(box, true) ?: Rect().let {
+            paint.getTextBounds(text, 0, text.length, it)
+            box.set(it)
+        }
+    }
+
+    fun draw(canvas: AndroidCanvas, paint: Paint)
+    {
+        if (path == null) {
+            canvas.drawText(text, 0f, 0f, paint)
+        } else {
+            canvas.drawPath(path, paint)
+        }
+    }
 }
 
 /** Cache only names that have actually come into view. Scale the ink bounds, not the font's line box. */
@@ -102,7 +123,7 @@ private class Poster(private val names: List<String>, private val split: Boolean
                             canvas.translate(0f, y + k * line)
                             canvas.scale(size.width / b.width(), (line - gap) / b.height())
                             canvas.translate(-b.left, -b.top)
-                            canvas.drawPath(glyph.path, paint)
+                            glyph.draw(canvas, paint)
                             canvas.restore()
                         }
                     }

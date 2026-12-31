@@ -471,8 +471,9 @@ class AlertsTest
         val register = "push.register"
         registration.watch()
         registration.connected(current, "a")
-        waitFor { first.params("environment.describe").size == 1 }
-        delay(30)
+        assertTrue(registration.asking.value)
+        waitFor { !registration.asking.value }
+        assertEquals(1, first.params("environment.describe").size)
         assertFalse(registration.canSend.value)
         second.push = false
         second.googlePush = true
@@ -507,6 +508,16 @@ class AlertsTest
         assertTrue(registration.set(longest, "google"))
         waitFor { second.params(register).size == 3 }
         assertEquals(JsonPrimitive(longest), second.params(register).last()["token"])
+    }
+
+    @Test fun aMachineThatNeverAnswersIsNotAskedForever() = runBlocking {
+        first.away = true
+        val registration = AlertRegistration(store, this)
+        registration.watch()
+        registration.connected(current, "a")
+        assertTrue(registration.asking.value)
+        waitFor { !registration.asking.value }
+        assertFalse(registration.canSend.value)
     }
 
     @Test fun savedTokensAreNeverSentToTheWrongCapability() = runBlocking {

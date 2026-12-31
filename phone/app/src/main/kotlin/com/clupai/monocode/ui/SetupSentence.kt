@@ -95,10 +95,14 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     val state = if (model is RealPhoneModel) alerts.settings else AlertSettings()
     val connected = feed.machines.isNotEmpty()
     val loading = connected && feed.machines.none { it.loaded || it.outdated || it.link is Link.Offline || it.link == Link.Unauthorized }
-    val offline = connected && feed.machines.all { it.link is Link.Offline }
-    // A computer that took this phone off its list needs a new code, like no computer at all.
+    // A computer that took this phone off its list needs a new code, like no computer at all. Next to another one it can wait.
     val mustPair = feed.machines.all { it.link == Link.Unauthorized }
-    var form by rememberSaveable(mustPair) { mutableStateOf<String?>(null) }
+    val machines = if (mustPair) feed.machines else feed.machines.filter { it.link != Link.Unauthorized }
+    val offline = connected && machines.all { it.link is Link.Offline }
+    val asking = (model as? RealPhoneModel)?.askingAlerts?.collectAsState()?.value == true ||
+        machines.any { it.link == Link.Connecting && !it.outdated }
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
+    OnPaired(model) { form = null }
     var part by rememberSaveable { mutableStateOf(Computer) }
     var far by rememberSaveable { mutableStateOf(Computer) }
     var quiet by rememberSaveable { mutableStateOf(false) }
@@ -111,12 +115,18 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     } else {
         null
     }
-    LaunchedEffect(project?.id) { project?.let { projectId = it.id } }
-    val machine = project?.machine ?: feed.machines.firstOrNull()?.name
+    LaunchedEffect(project?.id) {
+        // One computer's list may arrive before the one that has the chosen project.
+        if (projectId == null) {
+            projectId = project?.id
+        }
+    }
+    val machine = project?.machine ?: machines.firstOrNull()?.name
+    val note = machineNotes(machines).firstOrNull()
     val words = listOf(
         Word(Computer, listOf(machine ?: "my computer"), fill = if (mustPair) .36f else 1f),
         Word(Ring, listOf("Ring me", "Stay quiet"), if (quiet) 1 else 0, if (state.enabled != quiet) 1f else .36f),
-        Word(Project, projects.map { it.project.displayName }.ifEmpty { listOf("one project") },
+        Word(Project, if (project == null) listOf("one project") else projects.map { it.project.displayName },
             projects.indexOf(project).coerceAtLeast(0), if (project == null) .24f else 1f),
         Word(Job, jobNames, job),
     )
@@ -129,12 +139,11 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     val line = when (part) {
         Computer -> when {
             busy -> "Connecting to your computer…"
-            else -> machineNotes(feed.machines).firstOrNull() ?: if (connected) {
-                "Connected. This phone starts work there, shows it and lets you answer."
-            } else {
-                "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and " +
-                    "scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
-            }
+            note != null -> note
+            connected && machines.none { it.link == Link.Online } -> "Connecting to your computer…"
+            connected -> "Connected. This phone starts work there, shows it and lets you answer."
+            else -> "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and " +
+                "scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
         }
         Ring -> when {
             quiet -> "No alerts. You will see it when you look."
@@ -142,7 +151,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
             state.denied -> "Alerts are off in Android settings."
             state.registering -> "Turning alerts on…"
             !state.configured -> "This copy of the app can't get alerts."
-            !canRequest && loading -> "Asking your computer about alerts…"
+            !canRequest && asking -> "Asking your computer about alerts…"
             !canRequest && offline -> "Your computer can't be reached. Turn alerts on later in More."
             !canRequest -> "Alerts need setting up on your computer first."
             state.failed -> "Couldn't turn alerts on. Try again."
@@ -151,15 +160,16 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
         Project -> when {
             project != null -> "It works inside this folder on ${project.machine}."
             loading -> "Looking for your projects…"
-            machineNotes(feed.machines).isNotEmpty() -> machineNotes(feed.machines).first()
+            note != null -> note
             !guide.mayAddProject -> "Open a folder in Clupiler on your computer. It shows up here by itself."
             else -> ""
         }
         Job -> jobLines[job]
-        Wall -> reason ?: if (words.any { it.fill < 1f }) {
-            "Nearly all set. Striped words can wait, and you can finish them in Settings."
-        } else {
-            "All set. This is your whole setup. Press a word to change it."
+        Wall -> when {
+            reason != null -> reason
+            offline -> "Your computer can't be reached right now. You can start once it is back."
+            words.any { it.fill < 1f } -> "Nearly all set. Striped words can wait, and you can finish them in More."
+            else -> "All set. This is your whole setup. Press a word to change it."
         }
     }
     val action = when {
@@ -183,13 +193,20 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     val sweep = remember { Animatable(0f) }
     var dot by remember { mutableStateOf(Rect.Zero) }
     var origin by remember { mutableStateOf(Rect.Zero) }
+    // However the person leaves the page: the sentence says it from now on, so it has to be so.
+    fun keep()
+    {
+        if (part == Ring && quiet && model is RealPhoneModel) {
+            alerts.setEnabled(false)
+        }
+        if (part == Project && project != null) {
+            projectId = project.id
+        }
+    }
     fun go(to: SetupPart, from: Rect = dot)
     {
         if (destination == null) {
-            // However the person leaves the page: the sentence says it from now on, so it has to be so.
-            if (part == Ring && quiet && model is RealPhoneModel) {
-                alerts.setEnabled(false)
-            }
+            keep()
             origin = from
             destination = to
         }
@@ -237,7 +254,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
             val diameter = minOf(maxWidth.value * .23f, maxHeight.value * .27f).coerceIn(88f, 190f).roundToInt().dp
             val margin = if (maxWidth < 760.dp) 14.dp else 20.dp
             val height = maxHeight
-            val split = maxWidth < 640.dp && (part == Ring || part == Job || part == Computer && mustPair ||
+            val split = maxWidth < 640.dp && (part == Ring || part == Job || part == Computer && !connected ||
                 part == Project && project == null)
             key(part) {
                 Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -254,7 +271,10 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
                                 }
                                 if (connected) {
                                     SetupLink("Skip setup", Modifier.testTag("setup-skip").widthIn(min = 100.dp),
-                                        if (part == Wall) cream else SetupInk, model::skipSetup)
+                                        if (part == Wall) cream else SetupInk) {
+                                        keep()
+                                        model.skipSetup()
+                                    }
                                 } else {
                                     Spacer(Modifier.width(100.dp))
                                 }

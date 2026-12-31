@@ -374,6 +374,8 @@ final class AppState: ObservableObject {
 
     private func show(_ next: any Screen)
     {
+        // Both change together in the model. The normal app must not show for a frame in between.
+        setupGuide = model.setupGuide.value
         // The model closes the sheet and starts a chat together. Let UIKit finish
         // dismissal before asking the same navigation controller to push.
         if next is ScreenChat && sheetVisible { return }

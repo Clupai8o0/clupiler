@@ -120,6 +120,11 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         val covered = sheet != null || ui.addingMachine || ui.addingProject
 
         LaunchedEffect(screen) { ui.shown(screen) }
+        LaunchedEffect(setup == null) {
+            if (setup == null) {
+                pages.removeState(SETUP)
+            }
+        }
         LaunchedEffect(page) {
             // A page that was left starts afresh next time; the ones underneath keep their place.
             for (old in visited.filter { it.depth >= page.depth && it.key != page.key }) {
@@ -145,7 +150,8 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         ) {
             val base = if (covered) Modifier.clearAndSetSemantics {} else Modifier
             if (guide != null) {
-                SetupSentence(ui, guide, base, covered)
+                // An alert may open a chat halfway. Coming back finds the same word and choices.
+                pages.SaveableStateProvider(SETUP) { SetupSentence(ui, guide, base, covered) }
             } else {
                 AnimatedContent(
                     page,
@@ -213,6 +219,8 @@ private fun AppContent(ui: PhoneUi, onExit: () -> Unit)
         Questions(model)
     }
 }
+
+private const val SETUP = "setup"
 
 /** Whether a notice may stand at the bottom edge: nothing floats there on these pages. */
 private fun lowNotice(page: Page): Boolean = page == Page.Pair || page == Page.Recall || page == Page.Courses ||

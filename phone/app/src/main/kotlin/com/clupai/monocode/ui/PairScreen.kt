@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,20 +88,7 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
     var manual by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
-    LaunchedEffect(model, close != null) {
-        var was = false
-        var before = model.pairing.value
-        model.pairingBusy.collect { now ->
-            if (!was && now) {
-                before = model.pairing.value
-            }
-            // A failure leaves its reason on screen, and the form with it. So does a "no" to a question on the way.
-            if (pairingDone(was, now, model.notice.value, before, model.pairing.value)) {
-                close?.invoke()
-            }
-            was = now
-        }
-    }
+    OnPaired(model) { close?.invoke() }
 
     Box(
         Modifier.fillMaxSize().background(Mono.Background)
@@ -137,6 +125,26 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
                 Modifier.fillMaxWidth().testTag("pair-manual"),
                 Mono.TextMuted,
             )
+        }
+    }
+}
+
+@Composable
+internal fun OnPaired(model: PhoneModel, done: () -> Unit)
+{
+    val then by rememberUpdatedState(done)
+    LaunchedEffect(model) {
+        var was = false
+        var before = model.pairing.value
+        model.pairingBusy.collect { now ->
+            if (!was && now) {
+                before = model.pairing.value
+            }
+            // A failure leaves its reason on screen, and the form with it. So does a "no" to a question on the way.
+            if (pairingDone(was, now, model.notice.value, before, model.pairing.value)) {
+                then()
+            }
+            was = now
         }
     }
 }

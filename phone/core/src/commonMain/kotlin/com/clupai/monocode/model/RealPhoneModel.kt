@@ -191,6 +191,7 @@ class RealPhoneModel(
     override fun openStarter(starter: SetupStarter, project: FeedProject?) = fillStarter(starter, project)
 
     val canSendAlerts = alerts.canSend
+    val askingAlerts = alerts.asking
     val alertsEnabled: Boolean get() = alerts.enabled
     fun watchAlerts() = alerts.watch()
     fun setAlerts(token: String, environment: String): Boolean = alerts.set(token, environment)

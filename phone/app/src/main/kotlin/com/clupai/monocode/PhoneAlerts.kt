@@ -129,7 +129,8 @@ internal class PhoneAlerts(private val app: MonoApp)
     fun setEnabled(enabled: Boolean)
     {
         val model = phone ?: return
-        if (settings.denied || !configured || enabled && !settings.capable) {
+        // A "no" is always kept, also while Android settings already block them.
+        if (!configured || enabled && (settings.denied || !settings.capable)) {
             return
         }
         prefs.edit().putBoolean("wanted", enabled).apply()

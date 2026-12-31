@@ -32,9 +32,14 @@ struct SetupGuidePage: View {
             !$0.loaded && !$0.outdated && !($0.link is LinkOffline) && !($0.link is LinkUnauthorized)
         }
     }
-    private var offline: Bool { connected && feed.machines.allSatisfy { $0.link is LinkOffline } }
-    // A computer that took this phone off its list needs a new code, like no computer at all.
+    private var offline: Bool { connected && machines.allSatisfy { $0.link is LinkOffline } }
+    private var asking: Bool { alerts.asking || machines.contains { $0.link is LinkConnecting && !$0.outdated } }
+    // A computer that took this phone off its list needs a new code, like no computer at all. Next to another one it can wait.
     private var mustPair: Bool { feed.machines.allSatisfy { $0.link is LinkUnauthorized } }
+    private var machines: [FeedMachine] {
+        mustPair ? feed.machines : feed.machines.filter { !($0.link is LinkUnauthorized) }
+    }
+    private var note: String? { MachineNote.notes(for: machines).first }
     private var suggested: FeedProject? { feed.projects.first { !$0.offline } ?? feed.projects.first }
     private var projectIndex: Int? { feed.projects.firstIndex { $0.id == projectID } }
     private var project: FeedProject? {
@@ -56,7 +61,7 @@ struct SetupGuidePage: View {
     ]
 
     private var computer: SetupWord {
-        guard let first = feed.machines.first else { return SetupWord(name: "my computer", fill: 0.36, split: true) }
+        guard let first = machines.first else { return SetupWord(name: "my computer", fill: 0.36, split: true) }
         return SetupWord(name: project?.machine ?? first.name, fill: mustPair ? 0.36 : 1)
     }
 
@@ -108,7 +113,8 @@ struct SetupGuidePage: View {
         switch part {
         case .computer:
             if state.pairingBusy { return "Connecting to your computer…" }
-            if let note = MachineNote.notes(for: feed.machines).first { return note }
+            if let note { return note }
+            if connected, !machines.contains(where: { $0.link is LinkOnline }) { return "Connecting to your computer…" }
             return connected ? "Connected. This phone starts work there, shows it and lets you answer."
                 : "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
         case .ring:
@@ -117,7 +123,7 @@ struct SetupGuidePage: View {
             if alerts.enabled { return "Alerts are on." }
             if alerts.registering { return "Turning alerts on…" }
             if !alerts.canSend {
-                return loading ? "Asking your computer about alerts…"
+                return asking ? "Asking your computer about alerts…"
                     : offline ? "Your computer can't be reached. Turn alerts on later in More."
                     : "Alerts need setting up on your computer first."
             }
@@ -126,14 +132,15 @@ struct SetupGuidePage: View {
         case .project:
             if let project { return "It works inside this folder on \(project.machine)." }
             if loading { return "Looking for your projects…" }
-            if let note = MachineNote.notes(for: feed.machines).first { return note }
+            if let note { return note }
             return mayAdd ? "" : "Open a folder in Clupiler on your computer. It shows up here by itself."
         case .job: return Self.hints[job]
         case .wall:
             if mustPair { return "Connect your computer first." }
             if project == nil { return "Open a project first." }
+            if offline { return "Your computer can't be reached right now. You can start once it is back." }
             return words.contains { $0.fill < 1 }
-                ? "Nearly all set. Striped words can wait, and you can finish them in Settings."
+                ? "Nearly all set. Striped words can wait, and you can finish them in More."
                 : "All set. This is your whole setup. Press a word to change it."
         }
     }
@@ -226,6 +233,7 @@ struct SetupGuidePage: View {
                 visited = .computer
                 projectID = nil
                 quiet = false
+                job = 0
             }
         }
         .onChange(of: suggested?.id, initial: true) {
@@ -241,15 +249,20 @@ struct SetupGuidePage: View {
         growing = false
     }
 
-    private func sweep(_ step: SetupPart, from frame: CGRect = .zero)
+    /// However the person leaves the page: the sentence says it from now on, so it has to be so.
+    private func keep()
     {
-        guard destination == nil else { return }
-        // However the person leaves the page: the sentence says it from now on, so it has to be so.
         if part == .project, let project { projectID = project.id }
         if part == .ring && quiet {
             alerts.setEnabled(false)
             if alerts.enabled { quiet = false }
         }
+    }
+
+    private func sweep(_ step: SetupPart, from frame: CGRect = .zero)
+    {
+        guard destination == nil else { return }
+        keep()
         if calm {
             show(step)
         } else {
@@ -274,7 +287,10 @@ struct SetupGuidePage: View {
                     .padding(.vertical, 14)
             }
             if connected {
-                Button(action: state.model.skipSetup) {
+                Button {
+                    keep()
+                    state.model.skipSetup()
+                } label: {
                     Text("Skip setup")
                         .fontWeight(.semibold)
                         .foregroundStyle(part == .wall ? Mono.color(0xf4f1e6) : ink)
