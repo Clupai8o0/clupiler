@@ -12,6 +12,7 @@ import {
   getHarness,
 } from "../../../integrations/harness/core/registry";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
+import { isAddedHarness } from "../model/addedAgents";
 import { pausedForRowErrors } from "../model/messageQueue";
 import type { QueueHold } from "../model/queueHolds";
 import { harnessTitle, type QueuedMessage, type Session } from "../model/session";
@@ -63,8 +64,9 @@ const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
 /** How long a stopped turn's checkpoint waits for the runtime's kill. */
 export const KILL_WAIT_MS = STOP_KILL_AFTER_MS + 1000;
 
-/** The local harnesses moved onto the runtime. Every other provider keeps the
- * old path until its slot. Remote (host) sessions have their own owner. */
+/** The local harnesses moved onto the runtime, beside every added agent (their
+ * ids are made up per agent, so they are matched by shape). Every other provider
+ * keeps the old path until its slot. Remote (host) sessions have their own owner. */
 const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
   "codex",
   "claude",
@@ -75,7 +77,7 @@ const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
 ]);
 
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {
-  return !remote && RUNTIME_HARNESSES.has(session.harness);
+  return !remote && (RUNTIME_HARNESSES.has(session.harness) || isAddedHarness(session.harness));
 }
 
 /** What a moved agent can do; Codex and Claude keep the runtime defaults. */
