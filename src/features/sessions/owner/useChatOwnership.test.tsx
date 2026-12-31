@@ -148,6 +148,35 @@ describe("useChatOwnership", () => {
     expect(core.backend.release).toHaveBeenCalledWith(["b"]);
   });
 
+  it("keeps a chat that still runs here after its tab is closed", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const running = new Set(["b"]);
+    const listeners = new Set<() => void>();
+    const host: ChatOwnershipHost = {
+      handlers: {},
+      update: vi.fn(),
+      adopt: vi.fn(),
+      running: () => running,
+      watchRunning: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    core.backend.release.mockClear();
+    renderOwnership([session("a")], host);
+    await settle();
+    expect(core.backend.release).not.toHaveBeenCalled();
+
+    // Its agent is gone: now another window may take it.
+    running.clear();
+    for (const listener of [...listeners]) listener();
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledWith(["b"]);
+  });
+
   it("turns a chat another window runs into a shell after claim", async () => {
     const core = fakeBackend();
     core.owners.set("b", "other");

@@ -25,6 +25,11 @@ export type ChatOwnershipHost = {
   update(change: (sessions: Session[]) => Session[]): void;
   /** Take over a chat whose owner let it go: read it again and run it here. */
   adopt(chatId: string): void | Promise<void>;
+  /** Chats this window still runs after their tab was closed here. They stay
+   * this window's, so no other window starts the same agent beside it. */
+  running?(): Iterable<string>;
+  /** Tells when that list changes. */
+  watchRunning?(listener: () => void): () => void;
 };
 
 /**
@@ -89,7 +94,13 @@ export function useChatOwnership(
 
   const openKey = sessions.map((session) => session.id).join("\n");
   useEffect(() => {
-    syncOpenChats(openKey ? openKey.split("\n") : []);
+    const sync = () => {
+      const ids = new Set(openKey ? openKey.split("\n") : []);
+      for (const id of current.current.host.running?.() ?? []) ids.add(id);
+      syncOpenChats([...ids]);
+    };
+    sync();
+    return current.current.host.watchRunning?.(sync);
   }, [openKey]);
 
   // Streamed text changes a chat without a React render of the chat list, so

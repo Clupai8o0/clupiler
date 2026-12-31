@@ -819,6 +819,7 @@ import {
   disposeRuntime,
   adoptWindowQueue,
   ensureRuntime,
+  listRuntimes,
   loadRuntimeState,
   owningRuntime,
   projectRuntime,
@@ -827,6 +828,7 @@ import {
   runtimeFor,
   runtimeIdle,
   runtimeOutgoing,
+  subscribeRuntimeRegistry,
   monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
@@ -18156,6 +18158,8 @@ options?.monoBubble;
   useChatOwnership(sessions, sessionState, {
     handlers: sessionPaneProps,
     update: (change) => updateSessionState(sessionsRef, setSessions, change),
+    running: () => listRuntimes().keys(),
+    watchRunning: subscribeRuntimeRegistry,
     adopt: async (chatId) => {
       if (!sessionsRef.current.some((session) => session.id === chatId)) return;
       await restoreTidyFolder(chatId, invalidateLoadedSession).catch(() =>
