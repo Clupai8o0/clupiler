@@ -97,12 +97,6 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
 {
     val model = ui.model
     val feed by model.feed.collectAsState()
-    val setup by model.setupGuide.collectAsState()
-    val guide = setup
-    if (guide?.connected != null) {
-        SetupGuidePage(ui, guide, machineNotes(feed.machines), bottom)
-        return
-    }
     val search by model.search.collectAsState()
     val prompt = rememberChatPrompt(model)
     val now = rememberMinute()

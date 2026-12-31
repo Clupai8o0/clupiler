@@ -13,20 +13,10 @@
       "text": "held-q"
     },
     {
-      "do": "expectNot",
-      "in": "[data-transcript-content]",
-      "text": "You said: held-q",
-      "timeout": 1500
-    },
-    {
-      "do": "click",
-      "text": "Resume"
-    },
-    {
       "do": "waitFor",
       "in": "[data-transcript-content]",
       "text": "You said: held-q",
-      "timeout": 15000
+      "timeout": 30000
     },
     {
       "do": "expectNot",

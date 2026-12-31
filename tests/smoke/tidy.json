@@ -9,6 +9,7 @@
   },
   "seed": {
     "localStorage": {
+      "monocode.sidebarDensity": "comfortable",
       "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
       "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
     }

@@ -43,7 +43,30 @@ appId: com.clupai.monocode.next
 - assertVisible:
     id: "more-list"
 - tapOn:
+    id: "setup-show"
+- assertNotVisible:
     id: "tab-chats"
+- tapOn:
+    id: "setup-go"
+- tapOn: "Do this later"
+- tapOn:
+    id: "setup-go"
+- tapOn:
+    id: "setup-starter-0"
+- assertVisible:
+    id: "setup-starter-1"
+- tapOn:
+    id: "setup-go"
+- assertVisible:
+    id: "setup-wall"
+- tapOn:
+    id: "setup-go"
+- assertVisible:
+    id: "new-chat-sheet"
+- tapOn:
+    id: "close"
+- tapOn:
+    id: "setup-skip"
 - tapOn:
     id: "machines"
 - repeat:

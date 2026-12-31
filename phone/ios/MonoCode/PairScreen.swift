@@ -16,6 +16,7 @@ struct PairScreen: View {
     @LocalState private var scanning = false
     @LocalState private var scanned: String?
     @LocalState private var manual = false
+    @LocalState private var showingForm = false
     @LocalState private var firstRun: Bool?
     @LocalState private var address = ""
     @LocalState private var token = ""
@@ -75,58 +76,23 @@ struct PairScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top) {
-                    Image("AppMark")
-                        .resizable()
-                        .frame(width: 56, height: 56)
-                        .clipShape(.rect(cornerRadius: 13, style: .continuous))
-                        .accessibilityHidden(true)
-                    Spacer()
-                    if adding {
-                        Button("Close") { dismiss() }
-                            .foregroundStyle(Mono.textMuted)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .accessibilityIdentifier("pair-close")
+        Group {
+            if setup {
+                SetupGuidePage(scan: scan, paste: { showForm(manual: false) }, address: { showForm(manual: true) })
+                    .sheet(isPresented: $showingForm) {
+                        form
+                            .modifier(PhoneMessages(visible: true))
+                            .onAppear { state.covers += 1 }
+                            .onDisappear {
+                                state.covers -= 1
+                                revealToken = false
+                            }
                     }
-                }
-                Text(setup ? "Set up Clupiler" : adding ? "Connect another machine" : "Connect a machine")
-                    .font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("pair-needed")
-                if setup {
-                    SetupIntro()
-                    SetupHeading(title: "Connect your computer")
-                }
-                if manual {
-                    addressForm
-                } else {
-                    codeForm
-                }
-                Button(manual ? "Use a code instead" : "Use an address and a token") {
-                    focus = nil
-                    manual.toggle()
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Mono.textMuted)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .accessibilityIdentifier("pair-manual")
-                if setup {
-                    SetupHeading(title: "Open a project", muted: true)
-                    SetupHeading(title: "Send a first message", muted: true)
-                }
+            } else {
+                form
             }
-            .font(.subheadline)
-            .padding(.horizontal, 20)
-            .padding(.top, adding ? 24 : 44)
-            .padding(.bottom, 16)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .accessibilityIdentifier(setup ? "setup-guide" : "pair")
         .onAppear { if firstRun == nil { firstRun = setup } }
-        .background(Mono.background)
-        .foregroundStyle(Mono.text)
         .fullScreenCover(isPresented: $scanning, onDismiss: useScanned) {
             scanner
         }
@@ -141,10 +107,78 @@ struct PairScreen: View {
         }
         .onChange(of: state.pairingBusy) { was, busy in
             // A failure leaves its reason on screen, and the form with it.
-            if adding && was && !busy && state.model.notice.value == nil {
+            guard was, !busy, state.model.notice.value == nil else { return }
+            if adding {
                 dismiss()
+            } else if setup && !(state.screen is ScreenPair) {
+                showingForm = false
+                token = ""
+                link = ""
             }
         }
+        .onChange(of: state.screen is ScreenPair) {
+            if !(state.screen is ScreenPair) {
+                showingForm = false
+                token = ""
+                link = ""
+            }
+        }
+    }
+
+    private func showForm(manual: Bool)
+    {
+        self.manual = manual
+        showingForm = true
+    }
+
+    private var form: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top) {
+                    Image("AppMark")
+                        .resizable()
+                        .frame(width: 56, height: 56)
+                        .clipShape(.rect(cornerRadius: 13, style: .continuous))
+                        .accessibilityHidden(true)
+                    Spacer()
+                    if adding || setup {
+                        Button("Close") {
+                            if setup { showingForm = false } else { dismiss() }
+                        }
+                            .foregroundStyle(Mono.textMuted)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityIdentifier("pair-close")
+                    }
+                }
+                Text(adding ? "Connect another machine" : !setup ? "Connect a machine" : manual ? "Use an address" : "Paste a link")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("pair-needed")
+                if manual {
+                    addressForm
+                } else {
+                    codeForm
+                }
+                if !setup {
+                    Button(manual ? "Use a code instead" : "Use an address and a token") {
+                        focus = nil
+                        manual.toggle()
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Mono.textMuted)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("pair-manual")
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 20)
+            .padding(.top, adding || setup ? 24 : 44)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier("pair")
+        .background(Mono.background)
+        .foregroundStyle(Mono.text)
     }
 
     // The question that follows can't be shown while the camera is still closing.
@@ -169,26 +203,23 @@ struct PairScreen: View {
     }
 
     @ViewBuilder private var codeForm: some View {
-        Text("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run \(code("monocode-host connect")).")
-            .lineSpacing(2)
-            .foregroundStyle(Mono.textMuted)
-        if setup, let site = URL(string: "https://clupiler.clupai.com") {
-            SwiftUI.Link(destination: site) {
-                Text("No Clupiler on your computer yet? Get it at \(Text(verbatim: "clupiler.clupai.com").foregroundStyle(Mono.text))")
-                    .foregroundStyle(Mono.textMuted)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+        if !setup {
+            Text("On your Mac, open Clupiler's settings, choose Devices, then Connect a phone. On a server, run \(code("monocode-host connect")).")
+                .lineSpacing(2)
+                .foregroundStyle(Mono.textMuted)
+            if CodeScanner.isSupported {
+                Button("Scan the code", action: scan)
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(state.pairingBusy)
+                    .accessibilityIdentifier("pair-scan")
             }
-            .accessibilityIdentifier("setup-get")
         }
-        if CodeScanner.isSupported {
-            Button("Scan the code", action: scan)
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(state.pairingBusy)
-                .accessibilityIdentifier("pair-scan")
+        if setup {
+            Text("In Clupiler on your computer, open Settings, Devices, Connect a phone. Copy the link beside the code.")
+                .lineSpacing(2)
+                .foregroundStyle(Mono.textMuted)
         }
-        field("Or paste the link", .link) {
+        field(setup ? "Link" : "Or paste the link", .link) {
             TextField("Link", text: $link, prompt: Text("monocode://connect…").foregroundStyle(Mono.textFaint))
                 .keyboardType(.URL)
                 .autocorrectionDisabled()
