@@ -71,13 +71,13 @@ export type ScreenTarget =
 
 export type SmokeStep =
   | HealthCheckStep
-  | ({ do: "waitFor"; timeout?: number } & ScreenTarget)
-  | ({ do: "expect"; timeout?: number } & ScreenTarget)
-  | ({ do: "expectNot"; timeout?: number } & ScreenTarget)
-  | { do: "click"; text?: string; selector?: string; nth?: number }
-  | { do: "type"; text: string; selector?: string }
+  | ({ do: "waitFor"; timeout?: number; window?: "second" } & ScreenTarget)
+  | ({ do: "expect"; timeout?: number; window?: "second" } & ScreenTarget)
+  | ({ do: "expectNot"; timeout?: number; window?: "second" } & ScreenTarget)
+  | { do: "click"; text?: string; selector?: string; nth?: number; window?: "second" }
+  | { do: "type"; text: string; selector?: string; window?: "second" }
   | PasteStep
-  | { do: "press"; key: string; selector?: string }
+  | { do: "press"; key: string; selector?: string; window?: "second" }
   | { do: "lowPower"; on: boolean }
   | { do: "windowHide" }
   | { do: "windowShow" }
@@ -109,6 +109,7 @@ export type SmokeStep =
       action: MeasureActionStep;
       gone?: boolean;
       timeout?: number;
+      window?: "second";
     } & ScreenTarget)
   | { do: "lag"; name: string; ms: number }
   /** Counts frames, timer fires and running animations over `ms` (idle work). */
@@ -116,7 +117,11 @@ export type SmokeStep =
   /** `save`: persist like a confirmed app quit first (quit-and-reopen tests). `kill`: end like a crash instead. */
   | { do: "quit"; save?: boolean; kill?: boolean }
   /** Reloads the window, then carries on with the next step. */
-  | { do: "reload" };
+  | { do: "reload" }
+  /** Opens the second full window for the steps tagged `window: "second"`. */
+  | { do: "openWindow"; timeout?: number }
+  /** Closes the second window opened by `openWindow`. */
+  | { do: "closeWindow" };
 
 export type StepRecord = {
   i: number;

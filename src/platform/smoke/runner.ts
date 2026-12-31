@@ -4,9 +4,10 @@ import {
   runSmokeStep,
   type StepContext,
   type StepInvoke,
+  type StepOutcome,
 } from "./steps";
-import type { SmokeResult, SmokeScript } from "./types";
-import { parseSmokeScript } from "./validate";
+import type { SmokeResult, SmokeScript, SmokeStep } from "./types";
+import { parseSmokeScript, stepTimeout } from "./validate";
 
 export const SMOKE_SEEDED_KEY = "monocode.smoke.seeded";
 /** Where a `reload` step leaves the run, for the reloaded page to resume. */
@@ -47,7 +48,20 @@ export type SmokeRunnerDeps = {
   pageText?: () => string;
   /** Persist the window the way a confirmed quit does; false if it failed. */
   saveForQuit?: () => Promise<boolean>;
+  /** Opens the second window once it can take steps. */
+  openWindow?: (timeoutMs: number) => Promise<void>;
+  /** Closes the second window. */
+  closeWindow?: () => Promise<void>;
+  /** Runs one step in the second window. */
+  relay?: (step: SmokeStep) => Promise<StepOutcome>;
 };
+
+function withoutWindow(step: SmokeStep): SmokeStep {
+  if (!("window" in step)) return step;
+  const copy = { ...step } as SmokeStep;
+  delete (copy as { window?: "second" }).window;
+  return copy;
+}
 
 async function recordFailure(
   deps: SmokeRunnerDeps,
@@ -189,6 +203,7 @@ export async function runSmokeScript(
   // Checked between steps; every waiting step has its own timeout, and
   // scripts/smoke.mjs kills the app if a step never returns.
   const deadline = resume?.deadline ?? deps.now() + script.timeoutMs;
+  let secondWindowOpen = false;
   for (let i = resume?.next ?? 0; i < script.steps.length; i += 1) {
     if (deps.now() >= deadline) {
       tracker.setOk(false);
@@ -210,7 +225,76 @@ export async function runSmokeScript(
     }
 
     const step = script.steps[i];
-    const outcome = await runSmokeStep(step, ctx);
+    let outcome: StepOutcome;
+    if (step.do === "openWindow") {
+      const started = deps.now();
+      if (!deps.openWindow) {
+        outcome = {
+          ok: false,
+          ms: 0,
+          error: "this build cannot open a second window",
+        };
+      } else {
+        try {
+          await deps.openWindow(stepTimeout(step));
+          secondWindowOpen = true;
+          outcome = { ok: true, ms: deps.now() - started };
+        } catch (error) {
+          secondWindowOpen = false;
+          outcome = {
+            ok: false,
+            ms: deps.now() - started,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+    } else if (step.do === "closeWindow") {
+      const started = deps.now();
+      if (!deps.closeWindow) {
+        outcome = {
+          ok: false,
+          ms: 0,
+          error: "this build cannot close a second window",
+        };
+      } else {
+        try {
+          await deps.closeWindow();
+          secondWindowOpen = false;
+          outcome = { ok: true, ms: deps.now() - started };
+        } catch (error) {
+          outcome = {
+            ok: false,
+            ms: deps.now() - started,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+    } else if ("window" in step && step.window === "second") {
+      if (!secondWindowOpen) {
+        outcome = { ok: false, ms: 0, error: "no second window is open" };
+      } else if (!deps.relay) {
+        outcome = {
+          ok: false,
+          ms: 0,
+          error: "second window: this build cannot relay steps",
+        };
+      } else {
+        try {
+          const relayed = await deps.relay(withoutWindow(step));
+          outcome = relayed.ok
+            ? relayed
+            : {
+                ...relayed,
+                error: `second window: ${relayed.error ?? "step failed"}`,
+              };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          outcome = { ok: false, ms: 0, error: `second window: ${message}` };
+        }
+      }
+    } else {
+      outcome = await runSmokeStep(step, ctx);
+    }
 
     if (outcome.timings) {
       tracker.addTimings(outcome.timings);

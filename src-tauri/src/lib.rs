@@ -393,6 +393,7 @@ pub fn run() {
             smoke::smoke_exit,
             smoke::smoke_kill,
             smoke::smoke_rss,
+            smoke::smoke_open_window,
             power::power_low_power_mode,
             ring_places::ring_places_status,
             ring_places::ring_places_set_mode,

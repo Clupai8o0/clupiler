@@ -35,6 +35,18 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "activity",
   "quit",
   "reload",
+  "openWindow",
+  "closeWindow",
+]);
+
+const SECOND_WINDOW_STEP_KINDS = new Set([
+  "waitFor",
+  "expect",
+  "expectNot",
+  "click",
+  "type",
+  "press",
+  "measure",
 ]);
 
 const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
@@ -69,6 +81,7 @@ const FORBIDDEN_MEASURE_ACTIONS = new Set([
 
 const DEFAULT_SCRIPT_TIMEOUT_MS = 120_000;
 const DEFAULT_STEP_TIMEOUT_MS = 5_000;
+const DEFAULT_OPEN_WINDOW_TIMEOUT_MS = 30_000;
 
 function requireString(value: unknown, label: string, index: number): string {
   if (typeof value !== "string" || value.length === 0) {
@@ -135,6 +148,17 @@ function optionalTimeout(value: unknown, index: number): number | undefined {
     throw new Error(`step ${index}: timeout must be a non-negative number`);
   }
   return value;
+}
+
+function parseWindowField(
+  record: Record<string, unknown>,
+  index: number,
+): "second" | undefined {
+  if (record.window === undefined) return undefined;
+  if (record.window !== "second") {
+    throw new Error(`step ${index}: window must be "second"`);
+  }
+  return "second";
 }
 
 function parseClickStep(
@@ -321,21 +345,34 @@ function parseStep(raw: unknown, index: number): SmokeStep {
   if (typeof kind !== "string" || !STEP_KINDS.has(kind as SmokeStep["do"])) {
     throw new Error(`step ${index}: unknown or missing do: ${String(kind)}`);
   }
+  if (
+    Object.prototype.hasOwnProperty.call(record, "window") &&
+    !SECOND_WINDOW_STEP_KINDS.has(kind)
+  ) {
+    throw new Error(`step ${index}: window is not allowed on ${kind}`);
+  }
 
   switch (kind) {
     case "waitFor":
     case "expect":
-    case "expectNot":
+    case "expectNot": {
+      const window = parseWindowField(record, index);
       return {
         do: kind,
         ...parseScreenTarget(record, index),
         timeout: optionalTimeout(record.timeout, index),
+        ...(window ? { window } : {}),
       };
-    case "click":
-      return parseClickStep(record, index, "click");
+    }
+    case "click": {
+      const window = parseWindowField(record, index);
+      const step = parseClickStep(record, index, "click");
+      return window ? { ...step, window } : step;
+    }
     case "paste":
       return parsePasteStep(record, index);
-    case "type":
+    case "type": {
+      const window = parseWindowField(record, index);
       return {
         do: "type",
         text: requireString(record.text, "text", index),
@@ -343,8 +380,11 @@ function parseStep(raw: unknown, index: number): SmokeStep {
           record.selector === undefined
             ? undefined
             : requireString(record.selector, "selector", index),
+        ...(window ? { window } : {}),
       };
-    case "press":
+    }
+    case "press": {
+      const window = parseWindowField(record, index);
       return {
         do: "press",
         key: requireString(record.key, "key", index),
@@ -352,7 +392,9 @@ function parseStep(raw: unknown, index: number): SmokeStep {
           record.selector === undefined
             ? undefined
             : requireString(record.selector, "selector", index),
+        ...(window ? { window } : {}),
       };
+    }
     case "healthCheck":
       return parseHealthCheck(record, index);
     case "lowPower":
@@ -457,7 +499,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       }
       return { do: kind, name: requireString(record.name, "name", index), equals, until };
     }
-    case "measure":
+    case "measure": {
+      const window = parseWindowField(record, index);
       return {
         do: "measure",
         name: requireString(record.name, "name", index),
@@ -465,7 +508,9 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         action: parseMeasureAction(record.action, index),
         gone: optionalBoolean(record.gone, "gone", index),
         timeout: optionalTimeout(record.timeout, index),
+        ...(window ? { window } : {}),
       };
+    }
     case "activity":
       if (
         typeof record.ms !== "number" ||
@@ -509,6 +554,14 @@ function parseStep(raw: unknown, index: number): SmokeStep {
     }
     case "reload":
       return { do: "reload" };
+    case "openWindow": {
+      const timeout = optionalTimeout(record.timeout, index);
+      return timeout === undefined
+        ? { do: "openWindow" }
+        : { do: "openWindow", timeout };
+    }
+    case "closeWindow":
+      return { do: "closeWindow" };
     default:
       throw new Error(`step ${index}: unsupported step`);
   }
@@ -577,6 +630,9 @@ export function parseSmokeScript(raw: unknown): SmokeScript {
 }
 
 export function stepTimeout(step: SmokeStep): number {
+  if (step.do === "openWindow") {
+    return step.timeout ?? DEFAULT_OPEN_WINDOW_TIMEOUT_MS;
+  }
   if ("timeout" in step && step.timeout !== undefined) {
     return step.timeout;
   }

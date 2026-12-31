@@ -1,0 +1,27 @@
+{
+  "name": "two-windows-harness",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "openWindow",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "window": "second",
+      "timeout": 15000
+    },
+    {
+      "do": "closeWindow"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

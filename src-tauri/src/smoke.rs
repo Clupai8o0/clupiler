@@ -327,5 +327,15 @@ pub fn smoke_rss(state: tauri::State<'_, SmokeState>) -> Result<u64, String> {
     resident_bytes()
 }
 
+#[tauri::command]
+pub fn smoke_open_window(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SmokeState>,
+) -> Result<String, String> {
+    state.active()?;
+    let window = crate::window::open_session_window(&app, true)?;
+    Ok(window.label().to_string())
+}
+
 #[cfg(test)]
 mod tests;
