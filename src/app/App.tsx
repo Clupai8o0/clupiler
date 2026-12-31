@@ -18540,8 +18540,14 @@ function Workspace({
   const monoLaunchesKey = JSON.stringify(
     monoLaunches.map((launch) => {
       const live = sessions.find((entry) => entry.id === launch.sessionId);
+      const state = live && launchedSessionState(live);
       return live
-        ? [launch.sessionId, launchedSessionState(live), live.title]
+        ? [
+            launch.sessionId,
+            // A lead whose worker still runs is working, whatever it waits on itself.
+            state === "waiting" && !waitingSessionIds.has(live.id) ? "working" : state,
+            live.title,
+          ]
         : [
             launch.sessionId,
             waitingSessionIds.has(launch.sessionId)
