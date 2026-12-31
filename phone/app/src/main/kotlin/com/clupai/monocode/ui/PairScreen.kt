@@ -159,7 +159,7 @@ private fun CodeForm(model: PhoneModel, busy: Boolean)
 {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    Help("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run ",
+    Help("On your Mac, open Clupiler's settings, choose Devices, then Connect a phone. On a server, run ",
         "monocode-host connect", ".")
     PrimaryButton("Scan the code", !busy, {
         focus.clearFocus()
@@ -177,10 +177,13 @@ internal fun SetupPairSheet(model: PhoneModel, manual: Boolean, busy: Boolean, c
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         TextTap("Close", close, Modifier.align(Alignment.End).testTag("pair-close"), Mono.TextMuted, !busy)
+        Text(if (manual) "Use an address" else "Paste a link", Modifier.semantics { heading() }, style = Type.Title2.semibold)
         if (manual) {
             AddressForm(model, busy)
         } else {
-            LinkForm(model, busy, "Paste a link")
+            Hint("In Clupiler on your computer, open Settings, Devices, Connect a phone. Copy the link beside the code.",
+                style = Type.Subheadline)
+            LinkForm(model, busy, "Link")
         }
     }
 }

@@ -23,6 +23,8 @@ internal data class AlertSettings(
     val denied: Boolean = false,
     val enabled: Boolean = false,
     val registering: Boolean = false,
+    /** The last try to turn them on got nowhere. */
+    val failed: Boolean = false,
 ) {
     val detail get() = when {
         !configured -> "Not set up in this build"
@@ -113,7 +115,8 @@ internal class PhoneAlerts(private val app: MonoApp)
             return
         }
         val denied = blocked && (!missing || choice == true)
-        settings = AlertSettings(true, capable, denied, wanted && store.registered, wanted && requesting)
+        settings = AlertSettings(true, capable, denied, wanted && store.registered, wanted && requesting,
+            settings.failed)
         if (allow) {
             setEnabled(true)
         } else if (!wanted) {
@@ -133,7 +136,7 @@ internal class PhoneAlerts(private val app: MonoApp)
         if (enabled) {
             request(model)
         } else {
-            settings = settings.copy(enabled = false, registering = false)
+            settings = settings.copy(enabled = false, registering = false, failed = false)
             disable(model)
         }
     }
@@ -146,7 +149,7 @@ internal class PhoneAlerts(private val app: MonoApp)
             return
         }
         requesting = true
-        settings = settings.copy(registering = true)
+        settings = settings.copy(registering = true, failed = false)
         prefs.edit().putBoolean("hasToken", true).apply()
         FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
             requesting = false
@@ -158,7 +161,7 @@ internal class PhoneAlerts(private val app: MonoApp)
             if (task.isSuccessful) {
                 received(task.result)
             }
-            settings = settings.copy(enabled = store.registered, registering = false)
+            settings = settings.copy(enabled = store.registered, registering = false, failed = !store.registered)
         }
     }
 
@@ -166,7 +169,7 @@ internal class PhoneAlerts(private val app: MonoApp)
     {
         if (wanted && !deleting && prefs.getBoolean("hasToken", false) &&
             runCatching { app.model.setAlerts(token, "google") }.getOrDefault(false)) {
-            settings = settings.copy(enabled = true)
+            settings = settings.copy(enabled = true, failed = false)
             return true
         }
         return false

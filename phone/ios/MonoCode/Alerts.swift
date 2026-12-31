@@ -47,6 +47,9 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     @Published private(set) var canSend = false
     @Published private(set) var enabled = false
     @Published private(set) var denied = false
+    @Published private(set) var registering = false
+    /// The last try to turn them on got nowhere.
+    @Published private(set) var failed = false
     private weak var state: AppState?
     private var phone: RealPhoneModel? { state?.model as? RealPhoneModel }
     private var pending: AlertID?
@@ -54,7 +57,6 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     private var checking = false
     private var asked = false
     private var requested = false
-    private var registering = false
     private var muted: Bool {
         get { UserDefaults.standard.bool(forKey: "alertsMuted") }
         set { UserDefaults.standard.set(newValue, forKey: "alertsMuted") }
@@ -123,6 +125,7 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
                 if phone.alertsEnabled { disable() }
             } else if status != .notDetermined && canSend && !registering {
                 registering = true
+                failed = false
                 UIApplication.shared.registerForRemoteNotifications()
             }
         }
@@ -148,6 +151,7 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
         guard phone?.alertsOff() == true else { return false }
         enabled = false
         registering = false
+        failed = false
         UIApplication.shared.unregisterForRemoteNotifications()
         return true
     }
@@ -159,12 +163,15 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
         let hex = token.map { String(format: "%02x", $0) }.joined()
         if phone.setAlerts(token: hex, environment: PushEnvironment.current) {
             enabled = true
+        } else {
+            failed = true
         }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error)
     {
         registering = false
+        failed = true
     }
 
     private func open(_ id: AlertID)

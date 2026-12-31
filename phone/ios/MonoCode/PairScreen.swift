@@ -107,8 +107,13 @@ struct PairScreen: View {
         }
         .onChange(of: state.pairingBusy) { was, busy in
             // A failure leaves its reason on screen, and the form with it.
-            if adding && was && !busy && state.model.notice.value == nil {
+            guard was, !busy, state.model.notice.value == nil else { return }
+            if adding {
                 dismiss()
+            } else if setup && !(state.screen is ScreenPair) {
+                showingForm = false
+                token = ""
+                link = ""
             }
         }
         .onChange(of: state.screen is ScreenPair) {
@@ -145,7 +150,7 @@ struct PairScreen: View {
                             .accessibilityIdentifier("pair-close")
                     }
                 }
-                Text(adding ? "Connect another machine" : "Connect a machine")
+                Text(adding ? "Connect another machine" : !setup ? "Connect a machine" : manual ? "Use an address" : "Paste a link")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("pair-needed")
@@ -199,7 +204,7 @@ struct PairScreen: View {
 
     @ViewBuilder private var codeForm: some View {
         if !setup {
-            Text("On your Mac, open Clupiler's settings, choose Connections, then Connect a phone. On a server, run \(code("monocode-host connect")).")
+            Text("On your Mac, open Clupiler's settings, choose Devices, then Connect a phone. On a server, run \(code("monocode-host connect")).")
                 .lineSpacing(2)
                 .foregroundStyle(Mono.textMuted)
             if CodeScanner.isSupported {
@@ -209,7 +214,12 @@ struct PairScreen: View {
                     .accessibilityIdentifier("pair-scan")
             }
         }
-        field(setup ? "Paste a link" : "Or paste the link", .link) {
+        if setup {
+            Text("In Clupiler on your computer, open Settings, Devices, Connect a phone. Copy the link beside the code.")
+                .lineSpacing(2)
+                .foregroundStyle(Mono.textMuted)
+        }
+        field(setup ? "Link" : "Or paste the link", .link) {
             TextField("Link", text: $link, prompt: Text("monocode://connect…").foregroundStyle(Mono.textFaint))
                 .keyboardType(.URL)
                 .autocorrectionDisabled()

@@ -12,11 +12,13 @@ struct SetupGuidePage: View {
     @Environment(\.accessibilityReduceMotion) private var calm
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var bodySize: CGFloat = 14
-    @LocalState private var part = SetupPart.computer
-    @LocalState private var visited = SetupPart.computer
-    @LocalState private var projectID: String?
-    @LocalState private var quiet = false
-    @LocalState private var job = 0
+    // Kept with the scene: the phone may close the app while the person is at the computer.
+    @SceneStorage("setupPart") private var part = SetupPart.computer
+    @SceneStorage("setupVisited") private var visited = SetupPart.computer
+    @SceneStorage("setupProject") private var projectID: String?
+    @SceneStorage("setupQuiet") private var quiet = false
+    @SceneStorage("setupJob") private var job = 0
+    @SceneStorage("setupRun") private var run = 0
     @LocalState private var dot = CGRect.zero
     @LocalState private var origin = CGRect.zero
     @LocalState private var destination: SetupPart?
@@ -25,11 +27,20 @@ struct SetupGuidePage: View {
     private var ink: Color { SetupPart.wall.color }
     private var feed: Feed { board.feed }
     private var connected: Bool { !feed.machines.isEmpty }
+    private var loading: Bool {
+        connected && feed.machines.allSatisfy {
+            !$0.loaded && !$0.outdated && !($0.link is LinkOffline) && !($0.link is LinkUnauthorized)
+        }
+    }
+    private var offline: Bool { connected && feed.machines.allSatisfy { $0.link is LinkOffline } }
+    // A computer that took this phone off its list needs a new code, like no computer at all.
+    private var mustPair: Bool { feed.machines.allSatisfy { $0.link is LinkUnauthorized } }
+    private var suggested: FeedProject? { feed.projects.first { !$0.offline } ?? feed.projects.first }
     private var projectIndex: Int? { feed.projects.firstIndex { $0.id == projectID } }
     private var project: FeedProject? {
         if let projectIndex { return feed.projects[projectIndex] }
         // A feed refresh must never silently retarget the draft on the wall.
-        return projectID == nil || part == .project ? feed.projects.first : nil
+        return projectID == nil || part == .project ? suggested : nil
     }
     private var mayAdd: Bool { state.setupGuide?.mayAddProject == true }
     private var canAsk: Bool { !alerts.enabled && !alerts.denied && alerts.canSend }
@@ -37,7 +48,7 @@ struct SetupGuidePage: View {
         visited == .wall ? .wall : SetupPart(rawValue: part.rawValue + 1) ?? .wall
     }
 
-    private static let jobs = ["Explain it", "Find a bug", "Run it"]
+    private static let jobs = ["explain it", "find a bug", "run it"]
     private static let hints = [
         "A tour of the project. It changes nothing.",
         "It looks for one small thing to fix and tells you before touching it.",
@@ -46,7 +57,7 @@ struct SetupGuidePage: View {
 
     private var computer: SetupWord {
         guard let first = feed.machines.first else { return SetupWord(name: "my computer", fill: 0.24, split: true) }
-        return SetupWord(name: project?.machine ?? first.name)
+        return SetupWord(name: project?.machine ?? first.name, fill: mustPair ? 0.24 : 1)
     }
 
     private var ring: [SetupWord] {
@@ -76,7 +87,7 @@ struct SetupGuidePage: View {
     private var selection: Int {
         switch part {
         case .ring: quiet ? 1 : 0
-        case .project: projectIndex ?? 0
+        case .project: project.flatMap { shown in feed.projects.firstIndex { $0.id == shown.id } } ?? 0
         case .job: job
         default: 0
         }
@@ -96,28 +107,40 @@ struct SetupGuidePage: View {
     private var line: String {
         switch part {
         case .computer:
+            if state.pairingBusy { return "Connecting to your computer…" }
             if let note = MachineNote.notes(for: feed.machines).first { return note }
             return connected ? "Connected. This phone starts work there, shows it and lets you answer."
-                : "Clupiler runs the coding agents on your computer. In Clupiler there, open Settings, Phones, and scan the code."
+                : "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
         case .ring:
             if quiet { return "No alerts. You will see it when you look." }
             if alerts.denied { return "Alerts are off in iPhone Settings." }
             if alerts.enabled { return "Alerts are on." }
-            return alerts.canSend ? "Your phone will ask you once if that is OK." : "Alerts need setting up on your computer first."
+            if alerts.registering { return "Turning alerts on…" }
+            if !alerts.canSend {
+                return loading ? "Asking your computer about alerts…"
+                    : offline ? "Your computer can't be reached. Turn alerts on later in More."
+                    : "Alerts need setting up on your computer first."
+            }
+            return alerts.failed ? "Couldn't turn alerts on. Try again."
+                : "It rings when a chat needs you. Your phone may ask if that is OK."
         case .project:
             if let project { return "It works inside this folder on \(project.machine)." }
+            if loading { return "Looking for your projects…" }
             if let note = MachineNote.notes(for: feed.machines).first { return note }
             return mayAdd ? "" : "Open a folder in Clupiler on your computer. It shows up here by itself."
         case .job: return Self.hints[job]
         case .wall:
-            if !connected { return "Connect your computer first." }
-            return project == nil ? "Open a project first." : ""
+            if mustPair { return "Connect your computer first." }
+            if project == nil { return "Open a project first." }
+            return words.contains { $0.fill < 1 }
+                ? "Nearly all set. Striped words can wait, and you can finish them in Settings."
+                : "All set. This is your whole setup. Press a word to change it."
         }
     }
 
     private var action: String? {
         switch part {
-        case .computer where !connected: "Scan"
+        case .computer where mustPair: "Scan"
         case .ring where !quiet && canAsk: "Allow"
         case .project where project == nil: "Add"
         case .wall: "Start"
@@ -127,9 +150,10 @@ struct SetupGuidePage: View {
 
     private var disabled: Bool {
         switch part {
-        case .computer: !connected && (state.pairingBusy || !CodeScanner.isSupported)
+        case .computer: mustPair && (state.pairingBusy || !CodeScanner.isSupported)
+        case .ring: !quiet && canAsk && alerts.registering
         case .project: project == nil && !mayAdd
-        case .wall: !connected || project == nil
+        case .wall: mustPair || project == nil
         default: false
         }
     }
@@ -138,18 +162,13 @@ struct SetupGuidePage: View {
     {
         guard !disabled, destination == nil else { return }
         switch part {
-        case .computer where !connected: scan()
+        case .computer where mustPair: scan()
         case .ring where !quiet && canAsk: alerts.setEnabled(true)
         case .project where project == nil: state.addingProject = true
         case .wall:
             guard let project else { return }
             state.model.openStarter(starter: SetupGuideKt.SETUP_STARTERS[job], project: project)
         default:
-            if part == .project { projectID = project?.id }
-            if part == .ring && quiet {
-                alerts.setEnabled(false)
-                if alerts.enabled { return }
-            }
             sweep(next)
         }
     }
@@ -199,8 +218,18 @@ struct SetupGuidePage: View {
         .coordinateSpace(name: "setup")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("setup-guide")
-        .onChange(of: feed.projects.first?.id, initial: true) {
-            if projectID == nil { projectID = feed.projects.first?.id }
+        .onAppear {
+            // Asked for again from More: start at the first word.
+            if run != state.setupRun {
+                run = state.setupRun
+                part = .computer
+                visited = .computer
+                projectID = nil
+                quiet = false
+            }
+        }
+        .onChange(of: suggested?.id, initial: true) {
+            if projectID == nil { projectID = suggested?.id }
         }
     }
 
@@ -215,7 +244,12 @@ struct SetupGuidePage: View {
     private func sweep(_ step: SetupPart, from frame: CGRect = .zero)
     {
         guard destination == nil else { return }
-        if part == .ring && alerts.enabled { quiet = false }
+        // However the person leaves the page: the sentence says it from now on, so it has to be so.
+        if part == .project, let project { projectID = project.id }
+        if part == .ring && quiet {
+            alerts.setEnabled(false)
+            if alerts.enabled { quiet = false }
+        }
         if calm {
             show(step)
         } else {
@@ -232,7 +266,7 @@ struct SetupGuidePage: View {
                     .padding(.trailing, stacked ? 0 : max(90, 5.8 * bodySize))
                     .padding(.top, stacked && connected ? max(56, bodySize * 1.6) : 12)
                     .padding(.bottom, 10)
-            } else if !line.isEmpty {
+            } else {
                 Text(verbatim: line).foregroundStyle(Mono.color(0xf4f1e6))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.trailing, stacked ? 0 : max(90, 5.8 * bodySize))
@@ -288,7 +322,7 @@ struct SetupGuidePage: View {
     }
 
     @ViewBuilder private var links: some View {
-        if part == .computer && !connected {
+        if part == .computer && mustPair && !state.pairingBusy {
             ChoiceLayout(spacing: 6) {
                 link("Paste a link", paste).accessibilityIdentifier("setup-paste")
                 link("Use an address", address).accessibilityIdentifier("pair-manual")

@@ -1,6 +1,5 @@
 package com.clupai.monocode.model
 
-import com.clupai.monocode.core.Link
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -52,7 +51,10 @@ internal fun Feed.connectedGuide(): SetupGuide?
     )
 }
 
-/** A first run survives pairing. A replay survives old chats, but ends with the last pairing. */
+/**
+ * Both stay until the person skips or starts a chat, even when a computer already has chats: alerts and the project still
+ * need choosing on this phone. A replay also ends with the last pairing.
+ */
 internal class SetupProgress(private val store: PhoneStore, paired: Boolean)
 {
     private enum class Mode { Active, Again, Done }
@@ -79,15 +81,8 @@ internal class SetupProgress(private val store: PhoneStore, paired: Boolean)
         when (mode) {
             Mode.Done -> return
             Mode.Again -> current.value = feed.connectedGuide()
-            Mode.Active -> when {
-                feed.needsYou.isNotEmpty() || feed.working.isNotEmpty() ||
-                    feed.pinned.isNotEmpty() || feed.earlier.isNotEmpty() -> finish()
-                feed.machines.isEmpty() -> current.value = SetupGuide()
-                feed.machines.none { it.loaded } -> current.value = null
-                // Another computer may be about to bring chats. A guide already on screen stays.
-                current.value == null && feed.machines.any { !it.loaded && it.link == Link.Connecting } -> Unit
-                else -> current.value = feed.connectedGuide()
-            }
+            // Shown before the first list arrives too, so the normal app never flashes by after pairing.
+            Mode.Active -> current.value = feed.connectedGuide() ?: SetupGuide()
         }
     }
 

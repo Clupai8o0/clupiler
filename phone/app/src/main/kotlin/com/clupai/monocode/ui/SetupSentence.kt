@@ -46,6 +46,7 @@ import androidx.core.view.WindowCompat
 import com.clupai.monocode.AlertSettings
 import com.clupai.monocode.MainActivity
 import com.clupai.monocode.MonoApp
+import com.clupai.monocode.core.Link
 import com.clupai.monocode.model.RealPhoneModel
 import com.clupai.monocode.model.SETUP_STARTERS
 import com.clupai.monocode.model.SetupGuide
@@ -92,44 +93,64 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     val alerts = (context.applicationContext as MonoApp).alerts
     val state = if (model is RealPhoneModel) alerts.settings else AlertSettings()
     val connected = feed.machines.isNotEmpty()
-    var form by rememberSaveable(connected) { mutableStateOf<String?>(null) }
+    val loading = connected && feed.machines.none { it.loaded || it.outdated || it.link is Link.Offline || it.link == Link.Unauthorized }
+    val offline = connected && feed.machines.all { it.link is Link.Offline }
+    // A computer that took this phone off its list needs a new code, like no computer at all.
+    val mustPair = feed.machines.all { it.link == Link.Unauthorized }
+    var form by rememberSaveable(mustPair) { mutableStateOf<String?>(null) }
     var part by rememberSaveable { mutableStateOf(Computer) }
     var far by rememberSaveable { mutableStateOf(Computer) }
     var quiet by rememberSaveable { mutableStateOf(false) }
     var projectId by rememberSaveable { mutableStateOf<String?>(null) }
     var job by rememberSaveable { mutableIntStateOf(0) }
     val projects = feed.projects
-    val project = projects.find { it.id == projectId } ?: projects.firstOrNull { !it.offline } ?: projects.firstOrNull()
+    // A project that goes away must never be swapped for another one behind the first message.
+    val project = projects.find { it.id == projectId } ?: if (projectId == null || part == Project) {
+        projects.firstOrNull { !it.offline } ?: projects.firstOrNull()
+    } else {
+        null
+    }
     LaunchedEffect(project?.id) { project?.let { projectId = it.id } }
     val machine = project?.machine ?: feed.machines.firstOrNull()?.name
     val words = listOf(
-        Word(Computer, listOf(machine ?: "my computer"), fill = if (connected) 1f else .36f),
-        Word(Ring, listOf("ring me", "stay quiet"), if (quiet) 1 else 0, if (state.enabled) 1f else .36f),
+        Word(Computer, listOf(machine ?: "my computer"), fill = if (mustPair) .24f else 1f),
+        Word(Ring, listOf("Ring me", "Stay quiet"), if (quiet) 1 else 0, if (state.enabled != quiet) 1f else .36f),
         Word(Project, projects.map { it.project.displayName }.ifEmpty { listOf("one project") },
             projects.indexOf(project).coerceAtLeast(0), if (project == null) .24f else 1f),
         Word(Job, jobNames, job),
     )
     val canRequest = state.configured && state.capable && !state.denied
     val reason = when {
-        !connected -> "Connect your computer first."
+        mustPair -> "Connect your computer first."
         project == null -> "Open a project first."
         else -> null
     }
     val line = when (part) {
-        Computer -> machineNotes(feed.machines).firstOrNull() ?: if (connected) {
-            "Connected. This phone starts work there, shows it and lets you answer."
-        } else {
-            "Clupiler runs the coding agents on your computer. In Clupiler there, open Settings, Phones, and scan the code."
+        Computer -> when {
+            busy -> "Connecting to your computer…"
+            else -> machineNotes(feed.machines).firstOrNull() ?: if (connected) {
+                "Connected. This phone starts work there, shows it and lets you answer."
+            } else {
+                "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and " +
+                    "scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
+            }
         }
         Ring -> when {
             quiet -> "No alerts. You will see it when you look."
             state.enabled -> "Alerts are on."
             state.denied -> "Alerts are off in Android settings."
+            state.registering -> "Turning alerts on…"
+            !state.configured -> "This copy of the app can't get alerts."
+            !canRequest && loading -> "Asking your computer about alerts…"
+            !canRequest && offline -> "Your computer can't be reached. Turn alerts on later in More."
             !canRequest -> "Alerts need setting up on your computer first."
-            else -> "Your phone will ask you once if that is OK."
+            state.failed -> "Couldn't turn alerts on. Try again."
+            else -> "It rings when a chat needs you. Your phone may ask if that is OK."
         }
         Project -> when {
             project != null -> "It works inside this folder on ${project.machine}."
+            loading -> "Looking for your projects…"
+            machineNotes(feed.machines).isNotEmpty() -> machineNotes(feed.machines).first()
             !guide.mayAddProject -> "Open a folder in Clupiler on your computer. It shows up here by itself."
             else -> ""
         }
@@ -141,7 +162,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
         }
     }
     val action = when {
-        part == Computer && !connected -> "Scan"
+        part == Computer && mustPair -> "Scan"
         part == Ring && !quiet && !state.enabled && canRequest -> "Allow"
         part == Project && project == null -> "Add"
         part == Wall -> "Start"
@@ -164,6 +185,10 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
     fun go(to: SetupPart, from: Rect = dot)
     {
         if (destination == null) {
+            // However the person leaves the page: the sentence says it from now on, so it has to be so.
+            if (part == Ring && quiet && model is RealPhoneModel) {
+                alerts.setEnabled(false)
+            }
             origin = from
             destination = to
         }
@@ -191,12 +216,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
             "Start" -> if (project != null) {
                 model.openStarter(SETUP_STARTERS[job], project)
             }
-            else -> {
-                if (part == Ring && quiet && model is RealPhoneModel) {
-                    alerts.setEnabled(false)
-                }
-                go(next)
-            }
+            else -> go(next)
         }
     }
 
@@ -216,7 +236,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
             val diameter = minOf(maxWidth.value * .23f, maxHeight.value * .27f).coerceIn(88f, 190f).roundToInt().dp
             val margin = if (maxWidth < 760.dp) 14.dp else 20.dp
             val height = maxHeight
-            val split = maxWidth < 640.dp && (part == Ring || part == Job || part == Computer && !connected ||
+            val split = maxWidth < 640.dp && (part == Ring || part == Job || part == Computer && mustPair ||
                 part == Project && project == null)
             key(part) {
                 Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -269,7 +289,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
                                 if (line.isNotEmpty()) {
                                     Text(line, color = SetupInk, style = body)
                                 }
-                                if (part == Computer && !connected) {
+                                if (part == Computer && mustPair && !busy) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         SetupLink("Paste a link", Modifier.testTag("setup-paste")) { form = "paste" }
                                         SetupLink("Use an address", Modifier.testTag("pair-manual")) { form = "address" }

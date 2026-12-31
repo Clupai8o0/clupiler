@@ -285,8 +285,12 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Counts how often setup was asked for, so its page knows a new run from one it should pick up again.
+    var setupRun: Int { UserDefaults.standard.integer(forKey: "setupRun") }
+
     func showSetup()
     {
+        UserDefaults.standard.set(setupRun + 1, forKey: "setupRun")
         model.showSetup()
         setupGuide = model.setupGuide.value
         select(.chats)
