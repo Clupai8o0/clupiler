@@ -9,6 +9,7 @@ mod azure_devops;
 mod file_lock;
 mod background_work;
 mod chat_background;
+mod chat_owner;
 mod checkpoint;
 mod cloud_machines;
 mod codex_mono_store;
@@ -335,6 +336,7 @@ pub fn run() {
         .manage(operator_policy::VerifyRuns::default())
         .manage(learn_exercise::LearnRuns::default())
         .manage(window_transfer::WindowTransferState::new())
+        .manage(chat_owner::ChatOwners::default())
         .manage(smoke)
         .on_page_load(|webview, _| {
             #[cfg(target_os = "macos")]
@@ -823,6 +825,13 @@ pub fn run() {
             mono_chat::mono_chat_switch,
             #[cfg(target_os = "macos")]
             mono_chat::mono_menu_bar_set_visible,
+            chat_owner::chat_owner_claim,
+            chat_owner::chat_owner_release,
+            chat_owner::chat_owner_publish,
+            chat_owner::chat_owner_action,
+            chat_owner::chat_owner_take,
+            chat_owner::chat_owner_reply,
+            chat_owner::chat_owner_watched,
             window_transfer::stage_window_transfer,
             window_transfer::take_window_transfer,
             chat_background::save_chat_background,
@@ -883,6 +892,7 @@ pub fn run() {
                 .iter()
                 .any(|window| window.label() != label);
             control::window_closed(handle, &label);
+            chat_owner::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             mono_chat::window_closed(handle, &label);
             if !other_window {
