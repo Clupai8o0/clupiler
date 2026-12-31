@@ -340,6 +340,30 @@ describe("a retired runtime", () => {
     }
   });
 
+  it("is still dropped when the kill its stop fell back to fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = codexSession();
+      const old = hooks({ killTurn: () => Promise.reject(new Error("no exit")) });
+      const runtime = ensureRuntime(session, () => old.value);
+      runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+      await vi.advanceTimersByTimeAsync(0);
+      old.turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      const dispose = vi.spyOn(runtime, "dispose");
+      let down = false;
+      void retireRuntime(session.id).then(() => {
+        down = true;
+      });
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(down).toBe(true);
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never starts a message it still holds once its turn is down", async () => {
     const session = codexSession();
     const old = hooks();

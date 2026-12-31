@@ -556,6 +556,10 @@ export function retireRuntime(sessionId: string): Promise<void> {
   // Idle is not enough after a stop fallback: its kill has to land too.
   return runtimeIdle(runtime)
     .then(() => runtime.stopped())
+    // A kill that failed is reported; the runtime goes all the same.
+    .catch((error) => {
+      report(error, "sessionRuntime.retire");
+    })
     .then(() => runtime.dispose())
     .catch((error) => {
       report(error, "sessionRuntime.retire");

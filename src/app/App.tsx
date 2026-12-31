@@ -9043,17 +9043,20 @@ function Workspace({
         const provider = supportsProviderAccounts(current.harness)
           ? current.harness
           : undefined;
+        // The login as the turn itself would pick it.
+        const account = provider
+          ? (current.providerAccountId ??
+            (current.blocks.some((block) => block.role === "user" && !block.draft)
+              ? undefined
+              : autoAccountPick(provider, "lead", [], current.cwd)?.id) ??
+            selectedProviderAccountId(provider, current.cwd))
+          : undefined;
         const refused = sendRefusal({
           session: current,
           text,
           intent,
-          accountError: provider
-            ? accountStartError(
-                provider,
-                current.providerAccountId ??
-                  selectedProviderAccountId(provider, current.cwd),
-                current.cwd,
-              )
+          accountError: provider && account
+            ? accountStartError(provider, account, current.cwd)
             : undefined,
           orchestrating: !!orchestrator.run(sessionId),
           operatorOn:
@@ -9061,7 +9064,14 @@ function Workspace({
             operatorProject(operatorPolicyRef.current, current.cwd).operator,
         });
         if (refused) {
-          enqueueHarnessEvent(sessionId, refused);
+          // An error line would end the turn the chat shows, which the old
+          // agent still runs: there the reason is a plain line.
+          enqueueHarnessEvent(
+            sessionId,
+            current.busy && refused.type === "session.error"
+              ? { type: "status", text: refused.message }
+              : refused,
+          );
           flushHarnessEvents();
           return false;
         }
@@ -14469,7 +14479,7 @@ options?.monoBubble;
     const sessionId = session.id;
     const runtime = runtimeFor(sessionId);
     if (!runtime) return session;
-    const stopping = runtime.dispatch({ type: "stop" }).accepted;
+    runtime.dispatch({ type: "stop" });
     let next = session;
     if (!releasedRuntimes.current.has(runtime)) {
       releasedRuntimes.current.add(runtime);
@@ -14479,14 +14489,18 @@ options?.monoBubble;
       );
       next = take(session);
     }
-    const stopped = retireRuntime(sessionId);
-    if (stopping) {
-      outgoingStops.current.set(sessionId, stopped);
-      void stopped.then(() => {
-        if (outgoingStops.current.get(sessionId) === stopped)
-          outgoingStops.current.delete(sessionId);
-      });
-    }
+    // Also when it was idle: a kill an earlier Stop fell back to may still be
+    // landing. A stop this chat already waits for is waited for too.
+    const earlier = outgoingStops.current.get(sessionId);
+    const retired = retireRuntime(sessionId);
+    const stopped = earlier
+      ? Promise.all([earlier, retired]).then(() => undefined)
+      : retired;
+    outgoingStops.current.set(sessionId, stopped);
+    void stopped.then(() => {
+      if (outgoingStops.current.get(sessionId) === stopped)
+        outgoingStops.current.delete(sessionId);
+    });
     return next;
   };
   useEffect(() => {

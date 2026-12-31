@@ -110,9 +110,24 @@
       "timeout": 10000
     },
     {
-      "do": "expectNot",
+      "do": "waitFor",
       "selector": "button[aria-label=\"Stop\"]",
-      "timeout": 30000
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "measure",
+      "name": "continued-stop-to-idle",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
     },
     {
       "do": "snapshot",
