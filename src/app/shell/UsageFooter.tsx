@@ -12,6 +12,7 @@ import { RingButton } from "../../features/ringPlaces/ui/RingButton";
 import { consumeCodexRateLimitResetCredit } from "../../features/providers/model/rateLimitsFetch";
 import {
   errorRateLimits,
+  RATE_LIMIT_RETRY_MS,
   unavailableRateLimits,
   type RateLimitProvider,
 } from "../../features/providers/model/rateLimits";
@@ -90,6 +91,7 @@ export function UsageFooter({
   projectTerminalOpen = false,
   onSelectAccount,
   onManageAccounts,
+  accountPicker,
   inset = false,
   pressureSlot,
   messages,
@@ -109,6 +111,8 @@ export function UsageFooter({
     accountId: string,
   ) => void;
   onManageAccounts?: (provider: ProviderAccountProvider) => void;
+  /** Off for a chat whose account is not switched from here. */
+  accountPicker?: boolean;
   /** Sits on the inset layout's outer glass, below the card. */
   inset?: boolean;
   /** Receives the slot beside the terminal button for the pressure chip. */
@@ -166,6 +170,7 @@ export function UsageFooter({
         project={project}
         onSelectAccount={onSelectAccount}
         onManageAccounts={onManageAccounts}
+        accountPicker={accountPicker}
         variant={inset ? "inset" : "footer"}
         fallback={
           session ? (
@@ -299,13 +304,21 @@ export function UsageChips({
 
   // New accounts load once. Returning from Settings or focusing the window
   // reads the shared snapshot without starting another provider request.
+  // The timer only reads again after a failure, which would otherwise leave a
+  // dash here until someone pressed refresh.
   useEffect(() => {
-    if (wantClaude && claudeAccountAvailable)
-      void loadRateLimits("claude", claudeAccountId);
-    if (wantCodex && codexAccountAvailable)
-      void loadRateLimits("codex", codexAccountId);
-    if (wantOpencode) void loadRateLimits("opencode");
-    if (wantDevin) void loadRateLimits("devin");
+    const load = () => {
+      if (wantClaude && claudeAccountAvailable)
+        void loadRateLimits("claude", claudeAccountId);
+      if (wantCodex && codexAccountAvailable)
+        void loadRateLimits("codex", codexAccountId);
+      if (wantOpencode) void loadRateLimits("opencode");
+      if (wantDevin) void loadRateLimits("devin");
+    };
+    load();
+    // More often than the first wait, so that retry comes on time; loads still
+    // waiting cost nothing.
+    return powerTimer(load, RATE_LIMIT_RETRY_MS / 4, "poll");
   }, [
     claudeAccountAvailable,
     claudeAccountId,

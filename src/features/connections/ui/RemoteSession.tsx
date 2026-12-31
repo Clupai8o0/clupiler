@@ -1,3 +1,4 @@
+import { CONTINUE_PROMPT } from "../../sessions/model/inFlight";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SessionPaneProps } from "../../sessions/ui/SessionPane";
 import type {
@@ -1704,9 +1705,14 @@ function ConnectedRemoteSession({
         queuedHead(hostSession));
       if (next && (next.error || !busy)) void changeQueue({ type: "sendQueued", messageId: next.id });
     },
-    onUsageLimitResume: noop,
+    // The host clears the limit once a turn goes through.
+    onUsageLimitResume: () => {
+      if (!busy) submit(CONTINUE_PROMPT);
+    },
     onUsageLimitResumeAtReset: noop,
     onUsageLimitDismiss: noop,
+    // The window's own switch moves a chat this app runs, not the host's.
+    onUsageLimitAccountChange: undefined,
     onOpenPlan: (_, blockId) => onOpenPlan(shell.id, blockId),
     onBuildPlan: (_, blockId, target) => buildPlan(blockId, target),
     onSecondOpinion: undefined,

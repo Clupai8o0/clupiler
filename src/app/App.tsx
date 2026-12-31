@@ -588,7 +588,9 @@ import {
   freshHandoffIntent,
   freshHandoffTitle,
   handoffContextMark,
+  clickHandoffOffer,
   handoffOffer,
+  limitHoldsTurn,
   handoffStillValid,
   markHandedOff,
   earlierLinks,
@@ -600,6 +602,7 @@ import {
 } from "../features/sessions/model/continueTurn";
 import {
   canSendNow,
+  KEPT_QUIT_HOLD,
   reduceHolds,
   userPaused as userPausedHolds,
 } from "../features/sessions/model/queueHolds";
@@ -1083,12 +1086,12 @@ import { engineChatSession, useEngineChatWork, type EngineChatWork } from "../fe
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import { hostChatDraftKey, moveComposerDraft } from "../features/sessions/model/draftCache";
-import { onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
+import { isLocalEngineEnvironment, onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
 import {
   buildRemotePlan,
   remoteSessionActions,
 } from "../features/connections/model/remoteSessionActions";
-import { remoteSessionState } from "../features/connections/model/remoteSessionState";
+import { mirrorRemoteIdentity, remoteSessionState } from "../features/connections/model/remoteSessionState";
 import { findRemoteSessionTab } from "../features/connections/model/remoteSessionTabs";
 import {
   remotePath,
@@ -3095,7 +3098,12 @@ function Workspace({
   // Mono's tab keeps the footer, which then reads the Mono's model.
   const usageSource =
     insetLayout && monoViewSession ? monoViewSession : active;
+  const usageRemote = usageSource && remoteProjectFor(usageSource.cwd);
+  // Another machine's chat spends that machine's plan, which is not known here.
+  const usageElsewhere =
+    !!usageRemote && !isLocalEngineEnvironment(usageRemote.environmentId);
   const usageProviders = useMemo(() => {
+    if (usageElsewhere) return [];
     if (
       usageSource?.harness === "claude" ||
       usageSource?.harness === "codex" ||
@@ -3105,7 +3113,7 @@ function Workspace({
       return [usageSource.harness];
     }
     return [];
-  }, [usageSource?.harness]);
+  }, [usageSource?.harness, usageElsewhere]);
   const usageSession = useMemo(() => {
     if (!usageSource) return undefined;
     return {
@@ -3898,6 +3906,25 @@ function Workspace({
     [insertBesideActive],
   );
 
+  // Chats whose turn is being ended only to move them, and chats whose queue
+  // only their limit or that stop paused: the continue lets it go again.
+  const movingChats = useRef(new Set<string>());
+  const moveHolds = useRef(new Set<string>());
+  /** The stop under way is the app's own, for a move; any other cancels it. */
+  const stoppingToMove = useRef(false);
+  const queuePausedByUser = useCallback((session: Session) => {
+    if (moveHolds.current.has(session.id)) return false;
+    const runtime = runtimeFor(session.id);
+    if (!runtime) return session.queueStatus === "paused";
+    // A refused steer has a hold of its own, which no move lets go.
+    return runtime
+      .snapshot()
+      .holds.some(
+        (hold) =>
+          (hold.owner === "stop" || hold.owner === "user") &&
+          !hold.key.startsWith("refused:"),
+      );
+  }, []);
   const usageLimitAccountChangeRef = useRef<
     ((sessionId: string, accountId: string) => Promise<void>) | null
   >(null);
@@ -3907,9 +3934,11 @@ function Workspace({
         (session) => session.id === active?.id,
       );
       if (!current || current.harness !== provider) return;
+      // The engine picks the account of a chat it runs.
+      if (remoteProjectFor(current.cwd)) return;
 
       // A limited session continues in place under the selected account.
-      if (current.usageLimit && !current.busy) {
+      if (current.usageLimit && (!current.busy || limitHoldsTurn(current))) {
         void usageLimitAccountChangeRef.current?.(current.id, accountId);
         return;
       }
@@ -10700,12 +10729,36 @@ function Workspace({
               ? { status: "cancelled", text: controlText }
               : controlOutcome,
           );
+          // A continue that began from a handoff ran outside the runtime,
+          // which cannot see it: the queue goes on once that turn is through.
+          if (
+            options?.resumeFromLimit &&
+            !options.runtimeTurn &&
+            controlOutcome.status === "completed" &&
+            turnGen.current.get(sessionId) === gen &&
+            !sessionsRef.current.find((s) => s.id === sessionId)?.usageLimit
+          ) {
+            releaseLimitHolds();
+          }
         });
+      const releaseLimitHolds = () => {
+        const moved = moveHolds.current.has(sessionId);
+        const chat = sessionsRef.current.find((s) => s.id === sessionId);
+        // A handoff to the other account dropped the runtime and left its
+        // queue on the chat, paused (`takeOverMovedQueue`). A new runtime
+        // takes the queue over, so it alone sends it.
+        const runtime =
+          runtimeFor(sessionId) ??
+          (moved && chat?.queuedMessages?.length && runtimeEligible(chat)
+            ? ensureRuntime(chat, runtimeHooks)
+            : undefined);
+        moveHolds.current.delete(sessionId);
+        runtime?.dispatch({ type: "queue.release", owner: "failure" });
+        if (moved) runtime?.dispatch({ type: "queue.release", owner: "stop" });
+      };
       // A continue may have waited for an outstanding steer. Release only
       // once it starts, so it runs first and a new failure holds the queue again.
-      if (options?.runtimeTurn && options.resumeFromLimit) {
-        runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "failure" });
-      }
+      if (options?.runtimeTurn && options.resumeFromLimit) releaseLimitHolds();
       return true;
     },
     [
@@ -12525,6 +12578,44 @@ function Workspace({
   mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
 
   const usageLimitSwitching = useRef(new Set<string>());
+  const onStopRef = useRef<
+    ((sessionId: string, managed?: boolean) => unknown) | null
+  >(null);
+  /**
+   * End the turn a background job woke in a chat at its limit, so the chat can
+   * move. Managed: a lead's workers keep running, as when the chat is idle.
+   */
+  const stopLimitedTurn = useCallback(async (sessionId: string): Promise<Session | null> => {
+    const find = () => sessionsRef.current.find((entry) => entry.id === sessionId);
+    const pausedByUser = queuePausedByUser(find()!);
+    movingChats.current.add(sessionId);
+    try {
+      stoppingToMove.current = true;
+      let stopping: unknown;
+      try {
+        stopping = onStopRef.current?.(sessionId, true);
+      } finally {
+        stoppingToMove.current = false;
+      }
+      // Kept if the move fails after this, so the next try knows whose pause it is.
+      if (!pausedByUser) moveHolds.current.add(sessionId);
+      await stopping;
+      await waitUntilIdle(
+        () => {
+          const session = find();
+          return session && !!(session.busy || session.runtimeBusy);
+        },
+        {
+          intervalMs: 50,
+          timeoutMs: 20_000,
+          timeoutError: "The turn did not stop. Stop it, then try again.",
+        },
+      );
+      return movingChats.current.has(sessionId) ? find()! : null;
+    } finally {
+      movingChats.current.delete(sessionId);
+    }
+  }, [queuePausedByUser]);
   // Slot 6: hand a chat's work to a fresh session (no compaction). The old
   // chat keeps its thread and says where the work went.
   const [handoffPreparingId, setHandoffPreparingId] = useState<string | null>(
@@ -12696,16 +12787,16 @@ function Workspace({
       // The model picker's "Continue in <Harness>": an explicit harness and model.
       target?: { harness: HarnessId; model: string; queuePaused?: boolean },
     ) => {
-      const initial = sessionsRef.current.find(
+      let initial = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
       const offer: HandoffOffer | null = !initial
         ? null
         : target
           ? { reason: "switch", to: harnessTitle(target.harness) }
-          : handoffOffer(initial, handoffContextMark());
+          : (auto ? handoffOffer : clickHandoffOffer)(initial, handoffContextMark());
       if (!initial || !offer || handoffStarting.current.has(sessionId)) return;
-      const originalTurn = turnGen.current.get(sessionId);
+      let originalTurn = turnGen.current.get(sessionId);
       let finishHandoff!: () => void;
       handoffStarting.current.set(sessionId, new Promise<void>((resolve) => {
         finishHandoff = resolve;
@@ -12714,6 +12805,12 @@ function Workspace({
       // Set once the hold is taken; every way out releases it.
       let releaseHold = () => {};
       try {
+        if (!auto && !target && limitHoldsTurn(initial)) {
+          const stopped = await stopLimitedTurn(sessionId);
+          if (!stopped) return;
+          initial = stopped;
+          originalTurn = turnGen.current.get(sessionId);
+        }
         let elsewhere =
           target?.harness ?? freshHandoffElsewhere(initial, offer);
         if (auto && !elsewhere) return;
@@ -12870,6 +12967,7 @@ function Workspace({
           (m) => !unchanged.some((row) => row.id === m.id),
         );
         if (elsewhere && left.length) {
+          moveHolds.current.delete(sessionId);
           if (runtime) {
             runtime.dispatch({ type: "queue.pause" });
           } else {
@@ -12905,6 +13003,7 @@ function Workspace({
       onDeleteQueuedMessage,
       holdQueue,
       releaseQueue,
+      stopLimitedTurn,
     ],
   );
   // Slot 11b: with the setting on, a limited chat with nowhere else on its
@@ -12974,12 +13073,12 @@ function Workspace({
 
   const onUsageLimitAccountChange = useCallback(
     async (sessionId: string, accountId: string) => {
-      const session = sessionsRef.current.find(
+      let session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
       if (
         !session?.usageLimit ||
-        session.busy ||
+        (session.busy && !limitHoldsTurn(session)) ||
         !supportsProviderAccounts(session.harness) ||
         sameProviderAccountId(session.providerAccountId, accountId) ||
         usageLimitSwitching.current.has(sessionId)
@@ -12994,14 +13093,38 @@ function Workspace({
       }
       // Moving the chat restarts its process, which would end its background
       // jobs. Never do that silently: the user stops them first or waits.
-      const jobs = session.jobs?.length ?? 0;
-      if (jobs > 0) {
+      const refusedForJobs = ({ jobs: { length: jobs } = [] }: Session) => {
+        if (jobs === 0) return false;
         enqueueHarnessEvent(sessionId, {
           type: "status",
           text: `Switching accounts would stop ${jobs === 1 ? "the background job" : `${jobs} background jobs`}. Stop ${jobs === 1 ? "it" : "them"} first, or switch once ${jobs === 1 ? "it ends" : "they end"}.`,
         });
         flushHarnessEvents();
-        return;
+        return true;
+      };
+      if (refusedForJobs(session)) return;
+      // A pause the user chose stays. The limit's own, or this move's stop,
+      // ends with the continue.
+      const pausedByUser = queuePausedByUser(session);
+      if (limitHoldsTurn(session)) {
+        usageLimitSwitching.current.add(sessionId);
+        try {
+          const stopped = await stopLimitedTurn(sessionId);
+          // The user pressed Stop meanwhile: the chat stays where it is.
+          if (!stopped) return;
+          session = stopped;
+        } catch (error) {
+          enqueueHarnessEvent(sessionId, {
+            type: "status",
+            text: `Could not switch accounts: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          flushHarnessEvents();
+          return;
+        } finally {
+          usageLimitSwitching.current.delete(sessionId);
+        }
+        // The user moved on, or the turn started a job while it was stopping.
+        if (!session.usageLimit || refusedForJobs(session)) return;
       }
       const mono = isMonoSession(sessionId);
       // Copy the native transcript so the other account resumes the very same
@@ -13064,9 +13187,10 @@ function Workspace({
             : entry,
         ),
       );
+      if (!pausedByUser) moveHolds.current.add(sessionId);
       onUsageLimitResume(sessionId);
     },
-    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume],
+    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume, queuePausedByUser, stopLimitedTurn],
   );
   usageLimitAccountChangeRef.current = onUsageLimitAccountChange;
 
@@ -14134,7 +14258,9 @@ function Workspace({
       // The new generation drops the turn's own finish, so a started
       // session hands back here, from the transcript as it stopped.
       const ended = sessionsRef.current.find((s) => s.id === sessionId);
-      if (ended?.startedBy) postHandbackRef.current(ended, "stopped");
+      if (ended?.startedBy && !movingChats.current.has(sessionId)) {
+        postHandbackRef.current(ended, "stopped");
+      }
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
@@ -14226,6 +14352,9 @@ function Workspace({
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
       noteEffortStop(sessionId);
+      // From here a hold is the user's own pause, until a move says otherwise.
+      moveHolds.current.delete(sessionId);
+      if (!stoppingToMove.current) movingChats.current.delete(sessionId);
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
       if (remote && remoteProjectFor(remote.cwd)) {
         remoteSessionActions(sessionId)?.stop();
@@ -14266,6 +14395,7 @@ function Workspace({
     },
     [cancelLocalTurn],
   );
+  onStopRef.current = onStop;
 
   useEffect(() => {
     if (playDockOpen) return;
@@ -14628,6 +14758,15 @@ function Workspace({
     )
       return;
     releasedRuntimes.current.add(runtime);
+    // The chat takes the queue without its holds. A steer that may already
+    // have arrived, or was refused, must not go by itself: the user decides.
+    const { steeringIds, holds } = runtime.snapshot();
+    if (
+      steeringIds.length ||
+      holds.some((h) => h.key === KEPT_QUIT_HOLD || h.key.startsWith("refused:"))
+    ) {
+      moveHolds.current.delete(sessionId);
+    }
     const left = runtime.unsent();
     // Only a switch away from this runtime's provider still shows its turn;
     // a later switch away from the provider the chat moved to does not.
@@ -14864,6 +15003,7 @@ function Workspace({
         runtimeFor(sessionId)?.dispatch({ type: "queue.first", message: drain.resume });
       }
     },
+    queuePausedByMove: (sessionId) => moveHolds.current.has(sessionId),
     canStart: (sessionId) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       return !!current && runtimeEligible(current);
@@ -14940,9 +15080,11 @@ function Workspace({
             result.status === "completed" &&
             takesSendOn(ended) &&
             endedForEffortRaise(ended);
+          // Ended only to move the chat, which goes on right after.
+          const moving = movingChats.current.has(sessionId);
           handler.turnEnded(result);
           if (!owned) return;
-          if (ended?.startedBy && !sentOn)
+          if (ended?.startedBy && !sentOn && !moving)
             postHandbackRef.current(
               ended,
               result.status === "failed" ? "failed"
@@ -14954,6 +15096,7 @@ function Workspace({
             if (
               ended &&
               !sentOn &&
+              !moving &&
               !isHabitRun(sessionId) &&
               result.status !== "failed"
             )
@@ -18010,11 +18153,10 @@ function Workspace({
         if (!shell) return current;
         const project = remoteProjectFor(shell.cwd);
         if (!project) return current;
-        return current.map((entry) =>
-          entry.id === shellId
-            ? remoteSessionState(entry, snapshot, project)
-            : entry,
-        );
+        const next = mirrorRemoteIdentity(shell, snapshot, project);
+        return next === shell
+          ? current
+          : current.map((entry) => (entry.id === shellId ? next : entry));
       });
     },
     [],
@@ -18871,6 +19013,7 @@ function Workspace({
         providers={usageProviders}
         session={usageSession}
         project={usageSource?.cwd ?? projectCwd}
+        accountPicker={!usageRemote}
         onSelectAccount={onSelectProviderAccount}
         onManageAccounts={() => openSettings("providers", "provider-accounts")}
         // A Mono in full view has no terminal of its own.

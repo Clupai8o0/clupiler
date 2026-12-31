@@ -145,6 +145,8 @@ type Shared = {
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
+  onUsageLimitAccountChange?: SessionPaneProps["onUsageLimitAccountChange"];
+  onRemoteSnapshot?: SessionPaneProps["onRemoteSnapshot"];
   onInboxCardDismiss?: (sessionId: string) => void;
   onLinkedWorkItemUpdateCardDismiss?: (sessionId: string) => void;
   onNoteCardDismiss?: (sessionId: string) => void;
@@ -284,6 +286,8 @@ function PaneTreeComponent({
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
+  onUsageLimitAccountChange,
+  onRemoteSnapshot,
   onInboxCardDismiss,
   onLinkedWorkItemUpdateCardDismiss,
   onNoteCardDismiss,
@@ -873,6 +877,8 @@ function PaneTreeComponent({
                   onUsageLimitResume={onUsageLimitResume}
                   onUsageLimitResumeAtReset={onUsageLimitResumeAtReset}
                   onUsageLimitDismiss={onUsageLimitDismiss}
+                  onUsageLimitAccountChange={onUsageLimitAccountChange}
+                  onRemoteSnapshot={onRemoteSnapshot}
                   onInboxCardDismiss={onInboxCardDismiss}
                   onLinkedWorkItemUpdateCardDismiss={
                     onLinkedWorkItemUpdateCardDismiss

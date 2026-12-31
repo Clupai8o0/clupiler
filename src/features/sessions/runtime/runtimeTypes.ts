@@ -233,6 +233,8 @@ export type RuntimeCommand =
   | { type: "queue.release"; owner: "quit" }
   /** A limit continuation releases the failed turn's hold, never a refused steer. */
   | { type: "queue.release"; owner: "failure" }
+  /** A Stop the app pressed itself, to move a limited chat to another account. */
+  | { type: "queue.release"; owner: "stop" }
   /** Send this queued message now: steer it if a turn runs, else start it.
    * Rejected with `held` while a handoff is copying it to another session. */
   | { type: "queue.sendNow"; id: string }
