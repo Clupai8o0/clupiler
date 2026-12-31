@@ -186,20 +186,16 @@
       "timeout": 2000
     },
     {
-      "do": "type",
-      "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:reply]] list-nudge"
-    },
-    {
       "do": "press",
-      "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "key": "Enter"
+      "key": "Meta+t"
     },
     {
-      "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "You said: list-nudge",
-      "timeout": 20000
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "click",
+      "selector": "[data-title-tab-active] + button[title=\"Close Tab\"]"
     },
     {
       "do": "waitFor",
