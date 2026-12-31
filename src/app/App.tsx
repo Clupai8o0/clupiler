@@ -3922,7 +3922,8 @@ function Workspace({
   const queuePausedByUser = useCallback((session: Session) => {
     if (moveHolds.current.has(session.id)) return false;
     const runtime = runtimeFor(session.id);
-    if (!runtime) return session.queueStatus === "paused";
+    // The window's queue: a usage limit's pause is not the user's.
+    if (!runtime) return userPausedWindowQueue(session);
     // A refused steer has a hold of its own, which no move lets go.
     return runtime
       .snapshot()
@@ -10763,11 +10764,13 @@ function Workspace({
         const chat = sessionsRef.current.find((s) => s.id === sessionId);
         // A handoff to the other account dropped the runtime and left its
         // queue on the chat, paused (`takeOverMovedQueue`). A new runtime
-        // takes the queue over, so it alone sends it.
+        // takes the queue over, so it alone sends it. It takes it as the
+        // window left it: a follow-up queued during the continue goes on, a
+        // row being edited or held for another chat waits.
         const runtime =
           runtimeFor(sessionId) ??
           (moved && chat?.queuedMessages?.length && runtimeEligible(chat)
-            ? ensureRuntime(chat, runtimeHooks)
+            ? adoptWindowQueue(chat, runtimeHooks, !mergingBack.current.has(sessionId))
             : undefined);
         moveHolds.current.delete(sessionId);
         runtime?.dispatch({ type: "queue.release", owner: "failure" });
