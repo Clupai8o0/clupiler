@@ -14,8 +14,7 @@ import { newTab } from "../../workspace/model/layout";
 import { startOnboarding } from "./startup";
 import {
   decideOnboarding, endOnboarding, initializeOnboarding, ONBOARDING_KEY,
-  onMessageAcceptance, onRuntimeMessage, setupSteps, showOnboarding, syncOnboardingStorage,
-  useOnboarding, type SetupAgent,
+  onMessageAcceptance, onRuntimeMessage, showOnboarding, syncOnboardingStorage, useOnboarding,
 } from "./onboarding";
 import { parseSmokeScript } from "../../../platform/smoke/validate";
 import smoke from "../../../../tests/smoke/onboarding.json";
@@ -234,14 +233,6 @@ it("hears settings changes during boot, dismisses a second window and handles re
   act(() => onMessageAcceptance(true));
   expect(saved()).toEqual({ state: "done", reason: "finished" });
   act(() => root.unmount());
-});
-
-it.each(["in", "out", "unknown"] as const)("requires a folder and a usable agent for starters (%s)", (signIn) => {
-  const row: SetupAgent = { harness: "claude", accountId: "default", signIn };
-  const agent = signIn === "out" ? undefined : row;
-  expect(setupSteps([row], "claude", false)).toEqual({ agent, folder: false, starters: false });
-  expect(setupSteps([row], "claude", true)).toEqual({ agent, folder: true, starters: !!agent });
-  expect(setupSteps([], "claude", true).starters).toBe(false);
 });
 
 it("accepts the onboarding smoke script and the seed opts into setup", () => {

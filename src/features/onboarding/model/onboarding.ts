@@ -134,11 +134,3 @@ export type SetupAgent = {
   signIn: ReturnType<typeof signInState>;
   blocked?: boolean;
 };
-
-export function setupSteps(installed: SetupAgent[], selected: HarnessId, folder: boolean) {
-  const usable = installed.filter((row) => !row.blocked && row.signIn !== "out");
-  const agent = usable.find((row) => row.harness === selected)
-    ?? usable.find((row) => row.signIn === "in")
-    ?? usable.find((row) => row.signIn === "unknown");
-  return { agent, folder, starters: folder && !!agent };
-}

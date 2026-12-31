@@ -91,6 +91,7 @@ export function AccountHealthNotice({
     <section
       ref={panelRef}
       data-account-health-notice=""
+      data-waits-for-setup=""
       role="status"
       aria-label={`${severity}: ${top.title}`}
       inert={leaving}

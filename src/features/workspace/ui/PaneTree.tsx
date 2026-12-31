@@ -213,7 +213,6 @@ type Shared = {
   ) => void;
   onNewTerminal: (sessionId: string) => void;
   onAddToTerminal?: (sessionId: string, command: string) => Promise<boolean>;
-  onSetupPickProject?: () => void;
   onTerminalMetaChange?: (fileId: string, patch: TerminalMetaPatch) => void;
   transcriptPool?: TranscriptPool;
 };
@@ -317,7 +316,6 @@ function PaneTreeComponent({
   onDetachPane,
   onNewTerminal,
   onAddToTerminal,
-  onSetupPickProject,
   onTerminalMetaChange,
   transcriptPool,
 }: Props) {
@@ -906,7 +904,6 @@ function PaneTreeComponent({
                   onBtwModelChange={onBtwModelChange}
                   onNewTerminal={onNewTerminal}
                   onAddToTerminal={onAddToTerminal}
-                  onSetupPickProject={onSetupPickProject}
                   onPaneDragStart={onPaneDragStart}
                   transcriptPool={transcriptPool}
                 />
