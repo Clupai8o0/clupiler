@@ -1,5 +1,5 @@
 {
-  "name": "switch-busy-send",
+  "name": "continue-busy-wait",
   "timeoutMs": 180000,
   "project": {
     "git": true,
@@ -34,7 +34,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:long secs=60]] old-turn"
+      "text": "[[fake:long secs=10]] old-turn"
     },
     {
       "do": "press",
@@ -92,48 +92,31 @@
       "text": "Composer 2.5"
     },
     {
-      "do": "wait",
-      "ms": 800
+      "do": "waitFor",
+      "selector": "[data-continue-busy]",
+      "timeout": 5000
     },
     {
-      "do": "waitFor",
-      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Cursor\"]",
-      "timeout": 20000
+      "do": "snapshot",
+      "name": "01-turn-running-prompt"
+    },
+    {
+      "do": "click",
+      "text": "Wait for it"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-continue-busy]",
+      "timeout": 3000
     },
     {
       "do": "expect",
       "selector": "button[aria-label=\"Stop\"]"
     },
     {
-      "do": "snapshot",
-      "name": "01-picked-while-busy"
-    },
-    {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:long secs=8]] first-on-cursor"
-    },
-    {
-      "do": "measure",
-      "name": "switch-send-shown",
-      "timeout": 1000,
-      "action": {
-        "do": "press",
-        "selector": "textarea[placeholder^=\"Ask, build\"]",
-        "key": "Enter"
-      },
-      "in": "[data-transcript-content]",
-      "text": "first-on-cursor"
-    },
-    {
-      "do": "waitFor",
-      "selector": "button[aria-label=\"Stop\"]",
-      "timeout": 10000
-    },
-    {
-      "do": "type",
-      "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:say text=\"busy-follow-up-ran\"]] behind-the-switch"
+      "text": "behind-the-wait"
     },
     {
       "do": "press",
@@ -143,7 +126,7 @@
     {
       "do": "waitFor",
       "in": "[data-message-queue]",
-      "text": "behind-the-switch",
+      "text": "behind-the-wait",
       "timeout": 3000
     },
     {
@@ -151,35 +134,49 @@
       "selector": "button[aria-label=\"Stop\"]"
     },
     {
-      "do": "expectNot",
-      "in": "[data-transcript-content]",
-      "text": "busy-follow-up-ran",
-      "timeout": 1000
+      "do": "snapshot",
+      "name": "02-follow-up-held"
     },
     {
-      "do": "snapshot",
-      "name": "02-queued-behind-the-new-turn"
+      "do": "waitFor",
+      "selector": "[data-handed-off-from]",
+      "timeout": 40000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Cursor\"]",
+      "timeout": 10000
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "busy-follow-up-ran",
-      "timeout": 60000
+      "text": "behind-the-wait",
+      "timeout": 20000
     },
     {
       "do": "expectNot",
-      "selector": "[data-message-queue]",
-      "timeout": 10000
+      "in": "[data-transcript-content]",
+      "text": "Streaming step 2.",
+      "timeout": 1000
     },
     {
       "do": "expectNot",
       "selector": "button[aria-label=\"Stop\"]",
-      "timeout": 20000
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-message-queue]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-continued-in-cursor"
     },
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:say text=\"third-ran\"]] third"
+      "text": "[[fake:say text=\"next-ran\"]] next"
     },
     {
       "do": "press",
@@ -189,7 +186,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "third-ran",
+      "text": "next-ran",
       "timeout": 30000
     },
     {
@@ -198,14 +195,8 @@
       "timeout": 20000
     },
     {
-      "do": "expectNot",
-      "in": "[data-transcript-content]",
-      "text": "Streaming step 100.",
-      "timeout": 1000
-    },
-    {
-      "do": "snapshot",
-      "name": "03-all-sent-on-cursor"
+      "do": "expect",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Cursor\"]"
     },
     {
       "do": "quit"

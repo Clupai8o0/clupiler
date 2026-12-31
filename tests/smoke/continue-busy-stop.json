@@ -1,5 +1,5 @@
 {
-  "name": "switch-stop-preparing",
+  "name": "continue-busy-stop",
   "timeoutMs": 180000,
   "project": {
     "git": true,
@@ -90,63 +90,33 @@
       "text": "Composer 2.5"
     },
     {
-      "do": "wait",
-      "ms": 800
+      "do": "waitFor",
+      "selector": "[data-continue-busy]",
+      "timeout": 5000
+    },
+    {
+      "do": "measure",
+      "name": "stop-and-continue-to-new-chat",
+      "timeout": 6000,
+      "action": {
+        "do": "click",
+        "text": "Stop and continue"
+      },
+      "selector": "[data-handed-off-from]"
     },
     {
       "do": "waitFor",
       "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Cursor\"]",
-      "timeout": 20000
-    },
-    {
-      "do": "expect",
-      "selector": "button[aria-label=\"Stop\"]"
-    },
-    {
-      "do": "type",
-      "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "stopped-in-handoff"
-    },
-    {
-      "do": "press",
-      "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "key": "Enter"
-    },
-    {
-      "do": "measure",
-      "name": "stop-in-handoff-to-idle",
-      "timeout": 3000,
-      "action": {
-        "do": "press",
-        "selector": "textarea[placeholder^=\"Ask, build\"]",
-        "key": "Escape"
-      },
-      "selector": "[data-session-busy]",
-      "gone": true
+      "timeout": 10000
     },
     {
       "do": "expectNot",
       "selector": "button[aria-label=\"Stop\"]",
-      "timeout": 3000
+      "timeout": 30000
     },
     {
       "do": "snapshot",
-      "name": "01-stopped-in-handoff"
-    },
-    {
-      "do": "wait",
-      "ms": 2500
-    },
-    {
-      "do": "expectNot",
-      "in": "[data-transcript-content]",
-      "text": "You said: stopped-in-handoff",
-      "timeout": 1000
-    },
-    {
-      "do": "expectNot",
-      "selector": "[data-session-busy]",
-      "timeout": 1000
+      "name": "01-stopped-and-continued"
     },
     {
       "do": "type",

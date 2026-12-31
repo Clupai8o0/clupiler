@@ -807,6 +807,7 @@ import {
   type WorkspaceMode,
 } from "../features/sessions/model/session";
 import { isAddedHarness, OPEN_ADDED_AGENTS_EVENT } from "../features/sessions/model/addedAgents";
+import { sendRefusal } from "../features/sessions/model/sendRefusal";
 
 import {
   canDispatchQueuedHead,
@@ -9038,6 +9039,32 @@ function Workspace({
       // starts this turn and owns the chat from here. That turn waits for
       // the stop before it asks the old agent for its recap.
       if (!options?.runtimeTurn && !monoWaitsForSwitch && runtimeOutgoing(current)) {
+        // A message that will be refused stops nothing the old agent runs.
+        const provider = supportsProviderAccounts(current.harness)
+          ? current.harness
+          : undefined;
+        const refused = sendRefusal({
+          session: current,
+          text,
+          intent,
+          accountError: provider
+            ? accountStartError(
+                provider,
+                current.providerAccountId ??
+                  selectedProviderAccountId(provider, current.cwd),
+                current.cwd,
+              )
+            : undefined,
+          orchestrating: !!orchestrator.run(sessionId),
+          operatorOn:
+            !operatorPolicyRef.current ||
+            operatorProject(operatorPolicyRef.current, current.cwd).operator,
+        });
+        if (refused) {
+          enqueueHarnessEvent(sessionId, refused);
+          flushHarnessEvents();
+          return false;
+        }
         current = leaveOutgoingRuntime.current(current);
       }
       if (!options?.runtimeTurn) {
@@ -9142,41 +9169,11 @@ function Workspace({
           autoPick?.id ??
           selectedProviderAccountId(accountProvider, current.cwd))
         : undefined;
-      const accountError = accountProvider && providerAccountId
-        ? accountStartError(accountProvider, providerAccountId, current.cwd)
-        : undefined;
-      if (accountError) {
-        enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
-        flushHarnessEvents();
-        return false;
-      }
       const submittedText = intent === "build" ? "Build approved plan" : text;
       const operatorCommand = consumeOperatorCommand(submittedText);
-      if (
-        operatorCommand.matched &&
-        (intent !== "default" ||
-          current.orchestrationLeadId ||
-          current.inboxAsk ||
-          orchestrator.run(sessionId))
-      ) {
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: "Use /operator from a regular session turn, outside an orchestration run.",
-        });
-        flushHarnessEvents();
-        return false;
-      }
       // An added agent is a program nobody here has vetted: it never gets the
       // app's own commands, whatever the project or the chat allows.
       const outsider = isAddedHarness(current.harness);
-      if (operatorCommand.matched && outsider) {
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: `${harnessTitle(current.harness)} can't use /operator. Agents you added yourself don't get to run Clupiler.`,
-        });
-        flushHarnessEvents();
-        return false;
-      }
       // The Mono has app access in every turn, without the command.
       const mono = isMonoSession(sessionId);
       // A set-aside Mono chat keeps its Codex context in the Mono store.
@@ -9187,11 +9184,18 @@ function Workspace({
       const projectOperatorOn =
         !operatorPolicyRef.current ||
         operatorProject(operatorPolicyRef.current, current.cwd).operator;
-      if (operatorCommand.matched && !mono && !projectOperatorOn) {
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: `Operator is off in ${projectName(current.cwd)}. Turn on "Let chats run other chats" in the project's settings.`,
-        });
+      const refused = sendRefusal({
+        session: current,
+        text,
+        intent,
+        accountError: accountProvider && providerAccountId
+          ? accountStartError(accountProvider, providerAccountId, current.cwd)
+          : undefined,
+        orchestrating: !!orchestrator.run(sessionId),
+        operatorOn: projectOperatorOn,
+      });
+      if (refused) {
+        enqueueHarnessEvent(sessionId, refused);
         flushHarnessEvents();
         return false;
       }
@@ -9788,15 +9792,15 @@ options?.monoBubble;
               text: handoffCard.brief,
             }
           : queuedHandoff;
-        // Stop pressed while the handoff was being prepared: the turn is over
-        // now, so its runtime need not wait out the stop to kill anything.
-        const stoppedInHandoff = () =>
-          options?.onSettled?.({ status: "cancelled", text: "" });
+        // The agent the chat left must be down, and forgotten when a Stop cut
+        // its handoff short, before anything of this turn reaches an agent:
+        // both run under the chat's id. A Stop pressed meanwhile ends the turn
+        // here (the chain's end reports it).
+        if (outgoingStopped) {
+          await outgoingStopped;
+          if (turnGen.current.get(sessionId) !== gen) return;
+        }
         if (pendingSwitch) {
-          if (outgoingStopped) {
-            await outgoingStopped;
-            if (turnGen.current.get(sessionId) !== gen) return stoppedInHandoff();
-          }
           let agentText = "";
           if (
             (!delegation?.clientOnly || CLIENT_HARNESSES.includes(pendingSwitch.from)) &&
@@ -9817,11 +9821,11 @@ options?.monoBubble;
               agentText = "";
             }
           }
-          if (turnGen.current.get(sessionId) !== gen) return stoppedInHandoff();
+          if (turnGen.current.get(sessionId) !== gen) return;
           const latest = sessionsRef.current.find((s) => s.id === sessionId);
           const brief = chooseHandoffBrief(agentText, latest ?? current, text);
           await forgetHarnessSession(pendingSwitch.from, sessionId);
-          if (turnGen.current.get(sessionId) !== gen) return stoppedInHandoff();
+          if (turnGen.current.get(sessionId) !== gen) return;
           wrap = { from: pendingSwitch.from, to: current.harness, text: brief };
         }
 
@@ -14686,9 +14690,13 @@ options?.monoBubble;
       sessionsRef.current = next;
       setSessions(next);
     },
-    cancelTurn: (sessionId, killed) => {
+    cancelTurn: (sessionId, killed, only) => {
+      // A runtime the chat has left: the interrupt goes to its own agent,
+      // and the chat, which shows the new agent's turn, is not touched.
+      if (only) return cancelHarnessTurn(only, sessionId);
       // Stop while the handoff is being prepared: the agent the chat left is
-      // not asked again, so its session goes once its own turn is down.
+      // not asked again, so its session goes once its own turn is down. The
+      // chat's next turn waits for that (`outgoingStops`).
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       const from =
         session && isPreparingHandoff(session)
@@ -14696,18 +14704,19 @@ options?.monoBubble;
           : undefined;
       const cancelled = cancelLocalTurn(sessionId, false, killed).then(() => undefined);
       if (from) {
-        const gen = turnGen.current.get(sessionId);
-        void (outgoingStops.current.get(sessionId) ?? Promise.resolve())
-          .then(() =>
-            turnGen.current.get(sessionId) === gen
-              ? forgetHarnessSession(from, sessionId)
-              : undefined,
-          )
+        const cleared = (outgoingStops.current.get(sessionId) ?? Promise.resolve())
+          .then(() => forgetHarnessSession(from, sessionId))
           .catch(console.error);
+        outgoingStops.current.set(sessionId, cleared);
+        void cleared.then(() => {
+          if (outgoingStops.current.get(sessionId) === cleared)
+            outgoingStops.current.delete(sessionId);
+        });
       }
       return cancelled;
     },
-    killTurn: async (sessionId) => {
+    killTurn: async (sessionId, only) => {
+      if (only) return stopHarnessSession(only, sessionId);
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       for (const id of session ? sessionChildHarnesses(session) : [])
         await stopHarnessSession(id, sessionId);

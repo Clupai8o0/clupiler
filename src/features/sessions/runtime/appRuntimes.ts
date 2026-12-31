@@ -11,6 +11,7 @@ import {
   canSteerHarness,
   getHarness,
 } from "../../../integrations/harness/core/registry";
+import { TurnNotReadyError } from "../../../integrations/harness/core/types";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import { sameProviderAccountId } from "../../providers/model/providerAccounts";
 import { isAddedHarness } from "../model/addedAgents";
@@ -42,8 +43,10 @@ export type AppTurnHooks = {
   /** Interrupt the turn. `killed` is given for an agent the runtime kills on
    * Stop: it settles once that kill has been sent, and the stopped turn's
    * checkpoint must wait for it (the agent may write until it dies). */
-  cancelTurn(sessionId: string, killed?: Promise<void>): Promise<void>;
-  killTurn(sessionId: string): Promise<void>;
+  /* `only`: the chat has left this runtime for another agent. The stop then
+   * reaches just the agent named, and nothing of the chat is touched. */
+  cancelTurn(sessionId: string, killed?: Promise<void>, only?: Session["harness"]): Promise<void>;
+  killTurn(sessionId: string, only?: Session["harness"]): Promise<void>;
   respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
   respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void | Promise<boolean>;
   /** Slot 2: subscribe to provider-started turns and job changes. */
@@ -434,9 +437,14 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
   // Stop for an agent that is killed at once: the kill follows the interrupt,
   // and whoever checkpoints the stopped turn waits for it through `killed`.
   let killSent: (() => void) | undefined;
+  // Once the chat has left, a stop still under way is this agent's alone.
+  const only = () => (retired ? (tag.harness as Session["harness"]) : undefined);
   const cancel = (): Promise<void> => {
     if (abilities?.stop !== "kill") {
-      return hooks().cancelTurn(sessionId);
+      const agent = only();
+      return agent
+        ? hooks().cancelTurn(sessionId, undefined, agent)
+        : hooks().cancelTurn(sessionId);
     }
     killSent?.();
     const killed = new Promise<void>((resolve) => {
@@ -447,11 +455,11 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
         resolve();
       };
     });
-    return hooks().cancelTurn(sessionId, killed);
+    return hooks().cancelTurn(sessionId, killed, only());
   };
   const kill = async (): Promise<void> => {
     try {
-      await hooks().killTurn(sessionId);
+      await hooks().killTurn(sessionId, only());
     } finally {
       killSent?.();
       killSent = undefined;
@@ -472,7 +480,16 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
       ...(compact
         ? { compact: (sink: TurnSink) => hooks().compactTurn!(sessionId, sink) }
         : {}),
-      steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
+      // A follow-up the old agent takes after the chat left shows nothing:
+      // the chat already took its row for the new agent.
+      steer: (message, guard) =>
+        retired
+          ? Promise.reject(new TurnNotReadyError("The chat moved to another agent"))
+          : hooks().steerTurn(sessionId, message, {
+              preparing: () => guard.preparing(),
+              beginDelivery: () => !retired && guard.beginDelivery(),
+              waiting: () => !retired && guard.waiting(),
+            }),
       cancel,
       kill: () => stopAndWaitForSessionExit(sessionId, kill),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
@@ -489,7 +506,8 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
         hooks().event?.(sessionId, event);
       }
     },
-    canStart: () => hooks().canStart?.(sessionId) ?? true,
+    // What a retired runtime still holds was taken by the chat: it starts nothing.
+    canStart: () => !retired && (hooks().canStart?.(sessionId) ?? true),
     persist: (state) => {
       if (!retired) {
         saveRuntimeState({ ...state, madeFor: tag });
@@ -524,7 +542,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
 /**
  * Take the chat's runtime out of the registry at once: the chat moved to another agent, whose runtime takes its place.
  * What it saved goes. It tells nobody of later changes, saves nothing, and is disposed once its own turn is down.
- * Resolves when that turn is down (at once when idle or when there is no runtime).
+ * Resolves when that turn is down and a kill its stop fell back to has landed (at once when idle or when there is no runtime).
  */
 export function retireRuntime(sessionId: string): Promise<void> {
   const runtime = runtimes.get(sessionId);
@@ -535,7 +553,9 @@ export function retireRuntime(sessionId: string): Promise<void> {
   runtimes.delete(sessionId);
   removeRuntimeState(sessionId);
   registryChanged();
+  // Idle is not enough after a stop fallback: its kill has to land too.
   return runtimeIdle(runtime)
+    .then(() => runtime.stopped())
     .then(() => runtime.dispose())
     .catch((error) => {
       report(error, "sessionRuntime.retire");

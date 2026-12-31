@@ -298,7 +298,7 @@ describe("a retired runtime", () => {
       old.turns[0].sink.accepted();
       // The stop itself is still the chat's own.
       runtime.dispatch({ type: "stop" });
-      expect(cancel).toHaveBeenLastCalledWith(session.id, undefined, undefined);
+      expect(cancel).toHaveBeenLastCalledWith(session.id);
       void retireRuntime(session.id);
       await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS);
       expect(kill).toHaveBeenCalledOnce();
