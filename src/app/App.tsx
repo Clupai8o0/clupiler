@@ -1295,7 +1295,6 @@ type SubmitOptions = ComposerTurnOptions & {
   followUpBehavior?: FollowUpBehavior;
   noteCard?: NoteComposerCard;
   handoffCard?: HandoffComposerCard;
-  queuedMessageId?: string;
   planBlockId?: string;
   buildTarget?: PlanBuildTarget;
   managed?: boolean;
@@ -10552,17 +10551,6 @@ options?.monoBubble;
               ? { status: "cancelled", text: controlText }
               : controlOutcome,
           );
-          // A continue that began from a handoff ran outside the runtime,
-          // which cannot see it: the queue goes on once that turn is through.
-          if (
-            options?.resumeFromLimit &&
-            !options.runtimeTurn &&
-            controlOutcome.status === "completed" &&
-            turnGen.current.get(sessionId) === gen &&
-            !sessionsRef.current.find((s) => s.id === sessionId)?.usageLimit
-          ) {
-            releaseLimitHolds();
-          }
         });
       const releaseLimitHolds = () => {
         const moved = moveHolds.current.has(sessionId);
@@ -10583,8 +10571,7 @@ options?.monoBubble;
       };
       // A continue may have waited for an outstanding steer. Release only
       // once it starts, so it runs first and a new failure holds the queue again.
-      if (options?.runtimeTurn && (options.resumeFromLimit || monoLeavesLimit))
-        releaseLimitHolds();
+      if (options?.resumeFromLimit || monoLeavesLimit) releaseLimitHolds();
       return true;
     },
     [
@@ -14580,7 +14567,6 @@ options?.monoBubble;
             habitTurn: request.habitTurn ?? original.habitTurn,
             onResendRejected,
             followUpBehavior: undefined,
-            queuedMessageId: undefined,
             monoBubble: shownMonoBubble(sessionId, request),
             // A started chat's report says what it is itself: the options
             // kept beside a send are gone after a restart.

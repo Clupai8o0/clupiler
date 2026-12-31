@@ -80,36 +80,6 @@ async function reportRun(sessionId: string, action = "start") {
   await act(async () => sendReport(sessionId, action));
 }
 
-it("refuses an idle window's phone send when project sync fails", async () => {
-  // A chat still on the window's own path (remote chats and Monos): the runtime's chats take the row
-  // first and fail the turn instead. Every agent's local chat is on the runtime, so the gate is held shut.
-  const chat = newSession("pi", "/tmp/project");
-  chat.queuedMessages = [{ id: "q", text: "Try this", attachments: [] }];
-  chat.queueStatus = "paused";
-  const gate = vi
-    .spyOn(await import("../features/sessions/runtime/appRuntimes"), "usesSessionRuntime")
-    .mockReturnValue(false);
-  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
-  const location = await import("../features/projects/model/projectLocation");
-  const sync = vi.spyOn(location, "synchronizeProjectLocation");
-  try {
-    await withWorkspace([chat], async () => {
-      sync.mockRejectedValueOnce(new Error("Folder unavailable"));
-      const [store, , , , , dispatch] = hub.mock.lastCall!;
-      await act(async () => {
-        const receipt = await dispatch!(store.session(chat.id)!, { type: "queue.sendNow", id: "q" });
-        expect(sync).toHaveBeenCalledWith(chat.cwd);
-        expect(receipt).toMatchObject({ accepted: false, error: expect.any(String) });
-      });
-      expect(store.session(chat.id)?.queuedMessages).toMatchObject([{ id: "q" }]);
-    });
-  } finally {
-    sync.mockRestore();
-    hub.mockRestore();
-    gate.mockRestore();
-  }
-}, 30_000);
-
 it("only acknowledges phone changes after the sidebar saves them", async () => {
   const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
   const session = newSession("codex", "/phone");

@@ -54,28 +54,8 @@ export function moveQueuedMessage(
   return next;
 }
 
-/** Send now lifts the previous pause at selection time. Stop or failure
- * during preparation can then pause the queue again without being undone. */
-export function selectQueuedSteer(session: Session, message: QueuedMessage): Session {
-  return { ...session, sendingQueuedMessageId: message.id, queueStatus: "active", queueStopped: undefined };
-}
-
 /** Starts the id of the message that finishes a turn stopped for more effort. */
 export const SEND_ON_ID = "continue:";
-
-/** Next, but behind a waiting send-on: the stopped task is finished first. */
-export function sendQueuedNext(session: Session, message: QueuedMessage): Session {
-  const queue = session.queuedMessages;
-  if (!queue?.includes(message)) return session;
-  const rest = queue.filter(row => row !== message);
-  const first = rest[0]?.id.startsWith(SEND_ON_ID) ? rest.splice(0, 1) : [];
-  return {
-    ...session,
-    queueStatus: session.sendingQueuedMessageId === message.id ? session.queueStatus : "active",
-    queueStopped: session.sendingQueuedMessageId === message.id ? session.queueStopped : undefined,
-    queuedMessages: [...first, { ...message, error: undefined }, ...rest],
-  };
-}
 
 /** Hold auto-dispatch only while the item about to send is being edited. */
 export function isEditingQueuedHead(session: Session): boolean {
@@ -124,51 +104,3 @@ export function canDispatchQueuedHead(session: Session): boolean {
   return true;
 }
 
-/** Send now picked this row while the turn ran: the turn is stopped for it only
- * if the row is still the one that would run next. */
-export function stopsForQueuedRow(session: Session, messageId: string): boolean {
-  return (
-    queuedHead(session)?.id === messageId &&
-    canDispatchQueuedHead({ ...session, busy: false })
-  );
-}
-
-/** Monos deliver one waiting follow-up at a time after the provider is ready. */
-export function canSteerQueuedHead(session: Session): boolean {
-  const head = queuedHead(session);
-  return (
-    !!head &&
-    !head.monoSessionCompletion &&
-    !!session.busy &&
-    !!session.turnReady &&
-    !session.worktreePreparing &&
-    !session.worktreeRemoved &&
-    !session.pendingSwitch &&
-    !session.usageLimit &&
-    !(
-      session.pendingQuestion && session.pendingQuestion.autoResolveAt == null
-    ) &&
-    session.queueStatus !== "paused" &&
-    session.queueStatus !== "resuming" &&
-    !isEditingQueuedHead(session) &&
-    !isPreparingHandoff(session) &&
-    head.intent !== "plan" &&
-    head.intent !== "orchestrate"
-  );
-}
-
-/** Resolve a queued row for auto-dispatch (head, idle) or an explicit Steer. */
-export function queuedMessageForSubmit(
-  session: Session,
-  messageId: string,
-  mode: "dispatch" | "steer",
-): QueuedMessage | undefined {
-  const message = session.queuedMessages?.find(
-    (entry) => entry.id === messageId,
-  );
-  if (!message) return undefined;
-  if (mode === "steer") return message.monoSessionCompletion ? undefined : message;
-  if (queuedHead(session)?.id !== messageId) return undefined;
-  if (!canDispatchQueuedHead(session)) return undefined;
-  return message;
-}

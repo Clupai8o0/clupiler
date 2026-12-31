@@ -1,0 +1,184 @@
+{
+  "name": "switch-stop-preparing",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\", \"cursor\": \"{{repo}}/tests/fake-agent/bin/cursor-agent\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:deaf]] stuck-turn"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-keyshortcuts$=\".\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Model"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "click",
+      "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"Cursor\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "Composer 2.5"
+    },
+    {
+      "do": "waitFor",
+      "text": "Composer 2.5",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Composer 2.5"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Cursor\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expect",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "stopped-in-handoff"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "measure",
+      "name": "stop-in-handoff-to-idle",
+      "timeout": 3000,
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Escape"
+      },
+      "selector": "[data-session-busy]",
+      "gone": true
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-stopped-in-handoff"
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You said: stopped-in-handoff",
+      "timeout": 1000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-busy]",
+      "timeout": 1000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"after-stop-ran\"]] again"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "after-stop-ran",
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expect",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Cursor\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-next-message-on-cursor"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

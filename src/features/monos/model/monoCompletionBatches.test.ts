@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { submitWithSettlement } from "../../../app/model/managedSubmission";
-import {
-  canDispatchQueuedHead,
-  canSteerQueuedHead,
-} from "../../sessions/model/messageQueue";
+import { canDispatchQueuedHead } from "../../sessions/model/messageQueue";
 import { newSession, type Session } from "../../sessions/model/session";
 import {
   enqueueMonoSessionCompletion,
@@ -136,7 +133,6 @@ describe("Mono completion batches", () => {
       queuedMessages: mono.queuedMessages!.slice(1),
     };
     expect(canDispatchQueuedHead(notification)).toBe(false);
-    expect(canSteerQueuedHead(notification)).toBe(false);
     expect(canDispatchQueuedHead({ ...notification, busy: false })).toBe(true);
   });
 

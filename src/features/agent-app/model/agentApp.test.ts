@@ -2,7 +2,6 @@
 import { modelsFor } from "../../sessions/model/models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { recordToSession, sanitizeSessionForPersist } from "../../sessions/data/sessionStore";
-import { resumeMonoUsageLimit } from "../../monos/model/monoUsageLimit";
 import { CONTINUE_PROMPT } from "../../sessions/model/inFlight";
 import { setDangerGuard } from "../../../integrations/harness/core/dangerGuard";
 import {
@@ -2760,7 +2759,19 @@ describe("slot 6b: sessions a session starts", () => {
     const { source } = fixture();
     source.habitTurn = { runtimeMode: "supervised", clientOnly: true };
     source.usageLimit = {};
-    const resumed = resumeMonoUsageLimit(source);
+    const resumed: Session = {
+      ...source,
+      usageLimit: undefined,
+      queueStatus: "active",
+      queuedMessages: [
+        {
+          id: "continue",
+          text: CONTINUE_PROMPT,
+          habitTurn: source.habitTurn,
+          attachments: [],
+        },
+      ],
+    };
     const restored = recordToSession({
       ...sanitizeSessionForPersist(resumed), createdAt: 1, updatedAt: 2,
     });
@@ -2785,7 +2796,11 @@ describe("slot 6b: sessions a session starts", () => {
         monoSessionCompletion: { sessionId: "worker", title: "Review", status: "completed" } },
       { id: "typed", text: CONTINUE_PROMPT, attachments: [] },
     ];
-    const resumed = resumeMonoUsageLimit(source);
+    const resumed: Session = {
+      ...source,
+      usageLimit: undefined,
+      queueStatus: "active",
+    };
     expect(habitTurnForSubmit(resumed, { queuedMessageId: "report" })).toEqual(source.habitTurn);
     expect(habitTurnForSubmit(resumed, { queuedMessageId: "typed" })).toBeUndefined();
   });

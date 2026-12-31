@@ -11,7 +11,6 @@ import { newSession } from "../model/session";
 import {
   KILL_WAIT_MS,
   adoptWindowQueue,
-  directTurnRunning,
   disposeRuntime,
   ensureRuntime,
   loadRuntimeState,
@@ -27,7 +26,6 @@ import {
   monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
-  windowTookOver,
   type AppTurnHooks,
 } from "./appRuntimes";
 import type {
@@ -741,19 +739,6 @@ describe("owningRuntime", () => {
 });
 
 describe("a turn the window started itself", () => {
-  // The first turn after a switch of agent starts before the chat has a
-  // runtime. A runtime made while it runs would start a second turn over it.
-  it("is a busy chat with no runtime, or one whose follow-up is still on its way", () => {
-    const session = claudeSession({ busy: true });
-    expect(directTurnRunning(session)).toBe(true);
-    expect(directTurnRunning({ ...session, busy: false })).toBe(false);
-    expect(
-      directTurnRunning({ ...session, busy: false, sendingQueuedMessageId: "a" }),
-    ).toBe(true);
-    ensureRuntime(session, () => hooks().value);
-    expect(directTurnRunning(session)).toBe(false);
-  });
-
   it("hands its follow-ups to the runtime once: the first is sent, the rest wait", async () => {
     const h = hooks();
     const session = claudeSession({
@@ -780,26 +765,6 @@ describe("a turn the window started itself", () => {
     expect(h.turns).toHaveLength(0);
     expect(userPaused(runtime.snapshot().holds)).toBe(true);
     expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
-  });
-
-  it("forgets what an earlier runtime saved once the window starts a turn itself", async () => {
-    const h = hooks();
-    const session = claudeSession({
-      queuedMessages: [message("a")],
-      queueStatus: "active",
-    });
-    // Saved before the switch (a merge-back drops the runtime, not its state).
-    saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
-    windowTookOver(session.id);
-    expect(loadRuntimeState(session.id)).toBeUndefined();
-    const runtime = adoptWindowQueue(session, () => h.value);
-    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
-    expect(h.turns[0].request.id).toBe("a");
-    expect(runtime.snapshot().queue).toEqual([]);
-    // A chat with a runtime keeps what it saved.
-    saveRuntimeState({ sessionId: session.id, phase: "idle", queue: [], queuePaused: false });
-    windowTookOver(session.id);
-    expect(loadRuntimeState(session.id)).toBeDefined();
   });
 
   it("does not send again a row the agent may already have, and sends the rest", async () => {

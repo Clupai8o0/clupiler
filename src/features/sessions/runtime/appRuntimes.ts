@@ -315,29 +315,6 @@ function registryChanged(): void {
 }
 
 /**
- * The window still runs this chat's turn itself: the first turn after a switch
- * of agent or account starts before the chat has a runtime, and a follow-up
- * the window sent into it may still be on its way. A runtime made now would
- * start a second turn over it and drop the rest of its reply, so until it ends
- * the window's own queue keeps the follow-ups.
- */
-export function directTurnRunning(session: Session): boolean {
-  return (
-    !runtimes.has(session.id) && (!!session.busy || session.sendingQueuedMessageId !== undefined)
-  );
-}
-
-/**
- * The window starts a turn itself: whatever a runtime saved for this chat
- * before is out of date, and must not come back over the window's queue.
- */
-export function windowTookOver(sessionId: string): void {
-  if (!runtimes.has(sessionId)) {
-    removeRuntimeState(sessionId);
-  }
-}
-
-/**
  * Who holds each row of a queue the window kept, in the runtime's terms. A
  * row the agent may already have waits for the user, as a refused steer does;
  * a usage limit's pause goes when the limit does; the user's own pause stays.
