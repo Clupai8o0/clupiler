@@ -1,5 +1,8 @@
 import type { QueuedMessage } from "../../sessions/model/session";
-import { GuidanceRefused } from "../../sessions/runtime/runtimeTypes";
+import {
+  GuidanceRefused,
+  type RejectReason,
+} from "../../sessions/runtime/runtimeTypes";
 
 export function guidanceMessage(text: string): QueuedMessage {
   return {
@@ -25,10 +28,26 @@ export function guidanceError(error: unknown, agent: string): Error {
         return new Error(
           "The agent's turn ended before the guidance reached it; send it a fresh turn with message.",
         );
+      case "starting":
+        return new Error(
+          "This agent's turn is still starting; send the guidance again in a moment.",
+        );
       case "disposed":
         return new Error("This agent is no longer available");
     }
   }
   if (error instanceof Error) return error;
   return new Error(String(error));
+}
+
+/** Why the worker's runtime did not take the Operator's approval or answer. */
+export function requestRefused(reason: RejectReason): string {
+  switch (reason) {
+    case "already-answered":
+      return "That request was already answered.";
+    case "stale-request":
+      return "That request belongs to a turn that has ended; nothing was sent. Read needsInput from list again.";
+    default:
+      return `The agent did not take the answer (${reason}).`;
+  }
 }

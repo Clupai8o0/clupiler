@@ -31,6 +31,7 @@ import {
   RUNTIME_LOG_LIMIT,
   STOP_KILL_AFTER_MS,
   TurnNotReadyError,
+  GUIDANCE_START_WAIT_MS,
   GuidanceRefused,
   type FollowUpMode,
   type PendingRequest,
@@ -107,12 +108,14 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     message: QueuedMessage;
     rank: number;
     done: (error?: unknown) => void;
+    timer?: unknown;
   };
   const pendingGuidance: PendingGuidance[] = [];
   const guidedIds = new Set<string>();
   function rejectPendingGuidance(error: unknown): void {
     const waiting = pendingGuidance.splice(0);
     for (const entry of waiting) {
+      if (entry.timer !== undefined) clearTimer(entry.timer);
       guidedIds.delete(entry.message.id);
       entry.done(error);
     }
@@ -649,6 +652,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         { steeringIds: inFlight().map((m) => m.id) },
         error ? "guidance failed" : "guidance accepted",
       );
+      // The chat's own rows waited for this answer too.
+      pump();
       if (error) {
         done(
           error.value instanceof TurnNotReadyError
@@ -705,6 +710,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   function flushGuidance(turn: LiveTurn): void {
     while (pendingGuidance.length && live(turn) && !turn.stopping) {
       const entry = pendingGuidance.shift()!;
+      if (entry.timer !== undefined) clearTimer(entry.timer);
       guideSteer(turn, entry.message, entry.rank, entry.done);
     }
   }
@@ -1375,9 +1381,19 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           flushingSteers ||
           pendingGuidance.length > 0
         ) {
-          pendingGuidance.push({ message: owned, rank, done });
-          // Nothing else flushes it once the turn is accepted.
-          if (turn.accepted && !flushingSteers) flushGuidance(turn);
+          const entry: PendingGuidance = { message: owned, rank, done };
+          // Whoever gave it waits for the answer: a turn stuck starting must
+          // not hold them, and it must not be sent after they were told no.
+          entry.timer = setTimer(() => {
+            const at = pendingGuidance.indexOf(entry);
+            if (at < 0) return;
+            pendingGuidance.splice(at, 1);
+            done(new GuidanceRefused("starting"));
+          }, GUIDANCE_START_WAIT_MS);
+          pendingGuidance.push(entry);
+          // Nothing else sends it once the turn is accepted; the waiting
+          // follow-ups go first.
+          if (turn.accepted) flushSteers(turn);
           return;
         }
         guideSteer(turn, owned, rank, done);

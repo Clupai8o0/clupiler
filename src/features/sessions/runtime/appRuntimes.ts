@@ -564,7 +564,8 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   const queued = queue.length > 0;
   const hasJobs = snapshot.jobs.length > 0;
   const queueStatus = queued ? (snapshot.queuePaused ? "paused" : "active") : undefined;
-  const sending = snapshot.steeringIds[0];
+  // The Operator's guidance is in flight too, but it is no row of the queue.
+  const sending = snapshot.steeringIds.find((id) => queue.some((m) => m.id === id));
   if (
     !!session.busy === busy &&
     !!session.runtimeBusy === runtimeBusy &&

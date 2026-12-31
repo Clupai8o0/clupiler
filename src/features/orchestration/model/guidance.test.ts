@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GuidanceRefused } from "../../sessions/runtime/runtimeTypes";
-import { guidanceError, guidanceMessage } from "./guidance";
+import { guidanceError, guidanceMessage, requestRefused } from "./guidance";
 
 describe("guidanceMessage", () => {
   it("wraps the Operator's text as guidance for the running turn", () => {
@@ -56,5 +56,19 @@ describe("guidanceError", () => {
   it("makes an error of anything else", () => {
     expect(guidanceError("nope", "Cursor")).toBeInstanceOf(Error);
     expect(say("nope")).toBe("nope");
+  });
+});
+
+describe("requestRefused", () => {
+  it("says a request was already answered", () => {
+    expect(requestRefused("already-answered")).toBe("That request was already answered.");
+  });
+
+  it("says a request of an ended turn was not sent", () => {
+    expect(requestRefused("stale-request")).toContain("nothing was sent");
+  });
+
+  it("names any other reason", () => {
+    expect(requestRefused("disposed")).toBe("The agent did not take the answer (disposed).");
   });
 });

@@ -143,6 +143,7 @@ import { discoverOrchestrationSettings } from "../features/orchestration/model/o
 import {
   guidanceError,
   guidanceMessage,
+  requestRefused,
 } from "../features/orchestration/model/guidance";
 import {
   loadRoleCatalogs,
@@ -15169,6 +15170,10 @@ function Workspace({
           session.cwd,
         )
       ) {
+        // Guidance is never kept for a turn of its own: its sender is told why.
+        if (message.guidance) {
+          throw new Error("This agent's login can't be used in this folder");
+        }
         throw new TurnNotReadyError("This login can't be used in this folder");
       }
       await steerHarnessTurn({
@@ -15835,15 +15840,34 @@ function Workspace({
         const session = sessionsRef.current.find((entry) => entry.id === id);
         if (!session) return;
         const runtime = chatRuntime(id, session);
-        if (runtime) runtime.dispatch({ type: "approve", requestId, decision });
-        else respondHarnessApproval(session.harness, id, requestId, decision);
+        if (!runtime) {
+          respondHarnessApproval(session.harness, id, requestId, decision);
+          return;
+        }
+        const receipt = runtime.dispatch({ type: "approve", requestId, decision });
+        if (receipt.accepted) return;
+        // A request the runtime never saw goes straight to the agent, as before.
+        if (receipt.reason === "unknown-request") {
+          respondHarnessApproval(session.harness, id, requestId, decision);
+          return;
+        }
+        throw new Error(requestRefused(receipt.reason));
       },
       answerQuestion: (id, requestId, reply) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);
         if (!session) return;
         const runtime = chatRuntime(id, session);
-        if (runtime) runtime.dispatch({ type: "answer", requestId, reply });
-        else respondHarnessQuestion(session.harness, id, requestId, reply);
+        if (!runtime) {
+          respondHarnessQuestion(session.harness, id, requestId, reply);
+          return;
+        }
+        const receipt = runtime.dispatch({ type: "answer", requestId, reply });
+        if (receipt.accepted) return;
+        if (receipt.reason === "unknown-request") {
+          respondHarnessQuestion(session.harness, id, requestId, reply);
+          return;
+        }
+        throw new Error(requestRefused(receipt.reason));
       },
       stop: async (id) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);

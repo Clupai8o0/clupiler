@@ -57,12 +57,12 @@
       "name": "00-card"
     },
     {
-      "do": "measure",
-      "name": "card-starts-worker",
-      "action": {
-        "do": "click",
-        "text": "Confirm & start"
-      },
+      "do": "click",
+      "text": "Confirm & start"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
       "text": "slow-worker",
       "timeout": 30000
     },
@@ -98,6 +98,21 @@
     {
       "do": "snapshot",
       "name": "02-steered"
+    },
+    {
+      "do": "click",
+      "in": "[data-session-list]",
+      "text": "slow-worker"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "go-left-now",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-worker-has-guidance"
     },
     {
       "do": "quit"
