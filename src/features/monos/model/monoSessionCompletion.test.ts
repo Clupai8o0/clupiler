@@ -14,6 +14,7 @@ import {
 } from "../../sessions/model/session";
 import {
   dismissQueuedMonoSessionCompletion,
+  monoCompletionDismissals,
   enqueueMonoSessionCompletion,
   monoSessionCompletionMessage,
   monoSessionCompletionResult,
@@ -266,5 +267,36 @@ describe("Mono session completion notifications", () => {
     expect(message.text).toContain('"truncated":true');
     expect(message.text).toContain("app sessions.read");
     expect(message.text.length).toBeLessThan(13_000);
+  });
+});
+
+describe("dismissing a report in a queue the session runtime owns", () => {
+  const chat: QueuedMessage = { id: "chat", text: "hello", attachments: [] };
+
+  it("removes a single report and leaves other rows alone", () => {
+    const single = monoSessionCompletionMessage(options);
+    expect(monoCompletionDismissals([chat, single], "worker")).toEqual([
+      { type: "queue.remove", id: single.id },
+    ]);
+    expect(monoCompletionDismissals([chat, single], "someone-else")).toEqual([]);
+    expect(monoCompletionDismissals([], "worker")).toEqual([]);
+  });
+
+  it("replaces a batch with the reports that are left, under the same id", () => {
+    const batch = JSON.parse(JSON.stringify(groupedMessage())) as QueuedMessage;
+    const commands = monoCompletionDismissals([chat, batch], "failed");
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({
+      type: "queue.replace",
+      message: {
+        id: batch.id,
+        monoSessionCompletion: { sessionCount: 2, title: "2 session results" },
+      },
+    });
+    const expected = dismissQueuedMonoSessionCompletion(
+      { ...newSession("codex", options.project), queuedMessages: [chat, batch] },
+      "failed",
+    ).queuedMessages![1];
+    expect(commands[0]).toEqual({ type: "queue.replace", message: expected });
   });
 });

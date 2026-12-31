@@ -10,6 +10,7 @@ import {
   enqueueMonoMessage,
   monoMessageDeliveries,
   monoPendingTranscriptBlocks,
+  showMonoMessage,
 } from "./monoMessaging";
 
 function message(id: string): QueuedMessage {
@@ -214,5 +215,56 @@ describe("optimistic Mono messages", () => {
     });
     expect(accepted.blocks).toHaveLength(1);
     expect(accepted.blocks[0].text).toBe("legacy");
+  });
+});
+
+describe("a Mono message the session runtime owns", () => {
+  it("shows the bubble at once and leaves the queue alone", () => {
+    const session = {
+      ...newSession("codex", "/tmp"),
+      queuedMessages: [message("waiting")],
+      queueStatus: "active" as const,
+    };
+    const shown = showMonoMessage(session, { ...message("m1"), blockId: "m1" });
+    expect(shown.blocks.at(-1)).toMatchObject({ id: "m1", role: "user", text: "m1" });
+    expect(shown.queuedMessages).toBe(session.queuedMessages);
+    expect(shown.queueStatus).toBe("active");
+  });
+
+  it("does not show a second bubble for the same message", () => {
+    const session = newSession("codex", "/tmp");
+    const shown = showMonoMessage(session, message("m1"));
+    expect(showMonoMessage(shown, message("m1"))).toBe(shown);
+  });
+
+  it("queues with the same bubble it shows by itself", () => {
+    const session = newSession("codex", "/tmp");
+    const queued = enqueueMonoMessage(session, message("m1"));
+    expect(queued.blocks).toEqual(showMonoMessage(session, message("m1")).blocks.map(
+      (block) => ({ ...block, sentAt: queued.blocks[0].sentAt }),
+    ));
+    expect(queued.queuedMessages).toEqual([{ ...message("m1"), blockId: "m1" }]);
+  });
+
+  it("marks a bubble that is on its way to the agent as pending", () => {
+    const shown = showMonoMessage(newSession("codex", "/tmp"), message("m1"));
+    expect(monoMessageDeliveries(shown).size).toBe(0);
+    const sending = { ...shown, sendingQueuedMessageId: "m1" };
+    expect(monoMessageDeliveries(sending).get("m1")).toEqual({ status: "pending" });
+  });
+
+  it("keeps a waiting row's own mark while it is being sent", () => {
+    const session = {
+      ...showMonoMessage(newSession("codex", "/tmp"), message("m1")),
+      queuedMessages: [{ ...message("m1"), blockId: "m1", error: "refused" }],
+      queueStatus: "paused" as const,
+      sendingQueuedMessageId: "m1",
+    };
+    expect(monoMessageDeliveries(session).get("m1")).toEqual({ status: "failed", error: "refused" });
+  });
+
+  it("gives no mark to a sending id that has no bubble", () => {
+    const session = { ...newSession("codex", "/tmp"), sendingQueuedMessageId: "report" };
+    expect(monoMessageDeliveries(session).size).toBe(0);
   });
 });
