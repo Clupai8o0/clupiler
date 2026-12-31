@@ -141,6 +141,10 @@ import {
 } from "../features/orchestration/model/orchestrationPlan";
 import { discoverOrchestrationSettings } from "../features/orchestration/model/orchestrationCatalog";
 import {
+  guidanceError,
+  guidanceMessage,
+} from "../features/orchestration/model/guidance";
+import {
   loadRoleCatalogs,
   windowModelRoles,
   windowProjectClient,
@@ -842,6 +846,7 @@ import {
   type AppTurnHooks,
 } from "../features/sessions/runtime/appRuntimes";
 import {
+  STOP_KILL_AFTER_MS,
   TurnNotReadyError,
   type PortTurnResult,
   type TurnSink,
@@ -15135,15 +15140,25 @@ function Workspace({
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session)
         throw new TurnNotReadyError("The chat closed before the follow-up");
-      if (!canSteerHarness(session.harness) || needsOwnTurn(message))
+      // The Operator's guidance goes as written, whatever it starts with.
+      if (
+        !canSteerHarness(session.harness) ||
+        (!message.guidance && needsOwnTurn(message))
+      )
         throw new TurnNotReadyError("Runs as its own turn");
       guard.preparing();
       const cwd = sessionWorkCwd(session);
       const prepared = await prepareAttachments(message.attachments);
-      const prompt = await preparePrompt(
-        composeNoteMessage(message.noteCard, message.text),
-        { harness: session.harness, sessionId, cwd },
-      );
+      const prompt = message.guidance
+        ? message.text
+        : // A follow-up to an Inbox ask keeps the item it is about.
+          inboxAskPrompt(
+            session.inboxAsk,
+            await preparePrompt(
+              composeNoteMessage(message.noteCard, message.text),
+              { harness: session.harness, sessionId, cwd },
+            ),
+          );
       // Kept for its own turn, which shows why this login can't be used here.
       if (
         supportsProviderAccounts(session.harness) &&
@@ -15162,13 +15177,17 @@ function Workspace({
         cwd,
         model: session.model,
         modelSettings: session.modelSettings,
-        // A follow-up may not stop a turn someone waits for either.
-        text: turnsToFinish.current.has(sessionId)
-          ? withEffortStay(session, prompt)
-          : prompt,
+        // A follow-up may not stop a turn someone waits for either, and
+        // the Operator always waits for its worker's turn.
+        text:
+          message.guidance || turnsToFinish.current.has(sessionId)
+            ? withEffortStay(session, prompt)
+            : prompt,
         attachments: prepared,
       }, guard.beginDelivery);
       if (!guard.waiting()) return;
+      // The Operator's guidance was shown before it was sent.
+      if (message.guidance) return;
       // Shown once the provider has taken it, so a missed steer never leaves
       // a bubble behind: it goes back to the queue instead.
       flushHarnessEvents();
@@ -15792,6 +15811,16 @@ function Workspace({
         );
         sessionsRef.current = next;
         setSessions(next);
+        // The runtime owns the worker's turn: guidance joins it or is
+        // refused. It never waits in the queue or starts a turn, because a
+        // worker's turns are the Operator's to start and check.
+        const runtime = chatRuntime(id, session);
+        if (runtime) {
+          await runtime.guide(guidanceMessage(text)).catch((error: unknown) => {
+            throw guidanceError(error, session.harness);
+          });
+          return;
+        }
         await steerHarnessTurn({
           harness: session.harness,
           sessionId: id,
@@ -15801,19 +15830,24 @@ function Workspace({
           text: withEffortStay(session, text),
         });
       },
+      // The runtime passes an answer on once, and only for its live turn.
       respondApproval: (id, requestId, decision) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);
-        if (session)
-          respondHarnessApproval(session.harness, id, requestId, decision);
+        if (!session) return;
+        const runtime = chatRuntime(id, session);
+        if (runtime) runtime.dispatch({ type: "approve", requestId, decision });
+        else respondHarnessApproval(session.harness, id, requestId, decision);
       },
       answerQuestion: (id, requestId, reply) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);
-        if (session)
-          respondHarnessQuestion(session.harness, id, requestId, reply);
+        if (!session) return;
+        const runtime = chatRuntime(id, session);
+        if (runtime) runtime.dispatch({ type: "answer", requestId, reply });
+        else respondHarnessQuestion(session.harness, id, requestId, reply);
       },
       stop: async (id) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);
-        onStop(id, true);
+        const stopped = onStop(id, true);
         try {
           if (session)
             await Promise.all(
@@ -15827,6 +15861,13 @@ function Workspace({
           await invoke("harness_kill", { sessionId: id });
           await invoke("control_turn_finished", { sessionId: id });
         }
+        // Only an idle runtime starts the Operator's next turn at once; until
+        // then it would wait in the queue. The kill above ends the turn, so
+        // this is short, and it never holds the Operator up for long.
+        await Promise.race([
+          Promise.resolve(stopped).catch(console.error),
+          new Promise((done) => setTimeout(done, STOP_KILL_AFTER_MS + 2000)),
+        ]);
       },
     });
   }, [checkOpenWorktreeFiles, submitSession, onStop, flushHarnessEvents]);

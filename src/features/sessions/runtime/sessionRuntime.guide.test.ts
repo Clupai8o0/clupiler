@@ -165,6 +165,25 @@ describe("SessionRuntime guide", () => {
     expect(h.ids()).toEqual([]);
   });
 
+  it("is still sent when it is given while the waiting follow-ups go out", async () => {
+    const h = setup();
+    h.send("a");
+    h.send("b", "steer");
+    let g: ReturnType<typeof guide> | undefined;
+    h.runtime.subscribe((snapshot) => {
+      if (!g && snapshot.steeringIds.includes("b")) g = guide(h);
+    });
+    h.turns[0].sink.accepted();
+    await flush();
+    expect(h.steers.map((s) => s.message.id)).toEqual(["b", "g"]);
+    for (const steer of h.steers) {
+      steer.guard.beginDelivery();
+      steer.resolve();
+    }
+    await flush();
+    expect(g?.outcome).toEqual({ done: true });
+  });
+
   it("is refused when a starting turn ends before it was accepted", async () => {
     const h = setup();
     h.send("a");

@@ -537,9 +537,28 @@ async function playControl(scenario, driver) {
   if (!cli) {
     return "Control CLI note missing.";
   }
+  // `%task:TITLE%` stands for the id the app gave that task, which a script
+  // cannot know ahead: ask the run for it.
+  let json = scenario.json;
+  const named = json.match(/%task:([^%]+)%/);
+  if (named) {
+    const listed = await driver.shellEdit(`${cli} list --json '{}'`, true);
+    let id;
+    try {
+      const out = JSON.parse(listed.stdout.trim().split("\n").pop());
+      const tasks = (out.run ?? out.result?.run)?.tasks ?? [];
+      id = tasks.find((task) => task.title === named[1])?.id;
+    } catch {
+      id = undefined;
+    }
+    if (!id) {
+      return `Control CLI ${scenario.action}: no task titled ${named[1]}.`;
+    }
+    json = json.replaceAll(named[0], id);
+  }
   const begun = performance.now();
   const done = await driver.shellEdit(
-    `${cli} ${scenario.action} --json ${shellQuote(scenario.json)}`,
+    `${cli} ${scenario.action} --json ${shellQuote(json)}`,
     true,
   );
   const ms = Math.round(performance.now() - begun);

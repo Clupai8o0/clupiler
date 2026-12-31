@@ -1,0 +1,98 @@
+{
+  "name": "operator-steer",
+  "timeoutMs": 300000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.recentProjects": "[{\"path\": \"{{project}}\", \"openedAt\": 2}]"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"{{project}}\"][data-selected]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "/orchestrator [[fake:control action=delegate json='{\"title\":\"slow-worker\",\"harness\":\"claude\",\"model\":\"claude:sonnet-5\",\"files\":[\"slow.txt\"],\"prompt\":\"\\u005b\\u005bfake:long secs=30\\u005d\\u005d\"}']] lead"
+    },
+    {
+      "do": "measure",
+      "name": "lead-delegates",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "Control CLI delegate exit 0",
+      "timeout": 60000
+    },
+    {
+      "do": "waitFor",
+      "text": "worked for",
+      "timeout": 30000
+    },
+    {
+      "do": "wait",
+      "ms": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-delegated"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:control action=steer json='{\"taskId\":\"%task:slow-worker%\",\"text\":\"go-left-now\"}']] steer"
+    },
+    {
+      "do": "measure",
+      "name": "operator-steer",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "Control CLI steer exit 0",
+      "timeout": 30000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "steered"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-steered"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
