@@ -1,0 +1,297 @@
+//! Shared shapes of the Runpod feature. The window's copy is `src/features/runpod/model/runpodApi.ts`.
+//! Times are Unix seconds. Money is US dollars.
+use serde::{Deserialize, Serialize};
+
+/// What to rent, in the order to try. `id` is Runpod's GPU type id.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GpuChoice {
+    pub id: String,
+    pub count: u32,
+    /// Extra vLLM flags only this GPU needs.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// A setup the user can save and start again.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Setup {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    /// Hugging Face repo, `owner/name`.
+    pub model: String,
+    /// The exact commit. Empty in a proposal: the quote fills it in.
+    #[serde(default)]
+    pub revision: String,
+    pub context_tokens: u32,
+    /// vLLM flags for every GPU. Checked against an allowlist.
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub gpus: Vec<GpuChoice>,
+    /// GB of network volume for the model.
+    pub volume_gb: u32,
+    /// Longest time on, in minutes.
+    pub max_minutes: u32,
+    /// Turn off after this many minutes without use.
+    pub quiet_minutes: u32,
+    pub limit_usd: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Stock {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+/// A GPU as Runpod sells it now (Secure Cloud only).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuOffer {
+    pub id: String,
+    pub name: String,
+    pub memory_gb: u32,
+    pub max_count: u32,
+    /// Dollars per GPU per hour.
+    pub price_hour: f64,
+    pub stock: Stock,
+    /// Data centers that have it, with the stock there.
+    pub data_centers: Vec<DataCenterStock>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCenterStock {
+    pub id: String,
+    pub stock: Stock,
+}
+
+/// A place, as far as this feature cares.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub id: String,
+    pub name: String,
+    /// Standard network volumes can be made here.
+    pub volumes: bool,
+    pub volume_gb_month: f64,
+    /// Container disk of a running pod, dollars per GB per month.
+    pub disk_gb_month: f64,
+    pub gpus: Vec<PlaceStock>,
+    pub cpus: Vec<PlaceStock>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceStock {
+    pub id: String,
+    pub stock: Stock,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuOffer {
+    pub id: String,
+    pub name: String,
+    /// Dollars per vCPU per hour.
+    pub price_vcpu_hour: f64,
+    pub max_disk_gb_per_vcpu: f64,
+}
+
+/// Facts about a model from Hugging Face.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFacts {
+    pub repo: String,
+    pub revision: String,
+    pub bytes: u64,
+    pub files: u32,
+    pub license: Option<String>,
+}
+
+/// The cost card. Start takes its id, never raw numbers from the window.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Quote {
+    pub id: String,
+    pub made_at: i64,
+    pub expires_at: i64,
+    pub setup: Setup,
+    /// Index into `setup.gpus`.
+    pub gpu_index: usize,
+    pub gpu_name: String,
+    pub gpu_memory_gb: u32,
+    pub stock: Stock,
+    pub data_center: String,
+    pub model_bytes: u64,
+    /// Our volume that already holds this model, when there is one.
+    pub volume_id: Option<String>,
+    pub needs_download: bool,
+    /// All GPUs together, dollars per hour.
+    pub gpu_hour: f64,
+    /// Container disk while the GPU pod runs, dollars per hour.
+    pub disk_hour: f64,
+    pub download_hour: f64,
+    pub storage_month: f64,
+    /// Minutes until ready, low and high guess.
+    pub ready_minutes: (u32, u32),
+    /// Pods only, for the full time. Storage is shown apart because it goes on.
+    pub estimate_usd: f64,
+    pub limit_usd: f64,
+    /// Minutes of GPU time the limit pays for, at most `max_minutes`.
+    pub limit_minutes: u32,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Storage,
+    Downloading,
+    WaitingGpu,
+    /// The GPU is sold out; the user picks what to do. Nothing is on.
+    NoStock,
+    /// In Runpod's own queue.
+    Queued,
+    Starting,
+    Loading,
+    Ready,
+    Stopping,
+    Stopped,
+    Failed,
+}
+
+impl Phase {
+    /// The run is over and nothing of it is on.
+    pub fn over(self) -> bool {
+        matches!(self, Phase::Stopped | Phase::Failed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StopReason {
+    User,
+    Quiet,
+    Time,
+    Limit,
+    /// Runpod stopped it (the lease ran out, or outside Clupiler).
+    Runpod,
+    Failed,
+}
+
+/// One pod we asked Runpod for. Saved before the create call.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PodRecord {
+    /// The exact name in the create call: how a crash finds the pod again.
+    pub name: String,
+    pub id: Option<String>,
+    pub kind: PodKind,
+    pub asked_at: i64,
+    /// When Runpod confirmed it is gone or stopped.
+    pub ended_at: Option<i64>,
+    /// Dollars per hour, compute and container disk.
+    pub rate: f64,
+    pub stop_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PodKind {
+    Download,
+    Gpu,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Live {
+    pub at: i64,
+    pub running: u32,
+    pub waiting: u32,
+    pub tokens_per_second: f64,
+    /// Percent, one per GPU.
+    pub gpu_use: Vec<u32>,
+    pub gpu_memory: Vec<u32>,
+    pub cache_use: Option<f64>,
+    /// The connection to the pod works right now.
+    pub linked: bool,
+}
+
+/// One start of a setup, from the click to the end.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: String,
+    pub quote: Quote,
+    pub phase: Phase,
+    /// When the phase began.
+    pub since: i64,
+    pub started_at: i64,
+    pub ready_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    /// The time the user allowed, moved only by their click.
+    pub end_by: i64,
+    pub limit_usd: f64,
+    /// Last use or loading step seen.
+    pub last_active: i64,
+    pub pods: Vec<PodRecord>,
+    pub queued_id: Option<String>,
+    /// 0 to 1 while downloading.
+    pub progress: Option<f64>,
+    pub stop_reason: Option<StopReason>,
+    /// Plain words for the user: what went wrong, or what is happening now.
+    pub note: Option<String>,
+    /// Tail of the pod's own log after a failure.
+    pub log: Option<String>,
+    pub live: Live,
+    pub spent_usd: f64,
+    /// When it turns off if nobody uses it.
+    pub off_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Volume {
+    pub id: String,
+    pub name: String,
+    pub size_gb: u32,
+    pub data_center: String,
+    pub month_usd: f64,
+    /// `repo@revision` of every finished download on it.
+    pub models: Vec<String>,
+}
+
+/// A pod on the account that Clupiler did not make. Shown, never touched.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownPod {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub cost_hour: f64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Snapshot {
+    pub has_key: bool,
+    pub balance_usd: Option<f64>,
+    pub quote: Option<Quote>,
+    pub run: Option<Run>,
+    /// Newest first, at most 20.
+    pub past: Vec<Run>,
+    pub setups: Vec<Setup>,
+    pub volumes: Vec<Volume>,
+    pub unknown: Vec<UnknownPod>,
+    /// A pod has shown that it can set its own stop time.
+    pub self_stop_proven: bool,
+    /// Runpod could not be reached or refused the key.
+    pub problem: Option<String>,
+    pub local_url: Option<String>,
+    pub now: i64,
+}
