@@ -191,6 +191,16 @@ it("keeps a file attached while the kept ones were still loading", async () => {
   expect(kept?.map((file) => file.name)).toEqual(["shot.png", "pasted.txt"]);
 });
 
+it("keeps the kept files saved when one is attached before they are back", async () => {
+  readPicture = () => new Promise<string>(() => undefined);
+  draw({ initialAttachments: [picture] });
+  await settle();
+  paste();
+  await settleUntil(() => chips().length === 1, "the pasted file");
+  // The picture is not on screen yet. Closing now must not lose it.
+  expect(kept?.map((file) => file.name)).toEqual(["shot.png", "pasted.txt"]);
+});
+
 it("does not send until the kept files are back", async () => {
   let answer: ((data: string) => void) | undefined;
   readPicture = () =>

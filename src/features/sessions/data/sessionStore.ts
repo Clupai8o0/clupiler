@@ -1,4 +1,4 @@
-import { forgetDraft, refreshSavedChatState } from "./chatStateStore";
+import { forgetDraft, refreshSavedChatState, saveDraft, savedDraft } from "./chatStateStore";
 import { STALE_QUEUE_MS } from "../model/queueHolds";
 import type { Checklist } from "../../checklist/model/types";
 import {
@@ -1088,6 +1088,9 @@ export async function deleteSession(
   deletedSessionIds.add(sessionId);
   // Typed text waiting to be saved must not write its row back after the
   // chat's rows are deleted. The floating chat keeps its own under a prefix.
+  const typed = [sessionId, `floating:${sessionId}`].map(
+    (key) => [key, savedDraft(key)] as const,
+  );
   forgetDraft(sessionId);
   forgetDraft(`floating:${sessionId}`);
   try {
@@ -1112,6 +1115,10 @@ export async function deleteSession(
     if (typeof tombstone === "object") tombstone.unref();
   } catch (error) {
     deletedSessionIds.delete(sessionId);
+    // The chat is still there, so what was typed in it is kept.
+    for (const [key, draft] of typed) {
+      if (draft && !savedDraft(key)) saveDraft(key, draft);
+    }
     throw error;
   }
 }

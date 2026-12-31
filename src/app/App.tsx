@@ -854,6 +854,7 @@ import {
   nextArmedCheck,
 } from "../features/sessions/model/usageLimitResume";
 import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
+import { refreshSavedChatState } from "../features/sessions/data/chatStateStore";
 import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
@@ -6040,7 +6041,12 @@ function Workspace({
         void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
       }
       openingSessionIds.current.add(sessionId);
-      const loaded = await loadStoredSession(sessionId);
+      // Another window may have sent this chat's queue or changed its typed
+      // text since this one started, so both are read again beside the chat.
+      const [loaded] = await Promise.all([
+        loadStoredSession(sessionId),
+        refreshSavedChatState(sessionId),
+      ]);
       if (!loaded || removingSessionIds.current.has(sessionId)) {
         openingSessionIds.current.delete(sessionId);
         void refreshHistory(sidebarCwd);

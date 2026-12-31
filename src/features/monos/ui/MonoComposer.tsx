@@ -118,14 +118,24 @@ export function MonoComposer({
   const [dropError, setDropError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  // Files kept from before this composer opened come back once (see Composer).
+  const [kept] = useState(() => getComposerAttachments(sessionId));
+  // Until they are read they are not on screen, so what is saved keeps them:
+  // closing the composer meanwhile must not lose them.
+  const keptPendingRef = useRef<number | null>(null);
   // Attached files are kept with the typed text, under the same id.
   const replaceAttachments = useCallback(
     (next: Attachment[]) => {
       attachmentsRef.current = next;
       setAttachments(next);
-      setComposerAttachments(sessionId, next);
+      setComposerAttachments(
+        sessionId,
+        keptPendingRef.current === readGeneration.current
+          ? mergeAttachments(kept, next)
+          : next,
+      );
     },
-    [sessionId],
+    [kept, sessionId],
   );
   const ready =
     enabled &&
@@ -235,9 +245,7 @@ export function MonoComposer({
     },
     [],
   );
-  // Files kept from before this composer opened come back once (see Composer).
-  // Sending waits for them like any other file still being read.
-  const [kept] = useState(() => getComposerAttachments(sessionId));
+  // Sending waits for the kept files like any other file still being read.
   const restoredRef = useRef(false);
   const restoreAttachmentsRef = useRef<(files: Attachment[]) => void>(
     () => undefined,
@@ -249,10 +257,12 @@ export function MonoComposer({
   useEffect(() => {
     if (restoredRef.current || !kept.length) return;
     const generation = readGeneration.current;
+    keptPendingRef.current = generation;
     pendingReadsRef.current++;
     setPendingReads(pendingReadsRef.current);
     void prepareAttachments(kept)
       .then((loaded) => {
+        if (keptPendingRef.current === generation) keptPendingRef.current = null;
         if (generation !== readGeneration.current) return;
         restoredRef.current = true;
         restoreAttachmentsRef.current(loaded.filter(restorableAttachment));

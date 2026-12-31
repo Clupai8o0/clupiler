@@ -542,6 +542,9 @@ export async function persistQuitState(
     await write(replaceInFlightSessions(refs));
   }
   await write(chatState);
+  // The saves above take time: a turn that ended or a word typed meanwhile
+  // is written too before the process goes.
+  await write(flushChatState());
 }
 
 async function persistBootingResume(workspace: ResumedWorkspace): Promise<void> {

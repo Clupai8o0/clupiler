@@ -41,6 +41,30 @@ afterEach(() => {
 });
 
 describe("session persistence concurrency", () => {
+  it("keeps what was typed in a chat whose deletion failed", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "session_delete"
+        ? Promise.reject(new Error("locked"))
+        : Promise.resolve(),
+    );
+    const { deleteSession } = await loadStore();
+    const { saveDraft, savedDraft } = await import("./chatStateStore");
+    saveDraft("s1", { text: "typed, not sent", attachments: [] });
+    saveDraft("floating:s1", { text: "in the small window", attachments: [] });
+    await expect(deleteSession("s1")).rejects.toThrow("locked");
+    expect(savedDraft("s1")?.text).toBe("typed, not sent");
+    expect(savedDraft("floating:s1")?.text).toBe("in the small window");
+  });
+
+  it("drops what was typed in a chat once it is deleted", async () => {
+    mocks.invoke.mockResolvedValue(undefined);
+    const { deleteSession } = await loadStore();
+    const { saveDraft, savedDraft } = await import("./chatStateStore");
+    saveDraft("s1", { text: "typed, not sent", attachments: [] });
+    await deleteSession("s1");
+    expect(savedDraft("s1")).toBeUndefined();
+  });
+
   it("checks a phone archive's deadline after waiting for its chat's pending write", async () => {
     const first = deferred<unknown>();
     mocks.invoke.mockReturnValueOnce(first.promise);

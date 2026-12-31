@@ -10,11 +10,17 @@ import {
 } from "../../sessions/model/draftCache";
 import { saveComposerAutocorrect } from "../../settings/model/displayPrefs";
 
-const { pick } = vi.hoisted(() => ({ pick: vi.fn() }));
-vi.mock("../../sessions/model/attachments", async (original) => ({
-  ...(await original<typeof import("../../sessions/model/attachments")>()),
-  pickAttachments: pick,
-}));
+const { pick, reads } = vi.hoisted(() => ({ pick: vi.fn(), reads: { hang: false } }));
+vi.mock("../../sessions/model/attachments", async (original) => {
+  const actual = await original<typeof import("../../sessions/model/attachments")>();
+  return {
+    ...actual,
+    pickAttachments: pick,
+    // A read that never answers stands for a slow disk.
+    prepareAttachments: (files: Parameters<typeof actual.prepareAttachments>[0]) =>
+      reads.hang ? new Promise<never>(() => undefined) : actual.prepareAttachments(files),
+  };
+});
 vi.mock("../../sessions/hooks/useFileDrop", () => ({
   useFileDrop: () => false,
 }));
@@ -52,6 +58,7 @@ beforeEach(() => {
   );
   clearComposerDraft("chat");
   pick.mockReset().mockResolvedValue([file]);
+  reads.hang = false;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -292,6 +299,25 @@ it("keeps a file attached while the kept ones were loading", async () => {
   act(submit);
   const [, files] = onSubmit.mock.calls[0] as unknown as [string, { id: string }[]];
   expect(files.map((item) => item.id).sort()).toEqual(["file", "other"]);
+});
+
+it("keeps the kept files saved when one is attached before they are back", async () => {
+  setComposerAttachments("chat", [
+    { id: "shot", name: "shot.png", kind: "image", mimeType: "image/png", size: 4, path: "/tmp/shot.png" },
+  ]);
+  const other = { ...file, id: "other", name: "other.txt", path: "/tmp/other.txt" };
+  pick.mockResolvedValue([other]);
+  reads.hang = true;
+  render({ onSubmit: vi.fn(() => true) });
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Attach files"]')!
+      .click(),
+  );
+  await act(async () => {});
+  await act(async () => {});
+  // The picture is still being read. Closing now must not lose it.
+  expect(getComposerAttachments("chat").map((item) => item.id)).toEqual(["shot", "other"]);
 });
 
 it("drops a kept picture whose file is gone", async () => {

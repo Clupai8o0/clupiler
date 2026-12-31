@@ -761,6 +761,32 @@ describe("typed text and runtime state at quit", () => {
     errors.mockRestore();
   });
 
+  it("includes what was typed while the chats were being saved", async () => {
+    const chat = await import("../../features/sessions/data/chatStateStore");
+    const written: string[] = [];
+    chat.setChatStateBackend({
+      loadAll: async () => ({ runtimes: {}, drafts: {} }),
+      loadOne: async () => ({}),
+      setRuntime: async () => undefined,
+      removeRuntime: async () => undefined,
+      setDraft: async (_key, text) => {
+        written.push(text);
+      },
+      removeDraft: async () => undefined,
+      storeAttachment: async () => "/data/file",
+    });
+    chat.saveDraft("s1", { text: "typed", attachments: [] });
+    const store = await import("../../features/sessions/data/sessionStore");
+    vi.mocked(store.replaceInFlightSessions).mockImplementationOnce(async () => {
+      // The first write of typed text is long done by now.
+      await chat.chatStateSaved();
+      chat.saveDraft("s1", { text: "typed, and more", attachments: [] });
+    });
+    const { persistQuitState } = await import("./appLifecycle");
+    await persistQuitState([], [], "", "/repo", new Map(), "quit");
+    expect(written).toEqual(["typed", "typed, and more"]);
+  });
+
   it("is written even when saving a chat fails first", async () => {
     const calls = await chatState(false);
     const store = await import("../../features/sessions/data/sessionStore");

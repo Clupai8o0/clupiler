@@ -23,6 +23,12 @@ import {
   watchSystemColorScheme,
 } from "../settings/model/appearance";
 import { FloatingMonoChat } from "./ui/FloatingMonoChat";
+import { tauriChatStateBackend } from "../sessions/data/chatStateBackend";
+import {
+  flushChatState,
+  loadSavedChatState,
+  setChatStateBackend,
+} from "../sessions/data/chatStateStore";
 import { homeDir } from "../../platform/tauri/fs";
 import { setHomeDir } from "../../shared/lib/paths";
 import { installNativeContextMenuGuard } from "../../shared/lib/nativeContextMenu";
@@ -68,10 +74,23 @@ window.addEventListener("storage", applyFloatingAppearance);
 void homeDir()
   .then(setHomeDir)
   .catch(() => undefined);
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <FloatingMonoChat onShown={applyFloatingAppearance} />
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+// This window keeps its own typed text and attached files. It is outside the
+// main window's quit, so it writes what is waiting whenever it is left.
+setChatStateBackend(tauriChatStateBackend);
+const saveTyped = () => {
+  void flushChatState().catch(() => undefined);
+};
+window.addEventListener("blur", saveTyped);
+window.addEventListener("pagehide", saveTyped);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") saveTyped();
+});
+void loadSavedChatState({ moveOldCopies: false }).then(() => {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <FloatingMonoChat onShown={applyFloatingAppearance} />
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+});

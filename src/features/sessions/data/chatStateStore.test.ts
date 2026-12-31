@@ -560,6 +560,63 @@ describe("a slow re-read", () => {
   });
 });
 
+describe("a re-read that crosses a write", () => {
+  it("does not put the older row back when the write lands first", async () => {
+    const db = fakeBackend();
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "failed" })));
+    db.drafts.set("s1", { text: "older text", attachmentsJson: "[]" });
+    setChatStateBackend(db.backend);
+    await loadSavedChatState();
+    // The read takes the rows as they are now and answers only when told to.
+    let answer: (() => void) | undefined;
+    const read = db.backend.loadOne;
+    db.backend.loadOne = async (key) => {
+      const rows = await read(key);
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return rows;
+    };
+    saveDraft("s1", { text: "newer text", attachments: [] });
+    const refreshed = refreshSavedChatState("s1");
+    await flushChatState();
+    expect(db.drafts.get("s1")?.text).toBe("newer text");
+    expect(answer).toBeDefined();
+    answer!();
+    await refreshed;
+    expect(savedDraft("s1")?.text).toBe("newer text");
+    expect(savedRuntime("s1")?.phase).toBe("failed");
+  });
+
+  it("still re-reads the table this window is not writing", async () => {
+    const db = fakeBackend();
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "failed" })));
+    setChatStateBackend(db.backend);
+    await loadSavedChatState();
+    saveDraft("s1", { text: "typing", attachments: [] });
+    // Another window finished the turn meanwhile.
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "idle" })));
+    await refreshSavedChatState("s1");
+    expect(savedRuntime("s1")?.phase).toBe("idle");
+    expect(savedDraft("s1")?.text).toBe("typing");
+  });
+});
+
+describe("a second window", () => {
+  it("reads what is saved and leaves the browser-store copies to the main window", async () => {
+    const db = fakeBackend();
+    db.drafts.set("floating:s1", { text: "kept", attachmentsJson: "[]" });
+    setChatStateBackend(db.backend);
+    localStorage.setItem(`${OLD_KEY}old`, JSON.stringify(state("old", { phase: "failed" })));
+    await loadSavedChatState({ moveOldCopies: false });
+    await chatStateSaved();
+    expect(savedDraft("floating:s1")?.text).toBe("kept");
+    expect(savedRuntime("old")).toBeUndefined();
+    expect(db.calls).toEqual([]);
+    expect(localStorage.getItem(`${OLD_KEY}old`)).not.toBeNull();
+  });
+});
+
 describe("a chat's typed text", () => {
   it("is readable at once and saved a moment after the last key", async () => {
     vi.useFakeTimers();

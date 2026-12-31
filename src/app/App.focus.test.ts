@@ -229,6 +229,46 @@ it("marks only finished turns unseen while background runs keep their working ma
   });
 }, 30_000);
 
+it("reads a chat's saved state again when it is opened: another window may have changed it", async () => {
+  const chat = await import("../features/sessions/data/chatStateStore");
+  const open = newSession("codex", "/repo");
+  const closed = newSession("codex", "/repo");
+  closed.blocks.push({ id: "q", role: "user", text: "Hello" });
+  // What this window read when it started. The other window has sent it since.
+  const atStart = { [closed.id]: { text: "sent from the other window", attachmentsJson: "[]" } };
+  const reads: string[] = [];
+  chat.setChatStateBackend({
+    loadAll: async () => ({ runtimes: {}, drafts: atStart }),
+    loadOne: async (key) => {
+      reads.push(key);
+      return {};
+    },
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async () => undefined,
+    removeDraft: async () => undefined,
+    storeAttachment: async () => "/data/file",
+  });
+  await chat.loadSavedChatState();
+  expect(getComposerDraft(closed.id)).toBe("sent from the other window");
+  try {
+    await withWorkspace([open], async () => {
+      // Prefetched, so the open comes from the cache and not a fresh read.
+      await act(async () => sidebar.mock.lastCall![0].onPrefetchSession!(closed.id));
+      await act(async () => sidebar.mock.lastCall![0].onSelectSession(closed.id));
+      expect(reads).toContain(closed.id);
+      expect(pane.mock.lastCall![0].sessions.map((session) => session.id)).toContain(closed.id);
+      expect(getComposerDraft(closed.id)).toBeUndefined();
+    }, [], (cmd) => {
+      if (cmd === "session_get") return closed;
+      if (cmd === "session_list_by_project") return [closed];
+      return new Promise(() => {});
+    });
+  } finally {
+    chat.resetSavedChatState();
+  }
+}, 30_000);
+
 it("accepts a first report from an unvisited project only for a saved, unarchived chat", async () => {
   const saved = newSession("claude", "/unvisited");
   const archived = newSession("claude", saved.cwd);

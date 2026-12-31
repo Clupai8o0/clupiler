@@ -401,7 +401,13 @@ function dropOldCopy(sessionId: string): void {
   }
 }
 
-export async function loadSavedChatState(): Promise<void> {
+/**
+ * Fill memory from the database. Only the main window moves the old
+ * browser-store copies over: a second window doing it would race the first.
+ */
+export async function loadSavedChatState(
+  options: { moveOldCopies?: boolean } = {},
+): Promise<void> {
   try {
     if (!backend) {
       return;
@@ -417,7 +423,7 @@ export async function loadSavedChatState(): Promise<void> {
       draftMemory.set(key, parseDraftRow(row));
     }
 
-    if (typeof localStorage === "undefined") {
+    if (options.moveOldCopies === false || typeof localStorage === "undefined") {
       return;
     }
     const lsKeys: string[] = [];
@@ -477,7 +483,11 @@ export async function refreshSavedChatState(key: string): Promise<void> {
       return;
     }
     // What this window has not written yet is newer than the database: nothing to wait for.
-    if (unsaved(runtimeTable, key) && unsaved(draftTable, key)) {
+    // Asked before the read: a write that lands while the read is out would
+    // otherwise look saved, and the older row just read would replace it.
+    const runtimeBusy = unsaved(runtimeTable, key);
+    const draftBusy = unsaved(draftTable, key);
+    if (runtimeBusy && draftBusy) {
       return;
     }
     const before = changes.get(key) ?? 0;
@@ -485,7 +495,7 @@ export async function refreshSavedChatState(key: string): Promise<void> {
     if ((changes.get(key) ?? 0) !== before) {
       return;
     }
-    if (!unsaved(runtimeTable, key)) {
+    if (!runtimeBusy && !unsaved(runtimeTable, key)) {
       const parsed = loaded.runtime ? parseRuntime(key, loaded.runtime) : undefined;
       if (parsed) {
         runtimeMemory.set(key, stripForMemory(parsed));
@@ -493,7 +503,7 @@ export async function refreshSavedChatState(key: string): Promise<void> {
         runtimeMemory.delete(key);
       }
     }
-    if (!unsaved(draftTable, key)) {
+    if (!draftBusy && !unsaved(draftTable, key)) {
       if (loaded.draft) {
         draftMemory.set(key, parseDraftRow(loaded.draft));
       } else {

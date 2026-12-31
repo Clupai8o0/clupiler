@@ -552,11 +552,19 @@ export function Composer({
       !!handoffCard,
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Kept files still being read are not on screen yet. Until they are, what
+  // is saved keeps them, so closing the composer meanwhile does not lose them.
+  const keptPendingRef = useRef<{ files: Attachment[]; generation: number } | null>(null);
   const replaceAttachments = useCallback(
     (next: Attachment[]) => {
       attachmentsRef.current = next;
       setAttachments(next);
-      onAttachmentsChange?.(next);
+      const kept = keptPendingRef.current;
+      onAttachmentsChange?.(
+        kept && kept.generation === pasteGenerationRef.current
+          ? mergeAttachments(kept.files, next)
+          : next,
+      );
     },
     [onAttachmentsChange],
   );
@@ -881,10 +889,12 @@ export function Composer({
     if (!kept?.length) return;
     let cancelled = false;
     const generation = pasteGenerationRef.current;
+    keptPendingRef.current = { files: kept, generation };
     rememberAttachmentRead(
       prepareAttachments(kept).then((loaded) => {
         if (cancelled) return;
         keptAttachmentsRef.current = undefined;
+        keptPendingRef.current = null;
         // A send or a reset retired this draft while the files were loading.
         if (pasteGenerationRef.current !== generation) return;
         restoreAttachmentsRef.current(loaded.filter(restorableAttachment));
