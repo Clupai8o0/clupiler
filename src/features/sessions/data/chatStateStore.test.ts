@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Attachment } from "../model/session";
 import type { PersistedRuntime, QueuedMessage } from "../runtime/runtimeTypes";
@@ -388,6 +389,33 @@ describe("reading saved state at start", () => {
     await db.release();
     await refreshed;
     expect(savedRuntime("s2")?.phase).toBe("running");
+  });
+});
+
+describe("a slow re-read", () => {
+  it("does not undo what this window saved while it was reading", async () => {
+    const db = fakeBackend();
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "failed" })));
+    db.drafts.set("s1", { text: "older text", attachmentsJson: "[]" });
+    let answer: (() => void) | undefined;
+    const read = db.backend.loadOne;
+    db.backend.loadOne = async (key) => {
+      const rows = await read(key);
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return rows;
+    };
+    setChatStateBackend(db.backend);
+    const refreshed = refreshSavedChatState("s1");
+    await Promise.resolve();
+    await Promise.resolve();
+    saveRuntime(state("s1", { phase: "running" }));
+    saveDraft("s1", { text: "newer text", attachments: [] });
+    answer!();
+    await refreshed;
+    expect(savedRuntime("s1")?.phase).toBe("running");
+    expect(savedDraft("s1")?.text).toBe("newer text");
   });
 });
 
