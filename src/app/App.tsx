@@ -11000,8 +11000,11 @@ function Workspace({
       } finally {
         mergingBack.current.delete(sessionId);
         // A runtime a queue button made meanwhile was not released, and the
-        // drain skipped this chat: both go on now.
-        runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "quit" });
+        // drain skipped this chat: both go on now. A queue that was held
+        // before the merge (a restart waiting for Continue) stays held.
+        if (session.queueStatus === "active") {
+          runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "quit" });
+        }
         setQueueDispatchVersion((value) => value + 1);
       }
     },

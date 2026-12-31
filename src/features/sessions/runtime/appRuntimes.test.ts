@@ -813,6 +813,49 @@ describe("a turn the window started itself", () => {
     expect(h.turns[1].request.id).toBe("a");
   });
 
+  it("keeps a restart's hold when a queue button makes the runtime again", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "paused",
+    });
+    // Cut off by a quit and waiting for Continue; a merge back then dropped
+    // the runtime and kept what it saved.
+    saveRuntimeState({
+      sessionId: session.id,
+      phase: "interrupted",
+      queue: [message("a"), message("b")],
+      queuePaused: true,
+      holds: [{ owner: "quit", key: "quit", ids: ["a", "b"], seq: 1 }],
+      savedAt: Date.now(),
+    });
+    const runtime = adoptWindowQueue(session, () => h.value);
+    runtime.dispatch({ type: "queue.remove", id: "b" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.turns).toHaveLength(0);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["a"]);
+    expect(runtime.snapshot().queuePaused).toBe(true);
+  });
+
+  it("sends on a live queue whose runtime a merge back dropped", async () => {
+    const h = hooks();
+    const session = claudeSession({
+      queuedMessages: [message("a")],
+      queueStatus: "active",
+    });
+    saveRuntimeState({
+      sessionId: session.id,
+      phase: "idle",
+      queue: [message("a")],
+      queuePaused: false,
+      savedAt: Date.now(),
+    });
+    adoptWindowQueue(session, () => h.value);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0].request.id).toBe("a");
+  });
+
   it("holds a queue a usage limit paused as the limit's, not as the user's pause", () => {
     const h = hooks();
     const limited = claudeSession({

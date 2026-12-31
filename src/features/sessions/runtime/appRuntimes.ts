@@ -337,7 +337,9 @@ export function adoptWindowQueue(
       runtime.dispatch({ type: "queue.hold", owner: hold.owner, key: hold.key });
     }
   }
-  if (release) {
+  // Only a queue that was running goes on: one a restart holds for Continue
+  // stays held, whichever button made the runtime.
+  if (release && session.queueStatus === "active") {
     runtime.dispatch({ type: "queue.release", owner: "quit" });
   }
   return runtime;
