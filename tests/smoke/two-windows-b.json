@@ -1,6 +1,6 @@
 {
   "name": "two-windows-b",
-  "timeoutMs": 180000,
+  "timeoutMs": 240000,
   "steps": [
     {
       "do": "waitFor",
@@ -86,6 +86,17 @@
       "timeout": 10000
     },
     {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 2 earlier turns"
+    },
+    {
+      "do": "expect",
+      "window": "second",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 2 earlier turns"
+    },
+    {
       "do": "snapshot",
       "name": "02-second-window-send"
     },
@@ -113,7 +124,123 @@
       "timeout": 10000
     },
     {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 3 earlier turns"
+    },
+    {
+      "do": "expect",
+      "window": "second",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 3 earlier turns"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 4 earlier turns",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "window": "second",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 4 earlier turns",
+      "timeout": 500
+    },
+    {
+      "do": "press",
+      "window": "second",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "window": "second",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] born-in-second"
+    },
+    {
+      "do": "press",
+      "window": "second",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "window": "second",
+      "in": "[data-transcript-content]",
+      "text": "You said: born-in-second",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "window": "second",
+      "text": "This chat runs in another window.",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-list] [data-session-select]:not([aria-current])",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[data-session-list] [data-session-select]:not([aria-current])"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: born-in-second",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "text": "This chat runs in another window.",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-first-window-watches"
+    },
+    {
       "do": "closeWindow"
+    },
+    {
+      "do": "expectNot",
+      "text": "This chat runs in another window.",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] after-takeover"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-takeover",
+      "timeout": 20000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 1 earlier turns"
+    },
+    {
+      "do": "snapshot",
+      "name": "04-first-window-took-over"
     },
     {
       "do": "quit"
