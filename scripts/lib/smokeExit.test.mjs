@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveSmokeExitCode } from "./smokeExit.mjs";
+import { leftoverEnginePids, resolveSmokeExitCode } from "./smokeExit.mjs";
 
 describe("smoke script exit codes", () => {
   const killScript = {
@@ -102,5 +102,30 @@ describe("smoke script exit codes", () => {
         result: undefined,
       }),
     ).toBe(1);
+  });
+});
+
+describe("engines a killed app left behind", () => {
+  const where = {
+    enginePath: "/repo/build/host/monocode-host.mjs",
+    dataDirs: ["/data/com.monocode.smoke"],
+  };
+  const engine = "/usr/bin/node /repo/build/host/monocode-host.mjs serve --data-dir /data/com.monocode.smoke/engine";
+
+  it("finds only parentless engines of this repo that serve a smoke data folder", () => {
+    const ps = [
+      `  101     1 ${engine}`,
+      `  102   900 ${engine}`,
+      "  103     1 /usr/bin/node /other/build/host/monocode-host.mjs serve --data-dir /data/com.monocode.smoke/engine",
+      "  104     1 /usr/bin/node /repo/build/host/monocode-host.mjs serve --data-dir /data/com.monocode.desktop/engine",
+      "  105     1 /usr/bin/node /repo/build/host/monocode-host.mjs status",
+      "garbage",
+      "",
+    ].join("\n");
+    expect(leftoverEnginePids(ps, where)).toEqual([101]);
+  });
+
+  it("finds nothing in an empty list", () => {
+    expect(leftoverEnginePids("", where)).toEqual([]);
   });
 });

@@ -17,3 +17,26 @@ export function resolveSmokeExitCode({ script, code, signal, result }) {
   }
   return code ?? 1;
 }
+
+/**
+ * Engines a killed app left behind: no parent any more, started from this
+ * repo's build, serving one of the smoke data folders. `psText` is the output
+ * of `ps -axo pid=,ppid=,command=`.
+ */
+export function leftoverEnginePids(psText, { enginePath, dataDirs }) {
+  const pids = [];
+  for (const line of psText.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!match || match[2] !== "1") {
+      continue;
+    }
+    const command = match[3];
+    if (
+      command.includes(`${enginePath} serve`) &&
+      dataDirs.some((dir) => command.includes(`--data-dir ${dir}`))
+    ) {
+      pids.push(Number(match[1]));
+    }
+  }
+  return pids;
+}

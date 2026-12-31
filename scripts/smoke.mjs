@@ -27,7 +27,7 @@ import {
 } from "./smoke-lib.mjs";
 import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolveSmokeExitCode } from "./lib/smokeExit.mjs";
+import { leftoverEnginePids, resolveSmokeExitCode } from "./lib/smokeExit.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -43,6 +43,27 @@ function run(command, args, options = {}) {
       else reject(new Error(`${command} exited with code ${code}`));
     });
   });
+}
+
+/** A killed app (`quit` with `kill`) leaves its engine running: stop it by pid. */
+function stopLeftoverEngines() {
+  let ps;
+  try {
+    ps = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
+  } catch {
+    return;
+  }
+  const pids = leftoverEnginePids(ps, {
+    enginePath: join(repoRoot, "build/host/monocode-host.mjs"),
+    dataDirs: smokeDataPaths(),
+  });
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // Already gone.
+    }
+  }
 }
 
 function parseScript(text) {
@@ -184,6 +205,7 @@ async function main() {
   }
 
   if (!keepData && !realAgents) {
+    stopLeftoverEngines();
     // Here, not after the run: a later script may reopen this run's chats.
     removeSmokeWorktrees(smokeDataPaths()[0], repoRoot);
     for (const path of smokeDataPaths()) {
@@ -252,6 +274,10 @@ async function main() {
     result = undefined;
   }
   const exitCode = resolveSmokeExitCode({ script, ...outcome, result });
+  // After a kill the engine stays for the part that reopens, as after a real crash.
+  if (!realAgents && !(outcome.signal === "SIGKILL" || outcome.code === 137)) {
+    stopLeftoverEngines();
+  }
   const summary = resultLoaded
     ? summarizeResult(result)
     : `smoke run finished with code ${exitCode} (no result at ${resultPath})`;
