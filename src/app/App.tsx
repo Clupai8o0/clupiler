@@ -10883,7 +10883,20 @@ function Workspace({
       // This chat's own provider process still runs in the worktree; stop it
       // so the merge can remove the folder. The next message starts it again
       // in the project folder.
+      const hadRuntime = !!runtimeFor(sessionId);
       await disposeRuntime(sessionId, false);
+      // The dropped runtime can no longer clear its own send marker, and one
+      // left behind would read as a turn the window still runs. A send the
+      // window made itself clears its own.
+      if (hadRuntime) {
+        updateSessionState(sessionsRef, setSessions, (prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
+              ? { ...entry, sendingQueuedMessageId: undefined }
+              : entry,
+          ),
+        );
+      }
       await Promise.all(
         sessionChildHarnesses(session).map((harness) =>
           stopHarnessSession(harness, sessionId).catch(() => undefined),
@@ -10973,9 +10986,8 @@ function Workspace({
       }
       if (session.busy) throw new Error("Wait for the turn to end first.");
       await flushSessionCheckpoint(sessionId);
-      // Until the merge is over nothing takes this chat's queue: a runtime
-      // made now would start a follow-up in the folder being merged.
-      const hadRuntime = !!runtimeFor(sessionId);
+      // Until the merge is over nothing starts from this chat's queue: a
+      // follow-up would run in the folder being merged.
       mergingBack.current.add(sessionId);
       try {
         return await mergeBackNow(
@@ -10987,19 +10999,9 @@ function Workspace({
         );
       } finally {
         mergingBack.current.delete(sessionId);
-        // The dropped runtime can no longer clear its own send marker, and
-        // one left behind would read as a turn the window still runs. A
-        // send the window made itself clears its own.
-        if (hadRuntime) {
-          updateSessionState(sessionsRef, setSessions, (prev) =>
-            prev.map((entry) =>
-              entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
-                ? { ...entry, sendingQueuedMessageId: undefined }
-                : entry,
-            ),
-          );
-        }
-        // The queue waited for the merge: look at it again.
+        // A runtime a queue button made meanwhile was not released, and the
+        // drain skipped this chat: both go on now.
+        runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "quit" });
         setQueueDispatchVersion((value) => value + 1);
       }
     },
@@ -12073,10 +12075,11 @@ function Workspace({
       // A turn the window started itself (the first after a switch of agent)
       // left follow-ups here. The chat's runtime takes them now and sends
       // them; sending the head from here too would run it twice.
+      // Nothing starts by itself in a folder that is being merged back.
+      if (mergingBack.current.has(session.id)) continue;
       if (
         runtimeEligible(session) &&
         !runtimeFor(session.id) &&
-        !mergingBack.current.has(session.id) &&
         canDispatchQueuedHead(session)
       ) {
         const id = session.id;
@@ -12255,15 +12258,10 @@ function Workspace({
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
       // A direct turn's follow-ups stay in the window's queue until it ends.
-      if (
-        !session ||
-        !runtimeEligible(session) ||
-        directTurnRunning(session) ||
-        mergingBack.current.has(sessionId)
-      ) {
-        return undefined;
-      }
-      return adoptWindowQueue(session, runtimeHooks);
+      if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
+      // During a merge back the queue's buttons still work on the real
+      // queue; it is released once the merge is over.
+      return adoptWindowQueue(session, runtimeHooks, !mergingBack.current.has(sessionId));
     },
     [runtimeHooks],
   );
