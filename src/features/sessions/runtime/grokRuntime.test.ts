@@ -171,16 +171,19 @@ describe("Grok runtime glue", () => {
     expect(runtime.snapshot().queue).toEqual([]);
   });
 
-  it("refuses Send now on a queued row while a turn runs, and keeps the row", async () => {
+  it("takes Send now on a queued row while a turn runs as 'send this one next', without steering", async () => {
     const { value, turns, steered } = hooks();
     const runtime = ensureRuntime(grokSession(), () => value);
     runtime.dispatch({ type: "send", message: message("first") });
     turns[0].sink.accepted();
+    runtime.dispatch({ type: "send", message: message("earlier"), mode: "queue" });
     runtime.dispatch({ type: "send", message: message("later"), mode: "queue" });
-    runtime.dispatch({ type: "queue.sendNow", id: "later" });
+    const receipt = runtime.dispatch({ type: "queue.sendNow", id: "later" });
     await Promise.resolve();
+    expect(receipt).toMatchObject({ accepted: true });
     expect(steered).toEqual([]);
-    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["later"]);
+    expect(turns.map((t) => t.request.id)).toEqual(["first"]);
+    expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["later", "earlier"]);
     turns[0].finish({ status: "completed" });
     await vi.waitFor(() => expect(turns.map((t) => t.request.id)).toEqual(["first", "later"]));
   });

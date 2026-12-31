@@ -709,8 +709,7 @@ describe("cursor stop while starting", () => {
     expect(settled).toBe(true);
     expect(outboundRequest("session/prompt")).toBeUndefined();
 
-    // The stop is spent: the next message starts as usual.
-    await stopCursorSession("cursor-live");
+    // The stop is spent: the next message starts as usual, with no stop in between.
     sent.length = 0;
     const next = await startTurn("cursor-live");
     reply(next.promptId, { stopReason: "end_turn" });

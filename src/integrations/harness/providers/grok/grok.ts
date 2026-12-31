@@ -153,7 +153,21 @@ export async function compactGrokContext(
 ): Promise<void> {
   let live = liveByThread.get(input.sessionId);
   if (!live || live.cwd !== input.cwd) {
-    live = (await ensureLive(input)) ?? undefined;
+    // A Stop while Grok is still starting ends the compaction, as it ends a send.
+    const start = beginStart(input.sessionId);
+    try {
+      live = (await ensureLive(input, start)) ?? undefined;
+    } catch (error) {
+      cancelledThreads.delete(input.sessionId);
+      if (start.stopped) return;
+      throw error;
+    } finally {
+      endStart(input.sessionId, start);
+    }
+    if (start.stopped) {
+      cancelledThreads.delete(input.sessionId);
+      return;
+    }
   }
   if (!live) return;
   if (cancelledThreads.delete(input.sessionId)) return;

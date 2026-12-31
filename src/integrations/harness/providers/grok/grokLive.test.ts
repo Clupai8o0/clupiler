@@ -1,13 +1,21 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const sent: string[] = [];
+/** Spawns and kills in the order they happened, as "spawn:<id>" and "kill:<id>". */
+const childOps: string[] = [];
+let spawnGate: Promise<void> | undefined;
 let onLine: ((line: string) => void) | undefined;
 let onExit: ((code: number | null) => void) | undefined;
 
 vi.mock("../../core/child", () => ({
   resolveGrokBinary: async () => ({ path: "/fake/grok" }),
-  spawnChild: async () => undefined,
-  killChild: async () => undefined,
+  spawnChild: async (id: string) => {
+    childOps.push(`spawn:${id}`);
+    await spawnGate;
+  },
+  killChild: async (id: string) => {
+    childOps.push(`kill:${id}`);
+  },
   unwatchChild: () => undefined,
   watchChild: (
     _id: string,
@@ -370,8 +378,7 @@ describe("grok live turn sequence", () => {
     expect(settled).toBe(true);
     expect(parse().some((m) => m.method === "session/prompt")).toBe(false);
 
-    // The stop is spent: the next message starts as usual.
-    await stopGrokSession("t7");
+    // The stop is spent: the next message starts as usual, with no stop in between.
     sent.length = 0;
     const next = sendGrokTurn({ ...base, text: "after the stop" });
     await handshake();
@@ -384,5 +391,106 @@ describe("grok live turn sequence", () => {
     });
     await next;
     await stopGrokSession("t7");
+  });
+
+  const stages = ["spawn", "initialize", "session/new"] as const;
+  it.each(stages)(
+    "kills the child and sends nothing more when Stop lands during %s",
+    async (stage) => {
+      const id = `stage-${stage}`;
+      const base = {
+        sessionId: id,
+        cwd: "/repo",
+        model: "grok:grok-4.6",
+        runtimeMode: "supervised" as const,
+        attachments: [],
+        onEvent: () => undefined,
+      };
+      childOps.length = 0;
+      let openSpawn = () => undefined as void;
+      if (stage === "spawn") {
+        spawnGate = new Promise<void>((resolve) => {
+          openSpawn = resolve;
+        });
+      }
+      let settled = false;
+      let failed: unknown;
+      const turn = sendGrokTurn({ ...base, text: "stopped while starting" })
+        .catch((error) => {
+          failed = error;
+        })
+        .finally(() => {
+          settled = true;
+        });
+      if (stage === "spawn") {
+        await waitFor(() => childOps.includes(`spawn:${id}`), "spawn");
+      } else {
+        await waitFor(() => parse().some((m) => m.method === "initialize"), "initialize");
+        if (stage === "session/new") {
+          reply(parse().find((m) => m.method === "initialize")!.id, initResult);
+          await waitFor(() => parse().some((m) => m.method === "authenticate"), "authenticate");
+          reply(parse().find((m) => m.method === "authenticate")!.id, {});
+          await waitFor(() => parse().some((m) => m.method === "session/new"), "session/new");
+        }
+      }
+      const before = parse().length;
+      await cancelGrokTurn(id);
+      await stopGrokSession(id);
+      spawnGate = undefined;
+      openSpawn();
+      await waitFor(() => settled, "the stopped send to settle");
+      await turn;
+      expect(failed).toBeUndefined();
+      // Nothing more goes to a start that was stopped, and its child is killed after it was spawned.
+      expect(parse().slice(before).map((m) => m.method).filter(Boolean)).toEqual([]);
+      expect(childOps.lastIndexOf(`kill:${id}`)).toBeGreaterThan(childOps.lastIndexOf(`spawn:${id}`));
+
+      sent.length = 0;
+      const next = sendGrokTurn({ ...base, text: "after the stop" });
+      await handshake();
+      await waitFor(() => parse().some((m) => m.method === "session/prompt"), "prompt after stop");
+      reply(parse().find((m) => m.method === "session/prompt")!.id, { stopReason: "end_turn" });
+      await next;
+      await stopGrokSession(id);
+    },
+  );
+
+  it("does not compact when Stop and the kill land while Grok is still starting", async () => {
+    const base = {
+      sessionId: "t8",
+      cwd: "/repo",
+      model: "grok:grok-4.6",
+      runtimeMode: "supervised" as const,
+      onEvent: () => undefined,
+    };
+    childOps.length = 0;
+    let settled = false;
+    let failed: unknown;
+    const compact = compactGrokContext(base)
+      .catch((error) => {
+        failed = error;
+      })
+      .finally(() => {
+        settled = true;
+      });
+    await waitFor(() => parse().some((m) => m.method === "initialize"), "initialize");
+    const before = parse().length;
+    await cancelGrokTurn("t8");
+    await stopGrokSession("t8");
+    // Without the stop reaching the start, this would wait out the 12 s start-up timeout.
+    await waitFor(() => settled, "the stopped compaction to settle");
+    await compact;
+    expect(failed).toBeUndefined();
+    expect(parse().slice(before).map((m) => m.method).filter(Boolean)).toEqual([]);
+    expect(childOps.lastIndexOf("kill:t8")).toBeGreaterThan(childOps.lastIndexOf("spawn:t8"));
+
+    // The next message starts as usual.
+    sent.length = 0;
+    const next = sendGrokTurn({ ...base, text: "after the stop", attachments: [] });
+    await handshake();
+    await waitFor(() => parse().some((m) => m.method === "session/prompt"), "prompt after stop");
+    reply(parse().find((m) => m.method === "session/prompt")!.id, { stopReason: "end_turn" });
+    await next;
+    await stopGrokSession("t8");
   });
 });
