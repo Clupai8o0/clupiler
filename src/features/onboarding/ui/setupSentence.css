@@ -12,6 +12,8 @@
   font: 500 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+/* Corner cards would cover Sign in, Next and Skip. They come back when setup closes. */
+body:has([data-setup-sentence]) [data-waits-for-setup] { display: none; }
 .setup-sentence.wall { background: var(--ink); color: #f4f1e6; }
 .setup-sentence .drag { height: 40px; flex: none; }
 .setup-sentence .scroll { flex: 1; overflow: auto; overscroll-behavior: contain; }

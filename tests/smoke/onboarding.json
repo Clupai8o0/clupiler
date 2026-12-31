@@ -17,9 +17,12 @@
   },
   "steps": [
     { "do": "waitFor", "selector": "[data-part=\"agent\"] [data-word=\"Claude Code\"][data-state=\"out\"]", "timeout": 15000 },
+    { "do": "wait", "ms": 1200 },
+    { "do": "expectNot", "selector": "[data-account-health-notice]" },
     { "do": "snapshot", "name": "01-setup" },
     { "do": "healthCheck", "harness": "claude", "accountId": "default", "signedOut": false },
     { "do": "waitFor", "selector": "[data-part=\"agent\"] [data-word=\"Claude Code\"][data-state=\"in\"]" },
+    { "do": "wait", "ms": 1200 },
     { "do": "snapshot", "name": "02-agent-ready" },
     { "do": "click", "selector": "[data-setup-go]" },
     { "do": "waitFor", "selector": "[data-part=\"folder\"] [data-word=\"demo\"][data-state=\"ready\"]" },
