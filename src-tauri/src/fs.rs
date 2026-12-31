@@ -21,6 +21,7 @@ const MAX_DOCUMENT_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_GENERATED_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_GENERATED_IMAGE_DATA_BYTES: u64 = MAX_GENERATED_IMAGE_BYTES * 4 / 3 + 4;
 const GENERATED_IMAGE_DIR: &str = "generated-images";
+pub(crate) const CHAT_ATTACHMENTS_DIR: &str = "chat-attachments";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -5862,6 +5863,119 @@ fn write_attachment_sync(name: &str, data: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn chat_attachment_store(
+    app: AppHandle,
+    key: String,
+    name: String,
+    data: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_chat_key(&key)?;
+        let root = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(CHAT_ATTACHMENTS_DIR);
+        chat_attachment_store_in(&root, &key, &name, &data)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn validate_chat_key(key: &str) -> Result<(), String> {
+    crate::session_store::validate_chat_key(key, "chat key")
+}
+
+pub(crate) fn chat_attachment_store_in(
+    root: &Path,
+    key: &str,
+    name: &str,
+    data: &str,
+) -> Result<String, String> {
+    validate_chat_key(key)?;
+    if data.is_empty() {
+        return Err("Attachment data is empty.".into());
+    }
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+        .map_err(|_| "Attachment data is not valid base64.".to_string())?;
+    if bytes.is_empty() {
+        return Err("Attachment data is empty.".into());
+    }
+    if bytes.len() as u64 > MAX_ATTACHMENT_EMBED_BYTES {
+        return Err(format!(
+            "File is too large to attach (maximum {} MB).",
+            MAX_ATTACHMENT_EMBED_BYTES / 1024 / 1024
+        ));
+    }
+    let folder = root.join(crate::session_store::chat_attachment_folder_name(key));
+    let mut builder = std::fs::DirBuilder::new();
+    let _ = builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&folder)
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let file_name = format!("{}-{}", &digest[..16], safe_attachment_name(name));
+    let destination = folder.join(file_name);
+    if std::fs::symlink_metadata(&destination)
+        .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+    {
+        return Ok(destination.to_string_lossy().into_owned());
+    }
+    let temporary = folder.join(format!(".chat-attachment-{}.tmp", Uuid::new_v4()));
+    let result = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(&bytes)?;
+        drop(file);
+        std::fs::rename(&temporary, &destination)
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {error}", destination.display()));
+    }
+    Ok(destination.to_string_lossy().into_owned())
+}
+
+pub(crate) fn remove_chat_attachments_dir(app: &AppHandle, key: &str) -> Result<(), String> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(CHAT_ATTACHMENTS_DIR);
+    remove_chat_attachment_folder_in(&root, key)
+}
+
+pub(crate) fn remove_chat_attachment_folder_in(root: &Path, key: &str) -> Result<(), String> {
+    validate_chat_key(key)?;
+    let folder = root.join(crate::session_store::chat_attachment_folder_name(key));
+    match std::fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.is_dir() => {
+            std::fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", folder.display())),
+    }
+}
+
+#[tauri::command]
 pub async fn save_generated_image(
     app: AppHandle,
     data: String,
@@ -7578,6 +7692,80 @@ mod tests {
         assert_eq!(encoded, "aGVsbG8=");
         assert_eq!(safe_attachment_name("../../secret.png"), "secret.png");
         assert_eq!(safe_attachment_name(""), "attachment");
+    }
+
+    #[test]
+    fn chat_attachments_deduplicate_same_bytes_and_name() {
+        let dir = tmp("chat-attachments");
+        let root = dir.0.join(CHAT_ATTACHMENTS_DIR);
+        let first =
+            chat_attachment_store_in(&root, "host-chat:abc", "shot.png", "aGVsbG8=").unwrap();
+        let second =
+            chat_attachment_store_in(&root, "host-chat:abc", "shot.png", "aGVsbG8=").unwrap();
+        assert_eq!(first, second);
+        let folder = root.join("host-chat%3Aabc");
+        assert_eq!(Path::new(&first).parent(), Some(folder.as_path()));
+        assert!(Path::new(&first).starts_with(&folder));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+        let other =
+            chat_attachment_store_in(&root, "host-chat:abc", "shot.png", "d29ybGQ=").unwrap();
+        assert_ne!(first, other);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&first).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let folder_mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+            assert_eq!(folder_mode, 0o700);
+        }
+    }
+
+    #[test]
+    fn chat_attachments_reject_empty_bad_and_oversized_data() {
+        let dir = tmp("chat-attachments-bad");
+        let root = dir.0.join(CHAT_ATTACHMENTS_DIR);
+        assert!(chat_attachment_store_in(&root, "key", "x.png", "").is_err());
+        assert!(chat_attachment_store_in(&root, "key", "x.png", "not base64!").is_err());
+        let oversized = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            vec![0u8; MAX_ATTACHMENT_EMBED_BYTES as usize + 1],
+        );
+        let error = chat_attachment_store_in(&root, "key", "x.png", &oversized).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn chat_attachment_names_cannot_escape_their_folder() {
+        let dir = tmp("chat-attachments-name");
+        let root = dir.0.join(CHAT_ATTACHMENTS_DIR);
+        let path =
+            chat_attachment_store_in(&root, "~x.y", "../../x.png", "aGVsbG8=").unwrap();
+        let folder = root.join("%7Ex%2Ey");
+        assert_eq!(Path::new(&path).parent(), Some(folder.as_path()));
+        assert!(Path::new(&path).starts_with(&folder));
+        assert!(Path::new(&path)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("-x.png"));
+        assert!(!dir.0.join("x.png").exists());
+    }
+
+    #[test]
+    fn chat_attachment_folder_removal_leaves_other_chats_alone() {
+        let dir = tmp("chat-attachments-remove");
+        let root = dir.0.join(CHAT_ATTACHMENTS_DIR);
+        let path =
+            chat_attachment_store_in(&root, "host-chat:abc", "shot.png", "aGVsbG8=").unwrap();
+        let other = chat_attachment_store_in(&root, "other", "shot.png", "aGVsbG8=").unwrap();
+        remove_chat_attachment_folder_in(&root, "host-chat:abc").unwrap();
+        assert!(!Path::new(&path).exists());
+        assert!(Path::new(&other).exists());
+        remove_chat_attachment_folder_in(&root, "host-chat:abc").unwrap();
     }
 
     struct Tmp(PathBuf);

@@ -306,6 +306,22 @@ fn finish_exit(code: i32, cleanup: impl FnOnce()) -> ! {
 }
 
 #[tauri::command]
+pub fn smoke_kill(state: tauri::State<'_, SmokeState>) -> Result<(), String> {
+    state.active()?;
+    // End like a crash: flush what was written, then skip all cleanup.
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    {
+        // SAFETY: getpid takes no pointers and SIGKILL always exists.
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGKILL);
+        }
+    }
+    std::process::exit(137)
+}
+
+#[tauri::command]
 pub fn smoke_rss(state: tauri::State<'_, SmokeState>) -> Result<u64, String> {
     state.active()?;
     resident_bytes()

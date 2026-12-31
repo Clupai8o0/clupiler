@@ -1,14 +1,20 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+const CHAT_STATE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const CHAT_DRAFT_ATTACHMENTS_MAX_BYTES: usize = 1024 * 1024;
+const CHAT_DRAFT_TEXT_MAX_BYTES: usize = 2 * 1024 * 1024;
+const CHAT_DRAFT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const CHAT_ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -568,6 +574,9 @@ pub fn session_delete(
     );
     delete_session(&conn, &session_id).map_err(|e| e.to_string())?;
     drop(conn);
+    if let Err(error) = crate::fs::remove_chat_attachments_dir(&app, &session_id) {
+        eprintln!("Chat attachment cleanup will need a retry: {error}");
+    }
     if !image_paths.is_empty() {
         if let Err(error) = crate::fs::delete_generated_images_sync(&app, &image_paths) {
             eprintln!("Generated image cleanup will need a retry: {error}");
@@ -597,6 +606,309 @@ pub fn session_set_pinned(
     validate_id(&session_id, "session")?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     set_pinned(&conn, &session_id, pinned).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatDraftRow {
+    pub text: String,
+    pub attachments_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStateAll {
+    pub runtimes: BTreeMap<String, String>,
+    pub drafts: BTreeMap<String, ChatDraftRow>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStateGet {
+    pub runtime: Option<String>,
+    pub draft: Option<ChatDraftRow>,
+}
+
+#[derive(Default)]
+struct ChatAttachmentSweep {
+    session_ids: HashSet<String>,
+    draft_keys: HashSet<String>,
+    runtime_keys: HashSet<String>,
+    draft_json: Vec<String>,
+    runtime_json: Vec<String>,
+}
+
+#[tauri::command(async)]
+pub fn chat_state_all(
+    app: AppHandle,
+    store: State<'_, SessionStore>,
+) -> Result<ChatStateAll, String> {
+    let (rows, sweep) = {
+        let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+        chat_state_all_rows(&conn).map_err(|e| e.to_string())?
+    };
+    // Start-up waits for the rows, not for the tidy-up of old picture folders.
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        let root = data_dir.join(crate::fs::CHAT_ATTACHMENTS_DIR);
+        std::thread::spawn(move || sweep_chat_attachments(&root, &sweep));
+    }
+    Ok(rows)
+}
+
+#[tauri::command(async)]
+pub fn chat_state_get(
+    store: State<'_, SessionStore>,
+    key: String,
+) -> Result<ChatStateGet, String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    chat_state_rows(&conn, &key)
+}
+
+#[tauri::command(async)]
+pub fn chat_runtime_set(
+    store: State<'_, SessionStore>,
+    session_id: String,
+    state_json: String,
+) -> Result<(), String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    set_chat_runtime(&conn, &session_id, &state_json)
+}
+
+#[tauri::command(async)]
+pub fn chat_runtime_remove(
+    store: State<'_, SessionStore>,
+    session_id: String,
+) -> Result<(), String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    remove_chat_runtime(&conn, &session_id)
+}
+
+#[tauri::command(async)]
+pub fn chat_draft_set(
+    store: State<'_, SessionStore>,
+    key: String,
+    text: String,
+    attachments_json: String,
+) -> Result<(), String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    set_chat_draft(&conn, &key, &text, &attachments_json)
+}
+
+#[tauri::command(async)]
+pub fn chat_draft_remove(
+    store: State<'_, SessionStore>,
+    key: String,
+) -> Result<(), String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    remove_chat_draft(&conn, &key)
+}
+
+fn chat_state_all_rows(
+    conn: &Connection,
+) -> rusqlite::Result<(ChatStateAll, ChatAttachmentSweep)> {
+    conn.execute(
+        "DELETE FROM chat_drafts WHERE saved_at < ?1",
+        params![now_millis() - CHAT_DRAFT_TTL_MS],
+    )?;
+    let mut runtimes = BTreeMap::new();
+    let mut runtime_json = Vec::new();
+    {
+        let mut statement = conn.prepare("SELECT session_id, state_json FROM chat_runtime")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, raw) = row?;
+            runtime_json.push(raw.clone());
+            runtimes.insert(id, raw);
+        }
+    }
+    let mut drafts = BTreeMap::new();
+    let mut draft_json = Vec::new();
+    {
+        let mut statement = conn.prepare("SELECT key, text, attachments_json FROM chat_drafts")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ChatDraftRow {
+                    text: row.get(1)?,
+                    attachments_json: row.get(2)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (key, draft) = row?;
+            draft_json.push(draft.attachments_json.clone());
+            drafts.insert(key, draft);
+        }
+    }
+    let mut sweep = ChatAttachmentSweep {
+        draft_keys: drafts.keys().cloned().collect(),
+        runtime_keys: runtimes.keys().cloned().collect(),
+        draft_json,
+        runtime_json,
+        ..ChatAttachmentSweep::default()
+    };
+    let mut statement = conn.prepare("SELECT id FROM sessions")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    for row in rows {
+        sweep.session_ids.insert(row?);
+    }
+    Ok((ChatStateAll { runtimes, drafts }, sweep))
+}
+
+fn chat_state_rows(conn: &Connection, key: &str) -> Result<ChatStateGet, String> {
+    validate_chat_key(key, "chat key")?;
+    let runtime = conn
+        .query_row(
+            "SELECT state_json FROM chat_runtime WHERE session_id = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let draft = conn
+        .query_row(
+            "SELECT text, attachments_json FROM chat_drafts WHERE key = ?1",
+            params![key],
+            |row| {
+                Ok(ChatDraftRow {
+                    text: row.get(0)?,
+                    attachments_json: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(ChatStateGet { runtime, draft })
+}
+
+fn set_chat_runtime(conn: &Connection, session_id: &str, state_json: &str) -> Result<(), String> {
+    validate_chat_key(session_id, "chat key")?;
+    if state_json.len() > CHAT_STATE_MAX_BYTES {
+        return Err(format!(
+            "Chat runtime state is too large (maximum {} MB).",
+            CHAT_STATE_MAX_BYTES / 1024 / 1024
+        ));
+    }
+    conn.execute(
+        "INSERT INTO chat_runtime (session_id, state_json, saved_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(session_id) DO UPDATE SET
+           state_json = excluded.state_json,
+           saved_at = excluded.saved_at",
+        params![session_id, state_json, now_millis()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn remove_chat_runtime(conn: &Connection, session_id: &str) -> Result<(), String> {
+    validate_chat_key(session_id, "chat key")?;
+    conn.execute(
+        "DELETE FROM chat_runtime WHERE session_id = ?1",
+        params![session_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn set_chat_draft(
+    conn: &Connection,
+    key: &str,
+    text: &str,
+    attachments_json: &str,
+) -> Result<(), String> {
+    validate_chat_key(key, "chat key")?;
+    if text.len() > CHAT_DRAFT_TEXT_MAX_BYTES {
+        return Err(format!(
+            "Chat draft text is too large (maximum {} MB).",
+            CHAT_DRAFT_TEXT_MAX_BYTES / 1024 / 1024
+        ));
+    }
+    if attachments_json.len() > CHAT_DRAFT_ATTACHMENTS_MAX_BYTES {
+        return Err(format!(
+            "Chat draft attachments are too large (maximum {} MB).",
+            CHAT_DRAFT_ATTACHMENTS_MAX_BYTES / 1024 / 1024
+        ));
+    }
+    conn.execute(
+        "INSERT INTO chat_drafts (key, text, attachments_json, saved_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(key) DO UPDATE SET
+           text = excluded.text,
+           attachments_json = excluded.attachments_json,
+           saved_at = excluded.saved_at",
+        params![key, text, attachments_json, now_millis()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn remove_chat_draft(conn: &Connection, key: &str) -> Result<(), String> {
+    validate_chat_key(key, "chat key")?;
+    conn.execute("DELETE FROM chat_drafts WHERE key = ?1", params![key])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn sweep_removes_chat_attachment_folder(
+    folder_name: &str,
+    age: Duration,
+    session_ids: &HashSet<String>,
+    draft_keys: &HashSet<String>,
+    runtime_keys: &HashSet<String>,
+    draft_json: &[String],
+    runtime_json: &[String],
+) -> bool {
+    if age <= CHAT_ATTACHMENT_TTL {
+        return false;
+    }
+    let Some(key) = chat_key_from_folder_name(folder_name) else {
+        return false;
+    };
+    if session_ids.contains(&key) || draft_keys.contains(&key) || runtime_keys.contains(&key) {
+        return false;
+    }
+    if draft_json.iter().any(|text| text.contains(folder_name))
+        || runtime_json.iter().any(|text| text.contains(folder_name))
+    {
+        return false;
+    }
+    true
+}
+
+fn sweep_chat_attachments(root: &Path, sweep: &ChatAttachmentSweep) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        let age = now.duration_since(modified).unwrap_or_default();
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if sweep_removes_chat_attachment_folder(
+            &name,
+            age,
+            &sweep.session_ids,
+            &sweep.draft_keys,
+            &sweep.runtime_keys,
+            &sweep.draft_json,
+            &sweep.runtime_json,
+        ) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -1026,6 +1338,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
            provider_session_id TEXT NOT NULL,
            context_used INTEGER,
            context_window INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS chat_runtime (
+           session_id TEXT PRIMARY KEY,
+           state_json TEXT NOT NULL,
+           saved_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS chat_drafts (
+           key TEXT PRIMARY KEY,
+           text TEXT NOT NULL,
+           attachments_json TEXT NOT NULL DEFAULT '[]',
+           saved_at INTEGER NOT NULL
          );
          CREATE TRIGGER IF NOT EXISTS clear_worktree_resume
          AFTER UPDATE OF worktree_removed, harness, provider_account_id ON sessions
@@ -2213,6 +2536,11 @@ fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
         "DELETE FROM orchestration_workers WHERE session_id = ?1 OR lead_id = ?1",
         [session_id],
     )?;
+    tx.execute(
+        "DELETE FROM chat_runtime WHERE session_id = ?1",
+        [session_id],
+    )?;
+    tx.execute("DELETE FROM chat_drafts WHERE key = ?1", [session_id])?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
     tx.commit()
 }
@@ -2414,6 +2742,62 @@ pub(crate) fn validate_id(value: &str, label: &str) -> Result<(), String> {
         return Err(format!("Invalid {label} id"));
     }
     Ok(())
+}
+
+pub(crate) fn validate_chat_key(value: &str, label: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 200
+        || !value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'~' | b'.')
+        })
+    {
+        return Err(format!("Invalid {label}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn chat_attachment_folder_name(key: &str) -> String {
+    let mut folder = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            folder.push(byte as char);
+        } else {
+            folder.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    folder
+}
+
+fn chat_key_from_folder_name(folder: &str) -> Option<String> {
+    let bytes = folder.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let high = hex_digit(bytes[index + 1])?;
+            let low = hex_digit(bytes[index + 2])?;
+            decoded.push(high * 16 + low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let key = String::from_utf8(decoded).ok()?;
+    validate_chat_key(&key, "chat key").ok()?;
+    (chat_attachment_folder_name(&key) == folder).then_some(key)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 pub(crate) fn now_millis() -> i64 {
@@ -3244,6 +3628,319 @@ mod tests {
         delete_session(&conn, "s1").unwrap();
         assert!(get_session(&conn, "s1").unwrap().is_none());
         assert!(list_by_project(&conn, "/tmp/a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn chat_state_round_trips_runtime_and_draft() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        set_chat_runtime(&conn, "s1", r#"{"sessionId":"s1"}"#).unwrap();
+        set_chat_draft(&conn, "host-chat:abc", "hello", r#"[{"path":"/tmp/a.png"}]"#).unwrap();
+
+        let row = chat_state_rows(&conn, "host-chat:abc").unwrap();
+        assert_eq!(row.runtime, None);
+        assert_eq!(
+            row.draft,
+            Some(ChatDraftRow {
+                text: "hello".into(),
+                attachments_json: r#"[{"path":"/tmp/a.png"}]"#.into(),
+            })
+        );
+        let row = chat_state_rows(&conn, "s1").unwrap();
+        assert_eq!(row.runtime.as_deref(), Some(r#"{"sessionId":"s1"}"#));
+        let (all, _) = chat_state_all_rows(&conn).unwrap();
+        assert_eq!(
+            all.runtimes.get("s1").map(String::as_str),
+            Some(r#"{"sessionId":"s1"}"#)
+        );
+        assert_eq!(
+            all.drafts.get("host-chat:abc").map(|row| row.text.as_str()),
+            Some("hello")
+        );
+
+        set_chat_runtime(&conn, "s1", "second").unwrap();
+        set_chat_draft(&conn, "host-chat:abc", "second", "[]").unwrap();
+        assert_eq!(
+            chat_state_rows(&conn, "s1").unwrap().runtime.as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            chat_state_rows(&conn, "host-chat:abc")
+                .unwrap()
+                .draft
+                .unwrap()
+                .text,
+            "second"
+        );
+
+        remove_chat_runtime(&conn, "s1").unwrap();
+        remove_chat_draft(&conn, "host-chat:abc").unwrap();
+        assert_eq!(
+            chat_state_rows(&conn, "s1").unwrap(),
+            ChatStateGet {
+                runtime: None,
+                draft: None,
+            }
+        );
+        assert_eq!(
+            chat_state_rows(&conn, "host-chat:abc").unwrap(),
+            ChatStateGet {
+                runtime: None,
+                draft: None,
+            }
+        );
+        remove_chat_runtime(&conn, "s1").unwrap();
+        remove_chat_draft(&conn, "host-chat:abc").unwrap();
+    }
+
+    #[test]
+    fn chat_keys_are_checked_by_every_command() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(crate::fs::CHAT_ATTACHMENTS_DIR);
+        for key in ["host-chat:abc", "~x.y"] {
+            chat_state_rows(&conn, key).unwrap();
+            set_chat_runtime(&conn, key, "{}").unwrap();
+            remove_chat_runtime(&conn, key).unwrap();
+            set_chat_draft(&conn, key, "text", "[]").unwrap();
+            remove_chat_draft(&conn, key).unwrap();
+            crate::fs::chat_attachment_store_in(&root, key, "x.png", "aGVsbG8=").unwrap();
+        }
+        let too_long = "a".repeat(201);
+        for key in ["", too_long.as_str(), "a b", "a/b", "..%2F", "é"] {
+            assert!(chat_state_rows(&conn, key).is_err(), "{key}");
+            assert!(set_chat_runtime(&conn, key, "{}").is_err(), "{key}");
+            assert!(remove_chat_runtime(&conn, key).is_err(), "{key}");
+            assert!(set_chat_draft(&conn, key, "text", "[]").is_err(), "{key}");
+            assert!(remove_chat_draft(&conn, key).is_err(), "{key}");
+            assert!(
+                crate::fs::chat_attachment_store_in(&root, key, "x.png", "aGVsbG8=").is_err(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_state_size_limits_are_rejected() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        let error = set_chat_runtime(&conn, "s1", &"x".repeat(CHAT_STATE_MAX_BYTES + 1)).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        let error = set_chat_draft(
+            &conn,
+            "s1",
+            &"x".repeat(CHAT_DRAFT_TEXT_MAX_BYTES + 1),
+            "[]",
+        )
+        .unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        let error = set_chat_draft(
+            &conn,
+            "s1",
+            "text",
+            &"x".repeat(CHAT_DRAFT_ATTACHMENTS_MAX_BYTES + 1),
+        )
+        .unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        assert_eq!(
+            chat_state_rows(&conn, "s1").unwrap(),
+            ChatStateGet {
+                runtime: None,
+                draft: None,
+            }
+        );
+    }
+
+    #[test]
+    fn chat_state_all_drops_drafts_older_than_30_days() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        set_chat_draft(&conn, "stale", "old", "[]").unwrap();
+        set_chat_draft(&conn, "fresh", "new", "[]").unwrap();
+        conn.execute(
+            "UPDATE chat_drafts SET saved_at = ?1 WHERE key = 'stale'",
+            params![now_millis() - CHAT_DRAFT_TTL_MS - 1],
+        )
+        .unwrap();
+
+        let (all, _) = chat_state_all_rows(&conn).unwrap();
+        assert!(!all.drafts.contains_key("stale"));
+        assert_eq!(all.drafts.get("fresh").map(|row| row.text.as_str()), Some("new"));
+        let stale: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM chat_drafts WHERE key = 'stale'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 0);
+    }
+
+    #[test]
+    fn deleting_a_chat_removes_its_runtime_and_draft_rows() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
+        upsert_session(&conn, &sample("s2", "/tmp/a", "Second")).unwrap();
+        set_chat_runtime(&conn, "s1", "r1").unwrap();
+        set_chat_runtime(&conn, "s2", "r2").unwrap();
+        set_chat_draft(&conn, "s1", "d1", "[]").unwrap();
+        set_chat_draft(&conn, "s2", "d2", "[]").unwrap();
+
+        delete_session(&conn, "s1").unwrap();
+        assert_eq!(
+            chat_state_rows(&conn, "s1").unwrap(),
+            ChatStateGet {
+                runtime: None,
+                draft: None,
+            }
+        );
+        let other = chat_state_rows(&conn, "s2").unwrap();
+        assert_eq!(other.runtime.as_deref(), Some("r2"));
+        assert_eq!(other.draft.unwrap().text, "d2");
+    }
+
+    #[test]
+    fn chat_draft_remove_leaves_its_attachment_files_alone() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(crate::fs::CHAT_ATTACHMENTS_DIR);
+        let path =
+            crate::fs::chat_attachment_store_in(&root, "host-chat:abc", "shot.png", "aGVsbG8=")
+                .unwrap();
+        let attachments = format!(
+            r#"[{{"path":{}}}]"#,
+            serde_json::to_string(&path).unwrap()
+        );
+        set_chat_draft(&conn, "host-chat:abc", "see", &attachments).unwrap();
+        remove_chat_draft(&conn, "host-chat:abc").unwrap();
+        assert!(chat_state_rows(&conn, "host-chat:abc").unwrap().draft.is_none());
+        assert!(Path::new(&path).is_file());
+    }
+
+    fn sweep_decision(folder: &str, age: Duration) -> bool {
+        sweep_removes_chat_attachment_folder(
+            folder,
+            age,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &[],
+            &[],
+        )
+    }
+
+    #[test]
+    fn chat_sweep_removes_old_unowned_unmentioned_folders() {
+        let old = Duration::from_secs(30 * 24 * 60 * 60 + 1);
+        assert!(sweep_decision("host-chat%3Aabc", old));
+    }
+
+    #[test]
+    fn chat_sweep_keeps_folders_less_than_30_days_old() {
+        assert!(!sweep_decision(
+            "host-chat%3Aabc",
+            Duration::from_secs(30 * 24 * 60 * 60)
+        ));
+    }
+
+    #[test]
+    fn chat_sweep_keeps_folders_with_a_session_row() {
+        let key = "host-chat:abc".to_string();
+        let sessions = HashSet::from([key]);
+        assert!(!sweep_removes_chat_attachment_folder(
+            "host-chat%3Aabc",
+            Duration::from_secs(31 * 24 * 60 * 60),
+            &sessions,
+            &HashSet::new(),
+            &HashSet::new(),
+            &[],
+            &[],
+        ));
+    }
+
+    #[test]
+    fn chat_sweep_keeps_folders_with_a_draft_row() {
+        let key = "host-chat:abc".to_string();
+        let drafts = HashSet::from([key]);
+        assert!(!sweep_removes_chat_attachment_folder(
+            "host-chat%3Aabc",
+            Duration::from_secs(31 * 24 * 60 * 60),
+            &HashSet::new(),
+            &drafts,
+            &HashSet::new(),
+            &[],
+            &[],
+        ));
+    }
+
+    #[test]
+    fn chat_sweep_keeps_folders_with_a_runtime_row() {
+        let key = "host-chat:abc".to_string();
+        let runtimes = HashSet::from([key]);
+        assert!(!sweep_removes_chat_attachment_folder(
+            "host-chat%3Aabc",
+            Duration::from_secs(31 * 24 * 60 * 60),
+            &HashSet::new(),
+            &HashSet::new(),
+            &runtimes,
+            &[],
+            &[],
+        ));
+    }
+
+    #[test]
+    fn chat_sweep_keeps_folders_mentioned_in_a_draft() {
+        let attachments = vec![
+            r#"{"path":"/data/chat-attachments/host-chat%3Aabc/shot.png"}"#.to_string(),
+        ];
+        assert!(!sweep_removes_chat_attachment_folder(
+            "host-chat%3Aabc",
+            Duration::from_secs(31 * 24 * 60 * 60),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &attachments,
+            &[],
+        ));
+    }
+
+    #[test]
+    fn chat_sweep_keeps_folders_mentioned_in_a_runtime() {
+        let runtime = vec![
+            r#"{"attachment":"/data/chat-attachments/host-chat%3Aabc/shot.png"}"#.to_string(),
+        ];
+        assert!(!sweep_removes_chat_attachment_folder(
+            "host-chat%3Aabc",
+            Duration::from_secs(31 * 24 * 60 * 60),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &[],
+            &runtime,
+        ));
+    }
+
+    #[test]
+    fn chat_sweep_removes_old_folders_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(crate::fs::CHAT_ATTACHMENTS_DIR);
+        let old = root.join("old-chat");
+        let fresh = root.join("fresh-chat");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(old.join("shot.png"), b"x").unwrap();
+        let stale = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+
+        sweep_chat_attachments(&root, &ChatAttachmentSweep::default());
+        assert!(!old.exists());
+        assert!(fresh.exists());
     }
 
     #[test]

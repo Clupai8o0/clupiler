@@ -93,6 +93,27 @@ describe("runSmokeScript", () => {
     expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
   });
 
+  it("writes the result before ending with kill instead of smoke_exit", async () => {
+    session.setItem(SMOKE_SEEDED_KEY, "1");
+    await runSmokeScript(
+      {
+        launchedAtMs: 1,
+        script: { name: "q", steps: [{ do: "quit", kill: true }] },
+      },
+      deps(),
+    );
+    const commands = invoke.mock.calls.map(([command]) => command);
+    expect(commands.indexOf("smoke_write")).toBeGreaterThanOrEqual(0);
+    expect(commands.indexOf("smoke_kill")).toBeGreaterThan(
+      commands.indexOf("smoke_write"),
+    );
+    expect(commands).not.toContain("smoke_exit");
+    const payload = invoke.mock.calls.find(
+      ([command]) => command === "smoke_write",
+    )?.[1]?.contents as string;
+    expect(JSON.parse(payload).ok).toBe(true);
+  });
+
   it("fails the run when the quit save fails", async () => {
     session.setItem(SMOKE_SEEDED_KEY, "1");
     await runSmokeScript(

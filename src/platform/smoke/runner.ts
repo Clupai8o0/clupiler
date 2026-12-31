@@ -106,9 +106,14 @@ async function finishSmokeRun(
   invoke: StepInvoke,
   exitCode: number,
   body: string,
+  kill = false,
 ): Promise<void> {
   await invoke("smoke_write", { name: "result.json", contents: body });
-  await invoke("smoke_exit", { code: exitCode });
+  if (kill) {
+    await invoke("smoke_kill");
+  } else {
+    await invoke("smoke_exit", { code: exitCode });
+  }
 }
 
 async function failBeforeSteps(
@@ -277,6 +282,7 @@ export async function runSmokeScript(
         deps.invoke,
         0,
         serializeSmokeResult(tracker.result),
+        step.do === "quit" && step.kill === true,
       );
       return;
     }

@@ -27,6 +27,7 @@ import {
 } from "./smoke-lib.mjs";
 import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { resolveSmokeExitCode } from "./lib/smokeExit.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -218,7 +219,7 @@ async function main() {
   const host = realAgents ? null : serveHostSteps(outDir, {
     project, executable, appData: smokeDataPaths()[0], mcpSteps: routed.mcpSteps,
   });
-  const exitCode = await new Promise((resolvePromise) => {
+  const outcome = await new Promise((resolvePromise) => {
     // With a temp project the app opens that folder, not the repo.
     const child = spawn(executable, [], {
       env,
@@ -227,29 +228,33 @@ async function main() {
     });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      resolvePromise(124);
+      resolvePromise({ code: 124, signal: null });
     }, killTimeoutMs(timeoutMs));
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      if (signal) resolvePromise(1);
-      else resolvePromise(code ?? 1);
+      resolvePromise({ code, signal });
     });
     child.on("error", () => {
       clearTimeout(timer);
-      resolvePromise(1);
+      resolvePromise({ code: 1, signal: null });
     });
   });
 
   host?.stop();
   const resultPath = join(outDir, "result.json");
-  let summary = `smoke run finished with code ${exitCode}`;
+  let result;
+  let resultLoaded = false;
   try {
-    const result = mergeMcpResults(JSON.parse(await readFile(resultPath, "utf8")), routed.mcpSteps, host?.marks);
+    result = mergeMcpResults(JSON.parse(await readFile(resultPath, "utf8")), routed.mcpSteps, host?.marks);
     await writeFile(resultPath, JSON.stringify(result, null, 2));
-    summary = summarizeResult(result);
+    resultLoaded = true;
   } catch {
-    summary += ` (no result at ${resultPath})`;
+    result = undefined;
   }
+  const exitCode = resolveSmokeExitCode({ script, ...outcome, result });
+  const summary = resultLoaded
+    ? summarizeResult(result)
+    : `smoke run finished with code ${exitCode} (no result at ${resultPath})`;
   console.log(summary);
   process.exit(exitCode);
 }

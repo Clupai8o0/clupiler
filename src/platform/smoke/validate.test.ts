@@ -149,6 +149,25 @@ it("accepts quit with save and rejects a non-boolean save", () => {
   ).toThrow(/save must be a boolean/);
 });
 
+it("accepts quit with kill and rejects kill with save", () => {
+  const base = { name: "q", timeoutMs: 1000 };
+  expect(
+    parseSmokeScript({ ...base, steps: [{ do: "quit", kill: true }] }).steps[0],
+  ).toEqual({ do: "quit", kill: true });
+  expect(
+    parseSmokeScript({ ...base, steps: [{ do: "quit", kill: false }] }).steps[0],
+  ).toEqual({ do: "quit" });
+  expect(() =>
+    parseSmokeScript({ ...base, steps: [{ do: "quit", kill: "yes" }] }),
+  ).toThrow(/kill must be a boolean/);
+  expect(() =>
+    parseSmokeScript({
+      ...base,
+      steps: [{ do: "quit", save: true, kill: true }],
+    }),
+  ).toThrow(/both save and kill/);
+});
+
 it("reads text, in, selector and gone targets", () => {
   const base = { name: "t", timeoutMs: 1000 };
   const steps = parseSmokeScript({

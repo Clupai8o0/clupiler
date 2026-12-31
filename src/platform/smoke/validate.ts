@@ -493,11 +493,20 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         ms: record.ms,
       };
     }
-    case "quit":
+    case "quit": {
       if (record.save !== undefined && typeof record.save !== "boolean") {
         throw new Error(`step ${index}: save must be a boolean`);
       }
-      return record.save ? { do: "quit", save: true } : { do: "quit" };
+      if (record.kill !== undefined && typeof record.kill !== "boolean") {
+        throw new Error(`step ${index}: kill must be a boolean`);
+      }
+      if (record.save === true && record.kill === true) {
+        throw new Error(`step ${index}: quit cannot have both save and kill`);
+      }
+      if (record.save) return { do: "quit", save: true };
+      if (record.kill) return { do: "quit", kill: true };
+      return { do: "quit" };
+    }
     case "reload":
       return { do: "reload" };
     default:
