@@ -584,6 +584,7 @@ import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
   carriedFollowUps,
+  userPausedWindowQueue,
   dismissHandoffOffer,
   CONTEXT_MARK_KEY,
   freshHandoffIntent,
@@ -817,6 +818,9 @@ import {
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
   disposeRuntime,
+  adoptWindowQueue,
+  directTurnRunning,
+  windowTookOver,
   ensureRuntime,
   loadRuntimeState,
   owningRuntime,
@@ -2150,6 +2154,9 @@ function Workspace({
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
   const queueDispatchingRef = useRef(new Set<string>());
+  // Chats whose worktree is being merged back: no queued follow-up may start
+  // a turn in a folder that is about to go.
+  const mergingBack = useRef(new Set<string>());
   const repairedIdleQueues = useRef(new Set<string>());
   // Chats whose Continue after a quit was refused: their follow-ups stop
   // waiting for it.
@@ -3918,7 +3925,8 @@ function Workspace({
   const queuePausedByUser = useCallback((session: Session) => {
     if (moveHolds.current.has(session.id)) return false;
     const runtime = runtimeFor(session.id);
-    if (!runtime) return session.queueStatus === "paused";
+    // The window's queue: a usage limit's pause is not the user's.
+    if (!runtime) return userPausedWindowQueue(session);
     // A refused steer has a hold of its own, which no move lets go.
     return runtime
       .snapshot()
@@ -8981,13 +8989,18 @@ function Workspace({
       // Local Codex chats: the session runtime decides whether this starts a
       // turn now, waits in the queue, or steers the running turn. It calls
       // back into this function with `runtimeTurn` when the turn starts.
+      // Not while a turn the window started itself still runs (the first
+      // after a switch of agent): a runtime made now would start a second
+      // turn over it, so the follow-up waits in the window's queue.
       if (
         !options?.runtimeTurn &&
         !isMonoSession(sessionId) &&
         !pendingComposerSwitch(current) &&
-        usesSessionRuntime(current, !!remoteProjectFor(current.cwd))
+        usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
+        !directTurnRunning(current)
       ) {
-        const runtime = ensureRuntime(current, runtimeHooks);
+        // A queue the window kept comes along and follows this message.
+        const runtime = adoptWindowQueue(current, runtimeHooks, false);
         const id = options?.appRequestId ?? crypto.randomUUID();
         runtimeSubmitOptions.current.set(id, options ?? {});
         runtimeStartAccepted.current.delete(id);
@@ -9028,6 +9041,11 @@ function Workspace({
         );
         dismissNoticesForContinuedSession(sessionId);
         return true;
+      }
+      // The window runs this one itself: what a runtime saved for the chat
+      // earlier must not come back over the window's queue after a restart.
+      if (!options?.runtimeTurn) {
+        windowTookOver(sessionId);
       }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
@@ -10749,11 +10767,13 @@ function Workspace({
         const chat = sessionsRef.current.find((s) => s.id === sessionId);
         // A handoff to the other account dropped the runtime and left its
         // queue on the chat, paused (`takeOverMovedQueue`). A new runtime
-        // takes the queue over, so it alone sends it.
+        // takes the queue over, so it alone sends it. It takes it as the
+        // window left it: a follow-up queued during the continue goes on, a
+        // row being edited or held for another chat waits.
         const runtime =
           runtimeFor(sessionId) ??
           (moved && chat?.queuedMessages?.length && runtimeEligible(chat)
-            ? ensureRuntime(chat, runtimeHooks)
+            ? adoptWindowQueue(chat, runtimeHooks, !mergingBack.current.has(sessionId))
             : undefined);
         moveHolds.current.delete(sessionId);
         runtime?.dispatch({ type: "queue.release", owner: "failure" });
@@ -10911,6 +10931,92 @@ function Workspace({
     [],
   );
 
+  const mergeBackNow = useCallback(
+    async (
+      sessionId: string,
+      session: Session,
+      worktreeCwd: string,
+      mergeTarget: string,
+      tidy?: boolean,
+    ): Promise<MergeResult> => {
+      // This chat's own provider process still runs in the worktree; stop it
+      // so the merge can remove the folder. The next message starts it again
+      // in the project folder.
+      const hadRuntime = !!runtimeFor(sessionId);
+      await disposeRuntime(sessionId, false);
+      // The dropped runtime can no longer clear its own send marker, and one
+      // left behind would read as a turn the window still runs. A send the
+      // window made itself clears its own.
+      if (hadRuntime) {
+        updateSessionState(sessionsRef, setSessions, (prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
+              ? { ...entry, sendingQueuedMessageId: undefined }
+              : entry,
+          ),
+        );
+      }
+      await Promise.all(
+        sessionChildHarnesses(session).map((harness) =>
+          stopHarnessSession(harness, sessionId).catch(() => undefined),
+        ),
+      );
+      const merge = tidy ? mergeForTidy : mergeWorktreeBack;
+      const result = await merge(
+        session.cwd,
+        worktreeCwd,
+        mergeTarget,
+        sessionDisplayTitle(session.title, session.harness),
+        sessionId,
+      );
+      if (result.status === "blocked" && result.reason) {
+        const ids = blockingChatIds(result.reason);
+        return {
+          ...result,
+          askChats: ids.length ? getChatsToAsk(ids) : undefined,
+          reason: nameBlockingChats(result.reason, (id) => {
+            const other = sessionsRef.current.find((entry) => entry.id === id);
+            return other && sessionDisplayTitle(other.title, other.harness);
+          }),
+        };
+      }
+      if (result.status === "merged" || result.status === "nothing") {
+        // The merge row unmounts with the worktree, so say it in the chat.
+        const branch = session.branch ?? "the branch";
+        const done =
+          result.status === "merged"
+            ? `Merged ${branch} into ${mergeTarget}.`
+            : `Nothing to merge from ${branch}.`;
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: result.removed
+            ? `${done} Worktree removed; this chat now works in the project folder.`
+            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
+        });
+        flushHarnessEvents();
+      }
+      if (result.removed) {
+        const target = mergeTarget;
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  worktreeCwd: undefined,
+                  branch: target,
+                  workspaceMode: "current",
+                  mergeTarget: undefined,
+                  codeRewind: undefined,
+                }
+              : entry,
+          ),
+        );
+      }
+      return result;
+    },
+    [enqueueHarnessEvent, flushHarnessEvents, getChatsToAsk],
+  );
+
   const onMergeBack = useCallback(
     async (
       sessionId: string,
@@ -10939,69 +11045,29 @@ function Workspace({
       }
       if (session.busy) throw new Error("Wait for the turn to end first.");
       await flushSessionCheckpoint(sessionId);
-      // This chat's own provider process still runs in the worktree; stop it
-      // so the merge can remove the folder. The next message starts it again
-      // in the project folder.
-      await disposeRuntime(sessionId, false);
-      await Promise.all(
-        sessionChildHarnesses(session).map((harness) =>
-          stopHarnessSession(harness, sessionId).catch(() => undefined),
-        ),
-      );
-      const merge = options?.tidy ? mergeForTidy : mergeWorktreeBack;
-      const result = await merge(
-        session.cwd,
-        session.worktreeCwd,
-        session.mergeTarget,
-        sessionDisplayTitle(session.title, session.harness),
-        sessionId,
-      );
-      if (result.status === "blocked" && result.reason) {
-        const ids = blockingChatIds(result.reason);
-        return {
-          ...result,
-          askChats: ids.length ? getChatsToAsk(ids) : undefined,
-          reason: nameBlockingChats(result.reason, (id) => {
-            const other = sessionsRef.current.find((entry) => entry.id === id);
-            return other && sessionDisplayTitle(other.title, other.harness);
-          }),
-        };
-      }
-      if (result.status === "merged" || result.status === "nothing") {
-        // The merge row unmounts with the worktree, so say it in the chat.
-        const branch = session.branch ?? "the branch";
-        const done =
-          result.status === "merged"
-            ? `Merged ${branch} into ${session.mergeTarget}.`
-            : `Nothing to merge from ${branch}.`;
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: result.removed
-            ? `${done} Worktree removed; this chat now works in the project folder.`
-            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
-        });
-        flushHarnessEvents();
-      }
-      if (result.removed) {
-        const target = session.mergeTarget;
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? {
-                  ...entry,
-                  worktreeCwd: undefined,
-                  branch: target,
-                  workspaceMode: "current",
-                  mergeTarget: undefined,
-                  codeRewind: undefined,
-                }
-              : entry,
-          ),
+      // Until the merge is over nothing starts from this chat's queue: a
+      // follow-up would run in the folder being merged.
+      mergingBack.current.add(sessionId);
+      try {
+        return await mergeBackNow(
+          sessionId,
+          session,
+          session.worktreeCwd,
+          session.mergeTarget,
+          options?.tidy,
         );
+      } finally {
+        mergingBack.current.delete(sessionId);
+        // A runtime a queue button made meanwhile was not released, and the
+        // drain skipped this chat: both go on now. A queue that was held
+        // before the merge (a restart waiting for Continue) stays held.
+        if (session.queueStatus === "active") {
+          runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "quit" });
+        }
+        setQueueDispatchVersion((value) => value + 1);
       }
-      return result;
     },
-    [enqueueHarnessEvent, flushHarnessEvents, getChatsToAsk],
+    [mergeBackNow],
   );
 
   const onAskAgentToFixMerge = useCallback(
@@ -12068,6 +12134,35 @@ function Workspace({
         );
         continue;
       }
+      // A turn the window started itself (the first after a switch of agent)
+      // left follow-ups here. The chat's runtime takes them now and sends
+      // them; sending the head from here too would run it twice.
+      // Nothing starts by itself in a folder that is being merged back.
+      if (mergingBack.current.has(session.id)) continue;
+      if (
+        runtimeEligible(session) &&
+        !runtimeFor(session.id) &&
+        canDispatchQueuedHead(session)
+      ) {
+        const id = session.id;
+        // After this commit's later effects: a turn that stopped to ask for
+        // more effort is sent on first, and the follow-ups go behind it.
+        timers.push(
+          window.setTimeout(() => {
+            const latest = sessionsRef.current.find((entry) => entry.id === id);
+            if (
+              latest &&
+              runtimeEligible(latest) &&
+              !runtimeFor(id) &&
+              !mergingBack.current.has(id) &&
+              canDispatchQueuedHead(latest)
+            ) {
+              adoptWindowQueue(latest, runtimeHooks);
+            }
+          }, 0),
+        );
+        continue;
+      }
       if (
         !next ||
         !(
@@ -12224,8 +12319,11 @@ function Workspace({
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
-      if (!session || !runtimeEligible(session)) return undefined;
-      return ensureRuntime(session, runtimeHooks);
+      // A direct turn's follow-ups stay in the window's queue until it ends.
+      if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
+      // During a merge back the queue's buttons still work on the real
+      // queue; it is released once the merge is over.
+      return adoptWindowQueue(session, runtimeHooks, !mergingBack.current.has(sessionId));
     },
     [runtimeHooks],
   );
@@ -12557,6 +12655,9 @@ function Workspace({
           );
           return true;
         }
+        // A queue the window kept is taken over while the limit still
+        // shows, so its pause is the limit's and goes when the turn starts.
+        queueRuntime(sessionId);
         onUsageLimitDismiss(sessionId);
         if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
           continuation: true,
@@ -12575,7 +12676,7 @@ function Workspace({
           ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
       return false;
     },
-    [armedResumes, submitSession, onUsageLimitDismiss],
+    [armedResumes, submitSession, onUsageLimitDismiss, queueRuntime],
   );
 
   mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
@@ -12870,7 +12971,9 @@ function Workspace({
         const known = chatRuntime(sessionId, current)?.snapshot();
         const carried = carriedFollowUps(
           current,
-          known ? userPausedHolds(known.holds) : target?.queuePaused,
+          // What was remembered before the continuation's own Stop wins:
+          // a runtime made since then took that Stop's pause as the user's.
+          target?.queuePaused ?? (known ? userPausedHolds(known.holds) : undefined),
           known?.holds,
         );
         // One list for the brief and for clearing the old queue.
@@ -14084,6 +14187,11 @@ function Workspace({
         const refused = () => {
           continueRefused.current.add(id);
           setQueueDispatchVersion((value) => value + 1);
+          // On the runtime the follow-ups wait behind a restart's hold.
+          const runtime = runtimeFor(id);
+          if (runtime && runtime.snapshot().phase !== "interrupted") {
+            runtime.dispatch({ type: "queue.release", owner: "quit" });
+          }
         };
         if (workspaceNavigation.isSwitching(id)) {
           refused();
@@ -14235,11 +14343,12 @@ function Workspace({
   /** End the session's turn: ignore its later output, interrupt the
    * provider, record the checkpoint, and mark the transcript stopped.
    * `kill` also stops the child (the old path); the runtime kills only as
-   * its stop fallback. */
+   * its stop fallback. `killed`: the runtime kills this agent right after
+   * the interrupt, and the checkpoint waits for that kill. */
   // A chat without a runtime: its cancellation still under way, by session.
   const localCancels = useRef(new Map<string, Promise<void>>());
   const cancelLocalTurn = useCallback(
-    (sessionId: string, kill: boolean) => {
+    (sessionId: string, kill: boolean, killed?: Promise<void>) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
@@ -14254,7 +14363,7 @@ function Workspace({
       );
       const checkpointFinished = session
         ? finishSessionTurn(sessionId, sessionWorkCwd(session), {
-            after: cancelling.catch(() => undefined),
+            after: (killed ?? cancelling).catch(() => undefined),
           })
         : Promise.resolve();
       void cancelling.catch(console.error);
@@ -14278,9 +14387,16 @@ function Workspace({
           if (chatRuntime(sessionId, s)) {
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
-          return ready.queuedMessages?.length
-            ? { ...ready, queueStatus: "paused", queueStopped: true }
-            : ready;
+          if (!ready.queuedMessages?.length) {
+            return ready;
+          }
+          // The user's Stop outlasts a limit that already shows: a switch of
+          // account must not send what this Stop paused. The app's own stop
+          // for a move is not the user's.
+          const held: Session = { ...ready, queueStatus: "paused", queueStopped: true };
+          return ready.usageLimit && !movingChats.current.has(sessionId)
+            ? { ...held, usageLimit: { ...ready.usageLimit, queueWasPaused: true } }
+            : held;
         }),
       );
       if (session) {
@@ -14303,7 +14419,9 @@ function Workspace({
         }
       };
       settled.then(forget, forget);
-      return done;
+      // The runtime sends its kill once the interrupt has answered, so that
+      // answer cannot wait for the checkpoint, which waits for the kill.
+      return killed ? cancelling : done;
     },
     [flushHarnessEvents],
   );
@@ -14582,7 +14700,7 @@ function Workspace({
           const queuePaused = chatRuntime(sessionId, s)
             ? undefined
             : (pendingContinue.current.get(sessionId)?.queuePaused ??
-              s.queueStatus === "paused");
+              userPausedWindowQueue(s));
           const paused = queuePaused !== undefined ? { queuePaused } : {};
           // A stop is already under way: only the latest pick goes ahead.
           const waiting = pendingContinue.current.get(sessionId);
@@ -14728,7 +14846,12 @@ function Workspace({
       if (runtime.snapshot().phase !== "interrupted") {
         // No turn was cut off, so the saved follow-ups go on by themselves.
         // (After a cut-off turn they follow the Continue that picks it up.)
-        runtime.dispatch({ type: "queue.release", owner: "quit" });
+        // A turn the window ran itself left no saved state when a quit cut
+        // it off, only its note: its Continue goes first too, and its start
+        // (or its refusal) frees the follow-ups.
+        if (!(canAutoContinue(session) && isLiveHarness(session.harness))) {
+          runtime.dispatch({ type: "queue.release", owner: "quit" });
+        }
         continue;
       }
       // A normal quit already noted the cut-off turn; a crash or kill did not.
@@ -14950,8 +15073,8 @@ function Workspace({
       sessionsRef.current = next;
       setSessions(next);
     },
-    cancelTurn: (sessionId) =>
-      cancelLocalTurn(sessionId, false).then(() => undefined),
+    cancelTurn: (sessionId, killed) =>
+      cancelLocalTurn(sessionId, false, killed).then(() => undefined),
     killTurn: async (sessionId) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       for (const id of session ? sessionChildHarnesses(session) : [])

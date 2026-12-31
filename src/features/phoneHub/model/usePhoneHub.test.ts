@@ -240,6 +240,45 @@ it("routes sends and queue actions to a Grok window once and rechecks its folder
   expect(dispatchQueue).toHaveBeenCalledTimes(5);
 });
 
+it("routes Cursor queue and send commands to its session runtime, not the older window queue", async () => {
+  const cursor: Session = {
+    ...chat, harness: "cursor", busy: true, queueStatus: "active",
+    queuedMessages: [{ id: "q", text: "Later", attachments: [] }],
+  };
+  store.update([cursor]);
+  const startTurn = vi.fn<AppTurnHooks["startTurn"]>(() => new Promise(() => {}));
+  const runtime = ensureRuntime(cursor, () => ({
+    startTurn, cancelTurn: async () => undefined, killTurn: async () => undefined,
+    steerTurn: async () => undefined, respondApproval: () => undefined,
+    respondQuestion: () => undefined, changed: () => undefined,
+  }));
+  await render();
+  await click();
+  const now: HostCommand = { type: "sendQueued", commandId: "now", sessionId: cursor.id, messageId: "q" };
+  const move: HostCommand = { type: "moveQueued", commandId: "move", sessionId: cursor.id, messageId: "q" };
+  const send: HostCommand = { type: "send", commandId: "new", sessionId: cursor.id, text: "Hello" };
+  await act(async () => {
+    deliver({ commands: [move, now, now, send] });
+  });
+  expect(dispatchQueue).not.toHaveBeenCalled();
+  expect(startTurn).toHaveBeenCalledExactlyOnceWith(cursor.id, expect.objectContaining({ id: "q" }), expect.anything());
+  expect(runtime.snapshot().queue.map((m) => m.id)).toEqual(["phone-new"]);
+});
+
+it("sends to an idle Cursor chat whose runtime has not started yet through the window", async () => {
+  // A chat nothing was sent to since the app opened has no runtime. The
+  // window's own send creates it; the phone must not be told to go to the Mac.
+  const cursor: Session = { ...chat, harness: "cursor" };
+  store.update([cursor]);
+  await render();
+  await click();
+  const send: HostCommand = { type: "send", commandId: "new", sessionId: cursor.id, text: "Hello" };
+  await act(async () => {
+    deliver({ commands: [send] });
+  });
+  expect(dispatchQueue).toHaveBeenCalledExactlyOnceWith(cursor, expect.objectContaining({ type: "send" }));
+});
+
 it("archives a published project through the rail once, keeps history off the wire and allows restore", async () => {
   rememberProject(row.cwd);
   await render();

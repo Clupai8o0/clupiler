@@ -296,8 +296,11 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       session.cwd !== current.cwd || session.worktreeCwd !== current.worktreeCwd ||
       session.cwd !== published.cwd || session.worktreeCwd !== published.worktreeCwd ||
       workspace().history.some(row => row.id === id && row.archived)) return undefined;
-    if (usesSessionRuntime(session, false)) return runtimeFor(id);
-    // Other harnesses use the window's composer and queue after the same checks.
+    const owner = runtimeFor(id);
+    if (owner && usesSessionRuntime(session, false)) return owner;
+    // Other harnesses, and a chat whose runtime has not started yet (the
+    // window's own send creates it), use the window's composer and queue
+    // after the same checks.
     const { dispatchQueue } = workspace();
     if (dispatchQueue && !session.pendingSwitch && !session.worktreeRemoved && !runtimeFor(id)) {
       return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };
