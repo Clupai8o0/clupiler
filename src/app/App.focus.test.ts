@@ -411,6 +411,44 @@ it("opens a suggested Mono with an unsent prompt after its existing draft", asyn
   }
 }, 30_000);
 
+it("runs a Mono's messages on its session runtime and shows a follow-up at once", async () => {
+  const chat = newSession("claude", "/mono");
+  chat.workspaceMode = "current";
+  const mono = createMono();
+  saveMonoSessionId(mono.id, chat.id);
+  const props = () => pane.mock.lastCall![0];
+  const session = () => props().sessions.find((s) => s.id === chat.id)!;
+  const runtimes = await import("../features/sessions/runtime/appRuntimes");
+  // The first turn never gets its answer, so the second message has to wait.
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockReturnValue(new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => { void props().onSubmit(chat.id, "first", []); });
+      await vi.waitFor(() => expect(runtimes.runtimeFor(chat.id)?.snapshot().turn?.request.text).toBe("first"));
+      await act(async () => { void props().onSubmit(chat.id, "second", []); });
+      const state = runtimes.runtimeFor(chat.id)!.snapshot();
+      const waiting = [...state.pendingSteers, ...state.queue];
+      expect(waiting).toHaveLength(1);
+      expect(waiting[0]).toMatchObject({ text: "second", blockId: waiting[0].id });
+      const bubbles = session().blocks.filter((block) => block.role === "user");
+      expect(bubbles.map((block) => block.text)).toEqual(["first", "second"]);
+      expect(bubbles[1].id).toBe(waiting[0].id);
+      // Nothing of the window's own queue code took it as well.
+      expect(session().queuedMessages?.filter((row) => row.text === "second").length ?? 0).toBeLessThanOrEqual(1);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "mono" };
+      if (cmd === "session_checkpoint_begin_turn") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
+    // Its turn never ends, so the wait for it is not awaited.
+    void runtimes.disposeRuntime(chat.id, true);
+    removeMono(mono.id);
+  }
+}, 30_000);
+
 it("reveals an open chat in another project from an approval over an app view", async () => {
   const sessions = [newSession("codex", "/tmp/a"), newSession("codex", "/tmp/b")];
   await withWorkspace(sessions, async () => {
