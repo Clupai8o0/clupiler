@@ -75,6 +75,18 @@ export function resumeUsageLimitedSession(session: Session): Session {
 }
 
 /**
+ * The chat goes on with the agent it had already picked when the old one hit
+ * its limit. The old agent cannot answer, so it is not asked for a recap.
+ */
+export function leaveLimitForPickedAgent(session: Session): Session {
+  if (!session.usageLimit || !session.pendingSwitch) return session;
+  return resumeUsageLimitedSession({
+    ...session,
+    pendingSwitch: { ...session.pendingSwitch, skipOutgoingRecap: true },
+  });
+}
+
+/**
  * Point a usage-limited session at another account of its provider. When its
  * native transcript was carried to that account, the same provider session
  * resumes there. Otherwise the next turn starts a new provider thread from a

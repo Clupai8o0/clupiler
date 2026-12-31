@@ -848,6 +848,7 @@ import {
 } from "../features/sessions/runtime/runtimeTypes";
 import {
   USAGE_LIMIT_RESUME_GRACE_MS,
+  leaveLimitForPickedAgent,
   resumeUsageLimitedSession,
   usageLimitResumeDue,
   withUsageLimitAccount,
@@ -14992,7 +14993,7 @@ function Workspace({
     // which its Continue needs.
     const updated =
       goOn && left.length && pending && pending.from !== current.harness
-        ? resumeUsageLimitedSession(taken)
+        ? leaveLimitForPickedAgent(taken)
         : taken;
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.
