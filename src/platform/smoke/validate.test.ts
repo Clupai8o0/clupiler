@@ -2,6 +2,44 @@ import { describe, expect, it } from "vitest";
 import { parseSmokeScript } from "./validate";
 
 describe("parseSmokeScript", () => {
+  it("accepts steps aimed at the second window, and the steps that open and close it", () => {
+    const parse = (step: object) =>
+      parseSmokeScript({ name: "two", steps: [step] }).steps[0];
+    for (const step of [
+      { do: "waitFor", text: "hello", window: "second" },
+      { do: "expect", selector: "#a", window: "second" },
+      { do: "expectNot", text: "x", window: "second" },
+      { do: "click", text: "Send", window: "second" },
+      { do: "type", text: "hi", window: "second" },
+      { do: "press", key: "Enter", window: "second" },
+      {
+        do: "measure",
+        name: "m",
+        text: "done",
+        action: { do: "click", text: "Send" },
+        window: "second",
+      },
+    ]) {
+      expect(parse(step)).toEqual(step);
+    }
+    expect(parse({ do: "openWindow" })).toEqual({ do: "openWindow" });
+    expect(parse({ do: "openWindow", timeout: 20000 })).toEqual({
+      do: "openWindow",
+      timeout: 20000,
+    });
+    expect(parse({ do: "closeWindow" })).toEqual({ do: "closeWindow" });
+    expect(() => parse({ do: "click", text: "Send", window: "third" })).toThrow(/window/);
+    for (const step of [
+      { do: "quit", window: "second" },
+      { do: "reload", window: "second" },
+      { do: "file", path: "a", window: "second" },
+      { do: "snapshot", name: "a", window: "second" },
+      { do: "openWindow", window: "second" },
+    ]) {
+      expect(() => parse(step)).toThrow(/window/);
+    }
+  });
+
   it("accepts a named quit count with an optional retry deadline", () => {
     const step = { do: "quitCount", name: "idle", equals: 0 };
     const parse = (changes: object) =>

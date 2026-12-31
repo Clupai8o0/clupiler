@@ -126,6 +126,139 @@ describe("runSmokeScript", () => {
     expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 1 });
   });
 
+  describe("a second window", () => {
+    const result = () =>
+      JSON.parse(
+        invoke.mock.calls.find(([command, args]) => command === "smoke_write" && args?.name === "result.json")?.[1]
+          ?.contents as string,
+      );
+
+    it("opens it, sends the steps aimed at it there, and keeps the others here", async () => {
+      session.setItem(SMOKE_SEEDED_KEY, "1");
+      const order: string[] = [];
+      const openWindow = vi.fn(async () => {
+        order.push("open");
+      });
+      const closeWindow = vi.fn(async () => {
+        order.push("close");
+      });
+      const relay = vi.fn(async (step: { do: string }) => {
+        order.push(`relay ${step.do}`);
+        return { ok: true, ms: 7, timings: step.do === "measure" ? { sent: 12 } : undefined };
+      });
+      await runSmokeScript(
+        {
+          launchedAtMs: 1,
+          script: {
+            name: "two",
+            steps: [
+              { do: "openWindow", timeout: 20000 },
+              { do: "click", text: "Send", window: "second" },
+              {
+                do: "measure",
+                name: "sent",
+                text: "done",
+                action: { do: "click", text: "Send" },
+                window: "second",
+              },
+              { do: "mark", name: "here" },
+              { do: "closeWindow" },
+              { do: "quit" },
+            ],
+          },
+        },
+        deps({ openWindow, closeWindow, relay }),
+      );
+      expect(order).toEqual(["open", "relay click", "relay measure", "close"]);
+      expect(openWindow).toHaveBeenCalledWith(20000);
+      // The other window gets the step without the field that sent it there.
+      expect(relay).toHaveBeenNthCalledWith(1, { do: "click", text: "Send" });
+      const saved = result();
+      expect(saved.ok).toBe(true);
+      expect(saved.steps.map((step: { do: string; ok: boolean }) => [step.do, step.ok])).toEqual([
+        ["openWindow", true],
+        ["click", true],
+        ["measure", true],
+        ["mark", true],
+        ["closeWindow", true],
+        ["quit", true],
+      ]);
+      expect(saved.steps[1].ms).toBe(7);
+      expect(saved.timings.sent).toBe(12);
+      expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
+    });
+
+    it("fails the run with what the second window answered", async () => {
+      session.setItem(SMOKE_SEEDED_KEY, "1");
+      await runSmokeScript(
+        {
+          launchedAtMs: 1,
+          script: {
+            name: "two",
+            steps: [
+              { do: "openWindow" },
+              { do: "expect", text: "gone", window: "second" },
+              { do: "quit" },
+            ],
+          },
+        },
+        deps({
+          openWindow: async () => undefined,
+          relay: async () => ({ ok: false, ms: 4, error: "not on screen: gone" }),
+        }),
+      );
+      const saved = result();
+      expect(saved.ok).toBe(false);
+      expect(saved.steps.at(-1)).toMatchObject({
+        do: "expect",
+        ok: false,
+        error: "second window: not on screen: gone",
+      });
+      expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 1 });
+    });
+
+    it("fails when the window does not open, a step is aimed at a window never opened, or it does not answer", async () => {
+      const run = async (steps: object[], extra: Partial<SmokeRunnerDeps>) => {
+        invoke.mockClear();
+        session.setItem(SMOKE_SEEDED_KEY, "1");
+        await runSmokeScript({ launchedAtMs: 1, script: { name: "two", steps } }, deps(extra));
+        return result();
+      };
+      const noOpen = await run([{ do: "openWindow" }, { do: "quit" }], {
+        openWindow: async () => {
+          throw new Error("the second window never got ready");
+        },
+      });
+      expect(noOpen.steps.at(-1)).toMatchObject({
+        do: "openWindow",
+        ok: false,
+        error: "the second window never got ready",
+      });
+      const relay = vi.fn(async () => ({ ok: true, ms: 1 }));
+      const never = await run([{ do: "click", text: "Send", window: "second" }, { do: "quit" }], {
+        openWindow: async () => undefined,
+        relay,
+      });
+      expect(never.steps.at(-1)).toMatchObject({ do: "click", ok: false });
+      expect(never.steps.at(-1).error).toMatch(/no second window/);
+      expect(relay).not.toHaveBeenCalled();
+      const silent = await run(
+        [{ do: "openWindow" }, { do: "click", text: "Send", window: "second" }, { do: "quit" }],
+        {
+          openWindow: async () => undefined,
+          relay: async () => {
+            throw new Error("the second window did not answer");
+          },
+        },
+      );
+      expect(silent.steps.at(-1)).toMatchObject({
+        do: "click",
+        ok: false,
+        error: "second window: the second window did not answer",
+      });
+    });
+  });
+
   it("runs steps after the seed flag is set", async () => {
     session.setItem(SMOKE_SEEDED_KEY, "1");
     await runSmokeScript(
