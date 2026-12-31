@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Popover } from "../../../shared/ui/Popover";
-import { Check, ChevronRight } from "../../../shared/ui/icons";
+import { Check, ChevronRight, X } from "../../../shared/ui/icons";
 import { powerTimer } from "../../power/model/powerTimers";
 import type { SessionProgress } from "../model/types";
 import {
@@ -20,10 +20,12 @@ type Props = {
   needsInput?: boolean;
   /** Shows the part of the chat where a goal started. */
   onJump?: (blockId: string) => void;
+  /** Takes the bar away. Offered while nothing runs. */
+  onDismiss?: () => void;
 };
 
 /** The task's goals as video chapters above the chat box. Longer goals get longer pieces. */
-export function ProgressBar({ progress, needsInput = false, onJump }: Props)
+export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }: Props)
 {
   const [, tick] = useReducer((value: number) => value + 1, 0);
   const [shown, setShown] = useState<{ number: number; anchor: HTMLElement } | null>(null);
@@ -112,6 +114,17 @@ export function ProgressBar({ progress, needsInput = false, onJump }: Props)
         <span data-progress-finish className={`ml-auto shrink-0 pl-2 tabular-nums ${text.amber ? tone : ""}`}>
           {text.finish}
         </span>
+        {onDismiss && !running && !needsInput ? (
+          <button
+            type="button"
+            aria-label="Hide progress"
+            title="Hide progress"
+            onClick={onDismiss}
+            className="-mr-1 grid size-4 shrink-0 place-items-center rounded text-content/45 hover:bg-content/10 hover:text-content"
+          >
+            <X className="size-3" strokeWidth={1.75} />
+          </button>
+        ) : null}
       </div>
       {goal && shown ? (
         <Popover

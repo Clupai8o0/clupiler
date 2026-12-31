@@ -9,6 +9,7 @@ import type {
   UsageLimit,
 } from "../../../features/sessions/model/session";
 import { applyChecklistOp, EMPTY_CHECKLIST } from "../../../features/checklist/model/checklist";
+import { applyProgressOp } from "../../../features/progress/model/progress";
 import { applyModelRunOp } from "../../../features/sessions/model/modelRuns";
 import { mergeContextUsage } from "../../../features/sessions/model/contextUsage";
 import { displayPath } from "../../../shared/lib/paths";
@@ -282,6 +283,16 @@ export function applyHarnessEvent(
           "agent",
         ),
       };
+    case "progress.op": {
+      const last = session.blocks[session.blocks.length - 1];
+      return {
+        ...session,
+        progress: applyProgressOp(session.progress, event.op, Date.now(), {
+          running: !!session.busy,
+          ...(last ? { blockId: last.id } : {}),
+        }),
+      };
+    }
     default:
       return session;
   }

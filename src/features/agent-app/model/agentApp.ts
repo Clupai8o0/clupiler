@@ -134,6 +134,11 @@ import {
 import type { ReadyItem } from "../../projectHome/model/types";
 import type { Checklist, ChecklistOp } from "../../checklist/model/types";
 import { sanitizeChecklistOp } from "../../checklist/model/checklist";
+import type { ProgressOp, SessionProgress } from "../../progress/model/types";
+import {
+  goalSpentMs,
+  sanitizeProgressOp,
+} from "../../progress/model/progress";
 import {
   handleAgentMonos,
   habitRuntimeMode,
@@ -294,6 +299,8 @@ export type AgentAppHost = {
   bugs?: BugReportHost;
   /** Slot 13: applies a checklist call to the session's steps; returns them. */
   checklist?(sessionId: string, op: ChecklistOp): Checklist;
+  /** Applies a progress call to the session's goals; returns them. */
+  progress?(sessionId: string, op: ProgressOp): SessionProgress | undefined;
   reportRun?(sessionId: string, op: ModelRunOp): readonly ModelRun[];
 };
 
@@ -448,6 +455,7 @@ const FIELDS = new Map<string, readonly string[]>([
     "checklist",
     ["action", "title", "items", "numbers", "number", "to", "group"],
   ],
+  ["progress", ["action", "goals", "to"]],
   ["runs.report", ["action", "id", "route", "task", "ttlSec"]],
   ["bugs.report", ["title", "happened", "expected", "steps"]],
   ["bugs.list", ["id"]],
@@ -1557,6 +1565,10 @@ async function handleArtifacts(
   return { ...card, saved: true, attached: true };
 }
 
+function progressMinutes(ms: number): number {
+  return Math.round((ms / 60_000) * 10) / 10;
+}
+
 function modelRunOp(input: Record<string, unknown>): ModelRunOp {
   const { action, task, ttlSec } = input;
   if (action !== "start" && action !== "end")
@@ -2013,6 +2025,25 @@ export async function handleAgentApp(
           ...(item.who ? { who: item.who } : {}),
           ...(item.group ? { group: item.group } : {}),
         })),
+      };
+    }
+    case "progress": {
+      if (!host.progress || isMcpSource(source.id))
+        throw new Error("progress is not available here");
+      const op = sanitizeProgressOp(input);
+      const progress = host.progress(source.id, op);
+      const now = (host.now?.() ?? new Date()).getTime();
+      const goals = progress?.goals ?? [];
+      const current = progress?.current ?? 0;
+      return {
+        goals: goals.map((goal, index) => ({
+          number: index + 1,
+          text: goal.text,
+          minutes: progressMinutes(goal.estMs),
+          spentMinutes: progressMinutes(goalSpentMs(progress, index, now)),
+          state: index < current ? "done" : index === current ? "current" : "next",
+        })),
+        finished: !!progress && current >= goals.length,
       };
     }
     case "worktrees.list":

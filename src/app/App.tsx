@@ -46,6 +46,7 @@ import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { attachedSessionIds, hasScheduledResume, useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
+import { useProgressClock } from "../features/progress/hooks/useProgressClock";
 import { activitySnapshot, sessionActivity, workingHarnesses } from "./model/sessionActivity";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { noteStreamApplied } from "../features/sessions/model/streamingPerformance";
@@ -165,6 +166,7 @@ import {
   rankChecklistRows,
   toggleChecklistItem,
 } from "../features/checklist/model/checklist";
+import { progressOpProblem, runProgressClock } from "../features/progress/model/progress";
 import { listen } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -2699,6 +2701,18 @@ function Workspace({
     return activitySnapshot(sessions, reportedSessions);
   }, [sessions, reportedSessions]);
   useModelRunExpiry(activitySessions, reportRun);
+  const runProgress = useCallback((sessionId: string, running: boolean) => {
+    const now = Date.now();
+    setSessions((prev) =>
+      prev.map((session) => {
+        const progress = runProgressClock(session.progress, running, now);
+        return session.id === sessionId && progress !== session.progress
+          ? { ...session, progress }
+          : session;
+      }),
+    );
+  }, []);
+  useProgressClock(sessions, runProgress);
 
   const enqueueTurnEvent = useCallback(
     (started: Session, event: HarnessEvent) => {
@@ -4300,6 +4314,16 @@ function Workspace({
               ...session,
               checklist: toggleChecklistItem(session.checklist, index, "user"),
             }
+          : session,
+      ),
+    );
+  }, []);
+
+  const onDismissProgress = useCallback((sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === sessionId && session.progress
+          ? { ...session, progress: undefined }
           : session,
       ),
     );
@@ -16008,6 +16032,22 @@ function Workspace({
                   ?.checklist ?? EMPTY_CHECKLIST
               );
             },
+            progress: (sessionId, op) => {
+              // Through the event queue, like the checklist tool, then flush
+              // so back-to-back calls each see the goals the last one left.
+              harnessEvents.flushSession(sessionId);
+              const problem = progressOpProblem(
+                sessionsRef.current.find((session) => session.id === sessionId)
+                  ?.progress,
+                op,
+              );
+              if (problem) throw new Error(problem);
+              enqueueHarnessEvent(sessionId, { type: "progress.op", op });
+              harnessEvents.flushSession(sessionId);
+              return sessionsRef.current.find(
+                (session) => session.id === sessionId,
+              )?.progress;
+            },
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {
                 const created =
@@ -18356,6 +18396,7 @@ function Workspace({
     onRewindCode,
     onUndoRewind,
     onDismissRewind,
+    onDismissProgress,
     onMergeBack,
     onAskAgentToFixMerge,
     getChatsToAsk,

@@ -250,6 +250,7 @@ export type SessionPaneProps = {
   onUndoRewind?: (sessionId: string, undoId?: string) => Promise<void>;
   /** Slot 3: hide the rewind bar, keeping the files as they are. */
   onDismissRewind?: (sessionId: string) => void;
+  onDismissProgress?: (sessionId: string) => void;
   /** Slot 3: merge the chat's own worktree branch into its target. */
   /** `waitForTurn`: the button may be pressed mid-turn; merge when it ends. */
   onMergeBack?: (
@@ -423,6 +424,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onRewindCode,
   onUndoRewind,
   onDismissRewind,
+  onDismissProgress,
   onMergeBack,
   onAskAgentToFixMerge,
   getChatsToAsk,
@@ -834,6 +836,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       needsInput={sessionNeedsInput(session)}
       // A long task is one turn, so the turn alone is not close enough.
       onJump={(blockId) => void navigateBlock(blockId)}
+      onDismiss={onDismissProgress ? () => onDismissProgress(session.id) : undefined}
     />
   ) : null;
   const composer = (

@@ -126,6 +126,18 @@ describe("ProgressBar", () => {
     expect(onJump.mock.calls).toEqual([["a"]]);
   });
 
+  it("can be put away only while nothing runs", () => {
+    const onDismiss = vi.fn();
+    const hide = () => container.querySelector<HTMLButtonElement>('[aria-label="Hide progress"]');
+    render(progress(), { onDismiss });
+    expect(hide()).toBeNull();
+    render(progress({ since: undefined }), { onDismiss, needsInput: true });
+    expect(hide()).toBeNull();
+    render(progress({ since: undefined }), { onDismiss });
+    act(() => hide()!.click());
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
   it("lists every goal and jumps from the list", () => {
     const onJump = vi.fn();
     render(progress(), { onJump });

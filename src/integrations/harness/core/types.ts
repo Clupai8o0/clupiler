@@ -10,6 +10,7 @@ import type {
   TurnMetrics,
 } from "../../../features/sessions/model/session";
 import type { ChecklistOp } from "../../../features/checklist/model/types";
+import type { ProgressOp } from "../../../features/progress/model/types";
 import type { ModelRunOp } from "../../../features/sessions/model/modelRuns";
 import type { UserQuestion } from "../../../features/sessions/model/userQuestion";
 
@@ -161,6 +162,7 @@ export type HarnessEvent =
   /** Context-window level after the harness's latest request. */
   | { type: "context"; used?: number; window?: number }
   | { type: "checklist.op"; op: ChecklistOp }
+  | { type: "progress.op"; op: ProgressOp }
   | { type: "modelRuns.op"; op: ModelRunOp }
   /** Provider token accounting for the active user turn. */
   | ({

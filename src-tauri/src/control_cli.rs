@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 50] = [
+const APP_ACTIONS: [&str; 51] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -103,6 +103,7 @@ const APP_ACTIONS: [&str; 50] = [
     "sessions.start",
     "sessions.suggest",
     "checklist",
+    "progress",
     "runs.report",
     "bugs.report",
     "bugs.list",
@@ -303,6 +304,17 @@ Actions:
                   that heading, so use it to break a long list into parts.
                   Steps with "who":"agent" are yours and show apart from the
                   user's.
+  progress       {"action":"set","goals":[{"text":"Survey the code","minutes":6,"steps":["Read the tests"]}]}
+                  Goals for this task, shown as a bar above the chat box with
+                  your working time and expected finish. Actions: set (2 to 12
+                  goals, starting over), update (1 to 12 goals replacing the
+                  unfinished ones), next ({"to":3} starts goal 3, 1-based;
+                  omit to go to the next; one past the last finishes all), and
+                  clear. Each goal needs "text" (up to 120 characters) and
+                  "minutes" (0.5 to 600); optional "steps" (up to 8, 160
+                  characters each). Returns numbered goals with minutes,
+                  spentMinutes and state (done, current or next), and finished.
+                  Estimate your own working time.
   runs.report    {"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}
                   Show an outside model in this session's background strip.
                   Repeat start with the same id to update it. End it with
@@ -812,8 +824,10 @@ mod tests {
         );
         assert!(app_help().contains("notes.read"));
         assert!(app_help().contains("notes.write"));
+        assert!(app_help().contains("spentMinutes"));
         for action in [
             "checklist",
+            "progress",
             "runs.report",
             "bugs.report",
             "bugs.list",

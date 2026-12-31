@@ -4,6 +4,11 @@ import {
   clipChecklistHeading,
   clipChecklistText,
 } from "../../checklist/model/checklist";
+import type { SessionProgress } from "../../progress/model/types";
+import {
+  restoreProgress,
+  savedProgress,
+} from "../../progress/model/progress";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
 import { isMonoSession } from "../../monos/model/mono";
@@ -178,6 +183,7 @@ type WorktreeMeta = {
   lead?: LeadState;
   rolePickNote?: string;
   checklist?: Checklist;
+  progress?: SessionProgress;
   usageLimit?: Session["usageLimit"];
 };
 
@@ -206,6 +212,9 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
     ...(session.lead ? { lead: session.lead } : {}),
     ...(session.rolePickNote ? { rolePickNote: session.rolePickNote } : {}),
     ...(session.checklist?.items.length ? { checklist: session.checklist } : {}),
+    ...(session.progress?.goals.length
+      ? { progress: savedProgress(session.progress, Date.now()) }
+      : {}),
     ...(session.usageLimit ? { usageLimit: session.usageLimit } : {}),
   };
   return Object.keys(meta).length ? { worktreeMeta: meta } : {};
@@ -290,6 +299,7 @@ function sanitizeHandoffMeta(
   | "lead"
   | "rolePickNote"
   | "checklist"
+  | "progress"
 > {
   if (!meta) return {};
   const to = sanitizeHandedOffLink(meta.handedOffTo);
@@ -314,6 +324,9 @@ function sanitizeHandoffMeta(
       : {}),
     ...(restoreChecklist(meta.checklist)
       ? { checklist: restoreChecklist(meta.checklist) }
+      : {}),
+    ...(restoreProgress(meta.progress)
+      ? { progress: restoreProgress(meta.progress) }
       : {}),
     ...(to ? { handedOffTo: to } : {}),
     ...(earlier.length ? { handedOffEarlier: earlier } : {}),
@@ -723,7 +736,11 @@ export function persistFingerprint(session: Session): string {
     }
     return token;
   });
-  return `${JSON.stringify(persistableMeta(session, false))}|${queue.length ? savedQueueStatus(session) : ""}:${queue.join(",")}|${session.orchestrationLeadId ?? ""}|${session.blocks
+  // A running clock moves on by itself. It is saved with the next real change.
+  const still = session.progress?.since === undefined
+    ? session
+    : { ...session, progress: { ...session.progress, since: undefined } };
+  return `${JSON.stringify(persistableMeta(still, false))}|${queue.length ? savedQueueStatus(session) : ""}:${queue.join(",")}|${session.orchestrationLeadId ?? ""}|${session.blocks
     .map(blockToken)
     .join(",")}`;
 }
