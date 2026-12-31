@@ -5,9 +5,10 @@ import type { Session, UsageLimit } from "./session";
 export const MAX_USAGE_LIMIT_RESET_MS = 31 * 24 * 60 * 60 * 1000;
 
 // "quota reached" alone is not a usage limit ("Requests per minute quota
-// reached", "Disk quota reached"), so only the account's own quotas are named.
+// reached", "Disk quota limit reached"), so only the account's own quotas are
+// named, and never as the tail of a longer name ("Per-minute model quota").
 const USAGE_LIMIT_ERROR =
-  /(?:usage|spending|monthly|weekly|daily) limit (?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted)|(?:individual|third-party|model|plan|account|weekly|daily|monthly) quota reached|quota limit reached|insufficient[_ ](?:quota|credits)|hit your (?:(?:usage|weekly|daily|monthly|(?:five|5)[- ]hour) )?limit|credit balance is too low/i;
+  /(?:usage|spending|monthly|weekly|daily) limit (?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted)|(?<![a-z][ -])(?:(?:individual|third-party|model|plan|account|weekly|daily|monthly) quota reached|quota limit reached)|insufficient[_ ](?:quota|credits)|hit your (?:(?:weekly|daily|monthly|(?:five|5)[- ]hour) )?(?:usage )?limit|credit balance is too low/i;
 
 const RESET_UNIT_MS: Record<string, number> = {
   d: 24 * 60 * 60 * 1000,
@@ -16,18 +17,34 @@ const RESET_UNIT_MS: Record<string, number> = {
   s: 1000,
 };
 
-/** "Resets in 102h33m18s" or "refreshes in 4 days, 6 hours", as milliseconds. */
+/**
+ * "Resets in 102h33m18s" or "refreshes in 4 days, 6 hours", as milliseconds.
+ * A resume that fires early hits the limit again, so a text that is not read
+ * to its end gives no time, the longest of several wins, and a time given
+ * only to the hour or day is taken as up to one such unit later.
+ */
 function resetDelayFromError(message: string): number | undefined {
-  const lead = /\b(?:resets?|refresh(?:es)?) in\s+/i.exec(message);
-  if (!lead) return undefined;
-  const part =
-    /(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[,\s]*(?:and\s+)?/iy;
-  part.lastIndex = lead.index + lead[0].length;
-  let total = 0;
-  for (let match = part.exec(message); match; match = part.exec(message)) {
-    total += Number(match[1]) * RESET_UNIT_MS[match[2][0].toLowerCase()];
+  const lead = /\b(?:resets?|refresh(?:es)?) in\s+/gi;
+  let longest: number | undefined;
+  for (let found = lead.exec(message); found; found = lead.exec(message)) {
+    const part =
+      /(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[,\s]*(?:and\s+)?/iy;
+    part.lastIndex = lead.lastIndex;
+    let total = 0;
+    let smallest = 0;
+    let end = part.lastIndex;
+    for (let match = part.exec(message); match; match = part.exec(message)) {
+      smallest = RESET_UNIT_MS[match[2][0].toLowerCase()];
+      total += Number(match[1]) * smallest;
+      end = part.lastIndex;
+    }
+    // "6.5 hours", "2h30", "1 week": more of the time follows, unread.
+    if (total === 0 || /^\.?\d/.test(message.slice(end))) continue;
+    if (smallest >= RESET_UNIT_MS.h) total += smallest;
+    if (total > MAX_USAGE_LIMIT_RESET_MS) continue;
+    if (longest === undefined || total > longest) longest = total;
   }
-  return total > 0 && total <= MAX_USAGE_LIMIT_RESET_MS ? total : undefined;
+  return longest;
 }
 
 /**
