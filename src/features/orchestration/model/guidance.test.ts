@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { GuidanceRefused } from "../../sessions/runtime/runtimeTypes";
+import { guidanceError, guidanceMessage } from "./guidance";
+
+describe("guidanceMessage", () => {
+  it("wraps the Operator's text as guidance for the running turn", () => {
+    const message = guidanceMessage("use the other table");
+    expect(message).toMatchObject({
+      text: "use the other table",
+      attachments: [],
+      guidance: true,
+    });
+    expect(message.id).toBeTruthy();
+    expect(guidanceMessage("x").id).not.toBe(message.id);
+  });
+});
+
+describe("guidanceError", () => {
+  const say = (error: unknown) => guidanceError(error, "Cursor").message;
+
+  it("tells the lead what to do when no turn runs", () => {
+    expect(say(new GuidanceRefused("not-busy"))).toBe(
+      "This agent is not running a turn; send it a fresh one with message.",
+    );
+  });
+
+  it("names the agent that cannot take guidance mid-turn", () => {
+    expect(say(new GuidanceRefused("unsupported"))).toBe(
+      "Cursor cannot take guidance mid-turn. Wait for the turn to finish, then use message.",
+    );
+  });
+
+  it("says the turn ended first when the guidance missed it", () => {
+    expect(say(new GuidanceRefused("missed"))).toBe(
+      "The agent's turn ended before the guidance reached it; send it a fresh turn with message.",
+    );
+  });
+
+  it("says the agent is gone once its chat is closed", () => {
+    expect(say(new GuidanceRefused("disposed"))).toBe(
+      "This agent is no longer available",
+    );
+  });
+
+  it("passes the provider's own error through unchanged", () => {
+    const error = new Error("the agent said no");
+    expect(guidanceError(error, "Cursor")).toBe(error);
+  });
+
+  it("makes an error of anything else", () => {
+    expect(guidanceError("nope", "Cursor")).toBeInstanceOf(Error);
+    expect(say("nope")).toBe("nope");
+  });
+});

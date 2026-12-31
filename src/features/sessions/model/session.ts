@@ -296,6 +296,9 @@ export type QueuedMessage = {
   intent?: TurnIntent;
   /** An app notification that must wait for an idle Mono, never steer its work. */
   monoSessionCompletion?: MonoSessionCompletion;
+  /** Guidance from the Operator for the running turn (`SessionRuntime.guide`):
+   * sent as written, and its bubble is already in the transcript. */
+  guidance?: true;
   /** Delivery failed; the message remains available to retry or edit. */
   error?: string;
 };

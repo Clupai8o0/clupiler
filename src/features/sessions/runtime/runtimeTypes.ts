@@ -272,6 +272,17 @@ export type RejectReason =
   | "disposed"
   | "held";
 
+/** Why guidance could not join a turn (see `SessionRuntime.guide`). */
+export class GuidanceRefused extends Error {
+  constructor(
+    readonly reason: "not-busy" | "unsupported" | "missed" | "disposed",
+    message?: string,
+  ) {
+    super(message ?? `Guidance refused: ${reason}`);
+    this.name = "GuidanceRefused";
+  }
+}
+
 /** Accepted means "recorded", not "finished". */
 export type RuntimeReceipt =
   | { accepted: true; revision: number }
@@ -438,6 +449,26 @@ export interface SessionRuntime {
   /** Listener runs synchronously after each change. Returns unsubscribe. */
   subscribe(listener: (snapshot: RuntimeSnapshot) => void): () => void;
   dispatch(command: RuntimeCommand): RuntimeReceipt;
+  /**
+   * Guidance from whoever manages this chat (the Operator), for the running
+   * turn only. It joins that turn like a follow-up, but it is not one of the
+   * chat's own messages: it never waits in the queue, never starts a turn,
+   * is never held, and a quit does not keep it (`unsent`). While the
+   * provider has it, its id is in `steeringIds`; it is in no other part of
+   * the snapshot at any time.
+   *
+   * Resolves once the provider has taken it. Rejects with `GuidanceRefused`
+   * when no turn can take it: `not-busy` (no turn runs, or the turn is
+   * stopping or compacting), `unsupported` (the agent cannot take a
+   * follow-up mid-turn), `missed` (the turn ended first, or a Stop cut it
+   * off) or `disposed`. Rejects with the provider's own error when the
+   * provider refused it or never confirmed it. After a rejection nothing of
+   * it is left in the runtime, and the chat's own rows are untouched.
+   *
+   * While the turn is still starting it waits for the provider to accept the
+   * turn, behind the follow-ups already waiting for the same thing.
+   */
+  guide(message: QueuedMessage): Promise<void>;
   /** Settles once the child Stop killed is gone and no steer is
    * waiting for its answer (at once when neither is pending); rejects when
    * that kill failed. */
