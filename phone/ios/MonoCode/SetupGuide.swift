@@ -1,130 +1,145 @@
-import MonoCore
 import SwiftUI
 
-struct SetupIntro: View {
-    var body: some View {
-        Text("Clupiler runs the coding agents on your computer. This phone starts them, shows their work and lets you answer.")
-            .font(.subheadline)
-            .foregroundStyle(Mono.textMuted)
-    }
-}
+enum SetupPart: Int {
+    case computer, ring, project, job, wall
 
-struct SetupHeading: View {
-    let title: String
-    var muted = false
+    static let steps: [Self] = [.computer, .ring, .project, .job]
 
-    var body: some View {
-        Text(verbatim: title)
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(muted ? Mono.textMuted : Mono.text)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
-struct SetupGuidePage: View {
-    @EnvironmentObject private var state: AppState
-    @EnvironmentObject private var board: FeedState
-    let guide: SetupGuide
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            title.fixedSize()
-                            Spacer(minLength: 0)
-                            skip.fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
-                            title
-                            skip
-                        }
-                    }
-                    SetupIntro()
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                ForEach(MachineNote.notes(for: board.feed.machines), id: \.self) { note in
-                    NoteCard(text: note, open: state.openMachines)
-                }
-                VStack(alignment: .leading, spacing: 20) {
-                    if let connected = guide.connected { done(connected) }
-                    if let projects = guide.projects {
-                        done(projects)
-                    } else {
-                        openProject
-                    }
-                    firstMessage
-                }
-                .padding(20)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    var color: Color {
+        switch self {
+        case .computer: Mono.color(0xe8c547)
+        case .ring: Mono.color(0x4ade80)
+        case .project: Mono.color(0x7dd3fc)
+        case .job: Mono.color(0xb9a7f0)
+        case .wall: Mono.color(0x171717)
         }
-        .foregroundStyle(Mono.text)
-        .scrollIndicators(.hidden)
-        .refreshable { [state] in await state.refresh() }
-        .accessibilityIdentifier("setup-guide")
     }
 
-    private var title: some View {
-        Text("Set up Clupiler")
-            .font(.title2.weight(.semibold))
-            .accessibilityAddTraits(.isHeader)
+    var label: String {
+        switch self {
+        case .computer: "Computer"
+        case .ring: "Alerts"
+        case .project: "Project"
+        case .job: "First job"
+        case .wall: "Setup"
+        }
+    }
+}
+
+struct SetupWord: Equatable {
+    let name: String
+    var fill: Double = 1
+    var split = false
+
+    var value: String { "\(name), \(fill == 1 ? "ready" : "not set up")" }
+}
+
+struct SetupSentence: View {
+    let part: SetupPart
+    let visited: SetupPart
+    let words: [SetupWord]
+    let change: (SetupPart, CGRect) -> Void
+    @ScaledMetric(relativeTo: .subheadline) private var em: CGFloat = 14
+
+    private var ink: Color { SetupPart.wall.color }
+    // Once two buttons can wrap onto neighboring lines, keep their targets apart.
+    private var lineHeight: CGFloat { max(em * 1.7, visited.rawValue > 1 ? 44 : 0) }
+
+    var body: some View {
+        ChipFlow(spacing: 0) {
+            text("Reach")
+            word(.computer)
+            text("from")
+            text("here.")
+            word(.ring)
+            text("when")
+            text("it")
+            text("needs")
+            text("me.")
+            text("Open")
+            word(.project, stop: true)
+            text("First,")
+            word(.job, stop: true)
+        }
+        .padding(.vertical, (em * 1.7 - lineHeight) / 2)
+        .font(.system(size: em, weight: .medium))
+        .accessibilityRepresentation {
+            Text(verbatim: "Reach \(spoken(.computer)) from here. \(spoken(.ring)) when it needs me. Open \(spoken(.project)). First, \(spoken(.job)).")
+            ForEach(SetupPart.steps, id: \.self) { step in
+                if step != part && step.rawValue <= visited.rawValue {
+                    Button("Change \(step.label.lowercased()), \(spoken(step))") { change(step, .zero) }
+                }
+            }
+        }
     }
 
-    private var skip: some View {
-        Button(action: state.model.skipSetup) {
-            Text("Skip setup")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Mono.textMuted)
+    private func spoken(_ step: SetupPart) -> String
+    {
+        step.rawValue <= visited.rawValue ? words[step.rawValue].name : "\(step.label), still to do"
+    }
+
+    private func text(_ string: String) -> some View
+    {
+        Text(verbatim: string)
+            .frame(minHeight: lineHeight)
+            .padding(.trailing, em * 0.28)
+    }
+
+    private func word(_ step: SetupPart, stop: Bool = false) -> some View
+    {
+        let title = Text(verbatim: words[step.rawValue].name).fontWeight(.heavy)
+        return HStack(spacing: 0) {
+            if step == part {
+                title
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .foregroundStyle(part.color)
+                    .background(ink, in: RoundedRectangle(cornerRadius: 3))
+            } else if step.rawValue <= visited.rawValue {
+                ChangeWord(title: title) { change(step, $0) }
+                    // Keep the 44-point hit area centered on the sentence line.
+                    .padding(.vertical, min(0, (lineHeight - 44) / 2))
+            } else {
+                Canvas { context, size in
+                    for y in stride(from: CGFloat.zero, to: size.height, by: 5) {
+                        context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 2)), with: .foreground)
+                    }
+                }
+                .frame(width: 4.2 * em, height: 0.72 * em)
+                .opacity(0.55)
+            }
+            if stop { Text(".") }
+        }
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .frame(minHeight: lineHeight)
+        .padding(.trailing, em * 0.28)
+    }
+}
+
+private struct ChangeWord: View {
+    let title: Text
+    let change: (CGRect) -> Void
+    @LocalState private var frame = CGRect.zero
+
+    var body: some View {
+        Button { change(frame) } label: {
+            title
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(ChatButtonStyle())
-        .accessibilityIdentifier("setup-skip")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("setup")) } action: { frame = $0 }
     }
+}
 
-    private func done(_ text: String) -> some View
+struct SetupDotStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var calm
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View
     {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark")
-                .foregroundStyle(Mono.success)
-                .accessibilityHidden(true)
-            Text(verbatim: text)
-        }
-        .font(.body)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Done, \(text)")
-    }
-
-    private var openProject: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SetupHeading(title: "Open a project")
-            if guide.mayAddProject {
-                Button("Add a project") { state.addingProject = true }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .accessibilityIdentifier("setup-add-project")
-            } else {
-                Text("Open a folder in Clupiler on your computer. It shows up here by itself.")
-                    .font(.subheadline)
-                    .foregroundStyle(Mono.textMuted)
-            }
-        }
-    }
-
-    private var firstMessage: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SetupHeading(title: "Send a first message", muted: guide.projects == nil)
-            if guide.projects != nil {
-                Text("Pick one to start with. You can change it before you send it.")
-                    .font(.subheadline)
-                    .foregroundStyle(Mono.textMuted)
-                ForEach(Array(SetupGuideKt.SETUP_STARTERS.enumerated()), id: \.offset) { index, starter in
-                    CardButton(title: starter.title) { state.model.openStarter(starter: starter) }
-                        .accessibilityIdentifier("setup-starter-\(index)")
-                }
-            }
-        }
+        configuration.label
+            .scaleEffect(enabled ? (configuration.isPressed ? 0.95 : 1) : 0.88)
+            .animation(calm ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.2), value: configuration.isPressed)
     }
 }

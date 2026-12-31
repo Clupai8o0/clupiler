@@ -355,7 +355,7 @@ struct Chip<Icon: View>: View {
 }
 
 /// As many as fit on a line, then the next line.
-private struct ChipFlow: Layout {
+struct ChipFlow: Layout {
     let spacing: CGFloat
 
     private func frames(_ width: CGFloat, _ subviews: Subviews) -> [CGRect]
