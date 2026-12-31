@@ -101,8 +101,17 @@ describe("usesSessionRuntime", () => {
     expect(usesSessionRuntime({ harness: "opencode" }, true)).toBe(false);
   });
 
+  it("runs every added agent's local chats on the runtime, whatever its id", () => {
+    for (const harness of ["acp-generic", "acp-paper", "acp-kimi-code-2"] as const) {
+      expect(usesSessionRuntime({ harness }, false)).toBe(true);
+      expect(usesSessionRuntime({ harness }, true)).toBe(false);
+    }
+    // Not an added agent's id, so not on the runtime.
+    expect(usesSessionRuntime({ harness: "acp-" as Session["harness"] }, false)).toBe(false);
+  });
+
   it("leaves the agents not yet moved on the older path", () => {
-    for (const harness of ["pi", "omp", "fx", "hermes", "devin", "deepseek", "acp-generic"] as const) {
+    for (const harness of ["pi", "omp", "fx", "hermes", "devin", "deepseek"] as const) {
       expect(usesSessionRuntime({ harness: harness as Session["harness"] }, false)).toBe(false);
     }
   });
