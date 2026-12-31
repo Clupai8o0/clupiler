@@ -101,6 +101,7 @@ export type SmokeStep =
   | { do: "select"; selector: string }
   | { do: "mark"; name: string }
   | { do: "rss"; name: string }
+  | { do: "quitCount"; name: string; equals: number; until?: number }
   /** Time from the action until the target shows, or with `gone` until it goes. */
   | ({
       do: "measure";

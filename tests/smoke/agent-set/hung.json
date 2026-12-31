@@ -1,0 +1,24 @@
+{
+  "name": "hung",
+  "timeoutMs": 180000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "env": { "FAKE_AGENT_SCENARIO": "reply" },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 20000 },
+    { "do": "click", "text": "Not now" },
+    { "use": "pick" },
+    { "do": "waitFor", "selector": "button[aria-keyshortcuts][aria-label*=\"{{agent.label}}\"]", "timeout": 15000 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:deaf]] deaf-1" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": ".transcript-turn-live", "text": "{{agent.hangText}}", "timeout": 15000 },
+    { "do": "measure", "name": "deaf-stop-to-idle", "timeout": "{{agent.hungBudgetMs}}",
+      "action": { "do": "click", "selector": "button[aria-label=\"Stop\"]" },
+      "selector": "button[aria-label=\"Stop\"]", "gone": true },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "after-deaf" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: after-deaf", "timeout": 15000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 15000 },
+    { "do": "expectNot", "text": "already in progress", "timeout": 500 },
+    { "do": "quit" }
+  ]
+}

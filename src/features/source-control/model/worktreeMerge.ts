@@ -25,6 +25,8 @@ export type MergeResult = {
   conflicts: string[];
   /** Why it was blocked, in plain words. */
   reason: string | null;
+  /** Open, idle chats whose work blocked the merge. */
+  askChats?: string[];
   /** The worktree and branch were removed. */
   removed: boolean;
 };
@@ -50,12 +52,15 @@ export async function mergeWorktreeBack(
   path: string,
   target: string,
   message: string,
+  /** The chat that asked: every other chat's work in the folder is protected. */
+  session: string,
 ): Promise<MergeResult> {
   const result = await invoke<MergeResult>("git_worktree_merge_back", {
     cwd,
     path,
     target,
     message,
+    session,
   });
   notifyGitChanged();
   return result;

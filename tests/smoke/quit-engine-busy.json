@@ -1,0 +1,135 @@
+{
+  "name": "quit-engine-busy",
+  "timeoutMs": 150000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "cli",
+      "name": "cli.engine-up",
+      "args": [
+        "projects",
+        "list",
+        "--json"
+      ],
+      "env": {
+        "MONOCODE_CLI_NO_START": "1"
+      },
+      "expect": "\"ok\":true",
+      "until": 30000
+    },
+    {
+      "do": "quitCount",
+      "name": "nothing-running",
+      "equals": 0,
+      "until": 5000
+    },
+    {
+      "do": "cli",
+      "name": "cli.create",
+      "args": [
+        "projects",
+        "create",
+        "quitproj",
+        "--parent",
+        "{{appData}}/qp",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-long",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "quitproj",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:long secs=90]] engine-quit-tag",
+        "--title",
+        "Engine turn",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "quitCount",
+      "name": "engine-chat-counted",
+      "equals": 1,
+      "until": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=90]] window-quit-tag"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "quitCount",
+      "name": "engine-and-window-counted",
+      "equals": 2,
+      "until": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "both-running"
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "quitCount",
+      "name": "window-chat-stopped",
+      "equals": 1,
+      "until": 10000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

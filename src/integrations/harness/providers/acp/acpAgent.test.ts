@@ -770,6 +770,8 @@ it("lets a turn finish when its agent is removed, and gives a waiting message to
   const running = adapter.sendTurn(turn("edit done.txt"));
   await until(() => !!approval());
   const waiting = adapter.sendTurn(turn("hello"));
+  // It can be refused before the lines below get to look.
+  void waiting.catch(() => undefined);
   try {
     setAddedAgents([]);
     adapter.respondApproval(chat, approval()!.requestId, "allow");

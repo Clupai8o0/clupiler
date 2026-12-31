@@ -59,6 +59,24 @@ it("does not refill today's new-card allowance on reopening a review", () => {
   expect(reviewQueue(packs, deriveProgress(events, packs, tomorrow), tomorrow, 2)).toHaveLength(2);
 });
 
+it("switches lessons at local midnight, respects order and keeps completed days visible", () => {
+  const course = { ...loaded, pack: { ...loaded.pack, days: [
+    { date: "2026-02-02", steps: ["rows", "pairs"] },
+    { date: "2026-02-03", steps: ["turn"] },
+  ] } };
+  const before = new Date(2026, 1, 1, 23, 59).getTime();
+  expect(todayPlan([course], empty, before, 1).next).toBeUndefined();
+  const firstOnly = { ...loaded, pack: { ...loaded.pack, days: [{ date: "2026-02-02", steps: ["pairs"] }] } };
+  expect(todayPlan([firstOnly], empty, before, 1).next).toBeUndefined();
+  expect(todayPlan([firstOnly, other], empty, before, 1).next?.pack).toBe(other);
+  const plan = todayPlan([other, course], empty, before + 60_000, 1, "other");
+  expect(plan.scheduled?.map(row => row.step.id)).toEqual(["rows", "pairs"]);
+  expect(plan.next?.step.id).toBe("rows");
+  const finished = deriveProgress([done("pairs"), done("rows")], [course], now);
+  expect(todayPlan([course], finished, now, 1)).toMatchObject({ next: undefined, scheduled: [{}, {}] });
+  expect(todayPlan([course], finished, now + DAY_MS, 1).next?.step.id).toBe("turn");
+});
+
 it("prefers the selected pack for today's step and falls back when finished", () => {
   const plan = todayPlan(packs, empty, now, 1, "other");
   expect(plan.next?.pack).toBe(other);

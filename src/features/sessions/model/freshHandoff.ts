@@ -17,6 +17,7 @@ import {
   type QueuedMessage,
   type Session,
 } from "./session";
+import { usageLimitHasReset } from "./usageLimit";
 
 /** Context level (tokens) at which a long thread offers Hand off. */
 export const DEFAULT_CONTEXT_MARK = 150_000;
@@ -103,6 +104,38 @@ export function handoffOffer(
   const dismissed = session.handoffDismissedAt;
   if (dismissed && used < dismissed + HANDOFF_OFFER_AGAIN_TOKENS) return null;
   return { reason: "long", contextUsed: used };
+}
+
+/**
+ * The offer a person sees and clicks. A chat at its limit can still be busy: a
+ * background job that finishes wakes the agent, and that turn cannot get past
+ * the limit. The click stops it first (`limitHoldsTurn`). Automatic moves keep
+ * using `handoffOffer`, so they never end a turn.
+ */
+export function clickHandoffOffer(
+  session: Session,
+  contextMark: number = DEFAULT_CONTEXT_MARK,
+  now = Date.now(),
+): HandoffOffer | null {
+  return handoffOffer(
+    limitHoldsTurn(session, now)
+      ? { ...session, busy: false, runtimeBusy: false }
+      : session,
+    contextMark,
+  );
+}
+
+/**
+ * Busy, but at a limit that is not known to be over: a user's own turn clears
+ * the limit. A limit with no usable reset time holds too, or its notice would
+ * offer Switch account and then ignore the click.
+ */
+export function limitHoldsTurn(session: Session, now = Date.now()): boolean {
+  return (
+    !!(session.busy || session.runtimeBusy) &&
+    !!session.usageLimit &&
+    !usageLimitHasReset(session.usageLimit, now)
+  );
 }
 
 /** Recheck the source after awaiting policy, including explicit switches. */
@@ -212,6 +245,17 @@ export function buildFreshHandoffBrief(input: {
 }
 
 /**
+ * Whether the user has paused a queue the window drains itself. The pause a
+ * usage limit put on it does not count, unless the queue was paused before.
+ */
+export function userPausedWindowQueue(session: Session): boolean {
+  return (
+    session.queueStatus === "paused" &&
+    (!session.usageLimit || !!session.usageLimit.queueWasPaused)
+  );
+}
+
+/**
  * Follow-ups still queued in the old chat that move into the fresh session's
  * brief. Left behind they would never send (the chat is at its limit) or
  * would run twice. Nothing moves while the user has the queue paused (a hold
@@ -227,12 +271,7 @@ export function carriedFollowUps(
   userPaused?: boolean,
   holds = session.queueHolds,
 ): QueuedMessage[] {
-  // On an app-drained queue, distinguish an earlier pause from the limit's own.
-  const paused =
-    userPaused ??
-    (session.queueStatus === "paused" &&
-      (!session.usageLimit || session.usageLimit.queueWasPaused));
-  if (paused) return [];
+  if (userPaused ?? userPausedWindowQueue(session)) return [];
   return (session.queuedMessages ?? []).filter(
     (row) =>
       !holds?.some((hold) => hold.owner === "quit" && hold.ids.includes(row.id)) &&

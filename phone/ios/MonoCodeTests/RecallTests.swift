@@ -1,15 +1,53 @@
 import MonoCore
+import SwiftUI
 import XCTest
 @testable import MonoCode
 
 nonisolated final class RecallTests: XCTestCase {
+    @MainActor func testLessonOnDevice() async throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared)
+        model.openRecall()
+        let app = AppState(model: model, launch: Speed("lesson"))
+        let first = try XCTUnwrap(app.recall.today.first)
+        XCTAssertEqual(first.step.lesson?.question, "The next number is 6. What is the new sum?")
+        let selection = LessonSelection(pack: first.pack, step: first.step.id)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let reader = UIHostingController(rootView: LessonReader(selection: selection)
+            .environmentObject(app).preferredColorScheme(.dark))
+        window.rootViewController = reader
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(500))
+        let view = try XCTUnwrap(reader.view)
+        XCTAssertGreaterThan(view.bounds.height, 0)
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            XCTAssertTrue(view.drawHierarchy(in: view.bounds, afterScreenUpdates: true))
+        }
+        let snapshot = XCTAttachment(image: image)
+        snapshot.name = "Lesson reader"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        model.setLessonDone(item: first, done: true)
+        for _ in 0..<50 where app.recall.today.first?.step.done != true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let updated = try XCTUnwrap(app.recall.today.first)
+        XCTAssertTrue(updated.step.done)
+        XCTAssertEqual(app.recall.courses.first?.done, 2)
+        model.setLessonDone(item: updated, done: false)
+        XCTAssertEqual(model.recall.value.today.first?.step.done, false)
+        XCTAssertEqual(model.recall.value.queue?.items.count, 2)
+    }
+
     @MainActor func testLabels()
     {
         XCTAssertEqual(RecallText.count(total: 3, fresh: 0), "3 due")
         XCTAssertEqual(RecallText.count(total: 5, fresh: 2), "3 due · 2 new")
         XCTAssertEqual(RecallText.count(total: 1, fresh: 1), "0 due · 1 new")
-        XCTAssertEqual(RecallText.offline(1), "Offline. 1 answer will sync later.")
-        XCTAssertEqual(RecallText.offline(0), "Offline. 0 answers will sync later.")
+        XCTAssertEqual(RecallText.offline(1), "Offline. 1 change will sync later.")
+        XCTAssertEqual(RecallText.offline(0), "Offline. Showing saved lessons and reviews.")
         XCTAssertEqual(RecallText.kind("watch"), "Watch it")
         XCTAssertEqual(RecallText.kind("pattern"), "Which pattern?")
         XCTAssertEqual(RecallText.kind("custom"), "custom")

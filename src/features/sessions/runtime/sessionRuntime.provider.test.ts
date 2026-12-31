@@ -219,6 +219,20 @@ describe("SessionRuntime provider turns and jobs", () => {
     ).toBe(true);
   });
 
+  it.each([
+    "Claude stopped unexpectedly (exit code 1).",
+    "Claude stopped unexpectedly.",
+    "macOS stopped Claude, most likely to free up memory.",
+    "The computer stopped Claude, most likely to free up memory.",
+    "Claude was stopped and did not start again within 60 seconds.",
+    "Claude keeps losing its connection. Check the internet connection.",
+  ])("shows a Claude exit reason once: %s", (error) => {
+    const h = setup({ providerLabel: "Claude" });
+    h.watch.turnStarted("job");
+    h.watch.turnEnded({ status: "failed", error });
+    expect(h.runtime.snapshot().failure?.message).toBe(error);
+  });
+
   it("marks a failed provider turn failed with placeholder request, refuses retry, and allows next send", async () => {
     const h = setup({ providerLabel: "Claude" });
     const sink = h.watch.turnStarted("job");
@@ -436,7 +450,7 @@ describe("SessionRuntime provider turns and jobs", () => {
     });
 
     runtime.dispatch({ type: "stop" });
-    expect(cancelTurn).toHaveBeenCalledWith("reg-1");
+    expect(cancelTurn).toHaveBeenCalledWith("reg-1", { heldBack: false });
     sessionWatcher!.turnEnded({ status: "interrupted" });
     await flush();
     expect(runtime.snapshot().phase).toBe("idle");

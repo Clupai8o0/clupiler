@@ -8,6 +8,8 @@ import {
   habitStarting,
   setHabitRunning,
   afterRun,
+  afterSkip,
+  HABIT_SKIP_MISSED,
   dropRelays,
   isRelayed,
   relayApproval,
@@ -295,4 +297,52 @@ it("starts a new habit enabled and due at its next scheduled time", () => {
     nextRunAt: at(7, 9),
   });
   expect(created.id).toBeTruthy();
+});
+
+it("records a skip in the history with its reason, and leaves the last result alone", () => {
+  const due = at(5, 9);
+  const before = habit({ nextRunAt: due, lastRunAt: at(2, 9), lastOutcome: "quiet" });
+  const after = afterSkip(before, at(5, 14), HABIT_SKIP_MISSED);
+  expect(after.nextRunAt).toBe(afterRun(before, at(5, 14)).nextRunAt);
+  expect(after.runs).toEqual([
+    { at: due, durationMs: 0, outcome: "skipped", reason: HABIT_SKIP_MISSED },
+  ]);
+  expect(after.lastRunAt).toBe(at(2, 9));
+  expect(after.lastOutcome).toBe("quiet");
+  expect(HABIT_SKIP_MISSED).toMatch(/^Missed/);
+});
+
+it("keeps skipped runs when it reads the file back, within the history limit", () => {
+  let skipped = habit();
+  for (let i = 0; i < HABIT_RUNS_KEPT + 3; i++) {
+    skipped = afterSkip(skipped, skipped.nextRunAt + MISSED_RUN_GRACE_MS + 1, HABIT_SKIP_MISSED);
+  }
+  expect(skipped.runs).toHaveLength(HABIT_RUNS_KEPT);
+  const [read] = parseHabits(serializeHabits([skipped]));
+  expect(read.runs).toEqual(skipped.runs);
+  expect(read.runs?.[0]).toMatchObject({ outcome: "skipped", reason: HABIT_SKIP_MISSED });
+});
+
+it("shows a habit skipped today as done and skipped", () => {
+  const now = at(5, 14);
+  const skipped = afterSkip(
+    habit({ schedule: { scheduleKind: "daily", time: "09:00", minute: 0, dayOfWeek: 1 }, nextRunAt: at(5, 9) }),
+    now,
+    HABIT_SKIP_MISSED,
+  );
+  expect(habitsToday([skipped], now, () => undefined)).toEqual([
+    { habit: skipped, state: "done", at: at(5, 9), outcome: "skipped" },
+  ]);
+});
+
+it("holds a copied habit id only on the Mono that is running it", () => {
+  const copy = habit();
+  const now = at(5, 9);
+  setHabitRunning(copy.id, now, "first");
+  try {
+    expect(dueHabits([copy], now, "first").run).toEqual([]);
+    expect(dueHabits([copy], now, "second").run).toEqual([copy]);
+  } finally {
+    setHabitRunning(copy.id, undefined, "first");
+  }
 });

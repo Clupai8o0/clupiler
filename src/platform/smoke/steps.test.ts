@@ -38,6 +38,53 @@ function mockVisibleLayout() {
   } as DOMRect);
 }
 
+describe("quitCount", () => {
+  const step = { do: "quitCount", name: "running", equals: 2 } as const;
+
+  it("checks once without a deadline and reports both counts", async () => {
+    const ctx = stepCtx();
+    ctx.invoke.mockResolvedValue(1);
+    expect(await runSmokeStep(step, ctx)).toMatchObject({
+      ok: false, ms: 0, error: expect.stringMatching(/running.*1.*2/),
+    });
+    expect(ctx.invoke.mock.calls).toEqual([["quit_busy_count"]]);
+  });
+
+  it("stops retrying when the expected count arrives", async () => {
+    const ctx = stepCtx();
+    ctx.invoke.mockResolvedValueOnce(0).mockResolvedValue(2);
+    expect(await runSmokeStep({ ...step, until: 1000 }, ctx)).toEqual({ ok: true, ms: 250 });
+    expect(ctx.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the last count when time runs out", async () => {
+    const ctx = stepCtx();
+    ctx.invoke.mockResolvedValueOnce(0).mockResolvedValue(3);
+    expect(await runSmokeStep({ ...step, until: 500 }, ctx)).toMatchObject({
+      ok: false, ms: 500, error: expect.stringMatching(/running.*3.*2/),
+    });
+  });
+
+  it("keeps the last count if a retry fails", async () => {
+    const ctx = stepCtx();
+    ctx.invoke.mockResolvedValueOnce(3).mockRejectedValue(new Error("unavailable"));
+    expect(await runSmokeStep({ ...step, until: 500 }, ctx)).toMatchObject({
+      ok: false, ms: 500, error: expect.stringMatching(/running.*3.*2.*unavailable/),
+    });
+  });
+
+  it("does not accept a matching answer after the deadline", async () => {
+    const ctx = stepCtx();
+    ctx.invoke.mockImplementation(async () => {
+      await ctx.sleep(2000);
+      return 2;
+    });
+    expect(await runSmokeStep({ ...step, until: 500 }, ctx)).toMatchObject({
+      ok: false, error: expect.stringMatching(/running.*2.*2/),
+    });
+  });
+});
+
 describe("window visibility", () => {
   it("hides and shows the current window without quitting or reloading", async () => {
     const ctx = stepCtx();

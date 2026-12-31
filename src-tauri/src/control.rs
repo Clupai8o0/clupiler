@@ -314,6 +314,10 @@ fn serve(
             );
             grant
         };
+        // A stored chat may be running in another window. Filter only after
+        // merging those turns. Keep the input intact for the window receipt.
+        let listing = request.namespace == "app" && request.action == "sessions.list";
+        let working_only = listing && request.input["workingOnly"] == true;
         let event = Event {
             id: id.clone(),
             namespace: request.namespace,
@@ -325,7 +329,7 @@ fn serve(
             mcp_caller: None,
         };
         let delivered = app.emit_to(grant.window.as_str(), "monocode-control-request", event);
-        let result = if delivered.is_err() {
+        let mut result = if delivered.is_err() {
             Err("Clupiler executor is unavailable".into())
         } else {
             rx.recv_timeout(Duration::from_secs(35))
@@ -333,6 +337,11 @@ fn serve(
         };
         if let Ok(mut host) = inner.lock() {
             host.pending.remove(&id);
+            if listing {
+                if let Ok(reply) = &mut result {
+                    mcp::mark_active(&host, reply, working_only);
+                }
+            }
         }
         result
     })();

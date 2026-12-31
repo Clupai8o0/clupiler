@@ -1,3 +1,4 @@
+import { withEffortStay } from "./effortNote";
 import { buildOutgoingHandoffPrompt } from "./handoff";
 import {
   cancelHarnessTurn,
@@ -32,7 +33,11 @@ export async function requestOutgoingHandoff(input: {
       modelSettings: input.modelSettings,
       providerAccountId: input.providerAccountId,
       runtimeMode: "supervised",
-      text: buildOutgoingHandoffPrompt(input.userRequest),
+      // The brief is this turn's reply: stopping for more effort would lose it.
+      text: withEffortStay(
+        { id: input.sessionId, harness: input.harness },
+        buildOutgoingHandoffPrompt(input.userRequest),
+      ),
       onEvent: (event) => {
         if (event.type === "message.delta") {
           brief = mergeStream(brief, event.text);

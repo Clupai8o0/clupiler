@@ -126,6 +126,9 @@ export type EngineChatWork = {
   runs: ReadonlyMap<string, string>;
   /** Tabs that show one of the chats: tab session id to chat id. */
   tabs: ReadonlyMap<string, string>;
+  /** Whether the chat a tab shows is working. A hidden tab does not read its
+   * chat, so its own copy can be behind. */
+  working: ReadonlyMap<string, boolean>;
 };
 
 const chatsInTabs = (tabIds: string) =>
@@ -216,6 +219,9 @@ export function useEngineChatWork(
         done,
       });
     }
-    return { agents, doneIds, waiting, runs, tabs };
+    const busy = new Set(chats.filter(({ state, background }) => state === "running" || (state !== "needs" && background))
+      .map(({ id }) => id));
+    const working = new Map([...tabs].map(([tabId, chatId]) => [tabId, busy.has(chatId)]));
+    return { agents, doneIds, waiting, runs, tabs, working };
   }, [chats, finished, waiting, runs, tabs]);
 }

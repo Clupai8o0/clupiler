@@ -1,0 +1,78 @@
+{
+  "name": "rewind-undo-later",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": { "a.txt": "one\n" }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.projectProviderSettings.v1": "{\"{{project}}\":{\"stayInFolder\":true}}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "[aria-label=\"Workspace Current checkout\"]" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:edit path=a.txt]] first" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote a.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-turn-changes-files]", "timeout": 10000 },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "Written by fake-agent.\n" },
+
+    { "do": "waitFor", "selector": "button[data-rewind-code]:enabled" },
+    { "do": "click", "selector": "button[data-rewind-code]", "nth": 0 },
+    { "do": "waitFor", "selector": "[data-rewind-confirm] button[data-confirm]" },
+    { "do": "click", "selector": "[data-rewind-confirm] button[data-confirm]" },
+    { "do": "waitFor", "text": "Code rewound to before message 1" },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "one\n" },
+
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:edit path=c.txt]] second" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote c.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "expectNot", "selector": "[data-rewind-bar]" },
+    { "do": "waitFor", "selector": "[data-undo-rewind-later]:enabled" },
+    { "do": "scroll", "selector": "[data-transcript-content]", "to": "top" },
+    { "do": "snapshot", "name": "undo-offered-after-next-message" },
+    {
+      "do": "measure",
+      "name": "undo-later",
+      "action": { "do": "click", "selector": "[data-undo-rewind-later]", "nth": 0 },
+      "selector": "[data-undo-rewind-later]",
+      "gone": true,
+      "timeout": 2000
+    },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "file", "path": "{{project}}/c.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "snapshot", "name": "undo-after-next-message" },
+
+    { "do": "click", "selector": "button[data-rewind-code]", "nth": 0 },
+    { "do": "waitFor", "selector": "[data-rewind-confirm] button[data-confirm]" },
+    { "do": "click", "selector": "[data-rewind-confirm] button[data-confirm]" },
+    { "do": "waitFor", "text": "Code rewound to before message 1" },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "one\n" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:shell-write path=a.txt text=third]] third" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Ran shell on a.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "expectNot", "selector": "[data-rewind-bar]" },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "third" },
+    { "do": "waitFor", "selector": "[data-undo-rewind-later]:enabled" },
+    {
+      "do": "measure",
+      "name": "undo-later-refusal",
+      "action": { "do": "click", "selector": "[data-undo-rewind-later]", "nth": 0 },
+      "in": "[data-undo-rewind-error] [role=\"alert\"]",
+      "text": "Couldn’t undo the rewind: files changed since it (a.txt). Commit them first, then undo again.",
+      "timeout": 300
+    },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "third" },
+    { "do": "scroll", "selector": "[data-transcript-content]", "to": "top" },
+    { "do": "snapshot", "name": "undo-refused-file-changed" }
+  ]
+}

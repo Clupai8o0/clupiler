@@ -99,6 +99,27 @@ it("preserves a queued cancellation across the fresh start", async () => {
   await turn;
 });
 
+it("skips a turn that Stop reached while the app was still preparing it", async () => {
+  // No child and nothing queued yet: the app is reading attachments.
+  await claude.cancelClaudeTurn("s");
+  const turn = claude.sendClaudeTurn({ ...input(), text: "cancel me" });
+  await flush();
+  await turn;
+  expect(wire.sent.some((f) => f.type === "user")).toBe(false);
+});
+
+it("keeps no cancellation for a turn the registry stopped by itself", async () => {
+  await claude.cancelClaudeTurn("s", { heldBack: true });
+  const turn = claude.sendClaudeTurn({ ...input(), text: "next" });
+  await flush();
+  expect(wire.sent.at(-1)).toMatchObject({
+    type: "user",
+    message: { content: [{ text: "next" }] },
+  });
+  result();
+  await turn;
+});
+
 it.each(["first spawn", "missing resume fallback"])(
   "skips a turn cancelled during initialize on %s",
   async (startup) => {
@@ -123,11 +144,7 @@ it.each(["first spawn", "missing resume fallback"])(
     expect(wire.sent.some((f) => f.type === "user")).toBe(false);
     await turn;
     expect(claude.hasClaudeLiveWork("s")).toBe(false);
-    expect(events.map((e) => e.type)).toEqual([
-      ...(fallback ? ["status"] : []),
-      "session.providerBound",
-      "session.started",
-    ]);
+    expect(events.map((e) => e.type)).toEqual(fallback ? ["status"] : []);
   },
 );
 
@@ -139,7 +156,7 @@ it("surfaces a failed fresh start without a third attempt", async () => {
   failStartup(missing, [missing]);
   await flush();
   wire.exit(1);
-  await expect(turn).rejects.toThrow("Claude process exited before its control response");
+  await expect(turn).rejects.toThrow("Claude stopped unexpectedly (exit code 1).");
   expect(wire.spawns).toHaveLength(2);
   expect(wire.spawns[1]).not.toContain("--resume");
   expect(events.filter((e) => e.type === "session.ended")).toHaveLength(1);
@@ -171,12 +188,15 @@ it.each(["Authentication failed", "Usage limit reached", missing, ""])(
     const turn = claude.sendClaudeTurn({ ...input(), text: "hello" });
     await flush();
     failStartup(error, error ? [error] : [], id);
-    await expect(turn).rejects.toThrow("Claude process exited before its control response");
-    expect(wire.spawns).toHaveLength(3);
+    await flush();
+    expect(wire.spawns[3]?.slice(-2)).toEqual(["--resume", id]);
+    failStartup(error, error ? [error] : [], id);
+    await expect(turn).rejects.toThrow("Claude stopped unexpectedly (exit code 1).");
+    expect(wire.spawns).toHaveLength(4);
     expect(events).toEqual([{ type: "session.ended", code: 1 }]);
     wire.ack = true;
     const next = await start();
-    expect(wire.spawns[3].slice(-2)).toEqual(["--resume", id]);
+    expect(wire.spawns[4].slice(-2)).toEqual(["--resume", id]);
     result();
     await next.turn;
   },
@@ -199,7 +219,7 @@ it("never retries a crash after output began", async () => {
   emit({ type: "assistant", message: { content: [{ type: "text", text: "ok" }] } });
   wire.stderr(`No conversation found with session ID: ${id}`);
   wire.exit(1);
-  await expect(turn).rejects.toThrow("Claude Code exited");
+  await expect(turn).rejects.toThrow("Claude stopped unexpectedly (exit code 1).");
   expect(wire.spawns).toHaveLength(3);
   expect(events).toContainEqual({ type: "session.ended", code: 1 });
 });
@@ -422,7 +442,7 @@ it("drops unobserved provider output and balances a failed provider turn on exit
   wire.exit(1);
   expect(watcher.turnEnded).toHaveBeenCalledExactlyOnceWith({
     status: "failed",
-    error: "Claude Code exited",
+    error: "Claude stopped unexpectedly (exit code 1).",
   });
   expect(claude.hasClaudeLiveWork("s")).toBe(false);
 });

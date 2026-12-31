@@ -288,6 +288,44 @@ describe("dense session previews", () => {
     expect(preview()).toBeNull();
   });
 
+  it("keeps the provider's mark while a chat works or is done, with its state in the time's place", () => {
+    const row = () => card().querySelector("[data-session-select] > span")!;
+    props.onArchiveSession = vi.fn();
+    props.busySessionIds = new Set();
+    act(() => render());
+    const mark = row().firstElementChild!.outerHTML;
+    expect(card().querySelector('[aria-label="Working"]')).toBeNull();
+
+    props.busySessionIds = new Set(["session-1"]);
+    act(() => render());
+    expect(row().firstElementChild!.outerHTML).toBe(mark);
+    const spinner = row().lastElementChild!.querySelector(
+      '[role="img"][aria-label="Working"]',
+    )!;
+    // Hovering brings up the archive button without hiding the spinner.
+    expect(spinner.parentElement!.className).not.toContain("group-hover:hidden");
+
+    // Finished and not seen yet: the check takes the same spot.
+    props.busySessionIds = new Set();
+    props.unseenFinishedIds = new Set(["session-1"]);
+    act(() => render());
+    expect(row().firstElementChild!.outerHTML).toBe(mark);
+    const check = row().lastElementChild!.querySelector(
+      '[role="img"][aria-label="Done"]',
+    )!;
+    expect(check.parentElement!.getAttribute("class")).not.toContain(
+      "group-hover:hidden",
+    );
+    props.unseenFinishedIds = undefined;
+    props.busySessionIds = new Set(["session-1"]);
+
+    // Nor the approval it waits on, which takes the spinner's place.
+    props.approvalSessionIds = new Set(["session-1"]);
+    act(() => render());
+    const approval = card().querySelector('[data-session-needs="approval"]')!;
+    expect(approval.parentElement!.className).not.toContain("group-hover:hidden");
+  });
+
   it("shows the full session details immediately without a native title tooltip", () => {
     saveSidebarDensity("comfortable");
     props.sessions[0] = {

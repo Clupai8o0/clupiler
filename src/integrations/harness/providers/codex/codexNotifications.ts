@@ -52,7 +52,11 @@ export function finishCancelledTurn(
   params: unknown,
 ): void {
   if (!live.turnDone) return;
-  if (method !== "turn/completed" && method !== "turn/aborted") return;
+  if (
+    method !== "turn/completed" &&
+    method !== "turn/aborted" &&
+    method !== "turn/started"
+  ) return;
   const rec = asRecord(params);
   const threadId = stringField(rec, "threadId");
   const turnId =
@@ -60,6 +64,13 @@ export function finishCancelledTurn(
   if (threadId && threadId !== live.threadId) return;
   if (turnId && completedTurns.get(live)?.has(turnId)) return;
   if (turnId && live.activeTurnId && turnId !== live.activeTurnId) return;
+  if (method === "turn/started") {
+    if (turnId && live.compaction && !live.activeTurnId) {
+      live.activeTurnId = turnId;
+      void live.compaction.cancel();
+    }
+    return;
+  }
   const result = mapCodexNotification(method, params).turnCompleted;
   if (!result) return;
   rememberCompleted(live, turnId);

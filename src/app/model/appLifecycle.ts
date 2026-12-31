@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
+import { retryOnce } from "../../shared/lib/retryOnce";
 import {
   bindHarnessSession,
   forgetHarnessSession,
@@ -11,6 +12,7 @@ import {
   isInFlightSession,
   markTurnInterrupted,
   quitWhileBusyMessage,
+  updateWhileBusyMessage,
   wasTurnInterrupted,
   workspaceFromResumed,
   type ResumedWorkspace,
@@ -216,15 +218,17 @@ export async function reportQuitPoll(id: number): Promise<void> {
 export async function askQuitConfirmation(
   id: number,
   inFlight: number,
+  restart = false,
 ): Promise<void> {
   let confirmed = false;
   if (!quitDialogOpen) {
     quitDialogOpen = true;
     try {
-      confirmed = await ask(quitWhileBusyMessage(inFlight), {
+      const question = restart ? updateWhileBusyMessage(inFlight) : quitWhileBusyMessage(inFlight);
+      confirmed = await ask(question, {
         title: "Clupiler",
         kind: "warning",
-        okLabel: "Quit",
+        okLabel: restart ? "Update and restart" : "Quit",
       });
     } catch {
       confirmed = false;
@@ -233,6 +237,11 @@ export async function askQuitConfirmation(
     }
   }
   await invoke("quit_decision", { id, confirmed }).catch(() => undefined);
+  if (restart && !confirmed) {
+    await message("The update is installed. It starts the next time you quit and reopen Clupiler.", {
+      title: "Clupiler",
+    });
+  }
 }
 
 export async function commitQuit(id: number): Promise<void> {
@@ -529,30 +538,35 @@ export async function persistQuitState(
 }
 
 async function persistBootingResume(workspace: ResumedWorkspace): Promise<void> {
-  await Promise.all(
+  const snapshot = collectWorkspaceSnapshot(
+    workspace.tabs,
+    workspace.sessions,
+    workspace.activeTabId,
+    workspace.projectCwd,
+    workspace.projectReturnMemory ?? new Map(),
+    workspace.projectTerminals ?? [],
+    workspace.lastDockSide,
+  );
+  const refs = workspace.sessions
+    .filter(wasTurnInterrupted)
+    .map((session) => ({
+      sessionId: session.id,
+      cwd: session.cwd,
+    }));
+  // Every save is tried, twice if need be, before the quit is refused: the
+  // app may be closed anyway, and then each save that worked is work kept.
+  // Same order as before: the chats, then the tabs that point at them.
+  const saves: PromiseSettledResult<unknown>[] = await Promise.allSettled(
     workspace.sessions
       .filter(shouldPersistSession)
-      .map((session) => upsertSession(session).catch(() => null)),
+      .map((session) => retryOnce(() => upsertSession(session))),
   );
-  await saveWorkspaceSnapshot(
-    collectWorkspaceSnapshot(
-      workspace.tabs,
-      workspace.sessions,
-      workspace.activeTabId,
-      workspace.projectCwd,
-      workspace.projectReturnMemory ?? new Map(),
-      workspace.projectTerminals ?? [],
-      workspace.lastDockSide,
-    ),
-  ).catch(() => undefined);
-  await replaceInFlightSessions(
-    workspace.sessions
-      .filter(wasTurnInterrupted)
-      .map((session) => ({
-        sessionId: session.id,
-        cwd: session.cwd,
-      })),
-  ).catch(() => undefined);
+  saves.push(...(await Promise.allSettled([retryOnce(() => saveWorkspaceSnapshot(snapshot))])));
+  saves.push(...(await Promise.allSettled([retryOnce(() => replaceInFlightSessions(refs))])));
+  const failed = saves.find((save) => save.status === "rejected");
+  if (failed) {
+    throw failed.reason;
+  }
 }
 
 /** App-wide children belong to the native quit handler, never a window unload. */

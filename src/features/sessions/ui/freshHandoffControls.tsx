@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { handoffOffer, type HandoffOffer } from "../model/freshHandoff";
+import { clickHandoffOffer, handoffOffer, type HandoffOffer } from "../model/freshHandoff";
 import type { Session } from "../model/session";
 import { HandedOffNotice } from "./HandedOffNotice";
 import { HandoffOfferBar } from "./HandoffOfferBar";
@@ -31,7 +31,7 @@ export function limitHandOffProps(
     }
   | undefined {
   if (!controls) return undefined;
-  const offer = handoffOffer(session, controls.contextMark);
+  const offer = clickHandoffOffer(session, controls.contextMark);
   if (offer?.reason !== "limit") return undefined;
   return {
     onHandOff: () => controls.onHandOff(session.id),

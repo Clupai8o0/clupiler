@@ -800,6 +800,23 @@ setInterval(() => {}, 1000);
   }
 }, 15_000);
 
+it.skipIf(process.platform === "win32")("reports 137 when SIGKILL ends the provider", async () => {
+  const guard = spawn(process.execPath, [
+    resolve("build/host/provider-guard.mjs"), process.execPath, "-e",
+    'process.kill(process.pid, "SIGKILL")',
+  ], { stdio: ["pipe", "pipe", "pipe", "pipe"] });
+  try {
+    const code = await new Promise((resolve, reject) => {
+      guard.once("error", reject);
+      guard.once("close", resolve);
+    });
+    expect(code).toBe(137);
+  } finally {
+    guard.stdio[3]?.destroy();
+    guard.kill("SIGKILL");
+  }
+});
+
 it("ends a provider that crashed, though something it started still holds its output", async () => {
   const provider = `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
     { stdio: ["ignore", "inherit", "inherit"] });

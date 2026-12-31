@@ -34,7 +34,7 @@ describe("desktop-owned mobile usage recovery", () => {
   it("allows an unknown-reset manual attempt without inventing a schedule, and rejects remote or busy sessions", () => {
     const limited = session();
     expect(mobileUsageLimit(limited)!.limitation).toContain(
-      "preference is kept only until the session closes or the app restarts",
+      "Clupiler must be running to resume automatically. Your choice is saved across restarts.",
     );
     expect(mobileUsageLimit(limited)).toMatchObject({
       canResume: true,

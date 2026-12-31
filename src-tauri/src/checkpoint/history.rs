@@ -77,7 +77,7 @@ impl CheckpointStore {
         });
         recorded
             .into_iter()
-            .map(|(mut saved, _, path)| {
+            .map(|(mut saved, modified, path)| {
                 let finished = saved.turn.before.is_some() && saved.turn.after.is_some();
                 // A merged chat's worktree is gone: its turns stay listed (with
                 // cached counts) but can't be read or rewound any more.
@@ -98,6 +98,13 @@ impl CheckpointStore {
                             if let Err(error) = write_json(&path, &saved) {
                                 eprintln!("checkpoint: could not cache turn stats: {error}");
                             }
+                            // Keep the file's time. For an old turn with no saved
+                            // finish time it is the only record of when it ran,
+                            // and a shared-folder rewind reads it.
+                            let _ = std::fs::File::options()
+                                .write(true)
+                                .open(&path)
+                                .and_then(|file| file.set_modified(modified));
                         }
                         stats
                     }
@@ -377,7 +384,7 @@ pub(super) fn seed_private_index(root: &Path, index: &Path) -> bool {
 /// (lowercase tag) or skip-worktree (`S`), or can't be read. A copied index
 /// keeps those marks, so `add -A` would record HEAD's bytes for such a file
 /// instead of what is on disk.
-pub(super) fn index_hides_files(root: &Path) -> bool {
+pub(crate) fn index_hides_files(root: &Path) -> bool {
     let Ok(listing) = run_git(root, &["ls-files", "-v", "-z"]) else {
         return true;
     };
@@ -388,6 +395,23 @@ pub(super) fn index_hides_files(root: &Path) -> bool {
 }
 
 pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
+    capture_workspace_checked(root, WorkspaceCapture::Checkpoint(reference), |_, _| Ok(()))
+        .map(|(commit, ())| commit)
+}
+
+pub(super) enum WorkspaceCapture<'a> {
+    Checkpoint(&'a str),
+    Undo { reference: &'a str, paths: PathBuf },
+    MergePreview,
+}
+
+/// Inspect the private index's tree before publishing a checkpoint. A merge
+/// preview returns the tree itself and never creates a commit or ref.
+pub(super) fn capture_workspace_checked<T>(
+    root: &Path,
+    capture: WorkspaceCapture<'_>,
+    check: impl FnOnce(&str, Option<&str>) -> Result<T, String>,
+) -> Result<(String, T), String> {
     if run_git(root, &["config", "--bool", "core.sparseCheckout"])
         .ok()
         .is_some_and(|bytes| bytes.starts_with(b"true"))
@@ -410,7 +434,13 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
     let head = run_git(root, &["rev-parse", "--verify", "HEAD"])
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string());
-    if head.is_some() {
+    if matches!(capture, WorkspaceCapture::MergePreview) {
+        // Preview the same add -A that merge will run. Resetting to HEAD
+        // would hide a staged addition that an ignore rule now covers.
+        if !seed_private_index(root, &index.0) {
+            return Err("Cannot merge: could not copy the worktree's Git index.".into());
+        }
+    } else if head.is_some() {
         // Starting from the repository's own index keeps Git's file stats, so
         // `add -A` hashes only changed files (about 20 ms instead of 400 ms on
         // a mid-sized repo). `--reset` still makes the entries match HEAD.
@@ -432,8 +462,25 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
         "core.fsyncMethod=fsync",
     ];
     run(&[durable.as_slice(), &["add", "-A", "--", "."]].concat())?;
+    if let WorkspaceCapture::Undo { paths, .. } = &capture {
+        // A new ignore rule may hide a file that Undo still has to remove.
+        // Include only the exact, present leaves that passed Undo's guard.
+        checked_output(
+            git_command(root, &durable)
+                .args(["update-index", "--add", "-z", "--stdin"])
+                .env("GIT_INDEX_FILE", &index.0)
+                .stdin(std::fs::File::open(paths).map_err(|e| e.to_string())?),
+        )?;
+    }
     let tree = String::from_utf8(run(&[durable.as_slice(), &["write-tree"]].concat())?)
         .map_err(|e| e.to_string())?;
+    let checked = check(tree.trim(), head.as_deref())?;
+    let reference = match capture {
+        WorkspaceCapture::Checkpoint(reference) | WorkspaceCapture::Undo { reference, .. } => {
+            reference
+        }
+        WorkspaceCapture::MergePreview => return Ok((tree.trim().to_string(), checked)),
+    };
     let mut commit_args = durable.to_vec();
     commit_args.extend([
         "commit-tree",
@@ -452,13 +499,22 @@ pub(super) fn capture_workspace(root: &Path, reference: &str) -> Result<String, 
         &["update-ref", reference, commit.trim()],
     ]
     .concat())?;
-    Ok(commit.trim().to_string())
+    Ok((commit.trim().to_string(), checked))
 }
 
 pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, String> {
     let before = turn.before.as_deref().ok_or("Missing turn baseline")?;
     let after = turn.after.as_deref().ok_or("Missing turn result")?;
-    let args = [
+    tree_changes(root, before, after, true)
+}
+
+pub(super) fn tree_changes(
+    root: &Path,
+    before: &str,
+    after: &str,
+    line_counts: bool,
+) -> Result<Vec<Change>, String> {
+    let mut args = vec![
         "diff",
         "--relative",
         "--no-ext-diff",
@@ -466,20 +522,29 @@ pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, S
         "--no-renames",
         "--no-abbrev",
         "-z",
+        "--raw",
     ];
-    let raw = run_git(
-        root,
-        &[args.as_slice(), &["--raw", before, after, "--", "."]].concat(),
-    )?;
-    let numstat = run_git(
-        root,
-        &[args.as_slice(), &["--numstat", before, after, "--", "."]].concat(),
-    )?;
-    let mut stats = BTreeMap::new();
-    for row in numstat
-        .split(|byte| *byte == 0)
+    if line_counts {
+        args.push("--numstat");
+    }
+    args.extend([before, after, "--", "."]);
+    let diff = run_git(root, &args)?;
+    parse_tree_changes(&diff, line_counts)
+}
+
+pub(super) fn parse_tree_changes(diff: &[u8], line_counts: bool) -> Result<Vec<Change>, String> {
+    // Git emits all raw header/path pairs before the line counts. Consume
+    // paths in pairs since a literal filename can itself start with ':'.
+    let mut records = diff
+        .split(|b| *b == 0)
         .filter(|row| !row.is_empty())
-    {
+        .peekable();
+    let mut raw = Vec::new();
+    while let Some(header) = records.next_if(|row| row.starts_with(b":")) {
+        raw.push((header, records.next().ok_or("Invalid checkpoint path")?));
+    }
+    let mut stats = BTreeMap::new();
+    for row in records {
         let mut fields = row.splitn(3, |byte| *byte == b'\t');
         let additions = fields.next().ok_or("Invalid checkpoint line counts")?;
         let deletions = fields.next().ok_or("Invalid checkpoint line counts")?;
@@ -494,10 +559,8 @@ pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, S
         };
         stats.insert(path.to_vec(), (count(additions)?, count(deletions)?));
     }
-    let mut records = raw.split(|byte| *byte == 0).filter(|row| !row.is_empty());
     let mut out = Vec::new();
-    while let Some(header) = records.next() {
-        let path = records.next().ok_or("Invalid checkpoint path")?;
+    for (header, path) in raw {
         let fields: Vec<_> = std::str::from_utf8(header)
             .map_err(|e| e.to_string())?
             .split_whitespace()
@@ -511,7 +574,11 @@ pub(super) fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, S
                 oid: oid.into(),
             })
         };
-        let (additions, deletions) = stats.remove(path).ok_or("Missing checkpoint line counts")?;
+        let (additions, deletions) = if line_counts {
+            stats.remove(path).ok_or("Missing checkpoint line counts")?
+        } else {
+            (0, 0)
+        };
         out.push(Change {
             relative: String::from_utf8(path.to_vec()).map_err(|e| e.to_string())?,
             before: blob(&fields[0][1..], fields[2]),

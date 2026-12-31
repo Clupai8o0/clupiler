@@ -12,6 +12,7 @@ import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.CourseOutline
+import com.clupai.monocode.core.learn.LessonItem
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
 import kotlinx.coroutines.flow.StateFlow
@@ -97,6 +98,7 @@ interface PhoneModel
     fun openRecall()
     /** Carry the displayed card so a stale tap cannot mark the next card. */
     fun answerRecall(item: ReviewItem, result: CardResult)
+    fun setLessonDone(item: LessonItem, done: Boolean)
 
     /**
      * The composer text per session, kept while the user moves around so nothing typed is lost. Messages the host
@@ -212,4 +214,5 @@ data class RecallState(
     val offline: Boolean = false,
     val refreshing: Boolean = false,
     val courses: List<CourseOutline> = emptyList(),
+    val today: List<LessonItem> = emptyList(),
 )

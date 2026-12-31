@@ -7,7 +7,7 @@ import {
   type CheckpointFileDiff,
   type CheckpointStatus,
 } from "./checkpoint";
-import type { Block } from "./session";
+import type { Block, CodeRewind, PendingRewindNote, Session } from "./session";
 
 export type TurnSummary = {
   turnId: string;
@@ -28,8 +28,15 @@ export type TurnSummary = {
   rewindable: boolean;
 };
 
+export type RewindEntry = {
+  undoId: string;
+  turnId: string;
+  createdAt: number;
+  files: number;
+};
+
 export type RewindResult = {
-  /** Pass to `undoRewind` to put everything back as it was before this rewind. */
+  /** Pass to `undoRewind` to restore the files this rewind changed. */
   undoId: string;
   /** Relative paths written or removed. */
   files: string[];
@@ -39,6 +46,14 @@ export type RewindResult = {
 /** Every recorded turn of a chat, oldest first. */
 export function listSessionTurns(sessionId: string): Promise<TurnSummary[]> {
   return invoke<TurnSummary[]>("session_checkpoint_turns", { sessionId });
+}
+
+/** Undoable rewinds in the chat's current folder, newest first. */
+export function listRewinds(
+  sessionId: string,
+  cwd: string,
+): Promise<RewindEntry[]> {
+  return invoke<RewindEntry[]>("session_checkpoint_rewinds", { sessionId, cwd });
 }
 
 /** Every file one turn changed (before → after), shell edits included. */
@@ -92,13 +107,15 @@ export async function undoRewind(
   undoId: string,
 ): Promise<RewindResult> {
   await flushSessionCheckpoint(sessionId);
-  const result = await invoke<RewindResult>("session_checkpoint_rewind_undo", {
-    sessionId,
-    cwd,
-    undoId,
-  });
-  notifyReviewChanged(sessionId);
-  return result;
+  try {
+    return await invoke<RewindResult>("session_checkpoint_rewind_undo", {
+      sessionId,
+      cwd,
+      undoId,
+    });
+  } finally {
+    notifyReviewChanged(sessionId);
+  }
 }
 
 /** The note the next send carries after a rewind. */
@@ -108,6 +125,135 @@ export function rewindNote(messageNumber: number): string {
     `just before their message ${messageNumber}. Changes made after that point ` +
     `are gone from disk. Re-read any file before editing it.]`
   );
+}
+
+export function undoRewindNote(messageNumber: number): string {
+  return (
+    `[Note from Clupiler: the user undid the code rewind to before their message ${messageNumber}. ` +
+    "The files that rewind changed are back as they were before it. Re-read any file before editing it.]"
+  );
+}
+
+/** How the store starts its own refusals of an Undo. */
+const UNDO_REFUSAL_START = /^Cannot undo (?:this|the) rewind: /;
+const REASON_MAX = 300;
+
+/** The store's reason for refusing an Undo, without its repeated opening. */
+export function undoRefusalReason(message: string): string {
+  return message.replace(UNDO_REFUSAL_START, "");
+}
+
+export function undoRefusedNote(messageNumber: number, reason: string): string {
+  return (
+    `[Note from Clupiler: the user tried to undo the code rewind to before their message ${messageNumber}, ` +
+    `but it was refused: ${undoRefusalReason(reason)} No file was changed.]`
+  );
+}
+
+type RewindState = Pick<Session, "codeRewind" | "pendingRewindNotes">;
+
+export function pendingRewindNotes(state: RewindState): PendingRewindNote[] {
+  if (state.pendingRewindNotes) return state.pendingRewindNotes;
+  // Older sessions saved the pending rewind only in the bar.
+  const rewind = state.codeRewind;
+  if (!rewind || rewind.noteSent) return [];
+  const { undoId, messageNumber } = rewind;
+  return [{ kind: "rewind", undoId, messageNumber }];
+}
+
+export function afterRewind(
+  state: RewindState,
+  codeRewind: CodeRewind,
+): RewindState {
+  const { undoId, messageNumber } = codeRewind;
+  return {
+    codeRewind,
+    pendingRewindNotes: [
+      ...pendingRewindNotes(state),
+      { kind: "rewind", undoId, messageNumber },
+    ],
+  };
+}
+
+export function afterUndo(
+  state: RewindState,
+  undoId: string,
+  messageNumber: number | undefined,
+): RewindState {
+  const pending = pendingRewindNotes(state);
+  const unsent = pending.find(
+    (note) => note.kind === "rewind" && note.undoId === undoId,
+  );
+  // The undo went through, so an earlier refusal of it is no longer news.
+  const notes = pending.filter(
+    (note) =>
+      note !== unsent && (note.kind !== "refused" || note.undoId !== undoId),
+  );
+  // Only tell the agent about an undo if it heard of this rewind, or may have.
+  if ((!unsent || unsent.maybeHeard) && messageNumber !== undefined) {
+    notes.push({ kind: "undo", undoId, messageNumber });
+  }
+  return {
+    codeRewind:
+      state.codeRewind?.undoId === undoId ? undefined : state.codeRewind,
+    pendingRewindNotes: notes.length ? notes : undefined,
+  };
+}
+
+/**
+ * A send that failed may never have reached the agent: its notes go out again
+ * with the next message, marked as possibly read already.
+ */
+export function keepRewindNotes(
+  state: RewindState,
+  sent: PendingRewindNote[],
+): PendingRewindNote[] | undefined {
+  const pending = pendingRewindNotes(state);
+  const again = sent
+    .filter(
+      (note) =>
+        !pending.some(
+          (other) => other.kind === note.kind && other.undoId === note.undoId,
+        ),
+    )
+    .map((note): PendingRewindNote => ({ ...note, maybeHeard: true }));
+  const notes = [...again, ...pending];
+  return notes.length ? notes : undefined;
+}
+
+/** An Undo the store refused: the agent's next message says it was tried. */
+export function afterUndoRefused(
+  state: RewindState,
+  undoId: string,
+  messageNumber: number | undefined,
+  reason: string,
+): RewindState {
+  if (messageNumber === undefined) return state;
+  const notes = pendingRewindNotes(state).filter(
+    (note) => note.kind !== "refused" || note.undoId !== undoId,
+  );
+  notes.push({
+    kind: "refused",
+    undoId,
+    messageNumber,
+    reason: undoRefusalReason(reason)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, REASON_MAX),
+  });
+  return { codeRewind: state.codeRewind, pendingRewindNotes: notes };
+}
+
+export function takeRewindNotes(state: RewindState, text: string): string {
+  const notes = pendingRewindNotes(state).map(
+    ({ kind, messageNumber, reason }) =>
+      kind === "rewind"
+        ? rewindNote(messageNumber)
+        : kind === "undo"
+          ? undoRewindNote(messageNumber)
+          : undoRefusedNote(messageNumber, reason ?? "no reason was given."),
+  );
+  return [...notes, text].join("\n\n");
 }
 
 /**

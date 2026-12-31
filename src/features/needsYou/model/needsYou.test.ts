@@ -58,6 +58,20 @@ describe("needsItems", () => {
     expect(needsCount(items)).toBe(1);
   });
 
+  it("lights the Mono's chat for an approval its habit run asked for, not the hidden run", () => {
+    // The app copies a hidden run's request into the Mono's chat under its own id.
+    const relayed = {
+      ...approval(1_000_000_000),
+      role: "approval",
+      monoHabit: { id: "h1", name: "Morning CI check", at: 1 },
+    };
+    const items = run([
+      sess({ id: "mono", cwd: "/data/monos/a", blocks: [relayed] }),
+      sess({ id: "run", ephemeral: true, blocks: [approval(7)] }),
+    ]);
+    expect(items.map((i) => i.key)).toEqual(["mono|approval|1000000000"]);
+  });
+
   it("lights question from pendingQuestion", () => {
     const items = run([
       sess({ pendingQuestion: { requestId: 3, questions: [] } }),

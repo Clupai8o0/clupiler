@@ -655,7 +655,7 @@ fn merge_back_with_env(
     message: &str,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<MergeResult, String> {
-    merge_back_core(cwd, path, target, message, extra_env, &|| false, false)
+    merge_back_core(cwd, path, target, message, extra_env, &|| false, &|_| Ok(None), false)
 }
 
 fn merge_back_core(
@@ -665,6 +665,8 @@ fn merge_back_core(
     message: &str,
     extra_env: &[EnvOverride<'_>],
     in_use: &dyn Fn() -> bool,
+    // Why another chat's work in this folder stops the merge, if it does.
+    others: &dyn Fn(&Path) -> Result<Option<String>, String>,
     keep_worktree: bool,
 ) -> Result<MergeResult, String> {
     let _reservation = crate::worktree_lifecycle::reserve_removal(path)?;
@@ -679,6 +681,12 @@ fn merge_back_core(
         return Ok(blocked_result(
             "The chat worktree has an unfinished Git operation; finish or abort it before merging.",
         ));
+    }
+
+    // Staging takes every change in the folder, so ask before anything is
+    // staged whether some of it belongs to another chat.
+    if let Some(reason) = others(&resolved.worktree_path)? {
+        return Ok(blocked_result(&reason));
     }
 
     if is_dirty(&resolved.worktree_path, extra_env)? {
@@ -840,6 +848,8 @@ pub async fn git_worktree_merge_back(
     target: String,
     message: String,
     keep_worktree: Option<bool>,
+    // The chat that asked for the merge: every other chat's work is protected.
+    session: String,
     app: tauri::AppHandle,
 ) -> Result<MergeResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -857,6 +867,10 @@ pub async fn git_worktree_merge_back(
             &message,
             &[],
             &in_use,
+            &|root| {
+                app.state::<crate::checkpoint::CheckpointStore>()
+                    .check_shared_merge(&session, root)
+            },
             keep_worktree.unwrap_or(false),
         )
     })

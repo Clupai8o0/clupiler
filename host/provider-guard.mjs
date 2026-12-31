@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { Socket } from "node:net";
+import { constants } from "node:os";
 import { createReadStream } from "node:fs";
 import { join } from "node:path";
 
@@ -80,13 +81,17 @@ child.on("error", (error) => {
   console.error(error.message);
   stopTree();
 });
+function providerExitCode(code, signal) {
+  const number = constants.signals[signal];
+  return code ?? (number ? 128 + number : 1);
+}
 // Something it started can hold its output open. The host still has to hear that it is gone.
-child.on("exit", (code) => {
-  exitCode = code ?? 1;
+child.on("exit", (code, signal) => {
+  exitCode = providerExitCode(code, signal);
   setTimeout(stopTree, 1_000);
 });
-child.on("close", (code) => {
-  exitCode = code ?? 1;
+child.on("close", (code, signal) => {
+  exitCode = providerExitCode(code, signal);
   if (stopping && process.platform !== "win32") {
     try { process.kill(-child.pid, 0); }
     catch (error) {

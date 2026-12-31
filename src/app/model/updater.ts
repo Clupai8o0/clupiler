@@ -1,9 +1,10 @@
 import { BundleType, getBundleType, getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
+import { updateWhileBusyMessage } from "../../features/sessions/model/inFlight";
 import { announceUpdateAvailable } from "../../features/settings/model/sounds";
-import { rememberInstalledUpdate } from "./updateNotice";
+import { readInstalledUpdate, rememberInstalledUpdate } from "./updateNotice";
 
 export type UpdaterPhase =
   | "idle"
@@ -11,6 +12,7 @@ export type UpdaterPhase =
   | "current"
   | "available"
   | "downloading"
+  | "installed"
   | "error";
 
 export type UpdaterSnapshot = {
@@ -24,6 +26,21 @@ export type UpdaterSnapshot = {
 };
 
 let pendingUpdate: Update | null = null;
+let installing: Promise<UpdaterSnapshot> | null = null;
+
+// Neither menu has its own update row. Keep the visible rows in sync with it.
+const menuListeners = new Set<(snapshot: UpdaterSnapshot) => void>();
+
+export function subscribeMenuUpdates(listener: (snapshot: UpdaterSnapshot) => void) {
+  menuListeners.add(listener);
+  return () => {
+    menuListeners.delete(listener);
+  };
+}
+
+function reportMenuUpdate(snapshot: UpdaterSnapshot) {
+  for (const listener of menuListeners) listener(snapshot);
+}
 
 const RELEASES_URL = "https://github.com/Clupai8o0/clupiler/releases/latest";
 
@@ -85,7 +102,7 @@ export async function probeForUpdate(): Promise<Update | null> {
 
 export async function runUpdateFlow(
   manual: boolean,
-  onProgress?: (snapshot: UpdaterSnapshot) => void,
+  onProgress: (snapshot: UpdaterSnapshot) => void = reportMenuUpdate,
 ): Promise<UpdaterSnapshot> {
   const currentVersion = await readAppVersion();
   const base: UpdaterSnapshot = { phase: "checking", currentVersion };
@@ -183,12 +200,54 @@ export async function runUpdateFlow(
 export async function installPendingUpdate(
   onProgress?: (snapshot: UpdaterSnapshot) => void,
 ): Promise<UpdaterSnapshot> {
+  // The button stays available while the count and the question are pending.
+  if (installing) {
+    const result = await installing;
+    onProgress?.(result);
+    return result;
+  }
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  installing = locks
+    ? locks.request("monocode:update", { ifAvailable: true }, (lock) => installUpdate(onProgress, !!lock))
+    : installUpdate(onProgress, true);
+  try {
+    return await installing;
+  } finally {
+    installing = null;
+  }
+}
+
+async function installUpdate(
+  onProgress: ((snapshot: UpdaterSnapshot) => void) | undefined,
+  canInstall: boolean,
+): Promise<UpdaterSnapshot> {
   const currentVersion = await readAppVersion();
   const update = pendingUpdate;
   if (!update) {
     const idle: UpdaterSnapshot = { phase: "idle", currentVersion };
     onProgress?.(idle);
     return idle;
+  }
+
+  const report = (phase: "available" | "installed"): UpdaterSnapshot => {
+    const next = { phase, currentVersion, availableVersion: update.version };
+    onProgress?.(next);
+    return next;
+  };
+  // Another window can finish installing while its restart question stays open.
+  if (readInstalledUpdate()?.version === update.version) {
+    pendingUpdate = null;
+    return report("installed");
+  }
+  if (!canInstall) return report("available");
+  const count = await invoke<number>("quit_busy_count").catch(() => 1);
+  if (count > 0) {
+    const agreed = await ask(updateWhileBusyMessage(count), {
+      title: "Clupiler",
+      kind: "warning",
+      okLabel: "Update and restart",
+    }).catch(() => false);
+    if (!agreed) return report("available");
   }
 
   let downloaded = 0;
@@ -202,6 +261,7 @@ export async function installPendingUpdate(
   };
   onProgress?.(downloading);
 
+  let installed = false;
   try {
     await update.downloadAndInstall((event: DownloadEvent) => {
       if (event.event === "Started") {
@@ -226,11 +286,9 @@ export async function installPendingUpdate(
 
     rememberInstalledUpdate(update.version);
     pendingUpdate = null;
-    await relaunch();
-    return {
-      phase: "current",
-      currentVersion: update.version,
-    };
+    installed = true;
+    await invoke("restart_for_update", { agreed: count > 0 });
+    return report("installed");
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const failed: UpdaterSnapshot = {
@@ -240,7 +298,10 @@ export async function installPendingUpdate(
       error,
     };
     onProgress?.(failed);
-    await message(`Couldn't install the update.\n\n${error}`, { title: "Clupiler" });
+    const explanation = installed
+      ? "Couldn't restart Clupiler. The update is installed and starts the next time Clupiler opens."
+      : "Couldn't install the update.";
+    await message(`${explanation}\n\n${error}`, { title: "Clupiler" });
     return failed;
   }
 }

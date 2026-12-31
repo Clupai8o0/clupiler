@@ -7,11 +7,13 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   abortable,
+  acpReply,
+  acpStream,
+  acpText,
   argValue,
   createWire,
   delay,
   fatal,
-  longStream,
   printVersion,
   scenarioFor,
   userText,
@@ -427,6 +429,7 @@ function openOrCreateSession(requestedId, cwd) {
     model: launchModel || models[0].id,
     effort: launchEffort,
     mode: "default",
+    scripted: !!process.env.FAKE_AGENT_SCENARIO,
     active: null,
   };
   sessions.set(id, session);
@@ -570,9 +573,13 @@ const emit = createWire(async (frame) => {
       return;
     }
     const promptText = userText(params.prompt ?? params.text ?? "");
+    const text = acpText(promptText);
     const scenario = textHelperMode
       ? scenarioFor("[[fake:reply]]")
-      : scenarioFor(promptText);
+      : scenarioFor(text);
+    if (scenario.explicit && !textHelperMode) {
+      session.scripted = true;
+    }
     const explicitSecs =
       /\bsecs=/.test(promptText) ||
       (!scenario.explicit &&
@@ -580,6 +587,7 @@ const emit = createWire(async (frame) => {
     const turn = {
       id: frame.id,
       promptText,
+      text,
       scenario,
       explicitSecs,
       controller: new AbortController(),
@@ -647,19 +655,18 @@ async function runPrompt(session, turn) {
       await streamChunks("Before crash.\n", 0.05, signal, sendChunk);
       fatal(new Error("scripted crash"));
       await waitForAbort(signal);
-    } else if (scenario.name === "hang" || scenario.name === "deaf") {
-      sendChunk("Waiting for interrupt.\n");
-      await waitForAbort(signal);
-    } else if (scenario.name === "long") {
-      await longStream(scenario.secs, signal, sendChunk);
+    } else if (["hang", "deaf", "long"].includes(scenario.name)) {
+      await acpStream(scenario, signal, sendChunk);
     } else if (scenario.name === "say") {
       const secs = turn.explicitSecs ? scenario.secs : 0.03;
       await streamChunks(scenario.text, secs, signal, sendChunk);
     } else {
       const secs = turn.explicitSecs ? scenario.secs : 0.03;
-      const reply = scenario.close
-        ? `Fake ${flavor} reply.\n${scenario.close}`
-        : `Fake ${flavor} reply.${effortReport(turn.promptText, session.effort)}`;
+      const echo = session.scripted && !textHelperMode ? acpReply(turn.text) : "";
+      const suffix = scenario.close
+        ? `\n${scenario.close}`
+        : effortReport(turn.promptText, session.effort);
+      const reply = `Fake ${flavor} reply.${echo ? `\n\n${echo}` : ""}${suffix}`;
       await streamChunks(reply, secs, signal, sendChunk);
     }
 

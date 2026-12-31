@@ -29,6 +29,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "select",
   "mark",
   "rss",
+  "quitCount",
   "measure",
   "lag",
   "activity",
@@ -58,6 +59,7 @@ const FORBIDDEN_MEASURE_ACTIONS = new Set([
   "snapshot",
   "mark",
   "rss",
+  "quitCount",
   "waitFor",
   "expect",
   "expectNot",
@@ -445,6 +447,16 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         do: "rss",
         name: requireString(record.name, "name", index),
       };
+    case "quitCount": {
+      const { equals, until } = record;
+      if (typeof equals !== "number" || !Number.isInteger(equals) || equals < 0) {
+        throw new Error(`step ${index}: equals must be a non-negative whole number`);
+      }
+      if (until !== undefined && (typeof until !== "number" || !Number.isFinite(until) || until < 0)) {
+        throw new Error(`step ${index}: until must be a non-negative number`);
+      }
+      return { do: kind, name: requireString(record.name, "name", index), equals, until };
+    }
     case "measure":
       return {
         do: "measure",

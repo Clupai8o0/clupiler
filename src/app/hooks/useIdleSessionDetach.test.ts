@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadedWithoutTab } from "../../features/needsYou/model/keepLoaded";
 import type { OrchestrationRun } from "../../features/orchestration/model/orchestration";
 import { prepareOrchestrationWorkerDetails } from "../../features/orchestration/model/orchestrationWorkspace";
 import {
@@ -25,7 +26,7 @@ import {
   newTab,
   type WorkspaceTab,
 } from "../../features/workspace/model/layout";
-import { useIdleSessionDetach } from "./useIdleSessionDetach";
+import { attachedSessionIds, useIdleSessionDetach } from "./useIdleSessionDetach";
 import {
   createMono,
   saveMonoSessionId,
@@ -34,11 +35,13 @@ import {
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   forgetHarnessSession: vi.fn(),
+  parkIdleHarnessSession: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../../integrations/harness/core/registry", () => ({
   forgetHarnessSession: mocks.forgetHarnessSession,
+  parkIdleHarnessSession: mocks.parkIdleHarnessSession,
 }));
 
 let root: Root | undefined;
@@ -49,6 +52,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   mocks.forgetHarnessSession.mockReset().mockResolvedValue(undefined);
+  mocks.parkIdleHarnessSession.mockReset();
   stored = new Map();
   mocks.invoke.mockReset().mockImplementation(async (command, args) => {
     if (command === "session_upsert") {
@@ -116,6 +120,8 @@ type WorkspaceState = {
   orchestrationRuns: OrchestrationRun[];
   busySessionIds: ReadonlySet<string>;
   activeSessionId: string;
+  keptNeeds: readonly string[];
+  failedOrLimitedIds?: ReadonlySet<string>;
 };
 
 function mountWorkspace(initial: Partial<WorkspaceState> = {}) {
@@ -134,6 +140,7 @@ function mountWorkspace(initial: Partial<WorkspaceState> = {}) {
     orchestrationRuns: [run("active")],
     busySessionIds: new Set(["lead", "worker"]),
     activeSessionId: "other",
+    keptNeeds: [],
     ...initial,
   };
   const sessionsRef = { current: props.sessions };
@@ -158,13 +165,15 @@ function mountWorkspace(initial: Partial<WorkspaceState> = {}) {
       sessions,
       state.busySessionIds,
       state.activeSessionId,
+      0,
+      state.failedOrLimitedIds,
     );
     useIdleSessionDetach({
       ...state,
       sessions,
       sessionsRef,
       tabsRef,
-      unseenFinishedIds,
+      keepLoadedIds: loadedWithoutTab(unseenFinishedIds, state.keptNeeds),
       openingSessionIds,
       loadedSessionCache,
       skipForgetSessionIds,
@@ -233,7 +242,91 @@ it("keeps the resident conversation mounted independently of ordinary tabs", asy
   expect(mocks.forgetHarnessSession).not.toHaveBeenCalled();
 });
 
+it("parks a tabless chat's child but only detaches the chat when its alert clears", async () => {
+  const waiting = chat("waiting");
+  const workspace = mountWorkspace({
+    sessions: [waiting, chat("other")],
+    tabs: [newTab("other")],
+    orchestrationRuns: [],
+    busySessionIds: new Set(),
+    keptNeeds: ["waiting", "engine-only"],
+  });
+  await advance(2500);
+  expect(workspace.snapshot().sessions).toContain(waiting);
+  expect(workspace.snapshot().unseenFinishedIds.size).toBe(0);
+  expect(mocks.parkIdleHarnessSession).toHaveBeenCalledExactlyOnceWith("waiting");
+  expect(workspace.persistSession).not.toHaveBeenCalled();
+  expect(mocks.forgetHarnessSession).not.toHaveBeenCalled();
+
+  // Clearing the bell can change just this set, with no session or tab change.
+  workspace.update({ keptNeeds: [] });
+  await advance();
+  expect(workspace.snapshot().sessions).not.toContain(waiting);
+  expect(workspace.persistSession).toHaveBeenCalledExactlyOnceWith(waiting);
+  expect(stored.has(waiting.id)).toBe(true);
+  expect(mocks.forgetHarnessSession).toHaveBeenCalledExactlyOnceWith(
+    "claude",
+    waiting.id,
+  );
+});
+
+it("preserves a scheduled continuation when it replaces the limit alert", async () => {
+  const other = chat("other");
+  const limited = chat("limited", { usageLimit: { resetsAt: Date.now() + 60_000 } });
+  const workspace = mountWorkspace({
+    sessions: [limited, other],
+    tabs: [newTab(other.id)],
+    orchestrationRuns: [],
+    busySessionIds: new Set(),
+    keptNeeds: [limited.id],
+  });
+  const armed = { ...limited, usageLimit: { ...limited.usageLimit, resumeAtReset: true } };
+  workspace.update({ sessions: [armed, other], keptNeeds: [] });
+  await advance();
+  expect(workspace.snapshot().sessions).toContain(armed);
+  expect(mocks.parkIdleHarnessSession).toHaveBeenCalledWith(limited.id);
+  expect(mocks.forgetHarnessSession).not.toHaveBeenCalled();
+
+  workspace.update({ sessions: [chat(limited.id), other] });
+  await advance();
+  expect(workspace.snapshot().sessions).toEqual([other]);
+  expect(mocks.forgetHarnessSession).toHaveBeenCalledWith("claude", limited.id);
+});
+
+it("does not bring back a done mark when a closed chat's limit resets", async () => {
+  const workspace = mountWorkspace({
+    sessions: [chat("limited", { busy: true }), chat("other")],
+    tabs: [newTab("other")],
+    orchestrationRuns: [],
+    busySessionIds: new Set(["limited"]),
+  });
+  workspace.finish();
+  workspace.update({
+    keptNeeds: ["limited"],
+    failedOrLimitedIds: new Set(["limited"]),
+  });
+  await advance();
+  expect(workspace.snapshot().unseenFinishedIds.size).toBe(0);
+  expect(mocks.forgetHarnessSession).not.toHaveBeenCalled();
+
+  workspace.update({ keptNeeds: [], failedOrLimitedIds: new Set() });
+  await advance();
+  expect(workspace.snapshot().unseenFinishedIds.size).toBe(0);
+  expect(mocks.forgetHarnessSession).toHaveBeenCalledExactlyOnceWith(
+    "claude",
+    "limited",
+  );
+});
+
 describe("orchestration worker detachment", () => {
+  it("counts workers attached to an open or running lead outside the alert cap", () => {
+    const worker = chat("worker", { orchestrationLeadId: "lead" });
+    const sessions = [chat("lead"), worker];
+    expect(attachedSessionIds(sessions, [newTab("lead")], [])).toContain("worker");
+    expect(attachedSessionIds(sessions, [], [run("active")])).toContain("worker");
+    expect(attachedSessionIds(sessions, [], [run("finished")])).not.toContain("worker");
+  });
+
   it("retains finished workers until their lead closes, then persists and forgets them", async () => {
     const workspace = mountWorkspace();
     await advance();
@@ -349,6 +442,7 @@ describe("orchestration worker detachment", () => {
     expect(workspace.snapshot().unseenFinishedIds).toEqual(
       new Set(["ordinary"]),
     );
+    expect(mocks.parkIdleHarnessSession).not.toHaveBeenCalled();
     expect(mocks.forgetHarnessSession).not.toHaveBeenCalled();
 
     workspace.update({

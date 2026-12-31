@@ -110,6 +110,16 @@ export async function runCompaction(
   live: Live,
   interrupt: (turnId: string) => Promise<void>,
 ): Promise<void> {
+  let failure: Error | undefined;
+  live.onTurnResult = (result) => {
+    if (!live.cancelled && result.status !== "completed") {
+      failure = new Error(result.error ?? (result.status === "failed"
+        ? "Codex could not compact this context"
+        : "Codex interrupted context compaction"));
+    }
+  };
+  live.interruptRequestedFor = undefined;
+  live.turnGeneration += 1;
   live.emittedAssistantByItem.clear();
   live.emittedReasoningByItem.clear();
   live.emittedGeneratedImages.clear();
@@ -130,7 +140,9 @@ export async function runCompaction(
     endFailedTurn(live, interrupt);
     throw error;
   } finally {
+    live.onTurnResult = undefined;
     live.turnDone = null;
     live.turnFailed = null;
   }
+  if (failure) throw failure;
 }

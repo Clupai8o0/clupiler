@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { constants, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { acpReply, acpStream, acpText, scenarioFor, userText } from "./scenarios.mjs";
 
 const args = process.argv.slice(2);
 const missing = new Set(args.filter((s) => s.startsWith("--without=")).flatMap((s) => s.slice(10).split(",")));
@@ -12,6 +13,7 @@ const version = Number(args.find((s) => s.startsWith("--version="))?.slice(10) ?
 let signedOut = args.includes("--signed-out");
 let sessionId;
 let history = [];
+let scripted = false;
 let model = "small";
 let effort = "low";
 // "free" writes without asking until it is switched to "careful".
@@ -81,7 +83,7 @@ function historyFile() {
 }
 
 function save() {
-  writeFileSync(historyFile(), JSON.stringify({ history, mode, model, effort, fast }), {
+  writeFileSync(historyFile(), JSON.stringify({ history, mode, model, effort, fast, scripted }), {
     mode: 0o600, flag: constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW,
   });
 }
@@ -90,7 +92,7 @@ function edit(turn, file) {
   const toolCall = { toolCallId: "edit-" + ++sequence, title: "Edit " + file, kind: "edit", rawInput: { path: file } };
   update({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
   const finish = (allowed) => {
-    if (allowed && !turn.stopped) {
+    if (allowed && !turn.controller.signal.aborted) {
       writeFileSync(file, "Written by fake-any.\n", {
         flag: constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW,
       });
@@ -113,14 +115,9 @@ function edit(turn, file) {
   return new Promise((resolve) => { turn.decide = resolve; }).then(finish);
 }
 
-/** What the person typed. The app adds its own notes, whose words must not set anything off. */
-function typed(blocks) {
-  const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ");
-  return text.replace(/<(monocode_\w+)>[\s\S]*?<\/\1>/g, "").trim();
-}
-
 async function prompt(turn, blocks) {
-  const text = typed(blocks);
+  const text = acpText(userText(blocks));
+  const { signal } = turn.controller;
   if (args.includes("--crash-mid-turn")) {
     save();
     chunk("Before crash.");
@@ -132,30 +129,48 @@ async function prompt(turn, blocks) {
     send({ id: turn.id, error: { code: -32603, message: "Internal error", data: { details: "Insufficient balance. key=sample" } } });
     return;
   }
-  const file = /\bedit\s+([a-z0-9][\w.-]*)(?=\s|$)/i.exec(text)?.[1];
-  if (file) {
-    await edit(turn, file);
-  }
-  await delay(10);
-  if (!turn.stopped) {
-    const reply = /what are you/i.test(text) ? "model=" + model + " effort=" + effort + " mode=" + mode
-      : /^recall$/i.test(text) ? "Earlier: " + history.join(", ") : "Echo: " + text;
-    const split = Math.ceil(reply.length / 2);
-    chunk(reply.slice(0, split));
-    await delay(5);
-    if (!turn.stopped) {
-      chunk(reply.slice(split));
-      history.push(text);
-      save();
-      update({ sessionUpdate: "usage_update", used: 100, size: 8000, inputTokens: 80, outputTokens: 20 });
+  const scenario = scenarioFor(text);
+  // Keep the original Echo replies for chats that never use scenarios.
+  scripted ||= scenario.explicit;
+  if (["hang", "deaf", "long"].includes(scenario.name)) {
+    turn.deaf = scenario.name === "deaf";
+    // A quit or forced stop during the very first turn must still be resumable.
+    save();
+    try {
+      await acpStream(scenario, signal, chunk);
+    } catch (error) {
+      if (!signal.aborted) {
+        throw error;
+      }
+    }
+  } else {
+    const file = /\bedit\s+([a-z0-9][\w.-]*)(?=\s|$)/i.exec(text)?.[1];
+    if (file && !scenario.explicit) {
+      await edit(turn, file);
+    }
+    await delay(10);
+    if (!signal.aborted) {
+      const reply = /what are you/i.test(text) ? "model=" + model + " effort=" + effort + " mode=" + mode
+        : /^recall$/i.test(text) ? "Earlier: " + history.join(", ")
+        : scripted ? acpReply(text) : "Echo: " + text;
+      const split = Math.ceil(reply.length / 2);
+      chunk(reply.slice(0, split));
+      await delay(5);
+      if (!signal.aborted) {
+        chunk(reply.slice(split));
+      }
     }
   }
-  if (turn.stopped && args.includes("--slow-stop")) {
+  if (!signal.aborted) {
+    history.push(text);
+    save();
+    update({ sessionUpdate: "usage_update", used: 100, size: 8000, inputTokens: 80, outputTokens: 20 });
+  } else if (args.includes("--slow-stop")) {
     chunk("Late output from stopped turn");
     await delay(7000);
   }
   active = undefined;
-  send({ id: turn.id, result: { stopReason: turn.stopped ? "cancelled" : "end_turn" } });
+  send({ id: turn.id, result: { stopReason: signal.aborted ? "cancelled" : "end_turn" } });
 }
 
 function handle({ id, method, params = {}, result }) {
@@ -190,12 +205,13 @@ function handle({ id, method, params = {}, result }) {
   if (method === "session/new") {
     sessionId = randomUUID();
     history = [];
+    scripted = !!process.env.FAKE_AGENT_SCENARIO;
     return ok(setup());
   }
   if ((method === "session/resume" && has("resume")) || (method === "session/load" && has("load"))) {
     sessionId = params.sessionId;
     try {
-      ({ history, mode, model, effort, fast } = JSON.parse(readFileSync(historyFile(), "utf8")));
+      ({ history, mode, model, effort, fast, scripted = false } = JSON.parse(readFileSync(historyFile(), "utf8")));
     } catch {
       return fail(-32002, "Missing");
     }
@@ -235,8 +251,8 @@ function handle({ id, method, params = {}, result }) {
     return ok();
   }
   if (method === "session/cancel") {
-    if (active) {
-      active.stopped = true;
+    if (active && !active.deaf) {
+      active.controller.abort();
       active.decide?.(false);
     }
     return;
@@ -245,7 +261,7 @@ function handle({ id, method, params = {}, result }) {
     if (active) {
       return fail(-32600, "Already busy");
     }
-    active = { id, stopped: false };
+    active = { id, controller: new AbortController() };
     void prompt(active, params.prompt).catch(() => {
       active = undefined;
       fail(-32603, "Could not complete the turn");

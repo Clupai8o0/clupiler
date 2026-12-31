@@ -77,9 +77,11 @@ export type RuntimeFailure = {
 /** One in-flight (or last) turn. `seq` grows per turn and never repeats. */
 export type RuntimeTurn = {
   seq: number;
-  /** The user message that started it. For a provider turn (slot 2) an empty
+  /** The user message that started it. For a provider turn or compaction an empty
    * placeholder with id `provider:<seq>`, never sent, retried or queued. */
   request: QueuedMessage;
+  /** A quit during manual compaction has no user prompt to continue. */
+  compaction?: true;
   /** Slot 2: set when the provider began the turn by itself (a finished job
    * woke it, or a late message ran as its own turn). Unset for sent turns. */
   origin?: ProviderTurnOrigin;
@@ -127,6 +129,8 @@ export type RuntimeSnapshot = {
   /** Grows by one on every change, including queue edits. */
   revision: number;
   phase: RuntimePhase;
+  /** A manual compaction occupies the turn but cannot receive steers. */
+  compacting: boolean;
   /** A fallback ended the turn, but the child may still be writing. */
   stopUnconfirmed?: boolean;
   /** Set while busy; the last turn after it ends. */
@@ -202,10 +206,11 @@ export type RuntimeCommand =
    * cut off by Stop is held. Nothing is ever dropped.
    */
   | { type: "send"; message: QueuedMessage; mode?: FollowUpMode }
+  | { type: "compact" }
   /** Put a message ahead of every waiting one, steers that miss their turn
    * included. The app uses it to finish a turn that stopped for more effort. */
   | { type: "queue.first"; message: QueuedMessage }
-  /** Stop the running turn. Idle within `STOP_KILL_AFTER_MS` plus one tick. */
+  /** Stop the running turn. The agent's stop deadline bounds the wait. */
   | { type: "stop" }
   | { type: "queue.edit"; id: string; text: string; attachments?: QueuedMessage["attachments"] }
   | { type: "queue.remove"; id: string }
@@ -226,6 +231,10 @@ export type RuntimeCommand =
   /** Lets go of the hold a restart put on the saved queue; if idle-like, the
    * first free message sends at once. */
   | { type: "queue.release"; owner: "quit" }
+  /** A limit continuation releases the failed turn's hold, never a refused steer. */
+  | { type: "queue.release"; owner: "failure" }
+  /** A Stop the app pressed itself, to move a limited chat to another account. */
+  | { type: "queue.release"; owner: "stop" }
   /** Send this queued message now: steer it if a turn runs, else start it.
    * Rejected with `held` while a handoff is copying it to another session. */
   | { type: "queue.sendNow"; id: string }
@@ -239,6 +248,8 @@ export type RuntimeCommand =
 
 export type RejectReason =
   | "unknown-message"
+  | "busy"
+  | "unsupported"
   | "not-busy"
   | "not-failed"
   | "unknown-request"
@@ -295,6 +306,7 @@ export type TurnPort = {
    * turn-completed / interrupted / failed signal), never on a guess. Rejects
    * like `{status: "failed"}`. Calls `sink.accepted()` once the provider took it. */
   start(request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
+  compact?(sink: TurnSink): Promise<PortTurnResult>;
   /** Add a message to the running turn. Throws `TurnNotReadyError` when the
    * turn is gone; any other error keeps the message queued with `error` set. */
   steer(message: QueuedMessage, guard: SteerGuard): Promise<void>;
@@ -361,9 +373,28 @@ export type PersistedRuntime = {
   unconfirmed?: string[];
 };
 
+export type RuntimeAbilities = {
+  /** False: the agent cannot take a message mid-turn. A follow-up meant for
+   * the running turn waits in the queue, in the order sent. */
+  steer?: boolean;
+  /** "kill": the agent gives no sign an interrupt landed. Stop asks it to
+   * stop, then kills it at once instead of waiting for an ending. */
+  stop?: "kill";
+  /** How long Stop waits for the turn's own ending before killing.
+   * Default `STOP_KILL_AFTER_MS`. Ignored with `stop: "kill"`. */
+  stopKillAfterMs?: number;
+  /** True: the agent reports a used-up account as a plain error, with no
+   * `usage.limited` event. An error that reads as a usage limit then makes
+   * the turn's failure a `limit`, not a `crash`. */
+  limitFromError?: boolean;
+};
+
 export type RuntimeDeps = {
   sessionId: string;
   port: TurnPort;
+  /** What this chat's agent can do. Left out: it can steer, and Stop waits
+   * `STOP_KILL_AFTER_MS` for the turn's own ending before killing. */
+  abilities?: RuntimeAbilities;
   /** Provider events for the transcript (already filtered to the live turn). */
   onEvent?: (event: HarnessEvent) => void;
   /** Called synchronously after each change with the persisted fields. */
@@ -394,12 +425,12 @@ export interface SessionRuntime {
   /** Listener runs synchronously after each change. Returns unsubscribe. */
   subscribe(listener: (snapshot: RuntimeSnapshot) => void): () => void;
   dispatch(command: RuntimeCommand): RuntimeReceipt;
-  /** Settles once the child a stop fallback killed is gone and no steer is
+  /** Settles once the child Stop killed is gone and no steer is
    * waiting for its answer (at once when neither is pending); rejects when
    * that kill failed. */
   stopped(): Promise<void>;
   /** Stop listening to the port; a running turn is cancelled, and its child
-   * killed if it has not ended `STOP_KILL_AFTER_MS` later. Later dispatches
+   * killed if it has not ended by the stop deadline. Later dispatches
    * are refused with `disposed`. */
   dispose(): Promise<void>;
 }

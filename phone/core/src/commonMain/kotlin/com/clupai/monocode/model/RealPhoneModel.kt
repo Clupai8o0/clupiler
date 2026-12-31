@@ -27,6 +27,7 @@ import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
 import com.clupai.monocode.core.learn.LearnSync
+import com.clupai.monocode.core.learn.LessonItem
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.relay.ConnectCode
 import com.clupai.monocode.core.relay.RelayPairing
@@ -998,6 +999,13 @@ class RealPhoneModel(
         stopLoops()
         screen.value = Screen.Recall
         startLoops()
+    }
+
+    override fun setLessonDone(item: LessonItem, done: Boolean)
+    {
+        if (screen.value == Screen.Recall && !pairingBusy.value) {
+            recallModel?.setDone(item, done)
+        }
     }
 
     override fun answerRecall(item: ReviewItem, result: CardResult)

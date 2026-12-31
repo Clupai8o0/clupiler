@@ -44,9 +44,9 @@ import {
 } from "../features/monos/model/monoSessionCompletion";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
-import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
+import { attachedSessionIds, hasScheduledResume, useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
-import { sessionActivity, workingHarnesses } from "./model/sessionActivity";
+import { activitySnapshot, sessionActivity, workingHarnesses } from "./model/sessionActivity";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { noteStreamApplied } from "../features/sessions/model/streamingPerformance";
 import { updateSessionState } from "./model/sessionState";
@@ -82,7 +82,7 @@ import {
   formatTaskPatch,
   TASK_PATCH_LIMIT,
 } from "../features/orchestration/model/orchestrationPatch";
-import { effortNote } from "../features/sessions/model/effortNote";
+import { effortNote, withEffortStay } from "../features/sessions/model/effortNote";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
 import {
   forgetHtmlPreviewRules,
@@ -520,6 +520,7 @@ import {
   HANDOFF_TITLE,
   handoffTurnCard,
   isPreparingHandoff,
+  lastHandoffBlock,
   pendingHandoff,
   pendingComposerSwitch,
   planComposerSwitch,
@@ -567,7 +568,7 @@ import {
   saveAutoHandoffTried,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
-import { createClientWall } from "../features/agent-app/data/clientWall";
+import { clientToday, createClientWall } from "../features/agent-app/data/clientWall";
 import { registerProjectWall } from "../integrations/harness/core/projectWall";
 import { registerContinueHost } from "../features/sessions/model/continueHost";
 import {
@@ -582,12 +583,15 @@ import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
   carriedFollowUps,
+  userPausedWindowQueue,
   dismissHandoffOffer,
   CONTEXT_MARK_KEY,
   freshHandoffIntent,
   freshHandoffTitle,
   handoffContextMark,
+  clickHandoffOffer,
   handoffOffer,
+  limitHoldsTurn,
   handoffStillValid,
   markHandedOff,
   earlierLinks,
@@ -599,6 +603,7 @@ import {
 } from "../features/sessions/model/continueTurn";
 import {
   canSendNow,
+  KEPT_QUIT_HOLD,
   reduceHolds,
   userPaused as userPausedHolds,
 } from "../features/sessions/model/queueHolds";
@@ -615,10 +620,24 @@ import {
 import { isEditTool } from "../integrations/harness/core/preview";
 import { withoutStaleEffort } from "../integrations/harness/providers/codex/accountModels";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
-import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
-  rewindNote,
+  askEachOnce,
+  blockingChatIds,
+  chatsToAsk,
+  commitRequest,
+  nameBlockingChats,
+  nameRewindBlockers,
+} from "../features/sessions/model/rewindBlocked";
+import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
+import { rewindTurnId } from "../features/sessions/ui/useSessionTurns";
+import {
+  afterRewind,
+  afterUndo,
+  afterUndoRefused,
+  keepRewindNotes,
+  pendingRewindNotes,
   rewindSessionCode,
+  takeRewindNotes,
   undoRewind,
   userMessageNumber,
   withCheckpointTurnId,
@@ -775,6 +794,7 @@ import {
   type PlanStatus,
   type SecondOpinionMeta,
   type MonoSpawnedSession,
+  type PendingRewindNote,
   type Session,
   type UsageLimit,
   type WorkspaceMode,
@@ -797,6 +817,9 @@ import {
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
   disposeRuntime,
+  adoptWindowQueue,
+  directTurnRunning,
+  windowTookOver,
   ensureRuntime,
   loadRuntimeState,
   owningRuntime,
@@ -819,6 +842,15 @@ import {
   usageLimitResumeDue,
   withUsageLimitAccount,
 } from "../features/sessions/model/usageLimit";
+import {
+  ARMED_RESUMES_KEY,
+  ARMED_RESUME_HEAD_START_MS,
+  ARMED_RESUME_RETRY_MS,
+  armedChatGone,
+  dueArmedResumes,
+  nextArmedCheck,
+} from "../features/sessions/model/usageLimitResume";
+import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
 import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
@@ -871,6 +903,7 @@ import {
   setWindowFocused,
 } from "../features/notifications/model/notifications";
 import { useNeedsYou } from "../features/needsYou/hooks/useNeedsYou";
+import { loadedWithoutTab, nextKeptNeeds } from "../features/needsYou/model/keepLoaded";
 import { useMovableControls } from "../features/needsYou/ui/MovableControls";
 import { NeedsYouControl } from "../features/needsYou/ui/NeedsYouControl";
 import {
@@ -1007,6 +1040,7 @@ import {
   type Automation,
   type AutomationRun,
 } from "../features/automations/model/automations";
+import { saveAutomationRunResult } from "../features/automations/model/automationRunResult";
 import { useQuickComposerLaunches } from "../features/quick-composer/hooks/useQuickComposerLaunches";
 import type { QuickLaunch } from "../features/quick-composer/model/quickComposer";
 import { claimInboxAutomationRuns } from "../features/automations/model/automationEvents";
@@ -1052,16 +1086,16 @@ import {
   watchLocalEngineAgents,
 } from "../features/addedAgents/model/addedAgentsSync";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
-import { engineChatSession, useEngineChatWork } from "../features/connections/model/engineChats";
+import { engineChatSession, useEngineChatWork, type EngineChatWork } from "../features/connections/model/engineChats";
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import { hostChatDraftKey, moveComposerDraft } from "../features/sessions/model/draftCache";
-import { onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
+import { isLocalEngineEnvironment, onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
 import {
   buildRemotePlan,
   remoteSessionActions,
 } from "../features/connections/model/remoteSessionActions";
-import { remoteSessionState } from "../features/connections/model/remoteSessionState";
+import { mirrorRemoteIdentity, remoteSessionState } from "../features/connections/model/remoteSessionState";
 import { findRemoteSessionTab } from "../features/connections/model/remoteSessionTabs";
 import {
   remotePath,
@@ -1268,10 +1302,16 @@ type SubmitOptions = ComposerTurnOptions & {
   appRequestId?: string;
   habitTurn?: Session["habitTurn"];
   continuation?: boolean;
+  resumeFromLimit?: boolean;
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
   onSettled?: (outcome: ControlOutcome) => void;
+  /**
+   * Whether the caller waits for the outcome. Set by the session runtime,
+   * whose turns always have an `onSettled` of its own.
+   */
+  awaited?: boolean;
   /** Generate a fresh title even when this is not the session's first turn. */
   refreshTitle?: boolean;
   /** Internal guard for the retry after resolving a renamed project. */
@@ -1345,6 +1385,7 @@ function runtimeEligible(session: Session): boolean {
   return (
     !isMonoSession(session.id) &&
     !pendingComposerSwitch(session) &&
+    !isPreparingHandoff(session) &&
     usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
   );
 }
@@ -1365,6 +1406,21 @@ function takesSendOn(session: Session): boolean {
     !remoteProjectFor(session.cwd) &&
     // Stop was pressed as the turn finished by itself: the stop wins.
     chatRuntime(session.id, session)?.snapshot().phase !== "stopping"
+  );
+}
+
+/**
+ * Whether a turn's work has to be done before it ends, so it may not stop for
+ * more effort: whoever waits for it (an automation, a CI repair, an
+ * orchestrator worker) gets its outcome when it ends, and a plan is marked
+ * built then.
+ */
+function finishesInTurn(sessionId: string, options?: SubmitOptions): boolean {
+  return (
+    options?.intent === "build" ||
+    (options?.awaited ?? !!options?.onSettled) ||
+    !!options?.ciRepair ||
+    !!orchestrator.submissionError(sessionId)
   );
 }
 
@@ -2095,6 +2151,9 @@ function Workspace({
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
   const queueDispatchingRef = useRef(new Set<string>());
+  // Chats whose worktree is being merged back: no queued follow-up may start
+  // a turn in a folder that is about to go.
+  const mergingBack = useRef(new Set<string>());
   const repairedIdleQueues = useRef(new Set<string>());
   // Chats whose Continue after a quit was refused: their follow-ups stop
   // waiting for it.
@@ -2103,6 +2162,9 @@ function Workspace({
   const mobileUsageActions = useRef<{ resume: (id: string) => Promise<boolean>; automatic: (id: string, enabled: boolean) => void } | null>(null);
   const mobileUsagePending = useRef(new Set<string>());
   const usageResumingRef = useRef(new Set<string>());
+  const loadingResumes = useRef(new Set<string>());
+  const recoveredLimits = useRef(new WeakSet<UsageLimit>());
+  const [armedResumes] = useState(createArmedResumeStore);
   const usageResetLookups = useRef(new WeakSet<UsageLimit>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -2134,16 +2196,18 @@ function Workspace({
   useEffect(() => startQuotaSnapshotSync(), []);
   // Slot 11c: remember when each harness last hit a usage limit, for meters
   // that have no usage source ("last limit 5m ago").
-  const limitSeenRef = useRef(new Set<string>());
+  const previouslyUnlimited = useRef(new Set<string>());
   useEffect(() => {
+    // Restoring a saved notice is not another encounter with the limit.
+    const unlimited = new Set<string>();
     for (const session of sessions) {
       if (!session.usageLimit) {
-        limitSeenRef.current.delete(session.id);
-      } else if (!limitSeenRef.current.has(session.id)) {
-        limitSeenRef.current.add(session.id);
+        unlimited.add(session.id);
+      } else if (previouslyUnlimited.current.has(session.id)) {
         recordHarnessLimit(session.harness);
       }
     }
+    previouslyUnlimited.current = unlimited;
   }, [sessions]);
 
   useLayoutEffect(() => {
@@ -2457,8 +2521,9 @@ function Workspace({
     removedRunSessionIds.current.has(id) || purgingProjects.current.has(pathKey(cwd)), []);
   const removeRunSource = useCallback((id: string) => {
     removedRunSessionIds.current.add(id);
+    armedResumes.forget(id);
     windowRuns.forget(id);
-  }, [windowRuns]);
+  }, [armedResumes, windowRuns]);
   const sessionLoads = useRef(new Map<string, Promise<Session | null>>());
   const sessionLoadEpochs = useRef(new Map<string, number>());
   const openingSessionIds = useRef(new Set<string>());
@@ -2628,8 +2693,7 @@ function Workspace({
   // Detaching an idle transcript must not hide its runs or cancel their expiry.
   const activitySessions = useMemo(() => {
     if (!reportedSessions.length) return sessions;
-    const attached = new Set(sessions.map((session) => session.id));
-    return [...sessions, ...reportedSessions.filter((s) => !attached.has(s.id))];
+    return activitySnapshot(sessions, reportedSessions);
   }, [sessions, reportedSessions]);
   useModelRunExpiry(activitySessions, reportRun);
 
@@ -3041,7 +3105,12 @@ function Workspace({
   // Mono's tab keeps the footer, which then reads the Mono's model.
   const usageSource =
     insetLayout && monoViewSession ? monoViewSession : active;
+  const usageRemote = usageSource && remoteProjectFor(usageSource.cwd);
+  // Another machine's chat spends that machine's plan, which is not known here.
+  const usageElsewhere =
+    !!usageRemote && !isLocalEngineEnvironment(usageRemote.environmentId);
   const usageProviders = useMemo(() => {
+    if (usageElsewhere) return [];
     if (
       usageSource?.harness === "claude" ||
       usageSource?.harness === "codex" ||
@@ -3051,7 +3120,7 @@ function Workspace({
       return [usageSource.harness];
     }
     return [];
-  }, [usageSource?.harness]);
+  }, [usageSource?.harness, usageElsewhere]);
   const usageSession = useMemo(() => {
     if (!usageSource) return undefined;
     return {
@@ -3173,11 +3242,21 @@ function Workspace({
     clearNeedsYou();
     setDoneClearToken((token) => token + 1);
   }, [clearNeedsYou]);
+  // A reset must not resurrect a failed turn's done mark. Only remove the
+  // chat's own mark here, since a worker can also light up its lead.
+  const failedOrLimitedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of needs.items) {
+      if (item.kind === "failed" || item.kind === "limit") ids.add(item.sessionId);
+    }
+    return ids;
+  }, [needs.items]);
   const finishedIds = useUnseenFinishedSessions(
     sessions,
     busyTurnIds,
     activeSessionId,
     doneClearToken,
+    failedOrLimitedIds,
   );
   // A failed turn or a limit is not "done": it shows as its needs-you kind.
   const nextUnseenFinishedIds = useMemo(() => {
@@ -3196,6 +3275,32 @@ function Workspace({
     unseenFinishedRef.current = nextUnseenFinishedIds;
   }
   const unseenFinishedIds = unseenFinishedRef.current;
+  // Only count chats the workspace would otherwise unload.
+  const keptNeedsRef = useRef<readonly string[]>([]);
+  const keptNeeds = useMemo(() => {
+    if (!needs.bySession.size) return nextKeptNeeds(keptNeedsRef.current, needs.bySession);
+    const attached = attachedSessionIds(sessions, tabs, orchestrationRuns);
+    const idle = new Set(sessions.filter((s) => !s.busy && !hasScheduledResume(s)).map((s) => s.id));
+    // A worker can override its lead's row. Keep each chat for its own
+    // highest-priority alert, independent of what the row displays.
+    const candidates = new Map<string, NeedsKind>();
+    for (const { sessionId: id, kind } of needs.items) {
+      if (!needs.bySession.has(id) || candidates.has(id)) continue;
+      if (idle.has(id) && !attached.has(id) && !finishedIds.has(id)) {
+        candidates.set(id, kind);
+      }
+    }
+    return nextKeptNeeds(keptNeedsRef.current, candidates);
+  }, [needs.items, needs.bySession, sessions, tabs, orchestrationRuns, finishedIds]);
+  keptNeedsRef.current = keptNeeds;
+  const keepLoadedIds = useMemo(() => {
+    // A worker can hide its lead's done mark. The finished lead still has
+    // its own reason to stay loaded, leaving the alert place for the worker.
+    const kept = finishedIds.size === unseenFinishedIds.size
+      ? keptNeeds
+      : [...keptNeeds, ...finishedIds];
+    return loadedWithoutTab(unseenFinishedIds, kept);
+  }, [unseenFinishedIds, keptNeeds, finishedIds]);
   // A phone chat in a tab is listed once, under the chat's own id.
   const listedFinishedIds = useMemo(
     () => engineWork.doneIds.size
@@ -3697,7 +3802,8 @@ function Workspace({
     tabs,
     tabsRef,
     orchestrationRuns,
-    unseenFinishedIds,
+    keepLoadedIds,
+    keptNeeds,
     openingSessionIds,
     loadedSessionCache,
     skipForgetSessionIds,
@@ -3807,6 +3913,26 @@ function Workspace({
     [insertBesideActive],
   );
 
+  // Chats whose turn is being ended only to move them, and chats whose queue
+  // only their limit or that stop paused: the continue lets it go again.
+  const movingChats = useRef(new Set<string>());
+  const moveHolds = useRef(new Set<string>());
+  /** The stop under way is the app's own, for a move; any other cancels it. */
+  const stoppingToMove = useRef(false);
+  const queuePausedByUser = useCallback((session: Session) => {
+    if (moveHolds.current.has(session.id)) return false;
+    const runtime = runtimeFor(session.id);
+    // The window's queue: a usage limit's pause is not the user's.
+    if (!runtime) return userPausedWindowQueue(session);
+    // A refused steer has a hold of its own, which no move lets go.
+    return runtime
+      .snapshot()
+      .holds.some(
+        (hold) =>
+          (hold.owner === "stop" || hold.owner === "user") &&
+          !hold.key.startsWith("refused:"),
+      );
+  }, []);
   const usageLimitAccountChangeRef = useRef<
     ((sessionId: string, accountId: string) => Promise<void>) | null
   >(null);
@@ -3816,9 +3942,11 @@ function Workspace({
         (session) => session.id === active?.id,
       );
       if (!current || current.harness !== provider) return;
+      // The engine picks the account of a chat it runs.
+      if (remoteProjectFor(current.cwd)) return;
 
       // A limited session continues in place under the selected account.
-      if (current.usageLimit && !current.busy) {
+      if (current.usageLimit && (!current.busy || limitHoldsTurn(current))) {
         void usageLimitAccountChangeRef.current?.(current.id, accountId);
         return;
       }
@@ -6948,6 +7076,10 @@ function Workspace({
                 text: `${why.replace(/\.$/, "")}. The chat stays open.`,
               });
               flushHarnessEvents();
+              // Decide shows errors in the open Tidy panel, above the chat.
+              if (tidy && result.status === "blocked" && result.reason) {
+                throw new Error(result.reason);
+              }
               return false;
             }
           }
@@ -8681,15 +8813,18 @@ function Workspace({
   const runtimeSubmitOptions = useRef(new Map<string, SubmitOptions>());
   /** Each chat's failed request, whose options are kept for Retry. */
   const runtimeFailedRequest = useRef(new Map<string, string>());
+  /** Chats whose running turn has to do its work before it ends, by its request. */
+  const turnsToFinish = useRef(new Map<string, string>());
   /** What the turn pipeline answered for a send the runtime started at once. */
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
 
-  const takeRewindNoteRef = useRef<(sessionId: string, text: string) => string>(
-    (_sessionId, text) => text,
-  );
-  const takeRewindNote = (sessionId: string, text: string) =>
-    takeRewindNoteRef.current(sessionId, text);
+  const takeRewindNoteRef = useRef<
+    (
+      sessionId: string,
+      text: string,
+    ) => { text: string; notes: PendingRewindNote[] }
+  >((_sessionId, text) => ({ text, notes: [] }));
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -8851,13 +8986,18 @@ function Workspace({
       // Local Codex chats: the session runtime decides whether this starts a
       // turn now, waits in the queue, or steers the running turn. It calls
       // back into this function with `runtimeTurn` when the turn starts.
+      // Not while a turn the window started itself still runs (the first
+      // after a switch of agent): a runtime made now would start a second
+      // turn over it, so the follow-up waits in the window's queue.
       if (
         !options?.runtimeTurn &&
         !isMonoSession(sessionId) &&
         !pendingComposerSwitch(current) &&
-        usesSessionRuntime(current, !!remoteProjectFor(current.cwd))
+        usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
+        !directTurnRunning(current)
       ) {
-        const runtime = ensureRuntime(current, runtimeHooks);
+        // A queue the window kept comes along and follows this message.
+        const runtime = adoptWindowQueue(current, runtimeHooks, false);
         const id = options?.appRequestId ?? crypto.randomUUID();
         runtimeSubmitOptions.current.set(id, options ?? {});
         runtimeStartAccepted.current.delete(id);
@@ -8898,6 +9038,11 @@ function Workspace({
         );
         dismissNoticesForContinuedSession(sessionId);
         return true;
+      }
+      // The window runs this one itself: what a runtime saved for the chat
+      // earlier must not come back over the window's queue after a restart.
+      if (!options?.runtimeTurn) {
+        windowTookOver(sessionId);
       }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
@@ -10015,11 +10160,31 @@ function Workspace({
           return;
         }
         let buildSucceeded = false;
+        // A send that fails may never reach the agent: its rewind and undo
+        // notes go out again with the next message.
+        let sentRewindNotes: PendingRewindNote[] = [];
+        const takeRewindNote = (_sessionId: string, text: string) => {
+          const taken = takeRewindNoteRef.current(sessionId, text);
+          sentRewindNotes = taken.notes;
+          return taken.text;
+        };
+        const keepRewindNotesOfFailedSend = () => {
+          const sent = sentRewindNotes;
+          sentRewindNotes = [];
+          if (!sent.length) return;
+          setSessions((prev) =>
+            prev.map((entry) =>
+              entry.id === sessionId
+                ? { ...entry, pendingRewindNotes: keepRewindNotes(entry, sent) }
+                : entry,
+            ),
+          );
+        };
         try {
           const prepared = await prepareAttachments(attachments);
           const prompt =
             intent === "build" && approvedPlan
-              ? buildPlanPrompt(approvedPlan.text)
+              ? takeRewindNote(sessionId, buildPlanPrompt(approvedPlan.text))
               : await preparePrompt(takeRewindNote(sessionId, harnessText), {
                   harness: current.harness,
                   sessionId,
@@ -10314,14 +10479,7 @@ function Workspace({
             const note = effortNote(current, {
               text: options?.ciRepair?.prompt ?? promptText,
               hasAttachments: attachments.length > 0,
-              // Whoever waits for this turn gets its outcome when it ends, so
-              // an automation's or CI repair's work has to be done in it. A
-              // plan is marked built when its turn ends, so its build does too.
-              sentOn:
-                intent !== "build" &&
-                !options?.onSettled &&
-                !options?.ciRepair &&
-                !orchestrator.submissionError(sessionId),
+              sentOn: !finishesInTurn(sessionId, options),
             });
             if (note) {
               appContext.push(note);
@@ -10418,6 +10576,7 @@ function Workspace({
         } catch (error: unknown) {
           recoverEditedResend();
           if (turnGen.current.get(sessionId) !== gen) return;
+          keepRewindNotesOfFailedSend();
           if (wrap) revealHandoff(wrap.text);
           const message =
             error instanceof Error
@@ -10445,6 +10604,7 @@ function Workspace({
             });
           }
           if (turnGen.current.get(sessionId) !== gen) return;
+          if (providerFailureSeen) keepRewindNotesOfFailedSend();
           flushHarnessEvents();
           controlOutcome = {
             status:
@@ -10587,7 +10747,38 @@ function Workspace({
               ? { status: "cancelled", text: controlText }
               : controlOutcome,
           );
+          // A continue that began from a handoff ran outside the runtime,
+          // which cannot see it: the queue goes on once that turn is through.
+          if (
+            options?.resumeFromLimit &&
+            !options.runtimeTurn &&
+            controlOutcome.status === "completed" &&
+            turnGen.current.get(sessionId) === gen &&
+            !sessionsRef.current.find((s) => s.id === sessionId)?.usageLimit
+          ) {
+            releaseLimitHolds();
+          }
         });
+      const releaseLimitHolds = () => {
+        const moved = moveHolds.current.has(sessionId);
+        const chat = sessionsRef.current.find((s) => s.id === sessionId);
+        // A handoff to the other account dropped the runtime and left its
+        // queue on the chat, paused (`takeOverMovedQueue`). A new runtime
+        // takes the queue over, so it alone sends it. It takes it as the
+        // window left it: a follow-up queued during the continue goes on, a
+        // row being edited or held for another chat waits.
+        const runtime =
+          runtimeFor(sessionId) ??
+          (moved && chat?.queuedMessages?.length && runtimeEligible(chat)
+            ? adoptWindowQueue(chat, runtimeHooks, !mergingBack.current.has(sessionId))
+            : undefined);
+        moveHolds.current.delete(sessionId);
+        runtime?.dispatch({ type: "queue.release", owner: "failure" });
+        if (moved) runtime?.dispatch({ type: "queue.release", owner: "stop" });
+      };
+      // A continue may have waited for an outstanding steer. Release only
+      // once it starts, so it runs first and a new failure holds the queue again.
+      if (options?.runtimeTurn && options.resumeFromLimit) releaseLimitHolds();
       return true;
     },
     [
@@ -10603,23 +10794,23 @@ function Workspace({
   );
   submitAfterProjectSyncRef.current = submitSession;
 
-  // Slot 3: code rewind and merge back. Rewind notes wait here until the next
-  // turn starts, even when the bar was dismissed.
-  const pendingRewindNotes = useRef(new Map<string, number>());
+  // Slot 3: code rewind and merge back. Dismissing the bar keeps the notes.
   takeRewindNoteRef.current = (sessionId: string, text: string) => {
     const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    const number =
-      pendingRewindNotes.current.get(sessionId) ??
-      session?.codeRewind?.messageNumber;
-    pendingRewindNotes.current.delete(sessionId);
-    if (session?.codeRewind) {
-      setSessions((prev) =>
-        prev.map((entry) =>
-          entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
-        ),
-      );
+    if (!session?.codeRewind && !session?.pendingRewindNotes) {
+      return { text, notes: [] };
     }
-    return number === undefined ? text : `${rewindNote(number)}\n\n${text}`;
+    setSessions((prev) =>
+      prev.map((entry) =>
+        entry.id === sessionId
+          ? { ...entry, codeRewind: undefined, pendingRewindNotes: undefined }
+          : entry,
+      ),
+    );
+    return {
+      text: takeRewindNotes(session, text),
+      notes: pendingRewindNotes(session),
+    };
   };
 
   const onRewindCode = useCallback(
@@ -10635,23 +10826,30 @@ function Workspace({
       }
       const ownWorktree =
         !!session.worktreeCwd && !!session.branch?.startsWith("mc/");
-      const result = await rewindSessionCode(
-        sessionId,
-        sessionWorkCwd(session),
-        turnId,
-        ownWorktree,
-      );
-      pendingRewindNotes.current.set(sessionId, messageNumber);
+      let result;
+      try {
+        result = await rewindSessionCode(
+          sessionId,
+          sessionWorkCwd(session),
+          turnId,
+          ownWorktree,
+        );
+      } catch (error) {
+        throw nameRewindBlockers(error, (id) => {
+          const other = sessionsRef.current.find((entry) => entry.id === id);
+          return other && sessionDisplayTitle(other.title, other.harness);
+        });
+      }
       setSessions((prev) =>
         prev.map((entry) =>
           entry.id === sessionId
             ? {
                 ...entry,
-                codeRewind: {
+                ...afterRewind(entry, {
                   undoId: result.undoId,
                   messageNumber,
                   files: result.files.length,
-                },
+                }),
               }
             : entry,
         ),
@@ -10661,29 +10859,160 @@ function Workspace({
     [],
   );
 
-  const onUndoRewind = useCallback(async (sessionId: string): Promise<void> => {
-    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    const rewind = session?.codeRewind;
-    if (!session || !rewind) return;
-    if (session.busy) throw new Error("Stop the running turn first.");
-    await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
-    // Undone before the agent heard of it: nothing to tell it.
-    pendingRewindNotes.current.delete(sessionId);
-    setSessions((prev) =>
-      prev.map((entry) =>
-        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
-      ),
-    );
-    notifyGitChanged();
-  }, []);
+  const onUndoRewind = useCallback(
+    async (sessionId: string, undoId?: string): Promise<void> => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      const id = undoId ?? session?.codeRewind?.undoId;
+      if (!session || !id) return;
+      if (session.busy) throw new Error("Stop the running turn first.");
+      const cwd = sessionWorkCwd(session);
+      const turnId = rewindTurnId(sessionId, cwd, id);
+      const block =
+        turnId &&
+        session.blocks.find(
+          (entry) => entry.role === "user" && entry.checkpointTurnId === turnId,
+        );
+      const messageNumber = block
+        ? userMessageNumber(session.blocks, block.id)
+        : session.codeRewind?.undoId === id
+          ? session.codeRewind.messageNumber
+          : undefined;
+      try {
+        await undoRewind(sessionId, cwd, id);
+      } catch (error) {
+        const refusal = nameRewindBlockers(error, (id) => {
+          const other = sessionsRef.current.find((entry) => entry.id === id);
+          return other && sessionDisplayTitle(other.title, other.harness);
+        });
+        // The agent hears about a refused undo too, with its next message.
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  ...afterUndoRefused(entry, id, messageNumber, refusal.message),
+                }
+              : entry,
+          ),
+        );
+        throw refusal;
+      }
+      setSessions((prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId
+            ? { ...entry, ...afterUndo(entry, id, messageNumber) }
+            : entry,
+        ),
+      );
+      notifyGitChanged();
+    },
+    [],
+  );
 
   const onDismissRewind = useCallback((sessionId: string) => {
     setSessions((prev) =>
       prev.map((entry) =>
-        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+        entry.id === sessionId
+          ? {
+              ...entry,
+              codeRewind: undefined,
+              pendingRewindNotes: pendingRewindNotes(entry),
+            }
+          : entry,
       ),
     );
   }, []);
+
+  const getChatsToAsk = useCallback(
+    (chatIds: string[]) => chatsToAsk(chatIds, sessionsRef.current),
+    [],
+  );
+
+  const mergeBackNow = useCallback(
+    async (
+      sessionId: string,
+      session: Session,
+      worktreeCwd: string,
+      mergeTarget: string,
+      tidy?: boolean,
+    ): Promise<MergeResult> => {
+      // This chat's own provider process still runs in the worktree; stop it
+      // so the merge can remove the folder. The next message starts it again
+      // in the project folder.
+      const hadRuntime = !!runtimeFor(sessionId);
+      await disposeRuntime(sessionId, false);
+      // The dropped runtime can no longer clear its own send marker, and one
+      // left behind would read as a turn the window still runs. A send the
+      // window made itself clears its own.
+      if (hadRuntime) {
+        updateSessionState(sessionsRef, setSessions, (prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId && entry.sendingQueuedMessageId !== undefined
+              ? { ...entry, sendingQueuedMessageId: undefined }
+              : entry,
+          ),
+        );
+      }
+      await Promise.all(
+        sessionChildHarnesses(session).map((harness) =>
+          stopHarnessSession(harness, sessionId).catch(() => undefined),
+        ),
+      );
+      const merge = tidy ? mergeForTidy : mergeWorktreeBack;
+      const result = await merge(
+        session.cwd,
+        worktreeCwd,
+        mergeTarget,
+        sessionDisplayTitle(session.title, session.harness),
+        sessionId,
+      );
+      if (result.status === "blocked" && result.reason) {
+        const ids = blockingChatIds(result.reason);
+        return {
+          ...result,
+          askChats: ids.length ? getChatsToAsk(ids) : undefined,
+          reason: nameBlockingChats(result.reason, (id) => {
+            const other = sessionsRef.current.find((entry) => entry.id === id);
+            return other && sessionDisplayTitle(other.title, other.harness);
+          }),
+        };
+      }
+      if (result.status === "merged" || result.status === "nothing") {
+        // The merge row unmounts with the worktree, so say it in the chat.
+        const branch = session.branch ?? "the branch";
+        const done =
+          result.status === "merged"
+            ? `Merged ${branch} into ${mergeTarget}.`
+            : `Nothing to merge from ${branch}.`;
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: result.removed
+            ? `${done} Worktree removed; this chat now works in the project folder.`
+            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
+        });
+        flushHarnessEvents();
+      }
+      if (result.removed) {
+        const target = mergeTarget;
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  worktreeCwd: undefined,
+                  branch: target,
+                  workspaceMode: "current",
+                  mergeTarget: undefined,
+                  codeRewind: undefined,
+                }
+              : entry,
+          ),
+        );
+      }
+      return result;
+    },
+    [enqueueHarnessEvent, flushHarnessEvents, getChatsToAsk],
+  );
 
   const onMergeBack = useCallback(
     async (
@@ -10713,57 +11042,29 @@ function Workspace({
       }
       if (session.busy) throw new Error("Wait for the turn to end first.");
       await flushSessionCheckpoint(sessionId);
-      // This chat's own provider process still runs in the worktree; stop it
-      // so the merge can remove the folder. The next message starts it again
-      // in the project folder.
-      await disposeRuntime(sessionId, false);
-      await Promise.all(
-        sessionChildHarnesses(session).map((harness) =>
-          stopHarnessSession(harness, sessionId).catch(() => undefined),
-        ),
-      );
-      const merge = options?.tidy ? mergeForTidy : mergeWorktreeBack;
-      const result = await merge(
-        session.cwd,
-        session.worktreeCwd,
-        session.mergeTarget,
-        sessionDisplayTitle(session.title, session.harness),
-      );
-      if (result.status === "merged" || result.status === "nothing") {
-        // The merge row unmounts with the worktree, so say it in the chat.
-        const branch = session.branch ?? "the branch";
-        const done =
-          result.status === "merged"
-            ? `Merged ${branch} into ${session.mergeTarget}.`
-            : `Nothing to merge from ${branch}.`;
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: result.removed
-            ? `${done} Worktree removed; this chat now works in the project folder.`
-            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
-        });
-        flushHarnessEvents();
-      }
-      if (result.removed) {
-        const target = session.mergeTarget;
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? {
-                  ...entry,
-                  worktreeCwd: undefined,
-                  branch: target,
-                  workspaceMode: "current",
-                  mergeTarget: undefined,
-                  codeRewind: undefined,
-                }
-              : entry,
-          ),
+      // Until the merge is over nothing starts from this chat's queue: a
+      // follow-up would run in the folder being merged.
+      mergingBack.current.add(sessionId);
+      try {
+        return await mergeBackNow(
+          sessionId,
+          session,
+          session.worktreeCwd,
+          session.mergeTarget,
+          options?.tidy,
         );
+      } finally {
+        mergingBack.current.delete(sessionId);
+        // A runtime a queue button made meanwhile was not released, and the
+        // drain skipped this chat: both go on now. A queue that was held
+        // before the merge (a restart waiting for Continue) stays held.
+        if (session.queueStatus === "active") {
+          runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "quit" });
+        }
+        setQueueDispatchVersion((value) => value + 1);
       }
-      return result;
     },
-    [enqueueHarnessEvent, flushHarnessEvents],
+    [mergeBackNow],
   );
 
   const onAskAgentToFixMerge = useCallback(
@@ -10777,6 +11078,18 @@ function Workspace({
       );
     },
     [submitSession],
+  );
+  const pendingCommitAsks = useRef(new Set<string>());
+  const onAskChatsToCommit = useCallback(
+    (action: "merge" | "rewind", chatIds: string[]) => {
+      // A blocking chat may have closed or started a new turn since the refusal.
+      return askEachOnce(
+        getChatsToAsk(chatIds),
+        pendingCommitAsks.current,
+        (id) => submitSession(id, commitRequest(action)),
+      );
+    },
+    [getChatsToAsk, submitSession],
   );
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
@@ -11004,6 +11317,7 @@ function Workspace({
   decideMonoBlockRef.current = decideMonoBlock;
 
   useMonoHabits({
+    clientToday,
     sessions: () => sessionsRef.current,
     open: async (id) => (await ensureOpenSession(id)) ?? undefined,
     add: (session) => {
@@ -11215,18 +11529,37 @@ function Workspace({
                 : outcome.status === "cancelled"
                   ? "cancelled"
                   : "failed";
-            void updateAutomationRun(run.id, status, {
-              sessionId: session.id,
-              ...(outcome.error ? { error: outcome.error } : {}),
-            })
-              .catch(() => undefined)
-              .finally(releaseReservation);
+            void saveAutomationRunResult(
+              run.id,
+              status,
+              {
+                sessionId: session.id,
+                ...(outcome.error ? { error: outcome.error } : {}),
+              },
+              {
+                show: (text) => {
+                  console.warn(text);
+                  enqueueHarnessEvent(session.id, { type: "status", text });
+                  flushHarnessEvents();
+                },
+              },
+            ).finally(releaseReservation);
           },
         });
       } catch (reason: unknown) {
-        await updateAutomationRun(run.id, "failed", {
-          error: reason instanceof Error ? reason.message : String(reason),
-        }).catch(() => undefined);
+        await saveAutomationRunResult(
+          run.id,
+          "failed",
+          { error: reason instanceof Error ? reason.message : String(reason) },
+          {
+            show: (text) => {
+              console.warn(text);
+              if (!reservationId) return;
+              enqueueHarnessEvent(reservationId, { type: "status", text });
+              flushHarnessEvents();
+            },
+          },
+        );
         throw reason;
       } finally {
         if (!releaseAfterSettle) releaseReservation();
@@ -11798,6 +12131,35 @@ function Workspace({
         );
         continue;
       }
+      // A turn the window started itself (the first after a switch of agent)
+      // left follow-ups here. The chat's runtime takes them now and sends
+      // them; sending the head from here too would run it twice.
+      // Nothing starts by itself in a folder that is being merged back.
+      if (mergingBack.current.has(session.id)) continue;
+      if (
+        runtimeEligible(session) &&
+        !runtimeFor(session.id) &&
+        canDispatchQueuedHead(session)
+      ) {
+        const id = session.id;
+        // After this commit's later effects: a turn that stopped to ask for
+        // more effort is sent on first, and the follow-ups go behind it.
+        timers.push(
+          window.setTimeout(() => {
+            const latest = sessionsRef.current.find((entry) => entry.id === id);
+            if (
+              latest &&
+              runtimeEligible(latest) &&
+              !runtimeFor(id) &&
+              !mergingBack.current.has(id) &&
+              canDispatchQueuedHead(latest)
+            ) {
+              adoptWindowQueue(latest, runtimeHooks);
+            }
+          }, 0),
+        );
+        continue;
+      }
       if (
         !next ||
         !(
@@ -11954,14 +12316,11 @@ function Workspace({
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       const existing = chatRuntime(sessionId, session);
       if (existing) return existing;
-      if (
-        !session ||
-        isMonoSession(sessionId) ||
-        pendingComposerSwitch(session) ||
-        !usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
-      )
-        return undefined;
-      return ensureRuntime(session, runtimeHooks);
+      // A direct turn's follow-ups stay in the window's queue until it ends.
+      if (!session || !runtimeEligible(session) || directTurnRunning(session)) return undefined;
+      // During a merge back the queue's buttons still work on the real
+      // queue; it is released once the merge is over.
+      return adoptWindowQueue(session, runtimeHooks, !mergingBack.current.has(sessionId));
     },
     [runtimeHooks],
   );
@@ -12248,42 +12607,121 @@ function Workspace({
     [],
   );
 
+  const handoffStarting = useRef(new Map<string, Promise<void>>());
   const onUsageLimitResume = useCallback(
     async (sessionId: string): Promise<boolean> => {
       const session = sessionsRef.current.find((entry) => entry.id === sessionId);
       if (!session?.usageLimit || session.busy) return false;
-      if (isMonoSession(sessionId)) {
-        updateSessionState(sessionsRef, setSessions, (prev) =>
-          prev.map((entry) => entry.id === sessionId ? resumeMonoUsageLimit(entry) : entry),
-        );
-        return true;
-      }
-      onUsageLimitDismiss(sessionId);
+      const mono = isMonoSession(sessionId);
+      const stillLimited = () => {
+        const latest = sessionsRef.current.find((entry) => entry.id === sessionId);
+        return !latest?.busy && latest?.usageLimit === session.usageLimit;
+      };
       try {
+        // During a handoff or pending steer submitSession only confirms
+        // enqueueing. Wait before claiming the reset so we see a rejection.
+        const handoff = handoffStarting.current.get(sessionId);
+        if (handoff) {
+          await handoff;
+          if (!stillLimited()) return false;
+        }
+        const runtime = mono ? undefined : chatRuntime(sessionId, session);
+        if (runtime?.snapshot().steeringIds.length) {
+          await runtime.stopped();
+          if (!stillLimited()) return false;
+        }
+        // A manual Resume and another window's timer can race for the same reset.
+        const { resumeAtReset, resetsAt } = session.usageLimit;
+        if (resumeAtReset && resetsAt != null) {
+          const taken = await armedResumes.take(sessionId, resetsAt, stillLimited);
+          const recovered = recoveredLimits.current.delete(session.usageLimit);
+          if (!taken) {
+            // Another window continued this chat. Don't save our stale copy at quit.
+            if (recovered && stillLimited() && !openSessionIds(tabsRef.current).has(sessionId)) {
+              armedResumes.forget(sessionId);
+              updateSessionState(sessionsRef, setSessions, (prev) => prev.filter((s) => s.id !== sessionId));
+            }
+            // An open copy is left exactly as it is. Changing it would save
+            // this stale copy over the continued chat.
+            return false;
+          }
+        }
+        if (mono) {
+          updateSessionState(sessionsRef, setSessions, (prev) =>
+            prev.map((entry) => entry.id === sessionId ? resumeMonoUsageLimit(entry) : entry),
+          );
+          return true;
+        }
+        // A queue the window kept is taken over while the limit still
+        // shows, so its pause is the limit's and goes when the turn starts.
+        queueRuntime(sessionId);
+        onUsageLimitDismiss(sessionId);
         if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
           continuation: true,
+          resumeFromLimit: true,
           intent: freshHandoffIntent(session),
         })) return true;
       } catch { /* The submission path reports its desktop error. */ }
       // A rejected continuation previously cleared the limit entirely. Keep
       // that one-attempt scheduler behavior, but retain a manual retry notice.
+      if (!mono && session.usageLimit.resumeAtReset && continueElsewhereAuto()) {
+        autoHandoffTried.current.add(sessionId);
+        saveAutoHandoffTried(autoHandoffTried.current);
+      }
       updateSessionState(sessionsRef, setSessions, (prev) => prev.map((entry) =>
-        entry.id === sessionId && !entry.busy && !entry.usageLimit
+        entry.id === sessionId && !entry.busy && (!entry.usageLimit || entry.usageLimit === session.usageLimit)
           ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
       return false;
     },
-    [submitSession, onUsageLimitDismiss],
+    [armedResumes, submitSession, onUsageLimitDismiss, queueRuntime],
   );
 
   mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
 
   const usageLimitSwitching = useRef(new Set<string>());
+  const onStopRef = useRef<
+    ((sessionId: string, managed?: boolean) => unknown) | null
+  >(null);
+  /**
+   * End the turn a background job woke in a chat at its limit, so the chat can
+   * move. Managed: a lead's workers keep running, as when the chat is idle.
+   */
+  const stopLimitedTurn = useCallback(async (sessionId: string): Promise<Session | null> => {
+    const find = () => sessionsRef.current.find((entry) => entry.id === sessionId);
+    const pausedByUser = queuePausedByUser(find()!);
+    movingChats.current.add(sessionId);
+    try {
+      stoppingToMove.current = true;
+      let stopping: unknown;
+      try {
+        stopping = onStopRef.current?.(sessionId, true);
+      } finally {
+        stoppingToMove.current = false;
+      }
+      // Kept if the move fails after this, so the next try knows whose pause it is.
+      if (!pausedByUser) moveHolds.current.add(sessionId);
+      await stopping;
+      await waitUntilIdle(
+        () => {
+          const session = find();
+          return session && !!(session.busy || session.runtimeBusy);
+        },
+        {
+          intervalMs: 50,
+          timeoutMs: 20_000,
+          timeoutError: "The turn did not stop. Stop it, then try again.",
+        },
+      );
+      return movingChats.current.has(sessionId) ? find()! : null;
+    } finally {
+      movingChats.current.delete(sessionId);
+    }
+  }, [queuePausedByUser]);
   // Slot 6: hand a chat's work to a fresh session (no compaction). The old
   // chat keeps its thread and says where the work went.
   const [handoffPreparingId, setHandoffPreparingId] = useState<string | null>(
     null,
   );
-  const handoffStarting = useRef(new Set<string>());
   // Slot 11b: sessions an automatic continue has started from or created.
   // Kept across restarts, so a reopened limited session cannot move on again.
   const autoHandoffTried = useRef(loadAutoHandoffTried());
@@ -12450,21 +12888,30 @@ function Workspace({
       // The model picker's "Continue in <Harness>": an explicit harness and model.
       target?: { harness: HarnessId; model: string; queuePaused?: boolean },
     ) => {
-      const initial = sessionsRef.current.find(
+      let initial = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
       const offer: HandoffOffer | null = !initial
         ? null
         : target
           ? { reason: "switch", to: harnessTitle(target.harness) }
-          : handoffOffer(initial, handoffContextMark());
+          : (auto ? handoffOffer : clickHandoffOffer)(initial, handoffContextMark());
       if (!initial || !offer || handoffStarting.current.has(sessionId)) return;
-      const originalTurn = turnGen.current.get(sessionId);
-      handoffStarting.current.add(sessionId);
+      let originalTurn = turnGen.current.get(sessionId);
+      let finishHandoff!: () => void;
+      handoffStarting.current.set(sessionId, new Promise<void>((resolve) => {
+        finishHandoff = resolve;
+      }));
       setHandoffPreparingId(sessionId);
       // Set once the hold is taken; every way out releases it.
       let releaseHold = () => {};
       try {
+        if (!auto && !target && limitHoldsTurn(initial)) {
+          const stopped = await stopLimitedTurn(sessionId);
+          if (!stopped) return;
+          initial = stopped;
+          originalTurn = turnGen.current.get(sessionId);
+        }
         let elsewhere =
           target?.harness ?? freshHandoffElsewhere(initial, offer);
         if (auto && !elsewhere) return;
@@ -12487,6 +12934,7 @@ function Workspace({
         const current = sessionsRef.current.find((s) => s.id === sessionId);
         if (
           !current ||
+          (auto && current.usageLimit?.resumeAtReset) ||
           turnGen.current.get(sessionId) !== originalTurn ||
           !handoffStillValid(initial, current, offer)
         ) return;
@@ -12520,7 +12968,9 @@ function Workspace({
         const known = chatRuntime(sessionId, current)?.snapshot();
         const carried = carriedFollowUps(
           current,
-          known ? userPausedHolds(known.holds) : target?.queuePaused,
+          // What was remembered before the continuation's own Stop wins:
+          // a runtime made since then took that Stop's pause as the user's.
+          target?.queuePaused ?? (known ? userPausedHolds(known.holds) : undefined),
           known?.holds,
         );
         // One list for the brief and for clearing the old queue.
@@ -12620,6 +13070,7 @@ function Workspace({
           (m) => !unchanged.some((row) => row.id === m.id),
         );
         if (elsewhere && left.length) {
+          moveHolds.current.delete(sessionId);
           if (runtime) {
             runtime.dispatch({ type: "queue.pause" });
           } else {
@@ -12644,6 +13095,7 @@ function Workspace({
       } finally {
         releaseHold();
         handoffStarting.current.delete(sessionId);
+        finishHandoff();
         setHandoffPreparingId((id) => (id === sessionId ? null : id));
       }
     },
@@ -12654,6 +13106,7 @@ function Workspace({
       onDeleteQueuedMessage,
       holdQueue,
       releaseQueue,
+      stopLimitedTurn,
     ],
   );
   // Slot 11b: with the setting on, a limited chat with nowhere else on its
@@ -12664,6 +13117,7 @@ function Workspace({
     for (const session of sessions) {
       if (
         !session.usageLimit ||
+        session.usageLimit.resumeAtReset ||
         autoHandoffTried.current.has(session.id) ||
         pendingContinue.current.has(session.id)
       ) {
@@ -12722,12 +13176,12 @@ function Workspace({
 
   const onUsageLimitAccountChange = useCallback(
     async (sessionId: string, accountId: string) => {
-      const session = sessionsRef.current.find(
+      let session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
       if (
         !session?.usageLimit ||
-        session.busy ||
+        (session.busy && !limitHoldsTurn(session)) ||
         !supportsProviderAccounts(session.harness) ||
         sameProviderAccountId(session.providerAccountId, accountId) ||
         usageLimitSwitching.current.has(sessionId)
@@ -12742,14 +13196,38 @@ function Workspace({
       }
       // Moving the chat restarts its process, which would end its background
       // jobs. Never do that silently: the user stops them first or waits.
-      const jobs = session.jobs?.length ?? 0;
-      if (jobs > 0) {
+      const refusedForJobs = ({ jobs: { length: jobs } = [] }: Session) => {
+        if (jobs === 0) return false;
         enqueueHarnessEvent(sessionId, {
           type: "status",
           text: `Switching accounts would stop ${jobs === 1 ? "the background job" : `${jobs} background jobs`}. Stop ${jobs === 1 ? "it" : "them"} first, or switch once ${jobs === 1 ? "it ends" : "they end"}.`,
         });
         flushHarnessEvents();
-        return;
+        return true;
+      };
+      if (refusedForJobs(session)) return;
+      // A pause the user chose stays. The limit's own, or this move's stop,
+      // ends with the continue.
+      const pausedByUser = queuePausedByUser(session);
+      if (limitHoldsTurn(session)) {
+        usageLimitSwitching.current.add(sessionId);
+        try {
+          const stopped = await stopLimitedTurn(sessionId);
+          // The user pressed Stop meanwhile: the chat stays where it is.
+          if (!stopped) return;
+          session = stopped;
+        } catch (error) {
+          enqueueHarnessEvent(sessionId, {
+            type: "status",
+            text: `Could not switch accounts: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          flushHarnessEvents();
+          return;
+        } finally {
+          usageLimitSwitching.current.delete(sessionId);
+        }
+        // The user moved on, or the turn started a job while it was stopping.
+        if (!session.usageLimit || refusedForJobs(session)) return;
       }
       const mono = isMonoSession(sessionId);
       // Copy the native transcript so the other account resumes the very same
@@ -12812,18 +13290,60 @@ function Workspace({
             : entry,
         ),
       );
+      if (!pausedByUser) moveHolds.current.add(sessionId);
       onUsageLimitResume(sessionId);
     },
-    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume],
+    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume, queuePausedByUser, stopLimitedTurn],
   );
   usageLimitAccountChangeRef.current = onUsageLimitAccountChange;
 
   const [usageLimitTick, setUsageLimitTick] = useState(0);
   useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key !== ARMED_RESUMES_KEY) return;
+      armedResumes.refresh(sessionsRef.current, loadingResumes.current);
+      setUsageLimitTick((tick) => tick + 1);
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, [armedResumes]);
+  useEffect(() => {
     const now = Date.now();
     const timers: number[] = [];
     const scheduled = new Set<string>();
     let nextCheck = Number.POSITIVE_INFINITY;
+    const armed = armedResumes.sync(sessions);
+    // Only the main window recovers chats outside its workspace. Loading
+    // adds no tab, and the chat's own saved limit decides whether to send.
+    if (Object.keys(armed).length && getCurrentWindow().label === "main") {
+      const loaded = new Set(sessions.map((session) => session.id));
+      for (const id of loadingResumes.current) loaded.add(id);
+      // A window that has the chat loaded continues it there, in view. Its
+      // head start keeps this one from loading the chat unseen at the same moment.
+      const recoverAt = now - ARMED_RESUME_HEAD_START_MS;
+      for (const id of dueArmedResumes(armed, loaded, recoverAt)) {
+        loaded.add(id);
+        loadingResumes.current.add(id);
+        // A different window may have armed the chat after we cached it.
+        loadedSessionCache.current.delete(id);
+        void ensureOpenSession(id).catch(() => null).then(async (chat) => {
+          openingSessionIds.current.delete(id);
+          if (!chat && !(await armedChatGone(() => peekSession(id)))) {
+            // The read failed but the chat is still saved. It stays counted
+            // as loading, so it is not retried on every change, until then.
+            window.setTimeout(() => {
+              loadingResumes.current.delete(id);
+              setUsageLimitTick((tick) => tick + 1);
+            }, ARMED_RESUME_RETRY_MS);
+            return;
+          }
+          loadingResumes.current.delete(id);
+          if (!chat) armedResumes.forget(id);
+          else if (chat.usageLimit?.resumeAtReset) recoveredLimits.current.add(chat.usageLimit);
+        });
+      }
+      nextCheck = nextArmedCheck(armed, loaded, recoverAt) ?? nextCheck;
+    }
     for (const session of sessions) {
       const limit = session.usageLimit;
       if (!limit?.resumeAtReset || limit.resetsAt == null) continue;
@@ -12844,7 +13364,7 @@ function Workspace({
             (entry) => entry.id === session.id,
           );
           if (latest && usageLimitResumeDue(latest, Date.now())) {
-            onUsageLimitResume(session.id);
+            void onUsageLimitResume(session.id);
           }
         }, 0),
       );
@@ -12862,7 +13382,7 @@ function Workspace({
       for (const timer of timers) window.clearTimeout(timer);
       for (const id of scheduled) usageResumingRef.current.delete(id);
     };
-  }, [onUsageLimitResume, sessions, usageLimitTick]);
+  }, [armedResumes, ensureOpenSession, onUsageLimitResume, sessions, usageLimitTick]);
 
   // The stream does not always say when the limit resets; ask the provider.
   useEffect(() => {
@@ -13664,6 +14184,11 @@ function Workspace({
         const refused = () => {
           continueRefused.current.add(id);
           setQueueDispatchVersion((value) => value + 1);
+          // On the runtime the follow-ups wait behind a restart's hold.
+          const runtime = runtimeFor(id);
+          if (runtime && runtime.snapshot().phase !== "interrupted") {
+            runtime.dispatch({ type: "queue.release", owner: "quit" });
+          }
         };
         if (workspaceNavigation.isSwitching(id)) {
           refused();
@@ -13684,28 +14209,10 @@ function Workspace({
     return () => window.clearTimeout(timer);
   }, [autoContinueKey, submitSession]);
 
-  const onCompactContext = useCallback(
-    (sessionId: string) => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (current && remoteProjectFor(current.cwd))
-        return remoteSessionActions(sessionId)?.compact() ?? false;
-      if (!current || current.busy || current.worktreeRemoved) return false;
-      if (!canCompactHarnessContext(current.harness)) {
-        const unsupported = sessionsRef.current.map((session) =>
-          session.id === sessionId
-            ? applyHarnessEvent(session, {
-                type: "status",
-                text: `${harnessTitle(current.harness)} does not support manual context compaction.`,
-              })
-            : session,
-        );
-        sessionsRef.current = unsupported;
-        setSessions(unsupported);
-        return true;
-      }
-
+  const compactTurn = useCallback(
+    async (sessionId: string, sink?: TurnSink): Promise<PortTurnResult> => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!current) return { status: "interrupted" };
       const providerAccountId = supportsProviderAccounts(current.harness)
         ? (current.providerAccountId ??
           selectedProviderAccountId(current.harness, current.cwd))
@@ -13717,11 +14224,12 @@ function Workspace({
       if (accountError) {
         enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
         flushHarnessEvents();
-        return true;
+        return { status: "failed", error: accountError };
       }
 
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
+      const isCurrent = () => turnGen.current.get(sessionId) === gen;
       const workCwd = sessionWorkCwd(current);
       const started = sessionsRef.current.map((session) =>
         session.id === sessionId
@@ -13734,69 +14242,110 @@ function Workspace({
       sessionsRef.current = started;
       setSessions(started);
 
-      void (async () => {
-        try {
-          await compactHarnessContext({
-            harness: current.harness,
-            sessionId,
-            cwd: workCwd,
-            model: current.model,
-            modelSettings: current.modelSettings,
-            providerAccountId,
-            runtimeMode: current.runtimeMode,
-            ephemeral: current.ephemeral === true,
-            codexStore:
-              isMonoSession(sessionId) || isPastMonoChat(sessionId)
-                ? "mono"
-                : undefined,
-            controlsAgents:
-              !isAddedHarness(current.harness) &&
-              (isMonoSession(sessionId) ||
-                operatorEnabledInThread(current.blocks) ||
-                orchestrator.run(sessionId)?.status === "active"),
-            onEvent: (event) => {
-              if (turnGen.current.get(sessionId) !== gen) return;
-              enqueueTurnEvent(current, event);
-            },
-          });
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, {
-            type: "status",
-            text: "Compacted context",
-          });
-          forgetHtmlPreviewRules(sessionId);
-        } catch (error: unknown) {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, {
-            type: "session.error",
-            message:
-              error instanceof Error
-                ? error.message
-                : `${current.harness} could not compact this context`,
-          });
-        } finally {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          flushHarnessEvents();
+      let failure: string | undefined;
+      try {
+        sink?.accepted();
+        await compactHarnessContext({
+          harness: current.harness,
+          sessionId,
+          cwd: workCwd,
+          model: current.model,
+          modelSettings: current.modelSettings,
+          providerAccountId,
+          runtimeMode: current.runtimeMode,
+          ephemeral: current.ephemeral === true,
+          codexStore:
+            isMonoSession(sessionId) || isPastMonoChat(sessionId)
+              ? "mono"
+              : undefined,
+          controlsAgents:
+            !isAddedHarness(current.harness) &&
+            (isMonoSession(sessionId) ||
+              operatorEnabledInThread(current.blocks) ||
+              orchestrator.run(sessionId)?.status === "active"),
+          canStart: isCurrent,
+          waitForTerminal: !!sink,
+          onEvent: (event) => {
+            if (!isCurrent()) return;
+            sink?.event(event);
+            // An error row clears busy. Wait for the provider to finish first.
+            if (event.type === "session.error") {
+              failure = event.message;
+              return;
+            }
+            enqueueTurnEvent(current, event);
+          },
+        });
+        if (!isCurrent()) return { status: "interrupted" };
+        if (failure !== undefined) throw new Error(failure);
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: "Compacted context",
+        });
+        forgetHtmlPreviewRules(sessionId);
+        return { status: "completed" };
+      } catch (error: unknown) {
+        if (!isCurrent()) return { status: "interrupted" };
+        const message =
+          failure ??
+          (error instanceof Error
+            ? error.message
+            : `${current.harness} could not compact this context`);
+        enqueueHarnessEvent(sessionId, { type: "session.error", message });
+        return { status: "failed", error: message };
+      } finally {
+        // Finish the transcript before settlement can start a queued send.
+        if (isCurrent()) flushHarnessEvents();
+        if (!sink && isCurrent()) {
           const finished = sessionsRef.current.map((session) =>
             session.id === sessionId ? { ...session, busy: false } : session,
           );
           sessionsRef.current = finished;
           setSessions(finished);
         }
-      })();
-      return true;
+      }
     },
     [enqueueHarnessEvent, enqueueTurnEvent, flushHarnessEvents],
+  );
+
+  const onCompactContext = useCallback(
+    (sessionId: string) => {
+      const current = sessionsRef.current.find(
+        (session) => session.id === sessionId,
+      );
+      if (current && remoteProjectFor(current.cwd))
+        return remoteSessionActions(sessionId)?.compact() ?? false;
+      if (!current || current.busy || current.worktreeRemoved) return false;
+      if (!canCompactHarnessContext(current.harness)) {
+        // No turn failed, so this notice must not pause an existing queue.
+        const error: Block = {
+          id: crypto.randomUUID(),
+          role: "system",
+          notice: "error",
+          text: `${harnessTitle(current.harness)} does not support manual context compaction.`,
+        };
+        updateSessionState(sessionsRef, setSessions, (prev) =>
+          prev.map((s) => s.id === sessionId ? { ...s, blocks: [...s.blocks, error] } : s),
+        );
+        return true;
+      }
+      const runtime = queueRuntime(sessionId);
+      if (runtime) return runtime.dispatch({ type: "compact" }).accepted;
+      void compactTurn(sessionId);
+      return true;
+    },
+    [compactTurn, queueRuntime],
   );
 
   /** End the session's turn: ignore its later output, interrupt the
    * provider, record the checkpoint, and mark the transcript stopped.
    * `kill` also stops the child (the old path); the runtime kills only as
-   * its stop fallback. */
+   * its stop fallback. `killed`: the runtime kills this agent right after
+   * the interrupt, and the checkpoint waits for that kill. */
   // A chat without a runtime: its cancellation still under way, by session.
   const localCancels = useRef(new Map<string, Promise<void>>());
   const cancelLocalTurn = useCallback(
-    (sessionId: string, kill: boolean) => {
+    (sessionId: string, kill: boolean, killed?: Promise<void>) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
@@ -13811,14 +14360,16 @@ function Workspace({
       );
       const checkpointFinished = session
         ? finishSessionTurn(sessionId, sessionWorkCwd(session), {
-            after: cancelling.catch(() => undefined),
+            after: (killed ?? cancelling).catch(() => undefined),
           })
         : Promise.resolve();
       void cancelling.catch(console.error);
       // The new generation drops the turn's own finish, so a started
       // session hands back here, from the transcript as it stopped.
       const ended = sessionsRef.current.find((s) => s.id === sessionId);
-      if (ended?.startedBy) postHandbackRef.current(ended, "stopped");
+      if (ended?.startedBy && !movingChats.current.has(sessionId)) {
+        postHandbackRef.current(ended, "stopped");
+      }
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
@@ -13833,9 +14384,16 @@ function Workspace({
           if (chatRuntime(sessionId, s)) {
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
-          return ready.queuedMessages?.length
-            ? { ...ready, queueStatus: "paused", queueStopped: true }
-            : ready;
+          if (!ready.queuedMessages?.length) {
+            return ready;
+          }
+          // The user's Stop outlasts a limit that already shows: a switch of
+          // account must not send what this Stop paused. The app's own stop
+          // for a move is not the user's.
+          const held: Session = { ...ready, queueStatus: "paused", queueStopped: true };
+          return ready.usageLimit && !movingChats.current.has(sessionId)
+            ? { ...held, usageLimit: { ...ready.usageLimit, queueWasPaused: true } }
+            : held;
         }),
       );
       if (session) {
@@ -13858,7 +14416,9 @@ function Workspace({
         }
       };
       settled.then(forget, forget);
-      return done;
+      // The runtime sends its kill once the interrupt has answered, so that
+      // answer cannot wait for the checkpoint, which waits for the kill.
+      return killed ? cancelling : done;
     },
     [flushHarnessEvents],
   );
@@ -13910,6 +14470,9 @@ function Workspace({
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
       noteEffortStop(sessionId);
+      // From here a hold is the user's own pause, until a move says otherwise.
+      moveHolds.current.delete(sessionId);
+      if (!stoppingToMove.current) movingChats.current.delete(sessionId);
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
       if (remote && remoteProjectFor(remote.cwd)) {
         remoteSessionActions(sessionId)?.stop();
@@ -13926,6 +14489,23 @@ function Workspace({
       // turn and kills the child only if the turn has not ended in time.
       const runtime = chatRuntime(sessionId, remote);
       if (runtime) {
+        // The switch already stopped the old turn. Stop now cancels the
+        // waiting handoff without interrupting that provider a second time.
+        if (remote && isPreparingHandoff(remote) && runtime.snapshot().phase === "stopping") {
+          const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
+          turnGen.current.set(sessionId, gen);
+          return runtimeIdle(runtime).then(async () => {
+            if (turnGen.current.get(sessionId) !== gen) return;
+            const from = lastHandoffBlock(remote.blocks)?.handoff?.from;
+            if (from) await forgetHarnessSession(from, sessionId).catch(console.error);
+            if (turnGen.current.get(sessionId) !== gen) return;
+            updateSessionState(sessionsRef, setSessions, (prev) =>
+              prev.map((s) => s.id === sessionId && isPreparingHandoff(s)
+                ? completeHandoff(stopStreaming(s), buildDeterministicHandoff(s))
+                : s),
+            );
+          });
+        }
         runtime.dispatch({ type: "stop" });
         return runtimeIdle(runtime);
       }
@@ -13933,6 +14513,7 @@ function Workspace({
     },
     [cancelLocalTurn],
   );
+  onStopRef.current = onStop;
 
   useEffect(() => {
     if (playDockOpen) return;
@@ -14116,7 +14697,7 @@ function Workspace({
           const queuePaused = chatRuntime(sessionId, s)
             ? undefined
             : (pendingContinue.current.get(sessionId)?.queuePaused ??
-              s.queueStatus === "paused");
+              userPausedWindowQueue(s));
           const paused = queuePaused !== undefined ? { queuePaused } : {};
           // A stop is already under way: only the latest pick goes ahead.
           const waiting = pendingContinue.current.get(sessionId);
@@ -14262,12 +14843,18 @@ function Workspace({
       if (runtime.snapshot().phase !== "interrupted") {
         // No turn was cut off, so the saved follow-ups go on by themselves.
         // (After a cut-off turn they follow the Continue that picks it up.)
-        runtime.dispatch({ type: "queue.release", owner: "quit" });
+        // A turn the window ran itself left no saved state when a quit cut
+        // it off, only its note: its Continue goes first too, and its start
+        // (or its refusal) frees the follow-ups.
+        if (!(canAutoContinue(session) && isLiveHarness(session.harness))) {
+          runtime.dispatch({ type: "queue.release", owner: "quit" });
+        }
         continue;
       }
       // A normal quit already noted the cut-off turn; a crash or kill did not.
+      const compaction = runtime.snapshot().turn?.compaction;
       const next = sessionsRef.current.map((s) =>
-        s.id === session.id ? markTurnCutOff(s) : s,
+        s.id === session.id ? markTurnCutOff(s, compaction) : s,
       );
       sessionsRef.current = next;
       setSessions(next);
@@ -14294,6 +14881,15 @@ function Workspace({
     )
       return;
     releasedRuntimes.current.add(runtime);
+    // The chat takes the queue without its holds. A steer that may already
+    // have arrived, or was refused, must not go by itself: the user decides.
+    const { steeringIds, holds } = runtime.snapshot();
+    if (
+      steeringIds.length ||
+      holds.some((h) => h.key === KEPT_QUIT_HOLD || h.key.startsWith("refused:"))
+    ) {
+      moveHolds.current.delete(sessionId);
+    }
     const left = runtime.unsent();
     // Only a switch away from this runtime's provider still shows its turn;
     // a later switch away from the provider the chat moved to does not.
@@ -14321,6 +14917,7 @@ function Workspace({
   }, [sessions, releaseMovedRuntime]);
 
   runtimeHooksRef.current = {
+    compactTurn,
     startTurn: (sessionId, request, sink) =>
       new Promise((resolve) => {
         // A failed request keeps its options for Retry until another starts.
@@ -14347,9 +14944,20 @@ function Workspace({
                 original.onResendRejected?.(recovery);
               }
             : original.onResendRejected;
+        const awaited = !!original.onSettled;
+        const inTurn = finishesInTurn(sessionId, {
+          ...original,
+          intent: request.intent,
+          awaited,
+        });
+        if (inTurn) turnsToFinish.current.set(sessionId, request.id);
+        else turnsToFinish.current.delete(sessionId);
         const finish = (result: PortTurnResult) => {
           if (settled) return;
           settled = true;
+          // A stopped turn can settle late, after the next one has started.
+          if (turnsToFinish.current.get(sessionId) === request.id)
+            turnsToFinish.current.delete(sessionId);
           if (result.status === "failed") {
             runtimeSubmitOptions.current.set(
               request.id,
@@ -14381,6 +14989,7 @@ function Workspace({
             noteCard: request.noteCard,
             handoffCard: request.handoffCard,
             runtimeTurn: sink,
+            awaited,
             onSettled: (outcome) => {
               original.onSettled?.(outcome);
               finish(
@@ -14438,7 +15047,10 @@ function Workspace({
         cwd,
         model: session.model,
         modelSettings: session.modelSettings,
-        text: prompt,
+        // A follow-up may not stop a turn someone waits for either.
+        text: turnsToFinish.current.has(sessionId)
+          ? withEffortStay(session, prompt)
+          : prompt,
         attachments: prepared,
       }, guard.beginDelivery);
       if (!guard.waiting()) return;
@@ -14458,8 +15070,8 @@ function Workspace({
       sessionsRef.current = next;
       setSessions(next);
     },
-    cancelTurn: (sessionId) =>
-      cancelLocalTurn(sessionId, false).then(() => undefined),
+    cancelTurn: (sessionId, killed) =>
+      cancelLocalTurn(sessionId, false, killed).then(() => undefined),
     killTurn: async (sessionId) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       for (const id of session ? sessionChildHarnesses(session) : [])
@@ -14486,8 +15098,16 @@ function Workspace({
         releaseMovedRuntime(sessionId);
         return;
       }
-      const projected = projectRuntime(current, snapshot);
-      const drain = effortBeforeQueueDrain(projected, snapshot, previous);
+      // A provider switch can release the outgoing runtime as soon as it idles.
+      const stoppedCompaction = snapshot.compacting && snapshot.phase === "stopping" &&
+        previous?.phase !== "stopping";
+      const projected = projectRuntime(
+        stoppedCompaction
+          ? applyHarnessEvent(current, { type: "status", text: "Compaction interrupted" })
+          : current,
+        snapshot,
+      );
+      const drain = previous?.compacting ? null : effortBeforeQueueDrain(projected, snapshot, previous);
       const change = drain?.change;
       const updated = change ? withEffortChange(projected, change) : projected;
       if (updated !== current) {
@@ -14506,6 +15126,7 @@ function Workspace({
         runtimeFor(sessionId)?.dispatch({ type: "queue.first", message: drain.resume });
       }
     },
+    queuePausedByMove: (sessionId) => moveHolds.current.has(sessionId),
     canStart: (sessionId) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       return !!current && runtimeEligible(current);
@@ -14582,9 +15203,11 @@ function Workspace({
             result.status === "completed" &&
             takesSendOn(ended) &&
             endedForEffortRaise(ended);
+          // Ended only to move the chat, which goes on right after.
+          const moving = movingChats.current.has(sessionId);
           handler.turnEnded(result);
           if (!owned) return;
-          if (ended?.startedBy && !sentOn)
+          if (ended?.startedBy && !sentOn && !moving)
             postHandbackRef.current(
               ended,
               result.status === "failed" ? "failed"
@@ -14596,6 +15219,7 @@ function Workspace({
             if (
               ended &&
               !sentOn &&
+              !moving &&
               !isHabitRun(sessionId) &&
               result.status !== "failed"
             )
@@ -15052,7 +15676,7 @@ function Workspace({
           cwd: sessionWorkCwd(session),
           model: session.model,
           modelSettings: session.modelSettings,
-          text,
+          text: withEffortStay(session, text),
         });
       },
       respondApproval: (id, requestId, decision) => {
@@ -15193,7 +15817,9 @@ function Workspace({
         if (previous) {
           if (previous.signature !== signature)
             throw new Error("Request ID was already used with different input");
-          if (!freshRead) return previous.promise;
+          // A list retry keeps its signature but must recheck project access
+          // before Rust merges live activity into the authorized rows.
+          if (!freshRead && payload.action !== "sessions.list") return previous.promise;
         }
         if (payload.receiptOnly)
           throw new Error("The request receipt is unavailable. Check the session before retrying.");
@@ -15318,7 +15944,11 @@ function Workspace({
           source,
           payload.requestId,
           payload.action,
-          payload.input,
+          // Rust applies this filter after merging turns from other windows.
+          // Keep the original request in the receipt signature above.
+          payload.namespace === "app" && payload.action === "sessions.list" && payload.input.workingOnly === true
+            ? { ...payload.input, workingOnly: false }
+            : payload.input,
           {
             policy: policyNow,
             chatSummaries: async (since, sessionId) => {
@@ -15451,6 +16081,10 @@ function Workspace({
             },
             sessions: async (cwd): Promise<AppSessionListing[]> => {
               const stored = await listSessionsByProject(cwd);
+              const { workingIds } = sessionActivity(
+                activitySnapshot(sessionsRef.current, windowRuns.values()),
+                Date.now(),
+              );
               const byId = new Map<string, AppSessionListing>();
               for (const session of stored) {
                 if (session.orchestrationLeadId) continue;
@@ -15460,6 +16094,7 @@ function Workspace({
                   harness: session.harness,
                   model: session.model,
                   busy: false,
+                  working: workingIds.has(session.id),
                   hasDraft: !!session.draft,
                   archived: !!session.archived,
                 });
@@ -15477,6 +16112,7 @@ function Workspace({
                   harness: session.harness,
                   model: session.model,
                   busy: !!session.busy,
+                  working: workingIds.has(session.id),
                   hasDraft: !!sessionDraftBlock(session),
                   archived: byId.get(session.id)?.archived ?? false,
                   ...(session.inboxAsk ? { inboxAsk: true } : {}),
@@ -15960,6 +16596,7 @@ function Workspace({
           dirtyFiles,
           unseenFinishedIds,
           needs.bySession,
+          engineWork,
         ),
       ),
       ...(insetLayout
@@ -17420,7 +18057,7 @@ function Workspace({
       listen("open_inbox", () => actions.current.onOpenInbox()),
       listen("open_notes", () => actions.current.onOpenNotes()),
       listen("open_settings", () => actions.current.openSettings()),
-      listen("check_for_updates", () => {
+      getCurrentWindow().listen("check_for_updates", () => {
         void runUpdateFlow(true);
       }),
       listen("sidebar_opacity", () => {
@@ -17639,11 +18276,10 @@ function Workspace({
         if (!shell) return current;
         const project = remoteProjectFor(shell.cwd);
         if (!project) return current;
-        return current.map((entry) =>
-          entry.id === shellId
-            ? remoteSessionState(entry, snapshot, project)
-            : entry,
-        );
+        const next = mirrorRemoteIdentity(shell, snapshot, project);
+        return next === shell
+          ? current
+          : current.map((entry) => (entry.id === shellId ? next : entry));
       });
     },
     [],
@@ -17719,6 +18355,8 @@ function Workspace({
     onDismissRewind,
     onMergeBack,
     onAskAgentToFixMerge,
+    getChatsToAsk,
+    onAskChatsToCommit,
     freshHandoff: freshHandoffControls,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,
@@ -18498,6 +19136,7 @@ function Workspace({
         providers={usageProviders}
         session={usageSession}
         project={usageSource?.cwd ?? projectCwd}
+        accountPicker={!usageRemote}
         onSelectAccount={onSelectProviderAccount}
         onManageAccounts={() => openSettings("providers", "provider-accounts")}
         // A Mono in full view has no terminal of its own.
@@ -19342,6 +19981,7 @@ function toTitleTab(
   dirtyFiles: Set<string>,
   unseenFinishedIds: ReadonlySet<string>,
   needsBySession: ReadonlyMap<string, NeedsKind>,
+  engineWork: Pick<EngineChatWork, "doneIds" | "tabs" | "working">,
 ): TitleTab {
   const paneIds = leafIds(tab.layout);
   const multiPane = paneIds.length > 1;
@@ -19374,7 +20014,9 @@ function toTitleTab(
     ) {
       needs = kind;
     }
-    if (unseenFinishedIds.has(session.id) && !doneSeen.has(session.harness)) {
+    const chatId = engineWork.tabs.get(session.id);
+    const done = chatId ? engineWork.doneIds.has(chatId) : unseenFinishedIds.has(session.id);
+    if (done && !doneSeen.has(session.harness)) {
       doneSeen.add(session.harness);
       doneHarnesses.push(session.harness);
     }
@@ -19442,7 +20084,7 @@ function toTitleTab(
     more,
     sessionCount: tabSessions.length,
     harnesses,
-    busyHarnesses: workingHarnesses(ordered, needsBySession, Date.now()),
+    busyHarnesses: workingHarnesses(ordered, needsBySession, Date.now(), engineWork.working),
     doneHarnesses,
     needs,
     files,

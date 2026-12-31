@@ -88,6 +88,13 @@ export function quitWhileBusyMessage(count: number): string {
   return `${count} chats are still running, counting background work. Quit anyway? Their work stops now, and the chats resume when you reopen Clupiler.`;
 }
 
+export function updateWhileBusyMessage(count: number): string {
+  if (count === 1) {
+    return "1 chat is still running, counting background work. Update and restart anyway? Its work stops now, and the chat resumes when Clupiler reopens.";
+  }
+  return `${count} chats are still running, counting background work. Update and restart anyway? Their work stops now, and the chats resume when Clupiler reopens.`;
+}
+
 /**
  * Seal streams/tools and record that a real quit cut the turn short.
  * Idempotent for the current turn only — a later turn after Continue still
@@ -98,8 +105,13 @@ export function quitWhileBusyMessage(count: number): string {
  * Seal a turn the app lost without a normal quit, and say so once. A turn a
  * normal quit already marked keeps that note (and its auto-continue).
  */
-export function markTurnCutOff(session: Session): Session {
+export function markTurnCutOff(session: Session, compaction = false): Session {
   const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
+  // A manual compaction has no user turn to resume. Replace the quit note
+  // before it can trigger an automatic Continue and drain the saved queue.
+  if (compaction && lastBlockIsInterrupt(sealed)) {
+    sealed.blocks = sealed.blocks.slice(0, -1);
+  }
   const last = sealed.blocks[sealed.blocks.length - 1];
   if (last?.role === "system" && last.notice === "interrupt") return sealed;
   return {
@@ -119,7 +131,9 @@ export function markTurnCutOff(session: Session): Session {
 export function markTurnInterrupted(session: Session): Session {
   const text = interruptNote(session);
   const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
-  if (lastBlockIsInterrupt(sealed)) return sealed;
+  // A background job can outlive a limited turn. Adding a second resume
+  // instruction would make dismissing the limit send a continue.
+  if (sealed.usageLimit || lastBlockIsInterrupt(sealed)) return sealed;
   return {
     ...sealed,
     blocks: [
@@ -217,6 +231,7 @@ export function wasTurnInterrupted(session: Session): boolean {
 export function canAutoContinue(session: Session): boolean {
   return (
     !session.worktreeRemoved &&
+    !session.usageLimit &&
     !!session.providerSessionId &&
     !session.busy &&
     lastBlockIsInterrupt(session)

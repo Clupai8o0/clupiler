@@ -26,12 +26,13 @@ import {
   modelsFromSessionNew as grokModelsFromSessionNew,
 } from "../../src/integrations/harness/providers/grok/grokProtocol";
 
-type Flavor = "agy" | "grok" | "cursor";
+type Flavor = "agy" | "grok" | "cursor" | "added";
 type Frame = Record<string, any>;
 
 const BIN_AGY = fileURLToPath(new URL("./bin/agy", import.meta.url));
 const BIN_GROK = fileURLToPath(new URL("./bin/grok", import.meta.url));
 const BIN_CURSOR = fileURLToPath(new URL("./bin/cursor-agent", import.meta.url));
+const BIN_ADDED = fileURLToPath(new URL("./bin/fake-any", import.meta.url));
 const FAKE_ACP = fileURLToPath(new URL("./fake-acp.mjs", import.meta.url));
 
 const children: ChildProcessWithoutNullStreams[] = [];
@@ -63,7 +64,7 @@ async function makeSandbox() {
 }
 
 function binaryFor(flavor: Flavor): string {
-  return { agy: BIN_AGY, grok: BIN_GROK, cursor: BIN_CURSOR }[flavor];
+  return { agy: BIN_AGY, grok: BIN_GROK, cursor: BIN_CURSOR, added: BIN_ADDED }[flavor];
 }
 
 async function runCli(
@@ -98,6 +99,7 @@ async function launchAcp(
     args?: string[];
     env?: Record<string, string>;
     home?: string;
+    cwd?: string;
   } = {},
 ) {
   const box = await makeSandbox();
@@ -106,12 +108,13 @@ async function launchAcp(
     agy: ["acp"],
     grok: grokSpawnArgs({ model: "" }),
     cursor: ["acp"],
+    added: [],
   }[flavor];
   const child = spawn(
     binaryFor(flavor),
     options.args ?? defaultArgs,
     {
-      cwd: box.cwd,
+      cwd: options.cwd ?? box.cwd,
       env: {
         ...process.env,
         FAKE_AGENT_HOME: home,
@@ -177,7 +180,7 @@ async function launchAcp(
 
   return {
     child,
-    cwd: box.cwd,
+    cwd: options.cwd ?? box.cwd,
     home,
     log: box.log,
     frames,
@@ -413,6 +416,115 @@ describe("fake ACP CLI subcommands", () => {
 });
 
 describe("fake ACP stdio protocol", () => {
+  it.each<Flavor>(["agy", "grok", "cursor", "added"])(
+    "answers a plain first prompt in a fresh process with the set's default scenario (%s)",
+    async (flavor) => {
+      const a = await launchAcp(flavor, { env: { FAKE_AGENT_SCENARIO: "reply" } });
+      const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+      const text = "Continue from where you left off.";
+      await a.rpc("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+      expect(a.frames.map((f) => f.params?.update.content?.text).join("")).toContain(`You said: ${text}`);
+    },
+  );
+
+  it.each<Flavor>(["agy", "grok", "cursor", "added"])(
+    "streams the long turn and answers a plain follow-up with the user's words (%s)",
+    async (flavor) => {
+      const a = await launchAcp(flavor);
+      const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+      const prompt = (text: string) =>
+        a.rpc("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+      const output = () => a.frames.map((f) => f.params?.update.content?.text).join("");
+      expect((await prompt("[[fake:long secs=1]] round-1")).result.stopReason).toBe("end_turn");
+      expect(output()).toContain("Streaming step 4.");
+      expect(output()).toContain("Long stream completed");
+      expect((await prompt("late-1\n<monocode_effort>notes</monocode_effort>")).result.stopReason).toBe("end_turn");
+      expect(output()).toContain("You said: late-1");
+      expect(output()).not.toContain("monocode_effort");
+      await prompt("[[fake:reply]] after-reopen");
+      expect(output()).toContain("You said: after-reopen");
+    },
+  );
+
+  it.each<Flavor>(["agy", "grok", "cursor", "added"])(
+    "cancels hang, accepts another turn, and ignores cancel during deaf (%s)",
+    async (flavor) => {
+      const a = await launchAcp(flavor);
+      const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+      async function interrupt(id: number, text: string) {
+        const start = a.frames.length;
+        a.send({ id, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text }] } });
+        await a.wait(() => a.frames.slice(start).find((f) => f.params?.update.content?.text || f.id === id));
+        expect(a.frames.slice(start).map((f) => f.params?.update.content?.text).join("")).toContain("Waiting for interrupt.");
+        a.notify("session/cancel", { sessionId });
+      }
+      await interrupt(77, "[[fake:hang]] stop-1");
+      const done = await a.wait(() => a.frames.find((f) => f.id === 77));
+      expect(done.result.stopReason).toBe("cancelled");
+      await interrupt(78, "[[fake:deaf]]");
+      // A later request is processed but the deaf prompt still owns the session.
+      await a.rpc("initialize", { protocolVersion: 1 });
+      const busy = await a.rpc("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] });
+      expect(busy.error).toBeDefined();
+      expect(a.frames.some((f) => f.id === 78)).toBe(false);
+    },
+  );
+
+  it("restores the added agent's session even when its first turn was interrupted", async () => {
+    const a = await launchAcp("added");
+    const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+    a.send({ id: 77, method: "session/prompt", params: {
+      sessionId, prompt: [{ type: "text", text: "[[fake:long secs=60]] quit-tag" }],
+    } });
+    await a.wait(() => a.frames.find((f) => f.method === "session/update"));
+    a.notify("session/cancel", { sessionId });
+    const done = await a.wait(() => a.frames.find((f) => f.id === 77));
+    expect(done.result.stopReason).toBe("cancelled");
+    const reopened = await launchAcp("added", { cwd: a.cwd });
+    const resumed = await reopened.rpc("session/resume", { sessionId, cwd: a.cwd });
+    expect(resumed.result.sessionId).toBe(sessionId);
+    const text = "Continue from where you left off.";
+    await reopened.rpc("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+    expect(reopened.frames.map((f) => f.params?.update.content?.text).join("")).toContain(`You said: ${text}`);
+  });
+
+  it("keeps the added agent silent even when given a scenario", async () => {
+    const a = await launchAcp("added", { args: ["--silent"] });
+    const closed = once(a.child, "close");
+    a.send(
+      { id: 1, method: "initialize" },
+      { id: 2, method: "session/new", params: { cwd: a.cwd } },
+      { id: 3, method: "session/prompt", params: { prompt: [{ type: "text", text: "[[fake:reply]] hello" }] } },
+    );
+    a.child.stdin.end();
+    expect((await closed)[0]).toBe(0);
+    expect(a.frames).toEqual([]);
+  });
+
+  it("keeps the added agent's slow-stop output before acknowledging cancellation", async () => {
+    const a = await launchAcp("added", { args: ["--slow-stop"] });
+    const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+    a.send({ id: 77, method: "session/prompt", params: {
+      sessionId, prompt: [{ type: "text", text: "[[fake:hang]]" }],
+    } });
+    await a.wait(() => a.frames.find((f) => f.method === "session/update"));
+    a.notify("session/cancel", { sessionId });
+    await a.wait(() => a.frames.some((f) => f.params?.update.content?.text === "Late output from stopped turn"));
+    expect(a.frames.some((f) => f.id === 77)).toBe(false);
+  });
+
+  it("still crashes mid-turn when a hanging prompt is sent to the added agent", async () => {
+    const a = await launchAcp("added", { args: ["--crash-mid-turn"] });
+    const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+    const closed = once(a.child, "close");
+    a.send({ id: 77, method: "session/prompt", params: {
+      sessionId, prompt: [{ type: "text", text: "[[fake:hang]]" }],
+    } });
+    expect((await closed)[0]).toBe(1);
+    expect(a.stderr).toContain("scripted crash");
+    expect(a.frames.some((f) => f.params?.update.content?.text === "Before crash.")).toBe(true);
+  });
+
   it("exposes FAKE_AGENT_NEW_MODEL and $FAKE_AGENT_HOME/new-model through initialize + session/new and both app protocol parsers", async () => {
     const agy = await launchAcp("agy", {
       env: { FAKE_AGENT_NEW_MODEL: "gemini-9-fake" },

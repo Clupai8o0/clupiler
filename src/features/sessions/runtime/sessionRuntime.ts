@@ -1,5 +1,6 @@
 import type { QueuedMessage } from "../model/session";
 import { moveQueuedMessage, STEER_GRACE_MS, UNCONFIRMED } from "../model/messageQueue";
+import { usageLimitFromError } from "../model/usageLimit";
 import {
   canSendNow,
   coversNew,
@@ -19,6 +20,7 @@ import type { HarnessEvent } from "../../../integrations/harness/core/types";
 import {
   buildFailure,
   isProviderTurn,
+  placeholderRequest,
   stopProviderJob,
   watchProviderSession,
   type LiveTurn,
@@ -38,7 +40,10 @@ import {
   type RuntimeReceipt,
   type RuntimeSnapshot,
   type SessionRuntime,
+  type TurnSink,
 } from "./runtimeTypes";
+
+export { STOP_KILL_AFTER_MS };
 
 type Selection = Pick<RuntimeSnapshot, "queue" | "editingId" | "holds">;
 
@@ -74,6 +79,12 @@ function reportKill(error: unknown): void {
 
 export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   const now = deps.now ?? Date.now;
+  const killOnStop = deps.abilities?.stop === "kill";
+  const limitFromError = deps.abilities?.limitFromError === true;
+  const stopKillAfterMs = killOnStop
+    ? STOP_KILL_AFTER_MS
+    : deps.abilities?.stopKillAfterMs ?? STOP_KILL_AFTER_MS;
+  const customDeadline = stopKillAfterMs !== STOP_KILL_AFTER_MS;
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer =
     deps.clearTimer ??
@@ -94,6 +105,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let disposal: Promise<void> | undefined;
   // Outstanding stop fallbacks, for `stopped()` and handoff eligibility.
   let killing: { promise: Promise<void>; failed: boolean } | undefined;
+  // Keep an agent-specific Stop in charge of its deadline even across dispose().
+  let pendingStop: LiveTurn | undefined;
+  const stopWaiters = new Set<() => void>();
+  function clearStop(turn: LiveTurn): void {
+    if (turn.timer !== undefined) clearTimer(turn.timer);
+    if (pendingStop !== turn) return;
+    pendingStop = undefined;
+    for (const done of stopWaiters) done();
+    stopWaiters.clear();
+  }
   // Called once no steer is waiting for its answer.
   let steerWaiters: (() => void)[] = [];
   function steersSettled(): Promise<void> {
@@ -107,6 +128,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     sessionId: deps.sessionId,
     revision: 0,
     phase: deps.restore?.phase ?? "idle",
+    compacting: false,
     turn: deps.restore?.turn,
     lastEnding: deps.restore?.lastEnding,
     failure: deps.restore?.failure,
@@ -317,9 +339,22 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     result: PortTurnResult,
     reason?: string,
   ): void {
-    if (!live(turn)) return;
+    if (!live(turn) && pendingStop !== turn) return;
+    // A blind agent settles its turn locally when cancel is requested, even
+    // when it ignores the interrupt. Keep Stop in charge: cancel answers,
+    // then the kill runs and settles the turn.
+    if (
+      killOnStop &&
+      turn.stopping &&
+      !turn.providerEnded &&
+      !turn.stopKillRequested &&
+      live(turn)
+    ) {
+      return;
+    }
     active = undefined;
-    if (turn.timer !== undefined) clearTimer(turn.timer);
+    clearStop(turn);
+    if (disposed) return;
     for (const pending of steering.values()) {
       if (pending.turn === turn) pending.startGrace();
     }
@@ -377,11 +412,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     change(
       {
         phase: failure ? "failed" : "idle",
+        compacting: false,
         queue,
         holds: covered,
         pendingSteers: [],
         requests: [],
-        failure,
+        // A compaction failure holds the queue but has no message to retry.
+        failure: state.compacting ? undefined : failure,
         lastEnding: failure
           ? { status: "failed", at: now(), kind: failure.kind }
           : { status: status as "completed" | "stopped", at: now() },
@@ -429,7 +466,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           patch.holds = holding(state.holds, {
             type: "hold",
             owner: turn.stopping ? "stop" : "failure",
-            key: turn.stopping || turn.failed ? undefined : `refused:${message.id}`,
+            // Even after a failure or Stop, an unconfirmed steer may have
+            // arrived: only the user sends it again, never an app release.
+            key: missed ? undefined : `refused:${message.id}`,
             ids: [message.id],
           });
         }
@@ -535,6 +574,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       turn.limited = true;
       turn.resetsAt = event.resetsAt;
     } else if (
+      limitFromError &&
+      event.type === "session.error" &&
+      usageLimitFromError(event.message)
+    ) {
+      // Adapters that report exhausted accounts as plain errors (Cursor).
+      turn.limited = true;
+    } else if (
       event.type === "approval.requested" ||
       event.type === "question.asked"
     ) {
@@ -588,11 +634,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   }
 
   function begin(
-    request: QueuedMessage,
+    request: QueuedMessage | undefined,
     reason: string,
     queue = state.queue,
   ): void {
-    const clean = { ...request, error: undefined };
     const turn: LiveTurn = {
       seq: ++seq,
       accepted: false,
@@ -602,41 +647,45 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       failed: false,
     };
     activate(turn);
-    frontOrder.delete(request.id);
+    const clean = request ? { ...request, error: undefined } : placeholderRequest(seq);
+    if (request) frontOrder.delete(request.id);
     change(
       {
         phase: "starting",
-        turn: { seq, request: clean, startedAt: now() },
+        compacting: !request,
+        turn: { seq, request: clean, startedAt: now(), compaction: request ? undefined : true },
         failure: undefined,
         queue,
         // The first turn after a restart ends the hold the restart put on the
         // saved follow-ups: they go on after it, in order.
         holds: holding(state.holds, { type: "release", owner: "quit" }),
-        editingId: state.editingId === request.id ? undefined : state.editingId,
+        editingId: state.editingId === request?.id ? undefined : state.editingId,
         requests: [],
       },
       reason,
       () => {
         if (!live(turn)) return;
         try {
-          void deps.port
-            .start(immutable(clean), {
-              accepted: () => accept(turn),
-              event: (e) => event(turn, e),
-              providerEnded: (ended = true) => {
-                turn.providerEnded = ended;
-              },
-            })
-            .then(
-              (result) => {
-                turn.ended = true;
-                settle(turn, result);
-              },
-              (error: unknown) => {
-                turn.ended = true;
-                settle(turn, { status: "failed", error: detail(error) });
-              },
-            );
+          const sink: TurnSink = {
+            accepted: () => accept(turn),
+            event: (e) => event(turn, e),
+            providerEnded: (ended = true) => {
+              turn.providerEnded = ended;
+            },
+          };
+          const work = request
+            ? deps.port.start(immutable(clean), sink)
+            : deps.port.compact!(sink);
+          void work.then(
+            (result) => {
+              turn.ended = true;
+              settle(turn, result);
+            },
+            (error: unknown) => {
+              turn.ended = true;
+              settle(turn, { status: "failed", error: detail(error) });
+            },
+          );
         } catch (error) {
           turn.ended = true;
           settle(turn, { status: "failed", error: detail(error) });
@@ -649,7 +698,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
-      if (mode !== "queue" && !active.stopping && !owned.habitTurn) {
+      const wantsSteer = mode !== "queue" && !state.compacting && !active.stopping && !owned.habitTurn;
+      const cannotSteer = wantsSteer && deps.abilities?.steer === false;
+      if (wantsSteer && !cannotSteer) {
         const rank = ++order;
         if (
           state.phase === "starting" ||
@@ -672,9 +723,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             queue: [owned, ...(selection?.queue ?? state.queue)],
             holds: holding(selection?.holds ?? state.holds, { type: "added", id: owned.id }),
           },
-          "queued to send next",
+          cannotSteer ? "cannot steer: queued to send next" : "queued to send next",
         );
-      } else change(enqueue(owned), "message queued");
+      } else change(enqueue(owned), cannotSteer ? "cannot steer: message queued" : "message queued");
     } else if (
       steering.size ||
       coversNew(state.holds) ||
@@ -760,6 +811,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       case "send":
         send(command.message, command.mode);
         break;
+      case "compact":
+        // A late steer miss from the preceding turn can still start a send.
+        if (active || steering.size) return "busy";
+        if (!deps.port.compact) return "unsupported";
+        begin(undefined, "compact");
+        break;
       case "retry":
         if (
           state.phase !== "failed" ||
@@ -777,20 +834,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         if (!turn) return "not-busy";
         if (turn.stopping) break;
         turn.stopping = true;
-        // Stop holds what waits now; anything sent while stopping runs next.
-        change(
-          {
-            phase: "stopping",
-            holds: holding(state.holds, {
-              type: "hold",
-              owner: "stop",
-              ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
-            }),
-          },
-          "stop requested",
-        );
-        turn.timer = setTimer(() => {
-          if (!live(turn)) return;
+        const customStop = killOnStop || customDeadline;
+        // Keep the default log sequence. For a custom deadline, report the
+        // elapsed time on confirmation, once the child has actually exited.
+        const fallback = `stop fallback: killed after ${stopKillAfterMs} ms`;
+        const finishStop = (reason: string) => {
+          if (!live(turn) && pendingStop !== turn) return;
           // The provider already ended its turn; only the port's bookkeeping
           // is slow. Killing would take its background jobs down with it.
           if (turn.providerEnded) {
@@ -804,6 +853,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           // The turn settles now, but the child is only gone once the kill
           // lands: `stopped()` waits for it (a continuation must not start a
           // second agent beside one that may still be writing).
+          turn.stopKillRequested = true;
           const kill = new Promise<void>((resolve, reject) => {
             try {
               deps.port.kill().then(resolve, reject);
@@ -826,28 +876,55 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             () => {
               if (killing !== confirmation) return;
               killing = undefined;
-              change({}, "stop confirmed");
+              change({}, customDeadline ? fallback : "stop confirmed");
             },
             (error: unknown) => {
               confirmation.failed = true;
-              logError(turn, `stop kill failed: ${detail(error)}`);
+              if (disposed && customStop) reportKill(error);
+              else guarded("stop kill log", () => logError(turn, `stop kill failed: ${detail(error)}`));
             },
           );
-          settle(
-            turn,
-            { status: "interrupted" },
-            "stop fallback: killed after 1500 ms",
-          );
-        }, STOP_KILL_AFTER_MS);
-        try {
-          void deps.port
-            .cancel()
-            .catch((error: unknown) =>
-              logError(turn, `stop cancel failed: ${detail(error)}`),
-            );
-        } catch (error) {
-          logError(turn, `stop cancel failed: ${detail(error)}`);
-        }
+          settle(turn, { status: "interrupted" }, reason);
+        };
+        const timeoutReason = customDeadline
+          ? `stop fallback: kill requested after ${stopKillAfterMs} ms`
+          : fallback;
+        const cancelled = () => {
+          // The port can still start a repair while finishing an ended turn.
+          if (killOnStop && !turn.providerEnded) finishStop("stop: kill requested");
+        };
+        const cancelFailed = (error: unknown) => {
+          // Even formatting the rejection can throw. Start the kill first.
+          cancelled();
+          guarded("stop cancel log", () => logError(turn, `stop cancel failed: ${detail(error)}`));
+        };
+        const requestStop = () => {
+          turn.timer = setTimer(() => finishStop(timeoutReason), stopKillAfterMs);
+          try {
+            void deps.port.cancel().then(cancelled, cancelFailed);
+          } catch (error) {
+            // Let an already-resolved turn settle first, as for a rejected cancel.
+            if (killOnStop) queueMicrotask(() => cancelFailed(error));
+            else cancelFailed(error);
+          }
+        };
+        // Arm a pending Stop before subscribers can dispose or throw. Keep
+        // the default port's notification order unchanged.
+        if (customStop) pendingStop = turn;
+        // Stop holds what waits now; anything sent while stopping runs next.
+        change(
+          {
+            phase: "stopping",
+            holds: holding(state.holds, {
+              type: "hold",
+              owner: "stop",
+              ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
+            }),
+          },
+          "stop requested",
+          customStop ? requestStop : undefined,
+        );
+        if (!customStop) requestStop();
         break;
       }
       case "approve":
@@ -1056,7 +1133,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     async stopped() {
       // Another stop can replace the confirmation while we wait for a kill
       // or for a pending steer to come back as a queued row.
-      while (killing || steering.size > 0) {
+      while (pendingStop || killing || steering.size > 0) {
+        if (pendingStop) {
+          await new Promise<void>((done) => stopWaiters.add(done));
+          continue;
+        }
         const confirmation = killing;
         try {
           await (confirmation?.promise ?? steersSettled());
@@ -1093,7 +1174,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       for (const pending of steering.values()) {
         if (pending.turn === turn) pending.startGrace();
       }
-      if (turn?.timer !== undefined) clearTimer(turn.timer);
+      if (pendingStop) {
+        disposal = Promise.resolve();
+        return disposal;
+      }
+      if (turn) clearStop(turn);
       // A stop already asked; otherwise ask now. Either way the child is
       // killed if the turn has not ended in time, so a hung provider never
       // blocks the session's next runtime.
@@ -1105,7 +1190,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           } catch (error) {
             reportKill(error);
           }
-        }, STOP_KILL_AFTER_MS);
+        }, stopKillAfterMs);
       disposal = !turn
         ? Promise.resolve()
         : Promise.resolve().then(() =>

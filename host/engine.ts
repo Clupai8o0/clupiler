@@ -542,6 +542,23 @@ export class HostEngine {
     return this.store.sync(id, revision);
   }
 
+  /** A recovery error belongs to the saved run, before any new turn retrying it. */
+  addRunLoadNotice(id: string, text: string): void {
+    this.flush(id);
+    const current = this.session(id);
+    if (!current) return;
+    const blocks = [...current.session.blocks];
+    // The CLI's --wait treats errors after the prompt as failures of that turn.
+    const prompt = current.status === "running" ? blocks.findLastIndex(b => b.role === "user" && !b.draft) : -1;
+    const index = prompt < 0 ? blocks.length : prompt;
+    const last = blocks[index - 1];
+    if (last?.role === "system" && last.notice === "error" && last.text === text) return;
+    blocks.splice(index, 0, { id: randomUUID(), role: "system", notice: "error", text, streaming: false });
+    const saved = this.save({ ...current, session: { ...current.session, blocks } }, { type: "session.error", message: text });
+    const live = this.live.get(id);
+    if (live) live.value = saved;
+  }
+
   private backgroundChanged(id: string) {
     // Only a revision marker goes to disk. Don't move the chat up the list.
     const live = this.live.get(id);
@@ -584,6 +601,11 @@ export class HostEngine {
     }
     if (!unchanged) this.backgroundChanged(id);
     return runs;
+  }
+
+  hasBackgroundWork(id: string): boolean {
+    const now = Date.now();
+    return !!this.work.get(id)?.length || !!this.reports.get(id)?.runs.some(run => run.expiresAt > now);
   }
 
   sessions(): HostSession[] {
@@ -1727,7 +1749,7 @@ export class HostEngine {
           if (providerStarted) {
             onTurnResult(await prompt.done);
           } else if (!this.closing && !active.cancelled) {
-            const prepared = await this.control.beforeTurn(session.id, prompt, ownerSend);
+            const prepared = await this.control.beforeTurn(session.id, prompt, ownerSend, active);
             await this.work.ready(session.id);
             if (this.closing || active.cancelled) {
               throw new Error("Turn stopped before provider startup");

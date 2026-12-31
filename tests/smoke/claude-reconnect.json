@@ -1,0 +1,154 @@
+{
+  "name": "claude-reconnect",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.followUpBehavior": "steer"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Sonnet 5"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:dropped]] cut"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Claude lost its connection. Carrying on (try 1 of 5)",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-dropped"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: Continue from where you left off.",
+      "timeout": 10000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "text": "Carrying on (try",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "text": "API Error",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-carried-on"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:killed]] cut"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "macOS stopped Claude, most likely to free up memory. Restarting it (try 1 of 2)",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-killed"
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "text": "stopped unexpectedly",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "04-restarted"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:dropped]] stop-me"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Carrying on (try 1 of 5)",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "text": "Carrying on (try",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-stopped"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

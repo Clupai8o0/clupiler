@@ -1929,6 +1929,54 @@ describe("agent app commands", () => {
     }
   });
 
+  it("filters sessions.list with workingOnly to busy or working sessions", async () => {
+    const { source, host } = fixture();
+    const entry = (id: string, flags: { busy?: boolean; working?: boolean }) => ({
+      id,
+      title: id,
+      harness: "codex" as const,
+      model: "codex:test",
+      busy: flags.busy ?? false,
+      hasDraft: false,
+      archived: false,
+      ...(flags.working === undefined ? {} : { working: flags.working }),
+    });
+    vi.mocked(host.sessions).mockResolvedValue([
+      entry("busy", { busy: true }),
+      entry("background", { working: true }),
+      entry(source.id, { working: true }),
+      entry("idle", { working: false }),
+      entry("idle-unknown", {}),
+    ]);
+    const result = (await handleAgentApp(
+      source,
+      "working-list",
+      "sessions.list",
+      { workingOnly: true },
+      host,
+    )) as { sessions: { id: string; self?: boolean }[] };
+    expect(result.sessions.map(({ id, self }) => ({ id, self: !!self }))).toEqual([
+      { id: "busy", self: false },
+      { id: "background", self: false },
+      { id: source.id, self: true },
+    ]);
+  });
+
+  it("rejects non-boolean sessions.list workingOnly", async () => {
+    const { source, host } = fixture();
+    for (const workingOnly of ["yes", 1, null]) {
+      await expect(
+        handleAgentApp(
+          source,
+          "bad-working-list",
+          "sessions.list",
+          { workingOnly },
+          host,
+        ),
+      ).rejects.toThrow(/workingOnly.*boolean/i);
+    }
+  });
+
   describe("Operator project walls", () => {
     function policyFixture() {
       const { source, host } = fixture();
@@ -2610,7 +2658,7 @@ describe("agent app commands", () => {
           handleAgentApp(source, "mono-list", "sessions.list", {}, host),
         ).resolves.toEqual({
           cwd: client.cwd,
-          sessions: await host.sessions(client.cwd),
+          sessions: (await host.sessions(client.cwd)).map((s) => ({ ...s, working: false })),
         });
       }
     });

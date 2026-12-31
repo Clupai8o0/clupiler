@@ -70,15 +70,24 @@ fn executor(host: &Inner, input: &Value, windows: &[&str]) -> Result<String, Str
 
 // Other windows' stored sessions look idle to the listing window. Only
 // annotate rows the window has already authorized for this caller.
-fn mark_active(host: &Inner, reply: &mut Value) {
+pub(super) fn mark_active(host: &Inner, reply: &mut Value, working_only: bool) {
     let Some(rows) = reply.pointer_mut("/result/sessions").and_then(Value::as_array_mut) else {
         return;
     };
-    for row in rows {
-        if row.get("id").and_then(Value::as_str).is_some_and(|id| host.active.contains_key(id)) {
-            row["busy"] = json!(true);
+    let leads: std::collections::HashSet<&str> = host.active.keys()
+        .filter_map(|id| host.workers.get(id).map(String::as_str))
+        .collect();
+    rows.retain_mut(|row| {
+        if let Some(id) = row.get("id").and_then(Value::as_str) {
+            if host.active.contains_key(id) {
+                row["busy"] = json!(true);
+                row["working"] = json!(true);
+            } else if leads.contains(id) {
+                row["working"] = json!(true);
+            }
         }
-    }
+        !working_only || row["working"] == true || row["busy"] == true
+    });
 }
 
 pub(super) fn serve(
@@ -135,7 +144,7 @@ pub(super) fn serve(
                 host.pending.remove(&id);
                 if request.action == "sessions.list" {
                     if let Ok(reply) = &mut result {
-                        mark_active(&host, reply);
+                        mark_active(&host, reply, false);
                     }
                 }
             }
@@ -201,7 +210,24 @@ mod tests {
         let mut reply = json!({"result": {"sessions": [
             {"id": "s1", "busy": false}, {"id": "s2", "busy": false}
         ]}});
-        mark_active(&host, &mut reply);
+        host.workers.insert("worker".into(), "lead".into());
+        host.active.insert("worker".into(), ActiveTurn {
+            window: "secondary".into(), cwd: "/repo".into(), app_allowed: false,
+        });
+        let mut filtered = reply.clone();
+        filtered["result"]["sessions"].as_array_mut().unwrap().push(
+            json!({"id": "lead", "busy": false}),
+        );
+        filtered["result"]["sessions"].as_array_mut().unwrap().push(
+            json!({"id": "job", "busy": false, "working": true}),
+        );
+        mark_active(&host, &mut filtered, true);
+        assert_eq!(filtered["result"]["sessions"], json!([
+            {"id": "s1", "busy": true, "working": true},
+            {"id": "lead", "busy": false, "working": true},
+            {"id": "job", "busy": false, "working": true}
+        ]));
+        mark_active(&host, &mut reply, false);
         assert_eq!(reply["result"]["sessions"][0]["busy"], true);
         assert_eq!(reply["result"]["sessions"][1]["busy"], false);
     }

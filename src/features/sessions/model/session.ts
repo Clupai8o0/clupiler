@@ -567,6 +567,17 @@ export type CodeRewind = {
   noteSent?: boolean;
 };
 
+export type PendingRewindNote = {
+  /** "refused": the user tried to undo this rewind and the store said no. */
+  kind: "rewind" | "undo" | "refused";
+  undoId: string;
+  messageNumber: number;
+  /** Why an undo was refused, in the store's words. */
+  reason?: string;
+  /** Its send failed, so the agent may or may not have read it. */
+  maybeHeard?: true;
+};
+
 export type Session = {
   /** Saved and accessible by id, but omitted from the normal session sidebar. */
   sidebarHidden?: boolean;
@@ -671,6 +682,8 @@ export type Session = {
   mergeTarget?: string;
   /** Slot 3: the last code rewind, until undone or the next turn starts. */
   codeRewind?: CodeRewind;
+  /** Changes the next send must mention, even after dismissing the bar. */
+  pendingRewindNotes?: PendingRewindNote[];
   /** Base ref for a worktree that will be created on first send. */
   worktreeBase?: string;
   /** Internal guard while the first turn creates its selected worktree. */

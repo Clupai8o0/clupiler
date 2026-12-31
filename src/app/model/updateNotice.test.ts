@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   consumeInstalledUpdate,
+  consumeRunningUpdate,
+  readInstalledUpdate,
   rememberInstalledUpdate,
   type UpdateNoticeStore,
 } from "./updateNotice";
@@ -15,6 +17,22 @@ function memoryStore(): UpdateNoticeStore {
 }
 
 describe("installed update marker", () => {
+  it("keeps the notice through new windows until the installed version is running", async () => {
+    const store = memoryStore();
+    rememberInstalledUpdate("0.1.23", store);
+    expect(await consumeRunningUpdate(async () => "0.1.22", store)).toBeNull();
+    expect(readInstalledUpdate(store)).toEqual({ version: "0.1.23" });
+    expect(await consumeRunningUpdate(async () => "0.1.23", store)).toEqual({ version: "0.1.23" });
+    expect(readInstalledUpdate(store)).toBeNull();
+  });
+
+  it("can be checked by another window without losing the next launch notice", () => {
+    const store = memoryStore();
+    rememberInstalledUpdate("0.1.23", store);
+    expect(readInstalledUpdate(store)).toEqual({ version: "0.1.23" });
+    expect(consumeInstalledUpdate(store)).toEqual({ version: "0.1.23" });
+  });
+
   it("is consumed once", () => {
     const store = memoryStore();
     rememberInstalledUpdate("0.1.23", store);

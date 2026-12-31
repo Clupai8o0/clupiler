@@ -21,6 +21,8 @@ mod history;
 mod rewind;
 mod turn;
 
+pub(crate) use history::index_hides_files;
+
 #[derive(Clone)]
 pub struct CheckpointStore {
     root: PathBuf,
@@ -693,6 +695,21 @@ pub async fn session_checkpoint_rewind(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         store.exclusive(|store| store.rewind(&session_id, &cwd, &turn_id, move_head))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn session_checkpoint_rewinds(
+    store: State<'_, CheckpointStore>,
+    session_id: String,
+    cwd: String,
+) -> Result<Vec<rewind::RewindEntry>, String> {
+    validate_id(&session_id, "session")?;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.exclusive(|store| store.rewind_list(&session_id, &cwd))
     })
     .await
     .map_err(|e| e.to_string())?

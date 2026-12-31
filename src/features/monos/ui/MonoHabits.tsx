@@ -5,6 +5,7 @@ import type { MonoState } from "../model/mono";
 import { subscribeMonoFiles } from "../model/monoFiles";
 import {
   checkHabitsNow,
+  habitRunningSince,
   habitScheduleLabel,
   habitsToday,
   habitStarting,
@@ -13,6 +14,7 @@ import {
   subscribeHabitsRunning,
   updateHabits,
   type Habit,
+  type HabitToday,
 } from "../model/monoHabits";
 import { RunningFor, useHabitRunning } from "./HabitPage";
 import { Empty, Section } from "./monoPanelParts";
@@ -56,6 +58,7 @@ export function useHabits(
 }
 
 export type HabitActions = {
+  monoId?: string;
   runNow(id: string): void;
   setEnabled(id: string, enabled: boolean): void;
   remove(id: string): void;
@@ -79,6 +82,7 @@ export function habitActions(monoId: string): HabitActions {
       .then(then)
       .catch((error) => console.warn("Could not change the habit", error));
   return {
+    monoId,
     runNow: (id) =>
       change(id, (habit) => ({ ...habit, runRequested: true }), checkHabitsNow),
     // The switch says what it wants, so a change made in another window
@@ -101,14 +105,16 @@ export function habitActions(monoId: string): HabitActions {
 
 export function HabitRow({
   habit,
+  outcome,
   actions,
   onOpen,
 }: {
   habit: Habit;
+  outcome?: HabitToday["outcome"];
   actions: HabitActions;
   onOpen: () => void;
 }) {
-  const runningSince = useHabitRunning(habit.id);
+  const runningSince = useHabitRunning(habit.id, actions.monoId);
   const running = runningSince != null;
   const starting = !running && habitStarting(habit);
   return (
@@ -149,6 +155,8 @@ export function HabitRow({
               </>
             ) : starting ? (
               "Starting…"
+            ) : outcome === "skipped" ? (
+              `Skipped · ${habit.enabled ? habitScheduleLabel(habit.schedule) : "Paused"}`
             ) : habit.enabled ? (
               habitScheduleLabel(habit.schedule)
             ) : (
@@ -228,7 +236,7 @@ export function HabitsList({
   if (habits.length === 0) return <>{empty}</>;
   // The day in three parts: what is still to come today, what already ran,
   // and the rest, soonest first with paused ones last.
-  const today = habitsToday(habits, now);
+  const today = habitsToday(habits, now, (id) => habitRunningSince(id, actions.monoId));
   const upcoming = today.filter((item) => item.state !== "done");
   const done = today.filter((item) => item.state === "done");
   const shown = new Set(today.map((item) => item.habit.id));
@@ -238,7 +246,7 @@ export function HabitsList({
       (a, b) =>
         Number(b.enabled) - Number(a.enabled) || a.nextRunAt - b.nextRunAt,
     );
-  const group = (title: string, items: Habit[]) =>
+  const group = (title: string, items: Pick<HabitToday, "habit" | "outcome">[]) =>
     items.length ? (
       <section aria-label={title} className="flex flex-col gap-1.5">
         <h4 className="px-2 text-[11px] font-medium uppercase tracking-wide text-content/40">
@@ -248,10 +256,11 @@ export function HabitsList({
           </span>
         </h4>
         <ul className="flex flex-col gap-px">
-          {items.map((habit) => (
+          {items.map(({ habit, outcome }) => (
             <HabitRow
               key={habit.id}
               habit={habit}
+              outcome={outcome}
               actions={actions}
               onOpen={() => onOpen(habit.id)}
             />
@@ -261,15 +270,12 @@ export function HabitsList({
     ) : null;
   return (
     <div className="flex flex-col gap-4 pt-1">
+      {group("Up next today", upcoming)}
+      {group("Done today", done)}
       {group(
-        "Up next today",
-        upcoming.map((item) => item.habit),
+        today.length ? "Later" : "Scheduled",
+        later.map((habit) => ({ habit })),
       )}
-      {group(
-        "Done today",
-        done.map((item) => item.habit),
-      )}
-      {group(today.length ? "Later" : "Scheduled", later)}
     </div>
   );
 }
@@ -305,16 +311,17 @@ export function TodayHabits({
   const now = useTodayTick();
   if (!habits) return null;
   if (habits.length === 0) return <HabitsEmpty />;
-  const today = habitsToday(habits, now);
+  const today = habitsToday(habits, now, (id) => habitRunningSince(id, actions.monoId));
   if (today.length === 0) return <div className="border-t border-stroke" />;
   const upcoming = today.filter((item) => item.state !== "done");
   const done = today.filter((item) => item.state === "done");
   const cards = (items: typeof today) => (
     <ul className="flex flex-col gap-px">
-      {items.map(({ habit }) => (
+      {items.map(({ habit, outcome }) => (
         <HabitRow
           key={habit.id}
           habit={habit}
+          outcome={outcome}
           actions={actions}
           onOpen={() => onOpen(habit.id)}
         />

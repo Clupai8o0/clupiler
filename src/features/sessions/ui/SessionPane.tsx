@@ -244,8 +244,8 @@ export type SessionPaneProps = {
   onStopJob?: (sessionId: string, jobId: string) => void;
   /** Slot 3: put the code back to before this user message. Rejects with a reason. */
   onRewindCode?: (sessionId: string, blockId: string) => Promise<void>;
-  /** Slot 3: undo the chat's last code rewind. */
-  onUndoRewind?: (sessionId: string) => Promise<void> | void;
+  /** Undo a message's rewind, or the one in the bar when no id is passed. */
+  onUndoRewind?: (sessionId: string, undoId?: string) => Promise<void>;
   /** Slot 3: hide the rewind bar, keeping the files as they are. */
   onDismissRewind?: (sessionId: string) => void;
   /** Slot 3: merge the chat's own worktree branch into its target. */
@@ -256,6 +256,12 @@ export type SessionPaneProps = {
   ) => Promise<MergeResult>;
   /** Slot 3: ask the agent to resolve a merge-back conflict. */
   onAskAgentToFixMerge?: (sessionId: string, conflicts: string[]) => void;
+  getChatsToAsk?: TurnTools["getChatsToAsk"];
+  /** Returns how many chats took the request. */
+  onAskChatsToCommit?: (
+    action: "merge" | "rewind",
+    chatIds: string[],
+  ) => number | Promise<number>;
   /** Slot 6: Hand off to a fresh session. */
   freshHandoff?: FreshHandoffControls;
   onUsageLimitResume: (sessionId: string) => void;
@@ -418,6 +424,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onDismissRewind,
   onMergeBack,
   onAskAgentToFixMerge,
+  getChatsToAsk,
+  onAskChatsToCommit,
   freshHandoff,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
@@ -511,9 +519,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
   // Slot 3: turn chips and code rewind, for this computer's own chats.
   const turnToolsEnabled =
     !remote && !agent && !session.inboxAsk && !session.ephemeral;
+  const workCwd = sessionWorkCwd(session);
   const sessionTurns = useSessionTurns(
     turnToolsEnabled ? session.id : "",
     !!session.busy,
+    session.worktreeRemoved ? "" : workCwd,
   );
   const rewindCode = useMemo(
     () =>
@@ -539,7 +549,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
             sessionId: session.id,
             busy: !!session.busy,
             turns: sessionTurns.turns,
+            rewinds: sessionTurns.rewinds,
             onRewindCode: session.worktreeRemoved ? undefined : rewindCode,
+            onUndoRewind:
+              onUndoRewind && !session.worktreeRemoved
+                ? (undoId) => onUndoRewind(session.id, undoId)
+                : undefined,
+            getChatsToAsk,
+            onAskChatsToCommit: onAskChatsToCommit
+              ? (ids) => onAskChatsToCommit("rewind", ids)
+              : undefined,
           }
         : null,
     [
@@ -548,7 +567,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
       session.busy,
       session.worktreeRemoved,
       sessionTurns.turns,
+      sessionTurns.rewinds,
       rewindCode,
+      onUndoRewind,
+      getChatsToAsk,
+      onAskChatsToCommit,
     ],
   );
   // A Mono shows only its own background, never the project's or the app's.
@@ -767,7 +790,6 @@ const LocalSessionPane = memo(function LocalSessionPane({
     window.addEventListener(ADD_TO_CHAT_EVENT, onAdd);
     return () => window.removeEventListener(ADD_TO_CHAT_EVENT, onAdd);
   }, [addSelectionToChat, addToChatTarget, session.id]);
-  const workCwd = sessionWorkCwd(session);
   const reviewHidden =
     remote ||
     !!session.inboxAsk ||
@@ -951,10 +973,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
       onResumeQueue={() => onResumeQueue(session.id)}
       usageLimit={session.usageLimit}
       onUsageLimitResume={() => onUsageLimitResume(session.id)}
-      onUsageLimitResumeAtReset={(enabled) =>
-        onUsageLimitResumeAtReset(session.id, enabled)
+      // The host has no timer for this and keeps the notice, so a chat it
+      // runs shows neither button.
+      onUsageLimitResumeAtReset={
+        remoteSession
+          ? undefined
+          : (enabled) => onUsageLimitResumeAtReset(session.id, enabled)
       }
-      onUsageLimitDismiss={() => onUsageLimitDismiss(session.id)}
+      onUsageLimitDismiss={
+        remoteSession ? undefined : () => onUsageLimitDismiss(session.id)
+      }
       usageLimitHandOff={limitHandOffProps(session, freshHandoff)}
       accountPick={session.accountPick}
       providerAccountId={session.providerAccountId}
@@ -974,9 +1002,12 @@ const LocalSessionPane = memo(function LocalSessionPane({
     >
       {turnToolsEnabled ? (
         <RewindCodeBar
+          key={session.codeRewind?.undoId}
           rewind={session.codeRewind}
           busy={!!session.busy}
           onUndo={onUndoRewind ? () => onUndoRewind(session.id) : undefined}
+          getChatsToAsk={getChatsToAsk}
+          onAskChatsToCommit={turnTools?.onAskChatsToCommit}
           onDismiss={
             onDismissRewind ? () => onDismissRewind(session.id) : undefined
           }
@@ -1080,6 +1111,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
               onAskAgentToFix={
                 onAskAgentToFixMerge
                   ? (conflicts) => onAskAgentToFixMerge(session.id, conflicts)
+                  : undefined
+              }
+              onAskChatsToCommit={
+                onAskChatsToCommit
+                  ? (ids) => onAskChatsToCommit("merge", ids)
                   : undefined
               }
             />

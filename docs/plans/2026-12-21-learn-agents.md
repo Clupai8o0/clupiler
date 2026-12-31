@@ -24,7 +24,7 @@ New optional fields. Older builds drop unknown fields, so packs stay readable ev
 | `Pack.links` | `PackLink[]` | up to 12; the roadmap's own references |
 | `PackLink` | `{ url: string; label?: string }` | `url` http(s) only, up to 2,000 characters; `label` up to 80 |
 
-The phone deck (`learn-deck`) is unchanged: cards and step titles only.
+The phone deck (`learn-deck`) includes the daily schedule, lessons, resources and cards. Local files and tutor prompts stay on the Mac.
 
 ## Actions
 
@@ -160,9 +160,23 @@ small change, leave it and say so in the handback.
 - Known limit: two laptops syncing to Notion at the same moment can each create a row for a new step. Nothing is
   deleted and the oldest row wins.
 
+## Daily lessons (30 Dec 2026)
+
+- [x] An editor can schedule ordered step IDs by local date in the same save as researched links and exercises.
+- [x] Learn shows today's list and completion beside the existing weekly plan. MCP reads return the schedule.
+- [x] Invalid schedules fail before writing. Repeating a save preserves progress and skips an extra backup.
+
+See [the MCP example](../agent-access.md#plan-a-lesson-with-grokbot).
+
+## Phone lessons (30 Dec 2026)
+
+- [x] A bot can send a plain-text lesson, example and optional question with its answer through the existing roadmap tool.
+- [x] iPhone and Android show scheduled lessons in order and let the learner practise and reveal the solution.
+- [x] Completion and undo survive offline use and sync to the progress log. Typed practice answers stay private.
+- [x] Older decks still open in Review. Courses opens the reader for unscheduled steps too.
+
 ## Left out
 
 - Agents marking steps done or changing XP. Progress is Sam's.
 - Deleting or reordering from an agent.
 - Week planning in MonoCode. Weeks stay in Notion, where Grok Bot already plans.
-- An iPhone Recall screen. Android has Recall; iPhone waits for the SwiftUI app.

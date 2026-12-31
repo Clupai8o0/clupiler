@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MergeResult, MergeStatus } from "../model/worktreeMerge";
-import { MergeBackButton } from "./MergeBackButton";
+import { blockedMergeMessage, MergeBackButton } from "./MergeBackButton";
 import { MergeConflictCard } from "./MergeConflictCard";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -69,6 +69,20 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+describe("blockedMergeMessage", () => {
+  it("removes only a leading Cannot merge prefix", () => {
+    expect(blockedMergeMessage("Cannot merge: files changed.")).toBe(
+      "Can’t merge yet: files changed.",
+    );
+    expect(blockedMergeMessage("Git: Cannot merge: files changed.")).toBe(
+      "Can’t merge yet: Git: Cannot merge: files changed.",
+    );
+    expect(blockedMergeMessage(null)).toBe(
+      "Can’t merge yet: the merge was blocked",
+    );
+  });
 });
 
 describe("MergeBackButton", () => {
@@ -205,6 +219,116 @@ describe("MergeBackButton", () => {
     expect(container.textContent).toContain(
       "Can’t merge yet: main has uncommitted changes",
     );
+  });
+
+  it.each([
+    { ids: ["b"], label: "Ask that chat to commit" },
+    { ids: ["b", "c"], label: "Ask those chats to commit" },
+  ])("offers $label without retrying the merge", async ({ ids, label }) => {
+    invoke.mockResolvedValue(status({ dirty: true }));
+    const onAskChatsToCommit = vi.fn();
+    const onMergeBack = vi.fn(async () =>
+      result({
+        status: "blocked",
+        reason: "Cannot merge: files changed.",
+        askChats: ids,
+      }),
+    );
+    await render({ onMergeBack, onAskChatsToCommit });
+    await act(async () => {
+      button("Merge into main")!.click();
+    });
+    const notice = container.querySelector("[role='status']")!;
+    expect(notice.textContent).toContain("Can’t merge yet: files changed.");
+    const [ask, dismiss] = notice.querySelectorAll("button");
+    expect(ask.hasAttribute("data-ask-chats-to-commit")).toBe(true);
+    expect(ask.textContent).toBe(label);
+    expect(dismiss.textContent).toBe("Dismiss");
+    act(() => ask.click());
+    expect(onAskChatsToCommit).toHaveBeenCalledExactlyOnceWith(ids);
+    expect(onMergeBack).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(
+      "Asked. Merge again once the work is committed.",
+    );
+    expect(container.textContent).not.toContain("files changed.");
+    expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
+    act(() => button("Dismiss")!.click());
+    expect(container.querySelector("[role='status']")).toBeNull();
+  });
+
+  it("keeps the refusal when no chat could take the request", async () => {
+    invoke.mockResolvedValue(status({ dirty: true }));
+    const onAskChatsToCommit = vi.fn(() => 0);
+    await render({
+      onMergeBack: async () =>
+        result({
+          status: "blocked",
+          reason: "Cannot merge: files changed.",
+          askChats: ["b"],
+        }),
+      onAskChatsToCommit,
+    });
+    await act(async () => {
+      button("Merge into main")!.click();
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>("[data-ask-chats-to-commit]")!
+        .click(),
+    );
+    expect(onAskChatsToCommit).toHaveBeenCalledExactlyOnceWith(["b"]);
+    expect(container.textContent).not.toContain("Asked.");
+    expect(container.textContent).toContain("Can’t merge yet: files changed.");
+    expect(container.textContent).toContain("That chat is busy or closed now.");
+    expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
+  });
+
+  it.each([
+    { sent: 1, text: "Asked. Merge again once the work is committed." },
+    { sent: 0, text: "That chat is busy or closed now." },
+  ])("waits for a slow send before saying $text", async ({ sent, text }) => {
+    invoke.mockResolvedValue(status({ dirty: true }));
+    let settle!: (count: number) => void;
+    const onAskChatsToCommit = vi.fn(
+      () => new Promise<number>((resolve) => (settle = resolve)),
+    );
+    await render({
+      onMergeBack: async () =>
+        result({
+          status: "blocked",
+          reason: "Cannot merge: files changed.",
+          askChats: ["b"],
+        }),
+      onAskChatsToCommit,
+    });
+    await act(async () => {
+      button("Merge into main")!.click();
+    });
+    const ask = () =>
+      container.querySelector<HTMLButtonElement>("[data-ask-chats-to-commit]");
+    act(() => ask()!.click());
+    expect(container.textContent).not.toContain("Asked.");
+    expect(ask()!.disabled).toBe(true);
+    act(() => ask()!.click());
+    expect(onAskChatsToCommit).toHaveBeenCalledTimes(1);
+    await act(async () => settle(sent));
+    expect(container.textContent).toContain(text);
+  });
+
+  it.each([
+    { missing: "recipient", askChats: [], send: vi.fn() },
+    { missing: "sender", askChats: ["b"], send: undefined },
+  ])("hides the button without a $missing", async ({ askChats, send }) => {
+    invoke.mockResolvedValue(status({ dirty: true }));
+    await render({
+      onMergeBack: async () => result({ status: "blocked", askChats }),
+      onAskChatsToCommit: send,
+    });
+    await act(async () => {
+      button("Merge into main")!.click();
+    });
+    expect(button("Dismiss")).toBeDefined();
+    expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
   });
 
   it("shows a thrown error in plain words", async () => {

@@ -66,7 +66,8 @@ export type HabitOutcome = "posted" | "quiet" | "failed";
 export type HabitRun = {
   at: number;
   durationMs: number;
-  outcome: HabitOutcome;
+  outcome: HabitOutcome | "skipped";
+  reason?: string;
   /** What it told the user, when it did. */
   report?: string;
   error?: string;
@@ -80,6 +81,8 @@ const REPORT_KEPT_CHARS = 4_000;
 export const QUIET_MARKER = "NOTHING_TO_REPORT";
 /** A run that was due longer ago than this is skipped, not caught up. */
 export const MISSED_RUN_GRACE_MS = 2 * 60 * 60 * 1000;
+export const HABIT_SKIP_MISSED =
+  "Missed because the app was closed, asleep or busy when this habit was due.";
 /** Allow one hour of work per run; time waiting on the user is not counted. */
 export const HABIT_RUN_TIMEOUT_MS = 60 * 60 * 1000;
 /** An approval the user has not answered in this long is turned down. */
@@ -107,25 +110,66 @@ const isNumber = (v: unknown): v is number =>
 
 /** habits.json as written by the app; anything malformed is left out. */
 export function parseHabits(text: string | null | undefined): Habit[] {
-  if (!text?.trim()) return [];
+  return readHabits(text, false).habits;
+}
+
+/** Slice a validated JSON list without rounding numbers or dropping duplicate keys. */
+function rawEntries(text: string): string[] {
+  const entries: string[] = [];
+  let start = text.indexOf("[") + 1;
+  let depth = 0;
+  let quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (char === "\\") i++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      quoted = true;
+    } else if (depth === 0 && (char === "," || char === "]")) {
+      entries.push(text.slice(start, i).trim());
+      start = i + 1;
+    } else if (char === "[" || char === "{") {
+      depth++;
+    } else if (char === "]" || char === "}") {
+      depth--;
+    }
+  }
+  return entries;
+}
+
+/** Keep rejected entries for the next save. A non-list needs a backup to survive. */
+function readHabits(
+  text: string | null | undefined,
+  strict: boolean,
+): { habits: Habit[]; unreadable: string[] | null } {
+  if (!text?.trim()) return { habits: [], unreadable: [] };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return [];
+    parsed = null;
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) {
+    if (strict) throw new Error("Could not read every habit");
+    return { habits: [], unreadable: null };
+  }
   const habits: Habit[] = [];
-  for (const raw of parsed) {
-    if (!raw || typeof raw !== "object") continue;
-    const value = raw as Record<string, unknown>;
+  const unreadable: string[] = [];
+  let originals: string[] | undefined;
+  for (const [index, raw] of parsed.entries()) {
+    const value: Record<string, unknown> = raw && typeof raw === "object" ? raw : {};
     const schedule = value.schedule as Record<string, unknown> | undefined;
     const id = field(value, "id", isString);
     const name = field(value, "name", isString);
     const instructions = field(value, "instructions", isString);
     const kind = schedule && field(schedule, "scheduleKind", isString);
-    if (!id || !name || !instructions || !schedule || !kind) continue;
-    if (!isScheduleKind(kind)) continue;
+    if (!id || !name || !instructions || !schedule || !kind || !isScheduleKind(kind)) {
+      if (strict) throw new Error("Could not read every habit");
+      originals ??= rawEntries(text);
+      unreadable.push(originals[index]);
+      continue;
+    }
     const outcome = value.lastOutcome;
     habits.push({
       id,
@@ -160,7 +204,7 @@ export function parseHabits(text: string | null | undefined): Habit[] {
       ...(isString(value.fromCard) ? { fromCard: value.fromCard } : {}),
     });
   }
-  return habits;
+  return { habits, unreadable };
 }
 
 function parseRuns(value: unknown[]): HabitRun[] {
@@ -171,7 +215,7 @@ function parseRuns(value: unknown[]): HabitRun[] {
     const outcome = run.outcome;
     if (
       !isNumber(run.at) ||
-      (outcome !== "posted" && outcome !== "quiet" && outcome !== "failed")
+      (outcome !== "posted" && outcome !== "quiet" && outcome !== "failed" && outcome !== "skipped")
     )
       continue;
     runs.push({
@@ -180,6 +224,7 @@ function parseRuns(value: unknown[]): HabitRun[] {
       outcome,
       ...(isString(run.report) ? { report: run.report } : {}),
       ...(isString(run.error) ? { error: run.error } : {}),
+      ...(isString(run.reason) ? { reason: run.reason } : {}),
     });
   }
   return runs.slice(0, HABIT_RUNS_KEPT);
@@ -187,6 +232,13 @@ function parseRuns(value: unknown[]): HabitRun[] {
 
 export function serializeHabits(habits: Habit[]): string {
   return `${JSON.stringify(habits, null, 2)}\n`;
+}
+
+function withUnreadable(habits: Habit[], unreadable: string[] | null): string {
+  const list = serializeHabits(habits);
+  if (!unreadable?.length) return list;
+  const prefix = list.slice(0, list.lastIndexOf("]")).trimEnd();
+  return `${prefix}${habits.length ? "," : ""}\n  ${unreadable.join(",\n  ")}\n]\n`;
 }
 
 /** Validates a schedule from the CLI; times are local. */
@@ -261,12 +313,13 @@ export function addHabit(monoId: string, draft: HabitDraft): Promise<Habit> {
 export function dueHabits(
   habits: Habit[],
   now: number,
+  monoId?: string,
 ): { run: Habit[]; skipped: Habit[] } {
   const run: Habit[] = [];
   const skipped: Habit[] = [];
   for (const habit of habits) {
     // One run of a habit at a time; it comes due again once this one ends.
-    if (active.has(habit.id)) continue;
+    if (habitRunningSince(habit.id, monoId) != null) continue;
     if (habit.runRequested) {
       run.push(habit);
       continue;
@@ -321,18 +374,37 @@ export function afterRun(
   };
 }
 
-/** Habits running right now, by id, with when each started. */
-const active = new Map<string, number>();
+/** A missed time belongs in the history, but is not the last actual run. */
+export function afterSkip(habit: Habit, now: number, reason: string): Habit {
+  const skip: HabitRun = {
+    at: habit.nextRunAt,
+    durationMs: 0,
+    outcome: "skipped",
+    reason,
+  };
+  return {
+    ...afterRun(habit, now),
+    runs: [skip, ...(habit.runs ?? [])].slice(0, HABIT_RUNS_KEPT),
+  };
+}
+
+/** Copies of the same habit in different Mono folders can share an id. */
+const active = new Map<string, Map<string | undefined, number>>();
 const ACTIVE_CHANGED = "monocode:mono-habits-active";
 
-export function setHabitRunning(habitId: string, startedAt?: number): void {
-  if (startedAt == null) active.delete(habitId);
-  else active.set(habitId, startedAt);
+export function setHabitRunning(habitId: string, startedAt?: number, monoId?: string): void {
+  const starts = active.get(habitId) ?? new Map<string | undefined, number>();
+  if (startedAt == null) starts.delete(monoId);
+  else starts.set(monoId, startedAt);
+  if (starts.size) active.set(habitId, starts);
+  else active.delete(habitId);
   window.dispatchEvent(new CustomEvent(ACTIVE_CHANGED));
 }
 
-export function habitRunningSince(habitId: string): number | undefined {
-  return active.get(habitId);
+export function habitRunningSince(habitId: string, monoId?: string): number | undefined {
+  const starts = active.get(habitId);
+  if (monoId === undefined) return starts?.values().next().value;
+  return starts?.get(monoId) ?? starts?.get(undefined);
 }
 
 const CHECK_NOW = "monocode:mono-habits-check-now";
@@ -418,20 +490,9 @@ export function habitPostsContext(posts: readonly Block[]): string {
   return `<while_you_were_away>\nYour habits posted these to this chat on their own since the user's last message. The user has seen them; build on them rather than repeating them.\n${lines.join("\n")}\n</while_you_were_away>`;
 }
 
-/** Never migrate a file that would lose entries when serialized back. */
-function readHabits(text: string | null, strict: boolean): Habit[] {
-  const habits = parseHabits(text);
-  if (strict && text?.trim()) {
-    const raw: unknown = JSON.parse(text);
-    if (!Array.isArray(raw) || raw.length !== habits.length)
-      throw new Error("Could not read every habit");
-  }
-  return habits;
-}
-
 /** The Mono's habits from its folder. */
 export async function loadHabits(monoId: string, { strict = false } = {}): Promise<Habit[]> {
-  return readHabits((await readAgentFile(monoId, "habits.json")).text, strict);
+  return readHabits((await readAgentFile(monoId, "habits.json")).text, strict).habits;
 }
 
 /** Claim one currently due habit; another window's claim forces a fresh check. */
@@ -439,11 +500,15 @@ export function claimHabit(
   monoId: string,
   habitId: string,
   now: number,
+  canClaim: () => boolean = () => true,
 ): Promise<Habit | undefined> {
   return updateHabits(monoId, (habits) => {
+    // The scheduler may have stopped while another window held the file lock.
+    if (!canClaim()) return { habits, result: undefined };
     const { run } = dueHabits(
       habits.filter((habit) => habit.id === habitId),
       now,
+      monoId,
     );
     const claimed = run[0];
     return {
@@ -457,26 +522,74 @@ export function claimHabit(
   });
 }
 
-/**
- * Change habits.json over the version that was read, retrying when the panel
- * or another run saved in between.
- */
+const backedUp = new Map<string, string>();
+
+async function backupHabits(
+  monoId: string,
+  file: Awaited<ReturnType<typeof readAgentFile>>,
+  unreadable: string[] | null,
+) {
+  if (!file.text || unreadable?.length === 0) return;
+  // Compare only the unreadable part, even when a different window saved.
+  // Stores without shared app memory use the last successful copy here.
+  const prior = file.backedUpHabits === undefined ? backedUp.get(monoId) : file.backedUpHabits;
+  if (prior === file.text) return;
+  if (prior && unreadable) {
+    const previous = readHabits(prior, false).unreadable;
+    if (previous?.length === unreadable.length &&
+        unreadable.every((entry, i) => entry === previous[i])) return;
+  }
+  try {
+    await writeAgentFile(monoId, "habits.backup.json", file.text);
+    if (file.backedUpHabits === undefined) backedUp.set(monoId, file.text);
+  } catch (error) {
+    if (unreadable === null) throw error;
+    console.warn("Could not back up habits.json. Keeping unreadable entries.", error);
+  }
+}
+
+// Several approvals can finish together. Take turns saving one Mono's file
+// so those runs don't use up each other's retries or duplicate the backup.
+const saving = new Map<string, Promise<unknown>>();
+
 export async function updateHabits<T>(
   monoId: string,
   change: (habits: Habit[]) => { habits: Habit[]; result: T },
   { strict = false } = {},
 ): Promise<T> {
+  const save = () => saveHabits(monoId, change, strict);
+  // Hold the same lock across windows for the read, backup and primary save.
+  if (typeof navigator !== "undefined" && navigator.locks?.request)
+    return navigator.locks.request(`monocode:habits:${monoId}`, save);
+  const previous = saving.get(monoId) ?? Promise.resolve();
+  const pending = previous.then(save, save);
+  saving.set(monoId, pending);
+  try {
+    return await pending;
+  } finally {
+    if (saving.get(monoId) === pending) saving.delete(monoId);
+  }
+}
+
+/** Retry over the latest file if another window saved in between. */
+async function saveHabits<T>(
+  monoId: string,
+  change: (habits: Habit[]) => { habits: Habit[]; result: T },
+  strict: boolean,
+): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const file = await readAgentFile(monoId, "habits.json");
-    const { habits, result } = change(readHabits(file.text, strict));
+    const { habits, unreadable } = readHabits(file.text, strict);
+    const next = change(habits);
+    await backupHabits(monoId, file, unreadable);
     try {
       await writeAgentFile(
         monoId,
         "habits.json",
-        serializeHabits(habits),
+        withUnreadable(next.habits, unreadable),
         file.hash,
       );
-      return result;
+      return next.result;
     } catch (error) {
       if (!(error instanceof MonoFileConflict) || attempt >= 2) throw error;
     }
@@ -511,6 +624,7 @@ export function habitRunMono(sessionId: string): string | undefined {
 export function clearHabitRun(sessionId: string): void {
   runs.delete(sessionId);
   launches.delete(sessionId);
+  dropRelays(sessionId);
 }
 
 export function noteHabitRunLaunch(
@@ -584,7 +698,7 @@ export type HabitToday = {
   /** When it started, starts, or ran. */
   at: number;
   /** How the run went, for one that already ran today. */
-  outcome?: HabitOutcome;
+  outcome?: HabitRun["outcome"];
 };
 
 function sameDay(a: number, b: number): boolean {
@@ -593,7 +707,7 @@ function sameDay(a: number, b: number): boolean {
 
 /**
  * Today at a glance, one row per habit: running or starting first, then the
- * day in order. A habit that ran and will run again today shows what is next;
+ * day in order. Show a skip today even if another run is scheduled for later;
  * one with nothing today is left out.
  */
 export function habitsToday(
@@ -612,15 +726,16 @@ export function habitsToday(
       items.push({ habit, state: "starting", at: now });
       continue;
     }
+    const last = habit.runs?.[0];
     if (
       habit.enabled &&
       habit.nextRunAt > now &&
-      sameDay(habit.nextRunAt, now)
+      sameDay(habit.nextRunAt, now) &&
+      !(last?.outcome === "skipped" && sameDay(last.at, now))
     ) {
       items.push({ habit, state: "upcoming", at: habit.nextRunAt });
       continue;
     }
-    const last = habit.runs?.[0];
     const lastAt = last?.at ?? habit.lastRunAt;
     if (lastAt != null && sameDay(lastAt, now))
       items.push({

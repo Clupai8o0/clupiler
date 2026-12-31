@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,8 @@ use tauri::window::Color;
 #[cfg(target_os = "windows")]
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tokio::{sync::mpsc, time::Instant};
 
 static WINDOW_COUNTER: AtomicU32 = AtomicU32::new(1);
 
@@ -25,6 +27,8 @@ const QUIT_POLL: &str = "quit_poll";
 const QUIT_CONFIRM: &str = "quit_confirm";
 const QUIT_COMMIT: &str = "quit_commit";
 const QUIT_ABORTED: &str = "quit_aborted";
+// Tauri window labels cannot contain '@'.
+const ENGINE_VOTER: &str = "@engine";
 
 /// A wedged webview must not strand the app. Missing the poll deadline is safe
 /// because silence counts as busy, so it can be short.
@@ -36,7 +40,13 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// the run, so a later Quit starts a fresh one.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Exit,
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
     Polling,
     Confirming,
@@ -48,8 +58,9 @@ enum Stage {
 /// one was still asking - killing agents nobody agreed to stop.
 struct QuitRun {
     id: u32,
+    end: End,
     stage: Stage,
-    /// Windows still owing a reply for the current stage.
+    /// The engine only owes a reply during polling.
     pending: HashSet<String>,
     /// Windows that answered the poll, so their listeners are known to be live.
     replied: HashSet<String>,
@@ -60,12 +71,15 @@ struct QuitRun {
 
 static QUIT_RUN: Mutex<Option<QuitRun>> = Mutex::new(None);
 static QUIT_COUNTER: AtomicU32 = AtomicU32::new(1);
+type CountSender = (Instant, mpsc::UnboundedSender<(String, u32)>);
+static COUNT_POLLS: LazyLock<Mutex<HashMap<u32, CountSender>>> = LazyLock::new(Default::default);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct QuitConfirm {
     id: u32,
     in_flight: u32,
+    restart: bool,
 }
 
 pub fn open_new_window(app: &AppHandle) -> Result<(), String> {
@@ -282,31 +296,44 @@ enum Next {
 
 /// A quit already under way owns the decision. Starting a second one would
 /// orphan the open dialog: its answer arrives for a run that no longer exists.
-fn begin_run(slot: &mut Option<QuitRun>, id: u32, labels: Vec<String>) -> bool {
+fn begin_run(
+    slot: &mut Option<QuitRun>,
+    id: u32,
+    labels: Vec<String>,
+    end: End,
+    agreed: bool,
+) -> Option<Stage> {
     if slot.is_some() {
-        return false;
+        return None;
     }
+    let stage = if agreed || labels.is_empty() {
+        Stage::Committing
+    } else {
+        Stage::Polling
+    };
     *slot = Some(QuitRun {
         id,
-        stage: Stage::Polling,
+        end,
+        stage,
         pending: labels.into_iter().collect(),
         replied: HashSet::new(),
         in_flight: 0,
         prompt: None,
     });
-    true
+    Some(stage)
 }
 
 fn record_reply(slot: &mut Option<QuitRun>, id: u32, label: &str, in_flight: u32) -> Next {
     let Some(run) = slot.as_mut() else {
         return Next::Wait;
     };
-    if run.id != id || run.stage != Stage::Polling {
+    if run.id != id || run.stage != Stage::Polling || !run.pending.remove(label) {
         return Next::Wait;
     }
-    run.pending.remove(label);
-    run.replied.insert(label.to_string());
-    run.in_flight += in_flight;
+    if label != ENGINE_VOTER {
+        run.replied.insert(label.to_string());
+    }
+    run.in_flight = run.in_flight.saturating_add(in_flight);
     if run.pending.is_empty() {
         Next::Confirm
     } else {
@@ -323,14 +350,14 @@ fn close_poll(slot: &mut Option<QuitRun>, id: u32) -> Option<u32> {
     let run = slot
         .as_mut()
         .filter(|run| run.id == id && run.stage == Stage::Polling)?;
-    run.in_flight += run.pending.len() as u32;
+    run.in_flight = run.in_flight.saturating_add(run.pending.len() as u32);
     run.pending.clear();
     run.stage = Stage::Confirming;
     Some(run.in_flight)
 }
 
 fn open_commit(slot: &mut Option<QuitRun>, id: u32, labels: Vec<String>) -> bool {
-    let Some(run) = slot.as_mut().filter(|run| run.id == id) else {
+    let Some(run) = slot.as_mut().filter(|run| run.id == id && run.stage == Stage::Confirming) else {
         return false;
     };
     run.stage = Stage::Committing;
@@ -375,32 +402,115 @@ fn drop_window(slot: &mut Option<QuitRun>, label: &str) -> Next {
     }
 }
 
-/// Ask every window what it has running, then decide once for all of them.
 pub fn request_quit(app: &AppHandle) {
-    let labels = workspace_labels(app);
-    if labels.is_empty() {
-        confirm_quit(app.clone());
-        return;
+    request_end(app, End::Exit, false);
+}
+
+#[tauri::command]
+pub fn restart_for_update(app: AppHandle, agreed: bool) -> Result<(), &'static str> {
+    if request_end(&app, End::Restart, agreed) == End::Exit {
+        return Err("A quit was already under way.");
     }
+    Ok(())
+}
+
+fn voters(app: &AppHandle, agreed: bool) -> (Vec<String>, bool) {
+    let mut labels = workspace_labels(app);
+    let engine = !agreed && crate::local_engine::owns_current_engine(app);
+    if engine {
+        labels.push(ENGINE_VOTER.into());
+    }
+    (labels, engine)
+}
+
+fn request_end(app: &AppHandle, end: End, agreed: bool) -> End {
+    let (labels, engine) = voters(app, agreed);
+    let empty = labels.is_empty();
     let id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    if !begin_run(&mut QUIT_RUN.lock().unwrap(), id, labels) {
-        resurface_prompt(app);
+    let (stage, active_end) = {
+        let mut slot = QUIT_RUN.lock().unwrap();
+        let stage = begin_run(&mut slot, id, labels, end, agreed);
+        (stage, slot.as_ref().unwrap().end)
+    };
+    match stage {
+        None => resurface_prompt(app),
+        Some(Stage::Committing) => send_commit(app, id, empty),
+        Some(_) => {
+            send_poll(app, id, engine);
+            watch_stage(app, id, Stage::Polling, POLL_TIMEOUT);
+        }
+    }
+    active_end
+}
+
+fn send_poll(app: &AppHandle, id: u32, engine: bool) {
+    if engine {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let busy = crate::local_engine::busy_on_exit(&app);
+            poll_reply(&app, id, ENGINE_VOTER, busy);
+        });
+    }
+    // A tearing-down webview can fail the whole emit. Let silence count as busy.
+    let _ = app.emit(QUIT_POLL, id);
+}
+
+#[tauri::command]
+pub async fn quit_busy_count(app: AppHandle) -> u32 {
+    let (labels, engine) = voters(&app, false);
+    let id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    count_votes(id, labels, || send_poll(&app, id, engine)).await
+}
+
+// Each caller owns its count. A real quit can start or finish while we wait.
+async fn count_votes(id: u32, labels: Vec<String>, poll: impl FnOnce()) -> u32 {
+    let mut pending: HashSet<_> = labels.into_iter().collect();
+    if pending.is_empty() {
+        return 0;
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    COUNT_POLLS.lock().unwrap().insert(id, (deadline, tx));
+    poll();
+    let mut count = 0u32;
+    while !pending.is_empty() {
+        let Ok(Some((label, busy))) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+            break;
+        };
+        if pending.remove(&label) {
+            count = count.saturating_add(busy);
+        }
+    }
+    COUNT_POLLS.lock().unwrap().remove(&id);
+    count.saturating_add(pending.len() as u32)
+}
+
+fn reply_to_count(id: u32, label: &str, busy: u32) -> bool {
+    let polls = COUNT_POLLS.lock().unwrap();
+    let Some((deadline, tx)) = polls.get(&id) else {
+        return false;
+    };
+    // timeout_at can still take a queued reply after the deadline.
+    if Instant::now() <= *deadline {
+        let _ = tx.send((label.to_string(), busy));
+    }
+    true
+}
+
+fn poll_reply(app: &AppHandle, id: u32, label: &str, in_flight: u32) {
+    if reply_to_count(id, label, in_flight) {
         return;
     }
-    // One webview tearing down fails the whole emit, and exiting on that would
-    // kill every other window's work without asking. Let the poll time out
-    // instead: silence counts as busy, so the user is still asked.
-    let _ = app.emit(QUIT_POLL, id);
-    watch_stage(app, id, Stage::Polling, POLL_TIMEOUT);
+    let next = record_reply(&mut QUIT_RUN.lock().unwrap(), id, label, in_flight);
+    if next == Next::Confirm {
+        start_confirm(app, id);
+    }
 }
 
 /// One window's live turn count, counted before anything is killed.
 #[tauri::command]
 pub fn quit_poll_reply(app: AppHandle, window: WebviewWindow, id: u32, in_flight: u32) {
-    let next = record_reply(&mut QUIT_RUN.lock().unwrap(), id, window.label(), in_flight);
-    if next == Next::Confirm {
-        start_confirm(&app, id);
-    }
+    poll_reply(&app, id, window.label(), in_flight);
 }
 
 /// Bring a parked dialog back into view. The run cannot be restarted, and with
@@ -415,6 +525,8 @@ fn resurface_prompt(app: &AppHandle) {
         run.prompt.clone()
     };
     let Some(window) = label.and_then(|label| app.get_webview_window(&label)) else {
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
         return;
     };
     let _ = window.unminimize();
@@ -425,21 +537,40 @@ fn resurface_prompt(app: &AppHandle) {
 /// The answer to the one dialog the whole app gets to show.
 #[tauri::command]
 pub fn quit_decision(app: AppHandle, window: WebviewWindow, id: u32, confirmed: bool) {
-    {
-        let guard = QUIT_RUN.lock().unwrap();
-        let Some(run) = guard.as_ref() else { return };
-        if run.id != id || run.stage != Stage::Confirming {
-            return;
-        }
-        // Only the window that was asked gets to answer for everyone.
-        if run.prompt.as_deref() != Some(window.label()) {
-            return;
-        }
+    decide(&app, id, Some(window.label()), confirmed);
+}
+
+fn record_decision(
+    slot: &mut Option<QuitRun>,
+    id: u32,
+    label: Option<&str>,
+    confirmed: bool,
+) -> Option<End> {
+    let run = slot.as_ref()?;
+    // Only the window we asked (or the native dialog) can answer.
+    if run.id != id || run.stage != Stage::Confirming || run.prompt.as_deref() != label {
+        return None;
     }
+    let end = run.end;
+    if !confirmed {
+        *slot = None;
+    }
+    Some(end)
+}
+
+fn decide(app: &AppHandle, id: u32, label: Option<&str>, confirmed: bool) {
+    let end = record_decision(&mut QUIT_RUN.lock().unwrap(), id, label, confirmed);
+    let Some(end) = end else { return };
     if confirmed {
-        start_commit(&app, id);
-    } else {
-        clear_run(id);
+        start_commit(app, id);
+    } else if end == End::Restart {
+        let _ = app.emit(QUIT_ABORTED, ());
+        if label.is_none() {
+            app.dialog()
+                .message("The update is installed. It starts the next time you quit and reopen Clupiler.")
+                .title("Clupiler")
+                .show(|_| {});
+        }
     }
 }
 
@@ -457,7 +588,7 @@ pub fn quit_ready(app: AppHandle, window: WebviewWindow, id: u32, persisted: boo
     }
     let next = record_ready(&mut QUIT_RUN.lock().unwrap(), id, window.label());
     if next == Next::Exit {
-        confirm_quit(app);
+        confirm_quit(app, id);
     }
 }
 
@@ -472,47 +603,37 @@ pub fn forget_quit_window(app: &AppHandle, label: &str) {
     };
     match next {
         Next::Confirm => start_confirm(app, id),
-        Next::Exit => confirm_quit(app.clone()),
+        Next::Exit => confirm_quit(app.clone(), id),
         Next::Abort => clear_run(id),
         Next::Wait => {}
     }
 }
 
 fn start_confirm(app: &AppHandle, id: u32) {
-    let Some(in_flight) = close_poll(&mut QUIT_RUN.lock().unwrap(), id) else {
-        return;
+    let (in_flight, restart, replied) = {
+        let mut guard = QUIT_RUN.lock().unwrap();
+        let Some(count) = close_poll(&mut guard, id) else { return };
+        let run = guard.as_ref().unwrap();
+        (count, run.end == End::Restart, run.replied.clone())
     };
     if in_flight == 0 {
         start_commit(app, id);
         return;
     }
-    if workspace_windows(app).is_empty() {
-        clear_run(id);
-        confirm_quit(app.clone());
+    let payload = QuitConfirm { id, in_flight, restart };
+    let Some(label) = prompt_window(app, &replied) else {
+        // No webview can lose the native callback. Keep this one dialog in charge.
+        ask_without_window(app, payload);
         return;
-    }
+    };
     // Tray Quit arrives with every window hidden, and a dialog parented to a
     // hidden window cannot be answered.
     let _ = show_hidden_or_open_new(app);
-    let replied = {
-        let guard = QUIT_RUN.lock().unwrap();
-        guard
-            .as_ref()
-            .filter(|run| run.id == id)
-            .map(|run| run.replied.clone())
-            .unwrap_or_default()
-    };
-    let Some(label) = prompt_window(app, &replied) else {
-        clear_run(id);
-        confirm_quit(app.clone());
-        return;
-    };
     if let Some(run) = QUIT_RUN.lock().unwrap().as_mut() {
         if run.id == id {
             run.prompt = Some(label.clone());
         }
     }
-    let payload = QuitConfirm { id, in_flight };
     if app
         .emit_to(EventTarget::webview_window(&label), QUIT_CONFIRM, payload)
         .is_err()
@@ -523,14 +644,39 @@ fn start_confirm(app: &AppHandle, id: u32) {
     watch_stage(app, id, Stage::Confirming, CONFIRM_TIMEOUT);
 }
 
+fn ask_without_window(app: &AppHandle, payload: QuitConfirm) {
+    let (action, resume) = if payload.restart {
+        ("Update and restart", "when Clupiler reopens")
+    } else {
+        ("Quit", "when you reopen Clupiler")
+    };
+    let count = payload.in_flight;
+    let message = if count == 1 {
+        format!("1 chat is still running, counting background work. {action} anyway? Its work stops now, and the chat resumes {resume}.")
+    } else {
+        format!("{count} chats are still running, counting background work. {action} anyway? Their work stops now, and the chats resume {resume}.")
+    };
+    let handle = app.clone();
+    app.dialog()
+        .message(message)
+        .title("Clupiler")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(action.into(), "Cancel".into()))
+        .show(move |confirmed| decide(&handle, payload.id, None, confirmed));
+}
+
 fn start_commit(app: &AppHandle, id: u32) {
     let labels = workspace_labels(app);
     let empty = labels.is_empty();
     if !open_commit(&mut QUIT_RUN.lock().unwrap(), id, labels) {
         return;
     }
+    send_commit(app, id, empty);
+}
+
+fn send_commit(app: &AppHandle, id: u32, empty: bool) {
     if empty {
-        confirm_quit(app.clone());
+        confirm_quit(app.clone(), id);
         return;
     }
     // Same here: the windows that did receive it still deserve their save, so
@@ -591,7 +737,7 @@ fn watch_stage(app: &AppHandle, id: u32, stage: Stage, wait: Duration) {
         }
         match stage {
             Stage::Polling => start_confirm(&app, id),
-            Stage::Committing => confirm_quit(app),
+            Stage::Committing => confirm_quit(app, id),
             Stage::Confirming => clear_run(id),
         }
     });
@@ -605,9 +751,16 @@ fn clear_run(id: u32) {
 }
 
 /// Persist already happened in JS. Show windows so window-state doesn't save hidden.
-pub fn confirm_quit(app: AppHandle) {
-    *QUIT_RUN.lock().unwrap() = None;
-    ALLOW_EXIT.store(true, Ordering::SeqCst);
+fn confirm_quit(app: AppHandle, id: u32) {
+    let end = {
+        let mut guard = QUIT_RUN.lock().unwrap();
+        let Some(run) = guard.as_ref() else { return };
+        if run.id != id || run.stage != Stage::Committing {
+            return;
+        }
+        ALLOW_EXIT.store(true, Ordering::SeqCst);
+        guard.take().unwrap().end
+    };
     for window in workspace_windows(&app) {
         let _ = window.show();
     }
@@ -620,7 +773,10 @@ pub fn confirm_quit(app: AppHandle) {
     if let Some(host) = app.try_state::<crate::pty::PtyHost>() {
         host.kill_all();
     }
-    app.exit(0);
+    match end {
+        End::Exit => app.exit(0),
+        End::Restart => app.request_restart(),
+    }
 }
 
 #[cfg(test)]
@@ -664,12 +820,112 @@ mod tests {
     fn polling(labels: &[&str]) -> Option<QuitRun> {
         let mut slot = None;
         let owned = labels.iter().map(|label| label.to_string()).collect();
-        assert!(begin_run(&mut slot, 1, owned));
+        assert_eq!(begin_run(&mut slot, 1, owned, End::Exit, false), Some(Stage::Polling));
         slot
     }
 
     fn in_flight(slot: &Option<QuitRun>) -> Option<u32> {
         slot.as_ref().map(|run| run.in_flight)
+    }
+
+    #[test]
+    fn the_engine_votes_once_but_never_hosts_the_dialog_or_saves() {
+        let mut slot = polling(&["main", ENGINE_VOTER]);
+        assert_eq!(record_reply(&mut slot, 1, ENGINE_VOTER, 3), Next::Wait);
+        assert_eq!(record_reply(&mut slot, 1, ENGINE_VOTER, 3), Next::Wait);
+        assert_eq!(record_reply(&mut slot, 1, "main", 2), Next::Confirm);
+        assert_eq!(close_poll(&mut slot, 1), Some(5));
+        assert_eq!(slot.as_ref().unwrap().replied, HashSet::from(["main".into()]));
+        assert!(open_commit(&mut slot, 1, vec!["main".into()]));
+        assert_eq!(record_ready(&mut slot, 1, "main"), Next::Exit);
+    }
+
+    #[test]
+    fn a_silent_engine_counts_as_busy_even_without_windows() {
+        let mut slot = polling(&[ENGINE_VOTER]);
+        assert_eq!(close_poll(&mut slot, 1), Some(1));
+        assert_eq!(record_reply(&mut slot, 1, ENGINE_VOTER, 0), Next::Wait);
+        assert!(slot.as_ref().unwrap().replied.is_empty());
+    }
+
+    #[test]
+    fn an_agreed_restart_saves_without_polling_or_confirming() {
+        let mut slot = None;
+        let labels = vec!["main".into(), "window-2".into()];
+        assert_eq!(begin_run(&mut slot, 1, labels, End::Restart, true), Some(Stage::Committing));
+        assert_eq!(close_poll(&mut slot, 1), None);
+        assert_eq!(record_ready(&mut slot, 1, "main"), Next::Wait);
+        assert_eq!(record_ready(&mut slot, 1, "window-2"), Next::Exit);
+        assert_eq!(slot.unwrap().end, End::Restart);
+    }
+
+    #[test]
+    fn declining_a_restart_clears_the_run() {
+        let mut slot = None;
+        let labels = vec!["main".into()];
+        assert_eq!(begin_run(&mut slot, 1, labels, End::Restart, false), Some(Stage::Polling));
+        record_reply(&mut slot, 1, "main", 1);
+        assert_eq!(close_poll(&mut slot, 1), Some(1));
+        slot.as_mut().unwrap().prompt = Some("main".into());
+        assert_eq!(record_decision(&mut slot, 1, Some("other"), false), None);
+        assert_eq!(record_decision(&mut slot, 1, Some("main"), false), Some(End::Restart));
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn count_only_adds_one_per_silent_voter_and_ignores_duplicates() {
+        let id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let labels = vec!["main".into(), "window-2".into(), ENGINE_VOTER.into()];
+        let count = tauri::async_runtime::block_on(count_votes(id, labels, || {
+            assert!(reply_to_count(id, "main", 3));
+            assert!(reply_to_count(id, "main", 3));
+        }));
+        assert_eq!(count, 5);
+        assert!(!reply_to_count(id, ENGINE_VOTER, 0));
+    }
+
+    #[test]
+    fn a_late_zero_cannot_win_when_the_count_task_resumes_after_its_deadline() {
+        let id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let count = tauri::async_runtime::block_on(count_votes(id, vec!["main".into()], || {
+            std::thread::sleep(POLL_TIMEOUT + Duration::from_millis(10));
+            assert!(reply_to_count(id, "main", 0));
+        }));
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn only_the_native_dialog_can_accept_an_engine_only_quit() {
+        let mut slot = polling(&[ENGINE_VOTER]);
+        assert_eq!(record_reply(&mut slot, 1, ENGINE_VOTER, 2), Next::Confirm);
+        assert_eq!(close_poll(&mut slot, 1), Some(2));
+        assert_eq!(record_decision(&mut slot, 1, Some("main"), true), None);
+        assert_eq!(record_decision(&mut slot, 1, None, false), Some(End::Exit));
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn count_polls_can_overlap_a_quit_and_its_dialog() {
+        let id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let quit_id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let count = tauri::async_runtime::block_on(count_votes(id, vec!["main".into()], || {
+            let mut slot = QUIT_RUN.lock().unwrap();
+            assert!(slot.is_none());
+            assert!(begin_run(&mut slot, quit_id, vec!["main".into()], End::Exit, false).is_some());
+            assert!(reply_to_count(id, "main", 3));
+            assert!(!reply_to_count(quit_id, "main", 1));
+            assert_eq!(record_reply(&mut slot, quit_id, "main", 1), Next::Confirm);
+            assert_eq!(close_poll(&mut slot, quit_id), Some(1));
+        }));
+        assert_eq!(count, 3);
+        let id = QUIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let count = tauri::async_runtime::block_on(count_votes(id, vec![ENGINE_VOTER.into()], || {
+            assert!(reply_to_count(id, ENGINE_VOTER, 5));
+        }));
+        assert_eq!(count, 5);
+        assert!(!reply_to_count(id, ENGINE_VOTER, 2));
+        let run = QUIT_RUN.lock().unwrap().take().unwrap();
+        assert_eq!((run.id, run.stage, run.in_flight), (quit_id, Stage::Confirming, 1));
     }
 
     #[test]
@@ -698,7 +954,7 @@ mod tests {
     #[test]
     fn a_second_quit_while_polling_is_ignored() {
         let mut slot = polling(&["main"]);
-        assert!(!begin_run(&mut slot, 2, vec!["main".to_string()]));
+        assert!(begin_run(&mut slot, 2, vec!["main".to_string()], End::Exit, false).is_none());
         assert_eq!(slot.as_ref().map(|run| run.id), Some(1));
     }
 
@@ -707,7 +963,9 @@ mod tests {
         let mut slot = polling(&["main"]);
         record_reply(&mut slot, 1, "main", 1);
         close_poll(&mut slot, 1);
-        assert!(!begin_run(&mut slot, 2, vec!["main".to_string()]));
+        assert!(begin_run(&mut slot, 2, vec!["main".to_string()], End::Exit, false).is_none());
+        assert!(begin_run(&mut slot, 3, vec!["main".to_string()], End::Restart, true).is_none());
+        assert_eq!(slot.as_ref().unwrap().end, End::Exit);
         assert_eq!(slot.as_ref().map(|run| run.id), Some(1));
     }
 

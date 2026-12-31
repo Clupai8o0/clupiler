@@ -3,11 +3,13 @@ import { applyHarnessEvents } from "../../../integrations/harness/core/apply";
 import {
   buildFreshHandoffBrief,
   carriedFollowUps,
+  clickHandoffOffer,
   dismissHandoffOffer,
   freshHandoffIntent,
   handoffOffer,
   handoffStillValid,
   markHandedOff,
+  userPausedWindowQueue,
   DEFAULT_CONTEXT_MARK,
   HANDOFF_OFFER_AGAIN_TOKENS,
 } from "./freshHandoff";
@@ -26,6 +28,37 @@ function make(extra: Partial<Session> = {}): Session {
 
 const long = (used: number, extra: Partial<Session> = {}) =>
   make({ context: { used }, ...extra });
+
+describe("clickHandoffOffer", () => {
+  const now = 1_000_000;
+  const waiting = { usageLimit: { resetsAt: now + 60_000 } };
+
+  it("still offers a way out while a woken turn holds a chat at its limit", () => {
+    // A provider can report a limit with no reset time, or one far ahead.
+    const farAhead = { usageLimit: { resetsAt: now + 80 * 365 * 86_400_000 } };
+    for (const limit of [waiting, farAhead, { usageLimit: {} }]) {
+      for (const held of [{ busy: true }, { runtimeBusy: true }]) {
+        const chat = make({ ...limit, ...held });
+        expect(clickHandoffOffer(chat, undefined, now)).toEqual({ reason: "limit" });
+        // An automatic move never ends a turn.
+        expect(handoffOffer(chat)).toBeNull();
+      }
+    }
+  });
+
+  it("leaves a working chat alone when the limit is over or absent", () => {
+    for (const usageLimit of [{ resetsAt: now - 1 }, undefined]) {
+      expect(
+        clickHandoffOffer(long(200_000, { busy: true, usageLimit }), undefined, now),
+      ).toBeNull();
+    }
+  });
+
+  it("matches handoffOffer for an idle chat", () => {
+    expect(clickHandoffOffer(long(DEFAULT_CONTEXT_MARK), undefined, now)?.reason).toBe("long");
+    expect(clickHandoffOffer(make(), undefined, now)).toBeNull();
+  });
+});
 
 describe("handoffOffer", () => {
   it("offers nothing for a quiet chat", () => {
@@ -440,6 +473,18 @@ describe("queued follow-ups move with the handoff", () => {
         (r) => r.id,
       ),
     ).toEqual(["g"]);
+  });
+
+  it("does not take a usage limit's pause for the user's", () => {
+    const limited = { ...queued(), queueStatus: "paused" as const, usageLimit: {} };
+    expect(userPausedWindowQueue(limited)).toBe(false);
+    expect(carriedFollowUps(limited).length).toBeGreaterThan(0);
+    // Paused before the limit hit: still the user's pause.
+    const both = { ...limited, usageLimit: { queueWasPaused: true } };
+    expect(userPausedWindowQueue(both)).toBe(true);
+    expect(carriedFollowUps(both)).toEqual([]);
+    expect(userPausedWindowQueue({ ...queued(), queueStatus: "paused" })).toBe(true);
+    expect(userPausedWindowQueue(queued())).toBe(false);
   });
 
   it("keeps restricted work out of an unrestricted handoff brief", () => {

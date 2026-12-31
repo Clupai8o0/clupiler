@@ -307,6 +307,16 @@ function TabHarnesses({
   const opacity = dimmed ? "opacity-55" : "opacity-100";
   const busy = new Set(busyHarnesses);
   const done = new Set(doneHarnesses);
+  // One spinner and one check a tab, after the last mark they stand for: one
+  // each would crowd the title out of a narrow tab. With marks already folded
+  // away there is room for one of the two, and working comes first.
+  const spinnerAfter = shown.filter((harness) => busy.has(harness)).pop();
+  const checkAfter =
+    extra > 0 && spinnerAfter
+      ? undefined
+      : shown
+          .filter((harness) => done.has(harness) && !busy.has(harness))
+          .pop();
 
   return (
     <span className="flex shrink-0 items-center">
@@ -320,20 +330,21 @@ function TabHarnesses({
           <span
             key={harness}
             data-harness-status={status}
-            className={`grid size-3.5 shrink-0 place-items-center ${
+            className={`flex h-3.5 shrink-0 items-center gap-0.5 ${
               status === "done" ? "opacity-100" : opacity
             } ${i > 0 ? "-ml-0.5" : ""}`}
           >
-            {status === "busy" ? (
-              <TerminalSpinner className="inline-block w-3.5 select-none text-center text-[11px] leading-none text-accent" />
-            ) : status === "done" ? (
+            {/* The mark always stays, so the tab still says whose it is. */}
+            <HarnessIcon harness={harness} className="size-3.5 shrink-0" />
+            {harness === spinnerAfter ? (
+              <TerminalSpinner className="inline-block w-3 select-none text-center text-[11px] leading-none text-accent" />
+            ) : null}
+            {harness === checkAfter ? (
               <CheckCircle
                 className="size-3.5 shrink-0 text-teal-400"
                 strokeWidth={2}
               />
-            ) : (
-              <HarnessIcon harness={harness} className="size-3.5 shrink-0" />
-            )}
+            ) : null}
           </span>
         );
       })}

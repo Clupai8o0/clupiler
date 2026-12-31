@@ -25,6 +25,8 @@ export type LiveTurn = {
   failed: boolean;
   /** The provider sent its end-of-turn frame (`TurnSink.providerEnded`). */
   providerEnded?: boolean;
+  /** Stop with `stop: "kill"` has committed to killing the child. */
+  stopKillRequested?: boolean;
   resetsAt?: number;
   timer?: unknown;
 };
@@ -60,12 +62,22 @@ export function buildFailure(
 ): RuntimeFailure {
   const kind = !turn.accepted ? "start" : turn.limited ? "limit" : "crash";
   const label = providerLabel ?? "Codex";
-  let message =
-    kind === "start"
+  const described =
+    error.startsWith(`${label} stopped unexpectedly`) ||
+    error.startsWith(`macOS stopped ${label},`) ||
+    error.startsWith(`The computer stopped ${label},`) ||
+    error.startsWith(`${label} was stopped and `) ||
+    error.startsWith(`${label} keeps losing its connection.`) ||
+    error.startsWith(`${label} did not start within `) ||
+    error.startsWith(`${label} lost its connection `);
+  let message = error;
+  if (kind === "limit") {
+    message = `${label} hit its usage limit.`;
+  } else if (!described) {
+    message = kind === "start"
       ? `${label} couldn't start: ${error}`
-      : kind === "crash"
-        ? `${label} stopped unexpectedly: ${error}`
-        : `${label} hit its usage limit.`;
+      : `${label} stopped unexpectedly: ${error}`;
+  }
   if (kind === "limit" && turn.resetsAt !== undefined) {
     const reset = new Date(turn.resetsAt);
     const hh = String(reset.getHours()).padStart(2, "0");
