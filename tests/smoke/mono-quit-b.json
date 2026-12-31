@@ -50,7 +50,7 @@
     {
       "do": "expectNot",
       "selector": "[data-session-busy]",
-      "timeout": 5000
+      "timeout": 10000
     },
     {
       "do": "snapshot",

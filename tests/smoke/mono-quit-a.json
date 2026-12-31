@@ -53,14 +53,8 @@
       "timeout": 10000
     },
     {
-      "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "Streaming step",
-      "timeout": 20000
-    },
-    {
       "do": "wait",
-      "ms": 1500
+      "ms": 2500
     },
     {
       "do": "type",
@@ -75,8 +69,17 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "You said: said-before-quit",
-      "timeout": 20000
+      "text": "said-before-quit",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-message-delivery]",
+      "timeout": 3000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-busy]"
     },
     {
       "do": "quit"

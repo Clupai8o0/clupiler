@@ -1,6 +1,6 @@
 {
   "name": "mono-runtime",
-  "timeoutMs": 360000,
+  "timeoutMs": 420000,
   "project": {
     "git": true,
     "files": {
@@ -40,7 +40,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder=\"Message Fixer\"]",
-      "text": "[[fake:long secs=5]] round-1"
+      "text": "[[fake:long secs=8]] round-1"
     },
     {
       "do": "press",
@@ -53,10 +53,8 @@
       "timeout": 10000
     },
     {
-      "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "Streaming step 2.",
-      "timeout": 20000
+      "do": "wait",
+      "ms": 2500
     },
     {
       "do": "type",
@@ -76,10 +74,22 @@
       "text": "late-1"
     },
     {
-      "do": "waitFor",
+      "do": "expectNot",
+      "selector": "[data-message-delivery]",
+      "timeout": 3000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-busy]"
+    },
+    {
+      "do": "expectNot",
       "in": "[data-transcript-content]",
-      "text": "You said: late-1",
-      "timeout": 20000
+      "text": "Long stream completed"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-steered-mid-turn"
     },
     {
       "do": "waitFor",
@@ -88,8 +98,15 @@
       "timeout": 30000
     },
     {
-      "do": "snapshot",
-      "name": "01-steered"
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: late-1",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
     },
     {
       "do": "type",
@@ -103,9 +120,12 @@
     },
     {
       "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "Waiting for interrupt.",
-      "timeout": 15000
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
     },
     {
       "do": "measure",
@@ -136,6 +156,11 @@
       "timeout": 20000
     },
     {
+      "do": "expectNot",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
       "do": "snapshot",
       "name": "02-stopped"
     },
@@ -151,13 +176,12 @@
     },
     {
       "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "Waiting for interrupt.",
-      "timeout": 15000
+      "selector": "[data-session-busy]",
+      "timeout": 10000
     },
     {
       "do": "wait",
-      "ms": 200
+      "ms": 2500
     },
     {
       "do": "measure",
@@ -188,6 +212,11 @@
       "timeout": 20000
     },
     {
+      "do": "expectNot",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
       "do": "snapshot",
       "name": "03-deaf-stopped"
     },
@@ -214,13 +243,18 @@
       "timeout": 40000
     },
     {
+      "do": "expectNot",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
       "do": "snapshot",
       "name": "04-result-answered"
     },
     {
       "do": "type",
       "selector": "textarea[placeholder=\"Message Fixer\"]",
-      "text": "[[fake:app action=sessions.start project={{project}} json='{\"prompt\": \"<<fake:long secs=5>> child-two-task\", \"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"title\": \"Child two\"}']] start two"
+      "text": "[[fake:app action=sessions.start project={{project}} json='{\"prompt\": \"<<fake:long secs=6>> child-two-task\", \"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"title\": \"Child two\"}']] start two"
     },
     {
       "do": "press",
@@ -239,7 +273,7 @@
       "action": {
         "do": "type",
         "selector": "textarea[placeholder=\"Message Fixer\"]",
-        "text": "[[fake:long secs=10]] busy-round"
+        "text": "[[fake:long secs=12]] busy-round"
       },
       "selector": "[data-session-busy]",
       "gone": true
@@ -290,7 +324,12 @@
       "do": "waitFor",
       "in": "[data-transcript-content]",
       "text": "You said: final-check",
-      "timeout": 40000
+      "timeout": 60000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-busy]",
+      "timeout": 20000
     },
     {
       "do": "snapshot",
