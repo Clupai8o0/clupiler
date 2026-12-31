@@ -80,19 +80,43 @@ const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
 const cancelledThreads = new Set<string>();
 
+type Start = {
+  stopped: boolean;
+  acp?: AcpClient;
+};
+
+const startingByThread = new Map<string, Start>();
+
+function beginStart(sessionId: string): Start {
+  const start: Start = { stopped: false };
+  startingByThread.set(sessionId, start);
+  return start;
+}
+
+function endStart(sessionId: string, start: Start): void {
+  if (startingByThread.get(sessionId) === start) {
+    startingByThread.delete(sessionId);
+  }
+}
+
 /**
  * Live Grok Build adapter. Spawns `grok agent stdio` and talks ACP.
  * Grok accepts ACP image blocks despite advertising image: false.
  */
 export async function sendGrokTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await ensureLive(input, start);
   } catch (error) {
+    endStart(input.sessionId, start);
     cancelledThreads.delete(input.sessionId);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  endStart(input.sessionId, start);
+  const cancelled = cancelledThreads.delete(input.sessionId);
+  if (cancelled || start.stopped || !live) return;
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
@@ -129,8 +153,9 @@ export async function compactGrokContext(
 ): Promise<void> {
   let live = liveByThread.get(input.sessionId);
   if (!live || live.cwd !== input.cwd) {
-    live = await ensureLive(input);
+    live = (await ensureLive(input)) ?? undefined;
   }
+  if (!live) return;
   if (cancelledThreads.delete(input.sessionId)) return;
 
   live.onEvent = input.onEvent;
@@ -193,6 +218,15 @@ export async function cancelGrokTurn(sessionId: string): Promise<void> {
 
 export async function stopGrokSession(sessionId: string): Promise<void> {
   cancelledThreads.delete(sessionId);
+  const start = startingByThread.get(sessionId);
+  if (start) {
+    start.stopped = true;
+    start.acp?.close(new Error("Grok start stopped"));
+  }
+  await teardownGrokSession(sessionId);
+}
+
+async function teardownGrokSession(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -222,7 +256,11 @@ export function bindGrokSession(
   resumeByThread.set(threadId, { acpSessionId: sessionId, cwd });
 }
 
-async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+async function ensureLive(
+  input: HarnessSessionInput,
+  start?: Start,
+): Promise<Live | null> {
+  const stopped = () => start?.stopped === true;
   const wantPlanning = input.intent === "plan";
   const wantFullAccess = input.runtimeMode === "full-access" && !wantPlanning;
   const existing = liveByThread.get(input.sessionId);
@@ -237,7 +275,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     return existing;
   }
   if (existing) {
-    await stopGrokSession(input.sessionId);
+    await teardownGrokSession(input.sessionId);
   }
 
   const resume = resumeByThread.get(input.sessionId);
@@ -247,8 +285,15 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   }
 
   const { path } = await resolveGrokBinary();
+  if (stopped()) return null;
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
+  const abortStart = async (): Promise<null> => {
+    acp.close(new Error("Grok start stopped"));
+    unwatchChild(input.sessionId);
+    await killChild(input.sessionId).catch(() => undefined);
+    return null;
+  };
   const liveRef: { current: Live | null } = { current: null };
   const muteGate = { current: false };
 
@@ -295,6 +340,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     },
   );
 
+  if (start) start.acp = acp;
   await spawnChild(
     input.sessionId,
     path,
@@ -308,6 +354,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     undefined,
     "grok",
   );
+  if (stopped()) return abortStart();
 
   try {
     let init: unknown;
@@ -389,6 +436,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     }
     if (!acpSessionId)
       throw new Error("Grok Build did not return a session id");
+    if (stopped()) return abortStart();
 
     const live: Live = {
       subagents: new AcpSubagents(),
@@ -422,7 +470,9 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     return live;
   } catch (error) {
     acp.close(error instanceof Error ? error : new Error(String(error)));
-    await stopGrokSession(input.sessionId);
+    cancelledThreads.delete(input.sessionId);
+    await teardownGrokSession(input.sessionId);
+    if (stopped()) return null;
     throw error;
   }
 }
@@ -464,13 +514,15 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
   try {
     const blocks = grokPromptBlocks(input.text, input.attachments);
     if (blocks.length === 0) return;
-    await live.acp.request(
+    const pending = live.acp.request(
       "session/prompt",
       {
         sessionId: live.acpSessionId,
         prompt: blocks,
       },
     );
+    input.onAccepted?.();
+    await pending;
     if (live.cancelled) return;
     live.onEvent({ type: "message.completed" });
     live.onEvent({ type: "reasoning.completed" });

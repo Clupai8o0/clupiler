@@ -119,6 +119,25 @@ const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
 const cancelledThreads = new Set<string>();
 
+type Start = {
+  stopped: boolean;
+  acp?: AcpClient;
+};
+
+const startingByThread = new Map<string, Start>();
+
+function beginStart(sessionId: string): Start {
+  const start: Start = { stopped: false };
+  startingByThread.set(sessionId, start);
+  return start;
+}
+
+function endStart(sessionId: string, start: Start): void {
+  if (startingByThread.get(sessionId) === start) {
+    startingByThread.delete(sessionId);
+  }
+}
+
 const CLIENT_CAPABILITIES = {
   fs: { readTextFile: false, writeTextFile: false },
   terminal: false,
@@ -126,14 +145,19 @@ const CLIENT_CAPABILITIES = {
 };
 
 export async function sendCursorTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
+  const start = beginStart(input.sessionId);
+  let live: Live | null;
   try {
-    live = await ensureLive(input);
+    live = await ensureLive(input, start);
   } catch (error) {
+    endStart(input.sessionId, start);
     cancelledThreads.delete(input.sessionId);
+    if (start.stopped) return;
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  endStart(input.sessionId, start);
+  const cancelled = cancelledThreads.delete(input.sessionId);
+  if (cancelled || start.stopped || !live) return;
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
@@ -228,6 +252,15 @@ export async function cancelCursorTurn(sessionId: string): Promise<void> {
 /** Kill the Cursor process but keep the ACP session id so we can session/load. */
 export async function stopCursorSession(sessionId: string): Promise<void> {
   cancelledThreads.delete(sessionId);
+  const start = startingByThread.get(sessionId);
+  if (start) {
+    start.stopped = true;
+    start.acp?.close(new Error("Cursor start stopped"));
+  }
+  await teardownCursorSession(sessionId);
+}
+
+async function teardownCursorSession(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -267,7 +300,11 @@ export function bindCursorSession(
   resumeByThread.set(threadId, { acpSessionId: sessionId, cwd });
 }
 
-async function ensureLive(input: SendTurnInput): Promise<Live> {
+async function ensureLive(
+  input: SendTurnInput,
+  start?: Start,
+): Promise<Live | null> {
+  const stopped = () => start?.stopped === true;
   const existing = liveByThread.get(input.sessionId);
   if (existing && existing.cwd === input.cwd) {
     existing.onEvent = input.onEvent;
@@ -277,7 +314,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
   }
   if (existing) {
     resumeByThread.delete(input.sessionId);
-    await stopCursorSession(input.sessionId);
+    await teardownCursorSession(input.sessionId);
   }
 
   const resume = resumeByThread.get(input.sessionId);
@@ -287,8 +324,15 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
   }
 
   const { path } = await resolveCursorBinary();
+  if (stopped()) return null;
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
+  const abortStart = async (): Promise<null> => {
+    acp.close(new Error("Cursor start stopped"));
+    unwatchChild(input.sessionId);
+    await killChild(input.sessionId).catch(() => undefined);
+    return null;
+  };
   const liveRef: { current: Live | null } = { current: null };
   const muteGate = { current: false };
 
@@ -329,6 +373,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
     },
   );
 
+  if (start) start.acp = acp;
   await spawnChild(
     input.sessionId,
     path,
@@ -337,6 +382,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
     undefined,
     "cursor",
   );
+  if (stopped()) return abortStart();
 
   try {
     await acp.request("initialize", {
@@ -379,6 +425,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
       acpSessionId = setup.sessionId?.trim();
     }
     if (!acpSessionId) throw new Error("Cursor did not return a session id");
+    if (stopped()) return abortStart();
 
     const live: Live = {
       subagents: new AcpSubagents(),
@@ -423,7 +470,9 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
     return live;
   } catch (error) {
     acp.close(error instanceof Error ? error : new Error(String(error)));
-    await stopCursorSession(input.sessionId);
+    cancelledThreads.delete(input.sessionId);
+    await teardownCursorSession(input.sessionId);
+    if (stopped()) return null;
     throw error;
   }
 }
@@ -1825,4 +1874,5 @@ export function __cursorTestReset(): void {
   liveByThread.clear();
   resumeByThread.clear();
   cancelledThreads.clear();
+  startingByThread.clear();
 }

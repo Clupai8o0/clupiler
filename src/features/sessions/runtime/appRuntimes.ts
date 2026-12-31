@@ -1,6 +1,6 @@
 /**
- * Desktop glue for SessionRuntime: one runtime per local Codex or Claude
- * session, its saved state, and the projection of its snapshot onto the
+ * Desktop glue for SessionRuntime: one runtime per local Codex, Claude,
+ * Cursor or Grok session, its saved state, and the projection of its snapshot onto the
  * `Session` the UI draws. App.tsx supplies the turn pipeline through
  * `AppTurnHooks`; it never decides queue, steer or stop itself for these
  * sessions.
@@ -69,6 +69,7 @@ const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
   "codex",
   "claude",
   "cursor",
+  "grok",
 ]);
 
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {
