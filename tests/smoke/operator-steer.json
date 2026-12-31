@@ -40,31 +40,39 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "/orchestrator [[fake:control action=delegate json='{\"title\":\"slow-worker\",\"harness\":\"claude\",\"model\":\"claude:sonnet-5\",\"files\":[\"slow.txt\"],\"prompt\":\"\\u005b\\u005bfake:long secs=30\\u005d\\u005d\"}']] lead"
+      "text": "/orchestrator [[fake:say text='<monocode_proposal>{\"title\":\"Steer run\",\"summary\":\"One slow worker\",\"tasks\":[{\"id\":\"slow\",\"title\":\"slow-worker\",\"prompt\":\"\\u005b\\u005bfake:long secs=45\\u005d\\u005d\",\"harness\":\"claude\",\"model\":\"claude:sonnet-5\",\"files\":[\"slow.txt\"],\"dependsOn\":[]}]}</monocode_proposal>']] lead"
     },
     {
-      "do": "measure",
-      "name": "lead-delegates",
-      "action": {
-        "do": "press",
-        "selector": "textarea[placeholder^=\"Ask, build\"]",
-        "key": "Enter"
-      },
-      "text": "Control CLI delegate exit 0",
-      "timeout": 60000
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
     },
     {
       "do": "waitFor",
-      "text": "worked for",
+      "text": "Confirm & start",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "00-card"
+    },
+    {
+      "do": "measure",
+      "name": "card-starts-worker",
+      "action": {
+        "do": "click",
+        "text": "Confirm & start"
+      },
+      "text": "slow-worker",
       "timeout": 30000
     },
     {
       "do": "wait",
-      "ms": 5000
+      "ms": 6000
     },
     {
       "do": "snapshot",
-      "name": "01-delegated"
+      "name": "01-worker-running"
     },
     {
       "do": "type",
@@ -84,8 +92,8 @@
     },
     {
       "do": "expect",
-      "in": "[data-transcript-content]",
-      "text": "steered"
+      "text": "\"steered\":true",
+      "timeout": 5000
     },
     {
       "do": "snapshot",

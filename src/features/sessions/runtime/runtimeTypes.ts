@@ -272,10 +272,14 @@ export type RejectReason =
   | "disposed"
   | "held";
 
+/** How long guidance waits for a turn that is still starting. Whoever gave it
+ * waits for the answer, so a turn that hangs on start must not hold them. */
+export const GUIDANCE_START_WAIT_MS = 10_000;
+
 /** Why guidance could not join a turn (see `SessionRuntime.guide`). */
 export class GuidanceRefused extends Error {
   constructor(
-    readonly reason: "not-busy" | "unsupported" | "missed" | "disposed",
+    readonly reason: "not-busy" | "unsupported" | "missed" | "starting" | "disposed",
     message?: string,
   ) {
     super(message ?? `Guidance refused: ${reason}`);
@@ -461,7 +465,8 @@ export interface SessionRuntime {
    * when no turn can take it: `not-busy` (no turn runs, or the turn is
    * stopping or compacting), `unsupported` (the agent cannot take a
    * follow-up mid-turn), `missed` (the turn ended first, or a Stop cut it
-   * off) or `disposed`. Rejects with the provider's own error when the
+   * off), `starting` (the turn was still not accepted after
+   * `GUIDANCE_START_WAIT_MS`) or `disposed`. Rejects with the provider's own error when the
    * provider refused it or never confirmed it. After a rejection nothing of
    * it is left in the runtime, and the chat's own rows are untouched.
    *

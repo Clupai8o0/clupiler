@@ -24,6 +24,12 @@ describe("guidanceError", () => {
     );
   });
 
+  it("asks the lead to try again while the turn is still starting", () => {
+    expect(say(new GuidanceRefused("starting"))).toBe(
+      "This agent's turn is still starting; send the guidance again in a moment.",
+    );
+  });
+
   it("names the agent that cannot take guidance mid-turn", () => {
     expect(say(new GuidanceRefused("unsupported"))).toBe(
       "Cursor cannot take guidance mid-turn. Wait for the turn to finish, then use message.",

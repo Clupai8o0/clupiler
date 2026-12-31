@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TurnNotReadyError } from "../../../integrations/harness/core/types";
 import { STEER_GRACE_MS } from "../model/messageQueue";
-import { GuidanceRefused } from "./runtimeTypes";
+import { GUIDANCE_START_WAIT_MS, GuidanceRefused } from "./runtimeTypes";
 import { flush, message, setup } from "./sessionRuntime.testkit";
 
 // Guidance comes from whoever manages the chat (the Operator). It is for the
@@ -317,5 +317,79 @@ describe("SessionRuntime guide", () => {
     expect(second.outcome.error).toBeInstanceOf(Error);
     gone(h, "g1");
     gone(h, "g2");
+  });
+
+  it("lets the chat's queue go on when the provider confirms it after the turn ended", async () => {
+    const h = running();
+    h.send("q", "queue");
+    const g = guide(h);
+    h.steers[0].guard.beginDelivery();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.steers[0].resolve();
+    await flush();
+    expect(g.outcome).toEqual({ done: true });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "q"]);
+  });
+
+  it("lets the chat's queue go on when the provider never confirms it", async () => {
+    const h = running();
+    h.send("q", "queue");
+    const g = guide(h);
+    h.steers[0].guard.beginDelivery();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.advance(STEER_GRACE_MS);
+    await flush();
+    expect(g.outcome.error).toBeInstanceOf(Error);
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "q"]);
+  });
+
+  it("does not leave a message sent after the turn waiting once it settles", async () => {
+    const h = running();
+    const g = guide(h);
+    h.steers[0].guard.beginDelivery();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.send("b");
+    await flush();
+    h.steers[0].resolve();
+    await flush();
+    expect(g.outcome).toEqual({ done: true });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "b"]);
+  });
+
+  it("gives up on a turn that is still starting after a short wait, and is not sent later", async () => {
+    const h = setup();
+    h.send("a");
+    const g = guide(h);
+    h.advance(GUIDANCE_START_WAIT_MS - 1);
+    await flush();
+    expect(g.outcome).toEqual({});
+    h.advance(1);
+    await flush();
+    refusedWith(g.outcome, "starting");
+    gone(h);
+    h.turns[0].sink.accepted();
+    await flush();
+    expect(h.steers).toHaveLength(0);
+    expect(h.runtime.snapshot().phase).toBe("running");
+  });
+
+  it("stays behind waiting follow-ups when it is given as the turn is accepted", async () => {
+    const h = setup();
+    h.send("a");
+    h.send("b", "steer");
+    let given = false;
+    h.runtime.subscribe(() => {
+      if (!given && h.runtime.snapshot().phase === "running") {
+        given = true;
+        guide(h);
+      }
+    });
+    h.turns[0].sink.accepted();
+    await flush();
+    expect(given).toBe(true);
+    expect(h.steers.map((s) => s.message.id)).toEqual(["b", "g"]);
   });
 });
