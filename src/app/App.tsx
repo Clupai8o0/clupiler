@@ -12448,7 +12448,7 @@ function Workspace({
   );
 
   const onSteerQueuedMessage = useCallback(
-    (sessionId: string, messageId: string) => {
+    (sessionId: string, messageId: string, stopped = false): boolean | Promise<boolean> => {
       const runtime = queueRuntime(sessionId);
       if (runtime) {
         return runtime.dispatch({ type: "queue.sendNow", id: messageId }).accepted;
@@ -12462,6 +12462,15 @@ function Workspace({
       if (!session || !message || session.sendingQueuedMessageId) return false;
       // A row reserved for a session being launched would run twice.
       if (session.queueHolds && !canSendNow(session.queueHolds, messageId)) return false;
+      // The agent takes nothing mid-turn: stop the turn, then send. A runtime
+      // does this itself; this is a turn the window still runs.
+      if (session.busy && session.turnReady && !stopped && !canSteerHarness(session.harness) && !needsOwnTurn(message)) {
+        void Promise.resolve(onStopRef.current?.(sessionId, true))
+          .catch(console.error)
+          .then(() => onSteerQueuedMessageRef.current(sessionId, messageId, true))
+          .catch(console.error);
+        return true;
+      }
       if (session.busy && (!session.turnReady || !canSteerHarness(session.harness) || needsOwnTurn(message))) {
         setSessions(prev => prev.map(entry =>
           entry.id === sessionId ? sendQueuedNext(entry, message) : entry,
@@ -12481,6 +12490,8 @@ function Workspace({
     },
     [onSubmit, submitSession, queueRuntime],
   );
+  const onSteerQueuedMessageRef = useRef(onSteerQueuedMessage);
+  onSteerQueuedMessageRef.current = onSteerQueuedMessage;
 
   const dispatchWindowQueue = useCallback(
     async (session: Session, command: QueueCommand) => {

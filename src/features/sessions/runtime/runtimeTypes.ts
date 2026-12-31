@@ -236,6 +236,8 @@ export type RuntimeCommand =
   /** A Stop the app pressed itself, to move a limited chat to another account. */
   | { type: "queue.release"; owner: "stop" }
   /** Send this queued message now: steer it if a turn runs, else start it.
+   * An agent that cannot steer has its turn stopped, and the message runs next
+   * with the rest of the queue behind it.
    * Rejected with `held` while a handoff is copying it to another session. */
   | { type: "queue.sendNow"; id: string }
   | { type: "approve"; requestId: number; decision: ApprovalDecision }
@@ -375,7 +377,8 @@ export type PersistedRuntime = {
 
 export type RuntimeAbilities = {
   /** False: the agent cannot take a message mid-turn. A follow-up meant for
-   * the running turn waits in the queue, in the order sent. */
+   * the running turn waits in the queue, in the order sent; Send now stops
+   * the turn to send its message. */
   steer?: boolean;
   /** "kill": the agent gives no sign an interrupt landed. Stop asks it to
    * stop, then kills it at once instead of waiting for an ending. */
