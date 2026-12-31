@@ -18544,8 +18544,14 @@ function Workspace({
       return live
         ? [
             launch.sessionId,
-            // A lead whose worker still runs is working, whatever it waits on itself.
-            state === "waiting" && !waitingSessionIds.has(live.id) ? "working" : state,
+            // A lead at rest shows what its workers do: waiting, or still working.
+            state !== "waiting" && state !== "done"
+              ? state
+              : waitingSessionIds.has(live.id)
+                ? "waiting"
+                : busySessionIds.has(live.id)
+                  ? "working"
+                  : state,
             live.title,
           ]
         : [

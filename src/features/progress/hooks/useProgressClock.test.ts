@@ -137,6 +137,15 @@ describe("useProgressClock", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("counts a helper agent's time, but not a command left running", () => {
+    const job = { id: "j", description: "Dev server", startedAt: 1 };
+    render(
+      chat("shell", { jobs: [{ ...job, kind: "shell" }] }),
+      chat("agent", { jobs: [{ ...job, kind: "agent" }] }),
+    );
+    expect(writes).toEqual([{ id: "agent", running: true }]);
+  });
+
   it("only starts the working session among several", () => {
     render(chat("working", { busy: true }), chat("idle"));
     expect(writes.map((write) => write.id)).toEqual(["working"]);

@@ -1,11 +1,12 @@
 import { useEffect, useEffectEvent } from "react";
-import { sessionWorking } from "../../sessions/model/modelRuns";
+import { sessionActiveWorking } from "../../sessions/model/modelRuns";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import { runProgressClock } from "../model/progress";
 
 /**
  * Runs each session's progress clock while it works and can act, and pauses
- * it otherwise. Sessions without unfinished progress are left alone.
+ * it otherwise: a command left running behind a finished turn is waiting, not
+ * working. Sessions without unfinished progress are left alone.
  */
 export function useProgressClock(
   sessions: readonly Session[],
@@ -24,7 +25,7 @@ export function useProgressClock(
       ) {
         continue;
       }
-      const running = sessionWorking(session, now) && !sessionNeedsInput(session);
+      const running = sessionActiveWorking(session, now) && !sessionNeedsInput(session);
       if (runProgressClock(progress, running, now) !== progress) {
         run(session.id, running);
       }

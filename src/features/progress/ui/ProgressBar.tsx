@@ -74,7 +74,7 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
             onBlur={() => setShown(null)}
             onClick={() => jump(one)}
             style={{ flexGrow: Math.max(1, one.lengthMs), flexBasis: 0 }}
-            className={`group/goal relative flex h-[18px] min-w-[9px] items-center outline-none ${
+            className={`group/goal relative flex h-[18px] min-w-[6px] items-center outline-none ${
               canJump(one) ? "cursor-pointer" : "cursor-default"
             }`}
           >

@@ -7,6 +7,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { OrchestrationRun } from "../../features/orchestration/model/orchestration";
+import { savedProgress } from "../../features/progress/model/progress";
 import { rememberLoadedSession } from "../../features/sessions/data/sessionCache";
 import { shouldPersistSession } from "../../features/sessions/data/sessionStore";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
@@ -129,7 +130,12 @@ export function useIdleSessionDetach({
       if (shouldPersistSession(session)) {
         rememberLoadedSession(loadedSessionCache.current, session);
       }
-      persistSession(session);
+      // The time since the last save: a running clock alone does not save a chat.
+      persistSession(
+        session.progress?.since === undefined
+          ? session
+          : { ...session, progress: savedProgress(session.progress, Date.now()) },
+      );
       for (const harness of sessionChildHarnesses(session)) {
         void forgetHarnessSession(harness, session.id);
       }
