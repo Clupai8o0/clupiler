@@ -352,6 +352,49 @@ it("reads what was typed again when the window is shown again, and keeps what it
   }
 });
 
+it("rebuilds the input when the window is focused twice during one slow read", async () => {
+  const chat = await import("../../sessions/data/chatStateStore");
+  let row: { text: string; attachmentsJson: string } | undefined = {
+    text: "draft 1",
+    attachmentsJson: "[]",
+  };
+  let hold: Promise<void> | null = null;
+  chat.setChatStateBackend({
+    loadAll: async () => ({ runtimes: {}, drafts: {} }),
+    loadOne: async () => {
+      await hold;
+      return row ? { draft: row } : {};
+    },
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async () => undefined,
+    removeDraft: async () => undefined,
+    storeAttachment: async () => "/data/file",
+  });
+  const field = () =>
+    container.querySelector<HTMLTextAreaElement>('[aria-label="Message Captain"]')!;
+  try {
+    await render();
+    expect(field().value).toBe("draft 1");
+    // Another window sent it; this one is focused, loses focus and is focused again
+    // while the database is busy.
+    row = undefined;
+    let release = () => undefined as void;
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => {
+      release();
+      await hold;
+    });
+    expect(field().value).toBe("");
+  } finally {
+    chat.resetSavedChatState();
+  }
+});
+
 it("asks once more before showing an empty input when the first read fails", async () => {
   const chat = await import("../../sessions/data/chatStateStore");
   let reads = 0;

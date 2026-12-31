@@ -664,6 +664,39 @@ describe("a row written without a picture's bytes", () => {
   });
 });
 
+describe("a row written without a picture's bytes, then changed by another window", () => {
+  it("gives way: typed text another window sent is not offered again", async () => {
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    db.failStore();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    saveDraft("s1", { text: "look", attachments: [image("big", { data: "A".repeat(300 * 1024) })] });
+    await flushChatState();
+    // Another window sent the message, which removes the row.
+    db.drafts.delete("s1");
+    expect(await refreshSavedChatState("s1")).toEqual({ ok: true, draftChanged: true });
+    expect(savedDraft("s1")).toBeUndefined();
+    spy.mockRestore();
+  });
+
+  it("gives way for a queue too, and keeps its picture while the row is its own", async () => {
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    db.failStore();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const big = image("big", { data: "A".repeat(300 * 1024) });
+    saveRuntime(state("s1", { queue: [message("queued", [big])] }));
+    await flushChatState();
+    await refreshSavedChatState("s1");
+    expect(savedRuntime("s1")?.queue[0]?.attachments?.[0]?.data?.length).toBe(300 * 1024);
+    // Another window sent the queued message.
+    db.runtimes.set("s1", JSON.stringify(state("s1", { queue: [] })));
+    await refreshSavedChatState("s1");
+    expect(savedRuntime("s1")?.queue).toEqual([]);
+    spy.mockRestore();
+  });
+});
+
 describe("a state the database refused for good", () => {
   it("stays in memory when the chat is opened again", async () => {
     const db = fakeBackend();

@@ -402,19 +402,16 @@ function FloatingConversation({
   const draftKey = `floating:${session.id}`;
   const [draftRead, setDraftRead] = useState<number | null>(null);
   useEffect(() => {
-    let gone = false;
+    // Never dropped when a newer read starts: this read may be the one that
+    // replaced the text, and the next would then see nothing to change.
     void (async () => {
       let read = await refreshSavedChatState(draftKey);
       // One more try before an empty input can hide saved text.
       if (!read.ok) read = await refreshSavedChatState(draftKey);
-      if (gone) return;
       setDraftRead((shown) =>
         shown === null ? 0 : read.draftChanged ? shown + 1 : shown,
       );
     })();
-    return () => {
-      gone = true;
-    };
   }, [draftKey, focus]);
   return (
     <div

@@ -84,10 +84,16 @@ type Chain<T> = {
   failures: number;
   /**
    * Memory holds more than the database ever will: the newest state was
-   * refused for good, or written without a picture's bytes. Until a later
-   * write lands whole, a re-read must not replace it.
+   * refused for good. Until a later write lands, a re-read must not replace it.
    */
   refused?: boolean;
+  /**
+   * The row as this window last wrote it, when it had to leave out a
+   * picture's bytes. While the database still holds that very row, memory
+   * (which has the bytes) is the better copy; once another window changed
+   * or removed the row, the database wins again.
+   */
+  partial?: string;
   waiters: (() => void)[];
   /** Called once the newest state has reached the database. */
   written: (() => void)[];
@@ -96,8 +102,8 @@ type Chain<T> = {
 type Table<T> = {
   label: string;
   chains: Map<string, Chain<T>>;
-  /** Resolves true when the row had to leave out a picture's bytes. */
-  set(key: string, value: T): Promise<boolean>;
+  /** Resolves with the row as written when it had to leave out a picture's bytes. */
+  set(key: string, value: T): Promise<string | undefined>;
   remove(key: string): Promise<void>;
 };
 
@@ -119,6 +125,23 @@ function unsaved<T>(table: Table<T>, key: string): boolean {
 /** A re-read must leave this chat's memory alone: it holds more than the database does. */
 function ahead<T>(table: Table<T>, key: string): boolean {
   return unsaved(table, key) || Boolean(table.chains.get(key)?.refused);
+}
+
+/** The row this window wrote without a picture's bytes is still the one in the database. */
+function stillPartial<T>(table: Table<T>, key: string, row: string | undefined): boolean {
+  const wrote = table.chains.get(key)?.partial;
+  return wrote !== undefined && wrote === row;
+}
+
+function forgetPartial<T>(table: Table<T>, key: string): void {
+  const chain = table.chains.get(key);
+  if (chain) {
+    chain.partial = undefined;
+  }
+}
+
+function draftRowText(row: SavedDraftRow | undefined): string | undefined {
+  return row ? JSON.stringify([row.text, row.attachmentsJson]) : undefined;
 }
 
 /** A write is on its way or due; a failed one waiting for its next try does not count. */
@@ -186,7 +209,7 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
   try {
     while (chain.want && !chain.timer) {
       const write = chain.want;
-      let partial = false;
+      let partial: string | undefined;
       try {
         if (write.value === undefined) {
           await table.remove(key);
@@ -203,6 +226,7 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
           if (chain.want === write) {
             chain.want = undefined;
             chain.refused = true;
+            chain.partial = undefined;
           }
           continue;
         }
@@ -222,7 +246,8 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
         }
         continue;
       }
-      chain.refused = partial;
+      chain.refused = false;
+      chain.partial = partial;
       if (chain.want === write) {
         chain.want = undefined;
         chain.failures = 0;
@@ -249,7 +274,7 @@ const runtimeTable: Table<PersistedRuntime> = {
     }
     await backend!.setRuntime(key, stateJson);
     clearLsAfterWrite(key);
-    return loss.partial;
+    return loss.partial ? stateJson : undefined;
   },
   async remove(key) {
     checkKey(key);
@@ -268,7 +293,7 @@ const draftTable: Table<SavedDraft> = {
     const loss: Loss = { partial: false };
     const row = await serializeDraft(key, draft, loss);
     await backend!.setDraft(key, row.text, row.attachmentsJson);
-    return loss.partial;
+    return loss.partial ? draftRowText(row) : undefined;
   },
   async remove(key) {
     checkKey(key);
@@ -538,7 +563,13 @@ export async function refreshSavedChatState(key: string): Promise<ChatStateRefre
     const loaded = await backend.loadOne(key);
     const runtimeSame = changeCount(runtimeTable, key) === runtimeBefore;
     const draftSame = changeCount(draftTable, key) === draftBefore;
-    if (!runtimeBusy && runtimeSame && !ahead(runtimeTable, key)) {
+    if (
+      !runtimeBusy &&
+      runtimeSame &&
+      !ahead(runtimeTable, key) &&
+      !stillPartial(runtimeTable, key, loaded.runtime)
+    ) {
+      forgetPartial(runtimeTable, key);
       const parsed = loaded.runtime ? parseRuntime(key, loaded.runtime) : undefined;
       if (parsed) {
         runtimeMemory.set(key, stripForMemory(parsed));
@@ -546,7 +577,13 @@ export async function refreshSavedChatState(key: string): Promise<ChatStateRefre
         runtimeMemory.delete(key);
       }
     }
-    if (!draftBusy && draftSame && !ahead(draftTable, key)) {
+    if (
+      !draftBusy &&
+      draftSame &&
+      !ahead(draftTable, key) &&
+      !stillPartial(draftTable, key, draftRowText(loaded.draft))
+    ) {
+      forgetPartial(draftTable, key);
       const held = draftMemory.get(key);
       if (loaded.draft) {
         draftMemory.set(key, parseDraftRow(loaded.draft));
