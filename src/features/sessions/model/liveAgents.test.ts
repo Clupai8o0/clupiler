@@ -44,6 +44,14 @@ it("leaves inbox discussions and orchestration workers out", () => {
 });
 
 describe("liveAgentsFromSessions", () => {
+  it("marks shell-only background work as waiting", () => {
+    const waiting = chat("/repo", {
+      jobs: [{ id: "j", description: "Build", kind: "shell", startedAt: 1 }],
+    });
+    const [agent] = liveAgentsFromSessions([waiting], undefined, undefined, 0);
+    expect(agent.waiting).toBe(true);
+  });
+
   it("uses the supplied time to expire background runs", () => {
     const session = chat("/repo", {
       modelRuns: [{ id: "r", route: "codex", task: "review", startedAt: 1, expiresAt: 100 }],

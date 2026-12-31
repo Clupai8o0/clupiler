@@ -164,21 +164,27 @@ afterEach(() => {
 });
 
 describe("Sidebar session list window", () => {
-  it("spins for an idle engine chat until its last job ends, unless input takes priority", async () => {
+  it("marks idle shell work as waiting until its last job ends, unless input takes priority", async () => {
     const remote = { ...makeSessions(1)[0], id: "host", projectId: "p", revision: 1, status: "idle" as const };
-    const show = async (background?: number, needsInput = false) => {
-      props = { ...props, sessions: [] };
+    const show = async (background?: number, needsInput = false, waiting?: true) => {
+      props = { ...props, sessions: [], waitingSessionIds: new Set() };
       vi.mocked(useLocalEngineSessions).mockReturnValue({
-        key: "remote://host/project", loaded: true, pending: false, sessions: [{ ...remote, background, needsInput }],
+        key: "remote://host/project", loaded: true, pending: false, sessions: [{
+          ...remote, background, needsInput, ...(waiting && { waiting }),
+        }],
       });
       await act(async () => render());
       const card = container.querySelector('[data-session-card="host"]');
       expect(card).not.toBeNull();
-      return card!.getAttribute("data-session-working");
+      return card;
     };
-    expect(await show(1)).toBe("true");
-    expect(await show(1, true)).toBeNull();
-    expect(await show()).toBeNull();
+    expect((await show(1, false, true))!.getAttribute("data-session-waiting")).toBe("true");
+    expect((await show(1, false, true))!.getAttribute("data-session-working")).toBeNull();
+    expect((await show(1, false))!.getAttribute("data-session-working")).toBe("true");
+    for (const card of [await show(1, true, true), await show()]) {
+      expect(card!.getAttribute("data-session-waiting")).toBeNull();
+      expect(card!.getAttribute("data-session-working")).toBeNull();
+    }
   });
 
   it("renders the first window of 50 sessions and grows when the sentinel intersects", () => {

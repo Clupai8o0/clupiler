@@ -1,5 +1,5 @@
 import { composeToolTitle } from "../../../integrations/harness/core/preview";
-import { liveModelRuns, modelRunLabel, sessionWorking } from "./modelRuns";
+import { liveModelRuns, modelRunLabel, sessionWaiting, sessionWorking } from "./modelRuns";
 import { displayPath } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
@@ -19,6 +19,7 @@ export type LiveAgent = {
   durationMs?: number;
   needsApproval: boolean;
   done: boolean;
+  waiting?: boolean;
 };
 
 /** Inbox discussions and orchestration workers have their own panels, so
@@ -93,6 +94,9 @@ function toLiveAgent(session: Session, done: boolean, now: number): LiveAgent {
     durationMs: done ? turnDurationMs(session.blocks) : undefined,
     needsApproval: Boolean(pending) || Boolean(pendingQuestion),
     done,
+    ...(!done && !session.busy && !pending && !pendingQuestion && sessionWaiting(session, now)
+      ? { waiting: true }
+      : {}),
   };
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentJob, Block, Session } from "../../sessions/model/session";
 import { ClaudeJobs } from "../../../integrations/harness/providers/claude/claudeJobs";
 import { buildEntry, needsContent, pickSessions } from "./phoneHub";
-import { runningWork } from "./running";
+import { applyBackgroundSummary, runningWork, runningWorkSignature, runningWorkWaiting } from "./running";
 
 const row = {
   id: "s", cwd: "/work", title: "Build", harness: "codex" as const, model: "test",
@@ -101,5 +101,29 @@ describe("running work on a phone", () => {
     expect(rows[0].name).toBe("Build … …");
     expect(rows[1].name).toHaveLength(120);
     expect(JSON.stringify(rows)).not.toContain("output");
+  });
+});
+
+describe("waiting summary", () => {
+  const shell = { id: "s", name: "Build", kind: "shell" as const, startedAt: 0 };
+  const agent = { id: "a", name: "Review", kind: "agent" as const, startedAt: 0 };
+
+  it("marks shell-only idle work as waiting", () => {
+    expect(runningWorkWaiting("idle", [shell])).toBe(true);
+    const summary = applyBackgroundSummary({ status: "idle" }, [shell]);
+    expect(summary).toMatchObject({ background: 1, waiting: true });
+  });
+
+  it("stays working with a live turn, agent row, or missing waiting on old hosts", () => {
+    expect(runningWorkWaiting("running", [shell])).toBe(false);
+    expect(runningWorkWaiting("idle", [shell, agent])).toBe(false);
+    expect(applyBackgroundSummary({ status: "idle" }, [agent]).waiting).toBeUndefined();
+    expect(applyBackgroundSummary({ status: "idle", background: 1 }, [shell]).waiting).toBe(true);
+  });
+
+  it("wakes list watchers when only kinds change", () => {
+    expect(runningWorkSignature([agent, shell])).not.toBe(runningWorkSignature([shell, shell]));
+    expect(runningWorkSignature([shell])).toBe(runningWorkSignature([{ ...shell, id: "s2" }]));
+    expect(runningWorkSignature(undefined)).toBe(runningWorkSignature([]));
   });
 });

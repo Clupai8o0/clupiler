@@ -15,6 +15,7 @@ export type EngineChat = Pick<LiveAgent, "id" | "cwd" | "title" | "harness"> & {
   project: string;
   state: "running" | "needs" | "idle" | "interrupted";
   background?: number;
+  waiting?: true;
   /** What waits for the user, when `state` is "needs". */
   asks?: EngineAsk;
   /** How the last turn ended, when `state` is "idle". */
@@ -63,6 +64,7 @@ export function engineChatsFrom(
       harness: row.harness,
       state: row.needsInput ? "needs" : row.status,
       ...(row.background && { background: row.background }),
+      ...(row.waiting && { waiting: row.waiting }),
       ...(row.needsInput ? { asks: askOf(row) } : {}),
       ...(!row.needsInput && row.status === "idle" ? { said: { at: row.updatedAt, line: row.line ?? "" } } : {}),
     });
@@ -93,7 +95,8 @@ export function sameEngineChats(a: readonly EngineChat[], b: readonly EngineChat
   return a.length === b.length && a.every((chat, index) => {
     const other = b[index];
     return chat.id === other.id && chat.cwd === other.cwd && chat.title === other.title &&
-      chat.harness === other.harness && chat.state === other.state && chat.background === other.background && chat.project === other.project &&
+      chat.harness === other.harness && chat.state === other.state && chat.background === other.background &&
+      chat.waiting === other.waiting && chat.project === other.project &&
       chat.asks?.kind === other.asks?.kind && chat.asks?.requestId === other.asks?.requestId &&
       chat.asks?.runId === other.asks?.runId && chat.asks?.line === other.asks?.line &&
       chat.said?.at === other.said?.at && chat.said?.line === other.said?.line;
@@ -129,6 +132,8 @@ export type EngineChatWork = {
   /** Whether the chat a tab shows is working. A hidden tab does not read its
    * chat, so its own copy can be behind. */
   working: ReadonlyMap<string, boolean>;
+  /** Whether the chat a tab shows is waiting on shell or other work only. */
+  waitingTabs: ReadonlyMap<string, boolean>;
 };
 
 const chatsInTabs = (tabIds: string) =>
@@ -208,20 +213,41 @@ export function useEngineChatWork(
   return useMemo(() => {
     const agents: LiveAgent[] = [];
     const doneIds = new Set<string>();
-    for (const { state, asks, background, said: _said, project: _project, ...chat } of chats) {
+    for (const { state, asks, background, waiting: onlyWaiting, said: _said, project: _project, ...chat } of chats) {
       if (finished.has(chat.id)) doneIds.add(chat.id);
       const done = !background && finished.has(chat.id);
       if (!done && !background && state !== "running" && state !== "needs") continue;
+      const activity = done
+        ? "Done"
+        : asks
+          ? asks.line || "Waiting for you"
+          : onlyWaiting
+            ? backgroundActivity(chat.id, chats)
+            : "Working";
       agents.push({
         ...chat,
-        activity: done ? "Done" : asks ? asks.line || "Waiting for you" : "Working",
+        activity,
         needsApproval: state === "needs",
         done,
+        ...(onlyWaiting && !done && state !== "needs" ? { waiting: true } : {}),
       });
     }
-    const busy = new Set(chats.filter(({ state, background }) => state === "running" || (state !== "needs" && background))
-      .map(({ id }) => id));
-    const working = new Map([...tabs].map(([tabId, chatId]) => [tabId, busy.has(chatId)]));
-    return { agents, doneIds, waiting, runs, tabs, working };
+    const workingChats = new Set(
+      chats.filter(({ state, background, waiting: onlyWaiting }) =>
+        state === "running" || (state !== "needs" && background && !onlyWaiting)).map(({ id }) => id),
+    );
+    const waitingChats = new Set(
+      chats.filter(({ state, waiting: onlyWaiting, background }) =>
+        state !== "running" && state !== "needs" && onlyWaiting && background).map(({ id }) => id),
+    );
+    const working = new Map([...tabs].map(([tabId, chatId]) => [tabId, workingChats.has(chatId)]));
+    const waitingTabs = new Map([...tabs].map(([tabId, chatId]) => [tabId, waitingChats.has(chatId)]));
+    return { agents, doneIds, waiting, runs, tabs, working, waitingTabs };
   }, [chats, finished, waiting, runs, tabs]);
+}
+
+function backgroundActivity(id: string, chats: readonly EngineChat[]): string {
+  const row = chats.find((chat) => chat.id === id);
+  if (!row?.background) return "Background work";
+  return row.background === 1 ? "Background work" : `${row.background} background jobs`;
 }

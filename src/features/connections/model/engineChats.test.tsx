@@ -53,6 +53,9 @@ it("says whether the chat in a tab works, though a hidden tab stops reading it",
   rememberRemoteSession("tab", "a");
   show({ chats: [chat("a", "running")] });
   expect([...work.working]).toEqual([["tab", true]]);
+  show({ chats: [chat("a", "idle", { background: 1, waiting: true })] });
+  expect([...work.working]).toEqual([["tab", false]]);
+  expect([...work.waitingTabs]).toEqual([["tab", true]]);
   show({ chats: [chat("a", "idle", { background: 1 })] });
   expect([...work.working]).toEqual([["tab", true]]);
   show({ chats: [chat("a", "needs", { background: 1 })] });

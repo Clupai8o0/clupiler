@@ -240,7 +240,7 @@ describe("phone background jobs", () => {
   it("lists the idle provider's jobs, waking list watchers without moving the chat", async () => {
     const { engine, id, store, project, watcher } = await parked();
     const { updatedAt, revision } = store.session(id);
-    expect(store.summaries(project.id)[0]).toMatchObject({ status: "idle", background: 1 });
+    expect(store.summaries(project.id)[0]).toMatchObject({ status: "idle", background: 1, waiting: true });
     expect(store.recentSummaries(1)[0]).toMatchObject({ background: 1, line: "Started." });
     const position = engine.listPosition();
     const watch = engine.watch({ ...position, known: {}, timeoutMs: 500 }, new AbortController().signal);
@@ -249,6 +249,20 @@ describe("phone background jobs", () => {
     expect(store.recentSummaries(1)[0]).toMatchObject({ status: "idle", updatedAt, revision: revision + 1 });
     expect(store.summaries(project.id)[0]).not.toHaveProperty("background");
     expect(engine.sync(id, revision)).not.toHaveProperty("value.session.running");
+  });
+
+  it("wakes list watchers when shell replaces agent without changing the count", async () => {
+    const { engine, id, store, project, watcher } = await parked();
+    const { updatedAt, revision } = store.session(id);
+    const position = engine.listPosition();
+    const watch = engine.watch({ ...position, known: {}, timeoutMs: 500 }, new AbortController().signal);
+    watcher.jobs([{ ...job, id: "shell2", kind: "agent" }]);
+    await setImmediate();
+    expect(store.summaries(project.id)[0].waiting).toBeUndefined();
+    watcher.jobs([{ ...job, id: "shell2" }]);
+    await setImmediate();
+    expect(store.summaries(project.id)[0]).toMatchObject({ background: 1, waiting: true, updatedAt, revision });
+    expect((await watch).listRevision).toBeGreaterThan(position.listRevision);
   });
 
   it("forgets both kinds of work on restart, including at a reader's last revision", async () => {

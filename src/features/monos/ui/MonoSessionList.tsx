@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LIST_PAGE_SIZE, listWindowSize } from "../../../shared/lib/listWindow";
 import { projectName } from "../../../shared/lib/paths";
-import { sessionWorking } from "../../sessions/model/modelRuns";
+import { sessionWaiting, sessionWorking } from "../../sessions/model/modelRuns";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
   ExternalLink,
@@ -300,6 +300,7 @@ export function MonoSessionList({
                 updatedAt: saved?.updatedAt ?? Date.now(),
               }
             : saved;
+          const waiting = !!live && sessionWaiting(live, now);
           if (summary)
             return (
               <div key={launch.sessionId} data-mono-session={launch.sessionId}>
@@ -308,7 +309,8 @@ export function MonoSessionList({
                   modelInFooter
                   isActive={false}
                   isSelected={false}
-                  busy={busyIds.has(summary.id)}
+                  busy={busyIds.has(summary.id) && !waiting}
+                  waiting={waiting}
                   done={false}
                   linkedUpdate={false}
                   needsApproval={

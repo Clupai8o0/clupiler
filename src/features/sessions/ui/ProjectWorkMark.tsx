@@ -1,6 +1,7 @@
 import { Check } from "../../../shared/ui/icons";
 import type { ProjectWork } from "../model/projectWork";
 import { TerminalSpinner } from "./TerminalSpinner";
+import { WaitingMark } from "./WaitingMark";
 
 /** The spinner and check a chat row shows, summed up for its project. */
 export function ProjectWorkMark({ work, busy }: { work: ProjectWork; busy: boolean }) {
@@ -8,7 +9,9 @@ export function ProjectWorkMark({ work, busy }: { work: ProjectWork; busy: boole
   // for it, so `busy` only stands in while the project has published nothing.
   const working =
     work.working > 0 || work.hidden > 0 || (busy && !work.chats.length);
-  if (!working && !work.done) return null;
+  const waiting =
+    work.waiting > 0 && work.working === 0 && work.hidden === 0;
+  if (!working && !waiting && !work.done) return null;
   // A chat that finished shows beside the ones still working, so a project
   // with several chats does not hide the one that is ready.
   return (
@@ -23,6 +26,20 @@ export function ProjectWorkMark({ work, busy }: { work: ProjectWork; busy: boole
           {work.working > 1 && (
             <span className="text-[10px] tabular-nums leading-none text-content/60">
               {work.working}
+            </span>
+          )}
+        </span>
+      )}
+      {waiting && (
+        <span
+          aria-hidden
+          data-project-waiting={work.waiting}
+          className="shrink-0 inline-flex items-center gap-0.5"
+        >
+          <WaitingMark className="size-3.5 text-content/55" />
+          {work.waiting > 1 && (
+            <span className="text-[10px] tabular-nums leading-none text-content/60">
+              {work.waiting}
             </span>
           )}
         </span>

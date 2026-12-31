@@ -194,6 +194,7 @@ import { useProjectSpaces } from "./ProjectSpaces";
 import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotificationMenu";
 import { RailAction, RailSearch } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
+import { WaitingMark } from "../../features/sessions/ui/WaitingMark";
 import {
   DevModeSlot,
   IconButton,
@@ -318,6 +319,7 @@ type Props = {
   open: boolean;
   sessions: SessionSummary[];
   busySessionIds: Set<string>;
+  waitingSessionIds?: ReadonlySet<string>;
   approvalSessionIds: Set<string>;
   /** Slot 5: the most urgent needs-you case per session. */
   needsBySession?: ReadonlyMap<string, NeedsKind>;
@@ -453,6 +455,7 @@ function SidebarComponent({
   open,
   sessions,
   busySessionIds,
+  waitingSessionIds = new Set<string>(),
   approvalSessionIds,
   needsBySession,
   needsControls,
@@ -693,16 +696,44 @@ function SidebarComponent({
     : activeRemoteId && isEngine(activeRemoteId)
       ? activeRemoteId
       : activeSessionId;
-  const hostBusy = (list: readonly HostSessionSummary[]) =>
-    list
-      .filter((session) => !session.needsInput && (session.status === "running" || (session.background ?? 0) > 0))
-      .map((session) => session.id);
+  const hostLiveIds = (list: readonly HostSessionSummary[]) => {
+    const working: string[] = [];
+    const waiting: string[] = [];
+    for (const session of list) {
+      if (session.needsInput) continue;
+      if (session.status === "running") working.push(session.id);
+      else if ((session.background ?? 0) > 0) {
+        if (session.waiting === true) waiting.push(session.id);
+        else working.push(session.id);
+      }
+    }
+    return { working, waiting };
+  };
   const hostNeeds = (list: readonly HostSessionSummary[]) =>
     list.filter((session) => session.needsInput).map((session) => session.id);
-  const listedBusySessionIds = remoteProject
-    ? new Set(hostBusy(remote.sessions))
+  const remoteHost = remoteProject ? hostLiveIds(remote.sessions) : { working: [], waiting: [] };
+  const engineHost = engineIds.size ? hostLiveIds(engine.sessions) : { working: [], waiting: [] };
+  const listedWorkingSessionIds = remoteProject
+    ? new Set(remoteHost.working)
     : engineIds.size
-      ? new Set([...busySessionIds, ...hostBusy(engine.sessions)])
+      ? new Set([
+          ...[...busySessionIds].filter((id) => !waitingSessionIds.has(id)),
+          ...engineHost.working,
+        ])
+      : new Set([...busySessionIds].filter((id) => !waitingSessionIds.has(id)));
+  const listedWaitingSessionIds = remoteProject
+    ? new Set(remoteHost.waiting)
+    : engineIds.size
+      ? new Set([...waitingSessionIds, ...engineHost.waiting])
+      : new Set(waitingSessionIds);
+  const listedBusySessionIds = remoteProject
+    ? new Set([...remoteHost.working, ...remoteHost.waiting])
+    : engineIds.size
+      ? new Set([
+          ...busySessionIds,
+          ...engineHost.working,
+          ...engineHost.waiting,
+        ])
       : busySessionIds;
   const listedApprovalSessionIds = remoteProject
     ? new Set(hostNeeds(remote.sessions))
@@ -2037,7 +2068,8 @@ function SidebarComponent({
         session={session}
         isActive={session.id === highlightedSessionId}
         isSelected={selectedSessionIds.has(session.id)}
-        busy={listedBusySessionIds.has(session.id)}
+        busy={listedWorkingSessionIds.has(session.id)}
+        waiting={listedWaitingSessionIds.has(session.id)}
         done={unseenFinishedIds.has(session.id)}
         linkedUpdate={linkedSessionUpdateIds.has(session.id)}
         needsApproval={listedApprovalSessionIds.has(session.id)}
@@ -2862,7 +2894,10 @@ function SidebarComponent({
                               dense={dense}
                               dropTarget={false}
                               busy={entry.sessions.some((session) =>
-                                listedBusySessionIds.has(session.id),
+                                listedWorkingSessionIds.has(session.id),
+                              )}
+                              waiting={entry.sessions.some((session) =>
+                                listedWaitingSessionIds.has(session.id),
                               )}
                               done={entry.sessions.some((session) =>
                                 unseenFinishedIds.has(session.id),
@@ -3021,7 +3056,10 @@ function SidebarComponent({
                                   entry.folder.id,
                                 )}
                                 busy={entry.sessions.some((session) =>
-                                  listedBusySessionIds.has(session.id),
+                                  listedWorkingSessionIds.has(session.id),
+                                )}
+                                waiting={entry.sessions.some((session) =>
+                                  listedWaitingSessionIds.has(session.id),
                                 )}
                                 done={entry.sessions.some((session) =>
                                   unseenFinishedIds.has(session.id),
@@ -4597,6 +4635,7 @@ function FolderRow({
   expanded,
   dropTarget,
   busy,
+  waiting = false,
   done,
   needsApproval,
   groupIcon,
@@ -4616,6 +4655,7 @@ function FolderRow({
   expanded: boolean;
   dropTarget: boolean;
   busy: boolean;
+  waiting?: boolean;
   done: boolean;
   needsApproval: boolean;
   groupIcon?: ReactNode;
@@ -4670,6 +4710,8 @@ function FolderRow({
             <TerminalSpinner className="inline-block w-3 select-none text-center text-[11px] leading-none text-accent" />
           ) : !expanded && done ? (
             <Check className="size-3 text-emerald-400" strokeWidth={2.25} />
+          ) : !expanded && waiting ? (
+            <WaitingMark className="size-3 shrink-0 text-content/55" />
           ) : null}
           {expanded ? null : <span>{count}</span>}
         </span>
@@ -4766,6 +4808,8 @@ function FolderRow({
           <TerminalSpinner className="inline-block w-3 select-none text-center text-[11px] leading-none text-accent" />
         ) : !expanded && done ? (
           <Check className="size-3 text-emerald-400" strokeWidth={2.25} />
+        ) : !expanded && waiting ? (
+          <WaitingMark className="size-3 shrink-0 text-content/55" />
         ) : null}
         <span>{count}</span>
       </span>
@@ -4932,6 +4976,7 @@ export const SessionCard = memo(function SessionCard({
   isActive,
   isSelected,
   busy,
+  waiting = false,
   done,
   linkedUpdate,
   needsApproval,
@@ -4963,6 +5008,8 @@ export const SessionCard = memo(function SessionCard({
   isActive: boolean;
   isSelected: boolean;
   busy: boolean;
+  /** Only a background command is left: the turn itself has ended. */
+  waiting?: boolean;
   done: boolean;
   linkedUpdate: boolean;
   needsApproval: boolean;
@@ -5041,9 +5088,10 @@ export const SessionCard = memo(function SessionCard({
   };
   useEffect(() => cancelPreviewClose, [cancelPreviewClose]);
   const orchestration = session.orchestration;
+  const live = busy || waiting;
   const draft = !!session.draft;
   const orchestrationExpanded =
-    !!orchestration && (isActive || isSelected || busy);
+    !!orchestration && (isActive || isSelected || live);
   // An orchestrator or /operator thread opens a rail of work below it.
   const expandable =
     dense &&
@@ -5104,7 +5152,7 @@ export const SessionCard = memo(function SessionCard({
   const close = useCloseState(
     session.id,
     session.updatedAt,
-    closeBadge && !busy && !needsKind && !draft,
+    closeBadge && !live && !needsKind && !draft,
   );
   const statusClass = needsLook
     ? needsLook.className
@@ -5112,7 +5160,7 @@ export const SessionCard = memo(function SessionCard({
       ? "text-accent"
       : done
         ? "text-emerald-400"
-        : draft
+        : waiting || draft
           ? "text-content/55"
           : "text-content/45";
   const status = (
@@ -5138,6 +5186,8 @@ export const SessionCard = memo(function SessionCard({
           <Check className="size-3" strokeWidth={2.25} />
           <span>Done</span>
         </>
+      ) : waiting ? (
+        <WaitingMark label="Waiting" />
       ) : draft ? (
         <>
           <CircleDashed className="size-3" strokeWidth={1.75} />
@@ -5371,6 +5421,7 @@ export const SessionCard = memo(function SessionCard({
           title={dense ? undefined : title}
           data-session-card={session.id}
           data-session-working={busy ? "true" : undefined}
+          data-session-waiting={waiting ? "true" : undefined}
           data-orchestration-card={orchestration ? "true" : undefined}
           data-session-selected={isSelected ? "true" : undefined}
           data-tauri-drag-region="false"
@@ -5521,7 +5572,7 @@ export const SessionCard = memo(function SessionCard({
                     done and not seen yet, keeps it on hover too. */}
                   <span
                     className={`flex items-center text-[11px] tabular-nums text-content/40 ${
-                      onArchive && !busy && !done
+                      onArchive && !live && !done
                         ? "group-focus-within:hidden group-hover:hidden"
                         : ""
                     }`}
@@ -5549,6 +5600,8 @@ export const SessionCard = memo(function SessionCard({
                         className="size-3.5 text-emerald-400"
                         strokeWidth={2.25}
                       />
+                    ) : waiting ? (
+                      <WaitingMark className="size-3.5 shrink-0 text-content/55" />
                     ) : draft ? (
                       <CircleDashed
                         role="img"

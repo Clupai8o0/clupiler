@@ -67,7 +67,9 @@ export function takeNewCliProjects(environmentId: string, projects: readonly Hos
 
 /** Out of reach, the engine can't vouch for the work it last counted. */
 function withoutWork(chats: readonly EngineChat[]): readonly EngineChat[] {
-  return chats.some((chat) => chat.background) ? chats.map(({ background: _, ...chat }) => chat) : chats;
+  return chats.some((chat) => chat.background)
+    ? chats.map(({ background: _, waiting: _w, ...chat }) => chat)
+    : chats;
 }
 
 /** Keeps the rail at one entry per folder for the local engine's projects;

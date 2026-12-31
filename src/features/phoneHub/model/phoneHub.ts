@@ -12,7 +12,7 @@ import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessi
 import { portablePath } from "../../sync/model/projectKeys";
 import { earlierBlocks } from "./earlier";
 import { pendingApproval, RECENT_BLOCKS } from "./limits";
-import { runningWork } from "./running";
+import { applyBackgroundSummary, runningWork } from "./running";
 
 export type HubChat = {
   row: SessionSummary;
@@ -135,8 +135,8 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
     linkedWorkItem: source.linkedWorkItem,
     needsInput: session ? sessionNeedsInput(session) : retained?.summary.needsInput ?? false,
     draft: row.draft,
-    ...(work && { background: work.length }),
   };
+  applyBackgroundSummary(summary, work);
   const entry: HubEntry = { summary, contentKey: retained?.contentKey ?? contentKey(chat) };
   if (includeContent && session) {
     const start = Math.max(0, session.blocks.length - RECENT_BLOCKS);

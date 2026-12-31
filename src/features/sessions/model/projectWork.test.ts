@@ -40,10 +40,10 @@ it("counts each chat once and keeps the published order within its project", () 
   const done = chat("test", { done: true });
   const agents = [needs, other, working, done];
   expect(projectWork(agents, "/repo")).toEqual({
-    working: 1, needs: 1, done: 1, hidden: 0, chats: [needs, working, done],
+    working: 1, waiting: 0, needs: 1, done: 1, hidden: 0, chats: [needs, working, done],
   });
   expect(projectWork(agents, "/repo-worktrees/feature")).toEqual({
-    working: 1, needs: 0, done: 0, hidden: 0, chats: [other],
+    working: 1, waiting: 0, needs: 0, done: 0, hidden: 0, chats: [other],
   });
   expect(projectWork(agents, "/repo-worktrees")).toBe(NO_PROJECT_WORK);
   expect(projectWork([chat("win", { cwd: "C:\\Repo" })], "c:/repo/").working).toBe(1);
@@ -108,6 +108,14 @@ it("limits the tooltip to six chats by default and counts only omitted chats", (
   expect(lines[6]).toBe("2 more");
   expect(projectWorkLines(work, 0, 1)).toEqual(["Working: 0", "7 more"]);
   expect(projectWorkLines(NO_PROJECT_WORK, 0)).toEqual([]);
+});
+
+it("counts waiting chats separately from working ones", () => {
+  const waiting = chat("shell", { waiting: true, activity: "Build", startedAt: 0 });
+  const work = projectWork([waiting], "/repo");
+  expect(work).toMatchObject({ working: 0, waiting: 1, chats: [waiting] });
+  expect(projectWorkLabel(work)).toBe("1 waiting");
+  expect(projectWorkLines(work, 60_000)).toEqual(["Waiting: shell · Build · 1m"]);
 });
 
 it("names only nonzero counts, with the right verb for approvals", () => {

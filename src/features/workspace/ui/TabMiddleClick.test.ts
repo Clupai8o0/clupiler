@@ -91,6 +91,7 @@ function workspaceTab(id: string): Tab {
     sessionCount: 1,
     harnesses: [],
     busyHarnesses: [],
+    waitingHarnesses: [],
     files: [],
   };
 }
