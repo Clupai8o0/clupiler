@@ -1952,6 +1952,94 @@ describe("subagent steps", () => {
   });
 });
 
+describe("applyHarnessEvent progress.op", () => {
+  it("uses the last block id and runs the clock only while busy", () => {
+    now = 1_000;
+    let session: Session = {
+      ...newSession("claude", "/repo"),
+      busy: true,
+      blocks: [
+        { id: "b1", role: "user", text: "go" },
+        { id: "b2", role: "assistant", text: "working" },
+      ],
+    };
+    session = applyHarnessEvent(session, {
+      type: "progress.op",
+      op: {
+        action: "set",
+        goals: [
+          { text: "One", estMs: 360_000 },
+          { text: "Two", estMs: 120_000 },
+        ],
+      },
+    });
+    expect(session.progress).toEqual({
+      goals: [
+        { text: "One", estMs: 360_000, spentMs: 0, blockId: "b2" },
+        { text: "Two", estMs: 120_000, spentMs: 0 },
+      ],
+      current: 0,
+      since: 1_000,
+    });
+
+    now = 61_000;
+    session = {
+      ...session,
+      blocks: [...session.blocks, { id: "b3", role: "assistant", text: "more" }],
+    };
+    session = applyHarnessEvent(session, {
+      type: "progress.op",
+      op: { action: "next" },
+    });
+    expect(session.progress?.current).toBe(1);
+    expect(session.progress?.since).toBe(61_000);
+    expect(session.progress?.goals[0].spentMs).toBe(60_000);
+    expect(session.progress?.goals[1].blockId).toBe("b3");
+
+    session = {
+      ...session,
+      blocks: [...session.blocks, { id: "b4", role: "assistant", text: "done" }],
+    };
+    session = applyHarnessEvent(session, {
+      type: "progress.op",
+      op: {
+        action: "update",
+        goals: [{ text: "Only", estMs: 60_000, steps: ["do"] }],
+      },
+    });
+    expect(session.progress?.goals).toEqual([
+      { text: "One", estMs: 360_000, spentMs: 60_000, blockId: "b2" },
+      { text: "Only", estMs: 60_000, steps: ["do"], spentMs: 0, blockId: "b3" },
+    ]);
+    expect(session.progress?.since).toBe(61_000);
+
+    session = applyHarnessEvent(session, {
+      type: "progress.op",
+      op: { action: "clear" },
+    });
+    expect(session.progress).toBeUndefined();
+  });
+
+  it("pauses when the session is not busy and starts from no blocks", () => {
+    now = 500;
+    const session = applyHarnessEvent(
+      { ...newSession("claude", "/repo"), busy: false },
+      {
+        type: "progress.op",
+        op: {
+          action: "set",
+          goals: [
+            { text: "One", estMs: 60_000 },
+            { text: "Two", estMs: 60_000 },
+          ],
+        },
+      },
+    );
+    expect(session.progress?.since).toBeUndefined();
+    expect(session.progress?.goals[0].blockId).toBeUndefined();
+  });
+});
+
 describe("applyHarnessEvent checklist.op", () => {
   it("folds the side-checklist tool's steps onto the session", () => {
     const session = newSession("claude", "/repo");

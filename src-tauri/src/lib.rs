@@ -18,6 +18,7 @@ mod cost_report;
 mod cursor_store;
 mod cursor_usage;
 mod default_app;
+mod deepseek_usage;
 mod opencode_store;
 mod openrouter_usage;
 mod devin_config;
@@ -678,6 +679,7 @@ pub fn run() {
             cost_report::cost_report,
             cursor_usage::cursor_usage,
             openrouter_usage::openrouter_key_status,
+            deepseek_usage::deepseek_usage,
             rate_limits::fetch_claude_usage,
             rate_limits::fetch_opencode_go_usage,
             devin_usage::fetch_devin_usage,

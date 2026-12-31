@@ -12,6 +12,7 @@ import {
   buildEntry, lookPaths, needsContent, phoneCommand, projectsFor, shareable, windowQueueError,
   type HubChat, type HubEntry, type PublishedEntry,
 } from "./phoneHub";
+import { applyBackgroundSummary } from "./running";
 
 export type HubStatus = { lastSent?: number; count?: number; error?: string };
 export type PublishedChat = PublishedEntry & { paths: Pick<Session, "cwd" | "worktreeCwd"> };
@@ -559,8 +560,7 @@ export function startPublisher(options: Options) {
           run.task === job.task && run.route === original?.find(item => item.id === job.id)?.route));
         if (live.length === outgoing.running.length) continue;
         outgoing.running = live.length ? live : undefined;
-        if (live.length) entry.summary.background = live.length;
-        else delete entry.summary.background;
+        applyBackgroundSummary(entry.summary, live.length ? live : undefined);
         dirty = true;
       }
       const targets = new Map(looks.map(({ cwd }) => [encodeURIComponent(projectKey(cwd)), cwd]));

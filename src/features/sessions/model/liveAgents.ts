@@ -1,5 +1,5 @@
 import { composeToolTitle } from "../../../integrations/harness/core/preview";
-import { liveModelRuns, modelRunLabel, sessionWorking } from "./modelRuns";
+import { liveModelRuns, modelRunLabel, sessionWaiting, sessionWorking } from "./modelRuns";
 import { displayPath } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
@@ -19,6 +19,7 @@ export type LiveAgent = {
   durationMs?: number;
   needsApproval: boolean;
   done: boolean;
+  waiting?: boolean;
 };
 
 /** Inbox discussions and orchestration workers have their own panels, so
@@ -40,8 +41,12 @@ export function liveAgentsFromSessions(
     if (excludedIds.has(session.id) || !isLiveAgentSession(session)) continue;
     const live = !session.worktreeRemoved &&
       (sessionWorking(session, now) || sessionNeedsInput(session));
-    if (live || unseenFinishedIds.has(session.id)) {
-      agents.push(toLiveAgent(session, !live, now));
+    const unseen = unseenFinishedIds.has(session.id);
+    if (live || unseen) {
+      // An unread reply is news. The command still running behind it is not.
+      const done = !live ||
+        (unseen && !sessionNeedsInput(session) && sessionWaiting(session, now));
+      agents.push(toLiveAgent(session, done, now));
     }
   }
   return agents.sort(compareLiveAgents);
@@ -93,6 +98,9 @@ function toLiveAgent(session: Session, done: boolean, now: number): LiveAgent {
     durationMs: done ? turnDurationMs(session.blocks) : undefined,
     needsApproval: Boolean(pending) || Boolean(pendingQuestion),
     done,
+    ...(!done && !session.busy && !pending && !pendingQuestion && sessionWaiting(session, now)
+      ? { waiting: true }
+      : {}),
   };
 }
 

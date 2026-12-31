@@ -105,6 +105,7 @@ type Props = {
   launches: readonly MonoSpawnedSession[];
   sessions: readonly Session[];
   workingIds?: ReadonlySet<string>;
+  waitingIds?: ReadonlySet<string>;
   history?: readonly SessionSummary[];
   /** Documents it has written, oldest first. */
   documents: readonly ArtifactCard[];
@@ -144,6 +145,7 @@ export function MonoOverview({
   launches,
   sessions,
   workingIds,
+  waitingIds,
   history,
   documents,
   changes,
@@ -449,6 +451,7 @@ export function MonoOverview({
                   launches={[...launches].reverse()}
                   sessions={sessions}
                   workingIds={workingIds}
+                  waitingIds={waitingIds}
                   history={history}
                   query={query}
                   filters={filters}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LIST_PAGE_SIZE, listWindowSize } from "../../../shared/lib/listWindow";
 import { projectName } from "../../../shared/lib/paths";
-import { sessionWorking } from "../../sessions/model/modelRuns";
+import { sessionWaiting, sessionWorking } from "../../sessions/model/modelRuns";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
   ExternalLink,
@@ -57,6 +57,7 @@ export function MonoSessionList({
   launches,
   sessions,
   workingIds,
+  waitingIds,
   history = [],
   query = "",
   filters = DEFAULT_SESSION_SIDEBAR_FILTERS,
@@ -66,6 +67,8 @@ export function MonoSessionList({
   launches: readonly MonoSpawnedSession[];
   sessions: readonly Session[];
   workingIds?: ReadonlySet<string>;
+  /** Those of `workingIds` with only a background command left. */
+  waitingIds?: ReadonlySet<string>;
   history?: readonly SessionSummary[];
   /** Narrows the cards as the sidebar's session search does. */
   query?: string;
@@ -300,6 +303,8 @@ export function MonoSessionList({
                 updatedAt: saved?.updatedAt ?? Date.now(),
               }
             : saved;
+          const waiting = waitingIds?.has(launch.sessionId) ??
+            (!!live && sessionWaiting(live, now));
           if (summary)
             return (
               <div key={launch.sessionId} data-mono-session={launch.sessionId}>
@@ -308,7 +313,8 @@ export function MonoSessionList({
                   modelInFooter
                   isActive={false}
                   isSelected={false}
-                  busy={busyIds.has(summary.id)}
+                  busy={busyIds.has(summary.id) && !waiting}
+                  waiting={waiting}
                   done={false}
                   linkedUpdate={false}
                   needsApproval={

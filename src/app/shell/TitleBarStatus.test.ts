@@ -18,6 +18,7 @@ function tab(id: string, overrides: Partial<Tab> = {}): Tab {
     sessionCount: 1,
     harnesses: ["codex"],
     busyHarnesses: [],
+    waitingHarnesses: [],
     doneHarnesses: [],
     files: [],
     ...overrides,
@@ -129,6 +130,34 @@ describe("title tab response status", () => {
       (el) => el.textContent,
     );
     expect(marks).toEqual(["", "⠋", ""]);
+  });
+
+  it("shows a waiting mark after the done check when only shell work remains", () => {
+    render([
+      tab("waiting", { harnesses: ["codex"], waitingHarnesses: ["codex"] }),
+      tab("active"),
+    ]);
+    expect(
+      container.querySelector('[data-title-tab-id="waiting"] [data-harness-status="waiting"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-title-tab-id="waiting"] [data-harness-status="busy"]'),
+    ).toBeNull();
+  });
+
+  it("keeps the spinner ahead of waiting and completion for the same provider", () => {
+    render([
+      tab("mixed", {
+        harnesses: ["codex"],
+        busyHarnesses: ["codex"],
+        waitingHarnesses: ["codex"],
+        doneHarnesses: ["codex"],
+      }),
+      tab("active"),
+    ]);
+    expect(
+      container.querySelector('[data-title-tab-id="mixed"] [data-harness-status="busy"]'),
+    ).not.toBeNull();
   });
 
   it("shows a finished provider beside one still working", () => {

@@ -270,6 +270,28 @@ it("parks a tabless chat's child but only detaches the chat when its alert clear
   );
 });
 
+it("saves the time a goal clock ran since the last save", async () => {
+  const since = Date.now() - 60_000;
+  const timed = chat("timed", {
+    progress: {
+      goals: [{ text: "Build", estMs: 300_000, spentMs: 1000 }],
+      current: 0,
+      since,
+    },
+  });
+  const workspace = mountWorkspace({
+    sessions: [timed, chat("other")],
+    tabs: [newTab("other")],
+    orchestrationRuns: [],
+    busySessionIds: new Set(),
+  });
+  await advance(2500);
+  expect(workspace.persistSession).toHaveBeenCalledOnce();
+  const saved = vi.mocked(workspace.persistSession).mock.calls[0]![0];
+  expect(saved.progress?.since).toBeUndefined();
+  expect(saved.progress?.goals[0]?.spentMs).toBeGreaterThanOrEqual(61_000);
+});
+
 it("preserves a scheduled continuation when it replaces the limit alert", async () => {
   const other = chat("other");
   const limited = chat("limited", { usageLimit: { resetsAt: Date.now() + 60_000 } });

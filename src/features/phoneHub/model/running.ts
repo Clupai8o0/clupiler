@@ -102,3 +102,35 @@ export function runningWork(
   }
   return rows.length ? rows : undefined;
 }
+
+export function runningWorkWaiting(
+  status: string | undefined,
+  rows: readonly RunningJob[] | undefined,
+): boolean {
+  if (!rows?.length || status === "running") return false;
+  return rows.every((row) => row.kind !== "agent");
+}
+
+/** Changes when a chat's row in a list would: how much is running, and whether an agent is. */
+export function runningWorkSignature(rows: readonly RunningJob[] | undefined): string {
+  return `${rows?.length ?? 0}:${rows?.some((row) => row.kind === "agent") ?? false}`;
+}
+
+export function applyBackgroundSummary<T extends {
+  status?: string;
+  background?: number;
+  waiting?: true;
+}>(
+  summary: T,
+  work: RunningJob[] | undefined,
+): T {
+  if (work?.length) {
+    summary.background = work.length;
+    if (runningWorkWaiting(summary.status, work)) summary.waiting = true;
+    else delete summary.waiting;
+  } else {
+    delete summary.background;
+    delete summary.waiting;
+  }
+  return summary;
+}

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { applyModelRunOp, liveModelRuns, modelRunHarness, modelRunLabel, sessionWorking } from "./modelRuns";
+import {
+  applyModelRunOp,
+  liveModelRuns,
+  modelRunHarness,
+  modelRunLabel,
+  sessionActiveWorking,
+  sessionWaiting,
+  sessionWorking,
+} from "./modelRuns";
 import type { ModelRun } from "./session";
 
 describe("sessionWorking", () => {
@@ -27,6 +35,24 @@ describe("sessionWorking", () => {
   it("excludes an idle session", () => {
     expect(sessionWorking({}, 0)).toBe(false);
     expect(sessionWorking({ jobs: [], modelRuns: [] }, 0)).toBe(false);
+  });
+});
+
+describe("sessionWaiting", () => {
+  const shell = { id: "j", description: "Build", kind: "shell" as const, startedAt: 0 };
+  const agent = { id: "a", description: "Review", kind: "agent" as const, startedAt: 0 };
+  const run = { id: "r", route: "codex", task: "ask" as const, startedAt: 0, expiresAt: 100 };
+
+  it("treats shell-only work after a turn as waiting", () => {
+    expect(sessionWaiting({ busy: false, jobs: [shell] }, 0)).toBe(true);
+    expect(sessionActiveWorking({ busy: false, jobs: [shell] }, 0)).toBe(false);
+    expect(sessionWorking({ busy: false, jobs: [shell] }, 0)).toBe(true);
+  });
+
+  it("stays working with a live turn, agent job, or model run", () => {
+    expect(sessionWaiting({ busy: true, jobs: [shell] }, 0)).toBe(false);
+    expect(sessionWaiting({ busy: false, jobs: [shell, agent] }, 0)).toBe(false);
+    expect(sessionWaiting({ busy: false, jobs: [shell], modelRuns: [run] }, 0)).toBe(false);
   });
 });
 

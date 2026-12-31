@@ -61,7 +61,7 @@ export type MobileLaunchedSession = {
   project: string;
   title: string;
   harness: HarnessId;
-  state: LaunchedSessionState;
+  state: Exclude<LaunchedSessionState, "waiting">;
 };
 /** What an opened fold holds, in order: the agent's notes between its work. */
 export type MobileFoldEntry =

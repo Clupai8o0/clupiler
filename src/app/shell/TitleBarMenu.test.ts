@@ -19,6 +19,7 @@ function tab(id: string, sessionCount = 1): Tab {
     sessionCount,
     harnesses: [],
     busyHarnesses: [],
+    waitingHarnesses: [],
     files: sessionCount ? [] : ["file.ts"],
   };
 }

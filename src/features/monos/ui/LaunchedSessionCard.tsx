@@ -14,6 +14,7 @@ import {
   type MonoSpawnedSession,
 } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
+import { WaitingMark } from "../../sessions/ui/WaitingMark";
 import type {
   LaunchedSessionState,
   LaunchedSessionView,
@@ -29,6 +30,10 @@ const STATUS: Record<LaunchedSessionState, { label: string; icon: ReactNode }> =
           strokeWidth={1.75}
         />
       ),
+    },
+    waiting: {
+      label: "Waiting for a background command",
+      icon: <WaitingMark className="size-4 shrink-0 text-content/55" />,
     },
     input: {
       label: "Needs input",

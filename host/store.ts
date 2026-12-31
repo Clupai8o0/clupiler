@@ -13,6 +13,7 @@ import type {
   SessionSync,
 } from "../src/features/connections/model/protocol";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
+import { applyBackgroundSummary, runningWorkSignature } from "../src/features/phoneHub/model/running";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
 import { chatLine, chatRequest, chatText } from "./chat-line";
 import { openHostDatabase } from "./migrations";
@@ -269,14 +270,11 @@ export class HostStore {
     const previous = this.running.get(id);
     if (rows) this.running.set(id, rows);
     else this.running.delete(id);
-    return previous?.length !== rows?.length;
+    return runningWorkSignature(previous) !== runningWorkSignature(rows);
   }
 
   private withWork(row: HostSessionSummary): HostSessionSummary {
-    const work = this.running.get(row.id);
-    if (work) row.background = work.length;
-    else delete row.background;
-    return row;
+    return applyBackgroundSummary(row, this.running.get(row.id));
   }
 
   summaries(projectId: string): HostSessionSummary[] {

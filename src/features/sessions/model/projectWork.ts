@@ -2,12 +2,14 @@ import { useCallback, useSyncExternalStore } from "react";
 import { pathKey } from "../../../shared/lib/paths";
 import { sameProjectPath } from "../../projects/model/recents";
 import { formatLiveElapsed, type LiveAgent } from "./liveAgents";
-import { sessionWorking } from "./modelRuns";
+import { sessionActiveWorking } from "./modelRuns";
 import type { Session } from "./session";
 
 export type ProjectWork = {
   /** Chats working right now (not done, not waiting on the user). */
   working: number;
+  /** Chats waiting on shell or other work after the turn ended. */
+  waiting: number;
   /** Chats waiting on an approval or a question. */
   needs: number;
   /** Chats that finished and have not been opened. */
@@ -20,6 +22,7 @@ export type ProjectWork = {
 
 export const NO_PROJECT_WORK: ProjectWork = Object.freeze({
   working: 0,
+  waiting: 0,
   needs: 0,
   done: 0,
   hidden: 0,
@@ -36,7 +39,7 @@ export function hiddenWorkPaths(
   const paths: string[] = [];
   for (const session of sessions) {
     if (session.ephemeral || !session.cwd || listed.has(session.id)) continue;
-    if (sessionWorking(session, now)) paths.push(session.cwd);
+    if (sessionActiveWorking(session, now)) paths.push(session.cwd);
   }
   return paths;
 }
@@ -54,11 +57,20 @@ export function projectWork(
   if (!chats.length && !hidden) return NO_PROJECT_WORK;
   let needs = 0;
   let done = 0;
+  let waiting = 0;
   for (const chat of chats) {
     if (chat.done) done++;
     else if (chat.needsApproval) needs++;
+    else if (chat.waiting) waiting++;
   }
-  return { working: chats.length - needs - done, needs, done, hidden, chats };
+  return {
+    working: chats.length - needs - done - waiting,
+    waiting,
+    needs,
+    done,
+    hidden,
+    chats,
+  };
 }
 
 let agents: readonly LiveAgent[] = [];
@@ -81,7 +93,8 @@ function sameChat(a: LiveAgent, b: LiveAgent) {
     a.startedAt === b.startedAt &&
     a.durationMs === b.durationMs &&
     a.needsApproval === b.needsApproval &&
-    a.done === b.done
+    a.done === b.done &&
+    a.waiting === b.waiting
   );
 }
 
@@ -141,6 +154,12 @@ export function projectWorkLines(work: ProjectWork, now: number, limit = 6): str
       return `Done: ${chat.title}${duration}`;
     }
     if (chat.needsApproval) return `Needs you: ${chat.title} · ${chat.activity}`;
+    if (chat.waiting) {
+      const parts = [`Waiting: ${chat.title}`];
+      if (chat.activity !== "Working" && chat.activity !== "Background work") parts.push(chat.activity);
+      if (chat.startedAt !== undefined) parts.push(formatLiveElapsed(chat.startedAt, now));
+      return parts.join(" · ");
+    }
     const parts = [`Working: ${chat.title}`];
     if (chat.activity !== "Working") parts.push(chat.activity);
     if (chat.startedAt !== undefined) parts.push(formatLiveElapsed(chat.startedAt, now));
@@ -152,10 +171,11 @@ export function projectWorkLines(work: ProjectWork, now: number, limit = 6): str
   return lines;
 }
 
-export function projectWorkLabel({ working, needs, done, hidden }: ProjectWork): string {
+export function projectWorkLabel({ working, waiting, needs, done, hidden }: ProjectWork): string {
   const parts = [];
   if (working) parts.push(`${working} working`);
   else if (hidden) parts.push("working");
+  if (waiting) parts.push(waiting === 1 ? "1 waiting" : `${waiting} waiting`);
   if (needs) parts.push(`${needs} ${needs === 1 ? "needs" : "need"} you`);
   if (done) parts.push(`${done} done`);
   return parts.join(", ");

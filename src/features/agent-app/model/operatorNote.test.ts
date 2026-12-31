@@ -42,6 +42,23 @@ describe("operatorNote", () => {
     expect(operatorNote({ cli, reason: "default" })).not.toContain("no client names");
   });
 
+  it("tells every agent how to split a long task into progress goals", () => {
+    for (const reason of ["default", "command", "mono"] as const) {
+      const note = operatorNote({ cli, reason });
+      expect(note).toContain("split it into 3 to 7 goals first");
+      expect(note).toContain("call `progress` with");
+      expect(note).toContain('`{"action":"set","goals":[{"text","minutes","steps"}]}`');
+      expect(note).toContain("Estimate your own working time, not a person's.");
+      expect(note).toContain('Call `{"action":"next"}`');
+      expect(note).toContain('`{"action":"update"}`');
+      expect(note).toContain('`{"action":"clear"}`');
+      expect(note).toContain("Skip it for short tasks.");
+      expect(note.indexOf("`progress`")).toBeGreaterThan(
+        note.indexOf("use `checklist`"),
+      );
+    }
+  });
+
   it("tells every agent to give each decision its own clickable choices", () => {
     for (const reason of ["default", "command", "mono"] as const) {
       const note = operatorNote({ cli, reason });

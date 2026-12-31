@@ -102,7 +102,7 @@ function compactPoolLabel(label: string): string {
 }
 
 /**
- * Compact footer usage chip for Antigravity, Grok Build, and OpenCode
+ * Compact footer usage chip for Antigravity, DeepSeek, Grok Build, and OpenCode
  * (OpenRouter). Shows grouped mini meters when pools exist, or the status note
  * and last recorded limit time when none are reported.
  */

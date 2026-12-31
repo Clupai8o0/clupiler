@@ -76,6 +76,7 @@ const COMPOSER_NOTICE_SELECTOR = [
   '[data-testid="runtime-notice"]',
   "[data-rewind-bar]",
   "[data-jobs-strip]",
+  "[data-progress-bar]",
   "[data-ready-card]",
 ].join(", ");
 

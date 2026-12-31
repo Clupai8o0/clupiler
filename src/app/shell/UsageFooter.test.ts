@@ -137,6 +137,49 @@ describe("UsageFooter terminal control", () => {
     },
   );
 
+  it("shows the DeepSeek harness usage chip for a deepseek session", () => {
+    const markup = renderToStaticMarkup(
+      createElement(UsageFooter, {
+        providers: [],
+        session: { id: "ds-1", harness: "deepseek" },
+      }),
+    );
+
+    expect(markup).toContain('data-harness-usage="deepseek"');
+  });
+
+  it.each(["deepseek", "grok", "antigravity", "opencode", "cursor", "pi"] as const)(
+    "shows no usage of this computer for a %s chat on another one",
+    (harness) => {
+      const markup = renderToStaticMarkup(
+        createElement(UsageFooter, {
+          providers: [],
+          session: { id: "far-1", harness, elsewhere: true },
+        }),
+      );
+      expect(markup).not.toContain("data-harness-usage");
+      expect(markup).toContain('aria-label="Session"');
+      expect(markup).not.toContain('aria-label="Provider usage"');
+    },
+  );
+
+  it("offers a sign-in only for a chat on this computer", () => {
+    const footer = (elsewhere: boolean) =>
+      renderToStaticMarkup(
+        createElement(UsageFooter, {
+          providers: [],
+          session: {
+            id: "far-2",
+            harness: "grok",
+            authRequired: true,
+            elsewhere,
+          },
+        }),
+      );
+    expect(footer(false)).toMatch(/sign in/i);
+    expect(footer(true)).not.toMatch(/sign in/i);
+  });
+
   it("prefers creating a terminal when no project terminal is active", () => {
     const onNewTerminal = vi.fn();
     const onToggleProjectTerminal = vi.fn();

@@ -10,7 +10,7 @@ const { loadHarnessUsage, harnessState, loadRateLimits, cachedRateLimits } =
       byHarness: {} as Record<
         string,
         {
-          harness: "antigravity" | "grok" | "opencode";
+          harness: "antigravity" | "grok" | "opencode" | "deepseek";
           status: "idle" | "fetching" | "ok" | "none" | "error";
           pools: {
             id: string;
@@ -20,6 +20,8 @@ const { loadHarnessUsage, harnessState, loadRateLimits, cachedRateLimits } =
             resetsAt: number | null;
           }[];
           note: string | null;
+          balance?: { amount: number; text: string; low: boolean } | null;
+          spend?: { today: number; week: number; month: number } | null;
           lastLimitAt: number | null;
           updatedAt: number;
         }
@@ -46,7 +48,7 @@ const { loadHarnessUsage, harnessState, loadRateLimits, cachedRateLimits } =
 
 vi.mock("../../features/providers/model/harnessUsage", () => ({
   loadHarnessUsage,
-  useHarnessUsage: (h: "antigravity" | "grok" | "opencode") =>
+  useHarnessUsage: (h: "antigravity" | "grok" | "opencode" | "deepseek") =>
     harnessState.byHarness[h] ?? {
       harness: h,
       status: "idle" as const,
@@ -281,6 +283,36 @@ describe("HarnessUsageChip", () => {
       '[data-pool="openrouter-credits"]',
     );
     expect(credits?.getAttribute("title")).toBe("OpenRouter Credits: 38% used");
+  });
+
+  it("shows a DeepSeek session's balance in the footer chip", async () => {
+    harnessState.byHarness.deepseek = {
+      harness: "deepseek",
+      status: "ok",
+      pools: [],
+      note: "$1.70 left · $13.02 this month",
+      spend: { today: 0.8, week: 13.02, month: 13.02 },
+      lastLimitAt: null,
+      updatedAt: Date.now(),
+    };
+
+    await act(async () => {
+      root.render(
+        createElement(UsageFooter, {
+          providers: [],
+          session: { id: "ds-1", harness: "deepseek" },
+        }),
+      );
+    });
+
+    expect(loadHarnessUsage).toHaveBeenCalledWith("deepseek");
+    const chip = container.querySelector<HTMLElement>(
+      '[data-harness-usage="deepseek"]',
+    );
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toContain("deepseek");
+    expect(chip?.textContent).toContain("$1.70 left");
+    expect(chip?.querySelector("[data-pool]")).toBeNull();
   });
 
   it("renders OpenRouter unlimited note when no pools are returned", async () => {

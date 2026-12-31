@@ -17,7 +17,8 @@ export function chatRow(row: HostSessionSummary): HostChat {
   const { id, projectId, title, harness, model, status, revision, runId, updatedAt, pinned,
     needsInput, draft, runtimeMode, line, request } = row;
   return { id, projectId, title, harness, model, status, revision, runId, updatedAt, pinned,
-    needsInput, draft, runtimeMode, line, request, ...(row.background && { background: row.background }) };
+    needsInput, draft, runtimeMode, line, request, ...(row.background && { background: row.background }),
+    ...(row.waiting && { waiting: row.waiting }) };
 }
 
 /** Where the lowercase text has `word`, counted in the text itself: "İ" is longer in lowercase. */

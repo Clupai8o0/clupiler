@@ -5,6 +5,7 @@ import type {
   HarnessId,
   Session,
 } from "./session";
+import { progressAfterCut } from "../../progress/model/progress";
 import { isOperatorUserTurn, operatorUserPrompt } from "./operatorCommand";
 
 /** Harnesses that can rewind provider state before resending an edited prompt. */
@@ -78,9 +79,11 @@ export function prepareEditedResend(
 }
 
 export function replaceEditedResend(session: Session): Session {
+  const blocks = truncateBeforeLastEditableTurn(session);
   return {
     ...session,
-    blocks: truncateBeforeLastEditableTurn(session),
+    blocks,
+    ...(session.progress ? { progress: progressAfterCut(session.progress, blocks) } : {}),
   };
 }
 

@@ -659,6 +659,8 @@ export type Session = {
   habitTurn?: Session["habitDelegation"];
   /** Slot 13: steps the agent set for the user, shown in a pane beside the chat. */
   checklist?: import("../../checklist/model/types").Checklist;
+  /** Goals the agent set for a long task, shown as a bar above the chat box. */
+  progress?: import("../../progress/model/types").SessionProgress;
   /** Slot 6b: the brief this session was started with. */
   brief?: import("./sessionHandback").SessionBrief;
   /** Slot 8b: lead tracking, set once started as a lead or after starting a worker. */

@@ -76,6 +76,8 @@ export type UsageFooterSession = {
   model?: string;
   authRequired?: boolean;
   providerAccountId?: string;
+  /** Runs on another computer, so this one's plans and balances aren't its own. */
+  elsewhere?: boolean;
 };
 
 export function UsageFooter({
@@ -135,13 +137,16 @@ export function UsageFooter({
     : (onNewTerminal ?? onToggleProjectTerminal);
   const hasHarnessUsageChip =
     session?.harness === "antigravity" ||
+    session?.harness === "deepseek" ||
     session?.harness === "grok" ||
     session?.harness === "opencode";
+  const hasOwnChip =
+    !session?.elsewhere &&
+    (session?.harness === "pi" ||
+      session?.harness === "cursor" ||
+      hasHarnessUsageChip);
   const ariaLabel =
-    showUsage ||
-    session?.harness === "pi" ||
-    session?.harness === "cursor" ||
-    hasHarnessUsageChip
+    showUsage || hasOwnChip
       ? "Provider usage"
       : showTerminals || showTerminalButton
         ? "Terminals"
@@ -534,6 +539,9 @@ export function UsageChips({
       }
     : {};
 
+  if (session?.elsewhere) {
+    return <>{fallback}</>;
+  }
   if (session?.harness === "pi" && isHarnessFeatureEnabled("pi")) {
     return (
       <PiUsage
@@ -547,7 +555,11 @@ export function UsageChips({
   if (session?.harness === "cursor") {
     return <CursorUsageChip variant={variant} />;
   }
-  if (session?.harness === "antigravity" || session?.harness === "grok") {
+  if (
+    session?.harness === "antigravity" ||
+    session?.harness === "deepseek" ||
+    session?.harness === "grok"
+  ) {
     if (session.authRequired && supportsHarnessLogin(session.harness)) {
       return <>{fallback}</>;
     }
@@ -647,7 +659,11 @@ function SessionChip({
   const authRequired = Boolean(
     session.authRequired && loginState !== "complete",
   );
-  const canLogin = authRequired && supportsHarnessLogin(session.harness);
+  // Signing in here would not sign the other computer in.
+  const canLogin =
+    authRequired &&
+    !session.elsewhere &&
+    supportsHarnessLogin(session.harness);
 
   useEffect(() => {
     if (!session.authRequired && loginState === "complete") {
