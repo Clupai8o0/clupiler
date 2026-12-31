@@ -4,6 +4,15 @@
   "steps": [
     {
       "do": "waitFor",
+      "selector": "[data-session-list] [data-session-select]:not([aria-current])",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[data-session-list] [data-session-select]:not([aria-current])"
+    },
+    {
+      "do": "waitFor",
       "in": "[data-transcript-content]",
       "text": "draft-crash-first",
       "timeout": 15000
