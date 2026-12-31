@@ -350,6 +350,10 @@ pub async fn fetch_claude_usage(
     app: AppHandle,
     account_id: Option<String>,
 ) -> Result<ClaudeUsageFetch, String> {
+    // A test app must not spend the real account's few allowed usage checks.
+    if crate::harness::smoke_agent_dir().is_some() {
+        return Ok(usage_result("unavailable", None, None, Some("Off in smoke runs".into())));
+    }
     let config_dir = crate::harness::provider_account_dir(&app, "claude", account_id.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || fetch_claude_usage_sync(config_dir))
         .await

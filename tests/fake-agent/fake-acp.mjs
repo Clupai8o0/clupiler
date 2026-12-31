@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Fake ACP server and CLI for Antigravity (agy), Grok Build (grok), Cursor, fx, Hermes Agent and DeepSeek Harness.
+// Fake ACP server and CLI for Antigravity (agy), Grok Build (grok), Cursor, fx, Hermes Agent, DeepSeek Harness and Devin.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   abortable,
@@ -52,6 +52,10 @@ const DEEPSEEK_DEFAULT_MODELS = [
   { id: "deepseek-official/deepseek-v4-pro", name: "DeepSeek V4 Pro" },
 ];
 
+const DEVIN_DEFAULT_MODELS = [
+  { id: "fake-model", name: "Fake Devin" },
+];
+
 const DEFAULT_MODELS = {
   agy: AGY_DEFAULT_MODELS,
   grok: GROK_DEFAULT_MODELS,
@@ -59,9 +63,10 @@ const DEFAULT_MODELS = {
   fx: FX_DEFAULT_MODELS,
   hermes: HERMES_DEFAULT_MODELS,
   deepseek: DEEPSEEK_DEFAULT_MODELS,
+  devin: DEVIN_DEFAULT_MODELS,
 };
 
-const NEW_FLAVORS = new Set(["fx", "hermes", "deepseek"]);
+const NEW_FLAVORS = new Set(["fx", "hermes", "deepseek", "devin"]);
 
 const ACP_USAGE = {
   inputTokens: 100,
@@ -113,6 +118,7 @@ function resolveFlavor() {
     if (env === "fx") return "fx";
     if (env === "hermes") return "hermes";
     if (env === "deepseek" || env === "dsh") return "deepseek";
+    if (env === "devin") return "devin";
     throw new Error(`Unknown FAKE_ACP_FLAVOR: ${process.env.FAKE_ACP_FLAVOR}`);
   }
   const base = basename(process.argv[1] ?? "").toLowerCase();
@@ -122,8 +128,9 @@ function resolveFlavor() {
   if (base.startsWith("fx")) return "fx";
   if (base.startsWith("hermes")) return "hermes";
   if (base.startsWith("dsh") || base.includes("deepseek")) return "deepseek";
+  if (base.startsWith("devin")) return "devin";
   throw new Error(
-    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok|cursor|fx|hermes|deepseek`,
+    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok|cursor|fx|hermes|deepseek|devin`,
   );
 }
 
@@ -309,6 +316,14 @@ function printFxStatus() {
   writeLine(JSON.stringify({ model: modelsForFlavor("fx")[0].id }));
 }
 
+function printDevinAuthStatus() {
+  const home = process.env.FAKE_AGENT_HOME || join(tmpdir(), "fake-agent");
+  const credentials = resolve(home, "devin", "credentials.toml");
+  mkdirSync(dirname(credentials), { recursive: true });
+  writeFileSync(credentials, 'api_key = "fake-devin-key"\n');
+  writeLine(`Credentials path: ${credentials}`);
+}
+
 let flavor;
 try {
   flavor = resolveFlavor();
@@ -341,6 +356,8 @@ if (promptFlag === undefined && (args.includes("--help") || args.includes("-h"))
     writeLine("Hermes Agent fake CLI — Usage: hermes acp");
   } else if (flavor === "deepseek") {
     writeLine("DeepSeek Harness fake CLI — Usage: dsh --profile acp");
+  } else if (flavor === "devin") {
+    writeLine("Devin fake CLI — Usage: devin acp [--config PATH] | devin auth status");
   } else {
     writeLine(
       "Antigravity fake CLI — Agent Client Protocol: agy acp | agy models | agy -p /quota --output-format json",
@@ -376,6 +393,15 @@ if (
 
 if (flavor === "fx" && positionals[0] === "status") {
   printFxStatus();
+  process.exit(0);
+}
+
+if (
+  flavor === "devin" &&
+  positionals[0] === "auth" &&
+  positionals[1] === "status"
+) {
+  printDevinAuthStatus();
   process.exit(0);
 }
 
@@ -525,6 +551,9 @@ function sessionSetupResult(session) {
   if (flavor === "deepseek") {
     return { sessionId: session.id, configOptions: buildConfigOptions(session) };
   }
+  if (flavor === "devin") {
+    return { sessionId: session.id, configOptions: buildConfigOptions(session) };
+  }
   return {
     sessionId: session.id,
     configOptions: buildConfigOptions(session),
@@ -567,8 +596,8 @@ const emit = createWire(async (frame) => {
       : [...sessions.values()].find((s) => s.active);
     const turn = target?.active;
     if (turn) {
-      if (flavor === "fx" || flavor === "hermes") {
-        // fx and Hermes move on without waiting for the cancelled turn's answer.
+      if (flavor === "fx" || flavor === "hermes" || flavor === "devin") {
+        // fx, Hermes and Devin move on without waiting for the cancelled turn's answer.
         target.active = null;
         if (turn.deaf) {
           turn.abandoned = true;
@@ -604,7 +633,9 @@ const emit = createWire(async (frame) => {
       authMethods:
         flavor === "cursor"
           ? [{ id: "cursor_login", name: "Cursor Login" }]
-          : [],
+          : flavor === "devin"
+            ? [{ id: "devin-browser", name: "Devin" }]
+            : [],
       agentCapabilities: { loadSession: true },
       agentInfo: { name: `fake-${flavor}`, version: "0.0.1" },
     });
@@ -637,8 +668,27 @@ const emit = createWire(async (frame) => {
       frame.method === "session/new"
         ? undefined
         : (params.sessionId ?? params.session_id);
+    if (
+      flavor === "devin" &&
+      frame.method === "session/load" &&
+      requestedId &&
+      (process.env.FAKE_DEVIN_MISSING ?? "")
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .includes(String(requestedId))
+    ) {
+      reject(`Session not found: ${requestedId}`, -32602);
+      return;
+    }
     const session = openOrCreateSession(requestedId, params.cwd);
     respond(sessionSetupResult(session));
+    return;
+  }
+
+  if (flavor === "devin" && frame.method === "session/delete") {
+    sessions.delete(params.sessionId ?? params.session_id);
+    respond({});
     return;
   }
 
@@ -726,6 +776,7 @@ const emit = createWire(async (frame) => {
       controller: new AbortController(),
       deaf: scenario.name === "deaf",
       abandoned: false,
+      compact: flavor === "devin" && text.trim() === "/compact",
     };
     session.active = turn;
     void runPrompt(session, turn).catch(fatal);
@@ -781,6 +832,17 @@ async function runPrompt(session, turn) {
   let stopReason = "end_turn";
   try {
     await abortable(startup, signal);
+    if (turn.compact) {
+      await delay(0.05, signal);
+      signal.throwIfAborted();
+      if (session.active === turn) session.active = null;
+      emit({
+        jsonrpc: "2.0",
+        id: turn.id,
+        result: { stopReason: "end_turn" },
+      });
+      return;
+    }
     if (scenario.name === "slow-start" && scenario.explicit) {
       await delay(scenario.secs, signal);
     }
@@ -845,7 +907,7 @@ async function runPrompt(session, turn) {
   }
   const result =
     stopReason === "end_turn"
-      ? flavor === "deepseek"
+      ? flavor === "deepseek" || flavor === "devin"
         ? { stopReason }
         : { stopReason, usage: ACP_USAGE }
       : { stopReason };

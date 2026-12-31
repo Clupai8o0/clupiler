@@ -288,6 +288,29 @@ export function waitForAbort(signal) {
   });
 }
 
+function redactedLine(frame, line) {
+  const meta =
+    frame?.method === "authenticate" &&
+    frame.params &&
+    typeof frame.params === "object"
+      ? frame.params._meta
+      : undefined;
+  if (
+    !meta ||
+    typeof meta !== "object" ||
+    !Object.prototype.hasOwnProperty.call(meta, "api_key")
+  ) {
+    return line;
+  }
+  return JSON.stringify({
+    ...frame,
+    params: {
+      ...frame.params,
+      _meta: { ...meta, api_key: "[redacted]" },
+    },
+  });
+}
+
 export function createWire(handle) {
   function emit(frame) {
     const line = JSON.stringify(frame);
@@ -296,9 +319,16 @@ export function createWire(handle) {
   }
   const input = createInterface({ input: process.stdin });
   input.on("line", (line) => {
-    logLine("in", line);
+    let frame;
     try {
-      const frame = JSON.parse(line);
+      frame = JSON.parse(line);
+    } catch (error) {
+      logLine("in", line);
+      fatal(error);
+      return;
+    }
+    logLine("in", redactedLine(frame, line));
+    try {
       Promise.resolve(handle(frame)).catch(fatal);
     } catch (error) {
       fatal(error);

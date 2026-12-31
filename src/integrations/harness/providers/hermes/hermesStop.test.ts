@@ -7,7 +7,7 @@ import type { HarnessEvent, SendTurnInput } from "../../core/types";
 type Frame = { id?: number; method?: string; params?: Record<string, unknown> };
 const wire = vi.hoisted(() => ({
   sent: [] as { id?: number; method?: string; params?: Record<string, unknown> }[],
-  /** Spawns and kills in the order they happened, as "spawn:<id>" and "kill:<id>". */
+  /** In order: "spawn:<id>" when a spawn is asked for, "spawned:<id>" when it is up, "kill:<id>". */
   childOps: [] as string[],
   spawnGate: undefined as Promise<void> | undefined,
   /** A request left unanswered, so a test can act while the start-up waits on it. */
@@ -22,6 +22,7 @@ vi.mock("../../core/child", () => ({
   spawnChild: async (id: string) => {
     wire.childOps.push(`spawn:${id}`);
     await wire.spawnGate;
+    wire.childOps.push(`spawned:${id}`);
   },
   killChild: async (id: string) => {
     wire.childOps.push(`kill:${id}`);
@@ -149,10 +150,11 @@ describe("Hermes on the session runtime", () => {
       await waitFor(() => settled, "the stopped send to settle");
       await turn;
       expect(failed).toBeUndefined();
-      // Nothing more goes to a start that was stopped, and its child is killed after it was spawned.
+      // Nothing more goes to a start that was stopped, and its child is killed after it came up,
+      // not only while it was still being spawned.
       expect(wire.sent.slice(before).map((frame) => frame.method).filter(Boolean)).toEqual([]);
       expect(wire.childOps.lastIndexOf(`kill:${id}`)).toBeGreaterThan(
-        wire.childOps.lastIndexOf(`spawn:${id}`),
+        wire.childOps.lastIndexOf(`spawned:${id}`),
       );
 
       // The stop is spent: the next message starts as usual.

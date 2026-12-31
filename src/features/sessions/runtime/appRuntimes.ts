@@ -77,6 +77,7 @@ const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
   "fx",
   "hermes",
   "deepseek",
+  "devin",
 ]);
 
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {

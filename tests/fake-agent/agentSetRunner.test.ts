@@ -75,8 +75,8 @@ describe("agent set runner with a simulated child process", () => {
         return 0;
       });
       expect(result.ok).toBe(true);
-      expect(result.rows).toHaveLength(40);
-      expect(calls).toHaveLength(50);
+      expect(result.rows).toHaveLength(44);
+      expect(calls).toHaveLength(55);
       expect(JSON.parse(readFileSync(join(out, "summary.json"), "utf8")).rows[0].timings)
         .toEqual({ "stop-to-idle-1": 125 });
     } finally {

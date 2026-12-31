@@ -208,6 +208,27 @@
     "knownGaps": {}
   },
   {
+    "id": "devin",
+    "name": "Devin",
+    "vars": {
+      "label": "Fake Devin",
+      "hangText": "Waiting for interrupt.",
+      "stopBudgetMs": 2000,
+      "hungBudgetMs": 6000
+    },
+    "seed": {
+      "localStorage": {
+        "monocode.lastModel": "{\"harness\":\"devin\",\"model\":\"devin:fake-model\"}",
+        "monocode.providerBinaryPaths.v1": "{\"devin\":\"{{repo}}/tests/fake-agent/bin/devin\"}",
+        "monocode.modelCatalog.v1": "{\"devin\":{\"at\":0,\"models\":[{\"id\":\"devin:fake-model\",\"harness\":\"devin\",\"name\":\"Fake Devin\",\"nativeId\":\"fake-model\"}]}}"
+      }
+    },
+    "pick": [
+      { "do": "press", "key": "Meta+t" }
+    ],
+    "knownGaps": {}
+  },
+  {
     "id": "added",
     "name": "Paper",
     "vars": {

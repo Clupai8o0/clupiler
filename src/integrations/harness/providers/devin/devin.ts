@@ -127,7 +127,7 @@ export async function sendDevinTurn(input: SendTurnInput): Promise<void> {
     if (live.cancelled) return;
     await applyRuntimeMode(live, input.runtimeMode, live.planning);
     if (live.cancelled) return;
-    await prompt(live, devinPromptBlocks(input.text, input.attachments));
+    await prompt(live, devinPromptBlocks(input.text, input.attachments), input.onAccepted);
   });
 }
 
@@ -186,11 +186,11 @@ export function respondDevinApproval(
 }
 
 export async function cancelDevinTurn(sessionId: string): Promise<void> {
+  const startup = startups.get(sessionId);
+  if (startup) startup.cancelled = true;
   const live = liveByThread.get(sessionId);
   if (!live) {
     // An idle thread has nothing to cancel; a stale marker would drop the next prompt.
-    const startup = startups.get(sessionId);
-    if (startup) startup.cancelled = true;
     return;
   }
   live.cancelled = true;
@@ -210,6 +210,10 @@ export async function stopDevinSession(sessionId: string): Promise<void> {
     // Fails the in-flight initialize/authenticate/session request at once.
     startup.rpc?.close(new Error("Devin session stopped"));
   }
+  await teardownChild(sessionId);
+}
+
+async function teardownChild(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -346,20 +350,22 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live | null> {
     existing.planning = input.intent === "plan";
     return existing;
   }
-  if (existing) {
-    // Toggling Supervised restarts the child; session/load resumes the same
-    // conversation. Another directory is another conversation.
-    if (!sameCwd) resumeByThread.delete(input.sessionId);
-    await stopDevinSession(input.sessionId);
-  }
-
   const startup: Startup = { rpc: null, stopped: false, cancelled: false };
   startups.set(input.sessionId, startup);
   try {
+    if (existing) {
+      // Toggling Supervised restarts the child; session/load resumes the same
+      // conversation. Another directory is another conversation.
+      if (!sameCwd) resumeByThread.delete(input.sessionId);
+      await teardownChild(input.sessionId);
+      if (startup.stopped || startup.cancelled) return null;
+    }
     const live = await startLive(input, startup);
-    return startup.cancelled ? null : live;
+    return startup.cancelled || startup.stopped ? null : live;
   } catch (error) {
-    if (startup.stopped) return null;
+    // A start the user stopped or cancelled ends quietly, also when Devin
+    // went away by itself before the kill arrived.
+    if (startup.stopped || startup.cancelled) return null;
     throw error;
   } finally {
     if (startups.get(input.sessionId) === startup) startups.delete(input.sessionId);
@@ -399,10 +405,9 @@ async function startLive(input: HarnessSessionInput, startup: Startup): Promise<
     (line) => rpc.pushLine(line),
     (code) => {
       const live = liveRef.current;
-      if (live) {
-        live.cancelled = true;
-        resolveApprovals(live);
-      }
+      // Stop and cancel already set live.cancelled; any other exit is a crash
+      // and must reject the pending prompt instead of settling it quietly.
+      if (live) resolveApprovals(live);
       rpc.close(new Error("Devin exited"));
       if (liveByThread.get(input.sessionId) === live)
         liveByThread.delete(input.sessionId);
@@ -541,6 +546,8 @@ async function applyModelSelection(
     }
   }
   for (const [settingId, value] of Object.entries(input.modelSettings ?? {})) {
+    // Stopped between two settings: send no more of them.
+    if (live.cancelled) return;
     // Speed only picks a model variant; Devin has no fast config option.
     if (settingId === "fast") continue;
     if (settingId === "effort") {
@@ -606,14 +613,17 @@ async function applyRuntimeMode(
 async function prompt(
   live: Live,
   blocks: ReturnType<typeof devinPromptBlocks>,
+  onAccepted?: () => void,
 ): Promise<void> {
   if (blocks.length === 0) return;
   live.promptInFlight = true;
   try {
-    const result = await live.rpc.request(
+    const pending = live.rpc.request(
       "session/prompt",
       { sessionId: live.acpSessionId, prompt: blocks },
     );
+    if (!live.cancelled && !live.rpc.isClosed) onAccepted?.();
+    const result = await pending;
     const stopReason = asRecord(result)?.stopReason;
     if (live.cancelled || stopReason === "cancelled") return;
     if (stopReason != null && stopReason !== "end_turn") {
