@@ -39,11 +39,19 @@ struct SetupGuidePage: View {
     private var machines: [FeedMachine] {
         mustPair ? feed.machines : feed.machines.filter { !($0.link is LinkUnauthorized) }
     }
-    private var note: String? { MachineNote.notes(for: machines).first }
-    private var suggested: FeedProject? { feed.projects.first { !$0.offline } ?? feed.projects.first }
-    private var projectIndex: Int? { feed.projects.firstIndex { $0.id == projectID } }
+    private var projects: [FeedProject] {
+        feed.projects.filter { project in machines.contains { $0.id == project.machineId } }
+    }
+    /// The lines speak about the computer the sentence names.
+    private var named: [FeedMachine] {
+        let own = machines.filter { $0.id == project?.machineId }
+        return own.isEmpty ? machines : own
+    }
+    private var note: String? { MachineNote.notes(for: named).first }
+    private var suggested: FeedProject? { projects.first { !$0.offline } ?? projects.first }
+    private var projectIndex: Int? { projects.firstIndex { $0.id == projectID } }
     private var project: FeedProject? {
-        if let projectIndex { return feed.projects[projectIndex] }
+        if let projectIndex { return projects[projectIndex] }
         // A feed refresh must never silently retarget the draft on the wall.
         return projectID == nil || part == .project ? suggested : nil
     }
@@ -83,7 +91,7 @@ struct SetupGuidePage: View {
         switch part {
         case .computer: [computer]
         case .ring: ring
-        case .project: project == nil ? [folder] : feed.projects.map { SetupWord(name: $0.project.displayName) }
+        case .project: project == nil ? [folder] : projects.map { SetupWord(name: $0.project.displayName) }
         case .job: Self.jobs.map { SetupWord(name: $0, split: true) }
         case .wall: []
         }
@@ -92,7 +100,7 @@ struct SetupGuidePage: View {
     private var selection: Int {
         switch part {
         case .ring: quiet ? 1 : 0
-        case .project: project.flatMap { shown in feed.projects.firstIndex { $0.id == shown.id } } ?? 0
+        case .project: project.flatMap { shown in projects.firstIndex { $0.id == shown.id } } ?? 0
         case .job: job
         default: 0
         }
@@ -103,7 +111,7 @@ struct SetupGuidePage: View {
         switch part {
         case .ring: quiet = index == 1
         case .project:
-            if feed.projects.indices.contains(index) { projectID = feed.projects[index].id }
+            if projects.indices.contains(index) { projectID = projects[index].id }
         case .job: job = index
         default: break
         }
@@ -114,7 +122,7 @@ struct SetupGuidePage: View {
         case .computer:
             if state.pairingBusy { return "Connecting to your computer…" }
             if let note { return note }
-            if connected, !machines.contains(where: { $0.link is LinkOnline }) { return "Connecting to your computer…" }
+            if connected, !named.contains(where: { $0.link is LinkOnline }) { return "Connecting to your computer…" }
             return connected ? "Connected. This phone starts work there, shows it and lets you answer."
                 : "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
         case .ring:
@@ -138,7 +146,7 @@ struct SetupGuidePage: View {
         case .wall:
             if mustPair { return "Connect your computer first." }
             if project == nil { return "Open a project first." }
-            if offline { return "Your computer can't be reached right now. You can start once it is back." }
+            if named.allSatisfy({ $0.link is LinkOffline }) { return "Your computer can't be reached right now. You can start once it is back." }
             return words.contains { $0.fill < 1 }
                 ? "Nearly all set. Striped words can wait, and you can finish them in More."
                 : "All set. This is your whole setup. Press a word to change it."

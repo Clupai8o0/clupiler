@@ -6,6 +6,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
 import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -59,7 +61,7 @@ internal val posterFace: Typeface by lazy {
 private class Glyph(private val text: String, paint: Paint)
 {
     // Emoji are pictures without an outline, so a line with one is drawn as text.
-    private val path = if (text.any { it.isSurrogate() || it == '\uFE0F' }) {
+    private val path = if (text.any { it.isSurrogate() || it == '\uFE0F' || UCharacter.hasBinaryProperty(it.code, UProperty.EMOJI_PRESENTATION) }) {
         null
     } else {
         Path().apply { paint.getTextPath(text, 0, text.length, 0f, 0f, this) }.takeUnless { it.isEmpty }

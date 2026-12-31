@@ -103,12 +103,19 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
         machines.any { it.link == Link.Connecting && !it.outdated }
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     OnPaired(model) { form = null }
+    // The same computer let in again looks like the old pairing, but it answers.
+    val online = feed.machines.any { it.link == Link.Online }
+    LaunchedEffect(online) {
+        if (online) {
+            form = null
+        }
+    }
     var part by rememberSaveable { mutableStateOf(Computer) }
     var far by rememberSaveable { mutableStateOf(Computer) }
     var quiet by rememberSaveable { mutableStateOf(false) }
     var projectId by rememberSaveable { mutableStateOf<String?>(null) }
     var job by rememberSaveable { mutableIntStateOf(0) }
-    val projects = feed.projects
+    val projects = feed.projects.filter { project -> machines.any { it.id == project.machineId } }
     // A project that goes away must never be swapped for another one behind the first message.
     val project = projects.find { it.id == projectId } ?: if (projectId == null || part == Project) {
         projects.firstOrNull { !it.offline } ?: projects.firstOrNull()
@@ -122,7 +129,9 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
         }
     }
     val machine = project?.machine ?: machines.firstOrNull()?.name
-    val note = machineNotes(machines).firstOrNull()
+    // The lines speak about the computer the sentence names.
+    val named = machines.filter { it.id == project?.machineId }.ifEmpty { machines }
+    val note = machineNotes(named).firstOrNull()
     val words = listOf(
         Word(Computer, listOf(machine ?: "my computer"), fill = if (mustPair) .36f else 1f),
         Word(Ring, listOf("Ring me", "Stay quiet"), if (quiet) 1 else 0, if (state.enabled != quiet) 1f else .36f),
@@ -140,7 +149,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
         Computer -> when {
             busy -> "Connecting to your computer…"
             note != null -> note
-            connected && machines.none { it.link == Link.Online } -> "Connecting to your computer…"
+            connected && named.none { it.link == Link.Online } -> "Connecting to your computer…"
             connected -> "Connected. This phone starts work there, shows it and lets you answer."
             else -> "Clupiler runs the coding agents on your computer. There, open Settings, Devices, Connect a phone, and " +
                 "scan the code. No Clupiler there yet? Get it at clupiler.clupai.com."
@@ -167,7 +176,7 @@ internal fun SetupSentence(ui: PhoneUi, guide: SetupGuide, modifier: Modifier, c
         Job -> jobLines[job]
         Wall -> when {
             reason != null -> reason
-            offline -> "Your computer can't be reached right now. You can start once it is back."
+            named.all { it.link is Link.Offline } -> "Your computer can't be reached right now. You can start once it is back."
             words.any { it.fill < 1f } -> "Nearly all set. Striped words can wait, and you can finish them in More."
             else -> "All set. This is your whole setup. Press a word to change it."
         }
