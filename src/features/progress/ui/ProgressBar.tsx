@@ -45,9 +45,11 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
   const text = summary(view, { now, running, needsInput });
   const tone = text.amber ? "text-amber-400" : "text-content";
 
+  const canJump = (target: GoalView) => !!onJump && !!target.blockId && target.state !== "next";
+
   function jump(target: GoalView)
   {
-    if (target.blockId && target.state !== "next") {
+    if (target.blockId && canJump(target)) {
       onJump?.(target.blockId);
     }
   }
@@ -61,7 +63,8 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
             type="button"
             data-goal={one.number}
             data-goal-state={one.state}
-            aria-label={`Goal ${one.number} of ${view.goals.length}: ${one.text}. ${detail(one, { now, needsInput, running })}`}
+            aria-label={`Goal ${one.number} of ${view.goals.length}: ${one.text}. ${detail(one, { now, needsInput, running }, roughTime)}`}
+            aria-disabled={!canJump(one)}
             onPointerEnter={(event) => setShown({ number: one.number, anchor: event.currentTarget })}
             onFocus={(event) => {
               if (event.currentTarget.matches(":focus-visible")) {
@@ -72,7 +75,7 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
             onClick={() => jump(one)}
             style={{ flexGrow: Math.max(1, one.lengthMs), flexBasis: 0 }}
             className={`group/goal relative flex h-[18px] min-w-[9px] items-center outline-none ${
-              one.state === "next" || !one.blockId || !onJump ? "cursor-default" : "cursor-pointer"
+              canJump(one) ? "cursor-pointer" : "cursor-default"
             }`}
           >
             <span className="relative h-1 w-full overflow-hidden rounded-[2px] bg-content/18 transition-[height] duration-150 group-hover/bar:h-[5px] group-hover/goal:h-[9px]! group-hover/goal:rounded-[3px] group-focus-visible/goal:h-[9px]! motion-reduce:transition-none">
@@ -111,7 +114,7 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
           <span data-progress-title className="truncate">{text.title}</span>
           <ChevronRight className="size-3 shrink-0" strokeWidth={1.75} />
         </button>
-        <span data-progress-finish className={`ml-auto shrink-0 pl-2 tabular-nums ${text.amber ? tone : ""}`}>
+        <span data-progress-finish className={`ml-auto shrink-0 pl-2 tabular-nums @max-[300px]/progress:hidden ${text.amber ? tone : ""}`}>
           {text.finish}
         </span>
         {onDismiss && !running && !needsInput ? (
@@ -139,7 +142,7 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
           <GoalCard
             goal={goal}
             detail={detail(goal, { now, needsInput, running })}
-            canJump={!!onJump && !!goal.blockId && goal.state !== "next"}
+            canJump={canJump(goal)}
           />
         </Popover>
       ) : null}
@@ -228,7 +231,8 @@ function took(goal: GoalView): string
 
 type Moment = { now: number; running: boolean; needsInput: boolean };
 
-function detail(goal: GoalView, { now, running, needsInput }: Moment): string
+/** `clock` words the running time: a spoken label must not change every second. */
+function detail(goal: GoalView, { now, running, needsInput }: Moment, clock = clockTime): string
 {
   const planned = `planned ${roughTime(goal.estMs)}`;
   if (goal.state === "done") {
@@ -236,8 +240,8 @@ function detail(goal: GoalView, { now, running, needsInput }: Moment): string
   }
   if (goal.state === "current") {
     return running && !needsInput
-      ? `${clockTime(goal.spentMs)} so far, ${planned}`
-      : `Paused at ${clockTime(goal.spentMs)}, ${planned}`;
+      ? `${clock(goal.spentMs)} so far, ${planned}`
+      : `Paused at ${clock(goal.spentMs)}, ${planned}`;
   }
   // Nobody knows when a paused task carries on, so it gives no time of day.
   return running && !needsInput

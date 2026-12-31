@@ -3,6 +3,8 @@ import type { ProgressGoal, ProgressOp, SessionProgress } from "./types";
 
 /** Limits shared with `sanitizeProgressOp` and `restoreProgress`. */
 const MAX_GOALS = 12;
+/** Goals on one bar, finished ones included: more pieces than this do not fit. */
+const MAX_BAR_GOALS = 24;
 const MIN_SET_GOALS = 2;
 const MIN_MINUTES = 0.5;
 const MAX_MINUTES = 600;
@@ -135,6 +137,10 @@ export function progressOpProblem(
     }
     if (op.goals.length > MAX_GOALS) {
       return `update needs 1 to ${MAX_GOALS} goals in "goals".`;
+    }
+    const kept = isFinished(progress) ? progress.goals.length : progress.current;
+    if (kept + op.goals.length > MAX_BAR_GOALS) {
+      return `One list holds up to ${MAX_BAR_GOALS} goals and ${kept} are finished; call progress with {"action":"set","goals":[...]} to start a new list.`;
     }
     return undefined;
   }
@@ -399,4 +405,27 @@ export function savedProgress(
   );
   const { since: _since, ...rest } = progress;
   return { ...rest, goals };
+}
+
+/** After an edited message cut the chat: no goals from the cut part, no jumps into it. */
+export function progressAfterCut(
+  progress: SessionProgress | undefined,
+  blocks: readonly { id: string }[],
+): SessionProgress | undefined
+{
+  if (!progress) {
+    return undefined;
+  }
+  const ids = new Set(blocks.map((block) => block.id));
+  const isCut = (goal: ProgressGoal) => goal.blockId !== undefined && !ids.has(goal.blockId);
+  if (!progress.goals.some(isCut)) {
+    return progress;
+  }
+  if (isCut(progress.goals[0])) {
+    return undefined;
+  }
+  return {
+    ...progress,
+    goals: progress.goals.map((goal) => (isCut(goal) ? { ...goal, blockId: undefined } : goal)),
+  };
 }

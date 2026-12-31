@@ -80,7 +80,7 @@ export function progressView(progress: SessionProgress, now: number): ProgressVi
 /** A finished bar stays until the user writes again; an unfinished one stays. */
 export function progressVisible(
   progress: SessionProgress | undefined,
-  blocks: readonly Pick<Block, "role" | "startedAt" | "sentAt">[],
+  blocks: readonly Pick<Block, "role" | "startedAt" | "sentAt" | "internal">[],
 ): progress is SessionProgress
 {
   if (!progress?.goals.length) {
@@ -91,9 +91,9 @@ export function progressVisible(
     return true;
   }
   for (let i = blocks.length - 1; i >= 0; i--) {
-    const { role, startedAt, sentAt } = blocks[i];
+    const { role, startedAt, sentAt, internal } = blocks[i];
     const at = startedAt ?? sentAt;
-    if (role === "user" && at !== undefined) {
+    if (role === "user" && !internal && at !== undefined) {
       return at <= endedAt;
     }
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyProgressOp,
   goalSpentMs,
+  progressAfterCut,
   progressOpProblem,
   restoreProgress,
   runProgressClock,
@@ -526,5 +527,41 @@ describe("savedProgress and restoreProgress", () => {
       goals: [{ text: "A", estMs: 60_000, spentMs: 0 }],
       current: 0,
     });
+  });
+});
+
+describe("one bar's size", () => {
+  const goals = (count: number) => Array.from({ length: count }, () => ({ text: "A", estMs: 60_000 }));
+
+  it("asks for a new list once finished goals fill the bar", () => {
+    const full = { goals: goals(20).map((goal) => ({ ...goal, spentMs: 0 })), current: 20, endedAt: 1 };
+    expect(progressOpProblem(full, { action: "update", goals: goals(4) })).toBeUndefined();
+    expect(progressOpProblem(full, { action: "update", goals: goals(5) })).toMatch(/"action":"set"/);
+    const { endedAt: _endedAt, ...half } = { ...full, current: 13 };
+    expect(progressOpProblem(half, { action: "update", goals: goals(11) })).toBeUndefined();
+    expect(progressOpProblem(half, { action: "update", goals: goals(12) })).toMatch(/13 are finished/);
+  });
+});
+
+describe("progressAfterCut", () => {
+  const progress = {
+    goals: [
+      { text: "A", estMs: 1, spentMs: 5, blockId: "a" },
+      { text: "B", estMs: 1, spentMs: 0, blockId: "b" },
+      { text: "C", estMs: 1, spentMs: 0 },
+    ],
+    current: 1,
+  };
+
+  it("leaves goals alone when their messages are still there", () => {
+    expect(progressAfterCut(progress, [{ id: "a" }, { id: "b" }])).toBe(progress);
+    expect(progressAfterCut(undefined, [])).toBeUndefined();
+  });
+
+  it("drops jumps into the cut part, and a list made there", () => {
+    const cut = progressAfterCut(progress, [{ id: "a" }])!;
+    expect(cut.goals.map((goal) => goal.blockId)).toEqual(["a", undefined, undefined]);
+    expect(cut.current).toBe(1);
+    expect(progressAfterCut(progress, [{ id: "b" }])).toBeUndefined();
   });
 });

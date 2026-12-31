@@ -1,3 +1,4 @@
+import { savedProgress } from "../../progress/model/progress";
 import type { Session } from "../model/session";
 import { liveModelRuns } from "../model/modelRuns";
 
@@ -129,6 +130,10 @@ export function rememberLoadedSession(
   // The runtime and window own live work. A released transcript can outlast both.
   if (session.modelRuns || session.jobs) {
     session = { ...session, modelRuns: undefined, jobs: undefined };
+  }
+  // Nothing pauses the goals clock of a chat that is not loaded.
+  if (session.progress?.since !== undefined) {
+    session = { ...session, progress: savedProgress(session.progress, Date.now()) };
   }
   const sessionBytes = estimateSessionCacheBytes(session);
   if (limit <= 0 || sessionBytes > maxBytes) return;

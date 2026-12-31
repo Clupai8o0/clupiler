@@ -239,3 +239,17 @@ describe("editLastTurn", () => {
     expect(canEditLastTurn({ ...chat([]), harness: "claude" })).toBe(false);
   });
 });
+
+it("takes goals made in the edited turn away with it", () => {
+  const session = {
+    ...chat([
+      { id: "u1", role: "user", text: "first" },
+      { id: "a1", role: "assistant", text: "ok" },
+      { id: "u2", role: "user", text: "second" },
+    ]),
+    progress: { goals: [{ text: "Build", estMs: 60_000, spentMs: 0, blockId: "u2" }], current: 0 },
+  };
+  expect(replaceEditedResend(session).progress).toBeUndefined();
+  session.progress.goals[0].blockId = "a1";
+  expect(replaceEditedResend(session).progress).toBe(session.progress);
+});

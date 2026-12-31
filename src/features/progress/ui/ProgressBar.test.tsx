@@ -66,7 +66,7 @@ describe("ProgressBar", () => {
     expect(text("[data-progress-now]")).toBe("6:00");
     expect(text("[data-progress-title]")).toBe("Build it");
     expect(text("[data-progress-finish]")).toBe(`Done about ${timeOfDay(NOW + 13 * MIN)}`);
-    expect(goal(2).getAttribute("aria-label")).toContain("Goal 2 of 3: Build it. 2:00 so far, planned 10 min");
+    expect(goal(2).getAttribute("aria-label")).toContain("Goal 2 of 3: Build it. 2 min so far, planned 10 min");
   });
 
   it("ticks while the clock runs and stands still when paused", () => {

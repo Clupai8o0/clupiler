@@ -78,6 +78,11 @@ describe("progressVisible", () => {
     expect(progressVisible(progress(), [user(NOW + MIN)])).toBe(true);
   });
 
+  it("stays when only the app wrote after the end", () => {
+    expect(progressVisible(done, [{ ...user(NOW + MIN), internal: true }])).toBe(true);
+    expect(progressVisible(done, [user(NOW + MIN)])).toBe(false);
+  });
+
   it("drops a finished bar once the user writes again", () => {
     expect(progressVisible(done, [user(NOW - MIN), { role: "assistant" }])).toBe(true);
     expect(progressVisible(done, [user(NOW - MIN), user(NOW + 1)])).toBe(false);

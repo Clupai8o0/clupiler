@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { newSession } from "../model/session";
 import {
   WindowModelRuns,
@@ -130,4 +130,21 @@ describe("rememberLoadedSession", () => {
     rememberLoadedSession(cache, oversized, 12, 100);
     expect(cache.size).toBe(0);
   });
+});
+
+it("stops the goals clock of a chat that is put away", () => {
+  vi.useFakeTimers({ now: 60_000 });
+  try {
+    const session = chat("goals");
+    session.progress = { goals: [{ text: "Build", estMs: 60_000, spentMs: 5_000 }], current: 0, since: 50_000 };
+    const cache = new Map();
+    rememberLoadedSession(cache, session);
+    vi.setSystemTime(10_000_000);
+    expect(cache.get("goals").progress).toEqual({
+      goals: [{ text: "Build", estMs: 60_000, spentMs: 15_000 }],
+      current: 0,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });
