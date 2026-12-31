@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SessionPane, type SessionPaneProps } from "./SessionPane";
@@ -10,7 +10,10 @@ const probes = vi.hoisted(() => ({
   transcript: vi.fn(),
   runs: [],
 }));
-vi.mock("./Composer", () => ({ Composer: () => createElement("textarea") }));
+vi.mock("./Composer", () => ({
+  Composer: ({ children }: { children?: ReactNode }) =>
+    createElement("div", null, children, createElement("textarea")),
+}));
 vi.mock("../../projectHome/ui/ProjectHomeSections", () => ({ ProjectHomeSections: () => null }));
 vi.mock("../../terminal/ui/TerminalGridBackground", () => ({ TerminalGridBackground: () => null }));
 vi.mock("../../projectHome/ui/ReadyCard", () => ({
@@ -170,4 +173,18 @@ it("keeps the docked split input and Ready card when focus changes", () => {
   render(pane);
   expect(container.querySelector("textarea")).toBe(input);
   expect(container.querySelector("[data-test-ready-card]")).not.toBeNull();
+});
+
+it.each(["split", "chat"])("shows the goals between the running jobs and the input (%s)", (id) => {
+  const pane = props();
+  pane.session = {
+    ...pane.session,
+    id,
+    jobs: [{ id: "job", kind: "agent", description: "Map the code", startedAt: Date.now() }],
+    progress: { goals: [{ text: "Plan", estMs: 300_000, spentMs: 0 }], current: 0 },
+  };
+  render(pane);
+  const order = [...container.querySelectorAll("[data-jobs-strip], [data-progress-bar], textarea")]
+    .map((el) => el.hasAttribute("data-jobs-strip") ? "jobs" : el.tagName === "TEXTAREA" ? "input" : "goals");
+  expect(order).toEqual(["jobs", "goals", "input"]);
 });
