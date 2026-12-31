@@ -70,6 +70,7 @@ import {
   restoreHabitDelegation,
 } from "../model/session";
 import { steeringMessage } from "../model/steeringMark";
+import { viewsChat } from "../owner/chatOwnership";
 import { pausedForRowErrors, UNCONFIRMED } from "../model/messageQueue";
 
 import { restoreOrchestrationProposal } from "../../orchestration/model/orchestrationPlan";
@@ -638,7 +639,10 @@ export async function upsertSession(
 ): Promise<SessionSummary | null> {
   if (
     !canPersistSession(session, options.allowEmptyMono) ||
-    deletedSessionIds.has(session.id)
+    deletedSessionIds.has(session.id) ||
+    // The window that runs the chat saves it. This one only shows it, and
+    // its copy is older than what that window has.
+    viewsChat(session.id)
   ) {
     return null;
   }

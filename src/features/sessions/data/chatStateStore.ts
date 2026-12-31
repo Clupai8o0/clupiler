@@ -1,6 +1,7 @@
 import { report } from "../../../platform/errors/report";
 import type { Attachment, QueuedMessage } from "../model/session";
 import type { PersistedRuntime } from "../runtime/runtimeTypes";
+import { viewsChat } from "../owner/chatOwnership";
 
 export const DRAFT_SAVE_MS = 300;
 /** A write that failed is tried again after this long, then after twice as long each time. */
@@ -604,12 +605,15 @@ export function savedRuntime(sessionId: string): PersistedRuntime | undefined {
 }
 
 export function saveRuntime(state: PersistedRuntime): void {
+  // Saved state belongs to the window that runs the chat.
+  if (viewsChat(state.sessionId)) return;
   changed(runtimeTable, state.sessionId);
   runtimeMemory.set(state.sessionId, stripForMemory(state));
   request(runtimeTable, state.sessionId, state);
 }
 
 export function forgetRuntime(sessionId: string): void {
+  if (viewsChat(sessionId)) return;
   changed(runtimeTable, sessionId);
   runtimeMemory.delete(sessionId);
   dropOldCopy(sessionId);
@@ -617,10 +621,15 @@ export function forgetRuntime(sessionId: string): void {
 }
 
 export function savedDraft(key: string): SavedDraft | undefined {
+  // What is typed into a chat another window runs stays in this window: the
+  // saved text is that window's, and two windows writing it would each undo
+  // the other.
+  if (viewsChat(key)) return undefined;
   return draftMemory.get(key);
 }
 
 export function saveDraft(key: string, draft: SavedDraft): void {
+  if (viewsChat(key)) return;
   const normalised: SavedDraft = {
     text: draft.text,
     attachments: stripCopyFromPath(draft.attachments),
@@ -635,6 +644,7 @@ export function saveDraft(key: string, draft: SavedDraft): void {
 }
 
 export function forgetDraft(key: string): void {
+  if (viewsChat(key)) return;
   changed(draftTable, key);
   draftMemory.delete(key);
   request(draftTable, key, undefined);

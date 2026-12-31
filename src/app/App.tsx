@@ -855,6 +855,10 @@ import {
 } from "../features/sessions/model/usageLimitResume";
 import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
 import { refreshSavedChatState } from "../features/sessions/data/chatStateStore";
+import { viewsChat } from "../features/sessions/owner/chatOwnership";
+import { claimOpenChats } from "../features/sessions/owner/chatOwnershipTauri";
+import { useChatOwnership } from "../features/sessions/owner/useChatOwnership";
+import { viewerShell } from "../features/sessions/owner/viewedChat";
 import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
@@ -1392,8 +1396,14 @@ function runtimeEligible(session: Session): boolean {
   return (
     !runtimeOutgoing(session) &&
     !isPreparingHandoff(session) &&
-    usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
+    usesSessionRuntime(session, runsElsewhere(session))
   );
+}
+
+/** Whether something else runs this chat: a remote engine, or another window
+ * of this app. This window then only passes on what is done here. */
+function runsElsewhere(session: Session): boolean {
+  return !!remoteProjectFor(session.cwd) || viewsChat(session.id);
 }
 
 /** The chat's runtime, unless the chat has moved to a provider without one. */
@@ -1409,7 +1419,7 @@ function chatRuntime(sessionId: string, session: Session | undefined) {
 function takesSendOn(session: Session): boolean {
   return (
     !orchestrator.submissionError(session.id) &&
-    !remoteProjectFor(session.cwd) &&
+    !runsElsewhere(session) &&
     // Stop was pressed as the turn finished by itself: the stop wins.
     chatRuntime(session.id, session)?.snapshot().phase !== "stopping"
   );
@@ -3967,7 +3977,7 @@ function Workspace({
       );
       if (!current || current.harness !== provider) return;
       // The engine picks the account of a chat it runs.
-      if (remoteProjectFor(current.cwd)) return;
+      if (runsElsewhere(current)) return;
 
       // A limited session continues in place under the selected account.
       if (current.usageLimit && (!current.busy || limitHoldsTurn(current))) {
@@ -6033,19 +6043,26 @@ function Workspace({
       );
       if (open) return open;
 
-      try {
-        await restoreTidyFolder(sessionId, invalidateLoadedSession);
-      } catch (error) {
-        // Keep the saved transcript accessible with the working copy picker.
-        invalidateLoadedSession(sessionId);
-        void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
+      // Another window may already run this chat. This one then only shows
+      // it: the folder, the agent and what is saved stay that window's.
+      const viewed = (
+        await claimOpenChats([sessionId]).catch(() => new Set<string>())
+      ).has(sessionId);
+      if (!viewed) {
+        try {
+          await restoreTidyFolder(sessionId, invalidateLoadedSession);
+        } catch (error) {
+          // Keep the saved transcript accessible with the working copy picker.
+          invalidateLoadedSession(sessionId);
+          void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
+        }
       }
       openingSessionIds.current.add(sessionId);
       // Another window may have sent this chat's queue or changed its typed
       // text since this one started, so both are read again beside the chat.
       const [loaded] = await Promise.all([
         loadStoredSession(sessionId),
-        refreshSavedChatState(sessionId),
+        viewed ? undefined : refreshSavedChatState(sessionId),
       ]);
       if (!loaded || removingSessionIds.current.has(sessionId)) {
         openingSessionIds.current.delete(sessionId);
@@ -6059,10 +6076,13 @@ function Workspace({
       if (appeared) return appeared;
       // An existing runtime keeps its watcher while the pane is detached.
       const jobs = chatRuntime(sessionId, loaded)?.snapshot().jobs;
-      const restored = windowRuns.restore(
-        jobs?.length ? { ...loaded, jobs: [...jobs] } : loaded,
-      );
+      const restored = viewed
+        ? viewerShell(loaded)
+        : windowRuns.restore(
+            jobs?.length ? { ...loaded, jobs: [...jobs] } : loaded,
+          );
       if (
+        !viewed &&
         !restored.worktreeRemoved &&
         restored.providerSessionId &&
         isLiveHarness(restored.harness)
@@ -6084,6 +6104,7 @@ function Workspace({
         // Provider log reads (old shell labels, subagent trails, interjections)
         // must not sit between the hotkey and the saved conversation. Apply
         // them later only if this transcript has not advanced in the meantime.
+        if (viewed) return restored;
         void repairSession(restored, { persist: false })
           .then((repaired) => {
             if (repaired.blocks === restored.blocks) return;
@@ -8608,7 +8629,7 @@ function Workspace({
    * change also covers the turn in progress. No process: nothing to do. */
   const applyLiveSettings = useCallback(
     (session: Session) => {
-      if (session.harness !== "claude" || remoteProjectFor(session.cwd)) return;
+      if (session.harness !== "claude" || runsElsewhere(session)) return;
       const providerAccountId =
         session.providerAccountId ??
         selectedProviderAccountId(session.harness, session.cwd);
@@ -8762,7 +8783,7 @@ function Workspace({
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      if (current && remoteProjectFor(current.cwd))
+      if (current && runsElsewhere(current))
         return !!remoteSessionActions(sessionId)?.saveDraft(text, attachments);
       if (
         !current ||
@@ -8882,7 +8903,7 @@ function Workspace({
       const remote = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      if (remote && remoteProjectFor(remote.cwd))
+      if (remote && runsElsewhere(remote))
         return !!remoteSessionActions(sessionId)?.submit(
           text,
           attachments,
@@ -11745,7 +11766,7 @@ options?.monoBubble;
           return { sessionId: live.id };
         }
         // A remote session answers through its open tab; without one it would be dropped.
-        if (remoteProjectFor(live.cwd) && !remoteSessionActions(live.id))
+        if (runsElsewhere(live) && !remoteSessionActions(live.id))
           throw new Error("Open this session on the desktop to answer it");
         const reply = mobileQuestionReply(params.reply, question);
         if (!reply) throw new Error("Choose an answer or skip the question");
@@ -11865,7 +11886,7 @@ options?.monoBubble;
     (sessionId: string, blockId: string, text: string) => {
       setSessions((prev) =>
         prev.map((session) => {
-          if (remoteProjectFor(session.cwd)) return session;
+          if (runsElsewhere(session)) return session;
           if (session.id !== sessionId || session.busy) return session;
           return {
             ...session,
@@ -11903,7 +11924,7 @@ options?.monoBubble;
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
-      if (session && remoteProjectFor(session.cwd)) {
+      if (session && runsElsewhere(session)) {
         buildRemotePlan(sessionId, blockId, target);
         return;
       }
@@ -11945,7 +11966,7 @@ options?.monoBubble;
       if (!session.queuedMessages?.length || session.sendingQueuedMessageId) continue;
       // The session's runtime sends its own queue, and so does the host of a
       // chat it runs: sending here as well would run the message twice.
-      if (chatRuntime(session.id, session) || isRemoteProjectPath(session.cwd)) continue;
+      if (chatRuntime(session.id, session) || isRemoteProjectPath(session.cwd) || viewsChat(session.id)) continue;
       // A chat cut off by a quit picks its turn up first (auto-continue
       // below); its follow-ups go after that.
       if (
@@ -13721,7 +13742,11 @@ options?.monoBubble;
 
   const autoContinueKey = sessions
     .filter(
-      (session) => canAutoContinue(session) && isLiveHarness(session.harness),
+      (session) =>
+        canAutoContinue(session) &&
+        isLiveHarness(session.harness) &&
+        // The window that runs the chat picks its turn up.
+        !viewsChat(session.id),
     )
     .map((session) => session.id)
     .join("\n");
@@ -13737,7 +13762,8 @@ options?.monoBubble;
         if (
           !session ||
           !canAutoContinue(session) ||
-          !isLiveHarness(session.harness)
+          !isLiveHarness(session.harness) ||
+          viewsChat(session.id)
         ) {
           continue;
         }
@@ -13875,7 +13901,7 @@ options?.monoBubble;
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      if (current && remoteProjectFor(current.cwd))
+      if (current && runsElsewhere(current))
         return remoteSessionActions(sessionId)?.compact() ?? false;
       if (!current || current.busy || current.worktreeRemoved) return false;
       if (!canCompactHarnessContext(current.harness)) {
@@ -14034,7 +14060,7 @@ options?.monoBubble;
       moveHolds.current.delete(sessionId);
       if (!stoppingToMove.current) movingChats.current.delete(sessionId);
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
-      if (remote && remoteProjectFor(remote.cwd)) {
+      if (remote && runsElsewhere(remote)) {
         remoteSessionActions(sessionId)?.stop();
         return;
       }
@@ -14335,7 +14361,7 @@ options?.monoBubble;
           return;
         }
       }
-      if (remoteProjectFor(session.cwd)) {
+      if (runsElsewhere(session)) {
         remoteSessionActions(sessionId)?.approve(requestId, decision);
         return;
       }
@@ -14354,7 +14380,7 @@ options?.monoBubble;
     (sessionId: string, requestId: number, reply: UserQuestionReply) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session || session.worktreeRemoved) return;
-      if (remoteProjectFor(session.cwd)) {
+      if (runsElsewhere(session)) {
         remoteSessionActions(sessionId)?.answer(requestId, reply);
         return;
       }
@@ -14374,6 +14400,8 @@ options?.monoBubble;
   useEffect(() => {
     for (const session of sessions) {
       if (runtimeRestoreChecked.current.has(session.id)) continue;
+      // Another window's chat is looked at when it becomes this window's.
+      if (viewsChat(session.id)) continue;
       runtimeRestoreChecked.current.add(session.id);
       if (
         runtimeFor(session.id) ||
@@ -14915,7 +14943,7 @@ options?.monoBubble;
   const onQuestionInteraction = useCallback(
     (sessionId: string, requestId: number) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
-      if (session && remoteProjectFor(session.cwd)) return;
+      if (session && runsElsewhere(session)) return;
       if (session && !session.worktreeRemoved)
         keepHarnessQuestionOpen(session.harness, sessionId, requestId);
     },
@@ -18121,6 +18149,46 @@ options?.monoBubble;
     onNewTerminal: onNewTerminalInSession,
     onAddToTerminal,
   };
+
+  // One window runs each chat. Another window that has it open shows it and
+  // passes its buttons here; when this window lets a chat go, that one takes
+  // it over by reading it again, as if it had just been opened.
+  useChatOwnership(sessions, sessionState, {
+    handlers: sessionPaneProps,
+    update: (change) => updateSessionState(sessionsRef, setSessions, change),
+    adopt: async (chatId) => {
+      if (!sessionsRef.current.some((session) => session.id === chatId)) return;
+      await restoreTidyFolder(chatId, invalidateLoadedSession).catch(() =>
+        invalidateLoadedSession(chatId),
+      );
+      invalidateLoadedSession(chatId);
+      const [loaded] = await Promise.all([
+        loadStoredSession(chatId),
+        refreshSavedChatState(chatId),
+      ]);
+      if (!loaded || viewsChat(chatId)) return;
+      const restored = windowRuns.restore(loaded);
+      if (
+        !restored.worktreeRemoved &&
+        restored.providerSessionId &&
+        isLiveHarness(restored.harness)
+      ) {
+        bindHarnessSession(
+          restored.harness,
+          restored.id,
+          restored.providerSessionId,
+          sessionWorkCwd(restored),
+          restored.providerAccountId,
+          restored.blocks,
+        );
+      }
+      lastPersisted.current.set(restored.id, persistFingerprint(restored));
+      runtimeRestoreChecked.current.delete(chatId);
+      updateSessionState(sessionsRef, setSessions, (open) =>
+        open.map((session) => (session.id === chatId ? restored : session)),
+      );
+    },
+  });
 
   // Renames, mascot picks and new projects show up on the rail.
   const monoViewMono = monoViewId ? monoForSession(monoViewId) : undefined;

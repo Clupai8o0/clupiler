@@ -159,6 +159,7 @@ import {
 import type { SessionFolderTarget } from "../model/sessionFolders";
 import { markLinkedSessionUpdateSeen } from "../../inbox/model/linkedSessionSeen";
 import { RemoteSession } from "../../connections/ui/RemoteSession";
+import { useViewsChat, ViewedChat } from "../owner/ViewedChatPane";
 import { isRemoteProjectPath } from "../../projects/model/recents";
 import type { HostSession } from "../../connections/model/protocol";
 
@@ -367,6 +368,16 @@ type Props = SessionPaneProps & {
 export const SessionPane = memo(function SessionPane(input: SessionPaneProps) {
   const session = useSessionSnapshot(input.session, input.visible);
   const props = session === input.session ? input : { ...input, session };
+  const viewed = useViewsChat(props.session.id);
+  // A chat another window runs renders this same pane too, backed by that
+  // window: it shows what the owner sends and passes its buttons there.
+  if (viewed)
+    return (
+      <ViewedChat
+        shell={props.session}
+        render={(owner) => <LocalSessionPane {...props} {...owner} />}
+      />
+    );
   // Sessions in a project on another machine render this same pane, backed by
   // the host instead of this computer's session runtime.
   if (isRemoteProjectPath(props.session.cwd))

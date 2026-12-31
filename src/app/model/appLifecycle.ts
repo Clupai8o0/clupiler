@@ -27,6 +27,9 @@ import {
 import { canReplaceSessionTitle, sessionWorkCwd, type Session } from "../../features/sessions/model/session";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import { flushChatState } from "../../features/sessions/data/chatStateStore";
+import { viewsChat } from "../../features/sessions/owner/chatOwnership";
+import { claimOpenChats } from "../../features/sessions/owner/chatOwnershipTauri";
+import { viewerShell } from "../../features/sessions/owner/viewedChat";
 import {
   flushSessionWrites,
   getSession,
@@ -376,7 +379,6 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
     loadWorkspaceSnapshot().catch(() => null),
     listInFlightSessions().catch(() => []),
   ]);
-  const interrupted = new Set(refs.map((ref) => ref.sessionId));
   const snapshot = parseWorkspaceSnapshot(snapshotRaw);
 
   const ids = new Set<string>();
@@ -388,11 +390,19 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   }
   for (const ref of refs) ids.add(ref.sessionId);
 
+  // Another window may already run some of these chats. This one then only
+  // shows them: their turns were not cut off, and nothing here repairs,
+  // saves or continues them. Asked before anything is read, so a read
+  // cannot write a repair over the other window's chat.
+  const viewed = await claimOpenChats([...ids]).catch(() => new Set<string>());
+  const ownRefs = refs.filter((ref) => !viewed.has(ref.sessionId));
+  const interrupted = new Set(ownRefs.map((ref) => ref.sessionId));
+
   const loaded = new Map<string, Session>();
   await Promise.all(
     [...ids].map(async (id) => {
       const record = await getSession(id).catch(() => null);
-      if (record) loaded.set(id, record);
+      if (record) loaded.set(id, viewed.has(id) ? viewerShell(record) : record);
     }),
   );
 
@@ -416,9 +426,9 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
       canReplaceSessionTitle(session.title, session.harness, "")
     ) workspace = null;
   }
-  if (!workspace && refs.length > 0) {
+  if (!workspace && ownRefs.length > 0) {
     const sessions: Session[] = [];
-    for (const ref of refs) {
+    for (const ref of ownRefs) {
       const record = loaded.get(ref.sessionId);
       if (!record) continue;
       sessions.push(markTurnInterrupted(record));
@@ -446,7 +456,9 @@ export function bindResumedSessions(sessions: Session[]): void {
     if (
       session.worktreeRemoved ||
       !session.providerSessionId ||
-      !isLiveHarness(session.harness)
+      !isLiveHarness(session.harness) ||
+      // The window that runs the chat holds its agent.
+      viewsChat(session.id)
     )
       continue;
     bindHarnessSession(

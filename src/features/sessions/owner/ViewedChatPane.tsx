@@ -1,0 +1,185 @@
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { registerRemoteSessionActions } from "../../connections/model/remoteSessionActions";
+import type { Session } from "../model/session";
+import type { SessionPaneProps } from "../ui/SessionPane";
+import {
+  chatOwnershipVersion,
+  subscribeChatOwnership,
+  subscribeViewedChat,
+  viewedChatState,
+  viewsChat,
+} from "./chatOwnership";
+import { relayToOwner, type RelayedHandler } from "./viewedChat";
+
+export type ViewedChatOverrides = Partial<SessionPaneProps>;
+
+/** Whether another window runs this chat. Changes when that window lets go. */
+export function useViewsChat(chatId: string): boolean {
+  useSyncExternalStore(subscribeChatOwnership, chatOwnershipVersion);
+  return viewsChat(chatId);
+}
+
+const noop = () => {};
+
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A chat another window runs, shown here. The pane is the usual one: it shows
+ * what the owner sends, and its buttons are done by the owner.
+ */
+export function ViewedChat({
+  shell,
+  render,
+}: {
+  shell: Session;
+  render: (overrides: ViewedChatOverrides) => ReactNode;
+}) {
+  const chatId = shell.id;
+  const sent = useSyncExternalStore(
+    (listener) => subscribeViewedChat(chatId, listener),
+    () => viewedChatState(chatId),
+  );
+  const [problem, setProblem] = useState<string>();
+
+  const overrides = useMemo<ViewedChatOverrides>(() => {
+    // The answer comes later than the pane can wait, so a button counts as
+    // done once it is passed on, and a refusal is shown above the chat.
+    const pass = (name: RelayedHandler, args: unknown[], lost?: string) => {
+      setProblem(undefined);
+      return relayToOwner(chatId, name, args).then(
+        (result) => {
+          if (result === false && lost) setProblem(lost);
+          return result !== false;
+        },
+        (error: unknown) => {
+          setProblem(lost ? `${lost} ${reason(error)}` : reason(error));
+          return false;
+        },
+      );
+    };
+    const done = (name: RelayedHandler) => (_: string, ...args: unknown[]) => {
+      void pass(name, args);
+    };
+    return {
+      onSubmit: (_, text, attachments, options) => {
+        void pass(
+          "onSubmit",
+          [text, attachments, options],
+          `The other window did not take this message: “${text}”.`,
+        );
+        return true;
+      },
+      onSaveDraft: (_, text, attachments) => {
+        void pass("onSaveDraft", [text, attachments], "The draft was not saved.");
+        return true;
+      },
+      onRemoveDraft: (_, draftBlockId) => {
+        void pass("onRemoveDraft", [draftBlockId]);
+        return true;
+      },
+      onStop: done("onStop"),
+      onCompactContext: () => {
+        void pass("onCompactContext", []);
+        return true;
+      },
+      onApproval: done("onApproval"),
+      onQuestionReply: done("onQuestionReply"),
+      onQuestionInteraction: done("onQuestionInteraction"),
+      onDeleteQueuedMessage: done("onDeleteQueuedMessage"),
+      onEditQueuedMessage: (_, messageId, text) =>
+        pass("onEditQueuedMessage", [messageId, text]),
+      // The owner does not hold a message while it is edited here.
+      onQueuedMessageEditingChange: noop,
+      onSteerQueuedMessage: done("onSteerQueuedMessage"),
+      onMoveQueuedMessage: done("onMoveQueuedMessage"),
+      onResumeQueue: done("onResumeQueue"),
+      onStopJob: done("onStopJob"),
+      onUsageLimitResume: done("onUsageLimitResume"),
+      onUsageLimitResumeAtReset: done("onUsageLimitResumeAtReset"),
+      onUsageLimitDismiss: done("onUsageLimitDismiss"),
+      onUsageLimitAccountChange: done("onUsageLimitAccountChange"),
+      onModelChange: done("onModelChange"),
+      onModelSettingsChange: done("onModelSettingsChange"),
+      onRuntimeModeChange: done("onRuntimeModeChange"),
+      onBuildPlan: done("onBuildPlan"),
+      onDismissProgress: done("onDismissProgress"),
+      onChecklistToggle: done("onChecklistToggle"),
+      onChecklistReorder: done("onChecklistReorder"),
+      // The chat's folder, its code and where it lives belong to the window
+      // that runs it.
+      onCwdChange: noop,
+      onBranchChange: noop,
+      onWorktreeChange: undefined,
+      onWorkspaceModeChange: noop,
+      onWorktreeBaseChange: noop,
+      onPlaceSessionInFolder: noop,
+      onRewindCode: undefined,
+      onUndoRewind: undefined,
+      onDismissRewind: undefined,
+      onMergeBack: undefined,
+      onAskAgentToFixMerge: undefined,
+      onAskChatsToCommit: undefined,
+      onSecondOpinion: undefined,
+      onHandoff: undefined,
+      onBtwSubmit: undefined,
+      onBtwRetry: undefined,
+      onBtwDelete: undefined,
+      onBtwStop: undefined,
+      onBtwModelChange: undefined,
+      onNewTerminal: noop,
+      onAddToTerminal: undefined,
+      onArchiveSession: undefined,
+      onDeleteSession: undefined,
+      reviewUndoLocked: true,
+    };
+  }, [chatId]);
+
+  // Shortcuts and the phone reach the chat without its pane: they are passed
+  // on the same way.
+  useEffect(
+    () =>
+      registerRemoteSessionActions(chatId, {
+        buildPlan: (blockId, target) => void relayToOwner(chatId, "onBuildPlan", [blockId, target]),
+        submit: (text, attachments, options) =>
+          overrides.onSubmit?.(chatId, text, attachments, options),
+        saveDraft: (text, attachments) => overrides.onSaveDraft?.(chatId, text, attachments),
+        stop: () => overrides.onStop?.(chatId),
+        compact: () => overrides.onCompactContext?.(chatId) ?? false,
+        approve: (requestId, decision) => overrides.onApproval?.(chatId, requestId, decision),
+        answer: (requestId, reply) => overrides.onQuestionReply?.(chatId, requestId, reply),
+      }),
+    [chatId, overrides],
+  );
+
+  const session = (sent as Session | undefined) ?? shell;
+  return (
+    <div className="relative flex h-full min-h-0 flex-col">
+      <div
+        role={problem ? "alert" : "status"}
+        className="flex shrink-0 items-center gap-3 px-4 py-1.5 text-[12px] text-content/65"
+      >
+        <span className="min-w-0 flex-1 truncate" title={problem}>
+          {problem ?? "This chat runs in another window. What you do here is done there."}
+        </span>
+        {problem ? (
+          <button
+            type="button"
+            className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content"
+            onClick={() => setProblem(undefined)}
+          >
+            Dismiss
+          </button>
+        ) : null}
+      </div>
+      <div className="min-h-0 flex-1">{render({ ...overrides, session })}</div>
+    </div>
+  );
+}
