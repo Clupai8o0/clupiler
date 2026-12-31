@@ -530,7 +530,7 @@ pub fn window_closed(app: &AppHandle, label: &str) {
         inner.window_sessions(label)
     };
     for id in &ids {
-        let _ = crate::harness::harness_kill(app.state(), id.clone());
+        let _ = crate::harness::harness_kill_inner(app.state(), id.clone());
     }
     if let Ok(mut inner) = host.inner.lock() {
         inner.close_window(label);

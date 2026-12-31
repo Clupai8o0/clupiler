@@ -944,6 +944,8 @@ pub struct InFlightSession {
 
 #[tauri::command(async)]
 pub fn session_set_in_flight(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     sessions: Vec<InFlightSession>,
 ) -> Result<(), String> {
@@ -953,8 +955,9 @@ pub fn session_set_in_flight(
             return Err("cwd is required".into());
         }
     }
+    let keep = crate::chat_owner::owned_elsewhere(&app, window.label());
     let mut conn = store.conn.lock().map_err(|_| "Session store is locked")?;
-    replace_in_flight(&mut conn, &sessions).map_err(|e| e.to_string())
+    replace_in_flight(&mut conn, &sessions, &keep).map_err(|e| e.to_string())
 }
 
 /// Read the quit snapshot without clearing it. Vite/dev reloads must not
@@ -2694,16 +2697,46 @@ fn list_in_flight(conn: &Connection) -> rusqlite::Result<Vec<InFlightSession>> {
     rows.collect()
 }
 
-fn replace_in_flight(conn: &mut Connection, sessions: &[InFlightSession]) -> rusqlite::Result<()> {
+fn replace_in_flight(
+    conn: &mut Connection,
+    sessions: &[InFlightSession],
+    keep: &std::collections::HashSet<String>,
+) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    tx.execute("DELETE FROM in_flight_sessions", [])?;
+    let mut next_index = 0i64;
+    let mut remove = Vec::new();
+    {
+        let mut statement =
+            tx.prepare("SELECT session_id, sort_index FROM in_flight_sessions")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (session_id, sort_index) = row?;
+            if keep.contains(&session_id) {
+                next_index = next_index.max(sort_index + 1);
+            } else {
+                remove.push(session_id);
+            }
+        }
+    }
+    for session_id in remove {
+        tx.execute(
+            "DELETE FROM in_flight_sessions WHERE session_id = ?1",
+            params![session_id],
+        )?;
+    }
     {
         let mut insert = tx.prepare(
             "INSERT INTO in_flight_sessions (session_id, cwd, sort_index)
              VALUES (?1, ?2, ?3)",
         )?;
-        for (index, session) in sessions.iter().enumerate() {
-            insert.execute(params![session.session_id, session.cwd, index as i64])?;
+        for session in sessions {
+            if keep.contains(&session.session_id) {
+                continue;
+            }
+            insert.execute(params![session.session_id, session.cwd, next_index])?;
+            next_index += 1;
         }
     }
     tx.commit()?;
@@ -4454,6 +4487,7 @@ mod tests {
                     cwd: "/tmp/a".into(),
                 },
             ],
+            &HashSet::new(),
         )
         .unwrap();
         let first = take_in_flight(&mut conn).unwrap();
@@ -4475,6 +4509,7 @@ mod tests {
                 session_id: "s1".into(),
                 cwd: "/tmp/a".into(),
             }],
+            &HashSet::new(),
         )
         .unwrap();
         let listed = list_in_flight(&conn).unwrap();
@@ -4494,10 +4529,82 @@ mod tests {
                 session_id: "old".into(),
                 cwd: "/tmp/old".into(),
             }],
+            &HashSet::new(),
         )
         .unwrap();
-        replace_in_flight(&mut conn, &[]).unwrap();
+        replace_in_flight(&mut conn, &[], &HashSet::new()).unwrap();
         assert!(take_in_flight(&mut conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn in_flight_replace_keeps_rows_of_chats_other_windows_run() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.conn.lock().unwrap();
+        replace_in_flight(
+            &mut conn,
+            &[
+                InFlightSession {
+                    session_id: "a".into(),
+                    cwd: "/tmp/a".into(),
+                },
+                InFlightSession {
+                    session_id: "b".into(),
+                    cwd: "/tmp/b".into(),
+                },
+            ],
+            &HashSet::new(),
+        )
+        .unwrap();
+        let keep = HashSet::from(["a".to_string()]);
+        replace_in_flight(
+            &mut conn,
+            &[InFlightSession {
+                session_id: "c".into(),
+                cwd: "/tmp/c".into(),
+            }],
+            &keep,
+        )
+        .unwrap();
+        let listed = list_in_flight(&conn).unwrap();
+        let ids: Vec<_> = listed.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+        assert!(!listed.iter().any(|s| s.session_id == "b"));
+    }
+
+    #[test]
+    fn in_flight_replace_does_not_rewrite_a_kept_chat() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.conn.lock().unwrap();
+        replace_in_flight(
+            &mut conn,
+            &[InFlightSession {
+                session_id: "a".into(),
+                cwd: "/old".into(),
+            }],
+            &HashSet::new(),
+        )
+        .unwrap();
+        let keep = HashSet::from(["a".to_string()]);
+        replace_in_flight(
+            &mut conn,
+            &[
+                InFlightSession {
+                    session_id: "a".into(),
+                    cwd: "/new".into(),
+                },
+                InFlightSession {
+                    session_id: "c".into(),
+                    cwd: "/tmp/c".into(),
+                },
+            ],
+            &keep,
+        )
+        .unwrap();
+        let listed = list_in_flight(&conn).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].session_id, "a");
+        assert_eq!(listed[0].cwd, "/old");
+        assert_eq!(listed[1].session_id, "c");
     }
 
     #[test]

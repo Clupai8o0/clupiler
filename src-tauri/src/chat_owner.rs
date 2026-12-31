@@ -326,6 +326,32 @@ impl Inner {
             })
             .collect()
     }
+
+    /// Whether another window that is still open owns this chat.
+    pub fn runs_elsewhere(
+        &self,
+        label: &str,
+        chat_id: &str,
+        alive: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        match self.owners.get(chat_id) {
+            Some(owner) => owner.as_str() != label && alive(owner.as_str()),
+            None => false,
+        }
+    }
+
+    /// The chats other open windows own.
+    pub fn owned_elsewhere(
+        &self,
+        label: &str,
+        alive: &dyn Fn(&str) -> bool,
+    ) -> std::collections::HashSet<String> {
+        self.owners
+            .iter()
+            .filter(|(_, owner)| owner.as_str() != label && alive(owner.as_str()))
+            .map(|(chat_id, _)| chat_id.clone())
+            .collect()
+    }
 }
 
 pub struct ChatOwners(Mutex<Inner>);
@@ -334,6 +360,26 @@ impl Default for ChatOwners {
     fn default() -> Self {
         Self(Mutex::new(Inner::default()))
     }
+}
+
+pub fn runs_elsewhere(app: &AppHandle, label: &str, chat_id: &str) -> bool {
+    let Some(owners) = app.try_state::<ChatOwners>() else {
+        return false;
+    };
+    let live: std::collections::HashSet<_> = app.webview_windows().keys().cloned().collect();
+    let inner = owners.0.lock().unwrap();
+    let result = inner.runs_elsewhere(label, chat_id, &|l| live.contains(l));
+    result
+}
+
+pub fn owned_elsewhere(app: &AppHandle, label: &str) -> std::collections::HashSet<String> {
+    let Some(owners) = app.try_state::<ChatOwners>() else {
+        return std::collections::HashSet::new();
+    };
+    let live: std::collections::HashSet<_> = app.webview_windows().keys().cloned().collect();
+    let inner = owners.0.lock().unwrap();
+    let result = inner.owned_elsewhere(label, &|l| live.contains(l));
+    result
 }
 
 fn workspace(window: &WebviewWindow) -> Result<(), String> {
@@ -510,10 +556,12 @@ pub fn chat_owner_reply(
     error: Option<String>,
 ) -> Result<(), String> {
     workspace(&window)?;
+    // A handler that returns nothing replies with null, and the asker must
+    // still be let go: only an error message makes the reply a failure.
     let outcome = match (result, error) {
+        (_, Some(message)) => Err(message),
         (Some(value), None) => Ok(value),
-        (None, Some(message)) => Err(message),
-        _ => return Ok(()),
+        (None, None) => Ok(Value::Null),
     };
     let _ = app
         .state::<ChatOwners>()
@@ -742,5 +790,42 @@ mod tests {
             rx.recv().unwrap().unwrap_err(),
             RELEASED_FAIL
         );
+    }
+
+    #[test]
+    fn chat_owner_runs_elsewhere_true_for_other_alive_owner() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["c1".into()], &always_alive);
+        assert!(inner.runs_elsewhere("other", "c1", &always_alive));
+    }
+
+    #[test]
+    fn chat_owner_runs_elsewhere_false_for_same_label() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["c1".into()], &always_alive);
+        assert!(!inner.runs_elsewhere("main", "c1", &always_alive));
+    }
+
+    #[test]
+    fn chat_owner_runs_elsewhere_false_without_owner() {
+        let inner = Inner::default();
+        assert!(!inner.runs_elsewhere("main", "c1", &always_alive));
+    }
+
+    #[test]
+    fn chat_owner_runs_elsewhere_false_for_dead_owner() {
+        let mut inner = Inner::default();
+        inner.owners.insert("c1".into(), "gone".into());
+        assert!(!inner.runs_elsewhere("main", "c1", &never_alive));
+    }
+
+    #[test]
+    fn chat_owner_owned_elsewhere_lists_only_other_alive_windows() {
+        let mut inner = Inner::default();
+        inner.owners.insert("c1".into(), "main".into());
+        inner.owners.insert("c2".into(), "other".into());
+        inner.owners.insert("c3".into(), "gone".into());
+        let owned = inner.owned_elsewhere("main", &|label| label == "main" || label == "other");
+        assert_eq!(owned, std::collections::HashSet::from(["c2".to_string()]));
     }
 }

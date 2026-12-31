@@ -1002,6 +1002,7 @@ pub fn harness_free_port() -> Result<u16, String> {
 #[allow(clippy::too_many_arguments)]
 pub fn harness_spawn(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     host: State<'_, HarnessHost>,
     session_id: String,
     command: String,
@@ -1014,6 +1015,9 @@ pub fn harness_spawn(
     devin_ask_edits: Option<bool>,
     effort_auto: Option<bool>,
 ) -> Result<u32, String> {
+    if crate::chat_owner::runs_elsewhere(&app, window.label(), &session_id) {
+        return Err("Another window runs this chat.".into());
+    }
     let workdir = expand_home(&cwd);
     if !workdir.is_dir() {
         return Err(format!(
@@ -1093,11 +1097,15 @@ pub fn harness_spawn(
 #[tauri::command(async)]
 pub fn harness_spawn_agent(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     host: State<'_, HarnessHost>,
     session_id: String,
     agent: String,
     cwd: String,
 ) -> Result<u32, String> {
+    if crate::chat_owner::runs_elsewhere(&app, window.label(), &session_id) {
+        return Err("Another window runs this chat.".into());
+    }
     let generation = host.reserve_agent_spawn(&session_id);
     let agent = crate::added_agents::approved(&app, &agent)?;
     let workdir = expand_home(&cwd);
@@ -1445,10 +1453,15 @@ fn apply_provider_account(
 /// where it would starve `harness_kill` and make the wedged child unrecoverable.
 #[tauri::command]
 pub async fn harness_write(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     host: State<'_, HarnessHost>,
     session_id: String,
     line: String,
 ) -> Result<(), String> {
+    if crate::chat_owner::runs_elsewhere(&app, window.label(), &session_id) {
+        return Err("Another window runs this chat.".into());
+    }
     let live = host
         .get(&session_id)
         .ok_or_else(|| "Harness process is not running".to_string())?;
@@ -1467,7 +1480,22 @@ pub async fn harness_write(
 /// `async` dispatch keeps kill executable while a sibling `harness_write` is
 /// blocked on a wedged child's stdin.
 #[tauri::command(async)]
-pub fn harness_kill(host: State<'_, HarnessHost>, session_id: String) -> Result<(), String> {
+pub fn harness_kill(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    host: State<'_, HarnessHost>,
+    session_id: String,
+) -> Result<(), String> {
+    if crate::chat_owner::runs_elsewhere(&app, window.label(), &session_id) {
+        return Ok(());
+    }
+    harness_kill_inner(host, session_id)
+}
+
+pub(crate) fn harness_kill_inner(
+    host: State<'_, HarnessHost>,
+    session_id: String,
+) -> Result<(), String> {
     host.stop_sse(&session_id);
     if let Some(live) = host.kill_session(&session_id) {
         #[cfg(windows)]
