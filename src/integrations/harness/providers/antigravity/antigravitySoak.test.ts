@@ -309,7 +309,7 @@ describe.skipIf(!REAL)("antigravity soak — low-effort fleet", () => {
         );
         const key = threadChild("kill-cycle")!;
         live.children.get(key)!.kill("SIGKILL");
-        await pending;
+        await expect(pending).rejects.toThrow(/exited/i);
         expect(events.some((e) => e.type === "session.ended")).toBe(true);
         const done: HarnessEvent[] = [];
         await turn("kill-cycle", "Reply with the single word OK.", done);
@@ -436,7 +436,7 @@ describe.skipIf(!REAL)("antigravity soak — low-effort fleet", () => {
             () => threadPromptSent("kills") && threadChild("kills") != null,
           );
           live.children.get(threadChild("kills")!)!.kill("SIGKILL");
-          await pending;
+          await expect(pending).rejects.toThrow(/exited/i);
           await turn("kills", "Reply with the single word OK.", ev);
         })(),
       ]);

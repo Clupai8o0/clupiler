@@ -149,3 +149,19 @@ describe("withUsageLimitAccount", () => {
     });
   });
 });
+
+describe("usageLimitFromError, Antigravity's wording", () => {
+  // Read from the CLI at a real limit, 31 Dec 2026.
+  it.each([
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 102h33m18s.",
+    "You have hit your weekly limit, it refreshes in 4 days, 6 hours.",
+  ])("reads %s as a usage limit", (message) => {
+    expect(usageLimitFromError(message)).toEqual({});
+  });
+
+  it("does not read a plain rate limit or an unrelated error as a usage limit", () => {
+    expect(usageLimitFromError("Rate limit: too many requests, retry in 2s")).toBeUndefined();
+    expect(usageLimitFromError("Antigravity exited")).toBeUndefined();
+    expect(usageLimitFromError("The request reached the server but the model refused")).toBeUndefined();
+  });
+});

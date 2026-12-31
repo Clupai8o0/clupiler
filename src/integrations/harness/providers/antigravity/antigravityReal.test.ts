@@ -161,8 +161,11 @@ describe.skipIf(!REAL)("antigravity real ACP endpoint", () => {
       );
       const key = [...live.children.keys()].at(-1)!;
       live.children.get(key)!.kill("SIGKILL");
-      await pending; // exit settles the turn instead of wedging it
+      // A process exit mid-prompt fails the turn instead of wedging it.
+      await expect(pending).rejects.toThrow(/exited/i);
       expect(events.some((e) => e.type === "session.ended")).toBe(true);
+      expect(events.some((e) => e.type === "session.error" && /exited/i.test(e.message))).toBe(true);
+      expect(events.some((e) => e.type === "message.completed")).toBe(false);
 
       const events2: HarnessEvent[] = [];
       await turn("Reply with the single word OK.", events2);

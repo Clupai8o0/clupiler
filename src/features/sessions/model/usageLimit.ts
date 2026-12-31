@@ -3,7 +3,7 @@ import type { Session, UsageLimit } from "./session";
 
 /** A fallback for adapters that report exhausted accounts as plain errors. */
 export function usageLimitFromError(message: string): UsageLimit | undefined {
-  return /(?:usage|spending|monthly|weekly|daily) limit (?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted)|insufficient[_ ](?:quota|credits)|hit your (?:usage )?limit|credit balance is too low/i.test(
+  return /(?:usage|spending|monthly|weekly|daily) limit (?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted|reached)|insufficient[_ ](?:quota|credits)|hit your (?:(?:usage|weekly|daily|monthly|five[- ]hour) )?limit|credit balance is too low/i.test(
     message,
   )
     ? {}

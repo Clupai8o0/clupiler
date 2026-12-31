@@ -1,9 +1,9 @@
 /**
  * Desktop glue for SessionRuntime: one runtime per local Codex, Claude,
- * Cursor or Grok session, its saved state, and the projection of its snapshot onto the
- * `Session` the UI draws. App.tsx supplies the turn pipeline through
- * `AppTurnHooks`; it never decides queue, steer or stop itself for these
- * sessions.
+ * Cursor, Grok or Antigravity session, its saved state, and the projection of
+ * its snapshot onto the `Session` the UI draws. App.tsx supplies the turn
+ * pipeline through `AppTurnHooks`; it never decides queue, steer or stop itself
+ * for these sessions.
  */
 import { report } from "../../../platform/errors/report";
 import { stopAndWaitForChildExit } from "../../../integrations/harness/core/child";
@@ -70,6 +70,7 @@ const RUNTIME_HARNESSES: ReadonlySet<Session["harness"]> = new Set([
   "claude",
   "cursor",
   "grok",
+  "antigravity",
 ]);
 
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {

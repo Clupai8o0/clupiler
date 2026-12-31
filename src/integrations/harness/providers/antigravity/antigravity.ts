@@ -52,6 +52,9 @@ type Live = {
   configOptions: SessionConfigOption[];
   muteUpdates: boolean;
   cancelled: boolean;
+  /** The process exited while a prompt was in flight, before any user intent:
+   *  the turn fails with "exited" instead of settling quietly as cancelled. */
+  exitedMidPrompt: boolean;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
   stale: boolean;
   runtimeMode: RuntimeMode;
@@ -185,7 +188,7 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
         if (live.cancelled || cancelled()) return;
         await prompt(live, input);
       } catch (error) {
-        if (live.cancelled) return;
+        if (live.cancelled && !live.exitedMidPrompt) return;
         // A timed-out or failed turn leaves the process state unknowable. Keep
         // its provider session id, but recycle this generation's child so the
         // next turn resumes on a fresh transport. Skip if a newer live already
@@ -451,8 +454,14 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
         liveByThread.delete(input.sessionId);
       }
       // Settle before closing so in-flight requests unwind as cancelled rather
-      // than surfacing a transport error for a dead process.
-      if (live) settleLive(live);
+      // than surfacing a transport error for a dead process. A process that
+      // died while a prompt was on the wire is still a failed turn unless the
+      // user already cancelled, stopped or forgot it.
+      if (live) {
+        const exitedMidPrompt = live.promptInFlight && !live.cancelled;
+        settleLive(live);
+        live.exitedMidPrompt = exitedMidPrompt;
+      }
       acp.close(new Error("Antigravity exited"));
       // A generation retired by user intent settles quietly — no session.ended
       // for a setup the user already cancelled or stopped.
@@ -564,6 +573,7 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       configOptions,
       muteUpdates: didLoad,
       cancelled: false,
+      exitedMidPrompt: false,
       stale: false,
       runtimeMode: input.runtimeMode,
       planning: input.intent === "plan",
@@ -696,13 +706,15 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     if (blocks.length === 0) return;
     live.promptInFlight = true;
     noteActivity(live);
-    const result = await live.acp.request(
+    const pending = live.acp.request(
       "session/prompt",
       {
         sessionId: live.acpSessionId,
         prompt: blocks,
       },
     );
+    input.onAccepted?.();
+    const result = await pending;
     const stopReason = asRecord(result)?.stopReason;
     if (live.cancelled || stopReason === "cancelled") return;
     // A fulfilled request is not necessarily a normal end: refusals,
@@ -717,7 +729,7 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     live.onEvent({ type: "message.completed" });
     live.onEvent({ type: "reasoning.completed" });
   } catch (error) {
-    if (live.cancelled) return;
+    if (live.cancelled && !live.exitedMidPrompt) return;
     const failure = antigravityError(error);
     live.onEvent({
       type: "session.error",
