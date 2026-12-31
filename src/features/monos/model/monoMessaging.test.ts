@@ -10,6 +10,8 @@ import {
   enqueueMonoMessage,
   monoMessageDeliveries,
   monoPendingTranscriptBlocks,
+  monoRelayMustWait,
+  showMonoMessage,
 } from "./monoMessaging";
 
 function message(id: string): QueuedMessage {
@@ -214,5 +216,88 @@ describe("optimistic Mono messages", () => {
     });
     expect(accepted.blocks).toHaveLength(1);
     expect(accepted.blocks[0].text).toBe("legacy");
+  });
+});
+
+describe("a relay sent to a Mono", () => {
+  it("waits for a running turn and for an outbox", () => {
+    const idle = newSession("codex", "/tmp");
+    expect(monoRelayMustWait(idle)).toBe(false);
+    expect(monoRelayMustWait({ ...idle, busy: true })).toBe(true);
+    expect(monoRelayMustWait({ ...idle, queuedMessages: [message("waiting")] })).toBe(true);
+  });
+
+  it("lets a Continue pick the cut-off turn up ahead of the outbox, but not into a running turn", () => {
+    const cutOff = { ...newSession("codex", "/tmp"), queuedMessages: [message("waiting")] };
+    expect(monoRelayMustWait(cutOff, true)).toBe(false);
+    expect(monoRelayMustWait({ ...cutOff, busy: true }, true)).toBe(true);
+  });
+});
+
+describe("a Mono row whose bubble is gone", () => {
+  it("is shown again from the row", () => {
+    const shown = enqueueMonoMessage(newSession("codex", "/tmp"), message("m1"));
+    const lost = { ...shown, blocks: [] };
+    expect(monoPendingTranscriptBlocks(lost, lost.blocks)[0]).toMatchObject({
+      id: "m1", role: "user", text: "m1",
+    });
+    expect(monoPendingTranscriptBlocks(shown, shown.blocks)).toBe(shown.blocks);
+  });
+
+  it("is left alone while earlier pages, where the bubble may be, are not loaded", () => {
+    const shown = enqueueMonoMessage(newSession("codex", "/tmp"), message("m1"));
+    const paged = { ...shown, blocks: [], monoTranscript: { before: 12, firstBlockId: null } };
+    expect(monoPendingTranscriptBlocks(paged, paged.blocks)).toBe(paged.blocks);
+  });
+});
+
+describe("a Mono message the session runtime owns", () => {
+  it("shows the bubble at once and leaves the queue alone", () => {
+    const session = {
+      ...newSession("codex", "/tmp"),
+      queuedMessages: [message("waiting")],
+      queueStatus: "active" as const,
+    };
+    const shown = showMonoMessage(session, { ...message("m1"), blockId: "m1" });
+    expect(shown.blocks.at(-1)).toMatchObject({ id: "m1", role: "user", text: "m1" });
+    expect(shown.queuedMessages).toBe(session.queuedMessages);
+    expect(shown.queueStatus).toBe("active");
+  });
+
+  it("does not show a second bubble for the same message", () => {
+    const session = newSession("codex", "/tmp");
+    const shown = showMonoMessage(session, message("m1"));
+    expect(showMonoMessage(shown, message("m1"))).toBe(shown);
+  });
+
+  it("queues with the same bubble it shows by itself", () => {
+    const session = newSession("codex", "/tmp");
+    const queued = enqueueMonoMessage(session, message("m1"));
+    expect(queued.blocks).toEqual(showMonoMessage(session, message("m1")).blocks.map(
+      (block) => ({ ...block, sentAt: queued.blocks[0].sentAt }),
+    ));
+    expect(queued.queuedMessages).toEqual([{ ...message("m1"), blockId: "m1" }]);
+  });
+
+  it("marks a bubble that is on its way to the agent as pending", () => {
+    const shown = showMonoMessage(newSession("codex", "/tmp"), message("m1"));
+    expect(monoMessageDeliveries(shown).size).toBe(0);
+    const sending = { ...shown, sendingQueuedMessageId: "m1" };
+    expect(monoMessageDeliveries(sending).get("m1")).toEqual({ status: "pending" });
+  });
+
+  it("keeps a waiting row's own mark while it is being sent", () => {
+    const session = {
+      ...showMonoMessage(newSession("codex", "/tmp"), message("m1")),
+      queuedMessages: [{ ...message("m1"), blockId: "m1", error: "refused" }],
+      queueStatus: "paused" as const,
+      sendingQueuedMessageId: "m1",
+    };
+    expect(monoMessageDeliveries(session).get("m1")).toEqual({ status: "failed", error: "refused" });
+  });
+
+  it("gives no mark to a sending id that has no bubble", () => {
+    const session = { ...newSession("codex", "/tmp"), sendingQueuedMessageId: "report" };
+    expect(monoMessageDeliveries(session).size).toBe(0);
   });
 });

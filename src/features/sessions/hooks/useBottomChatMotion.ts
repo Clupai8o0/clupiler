@@ -354,6 +354,8 @@ export function useBottomChatMotion(
           },
         );
         entrances.add(animation);
+        // Cancelling an entrance rejects this, and nothing waits for it.
+        void animation.finished?.catch(() => undefined);
         animation.onfinish = animation.oncancel = () =>
           entrances.delete(animation);
       }

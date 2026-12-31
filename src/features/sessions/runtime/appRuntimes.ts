@@ -191,11 +191,14 @@ export function owningRuntime(sessionId: string, eligible: boolean): SessionRunt
  * and its queue; both are replaced here. Later, the chat's queue is the new
  * provider's, and what is left goes behind it in its own order (a copy the
  * chat still shows from the old turn moves back into that order).
+ * A Mono has no queue to press Resume on: with `goOn` what is left stays
+ * active and is sent on the new provider.
  */
 export function takeOverMovedQueue(
   session: Session,
   left: readonly QueuedMessage[],
   outgoing: boolean,
+  goOn = false,
 ): Session {
   const leftIds = new Set(left.map((m) => m.id));
   const have = session.queuedMessages ?? [];
@@ -213,7 +216,7 @@ export function takeOverMovedQueue(
     ...(outgoing || left.length
       ? {
           queuedMessages: queue.length ? queue : undefined,
-          queueStatus: queue.length ? (left.length ? "paused" : session.queueStatus) : undefined,
+          queueStatus: queue.length ? (left.length ? (goOn ? "active" : "paused") : session.queueStatus) : undefined,
           editingQueuedMessageId: stillEditing,
         }
       : {}),
@@ -224,6 +227,25 @@ export function takeOverMovedQueue(
       : session[key] !== patch[key],
   );
   return changed ? { ...session, ...patch } : session;
+}
+
+/**
+ * Whether a Mono's queue is sent on by itself after its chat moved to another
+ * agent. A Mono shows no queue to press Resume on, so only what somebody
+ * decided to hold waits: a pause, a Stop, a quit, a move under way, a failure
+ * that was no usage limit (the move answers a limit), and a follow-up that
+ * may have reached the old agent or was refused by it.
+ */
+export function monoQueueGoesOn(
+  snapshot: Pick<RuntimeSnapshot, "steeringIds" | "holds"> & { failure?: { kind: string } },
+): boolean {
+  if (snapshot.steeringIds.length) return false;
+  return snapshot.holds.every(
+    (hold) =>
+      hold.owner === "failure" &&
+      !hold.key.startsWith("refused:") &&
+      snapshot.failure?.kind === "limit",
+  );
 }
 
 type RetryableOptions = {

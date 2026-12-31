@@ -1,0 +1,88 @@
+{
+  "name": "mono-quit-a",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Fixer\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Fixer\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:long secs=60]] quit-tag"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "said-before-quit"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "said-before-quit",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-message-delivery]",
+      "timeout": 3000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-busy]"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

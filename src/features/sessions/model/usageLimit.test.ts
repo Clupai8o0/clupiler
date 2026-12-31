@@ -9,6 +9,7 @@ import {
   usageLimitResumeDue,
   usageLimitFromError,
   usageLimitWaiting,
+  leaveLimitForPickedAgent,
   resumeUsageLimitedSession,
   withUsageLimitAccount,
 } from "./usageLimit";
@@ -222,5 +223,27 @@ describe("usageLimitFromError, Antigravity's wording", () => {
     expect(
       usageLimitFromError("Requests reset in 30s. Weekly limit reached, resets in 90m.", 0),
     ).toEqual({ resetsAt: 90 * 60_000 });
+  });
+});
+
+describe("leaveLimitForPickedAgent", () => {
+  const pendingSwitch = { from: "claude" as const, fromModel: "old", fromSettings: {} };
+
+  it("lifts the old agent's limit and never asks that agent for a recap", () => {
+    const session = limited({
+      harness: "codex",
+      pendingSwitch,
+      queuedMessages: [{ id: "q1", text: "q1", attachments: [] }],
+      queueStatus: "paused",
+    });
+    const next = leaveLimitForPickedAgent(session);
+    expect(next.usageLimit).toBeUndefined();
+    expect(next.queueStatus).toBe("active");
+    expect(next.pendingSwitch).toMatchObject({ from: "claude", skipOutgoingRecap: true });
+  });
+
+  it("changes nothing without a limit, and keeps a switch that never met one as it was", () => {
+    const session = { ...newSession("codex", "/tmp/project"), pendingSwitch };
+    expect(leaveLimitForPickedAgent(session)).toBe(session);
   });
 });

@@ -28,18 +28,19 @@ import {
   mobileQuestionReply,
 } from "../features/mobile/model/mobileWorkspace";
 import { readMonoConversation } from "../features/monos/model/monoConversation";
-import {
-  resumeMonoUsageLimit,
-  switchMonoUsageLimitAccount,
-} from "../features/monos/model/monoUsageLimit";
+import { resumeMonoUsageLimit } from "../features/monos/model/monoUsageLimit";
 import {
   acknowledgeMonoMessage,
   enqueueMonoMessage,
+  monoRelayMustWait,
+  showMonoMessage,
 } from "../features/monos/model/monoMessaging";
 import {
   dismissQueuedMonoSessionCompletion,
   enqueueMonoSessionCompletion,
+  monoCompletionDismissals,
   monoSessionCompletionResult,
+  pinReportLimits,
   MonoSessionCompletionBatches,
 } from "../features/monos/model/monoSessionCompletion";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
@@ -835,6 +836,7 @@ import {
   retryOptions,
   runtimeFor,
   runtimeIdle,
+  monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
   type AppTurnHooks,
@@ -846,6 +848,7 @@ import {
 } from "../features/sessions/runtime/runtimeTypes";
 import {
   USAGE_LIMIT_RESUME_GRACE_MS,
+  leaveLimitForPickedAgent,
   resumeUsageLimitedSession,
   usageLimitResumeDue,
   withUsageLimitAccount,
@@ -1314,6 +1317,9 @@ type SubmitOptions = ComposerTurnOptions & {
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
+  /** A Mono message whose bubble is already in the chat: the turn that
+   * takes it fills that bubble in. Set by the session runtime's start. */
+  monoBubble?: QueuedMessage;
   onSettled?: (outcome: ControlOutcome) => void;
   /**
    * Whether the caller waits for the outcome. Set by the session runtime,
@@ -1387,11 +1393,10 @@ function lastAssistantTextInTurn(session: Session): string {
   return "";
 }
 
-/** Whether the chat's turns run on its SessionRuntime now: a local Codex chat
- * that is not a Mono and not mid-switch to another provider or account. */
+/** Whether the chat's turns run on its SessionRuntime now: a local chat, a
+ * Mono included, that is not mid-switch to another provider or account. */
 function runtimeEligible(session: Session): boolean {
   return (
-    !isMonoSession(session.id) &&
     !pendingComposerSwitch(session) &&
     !isPreparingHandoff(session) &&
     usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
@@ -8682,7 +8687,7 @@ function Workspace({
           if (current.runtimeMode === "auto") guardMode = "full-access";
         }
       }
-      setSessions((prev) =>
+      const choose = (prev: Session[]) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
           let next = withHarnessChoice(s, harness, resolved.id, modelSettings);
@@ -8703,13 +8708,16 @@ function Workspace({
           } else if (plan.kind === "empty") {
             next = { ...next, pendingSwitch: undefined };
           }
-          return recoverLimit
-            ? isMonoSession(sessionId)
-              ? resumeMonoUsageLimit(next)
-              : resumeUsageLimitedSession(next)
-            : next;
-        }),
-      );
+          return recoverLimit ? resumeUsageLimitedSession(next) : next;
+        });
+      // A Mono shows no queue to resume: what its limit held goes on with
+      // the new model. Its runtime has to see the chat without the limit.
+      if (recoverLimit && isMonoSession(sessionId)) {
+        updateSessionState(sessionsRef, setSessions, choose);
+        runtimeFor(sessionId)?.dispatch({ type: "queue.release", owner: "failure" });
+      } else {
+        setSessions(choose);
+      }
     },
     [applyLiveSettings],
   );
@@ -8956,6 +8964,9 @@ function Workspace({
       let current = options?.buildTarget
         ? withPlanBuildTarget(draftCleared, options.buildTarget)
         : draftCleared;
+      // A Mono has no Resume to press: any turn it starts at its usage limit
+      // takes what the limit held along behind it, as the Continue does.
+      const monoLeavesLimit = isMonoSession(sessionId) && !!storedCurrent.usageLimit;
       // Check the actual launch or relay again on the retry after project sync.
       const habitTurn = habitTurnForSubmit(current, options);
       const delegation = habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
@@ -9026,29 +9037,49 @@ function Workspace({
       // Not while a turn the window started itself still runs (the first
       // after a switch of agent): a runtime made now would start a second
       // turn over it, so the follow-up waits in the window's queue.
+      // A busy Mono that picked another agent for its next message: the
+      // message waits in the running turn's runtime, which owns the queue
+      // the chat shows, and goes on with the new agent after that turn.
+      const monoWaitsForSwitch =
+        !!pendingComposerSwitch(current) &&
+        isMonoSession(sessionId) &&
+        !!current.busy &&
+        !options?.queuedMessageId &&
+        !!chatRuntime(sessionId, current);
       if (
         !options?.runtimeTurn &&
-        !isMonoSession(sessionId) &&
-        !pendingComposerSwitch(current) &&
+        (!pendingComposerSwitch(current) || monoWaitsForSwitch) &&
         usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
         !directTurnRunning(current)
       ) {
+        const monoChat = isMonoSession(sessionId);
+        // Never put a new relay behind a Mono's running turn or its outbox.
+        if (monoChat && habitTurn && monoRelayMustWait(current, options?.continuation))
+          return false;
         // A queue the window kept comes along and follows this message.
         const runtime = adoptWindowQueue(current, runtimeHooks, false);
         const id = options?.appRequestId ?? crypto.randomUUID();
+        const message: QueuedMessage = {
+          id, text, attachments, noteCard, handoffCard, intent, habitTurn,
+          // A Mono's message is shown at once; its row remembers the bubble.
+          ...(monoChat ? { blockId: id } : {}),
+        };
         runtimeSubmitOptions.current.set(id, options ?? {});
         runtimeStartAccepted.current.delete(id);
         runtimeSyncSendId.current = id;
         const receipt = runtime.dispatch({
           type: "send",
-          message: { id, text, attachments, noteCard, handoffCard, intent, habitTurn },
+          message,
           // Queue by default (slot 1 spec); a saved Follow-ups choice wins.
           // Plans and orchestration always wait for their own turn.
+          // A Mono's follow-up always joins the running turn.
           mode:
-            (options?.followUpBehavior ??
+            ((monoWaitsForSwitch ? "queue" : options?.followUpBehavior) ??
               (intent === "plan" || intent === "orchestrate"
                 ? "queue"
-                : loadSavedFollowUpBehavior())) === "steer"
+                : monoChat
+                  ? "steer"
+                  : loadSavedFollowUpBehavior())) === "steer"
               ? "steer"
               : "queue",
         });
@@ -9061,17 +9092,27 @@ function Workspace({
         const started = runtimeStartAccepted.current.get(id);
         runtimeStartAccepted.current.delete(id);
         if (started !== undefined) return started;
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === sessionId
-              ? {
-                  ...s,
-                  inboxCard: undefined,
-                  noteCard: undefined,
-                  handoffCard: undefined,
-                }
-              : s,
-          ),
+        updateSessionState(sessionsRef, setSessions, (prev) =>
+          prev.map((s) => {
+            if (s.id !== sessionId) return s;
+            const cleared = {
+              ...s,
+              inboxCard: undefined,
+              noteCard: undefined,
+              handoffCard: undefined,
+            };
+            // The bubble is there before the agent has the message; the
+            // start or the steer fills it in rather than adding a second.
+            return monoChat
+              ? showMonoMessage(
+                  cleared,
+                  message,
+                  isNativeCommandPrompt(text, s.harness)
+                    ? undefined
+                    : userTurnCards(noteCard),
+                )
+              : cleared;
+          }),
         );
         dismissNoticesForContinuedSession(sessionId);
         return true;
@@ -9170,12 +9211,14 @@ function Workspace({
         flushHarnessEvents();
         return false;
       }
+      // On the runtime the request itself names the bubble it already shows.
       const queuedMonoMessage =
-        mono && options?.queuedMessageId
+        options?.monoBubble ??
+        (mono && options?.queuedMessageId
           ? current.queuedMessages?.find(
               (message) => message.id === options.queuedMessageId,
             )
-          : undefined;
+          : undefined);
       // /operator still opts a sandboxed Codex thread into network access.
       const operatorAccess =
         !outsider &&
@@ -9218,6 +9261,7 @@ function Workspace({
       // follow-ups wait behind it, so it never joins their queue.
       if (
         mono &&
+        !options?.runtimeTurn &&
         !options?.queuedMessageId &&
         (current.busy ||
           (current.queuedMessages?.length && !options?.continuation))
@@ -10815,7 +10859,8 @@ function Workspace({
       };
       // A continue may have waited for an outstanding steer. Release only
       // once it starts, so it runs first and a new failure holds the queue again.
-      if (options?.runtimeTurn && options.resumeFromLimit) releaseLimitHolds();
+      if (options?.runtimeTurn && (options.resumeFromLimit || monoLeavesLimit))
+        releaseLimitHolds();
       return true;
     },
     [
@@ -11618,6 +11663,28 @@ function Workspace({
         removingSessionIds.current.has(monoId)
       )
         return;
+      const mono = sessionsRef.current.find((session) => session.id === monoId);
+      // The Mono's runtime owns its queue: the report goes in by a command.
+      // Only a turn the window runs itself (the first after a switch of
+      // agent) still keeps the report in the window's queue until it ends.
+      const runtime =
+        mono &&
+        (chatRuntime(monoId, mono) ??
+          (runtimeEligible(mono) && !directTurnRunning(mono)
+            ? adoptWindowQueue(mono, runtimeHooks)
+            : undefined));
+      if (mono && runtime) {
+        const latest = current();
+        // Already delivered: the turn that took it left its receipt.
+        if (latest && !mono.blocks.some((block) => block.appRequestId === latest.id)) {
+          runtime.dispatch({
+            type: "report",
+            message: pinReportLimits(latest, mono),
+            atLimit: !!mono.usageLimit,
+          });
+        }
+        return;
+      }
       setSessions((previous) => {
         const latest = current();
         return latest
@@ -11629,7 +11696,7 @@ function Workspace({
           : previous;
       });
     },
-    [ensureOpenSession],
+    [ensureOpenSession, runtimeHooks],
   );
   const queueMonoSessionCompletionRef = useRef(queueMonoSessionCompletion);
   queueMonoSessionCompletionRef.current = queueMonoSessionCompletion;
@@ -12673,7 +12740,7 @@ function Workspace({
           await handoff;
           if (!stillLimited()) return false;
         }
-        const runtime = mono ? undefined : chatRuntime(sessionId, session);
+        const runtime = chatRuntime(sessionId, session);
         if (runtime?.snapshot().steeringIds.length) {
           await runtime.stopped();
           if (!stillLimited()) return false;
@@ -12693,12 +12760,6 @@ function Workspace({
             // this stale copy over the continued chat.
             return false;
           }
-        }
-        if (mono) {
-          updateSessionState(sessionsRef, setSessions, (prev) =>
-            prev.map((entry) => entry.id === sessionId ? resumeMonoUsageLimit(entry) : entry),
-          );
-          return true;
         }
         // A queue the window kept is taken over while the limit still
         // shows, so its pause is the limit's and goes when the turn starts.
@@ -13320,16 +13381,6 @@ function Workspace({
           )
         )
           return;
-      }
-      if (mono) {
-        updateSessionState(sessionsRef, setSessions, (sessions) =>
-          sessions.map((entry) =>
-            entry.id === sessionId
-              ? switchMonoUsageLimitAccount(entry, accountId, carried)
-              : entry,
-          ),
-        );
-        return;
       }
       updateSessionState(sessionsRef, setSessions, (sessions) =>
         sessions.map((entry) =>
@@ -14882,7 +14933,6 @@ function Workspace({
       runtimeRestoreChecked.current.add(session.id);
       if (
         runtimeFor(session.id) ||
-        isMonoSession(session.id) ||
         !usesSessionRuntime(session, !!remoteProjectFor(session.cwd)) ||
         (!loadRuntimeState(session.id) && !session.queuedMessages?.length)
       )
@@ -14942,11 +14992,20 @@ function Workspace({
     // Only a switch away from this runtime's provider still shows its turn;
     // a later switch away from the provider the chat moved to does not.
     const pending = pendingComposerSwitch(current);
-    const updated = takeOverMovedQueue(
+    const goOn = isMonoSession(sessionId) && monoQueueGoesOn(runtime.snapshot());
+    const taken = takeOverMovedQueue(
       current,
       left,
       !!pending && usesSessionRuntime({ harness: pending.from }, false),
+      goOn,
     );
+    // The agent the Mono had already picked answers the old agent's limit:
+    // what waited goes on there. A switch of account alone keeps the limit,
+    // which its Continue needs.
+    const updated =
+      goOn && left.length && pending && pending.from !== current.harness
+        ? leaveLimitForPickedAgent(taken)
+        : taken;
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.
     queueMicrotask(() => {
@@ -14963,6 +15022,16 @@ function Workspace({
   useEffect(() => {
     for (const session of sessions) releaseMovedRuntime(session.id);
   }, [sessions, releaseMovedRuntime]);
+
+  /** The Mono message, when its bubble is already in the chat. */
+  const shownMonoBubble = (sessionId: string, message: QueuedMessage) => {
+    const blockId = message.blockId ?? message.id;
+    const session = sessionsRef.current.find((s) => s.id === sessionId);
+    return isMonoSession(sessionId) &&
+      session?.blocks.some((block) => block.id === blockId)
+      ? { ...message, blockId }
+      : undefined;
+  };
 
   runtimeHooksRef.current = {
     compactTurn,
@@ -15033,6 +15102,15 @@ function Workspace({
             onResendRejected,
             followUpBehavior: undefined,
             queuedMessageId: undefined,
+            monoBubble: shownMonoBubble(sessionId, request),
+            // A started chat's report says what it is itself: the options
+            // kept beside a send are gone after a restart.
+            ...(request.monoSessionCompletion
+              ? {
+                  monoSessionCompletion: request.monoSessionCompletion,
+                  appRequestId: request.id,
+                }
+              : {}),
             intent: request.intent,
             noteCard: request.noteCard,
             handoffCard: request.handoffCard,
@@ -15105,15 +15183,22 @@ function Workspace({
       // Shown once the provider has taken it, so a missed steer never leaves
       // a bubble behind: it goes back to the queue instead.
       flushHarnessEvents();
+      // A Mono's message already has its bubble: fill it in.
+      const bubble = shownMonoBubble(sessionId, message);
       const next = sessionsRef.current.map((s) =>
-        s.id === sessionId
-          ? appendSteerUser(
-              s,
-              message.text,
-              displayAttachments(message.attachments),
-              userTurnCards(message.noteCard),
-            )
-          : s,
+        s.id !== sessionId
+          ? s
+          : bubble
+            ? acknowledgeMonoMessage(s, bubble, {
+                mode: "follow-up",
+                cards: userTurnCards(message.noteCard),
+              })
+            : appendSteerUser(
+                s,
+                message.text,
+                displayAttachments(message.attachments),
+                userTurnCards(message.noteCard),
+              ),
       );
       sessionsRef.current = next;
       setSessions(next);
@@ -15977,6 +16062,18 @@ function Workspace({
         const dismissCompletion = (sessionId: string) => {
           if (!isMonoSession(source.id)) return;
           monoCompletionBatches.current!.dismissSession(source.id, sessionId);
+          const runtime = chatRuntime(
+            source.id,
+            sessionsRef.current.find((session) => session.id === source.id),
+          );
+          if (runtime) {
+            for (const command of monoCompletionDismissals(
+              runtime.snapshot().queue,
+              sessionId,
+            ))
+              runtime.dispatch(command);
+            return;
+          }
           flushSync(() =>
             setSessions((previous) =>
               previous.map((session) =>

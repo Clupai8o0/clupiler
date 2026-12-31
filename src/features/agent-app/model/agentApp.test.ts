@@ -2790,6 +2790,14 @@ describe("slot 6b: sessions a session starts", () => {
     expect(habitTurnForSubmit(resumed, { queuedMessageId: "typed" })).toBeUndefined();
   });
 
+  it("keeps the habit's limits on a report turn that carries no queue row", () => {
+    const { source } = fixture();
+    source.habitTurn = { runtimeMode: "supervised", clientOnly: true };
+    const monoSessionCompletion = { sessionId: "worker", title: "Review", status: "completed" as const };
+    expect(habitTurnForSubmit(source, { monoSessionCompletion })).toEqual(source.habitTurn);
+    expect(habitTurnForSubmit(source, {})).toBeUndefined();
+  });
+
   it("checks a fresh handoff and carries the strictest habit limits into the replacement", async () => {
     const { source, host } = fixture();
     availableHarnesses.add("claude");

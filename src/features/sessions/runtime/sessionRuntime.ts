@@ -14,6 +14,7 @@ import {
   KEPT_QUIT_HOLD,
   STALE_QUEUE_MS,
   type HoldEvent,
+  type QueueHold,
   type QueueHolds,
 } from "../model/queueHolds";
 import type { HarnessEvent } from "../../../integrations/harness/core/types";
@@ -261,6 +262,78 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
 
   function isHeld(message: QueuedMessage): boolean {
     return heldBy(state.holds, message.id);
+  }
+
+  function holdForQueued(
+    holds: QueueHolds,
+    queueIds: readonly string[],
+  ): QueueHold | undefined {
+    const owner = holdOwner(holds, queueIds);
+    if (!owner) return undefined;
+    const waiting = new Set(queueIds);
+    if (owner === "user") return holds.find((hold) => hold.owner === "user");
+    let latest: QueueHold | undefined;
+    for (const hold of holds) {
+      if (hold.owner !== owner) continue;
+      if (!hold.ids.some((id) => waiting.has(id))) continue;
+      if (!latest || hold.seq > latest.seq) latest = hold;
+    }
+    return latest;
+  }
+
+  function report(owned: QueuedMessage, atLimit?: boolean): void {
+    const id = owned.id;
+    if (
+      state.queue.some((m) => m.id === id) ||
+      state.pendingSteers.some((m) => m.id === id) ||
+      inFlight().some((m) => m.id === id) ||
+      state.turn?.request.id === id ||
+      state.failure?.request.id === id
+    )
+      return;
+    if (coversNew(state.holds)) {
+      change(enqueue(owned), "report queued");
+      if (!active) pump();
+      return;
+    }
+    if (state.queue.some((m) => isHeld(m))) {
+      const queueIds = state.queue.map((m) => m.id);
+      const target = holdForQueued(state.holds, queueIds);
+      const queue = [...state.queue, owned];
+      const holds = target
+        ? holding(state.holds, {
+            type: "hold",
+            owner: target.owner,
+            key: target.key,
+            ids: [owned.id],
+          })
+        : state.holds;
+      change({ queue, holds }, "report held with the paused queue");
+      return;
+    }
+    if (active) {
+      change(enqueue(owned), "report queued");
+      return;
+    }
+    // A turn here would only hit the limit again, and take the place of the
+    // Continue the limit is waiting for. The report goes on with that.
+    // The app knows whether the limit still stands (a change of model lifts
+    // it with no turn run); with no word from it, the last turn's end decides.
+    if (atLimit ?? state.failure?.kind === "limit") {
+      change(
+        {
+          queue: [...state.queue, owned],
+          holds: holding(state.holds, {
+            type: "hold",
+            owner: "failure",
+            ids: [owned.id],
+          }),
+        },
+        "report waits for the usage limit",
+      );
+      return;
+    }
+    send(owned, "queue");
   }
 
   function holding(holds: QueueHolds, ...events: HoldEvent[]): QueueHolds {
@@ -848,6 +921,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       case "send":
         send(command.message, command.mode);
         break;
+      case "report":
+        report(immutable(command.message), command.atLimit);
+        break;
       case "compact":
         // A late steer miss from the preceding turn can still start a send.
         if (active || steering.size) return "busy";
@@ -1035,7 +1111,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         pump();
         break;
       default: {
-        const index = state.queue.findIndex((m) => m.id === command.id);
+        const commandId = command.type === "queue.replace" ? command.message.id : command.id;
+        const index = state.queue.findIndex((m) => m.id === commandId);
         if (index < 0) return "unknown-message";
         if (command.type === "queue.sendNow" && !canSendNow(state.holds, command.id))
           return "held";
@@ -1052,6 +1129,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           const holds = holding(state.holds, { type: "release", owner: "failure", key: `refused:${message.id}` });
           const editingId = message.error && state.editingId === message.id ? undefined : state.editingId;
           change({ queue, holds, editingId }, "queue message edited");
+          return undefined;
+        } else if (command.type === "queue.replace") {
+          queue[index] = immutable(command.message);
+          change({ queue }, "queued message replaced");
           return undefined;
         } else if (command.type === "queue.move") {
           const visibleQueue = moveQueuedMessage(state.visibleQueue ?? queue, message, command.index);

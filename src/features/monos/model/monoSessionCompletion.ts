@@ -1,8 +1,9 @@
 import type { ControlOutcome } from "../../orchestration/model/orchestration";
-import type {
-  MonoSessionCompletion,
-  QueuedMessage,
-  Session,
+import {
+  habitDelegation,
+  type MonoSessionCompletion,
+  type QueuedMessage,
+  type Session,
 } from "../../sessions/model/session";
 
 const RESULT_MAX_CHARS = 12_000;
@@ -300,6 +301,29 @@ function isCompletionResult(
   );
 }
 
+/** The queue commands that take one session's report out of a queue the session runtime owns. */
+export function monoCompletionDismissals(
+  queue: readonly QueuedMessage[],
+  sessionId: string,
+): Array<
+  | { type: "queue.remove"; id: string }
+  | { type: "queue.replace"; message: QueuedMessage }
+> {
+  const commands: Array<
+    | { type: "queue.remove"; id: string }
+    | { type: "queue.replace"; message: QueuedMessage }
+  > = [];
+  for (const row of queue) {
+    const remaining = withoutSessionReport(row, sessionId);
+    if (remaining === undefined) {
+      commands.push({ type: "queue.remove", id: row.id });
+    } else if (remaining !== row) {
+      commands.push({ type: "queue.replace", message: remaining });
+    }
+  }
+  return commands;
+}
+
 export function dismissQueuedMonoSessionCompletion(
   mono: Session,
   sessionId: string,
@@ -311,6 +335,15 @@ export function dismissQueuedMonoSessionCompletion(
     return remaining ? [remaining] : [];
   });
   return changed ? { ...mono, queuedMessages } : mono;
+}
+
+/**
+ * A report keeps the habit's limits as they stand when it is queued: a turn
+ * typed while it waits clears the Mono's own, and must not loosen the report's.
+ */
+export function pinReportLimits(message: QueuedMessage, mono: Session): QueuedMessage {
+  const habitTurn = message.habitTurn ?? habitDelegation(mono);
+  return habitTurn ? { ...message, habitTurn } : message;
 }
 
 /** Receipt IDs deduplicate both waiting notifications and already delivered ones. */
@@ -325,7 +358,7 @@ export function enqueueMonoSessionCompletion(
     return mono;
   return {
     ...mono,
-    queuedMessages: [...(mono.queuedMessages ?? []), message],
+    queuedMessages: [...(mono.queuedMessages ?? []), pinReportLimits(message, mono)],
     queueStatus: mono.queueStatus === "paused" ? "paused" : "active",
   };
 }

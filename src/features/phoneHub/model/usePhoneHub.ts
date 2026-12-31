@@ -6,6 +6,7 @@ import { seenCliProjects } from "../../connections/model/cliProjects";
 import { remoteRequest, useRemoteMachines } from "../../connections/model/connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostSessionSummary, UpdateSessionCommand } from "../../connections/model/protocol";
+import { isMonoSession } from "../../monos/model/mono";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
 import {
   loadArchivedProjects, loadPinnedProjects, normalizeProjectPath, sameProjectPath, subscribeProjectPathsChanged, type RecentProject,
@@ -296,13 +297,15 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       session.cwd !== current.cwd || session.worktreeCwd !== current.worktreeCwd ||
       session.cwd !== published.cwd || session.worktreeCwd !== published.worktreeCwd ||
       workspace().history.some(row => row.id === id && row.archived)) return undefined;
+    // A Mono's queue is not a phone's to change: the window answers for it.
+    const mono = isMonoSession(id);
     const owner = runtimeFor(id);
-    if (owner && usesSessionRuntime(session, false)) return owner;
+    if (owner && !mono && usesSessionRuntime(session, false)) return owner;
     // Other harnesses, and a chat whose runtime has not started yet (the
     // window's own send creates it), use the window's composer and queue
     // after the same checks.
     const { dispatchQueue } = workspace();
-    if (dispatchQueue && !session.pendingSwitch && !session.worktreeRemoved && !runtimeFor(id)) {
+    if (dispatchQueue && !session.pendingSwitch && !session.worktreeRemoved && (mono || !runtimeFor(id))) {
       return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };
     }
   }

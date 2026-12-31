@@ -521,14 +521,21 @@ export function habitDelegation(source: Session, habitRun = false): Session["hab
 /** Only an explicit continuation inherits the previous turn, regardless of prompt text. */
 export function habitTurnForSubmit(
   session: Session,
-  options?: { habitTurn?: Session["habitTurn"]; continuation?: boolean; queuedMessageId?: string },
+  options?: {
+    habitTurn?: Session["habitTurn"];
+    continuation?: boolean;
+    queuedMessageId?: string;
+    monoSessionCompletion?: unknown;
+  },
 ): Session["habitTurn"] {
   if (options?.habitTurn) return options.habitTurn;
   if (options?.continuation) return session.habitTurn ? habitDelegation(session) : undefined;
   if (options?.queuedMessageId) {
     const row = session.queuedMessages?.find((message) => message.id === options.queuedMessageId);
-    return row?.habitTurn ?? (row?.monoSessionCompletion ? habitDelegation(session) : undefined);
+    if (row) return row.habitTurn ?? (row.monoSessionCompletion ? habitDelegation(session) : undefined);
   }
+  // A started chat's report the session runtime sends has no row in the chat.
+  if (options?.monoSessionCompletion) return habitDelegation(session);
 }
 
 export function restoreHabitDelegation(value: unknown): Session["habitDelegation"] {

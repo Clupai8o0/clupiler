@@ -14,10 +14,12 @@ import {
 } from "../../sessions/model/session";
 import {
   dismissQueuedMonoSessionCompletion,
+  monoCompletionDismissals,
   enqueueMonoSessionCompletion,
   monoSessionCompletionMessage,
   monoSessionCompletionResult,
   MonoSessionCompletionBatches,
+  pinReportLimits,
 } from "./monoSessionCompletion";
 
 const options = {
@@ -266,5 +268,61 @@ describe("Mono session completion notifications", () => {
     expect(message.text).toContain('"truncated":true');
     expect(message.text).toContain("app sessions.read");
     expect(message.text.length).toBeLessThan(13_000);
+  });
+});
+
+describe("dismissing a report in a queue the session runtime owns", () => {
+  const chat: QueuedMessage = { id: "chat", text: "hello", attachments: [] };
+
+  it("removes a single report and leaves other rows alone", () => {
+    const single = monoSessionCompletionMessage(options);
+    expect(monoCompletionDismissals([chat, single], "worker")).toEqual([
+      { type: "queue.remove", id: single.id },
+    ]);
+    expect(monoCompletionDismissals([chat, single], "someone-else")).toEqual([]);
+    expect(monoCompletionDismissals([], "worker")).toEqual([]);
+  });
+
+  it("replaces a batch with the reports that are left, under the same id", () => {
+    const batch = JSON.parse(JSON.stringify(groupedMessage())) as QueuedMessage;
+    const commands = monoCompletionDismissals([chat, batch], "failed");
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({
+      type: "queue.replace",
+      message: {
+        id: batch.id,
+        monoSessionCompletion: { sessionCount: 2, title: "2 session results" },
+      },
+    });
+    const expected = dismissQueuedMonoSessionCompletion(
+      { ...newSession("codex", options.project), queuedMessages: [chat, batch] },
+      "failed",
+    ).queuedMessages![1];
+    expect(commands[0]).toEqual({ type: "queue.replace", message: expected });
+  });
+});
+
+describe("a report's habit limits", () => {
+  const report = (): QueuedMessage => ({
+    id: "report", text: "Worker done", attachments: [],
+    monoSessionCompletion: { sessionId: "worker", title: "Review", status: "completed" },
+  });
+  const limits = { runtimeMode: "supervised" as const, clientOnly: true };
+
+  it("are those of the Mono when the report is queued, for the runtime and for the window's queue", () => {
+    const mono: Session = { ...newSession("codex", "/tmp"), habitTurn: limits };
+    expect(pinReportLimits(report(), mono).habitTurn).toEqual(limits);
+    const queued = enqueueMonoSessionCompletion(mono, report());
+    expect(queued.queuedMessages?.[0].habitTurn).toEqual(limits);
+    // A turn typed while it waits clears the Mono's own; the row keeps them.
+    expect(queued.queuedMessages?.[0].habitTurn).toEqual(limits);
+  });
+
+  it("stay as the report already carries them, and are absent for a Mono no habit runs", () => {
+    const mono: Session = { ...newSession("codex", "/tmp"), habitTurn: limits };
+    const own = { runtimeMode: "auto" as const };
+    expect(pinReportLimits({ ...report(), habitTurn: own }, mono).habitTurn).toEqual(own);
+    const plain = report();
+    expect(pinReportLimits(plain, newSession("codex", "/tmp"))).toBe(plain);
   });
 });

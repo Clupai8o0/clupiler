@@ -24,6 +24,7 @@ import {
   runtimeIdle,
   runtimeNotice,
   saveRuntimeState,
+  monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
   windowTookOver,
@@ -979,6 +980,32 @@ describe("retryOptions", () => {
   });
 });
 
+describe("monoQueueGoesOn", () => {
+  const hold = (owner: "user" | "stop" | "failure" | "quit" | "handoff" | "continue", key: string = owner) =>
+    ({ owner, key, ids: ["q1"], seq: 1 });
+  const limit = { kind: "limit" as const };
+
+  it("goes on when nobody held the queue", () => {
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [] })).toBe(true);
+  });
+
+  it("goes on past the hold of a usage limit, which the move to another agent answers", () => {
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure")], failure: limit })).toBe(true);
+  });
+
+  it("waits for the user after a failure that was no limit, a Stop, a pause or a quit", () => {
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure")], failure: { kind: "crash" } })).toBe(false);
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure")] })).toBe(false);
+    for (const owner of ["user", "stop", "quit", "handoff", "continue"] as const)
+      expect(monoQueueGoesOn({ steeringIds: [], holds: [hold(owner)], failure: limit })).toBe(false);
+  });
+
+  it("waits while a follow-up may have reached the old agent, or was refused by it", () => {
+    expect(monoQueueGoesOn({ steeringIds: ["s"], holds: [] })).toBe(false);
+    expect(monoQueueGoesOn({ steeringIds: [], holds: [hold("failure", "refused:q1")], failure: limit })).toBe(false);
+  });
+});
+
 describe("takeOverMovedQueue", () => {
   it("ends the old turn and holds what it left, follow-ups on their way first", () => {
     const session = codexSession({
@@ -993,6 +1020,15 @@ describe("takeOverMovedQueue", () => {
     expect(next.runtimeBusy).toBeUndefined();
     expect(next.sendingQueuedMessageId).toBeUndefined();
     expect(next.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
+  });
+
+  it("lets a Mono's queue go on by itself on the new provider", () => {
+    const session = codexSession({ busy: true, runtimeBusy: true, queuedMessages: [message("q1")] });
+    const next = takeOverMovedQueue(session, [message("q1")], true, true);
+    expect(next).toMatchObject({ busy: false, queueStatus: "active" });
+    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["q1"]);
+    // Nothing left: there is no queue to send on.
+    expect(takeOverMovedQueue(session, [], true, true).queueStatus).toBeUndefined();
   });
 
   it("clears the old turn's queue when it left nothing", () => {

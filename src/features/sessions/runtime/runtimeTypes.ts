@@ -206,6 +206,16 @@ export type RuntimeCommand =
    * cut off by Stop is held. Nothing is ever dropped.
    */
   | { type: "send"; message: QueuedMessage; mode?: FollowUpMode }
+  /** A message the app delivers by itself when a chat this session started has
+   * finished. Nobody typed it: it never steers into a running turn and, when
+   * the queue is paused, it waits with the held rows at the end. */
+  | {
+      type: "report";
+      message: QueuedMessage;
+      /** Whether the chat is at its usage limit: then the report waits for
+       * it, held. Left out, the way the last turn ended decides. */
+      atLimit?: boolean;
+    }
   | { type: "compact" }
   /** Put a message ahead of every waiting one, steers that miss their turn
    * included. The app uses it to finish a turn that stopped for more effort. */
@@ -213,6 +223,9 @@ export type RuntimeCommand =
   /** Stop the running turn. The agent's stop deadline bounds the wait. */
   | { type: "stop" }
   | { type: "queue.edit"; id: string; text: string; attachments?: QueuedMessage["attachments"] }
+  /** Replace a waiting row in place (same id). Holds stay; unknown or in-flight
+   * rows are refused with `unknown-message`. */
+  | { type: "queue.replace"; message: QueuedMessage }
   | { type: "queue.remove"; id: string }
   /** Move to a clamped index, or up one place in the live queue. */
   | { type: "queue.move"; id: string; index: number | "up" }
