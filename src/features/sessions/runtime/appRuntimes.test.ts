@@ -117,8 +117,13 @@ describe("usesSessionRuntime", () => {
     expect(usesSessionRuntime({ harness: "acp-" as Session["harness"] }, false)).toBe(false);
   });
 
+  it("runs Devin chats on the runtime, and leaves its remote chats alone", () => {
+    expect(usesSessionRuntime({ harness: "devin" }, false)).toBe(true);
+    expect(usesSessionRuntime({ harness: "devin" }, true)).toBe(false);
+  });
+
   it("leaves the agents not yet moved on the older path", () => {
-    for (const harness of ["pi", "omp", "devin"] as const) {
+    for (const harness of ["pi", "omp"] as const) {
       expect(usesSessionRuntime({ harness: harness as Session["harness"] }, false)).toBe(false);
     }
   });
