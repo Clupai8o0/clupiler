@@ -312,6 +312,75 @@ it("reads what was typed again before the input shows: another window may have s
   }
 });
 
+it("reads what was typed again when the window is shown again, and keeps what it has not saved", async () => {
+  const chat = await import("../../sessions/data/chatStateStore");
+  let row: { text: string; attachmentsJson: string } | undefined = {
+    text: "draft 1",
+    attachmentsJson: "[]",
+  };
+  chat.setChatStateBackend({
+    loadAll: async () => ({ runtimes: {}, drafts: {} }),
+    loadOne: async () => (row ? { draft: row } : {}),
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async () => undefined,
+    removeDraft: async () => undefined,
+    storeAttachment: async () => "/data/file",
+  });
+  const field = () =>
+    container.querySelector<HTMLTextAreaElement>('[aria-label="Message Captain"]')!;
+  try {
+    await render();
+    expect(field().value).toBe("draft 1");
+    // Another floating window sent it while this one was hidden.
+    row = undefined;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(field().value).toBe("");
+    // Typed here and not saved yet: a re-read leaves it alone.
+    const props = Object.entries(field()).find(([key]) =>
+      key.startsWith("__reactProps"),
+    )![1];
+    act(() => props.onChange({ target: { value: "mine" } }));
+    row = { text: "theirs", attachmentsJson: "[]" };
+    const input = field();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(field().value).toBe("mine");
+    // Nothing changed, so the input is the same one: the cursor stays put.
+    expect(field()).toBe(input);
+  } finally {
+    chat.resetSavedChatState();
+  }
+});
+
+it("asks once more before showing an empty input when the first read fails", async () => {
+  const chat = await import("../../sessions/data/chatStateStore");
+  let reads = 0;
+  chat.setChatStateBackend({
+    loadAll: async () => ({ runtimes: {}, drafts: {} }),
+    loadOne: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error("busy");
+      return { draft: { text: "saved text", attachmentsJson: "[]" } };
+    },
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async () => undefined,
+    removeDraft: async () => undefined,
+    storeAttachment: async () => "/data/file",
+  });
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await render();
+    expect(reads).toBe(2);
+    expect(
+      container.querySelector<HTMLTextAreaElement>('[aria-label="Message Captain"]')?.value,
+    ).toBe("saved text");
+  } finally {
+    spy.mockRestore();
+    chat.resetSavedChatState();
+  }
+});
+
 it("ignores a stale initial snapshot after a newer update arrives", async () => {
   let initial!: (view: FloatingMonoView) => void;
   native.invoke.mockImplementation(

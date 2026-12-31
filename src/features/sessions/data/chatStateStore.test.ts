@@ -618,6 +618,52 @@ describe("a window that reads no rows at start", () => {
   });
 });
 
+describe("what a re-read reports", () => {
+  it("says when the typed text was replaced, and when the database did not answer", async () => {
+    const db = fakeBackend();
+    db.drafts.set("s1", { text: "typed", attachmentsJson: "[]" });
+    setChatStateBackend(db.backend);
+    expect(await refreshSavedChatState("s1")).toEqual({ ok: true, draftChanged: true });
+    expect(await refreshSavedChatState("s1")).toEqual({ ok: true, draftChanged: false });
+    // Another window sent it.
+    db.drafts.delete("s1");
+    expect(await refreshSavedChatState("s1")).toEqual({ ok: true, draftChanged: true });
+    // Text this window has not saved yet is not replaced, so nothing changed.
+    saveDraft("s1", { text: "mine", attachments: [] });
+    db.drafts.set("s1", { text: "theirs", attachmentsJson: "[]" });
+    expect(await refreshSavedChatState("s1")).toEqual({ ok: true, draftChanged: false });
+    expect(savedDraft("s1")?.text).toBe("mine");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    db.backend.loadOne = async () => {
+      throw new Error("busy");
+    };
+    expect(await refreshSavedChatState("s2")).toEqual({ ok: false, draftChanged: false });
+    spy.mockRestore();
+  });
+});
+
+describe("a row written without a picture's bytes", () => {
+  it("does not replace the picture still held in memory when the chat is opened again", async () => {
+    const db = fakeBackend();
+    setChatStateBackend(db.backend);
+    db.failStore();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const big = image("big", { data: "A".repeat(300 * 1024) });
+    saveDraft("s1", { text: "look", attachments: [big] });
+    await flushChatState();
+    expect(db.drafts.get("s1")?.attachmentsJson).not.toContain("AAAA");
+    await refreshSavedChatState("s1");
+    expect(savedDraft("s1")?.attachments[0]?.data?.length).toBe(300 * 1024);
+    // Removing the picture makes the row whole again, and re-reads go on.
+    saveDraft("s1", { text: "look", attachments: [] });
+    await flushChatState();
+    db.drafts.set("s1", { text: "from another window", attachmentsJson: "[]" });
+    await refreshSavedChatState("s1");
+    expect(savedDraft("s1")?.text).toBe("from another window");
+    spy.mockRestore();
+  });
+});
+
 describe("a state the database refused for good", () => {
   it("stays in memory when the chat is opened again", async () => {
     const db = fakeBackend();

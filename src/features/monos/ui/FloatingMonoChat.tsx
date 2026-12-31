@@ -395,19 +395,27 @@ function FloatingConversation({
 }) {
   const transcript = useMonoTranscript(session, true);
   const rested = useMonoRested(session.blocks);
-  // What was typed here is read again before the input shows: another
-  // floating window may have sent or changed it since this one last had it.
+  // What was typed here is read again before the input shows, and each time
+  // this window is shown or focused: another floating window may have sent
+  // or changed it meanwhile. The input is rebuilt only when it really did
+  // change; text this window has not saved yet is never replaced.
   const draftKey = `floating:${session.id}`;
-  const [draftRead, setDraftRead] = useState(false);
+  const [draftRead, setDraftRead] = useState<number | null>(null);
   useEffect(() => {
     let gone = false;
-    void refreshSavedChatState(draftKey).then(() => {
-      if (!gone) setDraftRead(true);
-    });
+    void (async () => {
+      let read = await refreshSavedChatState(draftKey);
+      // One more try before an empty input can hide saved text.
+      if (!read.ok) read = await refreshSavedChatState(draftKey);
+      if (gone) return;
+      setDraftRead((shown) =>
+        shown === null ? 0 : read.draftChanged ? shown + 1 : shown,
+      );
+    })();
     return () => {
       gone = true;
     };
-  }, [draftKey]);
+  }, [draftKey, focus]);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -509,7 +517,8 @@ function FloatingConversation({
         </div>
       ) : null}
       <div className="shrink-0 px-1 pb-1">
-        {draftRead ? <MonoComposer
+        {draftRead !== null ? <MonoComposer
+          key={draftRead}
           sessionId={draftKey}
           name={mono.name}
           enabled={!session.worktreeRemoved}

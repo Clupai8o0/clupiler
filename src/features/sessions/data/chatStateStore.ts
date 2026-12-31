@@ -82,7 +82,11 @@ type Chain<T> = {
   retrying: boolean;
   running: boolean;
   failures: number;
-  /** The database refused the newest state for good: memory is all there is until a later write lands. */
+  /**
+   * Memory holds more than the database ever will: the newest state was
+   * refused for good, or written without a picture's bytes. Until a later
+   * write lands whole, a re-read must not replace it.
+   */
   refused?: boolean;
   waiters: (() => void)[];
   /** Called once the newest state has reached the database. */
@@ -92,7 +96,8 @@ type Chain<T> = {
 type Table<T> = {
   label: string;
   chains: Map<string, Chain<T>>;
-  set(key: string, value: T): Promise<void>;
+  /** Resolves true when the row had to leave out a picture's bytes. */
+  set(key: string, value: T): Promise<boolean>;
   remove(key: string): Promise<void>;
 };
 
@@ -181,11 +186,12 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
   try {
     while (chain.want && !chain.timer) {
       const write = chain.want;
+      let partial = false;
       try {
         if (write.value === undefined) {
           await table.remove(key);
         } else {
-          await table.set(key, write.value);
+          partial = await table.set(key, write.value);
         }
       } catch (error) {
         if (error instanceof Unsavable) {
@@ -216,7 +222,7 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
         }
         continue;
       }
-      chain.refused = false;
+      chain.refused = partial;
       if (chain.want === write) {
         chain.want = undefined;
         chain.failures = 0;
@@ -236,12 +242,14 @@ const runtimeTable: Table<PersistedRuntime> = {
   chains: new Map(),
   async set(key, state) {
     checkKey(key);
-    const stateJson = await serializeRuntime(state);
+    const loss: Loss = { partial: false };
+    const stateJson = await serializeRuntime(state, loss);
     if (tooBig(stateJson, RUNTIME_MAX_BYTES)) {
       throw new Unsavable("Chat runtime state is too large to save.");
     }
     await backend!.setRuntime(key, stateJson);
     clearLsAfterWrite(key);
+    return loss.partial;
   },
   async remove(key) {
     checkKey(key);
@@ -257,8 +265,10 @@ const draftTable: Table<SavedDraft> = {
     if (tooBig(draft.text, DRAFT_TEXT_MAX_BYTES)) {
       throw new Unsavable("Typed text is too long to save.");
     }
-    const row = await serializeDraft(key, draft);
+    const loss: Loss = { partial: false };
+    const row = await serializeDraft(key, draft, loss);
     await backend!.setDraft(key, row.text, row.attachmentsJson);
+    return loss.partial;
   },
   async remove(key) {
     checkKey(key);
@@ -327,9 +337,13 @@ function draftEmpty(draft: SavedDraft): boolean {
   return !draft.text && draft.attachments.length === 0;
 }
 
+/** Set when a row is written without bytes that memory still holds. */
+type Loss = { partial: boolean };
+
 async function persistAttachments(
   key: string,
   attachments: Attachment[],
+  loss: Loss,
 ): Promise<Attachment[]> {
   const paths = pathsFor(key);
   const out: Attachment[] = [];
@@ -348,11 +362,12 @@ async function persistAttachments(
         paths.set(att.id, stored);
       } catch (error) {
         report(error, "chatState.storeAttachment");
-        out.push(
-          att.path || data.length > INLINE_PICTURE_MAX
-            ? (rest as Attachment)
-            : { ...rest, data },
-        );
+        if (att.path || data.length > INLINE_PICTURE_MAX) {
+          loss.partial = true;
+          out.push(rest as Attachment);
+        } else {
+          out.push({ ...rest, data });
+        }
         continue;
       }
     }
@@ -361,11 +376,11 @@ async function persistAttachments(
   return out;
 }
 
-async function serializeRuntime(state: PersistedRuntime): Promise<string> {
+async function serializeRuntime(state: PersistedRuntime, loss: Loss): Promise<string> {
   const key = state.sessionId;
   const mapMsg = async (message: QueuedMessage): Promise<QueuedMessage> => ({
     ...message,
-    attachments: await persistAttachments(key, message.attachments),
+    attachments: await persistAttachments(key, message.attachments, loss),
   });
   const queue = await Promise.all(state.queue.map(mapMsg));
   const turn = state.turn
@@ -377,11 +392,16 @@ async function serializeRuntime(state: PersistedRuntime): Promise<string> {
   return JSON.stringify({ ...state, queue, turn, failure });
 }
 
-async function serializeDraft(key: string, draft: SavedDraft): Promise<{ text: string; attachmentsJson: string }> {
-  const attachments = await persistAttachments(key, draft.attachments);
+async function serializeDraft(
+  key: string,
+  draft: SavedDraft,
+  loss: Loss,
+): Promise<{ text: string; attachmentsJson: string }> {
+  const attachments = await persistAttachments(key, draft.attachments, loss);
   let attachmentsJson = JSON.stringify(attachments);
   if (tooBig(attachmentsJson, DRAFT_FILES_MAX_BYTES)) {
     // Pictures kept in the row for want of a file: the text matters more.
+    loss.partial = true;
     attachmentsJson = JSON.stringify(attachments.map(({ data: _drop, ...rest }) => rest));
   }
   return { text: draft.text, attachmentsJson };
@@ -484,10 +504,25 @@ export async function loadSavedChatState(): Promise<void> {
   }
 }
 
-export async function refreshSavedChatState(key: string): Promise<void> {
+export type ChatStateRefresh = {
+  /** The database answered (or there is none to ask). */
+  ok: boolean;
+  /** The typed text or files held here were replaced by different ones. */
+  draftChanged: boolean;
+};
+
+function sameDraft(a: SavedDraft | undefined, b: SavedDraft | undefined): boolean {
+  const ids = (draft: SavedDraft | undefined) =>
+    (draft?.attachments ?? []).map((file) => file.id).join("\n");
+  return (a?.text ?? "") === (b?.text ?? "") && ids(a) === ids(b);
+}
+
+/** Read one chat's rows again. Memory that is newer than the database is left alone. */
+export async function refreshSavedChatState(key: string): Promise<ChatStateRefresh> {
+  let draftChanged = false;
   try {
     if (!backend) {
-      return;
+      return { ok: true, draftChanged };
     }
     // What this window has not written yet is newer than the database: nothing to wait for.
     // Asked before the read: a write that lands while the read is out would
@@ -496,7 +531,7 @@ export async function refreshSavedChatState(key: string): Promise<void> {
     const runtimeBusy = ahead(runtimeTable, key);
     const draftBusy = ahead(draftTable, key);
     if (runtimeBusy && draftBusy) {
-      return;
+      return { ok: true, draftChanged };
     }
     const runtimeBefore = changeCount(runtimeTable, key);
     const draftBefore = changeCount(draftTable, key);
@@ -512,14 +547,18 @@ export async function refreshSavedChatState(key: string): Promise<void> {
       }
     }
     if (!draftBusy && draftSame && !ahead(draftTable, key)) {
+      const held = draftMemory.get(key);
       if (loaded.draft) {
         draftMemory.set(key, parseDraftRow(loaded.draft));
       } else {
         draftMemory.delete(key);
       }
+      draftChanged = !sameDraft(held, draftMemory.get(key));
     }
+    return { ok: true, draftChanged };
   } catch (error) {
     report(error, "chatState.refresh");
+    return { ok: false, draftChanged };
   }
 }
 
