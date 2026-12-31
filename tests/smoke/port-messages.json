@@ -315,12 +315,21 @@
       "key": "Shift+F10"
     },
     {
+      "do": "waitFor",
+      "selector": "[aria-label=\"Private project\"]:not([disabled])",
+      "timeout": 5000
+    },
+    {
       "do": "click",
       "text": "Private project"
     },
     {
       "do": "wait",
       "ms": 500
+    },
+    {
+      "do": "expectNot",
+      "selector": "[aria-label=\"Private project\"]"
     },
     {
       "do": "press",
