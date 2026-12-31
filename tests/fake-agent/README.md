@@ -197,6 +197,31 @@ Use `agy acp` for ACP JSON-RPC; `agy` without a subcommand exits `1` with an err
   turn so the next prompt runs at once. The usual scenarios apply, and
   `[[fake:limit]]` returns the `Usage limit reached` error.
 
+## Pi and OMP fake
+
+`bin/pi` and `bin/omp` run `fake-pi.mjs` with `FAKE_PI_FLAVOR=pi` or `omp`. Both speak
+the same `--mode rpc` NDJSON protocol the app uses for Pi and oh-my-pi.
+
+- `--version`: prints `0.0.1`.
+- `--help`: mentions `--mode` and `rpc`; the Pi wrapper's text also includes
+  `pi-coding-agent`.
+- Long-lived `pi --mode rpc` or `omp --mode rpc` with the usual isolate flags
+  (`--no-session`, `--no-extensions`, `--no-tools`, `--no-skills`,
+  `--no-context-files` / `--no-rules`, optional `--model`, `--session` / `--resume`).
+  Requests are one JSON object per line; replies use `{type:"response", id, command,
+  success, data?}`. Everything else on stdout is an event (`message_update`,
+  `message_end`, `agent_end`).
+- `get_state` exposes `sessionId` and a fake model. `get_available_models` lists
+  `fake/fake-model`. User messages persist under `$FAKE_AGENT_HOME/pi` or `omp`
+  unless `--no-session`. Resume reloads prior user messages for `get_fork_messages`.
+  `FAKE_PI_MISSING` lists session ids that fail `get_state` with not found.
+- `prompt` answers immediately, then runs the usual fake scenarios as `text_delta`
+  events. A normal turn ends with `message_end` (usage) then `agent_end`.
+  `abort` stops listening turns and emits `agent_end`; `deaf` never answers
+  `abort`. `steer` streams `Steered: <message>` into the active turn.
+- `[[fake:slow-start secs=N]]` (or `FAKE_AGENT_SCENARIO`) delays only the first
+  `get_state` reply; later turns use `reply`.
+
 ## OpenCode fake
 
 `bin/opencode` runs `fake-opencode.mjs`, a fake OpenCode v1 CLI and server for

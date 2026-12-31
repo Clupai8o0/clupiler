@@ -255,9 +255,11 @@ describe.each(FLAVORS)("the fake $id", ({ id, flavor, name, resume }) => {
   it("dies mid-turn when told to crash", async () => {
     const agent = await launch();
     await agent.rpc({ type: "get_state" });
+    // Listen before the prompt: the process may be gone before its answer is read.
+    const closed = once(agent.child, "close");
     const turn = agent.prompt("[[fake:crash]]");
-    await agent.wait(() => agent.answer(turn));
-    const [code] = await once(agent.child, "close");
+    const [code] = await closed;
+    expect(agent.answer(turn)?.success).toBe(true);
     expect(code).toBe(1);
     expect(agent.text()).toContain("Before crash.");
     expect(agent.ends()).toHaveLength(0);

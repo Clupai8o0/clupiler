@@ -1,0 +1,2 @@
+#!/bin/sh
+FAKE_PI_FLAVOR="${FAKE_PI_FLAVOR:-pi}" exec "$(dirname "$0")/../fake-pi.mjs" "$@"
