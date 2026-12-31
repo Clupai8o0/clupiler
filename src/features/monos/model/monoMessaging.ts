@@ -20,22 +20,43 @@ export type MessageDelivery = {
   error?: string;
 };
 
-/** Show the message now; the outbox only controls its delivery. */
-export function enqueueMonoMessage(
+function monoMessageBubble(
   session: Session,
   message: QueuedMessage,
+  blockId: string,
   cards?: UserCards,
-): Session {
+): Block {
   const appended = appendSteerUser(
     session,
     message.text,
     displayAttachments(message.attachments),
     cards,
   );
-  const bubble = {
+  return {
     ...appended.blocks[appended.blocks.length - 1],
-    id: message.id,
+    id: blockId,
   };
+}
+
+/** Show the message's bubble now. The queue is not touched: the session runtime owns it. */
+export function showMonoMessage(
+  session: Session,
+  message: QueuedMessage,
+  cards?: UserCards,
+): Session {
+  const blockId = message.blockId ?? message.id;
+  if (session.blocks.some((block) => block.id === blockId)) return session;
+  const bubble = monoMessageBubble(session, message, blockId, cards);
+  return { ...session, blocks: [...session.blocks, bubble] };
+}
+
+/** Show the message now; the outbox only controls its delivery. */
+export function enqueueMonoMessage(
+  session: Session,
+  message: QueuedMessage,
+  cards?: UserCards,
+): Session {
+  const bubble = monoMessageBubble(session, message, message.id, cards);
   return {
     ...session,
     blocks: [...session.blocks, bubble],
@@ -87,7 +108,7 @@ export function acknowledgeMonoMessage(
 export function monoMessageDeliveries(
   session: Session,
 ): ReadonlyMap<string, MessageDelivery> {
-  return new Map(
+  const deliveries = new Map<string, MessageDelivery>(
     (session.queuedMessages ?? [])
       .filter((message) => !message.monoSessionCompletion)
       .map((message) => [
@@ -102,6 +123,15 @@ export function monoMessageDeliveries(
         },
       ]),
   );
+  const sendingId = session.sendingQueuedMessageId;
+  if (
+    sendingId &&
+    !deliveries.has(sendingId) &&
+    session.blocks.some((block) => block.id === sendingId)
+  ) {
+    deliveries.set(sendingId, { status: "pending" });
+  }
+  return deliveries;
 }
 
 /** Ready reports deliver in the background; only waiting or failed ones need a queue row. */

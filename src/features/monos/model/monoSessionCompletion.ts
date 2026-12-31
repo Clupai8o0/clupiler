@@ -300,6 +300,29 @@ function isCompletionResult(
   );
 }
 
+/** The queue commands that take one session's report out of a queue the session runtime owns. */
+export function monoCompletionDismissals(
+  queue: readonly QueuedMessage[],
+  sessionId: string,
+): Array<
+  | { type: "queue.remove"; id: string }
+  | { type: "queue.replace"; message: QueuedMessage }
+> {
+  const commands: Array<
+    | { type: "queue.remove"; id: string }
+    | { type: "queue.replace"; message: QueuedMessage }
+  > = [];
+  for (const row of queue) {
+    const remaining = withoutSessionReport(row, sessionId);
+    if (remaining === undefined) {
+      commands.push({ type: "queue.remove", id: row.id });
+    } else if (remaining !== row) {
+      commands.push({ type: "queue.replace", message: remaining });
+    }
+  }
+  return commands;
+}
+
 export function dismissQueuedMonoSessionCompletion(
   mono: Session,
   sessionId: string,
