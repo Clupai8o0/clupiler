@@ -602,18 +602,68 @@ describe("a re-read that crosses a write", () => {
   });
 });
 
-describe("a second window", () => {
-  it("reads what is saved and leaves the browser-store copies to the main window", async () => {
+describe("a window that reads no rows at start", () => {
+  it("gets a chat's typed text when it shows the chat, and sees what another window did since", async () => {
     const db = fakeBackend();
     db.drafts.set("floating:s1", { text: "kept", attachmentsJson: "[]" });
     setChatStateBackend(db.backend);
-    localStorage.setItem(`${OLD_KEY}old`, JSON.stringify(state("old", { phase: "failed" })));
-    await loadSavedChatState({ moveOldCopies: false });
-    await chatStateSaved();
+    expect(savedDraft("floating:s1")).toBeUndefined();
+    await refreshSavedChatState("floating:s1");
     expect(savedDraft("floating:s1")?.text).toBe("kept");
-    expect(savedRuntime("old")).toBeUndefined();
+    // Another window sent it.
+    db.drafts.delete("floating:s1");
+    await refreshSavedChatState("floating:s1");
+    expect(savedDraft("floating:s1")).toBeUndefined();
     expect(db.calls).toEqual([]);
-    expect(localStorage.getItem(`${OLD_KEY}old`)).not.toBeNull();
+  });
+});
+
+describe("a state the database refused for good", () => {
+  it("stays in memory when the chat is opened again", async () => {
+    const db = fakeBackend();
+    db.drafts.set("s1", { text: "older text", attachmentsJson: "[]" });
+    setChatStateBackend(db.backend);
+    await loadSavedChatState();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const huge = "x".repeat(2 * 1024 * 1024 + 1);
+    saveDraft("s1", { text: huge, attachments: [] });
+    await flushChatState();
+    await refreshSavedChatState("s1");
+    expect(savedDraft("s1")?.text.length).toBe(huge.length);
+    // Once something the database takes is written, it is read again as usual.
+    saveDraft("s1", { text: "short", attachments: [] });
+    await flushChatState();
+    db.drafts.set("s1", { text: "from another window", attachmentsJson: "[]" });
+    await refreshSavedChatState("s1");
+    expect(savedDraft("s1")?.text).toBe("from another window");
+    spy.mockRestore();
+  });
+});
+
+describe("a change to one table during a re-read", () => {
+  it("does not stop the other table from being read again", async () => {
+    const db = fakeBackend();
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "failed" })));
+    setChatStateBackend(db.backend);
+    await loadSavedChatState();
+    db.runtimes.set("s1", JSON.stringify(state("s1", { phase: "idle" })));
+    let answer: (() => void) | undefined;
+    const read = db.backend.loadOne;
+    db.backend.loadOne = async (key) => {
+      const rows = await read(key);
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return rows;
+    };
+    const refreshed = refreshSavedChatState("s1");
+    await Promise.resolve();
+    await Promise.resolve();
+    saveDraft("s1", { text: "typing", attachments: [] });
+    answer!();
+    await refreshed;
+    expect(savedRuntime("s1")?.phase).toBe("idle");
+    expect(savedDraft("s1")?.text).toBe("typing");
   });
 });
 

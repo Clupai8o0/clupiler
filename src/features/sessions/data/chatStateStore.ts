@@ -59,11 +59,15 @@ const runtimeMemory = new Map<string, PersistedRuntime>();
 const draftMemory = new Map<string, SavedDraft>();
 const attachmentPaths = new Map<string, Map<string, string>>();
 const lsRemoveAfterWrite = new Map<string, string>();
-/** Counts this window's changes per chat, so a slow re-read cannot undo one. */
+/** Counts this window's changes per table and chat, so a slow re-read cannot undo one. */
 const changes = new Map<string, number>();
 
-function changed(key: string): void {
-  changes.set(key, (changes.get(key) ?? 0) + 1);
+function changeCount(table: { label: string }, key: string): number {
+  return changes.get(`${table.label}:${key}`) ?? 0;
+}
+
+function changed(table: { label: string }, key: string): void {
+  changes.set(`${table.label}:${key}`, changeCount(table, key) + 1);
 }
 
 /** `value` undefined removes the row. */
@@ -78,6 +82,8 @@ type Chain<T> = {
   retrying: boolean;
   running: boolean;
   failures: number;
+  /** The database refused the newest state for good: memory is all there is until a later write lands. */
+  refused?: boolean;
   waiters: (() => void)[];
   /** Called once the newest state has reached the database. */
   written: (() => void)[];
@@ -103,6 +109,11 @@ function chainOf<T>(table: Table<T>, key: string): Chain<T> {
 function unsaved<T>(table: Table<T>, key: string): boolean {
   const chain = table.chains.get(key);
   return Boolean(chain && (chain.want || chain.running));
+}
+
+/** A re-read must leave this chat's memory alone: it holds more than the database does. */
+function ahead<T>(table: Table<T>, key: string): boolean {
+  return unsaved(table, key) || Boolean(table.chains.get(key)?.refused);
 }
 
 /** A write is on its way or due; a failed one waiting for its next try does not count. */
@@ -185,6 +196,7 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
           }
           if (chain.want === write) {
             chain.want = undefined;
+            chain.refused = true;
           }
           continue;
         }
@@ -204,6 +216,7 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
         }
         continue;
       }
+      chain.refused = false;
       if (chain.want === write) {
         chain.want = undefined;
         chain.failures = 0;
@@ -401,13 +414,7 @@ function dropOldCopy(sessionId: string): void {
   }
 }
 
-/**
- * Fill memory from the database. Only the main window moves the old
- * browser-store copies over: a second window doing it would race the first.
- */
-export async function loadSavedChatState(
-  options: { moveOldCopies?: boolean } = {},
-): Promise<void> {
+export async function loadSavedChatState(): Promise<void> {
   try {
     if (!backend) {
       return;
@@ -423,7 +430,7 @@ export async function loadSavedChatState(
       draftMemory.set(key, parseDraftRow(row));
     }
 
-    if (options.moveOldCopies === false || typeof localStorage === "undefined") {
+    if (typeof localStorage === "undefined") {
       return;
     }
     const lsKeys: string[] = [];
@@ -485,17 +492,18 @@ export async function refreshSavedChatState(key: string): Promise<void> {
     // What this window has not written yet is newer than the database: nothing to wait for.
     // Asked before the read: a write that lands while the read is out would
     // otherwise look saved, and the older row just read would replace it.
-    const runtimeBusy = unsaved(runtimeTable, key);
-    const draftBusy = unsaved(draftTable, key);
+    // The same goes for a state the database refused for good.
+    const runtimeBusy = ahead(runtimeTable, key);
+    const draftBusy = ahead(draftTable, key);
     if (runtimeBusy && draftBusy) {
       return;
     }
-    const before = changes.get(key) ?? 0;
+    const runtimeBefore = changeCount(runtimeTable, key);
+    const draftBefore = changeCount(draftTable, key);
     const loaded = await backend.loadOne(key);
-    if ((changes.get(key) ?? 0) !== before) {
-      return;
-    }
-    if (!runtimeBusy && !unsaved(runtimeTable, key)) {
+    const runtimeSame = changeCount(runtimeTable, key) === runtimeBefore;
+    const draftSame = changeCount(draftTable, key) === draftBefore;
+    if (!runtimeBusy && runtimeSame && !ahead(runtimeTable, key)) {
       const parsed = loaded.runtime ? parseRuntime(key, loaded.runtime) : undefined;
       if (parsed) {
         runtimeMemory.set(key, stripForMemory(parsed));
@@ -503,7 +511,7 @@ export async function refreshSavedChatState(key: string): Promise<void> {
         runtimeMemory.delete(key);
       }
     }
-    if (!draftBusy && !unsaved(draftTable, key)) {
+    if (!draftBusy && draftSame && !ahead(draftTable, key)) {
       if (loaded.draft) {
         draftMemory.set(key, parseDraftRow(loaded.draft));
       } else {
@@ -520,13 +528,13 @@ export function savedRuntime(sessionId: string): PersistedRuntime | undefined {
 }
 
 export function saveRuntime(state: PersistedRuntime): void {
-  changed(state.sessionId);
+  changed(runtimeTable, state.sessionId);
   runtimeMemory.set(state.sessionId, stripForMemory(state));
   request(runtimeTable, state.sessionId, state);
 }
 
 export function forgetRuntime(sessionId: string): void {
-  changed(sessionId);
+  changed(runtimeTable, sessionId);
   runtimeMemory.delete(sessionId);
   dropOldCopy(sessionId);
   request(runtimeTable, sessionId, undefined);
@@ -545,20 +553,20 @@ export function saveDraft(key: string, draft: SavedDraft): void {
     forgetDraft(key);
     return;
   }
-  changed(key);
+  changed(draftTable, key);
   draftMemory.set(key, normalised);
   request(draftTable, key, normalised, DRAFT_SAVE_MS);
 }
 
 export function forgetDraft(key: string): void {
-  changed(key);
+  changed(draftTable, key);
   draftMemory.delete(key);
   request(draftTable, key, undefined);
 }
 
 export function moveDraft(from: string, to: string): void {
-  changed(from);
-  changed(to);
+  changed(draftTable, from);
+  changed(draftTable, to);
   const draft = draftMemory.get(from);
   draftMemory.delete(from);
   if (!draft || draftEmpty(draft)) {

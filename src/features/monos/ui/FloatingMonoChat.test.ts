@@ -211,7 +211,8 @@ it("keeps one loading screen through initial lookup and roster updates until the
     container.querySelector("[data-floating-mono-loader]")?.textContent,
   ).toBe("Loading conversation…");
 
-  act(() => receive({ payload: snapshot(0) }));
+  // The input follows a moment later, once what was typed has been read.
+  await act(async () => receive({ payload: snapshot(0) }));
   expect(container.querySelector("[data-floating-mono-loading]")).toBeNull();
   expect(container.textContent).toContain("Captain's conversation");
   expect(
@@ -229,7 +230,7 @@ it("shows the empty chat only after a new conversation has finished opening", as
   expect(container.textContent).not.toContain("Say hello");
   expect(container.querySelector("[aria-busy=true]")).not.toBeNull();
 
-  act(() => receive({ payload: empty }));
+  await act(async () => receive({ payload: empty }));
   expect(container.querySelector("[data-floating-mono-loading]")).toBeNull();
   expect(container.textContent).toContain("Say hello to Captain");
   expect(
@@ -276,6 +277,39 @@ it("keeps the draft when the workspace rejects delivery", async () => {
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
     "Workspace unavailable",
   );
+});
+
+it("reads what was typed again before the input shows: another window may have sent it", async () => {
+  const chat = await import("../../sessions/data/chatStateStore");
+  const keys: string[] = [];
+  let answer: (() => void) | undefined;
+  chat.setChatStateBackend({
+    loadAll: async () => ({ runtimes: {}, drafts: {} }),
+    loadOne: async (key) => {
+      keys.push(key);
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return { draft: { text: "typed in the other window", attachmentsJson: "[]" } };
+    },
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async () => undefined,
+    removeDraft: async () => undefined,
+    storeAttachment: async () => "/data/file",
+  });
+  try {
+    await render();
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/^floating:/);
+    expect(container.querySelector("textarea")).toBeNull();
+    await act(async () => answer!());
+    expect(
+      container.querySelector<HTMLTextAreaElement>('[aria-label="Message Captain"]')!.value,
+    ).toBe("typed in the other window");
+  } finally {
+    chat.resetSavedChatState();
+  }
 });
 
 it("ignores a stale initial snapshot after a newer update arrives", async () => {

@@ -90,3 +90,30 @@ it("uses the main app's native glass settings and follows changes from other win
     if (event === "storage") window.removeEventListener(event, handler);
   }
 });
+
+it("saves what is typed in this window, at once when the window is left", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="root"></div>';
+  native.invoke.mockReset().mockResolvedValue(undefined);
+  native.setTheme.mockResolvedValue(undefined);
+  const listen = vi.spyOn(window, "addEventListener");
+  await import("./floatingMain");
+  const chat = await import("../sessions/data/chatStateStore");
+  chat.saveDraft("floating:s1", { text: "typed", attachments: [] });
+  // Typing is saved after a pause; leaving the window does not wait for it.
+  expect(native.invoke).not.toHaveBeenCalledWith("chat_draft_set", expect.anything());
+  window.dispatchEvent(new Event("blur"));
+  await chat.chatStateSaved();
+  expect(native.invoke).toHaveBeenCalledWith("chat_draft_set", {
+    key: "floating:s1",
+    text: "typed",
+    attachmentsJson: "[]",
+  });
+  // Nothing is read at start: each chat is read when it is shown.
+  expect(native.invoke).not.toHaveBeenCalledWith("chat_state_all");
+  chat.resetSavedChatState();
+  for (const [event, handler] of listen.mock.calls) {
+    if (event === "storage" || event === "blur" || event === "pagehide")
+      window.removeEventListener(event, handler as EventListener);
+  }
+});

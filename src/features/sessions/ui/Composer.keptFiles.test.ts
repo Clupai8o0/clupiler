@@ -201,6 +201,14 @@ it("keeps the kept files saved when one is attached before they are back", async
   expect(kept?.map((file) => file.name)).toEqual(["shot.png", "pasted.txt"]);
 });
 
+it("gives no kept files back to an agent that takes none", async () => {
+  readPicture = async () => "QUJDRA==";
+  draw({ harness: "fx", initialAttachments: [picture] });
+  await settleUntil(() => kept !== undefined, "the kept files to be read");
+  expect(chips()).toEqual([]);
+  expect(kept).toEqual([]);
+});
+
 it("does not send until the kept files are back", async () => {
   let answer: ((data: string) => void) | undefined;
   readPicture = () =>

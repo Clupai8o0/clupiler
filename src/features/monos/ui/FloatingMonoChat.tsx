@@ -13,6 +13,7 @@ import { PixelMascot } from "../../projects/ui/PixelMascot";
 import { AgentTranscript } from "../../sessions/ui/AgentTranscript";
 import { QuestionForm } from "../../sessions/ui/QuestionForm";
 import { revokeAttachment } from "../../sessions/model/attachments";
+import { refreshSavedChatState } from "../../sessions/data/chatStateStore";
 import { useMonoTranscript } from "../hooks/useMonoTranscript";
 import { monoDisplayState } from "../model/mono";
 import { useMonoRested } from "../suggest/useMonoRested";
@@ -394,6 +395,19 @@ function FloatingConversation({
 }) {
   const transcript = useMonoTranscript(session, true);
   const rested = useMonoRested(session.blocks);
+  // What was typed here is read again before the input shows: another
+  // floating window may have sent or changed it since this one last had it.
+  const draftKey = `floating:${session.id}`;
+  const [draftRead, setDraftRead] = useState(false);
+  useEffect(() => {
+    let gone = false;
+    void refreshSavedChatState(draftKey).then(() => {
+      if (!gone) setDraftRead(true);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [draftKey]);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -495,8 +509,8 @@ function FloatingConversation({
         </div>
       ) : null}
       <div className="shrink-0 px-1 pb-1">
-        <MonoComposer
-          sessionId={`floating:${session.id}`}
+        {draftRead ? <MonoComposer
+          sessionId={draftKey}
           name={mono.name}
           enabled={!session.worktreeRemoved}
           focusToken={focus}
@@ -517,7 +531,7 @@ function FloatingConversation({
             if (accepted) attachments.forEach(revokeAttachment);
             return accepted;
           }}
-        />
+        /> : null}
       </div>
     </div>
   );

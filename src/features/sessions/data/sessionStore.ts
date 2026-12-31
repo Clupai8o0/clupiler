@@ -1087,12 +1087,9 @@ export async function deleteSession(
 ): Promise<void> {
   deletedSessionIds.add(sessionId);
   // Typed text waiting to be saved must not write its row back after the
-  // chat's rows are deleted. The floating chat keeps its own under a prefix.
-  const typed = [sessionId, `floating:${sessionId}`].map(
-    (key) => [key, savedDraft(key)] as const,
-  );
+  // chat's rows are deleted.
+  const typed = savedDraft(sessionId);
   forgetDraft(sessionId);
-  forgetDraft(`floating:${sessionId}`);
   try {
     // A lead with workers still has writes in flight. Finish those before
     // the deletion transaction strips their ownership metadata.
@@ -1107,6 +1104,9 @@ export async function deleteSession(
     await enqueueSessionWrite(sessionId, () =>
       invoke<void>("session_delete", { sessionId, imagePaths }),
     );
+    // The floating chat's own typed text went with the chat's rows. It is
+    // that window's to write, so this one only forgets it, and only now.
+    forgetDraft(`floating:${sessionId}`);
     monoSavedBlocks.delete(sessionId);
     const tombstone = setTimeout(
       () => deletedSessionIds.delete(sessionId),
@@ -1116,9 +1116,7 @@ export async function deleteSession(
   } catch (error) {
     deletedSessionIds.delete(sessionId);
     // The chat is still there, so what was typed in it is kept.
-    for (const [key, draft] of typed) {
-      if (draft && !savedDraft(key)) saveDraft(key, draft);
-    }
+    if (typed && !savedDraft(sessionId)) saveDraft(sessionId, typed);
     throw error;
   }
 }

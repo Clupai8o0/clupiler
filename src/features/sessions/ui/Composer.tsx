@@ -878,8 +878,11 @@ export function Composer({
   const keptAttachmentsRef = useRef(initialAttachments);
   const restoreAttachmentsRef = useRef<(files: Attachment[]) => void>(() => undefined);
   restoreAttachmentsRef.current = (kept) => {
-    // Whatever was attached while the kept files were loading stays.
-    const next = mergeAttachments(kept, attachmentsRef.current);
+    // Whatever was attached while the kept files were loading stays. An
+    // agent that takes no files gets none back.
+    const next = harnessSupportsAttachments(harness)
+      ? mergeAttachments(kept, attachmentsRef.current)
+      : attachmentsRef.current;
     draftRevisionRef.current += 1;
     replaceAttachments(next);
     syncHasValue(ref.current?.value ?? "", next);

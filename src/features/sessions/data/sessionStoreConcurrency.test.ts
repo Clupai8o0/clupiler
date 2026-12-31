@@ -50,10 +50,32 @@ describe("session persistence concurrency", () => {
     const { deleteSession } = await loadStore();
     const { saveDraft, savedDraft } = await import("./chatStateStore");
     saveDraft("s1", { text: "typed, not sent", attachments: [] });
-    saveDraft("floating:s1", { text: "in the small window", attachments: [] });
     await expect(deleteSession("s1")).rejects.toThrow("locked");
     expect(savedDraft("s1")?.text).toBe("typed, not sent");
-    expect(savedDraft("floating:s1")?.text).toBe("in the small window");
+  });
+
+  it("leaves the floating chat's typed text alone until the chat is really deleted", async () => {
+    const commands: string[] = [];
+    let fail = true;
+    mocks.invoke.mockImplementation((command: string, args?: { key?: string }) => {
+      commands.push(args?.key ? `${command} ${args.key}` : command);
+      return command === "session_delete" && fail
+        ? Promise.reject(new Error("locked"))
+        : Promise.resolve();
+    });
+    const { deleteSession } = await loadStore();
+    const chat = await import("./chatStateStore");
+    const { tauriChatStateBackend } = await import("./chatStateBackend");
+    chat.setChatStateBackend(tauriChatStateBackend);
+    await expect(deleteSession("s1")).rejects.toThrow("locked");
+    await chat.chatStateSaved();
+    // The floating window may have newer text than this window knows of.
+    expect(commands).not.toContain("chat_draft_remove floating:s1");
+    fail = false;
+    await deleteSession("s1");
+    await chat.chatStateSaved();
+    expect(commands).toContain("chat_draft_remove floating:s1");
+    chat.resetSavedChatState();
   });
 
   it("drops what was typed in a chat once it is deleted", async () => {
