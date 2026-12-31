@@ -22,7 +22,12 @@
   ],
   "skip": {
     "phone-hub-android": "needs an Android emulator",
-    "phone-hub-ios": "needs an iOS simulator"
+    "phone-hub-ios": "needs an iOS simulator",
+    "soak-idle": "idles for over an hour; run it by itself with scripts/smoke.mjs",
+    "machine-keeper-a": "needs the throwaway OrbStack machine that scripts/machine-keeper-smoke.sh makes; run it through that script",
+    "machine-keeper-b": "second part of machine-keeper-a",
+    "chaos-cli-race": "waits for a companion shell loop that was never committed",
+    "chaos-save-readonly": "waits for a companion script that was never committed"
   },
   "known": {}
 }
