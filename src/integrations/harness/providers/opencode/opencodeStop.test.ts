@@ -21,6 +21,22 @@ let held: { stage: Stage; gate: Gate; reached: boolean } | undefined;
 /** An abort that is never answered. */
 let deafAbort = false;
 let onStdout: ((line: string) => void) | undefined;
+/** How long the server takes to answer an abort. */
+let abortDelayMs = 0;
+/** Holds the next permission change (PATCH) and the next provider check. */
+let patchGate: Gate | undefined;
+let stampGate: Gate | undefined;
+let stampHeld = false;
+let onSse: ((data: string) => void) | undefined;
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const idle = () =>
+  onSse?.(
+    JSON.stringify({
+      type: "session.status",
+      properties: { sessionID: "session_1", status: { type: "idle" } },
+    }),
+  );
 
 async function hold(stage: Stage): Promise<void> {
   if (held?.stage !== stage) return;
@@ -49,11 +65,18 @@ const harnessHttp = vi.fn(
     if (pathname === "/session/session_1" && input.method === "GET") {
       return { status: 200, body: JSON.stringify({ id: "session_1" }) };
     }
+    if (pathname === "/session/session_1" && input.method === "PATCH") {
+      await patchGate?.promise;
+      return { status: 200, body: JSON.stringify({ id: "session_1" }) };
+    }
     if (pathname.endsWith("/message") && input.method === "GET") {
       return { status: 200, body: "[]" };
     }
     if (pathname.endsWith("/abort") && deafAbort) {
       return new Promise(() => undefined);
+    }
+    if (pathname.endsWith("/abort") && abortDelayMs > 0) {
+      await pause(abortDelayMs);
     }
     return { status: 204, body: "" };
   },
@@ -68,7 +91,13 @@ vi.mock("../../core/child", () => ({
   freeHarnessPort: async () => 4096,
   harnessHttp,
   killChild,
-  openCodeStamp: async () => "first",
+  openCodeStamp: async () => {
+    if (stampGate) {
+      stampHeld = true;
+      await stampGate.promise;
+    }
+    return "first";
+  },
   openHarnessSse: async () => {
     await hold("events");
   },
@@ -78,7 +107,9 @@ vi.mock("../../core/child", () => ({
   watchChild: (_id: string, stdout: (line: string) => void) => {
     onStdout = stdout;
   },
-  watchSse: () => undefined,
+  watchSse: (_id: string, data: (line: string) => void) => {
+    onSse = data;
+  },
 }));
 
 const { __openCodeTestReset, cancelOpenCodeTurn, sendOpenCodeTurn, stopOpenCodeSession } =
@@ -87,13 +118,19 @@ const { __openCodeTestReset, cancelOpenCodeTurn, sendOpenCodeTurn, stopOpenCodeS
 const CHAT = "opencode-stop";
 const prompts = () =>
   harnessHttp.mock.calls.filter(([input]) => input.url.includes("/prompt_async")).length;
+const patches = () =>
+  harnessHttp.mock.calls.filter(([input]) => input.method === "PATCH").length;
 
-function send(events: HarnessEvent[], onAccepted = vi.fn()) {
+function send(
+  events: HarnessEvent[],
+  onAccepted = vi.fn(),
+  runtimeMode: "supervised" | "full-access" = "supervised",
+) {
   const outcome = sendOpenCodeTurn({
     sessionId: CHAT,
     cwd: "/repo",
     model: "opencode:fake/fake-model",
-    runtimeMode: "supervised",
+    runtimeMode,
     text: "hello",
     attachments: [],
     onAccepted,
@@ -124,6 +161,11 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | "pending"> {
 beforeEach(() => {
   held = undefined;
   deafAbort = false;
+  abortDelayMs = 0;
+  patchGate = undefined;
+  stampGate = undefined;
+  stampHeld = false;
+  onSse = undefined;
   onStdout = undefined;
   spawnChild.mockClear();
   killChild.mockClear();
@@ -134,7 +176,12 @@ beforeEach(() => {
 
 afterEach(async () => {
   held?.gate.open();
+  patchGate?.open();
+  stampGate?.open();
   held = undefined;
+  patchGate = undefined;
+  stampGate = undefined;
+  abortDelayMs = 0;
   deafAbort = false;
   await stopOpenCodeSession(CHAT);
   __openCodeTestReset();
@@ -266,4 +313,89 @@ it("still aborts the turn before the kill when the server answers", async () => 
   expect(calls).toContain("/session/session_1/abort");
   expect(killChild).toHaveBeenCalledWith(CHAT);
   expect(await within(outcome, 1500)).toBe("resolved");
+});
+
+it("a stop still waiting on its abort does not take the next message's server", async () => {
+  const first = send([]);
+  await until(() => prompts() === 1, "the first prompt");
+  abortDelayMs = 150;
+  await cancelOpenCodeTurn(CHAT);
+
+  // Stop ends the turn at once; its kill comes only after the abort.
+  const stop = stopOpenCodeSession(CHAT);
+  expect(await within(first.outcome, 100)).toBe("resolved");
+  const next = send([]);
+  await stop;
+  await until(() => prompts() === 2, "the next prompt");
+  await pause(50);
+
+  expect(next.onAccepted).toHaveBeenCalledOnce();
+  expect(await within(next.outcome, 100)).toBe("pending");
+  expect(spawnChild).toHaveBeenCalledTimes(2);
+  expect(Math.max(...killChild.mock.invocationCallOrder)).toBeLessThan(
+    Math.max(...spawnChild.mock.invocationCallOrder),
+  );
+  await cancelOpenCodeTurn(CHAT);
+});
+
+it("a plain cancel waits for the abort, so the old turn cannot end the next one", async () => {
+  const first = send([]);
+  await until(() => prompts() === 1, "the first prompt");
+  abortDelayMs = 400;
+  const cancelled = cancelOpenCodeTurn(CHAT).then(() => "cancelled" as const);
+  expect(await within(cancelled, 300)).toBe("pending");
+  expect(await within(cancelled, 1000)).toBe("cancelled");
+  expect(await within(first.outcome, 500)).toBe("resolved");
+  expect(killChild).not.toHaveBeenCalled();
+});
+
+it("a cancel during the provider check keeps the warm server", async () => {
+  const first = send([]);
+  await until(() => prompts() === 1, "the first prompt");
+  idle();
+  expect(await within(first.outcome, 1000)).toBe("resolved");
+
+  stampGate = gate();
+  const second = send([]);
+  await until(() => stampHeld, "the provider check");
+  await cancelOpenCodeTurn(CHAT);
+  stampGate.open();
+  stampGate = undefined;
+  expect(await within(second.outcome, 1000)).toBe("resolved");
+  expect(second.onAccepted).not.toHaveBeenCalled();
+  expect(killChild).not.toHaveBeenCalled();
+
+  const third = send([]);
+  await until(() => prompts() === 2, "the next prompt");
+  expect(spawnChild).toHaveBeenCalledOnce();
+  expect(third.onAccepted).toHaveBeenCalledOnce();
+  await cancelOpenCodeTurn(CHAT);
+});
+
+it("a cancelled switch to full access is undone by the next supervised message", async () => {
+  const first = send([]);
+  await until(() => prompts() === 1, "the first prompt");
+  idle();
+  expect(await within(first.outcome, 1000)).toBe("resolved");
+
+  patchGate = gate();
+  const second = send([], vi.fn(), "full-access");
+  await until(() => patches() === 1, "the permission change");
+  await cancelOpenCodeTurn(CHAT);
+  patchGate.open();
+  patchGate = undefined;
+  expect(await within(second.outcome, 1000)).toBe("resolved");
+  expect(second.onAccepted).not.toHaveBeenCalled();
+
+  // The server now allows everything; a supervised message must turn it back.
+  send([]);
+  await until(() => prompts() === 2, "the supervised prompt");
+  expect(patches()).toBe(2);
+  const lastPatch = harnessHttp.mock.calls.filter(([input]) => input.method === "PATCH").at(-1)!;
+  const promptOrder = harnessHttp.mock.invocationCallOrder[
+    harnessHttp.mock.calls.findLastIndex(([input]) => input.url.includes("/prompt_async"))
+  ];
+  const patchOrder = harnessHttp.mock.invocationCallOrder[harnessHttp.mock.calls.lastIndexOf(lastPatch)];
+  expect(patchOrder).toBeLessThan(promptOrder);
+  await cancelOpenCodeTurn(CHAT);
 });

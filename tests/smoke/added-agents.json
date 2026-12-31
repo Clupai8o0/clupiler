@@ -260,7 +260,8 @@
       "name": "06-allowed-and-refused"
     },
     {
-      "do": "quit"
+      "do": "quit",
+      "save": true
     }
   ]
 }

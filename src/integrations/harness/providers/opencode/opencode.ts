@@ -214,6 +214,7 @@ async function startLive(
 ): Promise<Live | null> {
   try {
     await start.earlier;
+    await closingDone(input.sessionId);
     if (start.stopped) return null;
     return await ensureLive(input, start);
   } finally {
@@ -440,7 +441,9 @@ export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
   for (const [, pending] of live.questions)
     pending.resolve({ kind: "skipped" });
   live.questions.clear();
-  await abortSessionBriefly(live.client, live.openCodeSessionId);
+  // The server stays up after a cancel, so wait for the abort: the old turn's
+  // idle must arrive before the next prompt, not during it.
+  await live.client.abortSession(live.openCodeSessionId);
   finishActiveTurn(live, [
     { type: "message.completed" },
     { type: "reasoning.completed" },
@@ -471,7 +474,35 @@ async function abortSessionBriefly(
   }
 }
 
-async function closeOpenCodeSession(sessionId: string): Promise<void> {
+// Teardowns in flight for a chat. A teardown ends with a kill by chat id, so
+// a new start waits for it: otherwise that kill takes the new start's server.
+const closingByThread = new Map<string, Set<Promise<void>>>();
+
+function closeOpenCodeSession(sessionId: string): Promise<void> {
+  const closing = teardownOpenCodeSession(sessionId);
+  const closings = closingByThread.get(sessionId) ?? new Set<Promise<void>>();
+  const tracked: Promise<void> = closing
+    .catch(() => undefined)
+    .then(() => {
+      closings.delete(tracked);
+      if (closings.size === 0 && closingByThread.get(sessionId) === closings) {
+        closingByThread.delete(sessionId);
+      }
+    });
+  closings.add(tracked);
+  closingByThread.set(sessionId, closings);
+  return closing;
+}
+
+async function closingDone(sessionId: string): Promise<void> {
+  for (;;) {
+    const closings = closingByThread.get(sessionId);
+    if (!closings?.size) return;
+    await Promise.all(closings);
+  }
+}
+
+async function teardownOpenCodeSession(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -485,7 +516,15 @@ async function closeOpenCodeSession(sessionId: string): Promise<void> {
     live.turnDone?.();
     live.turnDone = null;
     live.turnFailed = null;
-    await abortSessionBriefly(live.client, live.openCodeSessionId);
+    if (live.client.generation === "v2") {
+      // No process of ours to kill: the interrupt is the stop, so wait for it
+      // or a late one lands on the next prompt.
+      await live.client
+        .abortSession(live.openCodeSessionId)
+        .catch(() => undefined);
+    } else {
+      await abortSessionBriefly(live.client, live.openCodeSessionId);
+    }
     await live.client.closeEvents(sessionId);
   } else {
     // A stream or server that ended on its own already dropped `live`, but
@@ -534,10 +573,11 @@ async function ensureLive(
   let existing = liveByThread.get(input.sessionId);
   if (existing && existing.cwd === input.cwd) {
     const restart = await hasNewProviders(existing);
-    if (stopped()) return stopStart();
+    // Nothing of this start's to tear down yet: a cancel keeps the server.
+    if (stopped()) return null;
     if (restart) {
       await closeOpenCodeSession(input.sessionId);
-      if (stopped()) return stopStart();
+      if (stopped()) return null;
       existing = undefined;
     }
   }
@@ -547,6 +587,8 @@ async function ensureLive(
       await existing.client.updateSession(existing.openCodeSessionId, {
         permission: buildOpenCodePermissionRules(input.runtimeMode),
       });
+      // The server has the new rules now, whether or not this send goes on.
+      existing.runtimeMode = input.runtimeMode;
       if (stopped()) return null;
     }
     existing.runtimeMode = input.runtimeMode;
@@ -1820,4 +1862,5 @@ export function __openCodeTestReset(): void {
   liveByThread.clear();
   resumeByThread.clear();
   startingByThread.clear();
+  closingByThread.clear();
 }
