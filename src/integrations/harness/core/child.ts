@@ -126,6 +126,13 @@ const sseBuffer = new Map<string, string[]>();
 const ownedChildren = new Set<string>();
 const ownedSse = new Set<string>();
 const livePid = new Map<string, number>();
+// Killed, exit not seen yet: a Stop that follows the kill still has to wait.
+// Each pid keeps the time of its kill; one whose exit never arrives is dropped
+// after DYING_MS, long after the kill's own SIGKILL.
+const dyingPid = new Map<string, Map<number, number>>();
+const DYING_MS = 10_000;
+// Spawns still crossing the bridge: no pid to wait on yet.
+const spawning = new Map<string, number>();
 const exitWaiters = new Set<(exit: ExitPayload) => void>();
 const pendingExit = new Map<
   string,
@@ -202,6 +209,11 @@ function ensureBridge() {
       listen<ExitPayload>("harness-exit", (event) => {
         const { sessionId, code, pid } = event.payload;
         for (const notify of exitWaiters) notify(event.payload);
+        if (pid != null) {
+          const dying = dyingPid.get(sessionId);
+          dying?.delete(pid);
+          if (dying?.size === 0) dyingPid.delete(sessionId);
+        }
         const handler = exitHandlers.get(sessionId);
         if (!handler || pid == null || pid <= 0) return;
         const currentPid = livePid.get(sessionId);
@@ -264,6 +276,8 @@ function teardownBridge() {
   ownedChildren.clear();
   ownedSse.clear();
   livePid.clear();
+  dyingPid.clear();
+  spawning.clear();
   pendingExit.clear();
   void pending?.then((fns) => fns.forEach((fn) => fn())).catch(() => undefined);
 }
@@ -400,12 +414,17 @@ async function startChild(
   livePid.delete(sessionId);
   pendingExit.delete(sessionId);
   ownedChildren.add(sessionId);
-  const pid = await invoke<number>(request, { sessionId, ...args }).catch(
-    (error: unknown) => {
+  spawning.set(sessionId, (spawning.get(sessionId) ?? 0) + 1);
+  const pid = await invoke<number>(request, { sessionId, ...args })
+    .catch((error: unknown) => {
       report(error, "harness:spawn", { sessionId, command: name });
       throw error;
-    },
-  );
+    })
+    .finally(() => {
+      const left = (spawning.get(sessionId) ?? 1) - 1;
+      if (left > 0) spawning.set(sessionId, left);
+      else spawning.delete(sessionId);
+    });
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);
   const exits = pendingExit.get(sessionId);
@@ -476,19 +495,31 @@ export async function stopAndWaitForChildExit(
 
 /** The same promise for a chat's Stop: an adapter may run its process under a
  * key of its own per start (`<chat id>#<n>`, as Antigravity does), so the
- * wait covers the chat's id and every such key. */
+ * wait covers the chat's id and every such key. It also covers a process the
+ * adapter's cancel killed just before, whose exit has not been seen yet. */
 export async function stopAndWaitForSessionExit(
   sessionId: string,
   stop: () => Promise<void>,
 ): Promise<void> {
   const prefix = `${sessionId}#`;
   const mine = (key: string) => key === sessionId || key.startsWith(prefix);
-  const waiting = new Map<string, number>();
+  const tag = (key: string, pid: number) => `${pid} ${key}`;
+  const waiting = new Set<string>();
   for (const [key, pid] of livePid) {
-    if (mine(key)) waiting.set(key, pid);
+    if (mine(key)) waiting.add(tag(key, pid));
+  }
+  const now = Date.now();
+  for (const [key, pids] of dyingPid) {
+    for (const [pid, killedAt] of pids) {
+      if (now - killedAt > DYING_MS) pids.delete(pid);
+      else if (mine(key)) waiting.add(tag(key, pid));
+    }
+    if (pids.size === 0) dyingPid.delete(key);
   }
   // A spawn still crossing the bridge has no pid to wait on.
-  const unconfirmed = [...ownedChildren].some((key) => mine(key) && !livePid.has(key));
+  const unconfirmed =
+    [...spawning.keys()].some(mine) ||
+    [...ownedChildren].some((key) => mine(key) && !livePid.has(key));
   if (waiting.size === 0) {
     await stop();
     if (unconfirmed) throw new Error("Child exit was not confirmed");
@@ -498,12 +529,14 @@ export async function stopAndWaitForSessionExit(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const exited = new Promise<void>((resolve, reject) => {
     notify = (exit) => {
-      if (waiting.get(exit.sessionId) !== exit.pid) return;
+      if (exit.pid == null) return;
+      const key = tag(exit.sessionId, exit.pid);
+      if (!waiting.has(key)) return;
       if (exit.treeExited !== true) {
         reject(new Error("Child exit was not confirmed"));
         return;
       }
-      waiting.delete(exit.sessionId);
+      waiting.delete(key);
       if (waiting.size === 0) resolve();
     };
     exitWaiters.add(notify);
@@ -522,6 +555,12 @@ export async function stopAndWaitForSessionExit(
 }
 
 export function killChild(sessionId: string): Promise<void> {
+  const pid = livePid.get(sessionId);
+  if (pid != null) {
+    const dying = dyingPid.get(sessionId) ?? new Map<number, number>();
+    dying.set(pid, Date.now());
+    dyingPid.set(sessionId, dying);
+  }
   livePid.delete(sessionId);
   pendingExit.delete(sessionId);
   unwatchChild(sessionId);
@@ -539,6 +578,8 @@ export function killAllChildren(): Promise<void> {
   ownedChildren.clear();
   ownedSse.clear();
   livePid.clear();
+  dyingPid.clear();
+  spawning.clear();
   pendingExit.clear();
   return invoke("harness_kill_all");
 }

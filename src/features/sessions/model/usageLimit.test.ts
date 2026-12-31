@@ -169,7 +169,8 @@ describe("usageLimitFromError, Antigravity's wording", () => {
         "You have hit your weekly limit, it refreshes in 4 days, 6 hours.",
         1_000,
       ),
-    ).toEqual({ resetsAt: 1_000 + (4 * 24 + 6) * hour });
+      // Given to the hour: the reset may be up to an hour later, so one is added.
+    ).toEqual({ resetsAt: 1_000 + (4 * 24 + 7) * hour });
   });
 
   // The other limit strings in the installed CLI.
@@ -179,6 +180,9 @@ describe("usageLimitFromError, Antigravity's wording", () => {
     "Quota limit reached",
     "You've hit your 5-hour limit.",
     "You have hit your five-hour limit",
+    "You've hit your 5-hour usage limit",
+    "You have hit your weekly usage limit",
+    "Error: Individual quota reached.",
   ])("reads %s as a usage limit with no reset time", (message) => {
     expect(usageLimitFromError(message)).toEqual({});
   });
@@ -187,6 +191,9 @@ describe("usageLimitFromError, Antigravity's wording", () => {
     "Rate limit: too many requests, retry in 2s",
     "Requests per minute quota reached, retry in 12s",
     "Disk quota reached",
+    "Disk quota limit reached",
+    "Requests per minute quota limit reached, retry in 12s",
+    "Per-minute model quota reached",
     "Antigravity exited",
     "The request reached the server but the model refused",
   ])("does not read %s as a usage limit", (message) => {
@@ -198,6 +205,9 @@ describe("usageLimitFromError, Antigravity's wording", () => {
     ["Usage limit reached. Resets in 900h.", "further out than a billing month"],
     ["Usage limit reached. Resets in 0s.", "no time at all"],
     ["Usage limit reached. Try again later.", "no reset in the text"],
+    ["Usage limit reached. Resets in 4 days, 6.5 hours", "a fraction it would cut short"],
+    ["Usage limit reached. Resets in 2 days 1 week", "a unit it does not know after one it does"],
+    ["Usage limit reached. Resets in 2h30", "a bare number after the last unit"],
   ])("keeps the limit but no reset time for %s (%s)", (message) => {
     expect(usageLimitFromError(message, 1_000)).toEqual({});
   });
@@ -206,5 +216,11 @@ describe("usageLimitFromError, Antigravity's wording", () => {
     expect(
       usageLimitFromError("Weekly limit reached, resets in 2 hrs and 5 mins", 0),
     ).toEqual({ resetsAt: 2 * hour + 5 * 60_000 });
+  });
+
+  it("takes the longest wait when the text names more than one", () => {
+    expect(
+      usageLimitFromError("Requests reset in 30s. Weekly limit reached, resets in 90m.", 0),
+    ).toEqual({ resetsAt: 90 * 60_000 });
   });
 });

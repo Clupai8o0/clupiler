@@ -243,6 +243,73 @@ describe("child bridge", () => {
     await expect(starting).rejects.toThrow("cancelled");
   });
 
+  it("still waits for a process the adapter's cancel killed just before the stop", async () => {
+    installResolvedListeners();
+    const child = await loadChild();
+    const release = await child.acquireHarnessBridge();
+    mocks.invoke.mockResolvedValue(42);
+    await child.spawnChild("chat#0", "fake", [], "/repo");
+    // The runtime cancels first, then kills: Antigravity's cancel already
+    // kills a start that is still setting up.
+    await child.killChild("chat#0");
+    let settled = false;
+    const stopped = child
+      .stopAndWaitForSessionExit("chat", () => child.killChild("chat#0"))
+      .then(() => {
+        settled = true;
+      });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(settled).toBe(false);
+    mocks.handlers.get("harness-exit")?.({
+      payload: { sessionId: "chat#0", pid: 42, code: null, treeExited: true } as never,
+    });
+    await stopped;
+    // Its exit was seen: a later stop has nothing left to wait for.
+    await expect(
+      child.stopAndWaitForSessionExit("chat", async () => undefined),
+    ).resolves.toBeUndefined();
+    release();
+  });
+
+  it("stops waiting for a killed process whose exit never arrived", async () => {
+    vi.useFakeTimers();
+    try {
+      installResolvedListeners();
+      const child = await loadChild();
+      const release = await child.acquireHarnessBridge();
+      mocks.invoke.mockResolvedValue(42);
+      await child.spawnChild("chat", "fake", [], "/repo");
+      await child.killChild("chat");
+      vi.advanceTimersByTime(10_001);
+      // A lost exit event must not make every later Stop of this chat time out.
+      await expect(
+        child.stopAndWaitForSessionExit("chat", async () => undefined),
+      ).resolves.toBeUndefined();
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not confirm a stop after a cancel killed a start that was still spawning", async () => {
+    const child = await loadChild();
+    const spawned = deferred<number>();
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "harness_spawn" ? spawned.promise : Promise.resolve(undefined),
+    );
+    const starting = child.spawnChild("chat#3", "fake", [], "/repo");
+    await child.killChild("chat#3");
+    await expect(
+      child.stopAndWaitForSessionExit("chat", () => child.killChild("chat#3")),
+    ).rejects.toThrow("Child exit was not confirmed");
+    spawned.reject(new Error("cancelled"));
+    await expect(starting).rejects.toThrow("cancelled");
+    // Once the spawn has failed there is no process: the stop is confirmed.
+    await expect(
+      child.stopAndWaitForSessionExit("chat", async () => undefined),
+    ).resolves.toBeUndefined();
+  });
+
   it("keeps a bare chat id working as before", async () => {
     installResolvedListeners();
     const child = await loadChild();
