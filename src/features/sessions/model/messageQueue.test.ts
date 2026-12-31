@@ -10,6 +10,7 @@ import {
   queuedMessageForSubmit,
   selectQueuedSteer,
   sendQueuedNext,
+  stopsForQueuedRow,
 } from "./messageQueue";
 import { newSession, type QueuedMessage, type Session } from "./session";
 
@@ -93,6 +94,24 @@ describe("isEditingQueuedHead", () => {
     expect(isEditingQueuedHead(chat({ editingQueuedMessageId: "b" }))).toBe(
       false,
     );
+  });
+});
+
+describe("stopsForQueuedRow", () => {
+  const picked = (patch: Partial<Session> = {}) => {
+    const session = chat({ busy: true, turnReady: true });
+    return { ...sendQueuedNext(session, session.queuedMessages![1]), ...patch };
+  };
+
+  it("stops the turn for the row picked with Send now", () => {
+    expect(stopsForQueuedRow(picked(), "b")).toBe(true);
+  });
+
+  it("leaves the turn alone once that row would not run next", () => {
+    expect(stopsForQueuedRow(picked({ queuedMessages: [queued("a"), queued("b")] }), "b")).toBe(false);
+    expect(stopsForQueuedRow(dequeueQueuedMessage(picked(), "b"), "b")).toBe(false);
+    expect(stopsForQueuedRow(picked({ editingQueuedMessageId: "b" }), "b")).toBe(false);
+    expect(stopsForQueuedRow(picked({ queueStatus: "paused" }), "b")).toBe(false);
   });
 });
 

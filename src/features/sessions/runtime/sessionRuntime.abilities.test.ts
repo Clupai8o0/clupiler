@@ -126,10 +126,53 @@ describe("an agent that cannot take a message mid-turn", () => {
   it("does not stop a compaction", () => {
     const h = noSteer();
     h.runtime.dispatch({ type: "compact" });
+    h.compactions[0].sink.accepted();
     h.send("b");
     h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
     expect(h.port.cancel).not.toHaveBeenCalled();
     expect(h.ids()).toEqual(["b"]);
+  });
+
+  it("only moves the message to the front when asked to wait (the phone's Send next)", () => {
+    const h = noSteer();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    h.send("c");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "c", wait: true });
+    expect(h.port.cancel).not.toHaveBeenCalled();
+    expect(h.runtime.snapshot().phase).toBe("running");
+    expect(h.ids()).toEqual(["c", "b"]);
+  });
+
+  it("holds the message for every Stop, however often Send now was pressed between", async () => {
+    const h = setup({ abilities: { steer: false, stop: "kill" } });
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    for (let i = 0; i < 2; i++) {
+      h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+      h.runtime.dispatch({ type: "stop" });
+    }
+    await flush();
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    expect(h.runtime.snapshot().heldIds).toEqual(["b"]);
+  });
+
+  it("leaves other holds alone", async () => {
+    const h = noSteer();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("b");
+    h.runtime.dispatch({ type: "queue.pause" });
+    h.send("c");
+    h.runtime.dispatch({ type: "queue.sendNow", id: "c" });
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns[1].request.id).toBe("c");
+    expect(h.runtime.snapshot().heldIds).toEqual(["b"]);
   });
 
   it("still steers for an agent that can", () => {

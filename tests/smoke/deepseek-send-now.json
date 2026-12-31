@@ -133,7 +133,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "picked-one"
+      "text": "[[fake:long secs=6]] window-waits"
     },
     {
       "do": "press",
@@ -143,28 +143,50 @@
     {
       "do": "waitFor",
       "in": "[data-message-queue]",
-      "text": "picked-one",
-      "timeout": 3000
+      "text": "window-waits",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "window-picked"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "window-picked",
+      "timeout": 5000
     },
     {
       "do": "snapshot",
-      "name": "02-queued"
+      "name": "window-queued"
     },
     {
       "do": "measure",
-      "name": "sendNowDirect",
+      "name": "windowSendNow",
       "in": "[data-transcript-content]",
-      "text": "You said: picked-one",
-      "timeout": 15000,
+      "text": "You said: window-picked",
+      "timeout": 5000,
       "action": {
         "do": "click",
-        "selector": "button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
+        "selector": "[data-message-queue] .border-t button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
       }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "window-waits",
+      "timeout": 5000
     },
     {
       "do": "expectNot",
       "selector": "[data-message-queue]",
-      "timeout": 10000
+      "timeout": 5000
     },
     {
       "do": "expectNot",
@@ -173,7 +195,7 @@
     },
     {
       "do": "snapshot",
-      "name": "03-sent-now"
+      "name": "window-both-ran"
     },
     {
       "do": "type",
@@ -188,7 +210,7 @@
     {
       "do": "waitFor",
       "selector": "button[aria-label=\"Stop\"]",
-      "timeout": 20000
+      "timeout": 10000
     },
     {
       "do": "waitFor",
@@ -203,7 +225,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "earlier-row"
+      "text": "[[fake:long secs=6]] runtime-waits"
     },
     {
       "do": "press",
@@ -213,13 +235,13 @@
     {
       "do": "waitFor",
       "in": "[data-message-queue]",
-      "text": "earlier-row",
-      "timeout": 3000
+      "text": "runtime-waits",
+      "timeout": 5000
     },
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "later-row"
+      "text": "runtime-picked"
     },
     {
       "do": "press",
@@ -229,29 +251,34 @@
     {
       "do": "waitFor",
       "in": "[data-message-queue]",
-      "text": "later-row",
-      "timeout": 3000
+      "text": "runtime-picked",
+      "timeout": 5000
     },
     {
-      "do": "click",
-      "selector": "[data-message-queue] .border-t button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
+      "do": "snapshot",
+      "name": "runtime-queued"
+    },
+    {
+      "do": "measure",
+      "name": "runtimeSendNow",
+      "in": "[data-transcript-content]",
+      "text": "You said: runtime-picked",
+      "timeout": 5000,
+      "action": {
+        "do": "click",
+        "selector": "[data-message-queue] .border-t button[aria-label=\"Stop the current turn and send this now\"]:not(:disabled)"
+      }
     },
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "You said: later-row",
-      "timeout": 15000
-    },
-    {
-      "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "You said: earlier-row",
-      "timeout": 15000
+      "text": "runtime-waits",
+      "timeout": 5000
     },
     {
       "do": "expectNot",
       "selector": "[data-message-queue]",
-      "timeout": 10000
+      "timeout": 5000
     },
     {
       "do": "expectNot",
@@ -260,7 +287,7 @@
     },
     {
       "do": "snapshot",
-      "name": "04-both-ran"
+      "name": "runtime-both-ran"
     },
     {
       "do": "quit"

@@ -791,7 +791,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
-  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue", selection?: Selection): void {
+  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue", selection?: Selection, wait = false): void {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
@@ -822,7 +822,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           },
           cannotSteer ? "cannot steer: queued to send next" : "queued to send next",
         );
-        if (cannotSteer && active) {
+        // Also while it is stopping already, so that a Stop after this holds the row.
+        if (active && !wait && deps.abilities?.steer === false && !state.compacting && !owned.habitTurn) {
           active.stopFor = owned.id;
           stopForSendNow(active);
         }
@@ -1148,7 +1149,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           };
           if (command.type === "queue.sendNow") {
             const selected = { ...message, error: undefined };
-            if (active) send(selected, "sendNow", selection);
+            if (active) send(selected, "sendNow", selection, command.wait);
             else if (steering.size) {
               frontOrder.set(message.id, 0);
               change({ ...selection, queue: [selected, ...queue] }, "queued to send next");

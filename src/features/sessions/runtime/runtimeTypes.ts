@@ -251,8 +251,9 @@ export type RuntimeCommand =
   /** Send this queued message now: steer it if a turn runs, else start it.
    * An agent that cannot steer has its turn stopped, and the message runs next
    * with the rest of the queue behind it.
+   * With `wait` (the phone's Send next) that turn is left to finish.
    * Rejected with `held` while a handoff is copying it to another session. */
-  | { type: "queue.sendNow"; id: string }
+  | { type: "queue.sendNow"; id: string; wait?: boolean }
   | { type: "approve"; requestId: number; decision: ApprovalDecision }
   | { type: "answer"; requestId: number; reply: UserQuestionReply }
   /** Re-run the failed request (phase `failed` only). */

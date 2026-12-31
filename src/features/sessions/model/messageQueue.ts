@@ -124,6 +124,15 @@ export function canDispatchQueuedHead(session: Session): boolean {
   return true;
 }
 
+/** Send now picked this row while the turn ran: the turn is stopped for it only
+ * if the row is still the one that would run next. */
+export function stopsForQueuedRow(session: Session, messageId: string): boolean {
+  return (
+    queuedHead(session)?.id === messageId &&
+    canDispatchQueuedHead({ ...session, busy: false })
+  );
+}
+
 /** Monos deliver one waiting follow-up at a time after the provider is ready. */
 export function canSteerQueuedHead(session: Session): boolean {
   const head = queuedHead(session);
