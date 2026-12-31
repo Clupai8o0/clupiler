@@ -1181,6 +1181,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       <div
                         ref={composerDockMotion.centeredRef}
                         data-session-composer
+                        data-session-busy={session.busy ? "" : undefined}
                       >
                         {suggestionChip}
                         {composer}
@@ -1408,6 +1409,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
             <div
               ref={composerDockMotion.dockedRef}
               data-session-composer
+              data-session-busy={session.busy ? "" : undefined}
               inert={btw.open}
               className="mx-auto w-full max-w-4xl shrink-0"
             >

@@ -1,0 +1,303 @@
+{
+  "name": "mono-runtime",
+  "timeoutMs": 360000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Fixer\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Fixer\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:long secs=5]] round-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Streaming step 2.",
+      "timeout": 20000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "late-1"
+    },
+    {
+      "do": "measure",
+      "name": "mono-follow-up-shown",
+      "timeout": 300,
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "key": "Enter"
+      },
+      "in": "[data-transcript-content]",
+      "text": "late-1"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: late-1",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Long stream completed",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-steered"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:hang]] stop-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Waiting for interrupt.",
+      "timeout": 15000
+    },
+    {
+      "do": "measure",
+      "name": "mono-stop-to-idle",
+      "timeout": 2000,
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "key": "Escape"
+      },
+      "selector": "[data-session-busy]",
+      "gone": true
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "after-stop"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-stop",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-stopped"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:deaf]] deaf-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Waiting for interrupt.",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "mono-deaf-stop-to-idle",
+      "timeout": 2000,
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "key": "Escape"
+      },
+      "selector": "[data-session-busy]",
+      "gone": true
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "after-deaf"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-deaf",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-deaf-stopped"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:app action=sessions.start project={{project}} json='{\"prompt\": \"child-one-task\", \"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"title\": \"Child one\"}']] start one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "App CLI sessions.start exit 0",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: Clupiler completion notification",
+      "timeout": 40000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-result-answered"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:app action=sessions.start project={{project}} json='{\"prompt\": \"<<fake:long secs=5>> child-two-task\", \"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"title\": \"Child two\"}']] start two"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
+      "do": "measure",
+      "name": "mono-start-turn-ends",
+      "timeout": 30000,
+      "action": {
+        "do": "type",
+        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "text": "[[fake:long secs=10]] busy-round"
+      },
+      "selector": "[data-session-busy]",
+      "gone": true
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-busy]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-message-queue]",
+      "text": "Child two",
+      "timeout": 30000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-busy]"
+    },
+    {
+      "do": "snapshot",
+      "name": "05-result-waits"
+    },
+    {
+      "do": "measure",
+      "name": "mono-result-leaves-queue",
+      "timeout": 40000,
+      "action": {
+        "do": "type",
+        "selector": "textarea[placeholder=\"Message Fixer\"]",
+        "text": "final-check"
+      },
+      "in": "[data-message-queue]",
+      "text": "Child two",
+      "gone": true
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: final-check",
+      "timeout": 40000
+    },
+    {
+      "do": "snapshot",
+      "name": "06-done"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
