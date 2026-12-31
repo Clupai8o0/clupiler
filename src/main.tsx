@@ -4,6 +4,7 @@ import { ErrorBoundary } from "./platform/errors/ErrorBoundary";
 import { installGlobalErrorCapture } from "./platform/errors/report";
 // TEMPORARY: remove with src/debugMonoScroll.ts.
 if (import.meta.env.DEV) void import("./debugMonoScroll");
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
@@ -21,7 +22,7 @@ import {
 import { homeDir } from "./platform/tauri/fs";
 import { setHomeDir } from "./shared/lib/paths";
 import { installNativeContextMenuGuard } from "./shared/lib/nativeContextMenu";
-import { consumeInstalledUpdate } from "./app/model/updateNotice";
+import { consumeRunningUpdate } from "./app/model/updateNotice";
 import { initializeProviderBinaryPaths } from "./features/providers/model/providerBinaryPaths";
 // Lets file commands reach a connected machine for `remote://` paths.
 import "./features/connections/model/remoteCommands";
@@ -108,10 +109,10 @@ void listen<number>("quit_poll", (event) => {
 // Scoped to this window on purpose: a global `listen` is registered as `Any`,
 // which Tauri matches for every event regardless of the emitter's target, so
 // one dialog would become one per window.
-void getCurrentWebviewWindow().listen<{ id: number; inFlight: number }>(
+void getCurrentWebviewWindow().listen<{ id: number; inFlight: number; restart: boolean }>(
   "quit_confirm",
   (event) => {
-    void askQuitConfirmation(event.payload.id, event.payload.inFlight);
+    void askQuitConfirmation(event.payload.id, event.payload.inFlight, event.payload.restart);
   },
 );
 void listen<number>("quit_commit", (event) => {
@@ -131,7 +132,7 @@ void Promise.all([
   startOnboarding(smokeConfig),
   addedAgentsPrimed,
 ]).then(
-  ([
+  async ([
     ,
     clientSeatPath,
     ,
@@ -139,7 +140,7 @@ void Promise.all([
     { default: App },
   ]) => {
     performance.mark("monocode:workspace-ready");
-    const installedUpdate = windowTransfer ? null : consumeInstalledUpdate();
+    const installedUpdate = windowTransfer ? null : await consumeRunningUpdate(getVersion);
     ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.StrictMode>
         <BootGate>

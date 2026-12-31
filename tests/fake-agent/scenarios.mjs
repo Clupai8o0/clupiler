@@ -40,6 +40,8 @@ const names = new Set([
   // Codex only: the turn is refused before it starts.
   "fail-start",
   "say",
+  // Codex only: a finished plan card.
+  "plan",
   "long",
   "tool",
   "edit",
@@ -49,12 +51,16 @@ const names = new Set([
   "question",
   "slow-start",
   "crash",
+  // Claude only: the reply is cut off, or the process is killed, part-way.
+  "dropped",
+  "killed",
   "hang",
   "background",
   "limit",
   "garbage",
   "double-complete",
   "deaf",
+  "compact",
   "late",
   "recall",
   "app",
@@ -112,6 +118,10 @@ export function scenarioFor(text = "") {
   return parsed;
 }
 
+export function limitResetAt(reset) {
+  return reset === undefined ? 4102444800 : Math.floor(Date.now() / 1000 + reset);
+}
+
 function parseScenario(text) {
   const match = text.match(token);
   const source = match?.[1] ?? process.env.FAKE_AGENT_SCENARIO ?? "reply";
@@ -123,6 +133,7 @@ function parseScenario(text) {
   }
   const options = Object.fromEntries(
     words.map((word) => {
+      if (name === "compact" && word === "deaf") return ["deaf", true];
       const at = word.indexOf("=");
       if (at < 1) {
         throw new Error(`Expected key=value: ${word}`);
@@ -138,12 +149,20 @@ function parseScenario(text) {
   if (!Number.isFinite(secs) || secs < 0) {
     throw new Error("secs must be a finite non-negative number");
   }
+  const reset = options.reset === undefined ? undefined : Number(options.reset);
+  if (reset !== undefined && (!Number.isFinite(reset) || reset < 0)) {
+    throw new Error("reset must be a finite non-negative number");
+  }
   if (options.ask !== undefined && options.ask !== "always") {
     throw new Error("ask must be always");
   }
   return {
     name,
     secs,
+    deaf: options.deaf === true,
+    reset,
+    // The turn the finished job starts: hang never ends, limit hits the limit.
+    wake: options.wake,
     path: options.path ?? "fake-agent.txt",
     // lines=N: N numbered lines of code, for the lead nudge (slot 8b).
     text:
@@ -190,6 +209,31 @@ export function userText(content) {
 
 export function cleanPrompt(text) {
   return text.replace(token, "").trim() || "hello";
+}
+
+/** ACP prompts can include app notes. Only the user's text drives the fake. */
+export function acpText(text) {
+  return text.replace(/<(monocode_\w+)>[\s\S]*?<\/\1>/g, "").trim();
+}
+
+export function acpReply(text) {
+  const message = text.replace(token, "").trim();
+  return message ? `You said: ${message}` : "";
+}
+
+export async function acpStream(scenario, signal, emit) {
+  if (scenario.name === "long") {
+    await longStream(scenario.secs, signal, emit);
+    signal.throwIfAborted();
+    emit("Long stream completed.\n");
+  } else {
+    emit("Waiting for interrupt.\n");
+    await waitForAbort(signal);
+  }
+}
+
+export function waitForCompaction(armed, signal) {
+  return armed?.deaf ? waitForAbort(signal) : delay(armed?.secs ?? 0.05, signal);
 }
 
 export function argValue(args, name, fallback) {
@@ -512,10 +556,21 @@ export async function play(scenario, driver) {
     await driver.say(scenario.text);
     return "completed";
   }
+  if (name === "plan") {
+    driver.plan(scenario.text);
+    return "completed";
+  }
   if (name === "crash") {
     await driver.say("Before crash.\n", 0.1);
     fatal(new Error("scripted crash"));
     await waitForAbort(driver.signal);
+  }
+  if (name === "dropped" || name === "killed") {
+    if (!driver.cutOff) {
+      throw new Error(`${name} is a Claude-only scenario`);
+    }
+    await driver.say("First half.\n", 0.1);
+    return driver.cutOff(name);
   }
   if (name === "hang" || name === "deaf") {
     await driver.hang();
@@ -560,7 +615,7 @@ export async function play(scenario, driver) {
       `You answered: ${JSON.stringify(answer)}. ${driver.describe()}\n`,
     );
   } else if (name === "background") {
-    await driver.background(secs);
+    await driver.background(secs, scenario.wake);
     await driver.say(`Background job started. ${driver.describe()}\n`, 0);
   } else if (name === "checklist-tool") {
     const op = JSON.parse(scenario.json);

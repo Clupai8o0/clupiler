@@ -6,6 +6,18 @@ mod history_tests;
 #[path = "data_loss_tests.rs"]
 mod data_loss_tests;
 
+#[path = "shared_rewind_tests.rs"]
+mod shared_rewind_tests;
+
+#[path = "shared_merge_tests.rs"]
+mod shared_merge_tests;
+
+#[path = "undo_later_tests.rs"]
+mod undo_later_tests;
+
+#[path = "undo_safety_tests.rs"]
+mod undo_safety_tests;
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,

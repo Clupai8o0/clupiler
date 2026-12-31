@@ -1,0 +1,266 @@
+{
+  "name": "needs-you-closed-tab",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.smoke.needsLedger": "1"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger]",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] spare"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: spare",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=6]] fail-base"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:crash]] boom"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "held-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "[data-title-tab-active] + button[title=\"Close Tab\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "fail-base",
+      "timeout": 500
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-failed-lit=\"1\"][data-held-lit=\"1\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-failed-lit=\"1\"][data-failed-live=\"1\"][data-failed-cleared=\"0\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-held-lit=\"1\"][data-held-live=\"1\"][data-held-cleared=\"0\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-banner-failed=\"1\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-needs=\"failed\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-closed-tab-failed"
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-you-button]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-row=\"failed\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-row=\"failed\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Before crash.",
+      "timeout": 10000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-failed-live=\"1\"][data-held-live=\"1\"]"
+    },
+    {
+      "do": "click",
+      "text": "Resume"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: held-one",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-held-live=\"0\"][data-failed-live=\"0\"][data-held-lit=\"1\"][data-failed-lit=\"1\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-opened-and-resumed"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=6]] limit-base"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:limit]] spend"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "[data-title-tab-active] + button[title=\"Close Tab\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-limit-lit=\"1\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-limit-lit=\"1\"][data-limit-live=\"1\"][data-limit-cleared=\"0\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-banner-limit=\"1\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-needs=\"limit\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-closed-tab-limit"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

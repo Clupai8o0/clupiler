@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { retryOnce } from "../../shared/lib/retryOnce";
 import { CLIENT_HARNESSES, clientHarnessNames } from "../../features/orchestration/model/modelRoles";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
@@ -20,11 +21,13 @@ import {
 } from "../../features/artifacts/artifacts";
 import {
   afterRun,
+  afterSkip,
   claimHabit,
   clearHabitRun,
   dueHabits,
   HABIT_APPROVAL_WAIT_MS,
   HABIT_RUN_TIMEOUT_MS,
+  HABIT_SKIP_MISSED,
   habitReport,
   habitRunLaunches,
   isRelayed,
@@ -35,6 +38,7 @@ import {
   subscribeCheckHabitsNow,
   updateHabits,
   type Habit,
+  type HabitOutcome,
 } from "../../features/monos/model/monoHabits";
 
 const TICK_MS = 60_000;
@@ -49,6 +53,8 @@ type OwnedWindow = Window & { [OWNER]?: symbol };
 
 export type MonoHabitHost = {
   sessions(): Session[];
+  /** Rejects if the current policy cannot be read. */
+  clientToday(paths: string[]): Promise<boolean>;
   /** Loads a session into the app if it is not open. */
   open(sessionId: string): Promise<Session | undefined>;
   /** Adds a hidden session to the app's state. */
@@ -79,6 +85,10 @@ export type MonoHabitHost = {
 
 const POLL_MS = 2_000;
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** The last thing the run said, which is its message to the user. */
 function finalReply(session: Session | undefined): string {
   if (!session) return "";
@@ -101,20 +111,23 @@ async function watchRun(
   monoId: string,
   habit: Habit,
   runId: string,
-  start: () => Promise<ControlOutcome>,
+  prompt: string,
+  onWaiting: () => void,
 ): Promise<ControlOutcome> {
   let settled: ControlOutcome | undefined;
-  const turn = start().then(
+  const turn = host.run(runId, prompt).then(
     (outcome) => (settled = outcome),
     (error: unknown) =>
       (settled = {
         status: "failed",
         text: "",
-        error: error instanceof Error ? error.message : String(error),
+        error: errorText(error),
       }),
   );
   let working = 0;
   let waiting = 0;
+  // Answering consumes the relay before the agent updates its approval block.
+  const asked = new Set<string>();
   while (!settled) {
     await Promise.race([turn, new Promise((r) => setTimeout(r, POLL_MS))]);
     if (settled) break;
@@ -124,11 +137,17 @@ async function watchRun(
         .find((session) => session.id === runId)
         ?.blocks.filter((block) => block.approval && !block.approval.decided) ??
       [];
-    for (const block of pending)
-      if (!isRelayed(runId, block.approval!.requestId))
-        host.askApproval(monoId, habit, runId, block);
-    if (pending.length) waiting += POLL_MS;
-    else working += POLL_MS;
+    for (const block of pending) {
+      if (asked.has(block.id) || isRelayed(runId, block.approval!.requestId)) continue;
+      host.askApproval(monoId, habit, runId, block);
+      asked.add(block.id);
+    }
+    if (pending.length) {
+      if (!waiting) onWaiting();
+      waiting += POLL_MS;
+    } else {
+      working += POLL_MS;
+    }
     if (working >= HABIT_RUN_TIMEOUT_MS || waiting >= HABIT_APPROVAL_WAIT_MS)
       return {
         status: "failed",
@@ -142,11 +161,31 @@ async function watchRun(
   return settled;
 }
 
+/** Report both failures, but only a failed removal can keep a run alive. */
+async function removeRun(
+  host: MonoHabitHost,
+  runId: string,
+  fail: (error: unknown) => void,
+): Promise<boolean> {
+  try {
+    host.endApprovals(runId);
+  } catch (error) {
+    fail(error);
+  }
+  try {
+    await retryOnce(() => host.remove(runId));
+    return true;
+  } catch (error) {
+    fail(`The run ended, but its hidden chat could not be removed: ${errorText(error)}`);
+    return false;
+  }
+}
+
 /**
  * Runs each Mono's habits on schedule while the app is open: in a hidden
  * session of its own, posting to the Mono's chat only when the run has
- * something to say. One run at a time across all Monos keeps a wake from
- * sleep from starting several agents at once.
+ * something to say. Start one at a time across all Monos until a run
+ * finishes or needs the user to answer an approval.
  */
 export function useMonoHabits(host: MonoHabitHost, enabled = true) {
   const hostRef = useRef(host);
@@ -160,107 +199,145 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
     let running = false;
     // A check asked for mid-run happens as soon as that run ends.
     let checkAgain = false;
+    const ownsSchedule = () => !stopped && (window as OwnedWindow)[OWNER] === owner;
+    const held = new Map<string, { monoId: string; habitId: string }>();
+    const stillOpen = (runId: string) => hostRef.current.sessions().some((s) => s.id === runId);
+    const releaseHeld = (runId: string) => {
+      const entry = held.get(runId);
+      if (!entry) return;
+      held.delete(runId);
+      clearHabitRun(runId);
+      setHabitRunning(entry.habitId, undefined, entry.monoId);
+    };
+    const stop = () => {
+      stopped = true;
+      for (const runId of held.keys()) releaseHeld(runId);
+    };
 
     const runHabit = async (
       monoId: string,
       monoSessionId: string,
       habitId: string,
+      onWaiting: () => void,
     ) => {
       const host = hostRef.current;
       const mono = await host.open(monoSessionId);
       if (!mono || stopped || !findMono(monoId)) return;
       const files = await loadMonoFiles(monoId);
-      if (stopped || !findMono(monoId)) return;
+      const record = findMono(monoId);
+      if (stopped || !record) {
+        return;
+      }
+      // The chat's own checkout counts too: a client can own just the worktree.
+      const chatFolders = [mono.cwd, ...(mono.worktreeCwd ? [mono.worktreeCwd] : [])];
+      const paths = [...chatFolders, ...record.projects];
+      let client: boolean;
+      let policyError: string | undefined;
+      try {
+        client = await host.clientToday(paths);
+      } catch (error) {
+        client = true;
+        policyError = errorText(error);
+      }
+      if (stopped || !findMono(monoId)) {
+        return;
+      }
       const now = Date.now();
       // Claim after preparation, from the latest definition. A queued habit
       // may have been removed, paused, rescheduled or claimed in another window.
-      const habit = await claimHabit(monoId, habitId, now);
-      const record = findMono(monoId);
-      if (!habit || stopped || !record) return;
-      const look = monoLook(record);
-      // Legacy habits keep their existing mode; approvals go to the user below.
-      // A Mono moved to a provider without the full-access check has its
-      // chat on Auto; its habit runs follow until it moves back.
-      const runtimeMode = habitRunMode(habit.runtimeMode, mono.harness, `mono:${monoId}`);
-      const run: Session = {
-        ...newSession(mono.harness, mono.cwd, mono.model, runtimeMode, mono.modelSettings),
-        habitDelegation: { runtimeMode, clientOnly: habit.clientOnly },
-        title: `${look.name} · ${habit.name}`,
-        ephemeral: true,
+      const habit = await claimHabit(monoId, habitId, now, ownsSchedule);
+      if (!habit) return;
+      let runId: string | undefined;
+      let result: { kind: HabitOutcome; report?: string; error?: string } = { kind: "quiet" };
+      const fail = (error: unknown) => {
+        const message = errorText(error);
+        result = { kind: "failed", error: result.error ? `${result.error}\n${message}` : message };
       };
-      markHabitRun(run.id, monoId);
-      setHabitRunning(habit.id, now);
-      host.add(run);
-      let outcome: ControlOutcome;
       try {
-        if (habit.clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
-          throw new Error(`This client habit requires ${clientHarnessNames("or")}.`);
+        const current = findMono(monoId);
+        if (!current) return;
+        if (!ownsSchedule()) throw new Error("The scheduler stopped before this habit could start.");
+        setHabitRunning(habit.id, now, monoId);
+        // Operator uses the live roster. A folder added during the read was never checked.
+        const unchecked = [...chatFolders, ...current.projects].some((path) => !paths.includes(path));
+        const clientOnly = client || unchecked || habit.clientOnly;
+        const look = monoLook(current);
+        // Legacy habits keep their existing mode; approvals go to the user below.
+        // A Mono moved to a provider without the full-access check has its
+        // chat on Auto; its habit runs follow until it moves back.
+        const runtimeMode = habitRunMode(habit.runtimeMode, mono.harness, `mono:${monoId}`);
+        const run: Session = {
+          ...newSession(mono.harness, mono.cwd, mono.model, runtimeMode, mono.modelSettings),
+          habitDelegation: { runtimeMode, clientOnly },
+          title: `${look.name} · ${habit.name}`,
+          ephemeral: true,
+        };
+        runId = run.id;
+        markHabitRun(runId, monoId);
+        host.add(run);
+        if (clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
+          const message = `This client habit requires ${clientHarnessNames("or")}.`;
+          throw new Error(policyError ? `${message} ${policyError}` : message);
         }
         // /operator gives the run the same app access the Mono has.
         const prompt = `/operator ${habitRunPrompt(look, files, habit, now)}`;
-        outcome = await watchRun(host, mono.id, habit, run.id, () =>
-          host.run(run.id, prompt),
-        );
+        const outcome = await watchRun(host, mono.id, habit, runId, prompt, onWaiting)
+          .catch((error): ControlOutcome => ({
+            status: "failed", text: "", error: errorText(error),
+          }));
+        if (outcome.status !== "completed") fail(outcome.error ?? "The run did not finish.");
+        const session = host.sessions().find((s) => s.id === runId);
+        const reply = finalReply(session) || outcome.text;
+        const launches = habitRunLaunches(runId);
+        const report =
+          outcome.status === "completed" ? habitReport(reply) : undefined;
+        // Sessions it started are listed only through the Mono's chat, so a
+        // run that started one posts even when it has nothing else to say.
+        if (report || launches.length)
+          host.post(
+            monoSessionId,
+            habit,
+            report ??
+              (launches.length === 1
+                ? "Started a session."
+                : `Started ${launches.length} sessions.`),
+            look.name,
+            artifactCards(session?.blocks ?? []),
+            launches,
+          );
+        if (report) result = { kind: "posted", report };
       } catch (error) {
-        outcome = {
-          status: "failed",
-          text: "",
-          error: error instanceof Error ? error.message : String(error),
-        };
+        fail(error);
       }
-      const reply =
-        finalReply(host.sessions().find((s) => s.id === run.id)) ||
-        outcome.text;
-      const artifacts = artifactCards(
-        host.sessions().find((s) => s.id === run.id)?.blocks ?? [],
-      );
-      const launches = habitRunLaunches(run.id);
-      host.endApprovals(run.id);
-      await host.remove(run.id).catch(() => undefined);
-      clearHabitRun(run.id);
-      setHabitRunning(habit.id);
-
-      const report =
-        outcome.status === "completed" ? habitReport(reply) : undefined;
-      // Sessions it started are listed only through the Mono's chat, so a
-      // run that started one posts even when it has nothing else to say.
-      if (report || launches.length)
-        host.post(
-          monoSessionId,
-          habit,
-          report ??
-            (launches.length === 1
-              ? "Started a session."
-              : `Started ${launches.length} sessions.`),
-          look.name,
-          artifacts,
-          launches,
-        );
-      await updateHabits(monoId, (habits) => ({
-        habits: habits.map((entry) =>
-          entry.id === habit.id
-            ? afterRun(entry, Date.now(), {
-                kind:
-                  outcome.status !== "completed"
-                    ? "failed"
-                    : report
-                      ? "posted"
-                      : "quiet",
-                ...(outcome.status !== "completed"
-                  ? { error: outcome.error ?? "The run did not finish." }
-                  : {}),
-                ...(report ? { report } : {}),
-                startedAt: now,
-              })
-            : entry,
-        ),
-        result: undefined,
-      }));
+      // Deliver the reply and session links first. A cleanup failure still
+      // belongs in history, but mustn't hide an earlier failure.
+      const removed = !runId || await removeRun(host, runId, fail);
+      const saveResult = (retry = false) =>
+        updateHabits(monoId, (habits) => ({
+          habits: habits.map((entry) =>
+            entry.id === habit.id && !(retry && entry.runs?.[0]?.at === now)
+              ? afterRun(entry, Date.now(), { ...result, startedAt: now })
+              : entry,
+          ),
+          result: undefined,
+        }));
+      try {
+        // A transient write failure must not replay a Run now request that
+        // arrived while we waited. Retry the result while still marked active.
+        await saveResult().catch(() => saveResult(true));
+      } finally {
+        // A later tick may release the hold, so only hand it over after saving.
+        if (runId && !removed && ownsSchedule() && stillOpen(runId)) {
+          held.set(runId, { monoId, habitId: habit.id });
+        } else {
+          if (runId) clearHabitRun(runId);
+          setHabitRunning(habit.id, undefined, monoId);
+        }
+      }
     };
 
     const tick = async () => {
-      if ((window as OwnedWindow)[OWNER] !== owner) stopped = true;
-      if (stopped) return;
+      if (!ownsSchedule()) return stop();
       if (running) {
         checkAgain = true;
         return;
@@ -268,31 +345,59 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       running = true;
       checkAgain = false;
       try {
+        // Try each held chat once before deciding which habits are free to run.
+        for (const runId of [...held.keys()]) {
+          if (!ownsSchedule()) return stop();
+          try {
+            await hostRef.current.remove(runId);
+          } catch {
+            if (stillOpen(runId)) continue;
+          }
+          releaseHeld(runId);
+        }
         for (const { id, sessionId } of listMonos()) {
           if (stopped) return;
           // Operator setup also saves a chat, even before the first turn.
           if (!sessionId) continue;
           const now = Date.now();
-          const { run, skipped } = dueHabits(await loadHabits(id), now);
+          const stored = await loadHabits(id).catch((error) => {
+            console.warn(`Could not load habits for ${id}`, error);
+            return [];
+          });
+          const { run, skipped } = dueHabits(stored, now, id);
           if (!run.length && !skipped.length) continue;
           if (skipped.length) {
             await updateHabits(id, (habits) => {
+              const now = Date.now();
               const stale = new Set(
-                dueHabits(habits, Date.now()).skipped.map((habit) => habit.id),
+                dueHabits(habits, now, id).skipped.map((habit) => habit.id),
               );
               return {
                 habits: habits.map((habit) =>
-                  stale.has(habit.id) ? afterRun(habit, Date.now()) : habit,
+                  stale.has(habit.id) ? afterSkip(habit, now, HABIT_SKIP_MISSED) : habit,
                 ),
                 result: undefined,
               };
+            }).catch((error) => {
+              console.warn(`Could not record skipped habits for ${id}`, error);
             });
           }
           for (const habit of run) {
             if (stopped) return;
-            await runHabit(id, sessionId, habit.id).catch((error) =>
-              console.warn(`Habit "${habit.name}" could not run`, error),
-            );
+            // An approval releases this tick. The same run keeps polling and
+            // stays active until its result is saved, then asks for a fresh tick.
+            await new Promise<void>((next) => {
+              let waiting = false;
+              void runHabit(id, sessionId, habit.id, () => {
+                waiting = true;
+                next();
+              }).catch((error) => {
+                console.warn(`Habit "${habit.name}" could not run`, error);
+              }).then(() => {
+                if (waiting) void tick();
+                else next();
+              });
+            });
           }
         }
       } catch (error) {
@@ -307,7 +412,7 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
     const timer = window.setInterval(() => void tick(), TICK_MS);
     const stopChecks = subscribeCheckHabitsNow(() => void tick());
     return () => {
-      stopped = true;
+      stop();
       window.clearInterval(timer);
       stopChecks();
       if ((window as OwnedWindow)[OWNER] === owner)

@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Check, GitMerge } from "../../../shared/ui/icons";
+import { AskChatsToCommit } from "../../sessions/ui/AskChatsToCommit";
 import {
   hasUnmergedWork,
   worktreeMergeStatus,
@@ -9,7 +16,18 @@ import {
 import { MergeConflictCard } from "./MergeConflictCard";
 
 type Outcome =
-  { kind: "result"; result: MergeResult } | { kind: "error"; message: string };
+  | { kind: "result"; result: MergeResult }
+  | { kind: "error"; message: string }
+  | { kind: "asked" };
+
+const noticeButton =
+  "shrink-0 rounded px-1 py-0.5 text-content/60 hover:bg-content/8 hover:text-content";
+
+export function blockedMergeMessage(reason: string | null): string {
+  const detail =
+    reason?.replace(/^Cannot merge: /, "") ?? "the merge was blocked";
+  return `Can’t merge yet: ${detail}`;
+}
 
 function message(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
@@ -54,6 +72,7 @@ export function MergeBackButton({
   busy = false,
   onMergeBack,
   onAskAgentToFix,
+  onAskChatsToCommit,
   className,
 }: {
   /** Project folder (the chat's `cwd`). */
@@ -64,6 +83,7 @@ export function MergeBackButton({
   busy?: boolean;
   onMergeBack?: () => Promise<MergeResult>;
   onAskAgentToFix?: (conflicts: string[]) => void;
+  onAskChatsToCommit?: (chatIds: string[]) => number | void | Promise<number>;
   className?: string;
 }) {
   const eligible =
@@ -160,13 +180,26 @@ export function MergeBackButton({
         }
         onDismiss={dismiss}
       />
-    ) : result?.status === "blocked" || outcome?.kind === "error" ? (
+    ) : result?.status === "blocked" ? (
       <InlineNotice
-        text={
-          outcome?.kind === "error"
-            ? `Couldn’t merge: ${outcome.message}`
-            : `Can’t merge yet: ${result?.reason ?? "the merge was blocked"}`
-        }
+        text={blockedMergeMessage(result.reason)}
+        onDismiss={dismiss}
+      >
+        <AskChatsToCommit
+          chatIds={result.askChats}
+          onAsk={onAskChatsToCommit}
+          onAsked={() => setOutcome({ kind: "asked" })}
+          className={noticeButton}
+        />
+      </InlineNotice>
+    ) : outcome?.kind === "asked" ? (
+      <InlineNotice
+        text="Asked. Merge again once the work is committed."
+        onDismiss={dismiss}
+      />
+    ) : outcome?.kind === "error" ? (
+      <InlineNotice
+        text={`Couldn’t merge: ${outcome.message}`}
         onDismiss={dismiss}
       />
     ) : result?.status === "nothing" ? (
@@ -219,9 +252,11 @@ export function MergeBackButton({
 
 function InlineNotice({
   text,
+  children,
   onDismiss,
 }: {
   text: string;
+  children?: ReactNode;
   onDismiss: () => void;
 }) {
   return (
@@ -230,11 +265,8 @@ function InlineNotice({
       className="flex max-w-full items-center gap-2 font-sans text-[11px] text-content/55"
     >
       <span className="min-w-0">{text}</span>
-      <button
-        type="button"
-        onClick={onDismiss}
-        className="shrink-0 rounded px-1 py-0.5 text-content/60 hover:bg-content/8 hover:text-content"
-      >
+      {children}
+      <button type="button" onClick={onDismiss} className={noticeButton}>
         Dismiss
       </button>
     </div>

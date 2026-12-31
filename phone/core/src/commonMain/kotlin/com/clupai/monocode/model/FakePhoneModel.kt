@@ -34,6 +34,8 @@ import com.clupai.monocode.core.learn.Card
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.CourseOutline
 import com.clupai.monocode.core.learn.DeckLink
+import com.clupai.monocode.core.learn.Lesson
+import com.clupai.monocode.core.learn.LessonItem
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
 import com.clupai.monocode.core.learn.StepOutline
@@ -415,7 +417,19 @@ class FakePhoneModel(
         DeckLink("https://example.com/sliding-window", "Sliding window guide"),
         DeckLink("https://www.example.org/arrays"),
     )
+    private val lessonSteps = listOf(
+        StepOutline("window", "Fixed-size windows", false, true, windowLinks,
+            Lesson("A window is a group of neighbours. Slide it one place to the right. Only two numbers change: one leaves and one joins.",
+                "2   3   5   1\n\nStart with 2 + 3 + 5 = 10.\nDrop 2, add 1. The new sum is 9.",
+                "The next number is 6. What is the new sum?", "12. Subtract 3 from 9, then add 6."),
+            5.0, "Try it again with a window of two numbers."),
+        StepOutline("prefix", "Prefix sums", false, false, emptyList(),
+            Lesson("Keep a running total at each position. Subtract two totals to find the sum between them.",
+                "For 2, 3, 5 the running totals are 2, 5, 10.",
+                "What is the sum of the last two numbers?", "8. Subtract the first total, 2, from 10."), 4.0),
+    )
     override val recall = MutableStateFlow(RecallState(
+        today = lessonSteps.map { LessonItem("arrays", "Working with arrays", it) },
         queue = ReviewQueue(listOf(
             ReviewItem(
                 "arrays",
@@ -435,9 +449,7 @@ class FakePhoneModel(
             links = emptyList(),
             units = listOf(UnitOutline("sums", "Array sums", listOf(
                 StepOutline("totals", "Running totals", done = true, current = false, links = emptyList()),
-                StepOutline("window", "Fixed-size windows", done = false, current = true, links = windowLinks),
-                StepOutline("prefix", "Prefix sums", done = false, current = false, links = emptyList()),
-            ))),
+            ) + lessonSteps)),
             done = 1,
             total = 3,
         )),
@@ -447,6 +459,20 @@ class FakePhoneModel(
     override fun openRecall()
     {
         _screen.value = Screen.Recall
+    }
+
+    override fun setLessonDone(item: LessonItem, done: Boolean)
+    {
+        val state = recall.value
+        val course = state.courses.single()
+        val unit = course.units.single()
+        val updated = unit.steps.map { if (it == item.step) it.copy(done = done) else it }
+        val current = updated.firstOrNull { !it.done }
+        val steps = updated.map { it.copy(current = it == current) }
+        recall.value = state.copy(
+            courses = listOf(course.copy(units = listOf(unit.copy(steps = steps)), done = steps.count { it.done })),
+            today = steps.drop(1).map { LessonItem(course.slug, course.title, it) },
+        )
     }
 
     override fun answerRecall(item: ReviewItem, result: CardResult)

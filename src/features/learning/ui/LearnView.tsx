@@ -5,7 +5,7 @@ import { IS_MAC } from "../../../platform/tauri/platform";
 import { Check, Gamepad, GraduationCap } from "../../../shared/ui/icons";
 import { saveLearnSettings } from "../model/learnSettings";
 import { packPath, packPercent } from "../model/plan";
-import type { DerivedProgress, NotionCache, ReviewItem } from "../model/types";
+import type { DerivedProgress, NotionCache, PlannedStep, ReviewItem } from "../model/types";
 import { thisWeekSteps, useNotionCache } from "../notion/sync";
 import { CompanionPeek } from "./buddy/Buddy";
 import { useChooseCoursesFolder, useLearnPlan } from "./index";
@@ -55,26 +55,36 @@ function LearnShell({
 
 type Selection = { pack: string; unit: string; step?: string };
 
-function ThisWeek({ cache, steps, progress, select }: {
-  cache: NotionCache;
-  steps: ReturnType<typeof thisWeekSteps>;
+function StudyList({ cache, steps, progress, select }: {
+  cache?: NotionCache;
+  steps: (PlannedStep & { row?: ReturnType<typeof thisWeekSteps>[number]["row"] })[];
   progress: DerivedProgress;
   select: (selection: Selection) => void;
 })
 {
+  const title = cache ? "This week" : "Today";
+  const minutes = steps.reduce((total, { step }) => total + (step.minutes ?? 0), 0);
   return (
-    <section aria-label="This week">
-      <h3 className="px-4 font-semibold">This week</h3>
-      <p className="mt-1 mb-2 px-4 text-xs break-words text-content/55">
-        {cache.error || (cache.readAt ? `From Notion · ${timeAgo(cache.readAt)}` : "From Notion")}
-      </p>
+    <section aria-label={title}>
+      <h3 className="px-4 font-semibold">
+        {title}
+        {!cache && minutes > 0 && steps.every(({ step }) => step.minutes != null) && (
+          <span className="ml-2 text-xs font-normal text-content/55">{minutes} min</span>
+        )}
+      </h3>
+      {cache && (
+        <p className="mt-1 mb-2 px-4 text-xs break-words text-content/55">
+          {cache.error || (cache.readAt ? `From Notion · ${timeAgo(cache.readAt)}` : "From Notion")}
+        </p>
+      )}
       {steps.map(({ pack, unit, step, row }) => {
-        const done = progress.stepsDone.has(row.key);
-        const last = progress.exerciseLast?.get(row.key);
-        const mark = last ? (last === "passed" ? "Passed" : "Failed") : row.exercise;
+        const key = row?.key ?? `${pack.pack.slug}/${step.id}`;
+        const done = progress.stepsDone.has(key);
+        const last = progress.exerciseLast?.get(key);
+        const mark = last ? (last === "passed" ? "Passed" : "Failed") : row?.exercise;
         return (
           <button
-            key={row.pageId}
+            key={row?.pageId ?? key}
             className="learn-week-step flex w-full items-center gap-3.5 rounded-lg px-4 py-2 text-left hover:bg-selection"
             data-status={done ? "done" : undefined}
             onClick={() => select({ pack: pack.pack.slug, unit: unit.id, step: step.id })}
@@ -84,7 +94,9 @@ function ThisWeek({ cache, steps, progress, select }: {
             </span>
             <span className="min-w-0 flex-1 break-words">
               {step.title}
-              <span className="block text-xs text-content/55">{pack.pack.title}</span>
+              <span className="block text-xs text-content/55">
+                {pack.pack.title}{!cache && step.minutes != null && ` · ${step.minutes} min`}
+              </span>
             </span>
             {mark && (
               <span className={`text-xs ${mark === "Passed" ? "text-diff-add-fg" : "text-diff-del-fg"}`}>{mark}</span>
@@ -127,7 +139,7 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
   const panel = packs.find(({ pack }) => pack.slug === selected?.pack);
   const unit = panel?.pack.units.find((item) => item.id === selected?.unit);
   const refreshing = status === "cached" || status === "loading";
-  const { next } = plan;
+  const { next, scheduled = [] } = plan;
   const count = plan.review.length;
   const minutes = Math.ceil(count / 2);
   const cards = count === 1 ? "1 card" : `${count} cards`;
@@ -204,8 +216,11 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
               </div>
             ) : (
               <>
+                {scheduled.length > 0 && (
+                  <StudyList steps={scheduled} progress={progress} select={setSelected} />
+                )}
                 {week.length > 0 && (
-                  <ThisWeek cache={cache} steps={week} progress={progress} select={setSelected} />
+                  <StudyList cache={cache} steps={week} progress={progress} select={setSelected} />
                 )}
                 <div className="space-y-2">
                   <div className="learn-task">
@@ -218,7 +233,7 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
                       <button className="learn-primary" onClick={() => setReview(plan.review)}>Start review</button>
                     )}
                   </div>
-                  {!week.length && next && (
+                  {!scheduled.length && !week.length && next && (
                     <div className="learn-task">
                       <span className="learn-icon"><GraduationCap className="size-5 text-accent" /></span>
                       <div className="min-w-0 flex-1 break-words">

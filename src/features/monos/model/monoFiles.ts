@@ -30,7 +30,7 @@ export type MonoFile = "soul" | "memory";
 
 /** An agent file by its path in the agent's folder. */
 export type AgentFilePath =
-  "SOUL.md" | "MEMORY.md" | "habits.json" | `memory/${string}.md`;
+  "SOUL.md" | "MEMORY.md" | "habits.json" | "habits.backup.json" | `memory/${string}.md`;
 
 const FILE_PATH: Record<MonoFile, AgentFilePath> = {
   soul: "SOUL.md",
@@ -158,7 +158,7 @@ export async function editMonoFile(
 export async function readAgentFile(
   monoId: string,
   path: AgentFilePath,
-): Promise<{ text: string | null; hash: string }> {
+): Promise<{ text: string | null; hash: string; backedUpHabits?: string | null }> {
   return invoke("mono_read", { ...folder(monoId), path });
 }
 

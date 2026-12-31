@@ -1,14 +1,13 @@
 import { useRef, useState } from "react";
-import { RotateCcw } from "../../../shared/ui/icons";
+import { RotateCcw, Undo2 } from "../../../shared/ui/icons";
 import { Popover } from "../../../shared/ui/Popover";
 import type { Block } from "../model/session";
+import { RewindFailure, type RewindCommitActions } from "./RewindFailure";
 import { useTurnTools } from "./useSessionTurns";
 
 export const REWIND_BUSY_REASON = "Wait for the agent to finish this turn";
-
-function message(caught: unknown): string {
-  return caught instanceof Error ? caught.message : String(caught);
-}
+const actionClass =
+  "rounded-md p-1 text-content/40 outline-none hover:bg-content/8 hover:text-content/70 focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40 disabled:hover:bg-transparent";
 
 /**
  * The confirm step for a code rewind: what happens, Rewind / Cancel, and
@@ -18,13 +17,15 @@ export function RewindCodeConfirm({
   busy,
   onConfirm,
   onCancel,
-}: {
+  getChatsToAsk,
+  onAskChatsToCommit,
+}: RewindCommitActions & {
   busy: boolean;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const confirm = () => {
     if (running || busy) return;
     setRunning(true);
@@ -33,7 +34,7 @@ export function RewindCodeConfirm({
       () => setRunning(false),
       (caught: unknown) => {
         setRunning(false);
-        setError(message(caught));
+        setError(caught instanceof Error ? caught : new Error(String(caught)));
       },
     );
   };
@@ -47,9 +48,11 @@ export function RewindCodeConfirm({
         <p className="text-[11px] text-content/50">{REWIND_BUSY_REASON}.</p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-[11px] text-red-400">
-          {error}
-        </p>
+        <RewindFailure
+          error={error}
+          getChatsToAsk={getChatsToAsk}
+          onAskChatsToCommit={onAskChatsToCommit}
+        />
       ) : null}
       <div className="flex justify-end gap-1">
         <button
@@ -100,7 +103,7 @@ export function RewindCodeAction({ block }: { block: Block }) {
         disabled={busy}
         data-rewind-code={block.id}
         onClick={() => setOpen((value) => !value)}
-        className="rounded-md p-1 text-content/40 outline-none hover:bg-content/8 hover:text-content/70 focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40 disabled:hover:bg-transparent"
+        className={actionClass}
       >
         <RotateCcw className="size-3.5" strokeWidth={1.75} />
       </button>
@@ -118,6 +121,8 @@ export function RewindCodeAction({ block }: { block: Block }) {
         >
           <RewindCodeConfirm
             busy={busy}
+            getChatsToAsk={tools.getChatsToAsk}
+            onAskChatsToCommit={tools.onAskChatsToCommit}
             onCancel={() => setOpen(false)}
             onConfirm={async () => {
               await onRewindCode(block.id);
@@ -125,6 +130,70 @@ export function RewindCodeAction({ block }: { block: Block }) {
             }}
           />
         </Popover>
+      ) : null}
+    </>
+  );
+}
+
+export function UndoRewindAction({ block }: { block: Block }) {
+  const tools = useTurnTools();
+  const turnId = block.checkpointTurnId;
+  const rewind = turnId && tools?.rewinds?.get(turnId);
+  const onUndo = tools?.onUndoRewind;
+  if (!tools || !onUndo || !rewind || block.draft) return null;
+  return (
+    <UndoRewindButton
+      key={rewind.undoId}
+      busy={tools.busy}
+      onUndo={() => onUndo(rewind.undoId)}
+      getChatsToAsk={tools.getChatsToAsk}
+      onAskChatsToCommit={tools.onAskChatsToCommit}
+    />
+  );
+}
+
+function UndoRewindButton({
+  busy,
+  onUndo,
+  getChatsToAsk,
+  onAskChatsToCommit,
+}: RewindCommitActions & { busy: boolean; onUndo: () => Promise<void> }) {
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const undo = async () => {
+    if (busy || running) return;
+    setRunning(true);
+    setError(null);
+    try {
+      await onUndo();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught : new Error(String(caught)));
+    } finally {
+      setRunning(false);
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        title={busy ? REWIND_BUSY_REASON : "Undo the rewind to here"}
+        aria-label="Undo the rewind to here"
+        disabled={busy || running}
+        data-undo-rewind-later
+        onClick={undo}
+        className={actionClass}
+      >
+        <Undo2 className="size-3.5" strokeWidth={1.75} />
+      </button>
+      {error ? (
+        <div data-undo-rewind-error className="order-last basis-full break-words">
+          <RewindFailure
+            error={error}
+            undo
+            getChatsToAsk={getChatsToAsk}
+            onAskChatsToCommit={onAskChatsToCommit}
+          />
+        </div>
       ) : null}
     </>
   );

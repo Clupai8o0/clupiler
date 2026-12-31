@@ -132,6 +132,10 @@ impl Rollback {
         point: &UndoPoint,
         touched: &HashSet<String>,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        if FAIL_ROLLBACK.with(|fail| fail.get()) {
+            return Err("rollback failed for the test".into());
+        }
         if current_branch(root) != point.branch {
             return Err("The checked-out branch changed during rewind.".into());
         }

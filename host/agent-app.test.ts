@@ -6,6 +6,7 @@ import { orchestrationFixture, git } from "./orchestration.testkit";
 import { APP_TURN_INACTIVE, CONTROL_ENV } from "./control-grants";
 import { request } from "./control-client.testkit";
 import { clientSeatCwd, setClientSeatConfig } from "../src/features/providers/model/autoAccount";
+import { resetHarnessModelOverlays, setHarnessModels } from "../src/features/sessions/model/models";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -167,6 +168,39 @@ describe("background Operator", () => {
     await expect(f.call(source, "sessions.send", { sessionId: personal, prompt: "hello" }, "app")).rejects.toThrow("version must be 1");
   });
 
+  it("refuses an agent not allowed for clients while the policy cannot be read, and says why", async () => {
+    const { f, source } = await setup();
+    setHarnessModels("grok", [{ id: "grok:fake", nativeId: "fake", name: "Fake Grok", harness: "grok" }]);
+    cleanups.push(async () => resetHarnessModelOverlays());
+    f.engine.control.refreshAvailability(["claude", "grok"]);
+    writeFileSync(f.policyPath, "{");
+    const before = f.engine.sessions().length;
+    const refused = f.call(source, "sessions.start", { harness: "grok", prompt: "later", draft: true }, "app");
+    await expect(refused).rejects.toThrow("Could not read Operator policy");
+    await expect(refused).rejects.toThrow("Claude Code, Codex or Antigravity");
+    expect(f.engine.sessions().length).toBe(before);
+  });
+
+  it("carries on inside one project with an allowed agent while the policy cannot be read", async () => {
+    const { f, source, same } = await setup();
+    writeFileSync(f.policyPath, "{");
+    const started = await f.call(source, "sessions.start", { prompt: "later", draft: true }, "app") as { id: string };
+    expect(f.engine.session(started.id)?.session.harness).toBe("claude");
+    expect(await f.call(source, "sessions.draft", { sessionId: same, prompt: "later" }, "app")).toMatchObject({ saved: true });
+    expect(await f.call(source, "sessions.send", { sessionId: same, prompt: "[[fake:reply]] hello" }, "app")).toMatchObject({ submitted: true });
+    await vi.waitFor(() => expect(f.store.session(same).status).toBe("idle"));
+  });
+
+  it("lists live model runs after the turn ends and removes them on completion", async () => {
+    const { f, source, same } = await setup();
+    const list = () => f.call(source, "sessions.list", { workingOnly: true }, "app");
+    f.engine.reportRun(same, { action: "start", id: "review", route: "codex" });
+    const row = expect.objectContaining({ id: same, busy: false, working: true });
+    expect(await list()).toMatchObject({ sessions: expect.arrayContaining([row]) });
+    f.engine.reportRun(same, { action: "end", id: "review" });
+    expect(await list()).toMatchObject({ sessions: expect.not.arrayContaining([row]) });
+  });
+
   it("supports start, draft, list, stop, archive and host models", async () => {
     const { f, source, same } = await setup();
     const models = await f.call(source, "models.list", {}, "app") as any;
@@ -232,6 +266,9 @@ describe("background Operator", () => {
     const list = await f.call(source, "sessions.list", { project: "other" }, "app") as any;
     expect(list.sessions.map((session: any) => session.id)).toEqual([personal]);
     expect(list.sessions.map((session: any) => session.id)).not.toContain(worker);
+    f.engine.reportRun(worker, { action: "start", id: "review", route: "codex" });
+    expect(await f.call(source, "sessions.list", { project: "other", workingOnly: true }, "app"))
+      .toMatchObject({ sessions: [{ id: personal, busy: false, working: true }] });
   });
 
   it.each(["notes.list", "memory.read", "habits.list", "artifacts.list", "folders.list", "worktrees.list", "soul.read", "chat.card", "sessions.delete"])("rejects unavailable action %s explicitly", async (action) => {

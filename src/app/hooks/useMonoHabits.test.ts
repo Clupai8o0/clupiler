@@ -161,6 +161,8 @@ function makeHost(reply: string, approve?: { wait: Promise<void> }) {
       return { status: "completed" as const, text: reply };
     }),
     remove: vi.fn(async () => {}),
+    // Today's policy: none of the Mono's folders is a client project.
+    clientToday: vi.fn(async (_paths: string[]) => false),
     post: vi.fn(),
     // Like the app: the request is relayed, so later polls skip it.
     askApproval: vi.fn(
@@ -303,6 +305,106 @@ it("refuses to send a client habit after the Mono switches to an outside provide
   await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
   expect(host.run).not.toHaveBeenCalled();
   expect(stored[0].lastError).toContain("requires Claude Code, Codex or Antigravity");
+});
+
+/** A habit saved before its folder was marked as a client's: no flag on it. */
+function unflaggedHabit(): Habit {
+  return {
+    id: "old",
+    name: "Review",
+    instructions: "Review changes",
+    schedule: { scheduleKind: "daily", time: "09:00", minute: 0, dayOfWeek: 1 },
+    enabled: true,
+    createdAt: 0,
+    nextRunAt: Date.now() - 60_000,
+    runtimeMode: "supervised",
+  };
+}
+
+it("asks today's policy about the Mono's folder and its projects before each run", async () => {
+  const host = makeHost("Review complete.");
+  host.sessions()[0].cwd = "/data/monos/a";
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.clientToday).toHaveBeenCalledTimes(1);
+  expect(host.clientToday.mock.calls[0][0]).toEqual(
+    expect.arrayContaining(["/data/monos/a", "/code/app"]),
+  );
+  // Not a client project today: the run carries no client limit.
+  expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBeUndefined();
+});
+
+it("asks about the folder the Mono's chat really works in, when that is a worktree", async () => {
+  const host = makeHost("Review complete.");
+  host.sessions()[0].worktreeCwd = "/tmp/tree";
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.clientToday.mock.calls[0][0]).toEqual(
+    expect.arrayContaining(["/code/app", "/tmp/tree"]),
+  );
+  // A folder that was asked about is not "added during the check".
+  expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBeUndefined();
+});
+
+it("refuses an outside agent once the habit's project is a client project, flag or no flag", async () => {
+  const host = makeHost("Should never run");
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockResolvedValue(true);
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].lastOutcome).toBe("failed");
+  expect(stored[0].lastError).toContain("requires Claude Code, Codex or Antigravity");
+  // The check reads the rule; it never writes it onto the habit.
+  expect(stored[0].clientOnly).toBeUndefined();
+});
+
+it("runs an allowed agent as a client habit once its project is a client project", async () => {
+  const host = makeHost("Review complete.");
+  host.sessions()[0].harness = "codex";
+  host.clientToday.mockResolvedValue(true);
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.add.mock.calls[0][0]).toMatchObject({
+    harness: "codex",
+    habitDelegation: { runtimeMode: "supervised", clientOnly: true },
+  });
+  expect(stored[0].clientOnly).toBeUndefined();
+});
+
+it("treats rules it cannot read as a client's: an outside agent is refused with the reason", async () => {
+  const host = makeHost("Should never run");
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockRejectedValue(new Error("Could not read Operator policy: bad file"));
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].lastError).toContain("Could not read Operator policy: bad file");
+  expect(stored[0].lastError).toContain("Claude Code, Codex or Antigravity");
+});
+
+it("still runs an allowed agent, as a client habit, when the rules cannot be read", async () => {
+  const host = makeHost("Review complete.");
+  host.clientToday.mockRejectedValue(new Error("Could not read Operator policy: bad file"));
+  stored = [unflaggedHabit()];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.add.mock.calls[0][0].habitDelegation).toMatchObject({ clientOnly: true });
+});
+
+it("keeps a saved client flag even when today's policy no longer lists the folder", async () => {
+  const host = makeHost("Should never run");
+  host.sessions()[0].harness = "grok";
+  stored = [{ ...unflaggedHabit(), clientOnly: true }];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBeDefined());
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].clientOnly).toBe(true);
 });
 
 it("puts the sessions a run started on its report", async () => {
@@ -538,4 +640,413 @@ it("uses a waiting habit's latest instructions when it launches", async () => {
     "Inspect only the release branch.",
   );
   await vi.waitFor(() => expect(stored[1].lastOutcome).toBe("quiet"));
+});
+
+it("restricts delegation if the Mono gains a project during its one policy check", async () => {
+  const host = makeHost("Review complete.");
+  const projects = MONO.projects;
+  host.clientToday.mockImplementationOnce(async () => {
+    MONO.projects = [...projects, "/work/new-client"];
+    return false;
+  });
+  stored = [unflaggedHabit()];
+  try {
+    mountHost(host);
+    await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+    expect(host.clientToday).toHaveBeenCalledTimes(1);
+    expect(host.add.mock.calls[0][0].habitDelegation?.clientOnly).toBe(true);
+    expect(stored[0].clientOnly).toBeUndefined();
+  } finally {
+    MONO.projects = projects;
+  }
+});
+
+it("leaves a habit due when the scheduler stops during the policy check", async () => {
+  const host = makeHost("Should never run");
+  const hold = deferred();
+  host.clientToday.mockImplementationOnce(async () => {
+    await hold.promise;
+    return false;
+  });
+  const due = unflaggedHabit();
+  stored = [due];
+  mountHost(host);
+  try {
+    await vi.waitFor(() => expect(host.clientToday).toHaveBeenCalledTimes(1));
+    act(() => root.render(null));
+  } finally {
+    hold.resolve();
+  }
+  await act(async () => {});
+  expect(host.add).not.toHaveBeenCalled();
+  expect(stored[0].nextRunAt).toBe(due.nextRunAt);
+});
+
+/** The next run asks for an approval and waits on `wait` before it answers. */
+function askOnce(host: ReturnType<typeof makeHost>, wait: Promise<void>, reply: string) {
+  host.run.mockImplementationOnce(async (id: string, prompt: string) => {
+    const run = host.sessions().find((session) => session.id === id)!;
+    run.blocks = [
+      { id: "u", role: "user", text: prompt },
+      {
+        id: "ask",
+        role: "approval",
+        text: "",
+        tool: { title: "git push" },
+        approval: { requestId: 7 },
+      },
+    ];
+    await wait;
+    run.blocks = [
+      run.blocks[0],
+      { ...run.blocks[1], approval: { requestId: 7, decided: "allow" } },
+      { id: "a", role: "assistant", text: reply },
+    ];
+    return { status: "completed" as const, text: reply };
+  });
+}
+
+it(
+  "lets the next habit run while another waits for an approval, and never starts the waiting one twice",
+  { timeout: 20_000 },
+  async () => {
+    const hold = deferred();
+    const host = setup("NOTHING_TO_REPORT", undefined, true);
+    askOnce(host, hold.promise, "Pushed the fix.");
+    try {
+      await vi.waitFor(() => expect(host.askApproval).toHaveBeenCalled(), {
+        timeout: 5_000,
+      });
+      // The second habit runs and finishes while the first still waits.
+      await vi.waitFor(() => expect(stored[1].lastOutcome).toBe("quiet"), {
+        timeout: 5_000,
+      });
+      expect(stored[0].lastOutcome).toBeUndefined();
+      expect(host.run).toHaveBeenCalledTimes(2);
+      // The waiting habit comes due again and "Run now" is pressed: it holds itself.
+      stored = stored.map((entry) =>
+        entry.id === "h1"
+          ? { ...entry, nextRunAt: Date.now() - 1_000, runRequested: true }
+          : entry,
+      );
+      checkHabitsNow();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(host.run).toHaveBeenCalledTimes(2);
+      expect(host.askApproval).toHaveBeenCalledTimes(1);
+      expect(host.askApproval.mock.calls[0][0]).toBe("mono");
+
+      hold.resolve();
+      await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"), {
+        timeout: 5_000,
+      });
+      expect(host.post.mock.calls[0][1].id).toBe("h1");
+      expect(stored[0].runs).toHaveLength(1);
+      expect(stored[1].runs).toHaveLength(1);
+    } finally {
+      hold.resolve();
+    }
+  },
+);
+
+it("records a habit it skipped because it came due too long ago, with the reason", async () => {
+  const host = makeHost("Should never run");
+  const due = Date.now() - 3 * 60 * 60 * 1000;
+  stored = [
+    {
+      id: "late",
+      name: "Morning CI check",
+      instructions: "Tell me if CI is red.",
+      schedule: { scheduleKind: "daily", time: "09:00", minute: 0, dayOfWeek: 1 },
+      enabled: true,
+      createdAt: 0,
+      nextRunAt: due,
+    },
+  ];
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].runs![0]).toMatchObject({ at: due, outcome: "skipped" });
+  expect((stored[0].runs![0] as { reason?: string }).reason).toMatch(/^Missed/);
+  expect(stored[0].nextRunAt).toBeGreaterThan(Date.now());
+  expect(stored[0].lastOutcome).toBeUndefined();
+});
+
+it("records a run that broke after it was claimed, and lets the habit run again", async () => {
+  const host = setup("CI is red.");
+  host.add.mockImplementationOnce(() => {
+    throw new Error("no room for the run");
+  });
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toContain("no room for the run");
+  expect(host.run).not.toHaveBeenCalled();
+  stored = [{ ...stored[0], runRequested: true }];
+  checkHabitsNow();
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+});
+
+it("records a detached run's posting error and immediately checks for new work", async () => {
+  vi.useFakeTimers();
+  const hold = deferred();
+  const host = setup("NOTHING_TO_REPORT");
+  askOnce(host, hold.promise, "Pushed the fix.");
+  host.post.mockImplementationOnce(() => {
+    throw new Error("chat unavailable");
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.askApproval).toHaveBeenCalledOnce();
+    stored.push({ ...unflaggedHabit(), id: "other" });
+    await act(async () => hold.resolve());
+    expect(stored[0].runs).toMatchObject([{ outcome: "failed", error: "chat unavailable" }]);
+    expect(stored[1].lastOutcome).toBe("quiet");
+    expect(host.remove).toHaveBeenCalledWith(host.add.mock.calls[0][0].id);
+  } finally {
+    await act(async () => hold.resolve());
+    vi.useRealTimers();
+  }
+});
+
+it("cleans up the session even if withdrawing its approvals throws", async () => {
+  const host = setup("NOTHING_TO_REPORT");
+  host.endApprovals.mockImplementationOnce(() => {
+    throw new Error("could not withdraw");
+  });
+  await vi.waitFor(() => expect(stored[0].lastError).toBe("could not withdraw"));
+  const runId = host.add.mock.calls[0][0].id;
+  expect(host.remove).toHaveBeenCalledWith(runId);
+  const { habitRunningSince, isHabitRun } = await import("../../features/monos/model/monoHabits");
+  expect(isHabitRun(runId)).toBe(false);
+  expect(habitRunningSince("h1")).toBeUndefined();
+});
+
+it("waits for the first approval poll, keeps ticking and times out only the waiting run", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 9, 12, 10));
+  const hold = deferred();
+  const host = setup("NOTHING_TO_REPORT", undefined, true);
+  askOnce(host, hold.promise, "Too late.");
+  try {
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(host.run).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stored[1].lastOutcome).toBe("quiet");
+    stored.push({ ...unflaggedHabit(), id: "later" });
+    await vi.advanceTimersByTimeAsync(58_000);
+    expect(stored[2].lastOutcome).toBe("quiet");
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1000 - 60_000);
+    expect(stored[0].lastError).toBe("Nobody answered its approval request.");
+    expect(host.askApproval).toHaveBeenCalledOnce();
+    const { isRelayed } = await import("../../features/monos/model/monoHabits");
+    expect(isRelayed(host.add.mock.calls[0][0].id, 7)).toBe(false);
+    expect(host.run).toHaveBeenCalledTimes(3);
+    expect(host.post).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => hold.resolve());
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the message and launched session links if cleanup fails after a reply", async () => {
+  const host = setup("Started the review.");
+  const launch = {
+    sessionId: "review",
+    cwd: "/code/app",
+    title: "Review",
+    harness: "claude" as const,
+    model: "claude:x",
+  };
+  const run = host.run.getMockImplementation()!;
+  host.run.mockImplementationOnce((id, prompt) => {
+    noteHabitRunLaunch(id, launch);
+    return run(id, prompt);
+  });
+  host.remove.mockRejectedValueOnce(new Error("cleanup failed")).mockImplementationOnce(async () => {
+    host.sessions().pop();
+  });
+  // The second try removed the hidden chat, so the run keeps its result.
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(stored[0].lastError).toBeUndefined();
+  expect(host.remove).toHaveBeenCalledTimes(2);
+  expect(host.sessions().map((session) => session.id)).toEqual(["mono"]);
+  expect(host.post).toHaveBeenCalledOnce();
+  expect(host.post.mock.calls[0][2]).toBe("Started the review.");
+  expect(host.post.mock.calls[0][5]).toEqual([launch]);
+});
+
+it("still links a launched session when relaying the approval throws", async () => {
+  vi.useFakeTimers();
+  const hold = deferred();
+  const host = setup("Too late.", { wait: hold.promise });
+  host.askApproval.mockImplementationOnce((_id, _habit, runId) => {
+    noteHabitRunLaunch(runId, {
+      sessionId: "started",
+      title: "Review",
+      cwd: "/code/app",
+      harness: "claude",
+      model: "claude:x",
+    });
+    throw new Error("approval unavailable");
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(stored[0].lastError).toBe("approval unavailable");
+    expect(host.post).toHaveBeenCalledOnce();
+    expect(host.post.mock.calls[0][5]).toMatchObject([{ sessionId: "started" }]);
+  } finally {
+    await act(async () => hold.resolve());
+    vi.useRealTimers();
+  }
+});
+
+it("does not relay an answered request again while the agent catches up", async () => {
+  const { takeRelayedApproval } = await import("../../features/monos/model/monoHabits");
+  vi.useFakeTimers();
+  const hold = deferred();
+  const host = setup("All done.", { wait: hold.promise });
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    const relayId = host.askApproval.mock.results[0].value;
+    expect(takeRelayedApproval("mono", relayId)).toBeDefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.askApproval).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => hold.resolve());
+    vi.useRealTimers();
+  }
+});
+
+it("keeps both cleanup errors when withdrawal and removal fail", async () => {
+  const host = setup("NOTHING_TO_REPORT");
+  host.endApprovals.mockImplementationOnce(() => { throw new Error("withdraw failed"); });
+  host.remove.mockRejectedValue(new Error("remove failed"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toContain("withdraw failed");
+  expect(stored[0].lastError).toContain("remove failed");
+});
+
+it("preserves the original failure when posting the launched sessions also fails", async () => {
+  const host = setup("NOTHING_TO_REPORT");
+  host.run.mockImplementationOnce(async (id) => {
+    noteHabitRunLaunch(id, {
+      sessionId: "started",
+      title: "Review",
+      cwd: "/code/app",
+      harness: "claude",
+      model: "claude:x",
+    });
+    throw new Error("run failed");
+  });
+  host.post.mockImplementationOnce(() => { throw new Error("post failed"); });
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toContain("run failed");
+  expect(stored[0].lastError).toContain("post failed");
+});
+
+it("retries saving the result instead of repeating the work after an approval", async () => {
+  const { writeAgentFile } = await import("../../features/monos/model/monoFiles");
+  vi.useFakeTimers();
+  const hold = deferred();
+  const host = setup("Done.", { wait: hold.promise });
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    stored[0].runRequested = true;
+    vi.mocked(writeAgentFile).mockRejectedValueOnce(new Error("temporary write failure"));
+    await act(async () => hold.resolve());
+    expect(host.run).toHaveBeenCalledOnce();
+    expect(host.post).toHaveBeenCalledOnce();
+    expect(stored[0].runs).toMatchObject([{ outcome: "posted", report: "Done." }]);
+    expect(stored[0].runRequested).toBeUndefined();
+  } finally {
+    await act(async () => hold.resolve());
+    vi.useRealTimers();
+  }
+});
+
+it("leaves the habit due if the scheduler stopped while acquiring the claim lock", async () => {
+  const hold = deferred();
+  const request = vi.fn(async (_key, save) => {
+    await hold.promise;
+    return save();
+  });
+  vi.stubGlobal("navigator", { locks: { request } });
+  const host = setup("Should never run.");
+  const due = stored[0].nextRunAt;
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    act(() => root.render(null));
+  } finally {
+    await act(async () => hold.resolve());
+  }
+  expect(host.add).not.toHaveBeenCalled();
+  expect(stored[0].nextRunAt).toBe(due);
+});
+
+const REMOVE_FAILED = "The run ended, but its hidden chat could not be removed: ";
+
+it("tries removing the hidden chat once more, and the run keeps its result when that works", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove.mockRejectedValueOnce(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.remove).toHaveBeenCalledTimes(2);
+  expect(stored[0].lastError).toBeUndefined();
+  expect(stored[0].runs?.[0]).toMatchObject({ outcome: "posted", report: "Pushed the fix." });
+  const { habitRunningSince } = await import("../../features/monos/model/monoHabits");
+  expect(habitRunningSince("h1")).toBeUndefined();
+});
+
+it("records the run as failed, with why, when the hidden chat cannot be removed after a second try", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove.mockRejectedValue(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(host.remove).toHaveBeenCalledTimes(2);
+  expect(stored[0].lastError).toBe(`${REMOVE_FAILED}store is locked`);
+  // What the run found still reached the Mono's chat.
+  expect(host.post).toHaveBeenCalledOnce();
+  expect(host.post.mock.calls[0][2]).toBe("Pushed the fix.");
+});
+
+it("keeps the run's own error first when the hidden chat cannot be removed either", async () => {
+  const host = setup("NOTHING_TO_REPORT");
+  host.run.mockRejectedValueOnce(new Error("agent crashed"));
+  host.remove.mockRejectedValue(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toBe(`agent crashed\n${REMOVE_FAILED}store is locked`);
+  expect(host.remove).toHaveBeenCalledTimes(2);
+});
+
+it("holds the habit while its hidden chat is still open, and frees it once a later check removes it", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove
+    .mockRejectedValueOnce(new Error("store is locked"))
+    .mockRejectedValueOnce(new Error("store is locked"));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  const runId = host.add.mock.calls[0][0].id;
+  const { habitRunningSince } = await import("../../features/monos/model/monoHabits");
+  // Its agent may still be alive in the chat nobody could remove: no second run beside it.
+  expect(host.sessions().some((session) => session.id === runId)).toBe(true);
+  expect(habitRunningSince("h1")).toBeDefined();
+  stored = [{ ...stored[0], runRequested: true }];
+  checkHabitsNow();
+  // The next check removes the chat first, then the habit is free to run again.
+  await vi.waitFor(() => expect(host.remove).toHaveBeenCalledTimes(3));
+  expect(host.remove).toHaveBeenLastCalledWith(runId);
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(habitRunningSince("h1")).toBeUndefined();
+});
+
+it("does not hold the habit when the hidden chat is gone, even though removing it reported a failure", async () => {
+  const host = setup("Pushed the fix.");
+  host.remove.mockImplementation(async () => {
+    const sessions = host.sessions();
+    if (sessions.length > 1) {
+      sessions.pop();
+    }
+    throw new Error("store is locked");
+  });
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(stored[0].lastError).toBe(`${REMOVE_FAILED}store is locked`);
+  const { habitRunningSince } = await import("../../features/monos/model/monoHabits");
+  expect(habitRunningSince("h1")).toBeUndefined();
 });

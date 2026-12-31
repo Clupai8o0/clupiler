@@ -138,11 +138,15 @@ type Shared = {
   onDismissRewind?: SessionPaneProps["onDismissRewind"];
   onMergeBack?: SessionPaneProps["onMergeBack"];
   onAskAgentToFixMerge?: SessionPaneProps["onAskAgentToFixMerge"];
+  getChatsToAsk?: SessionPaneProps["getChatsToAsk"];
+  onAskChatsToCommit?: SessionPaneProps["onAskChatsToCommit"];
   onOpenMono?: SessionPaneProps["onOpenMono"];
   freshHandoff?: SessionPaneProps["freshHandoff"];
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
+  onUsageLimitAccountChange?: SessionPaneProps["onUsageLimitAccountChange"];
+  onRemoteSnapshot?: SessionPaneProps["onRemoteSnapshot"];
   onInboxCardDismiss?: (sessionId: string) => void;
   onLinkedWorkItemUpdateCardDismiss?: (sessionId: string) => void;
   onNoteCardDismiss?: (sessionId: string) => void;
@@ -274,11 +278,15 @@ function PaneTreeComponent({
   onDismissRewind,
   onMergeBack,
   onAskAgentToFixMerge,
+  getChatsToAsk,
+  onAskChatsToCommit,
   onOpenMono,
   freshHandoff,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
+  onUsageLimitAccountChange,
+  onRemoteSnapshot,
   onInboxCardDismiss,
   onLinkedWorkItemUpdateCardDismiss,
   onNoteCardDismiss,
@@ -860,11 +868,15 @@ function PaneTreeComponent({
                   onDismissRewind={onDismissRewind}
                   onMergeBack={onMergeBack}
                   onAskAgentToFixMerge={onAskAgentToFixMerge}
+                  getChatsToAsk={getChatsToAsk}
+                  onAskChatsToCommit={onAskChatsToCommit}
                   onOpenMono={onOpenMono}
                   freshHandoff={freshHandoff}
                   onUsageLimitResume={onUsageLimitResume}
                   onUsageLimitResumeAtReset={onUsageLimitResumeAtReset}
                   onUsageLimitDismiss={onUsageLimitDismiss}
+                  onUsageLimitAccountChange={onUsageLimitAccountChange}
+                  onRemoteSnapshot={onRemoteSnapshot}
                   onInboxCardDismiss={onInboxCardDismiss}
                   onLinkedWorkItemUpdateCardDismiss={
                     onLinkedWorkItemUpdateCardDismiss

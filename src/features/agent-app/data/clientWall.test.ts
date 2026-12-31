@@ -1,18 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseOperatorPolicy, type OperatorPolicy } from "../model/operatorPolicy";
-import { createClientWall, type ChatPlace } from "./clientWall";
+import { clientToday, createClientWall, type ChatPlace } from "./clientWall";
 
 const mocks = vi.hoisted(() => ({
   load: vi.fn(),
+  error: vi.fn(),
   real: new Map<string, string>(),
+  canonical: vi.fn(),
   project: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, { path }: { path: string }) =>
-    command === "operator_worktree_project" ? mocks.project(path) : (mocks.real.get(path) ?? path)),
+    command === "operator_worktree_project" ? mocks.project(path) : mocks.canonical(path)),
 }));
-vi.mock("./operatorPolicyStore", () => ({ loadOperatorPolicy: mocks.load }));
+vi.mock("./operatorPolicyStore", () => ({ loadOperatorPolicy: mocks.load, operatorPolicyError: mocks.error }));
 
 const policy = parseOperatorPolicy({ clientFolders: ["/work/clients"] });
 const wall = (place?: ChatPlace, cached: OperatorPolicy | null = policy) =>
@@ -22,8 +24,44 @@ describe("client wall", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.real.clear();
-    mocks.load.mockResolvedValue(policy);
+    mocks.canonical.mockImplementation((path: string) => mocks.real.get(path) ?? path);
+    mocks.load.mockReset().mockResolvedValue(policy);
+    mocks.error.mockReturnValue(undefined);
     mocks.project.mockResolvedValue(null);
+  });
+
+  it("checks all habit folders against one fresh policy per run", async () => {
+    const folders = ["/mono", "/work/own", "/work/clients/acme"];
+    mocks.load.mockResolvedValueOnce(parseOperatorPolicy(null));
+    expect(await clientToday(folders)).toBe(false);
+    expect(await clientToday(folders)).toBe(true);
+    expect(mocks.load.mock.calls).toEqual([[{ fresh: true }], [{ fresh: true }]]);
+    expect(await clientToday(["/work/clients/mono", "/work/own"])).toBe(true);
+  });
+
+  it("recognizes a client through a habit folder's symlink or worktree project", async () => {
+    mocks.real.set("/shortcut", "/work/clients/acme");
+    expect(await clientToday(["/mono", "/shortcut"])).toBe(true);
+    mocks.project.mockImplementation(async (path: string) => path === "/tree" ? "/shortcut" : null);
+    expect(await clientToday(["/mono", "/tree"])).toBe(true);
+    await expect(clientToday(["/mono", "/work/own"])).resolves.toBe(false);
+  });
+
+  it("rejects habit checks on a failed read, even when the store returns a policy", async () => {
+    mocks.load.mockRejectedValueOnce(new Error("broken policy"));
+    await expect(clientToday(["/mono"])).rejects.toThrow("broken policy");
+    mocks.error.mockReturnValue({ path: "operator-policy.json", message: "permission denied" });
+    await expect(clientToday(["/mono"])).rejects.toThrow("permission denied");
+  });
+
+  it("rejects a habit check if a worktree's project cannot be read", async () => {
+    mocks.project.mockRejectedValue(new Error("Could not read /tree/.git"));
+    await expect(clientToday(["/tree"])).rejects.toThrow("Could not read /tree/.git");
+  });
+
+  it("rejects a habit check if a linked path cannot be resolved", async () => {
+    mocks.canonical.mockRejectedValue(new Error("Path lookup failed"));
+    await expect(clientToday(["/shortcut"])).rejects.toThrow("Path lookup failed");
   });
 
   it("lets the allowed agents through without reading the policy", async () => {

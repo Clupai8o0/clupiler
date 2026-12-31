@@ -408,6 +408,7 @@ import {
   packageManagerHint,
   readAppVersion,
   runUpdateFlow,
+  subscribeMenuUpdates,
   type UpdaterSnapshot,
 } from "../../../app/model/updater";
 
@@ -1991,6 +1992,8 @@ function UpdateRow({
     currentVersion: "…",
   });
 
+  useEffect(() => subscribeMenuUpdates(setSnapshot), []);
+
   useEffect(() => {
     let cancelled = false;
     void Promise.all([readAppVersion(), packageManagedInstall()]).then(
@@ -2032,9 +2035,11 @@ function UpdateRow({
             ? "You're on the latest version."
             : snapshot.phase === "error"
               ? (snapshot.error ?? "Update check failed.")
-              : snapshot.packageManaged
-                ? packageManagerHint(snapshot.packageManaged)
-                : "Clupiler updates itself from the release feed.";
+              : snapshot.phase === "installed"
+                ? `Version ${snapshot.availableVersion} is installed. It starts when you reopen Clupiler.`
+                : snapshot.packageManaged
+                  ? packageManagerHint(snapshot.packageManaged)
+                  : "Clupiler updates itself from the release feed.";
 
   return (
     <Row

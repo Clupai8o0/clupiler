@@ -154,6 +154,35 @@ describe("ensureRuntime", () => {
     expect(snapshot.queuePaused).toBe(true);
   });
 
+  it("sends a queue an account move paused once each, after its continue", async () => {
+    const session = codexSession({
+      queuedMessages: [message("a"), message("b")],
+      queueStatus: "paused",
+    });
+    const { value, turns } = hooks();
+    const moved = { ...value, queuePausedByMove: () => true };
+    const runtime = ensureRuntime(session, () => moved);
+    expect(turns).toHaveLength(0);
+    runtime.dispatch({ type: "queue.release", owner: "failure" });
+    for (const at of [0, 1]) {
+      await vi.waitFor(() => expect(turns).toHaveLength(at + 1));
+      turns[at].sink.accepted();
+      turns[at].finish({ status: "completed" });
+    }
+    await Promise.resolve();
+    expect(turns.map((turn) => turn.request.id)).toEqual(["a", "b"]);
+  });
+
+  it("keeps a queue the user paused when a continue releases the limit's hold", () => {
+    const session = codexSession({ queuedMessages: [message("a")], queueStatus: "paused" });
+    const { value, turns } = hooks();
+    const runtime = ensureRuntime(session, () => value);
+    runtime.dispatch({ type: "queue.release", owner: "failure" });
+    runtime.dispatch({ type: "queue.release", owner: "stop" });
+    expect(turns).toHaveLength(0);
+    expect(runtime.snapshot().queuePaused).toBe(true);
+  });
+
   it("saves every change so a reopen sees it", async () => {
     const session = codexSession();
     const { value, turns } = hooks();
@@ -489,6 +518,14 @@ describe("retryOptions", () => {
     expect(kept.draftBlockId).toBeUndefined();
     expect(kept.queuedMessageId).toBeUndefined();
     expect(kept.onSettled).toBeUndefined();
+  });
+
+  it("does not let a retried continue free the queue its own failure held", () => {
+    // The first continue used the limit's release. Its failure is a new one:
+    // what it holds waits for the person, like after any failed turn.
+    const kept = retryOptions({ continuation: true, resumeFromLimit: true, planBlockId: "p" });
+    expect(kept.resumeFromLimit).toBeUndefined();
+    expect(kept).toMatchObject({ continuation: true, planBlockId: "p" });
   });
 
   it("sends an edit as a new message once the provider dropped the turn it replaced", () => {

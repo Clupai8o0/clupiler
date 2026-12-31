@@ -1,6 +1,7 @@
 import type { HarnessId, RuntimeMode } from "../model/session";
 import {
   cancelHarnessTurn,
+  compactHarnessContext,
   respondHarnessApproval,
   respondHarnessQuestion,
   sendHarnessTurn,
@@ -87,6 +88,42 @@ export function createRegistryTurnPort(
             error: "The turn ended before the provider accepted it",
           };
         return { status: "completed" };
+      } finally {
+        if (current === turn) current = undefined;
+      }
+    },
+    async compact(sink) {
+      // A compaction is cancellable even before the provider reports its id.
+      const turn = {
+        interrupted: false,
+        accepted: true,
+        controller: new AbortController(),
+      };
+      current = turn;
+      let error: string | undefined;
+      try {
+        const work = compactHarnessContext({
+          ...config(),
+          canStart: () => !turn.controller.signal.aborted,
+          waitForTerminal: true,
+          onEvent: (event) => {
+            if (turn.interrupted) return;
+            if (event.type === "session.error") error = event.message;
+            sink.event(event);
+          },
+        });
+        sink.accepted();
+        await work;
+        if (turn.interrupted) return { status: "interrupted" };
+        return error === undefined ? { status: "completed" } : { status: "failed", error };
+      } catch (cause) {
+        if (turn.interrupted) return { status: "interrupted" };
+        // A rejected start may have no provider event and no retry notice.
+        if (error === undefined) {
+          error = cause instanceof Error ? cause.message : String(cause);
+          sink.event({ type: "session.error", message: error });
+        }
+        return { status: "failed", error };
       } finally {
         if (current === turn) current = undefined;
       }

@@ -193,11 +193,17 @@ private fun MachineTile(machine: FeedMachine)
     }
 }
 
-internal fun dueText(recall: RecallState): String = when (val due = recall.queue?.items?.size) {
-    null -> "Cards from your courses"
-    0 -> "Nothing due"
-    1 -> "1 card due"
-    else -> "$due cards due"
+internal fun dueText(recall: RecallState): String
+{
+    if (recall.today.isNotEmpty()) {
+        return "Today · ${recall.today.count { it.step.done }} of ${recall.today.size} done"
+    }
+    return when (val due = recall.queue?.items?.size) {
+        null -> "Cards from your courses"
+        0 -> "Nothing due"
+        1 -> "1 card due"
+        else -> "$due cards due"
+    }
 }
 
 @Composable

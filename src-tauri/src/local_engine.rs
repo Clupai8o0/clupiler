@@ -3,9 +3,9 @@
 //! it alive; only the instance that started it stops it on exit.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -38,6 +38,10 @@ const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+// How long the quit check waits for a start under way to record its engine.
+// Kept under the window's two-second poll, with room for the count itself.
+const SETTLE_WAIT: Duration = Duration::from_millis(1200);
+const SETTLE_STEP: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,6 +174,7 @@ pub struct LocalEngineHost {
     owned: Mutex<Option<OwnedEngine>>,
 }
 
+#[derive(Clone)]
 struct OwnedEngine {
     node: PathBuf,
     // Each start writes a fresh running.json, even if pid and port recur.
@@ -213,6 +218,83 @@ impl LocalEngineHost {
         self.lifecycle_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn peek_owned(&self) -> Option<OwnedEngine> {
+        if self.disabled {
+            return None;
+        }
+        // Never wait for pairing or hold up shutdown while Node answers.
+        self.owned.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A start or restart is under way and has not recorded its engine yet.
+    /// That engine may already be taking work from the CLI or a phone.
+    fn start_unsettled(&self, dir: &Path) -> bool {
+        !self.disabled
+            && matches!(self.lifecycle_lock.try_lock(), Err(TryLockError::WouldBlock))
+            && !self.peek_owned().is_some_and(|owned| owned.current(dir))
+    }
+
+    /// Whether the quit check has to ask about the engine at all.
+    fn votes_on_exit(&self, dir: &Path) -> bool {
+        self.start_unsettled(dir) || self.peek_owned().is_some_and(|owned| owned.current(dir))
+    }
+
+    /// The engine to count at quit, once any start under way has recorded
+    /// it. `Err` when the start is still unsettled after `wait`: the caller
+    /// counts that as busy, because nobody can say it is idle.
+    fn settled_owner(&self, dir: &Path, wait: Duration) -> Result<Option<OwnedEngine>, ()> {
+        let deadline = Instant::now() + wait;
+        while self.start_unsettled(dir) {
+            if Instant::now() >= deadline {
+                return Err(());
+            }
+            thread::sleep(SETTLE_STEP);
+        }
+        Ok(self.peek_owned())
+    }
+
+    /// Called as a start begins, under the lifecycle lock. An engine that
+    /// died, or that someone else replaced, is nothing a quit could stop, but
+    /// while it stays recorded the quit check would ask it, hear nothing, and
+    /// miss the replacement this start is about to bring up.
+    fn forget_lost_owner(&self, ops: &dyn EngineOps, dir: &Path) {
+        let mut owned = self.owned.lock().unwrap_or_else(|e| e.into_inner());
+        let live = owned.as_ref().is_some_and(|owned| owned.current(dir))
+            && read_json::<HostRunning>(&running_path(dir))
+                .is_some_and(|record| ops.is_engine_pid(record.pid, dir));
+        if !live {
+            *owned = None;
+        }
+    }
+
+    /// How much engine work a quit would cut off. `count` asks one engine.
+    /// Its answer only stands while that engine is still the one we would
+    /// stop: our own restart can put a new one up mid-question, and that one
+    /// is asked in turn. Still replaced after two tries counts as busy.
+    fn count_on_exit(
+        &self,
+        dir: &Path,
+        wait: Duration,
+        mut count: impl FnMut(Option<&OwnedEngine>) -> u32,
+    ) -> u32 {
+        for _ in 0..2 {
+            let Ok(owned) = self.settled_owner(dir, wait) else {
+                return 1;
+            };
+            let busy = count(owned.as_ref());
+            // The engine asked must still be the one on record: a start may
+            // have forgotten it meanwhile, even with its file unchanged.
+            let same = matches!(
+                (&owned, &self.peek_owned()),
+                (Some(asked), Some(now)) if asked.generation == now.generation && now.current(dir)
+            );
+            if same || !self.votes_on_exit(dir) {
+                return busy;
+            }
+        }
+        1
     }
 
     fn take_owned_on_exit(&self) -> Option<OwnedEngine> {
@@ -357,6 +439,7 @@ fn run_lifecycle_if(
     let remote = app.state::<RemoteConnections>();
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let ops = SystemEngineOps;
+    host.forget_lost_owner(&ops, &paths.data_dir);
     let booted = boot_or_reuse(
         &ops,
         &paths,
@@ -566,6 +649,67 @@ pub(crate) fn repair_credential(
         &cred.environment_id,
         &cred.token,
     )
+}
+
+fn exit_engine(app: &AppHandle) -> Option<(State<'_, LocalEngineHost>, PathBuf)> {
+    let host = app.try_state::<LocalEngineHost>()?;
+    let dir = app.path().app_data_dir().ok()?.join("engine");
+    Some((host, dir))
+}
+
+/// True when quitting could cut off engine work: we own the running engine,
+/// or a start is under way that may already have one up.
+pub fn owns_current_engine(app: &AppHandle) -> bool {
+    exit_engine(app).is_some_and(|(host, dir)| host.votes_on_exit(&dir))
+}
+
+pub fn busy_on_exit(app: &AppHandle) -> u32 {
+    let Some((host, dir)) = exit_engine(app) else {
+        return 0;
+    };
+    let resource_dir = app.path().resource_dir().ok();
+    let script = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
+    host.count_on_exit(&dir, SETTLE_WAIT, |owned| {
+        busy_owned(&SystemEngineOps, owned, &dir, script.clone())
+    })
+}
+
+fn busy_owned(
+    ops: &dyn EngineOps,
+    owned: Option<&OwnedEngine>,
+    dir: &Path,
+    script: Result<PathBuf, String>,
+) -> u32 {
+    let Some(owned) = owned.filter(|owned| owned.current(dir)) else {
+        return 0;
+    };
+    if !read_json::<HostRunning>(&running_path(dir)).is_some_and(|r| ops.is_engine_pid(r.pid, dir)) {
+        return 0;
+    }
+    let Ok(script) = script else {
+        return 1;
+    };
+    let args = [
+        script.to_string_lossy().into_owned(),
+        "busy".into(),
+        "--data-dir".into(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    #[derive(Deserialize)]
+    struct Reply {
+        busy: u32,
+    }
+    let result = ops.run_node(&owned.node, &args, Duration::from_millis(1500));
+    // The CLI may have replaced the engine while Node was starting.
+    if !owned.current(dir) {
+        return 0;
+    }
+    // A live engine that cannot answer counts as busy, just like a window.
+    result
+        .ok()
+        .filter(|output| output.success)
+        .and_then(|output| serde_json::from_str::<Reply>(&output.stdout).ok())
+        .map_or(1, |reply| reply.busy)
 }
 
 pub fn shutdown(app: &AppHandle) {

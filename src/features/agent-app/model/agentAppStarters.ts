@@ -470,7 +470,7 @@ async function detail(id: string, host: AgentAppHost) {
     ...summary(mono),
     instructions: files.soul,
     soulHash: files.soulHash,
-    habits: habits.map(habitView),
+    habits: habits.map((habit) => habitView(habit, id)),
   };
 }
 

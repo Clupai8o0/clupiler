@@ -672,6 +672,118 @@ describe("sanitizeSessionForPersist", () => {
     expect(plain).not.toHaveProperty("worktreeMeta");
   });
 
+  it("persists pending rewind and undo notes independently of the bar", () => {
+    const session = newSession("codex", "/tmp/project");
+    const before = persistFingerprint(session);
+    session.pendingRewindNotes = [
+      { kind: "undo", undoId: "u-1", messageNumber: 2 },
+      { kind: "rewind", undoId: "u-2", messageNumber: 1, maybeHeard: true },
+      { kind: "refused", undoId: "u-2", messageNumber: 1, reason: "files changed since it (a.txt)." },
+    ];
+    expect(persistFingerprint(session)).not.toBe(before);
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.pendingRewindNotes).toEqual(session.pendingRewindNotes);
+    expect(loaded.codeRewind).toBeUndefined();
+  });
+
+  it("drops malformed pending notes and ignores extra stored fields", () => {
+    const base = sanitizeSessionForPersist(newSession("codex", "/tmp/project"));
+    const load = (pendingRewindNotes: unknown) =>
+      recordToSession({
+        ...base,
+        worktreeMeta: { pendingRewindNotes },
+        createdAt: 1,
+        updatedAt: 1,
+      } as never).pendingRewindNotes;
+    const good = { kind: "undo", undoId: "u-1", messageNumber: 1 };
+    expect(
+      load([
+        null,
+        "bad",
+        { ...good, kind: "other" },
+        { ...good, undoId: "bad id" },
+        { ...good, messageNumber: 0 },
+        { ...good, messageNumber: 1.2 },
+        { ...good, extra: "ignore" },
+      ]),
+    ).toEqual([good]);
+    expect(load(good)).toBeUndefined();
+    expect(load([])).toBeUndefined();
+    // A stored reason goes into a one-line note: no line breaks, 300 at most.
+    const refused = { ...good, kind: "refused" };
+    expect(
+      load([
+        { ...refused, reason: ` a\n\nb\t${"x".repeat(400)}` },
+        { ...refused, undoId: "u-2", reason: 7 },
+        { ...good, undoId: "u-3", reason: "only a refusal has one" },
+      ]),
+    ).toEqual([
+      { ...refused, reason: `a b ${"x".repeat(296)}` },
+      { ...refused, undoId: "u-2" },
+      { ...good, undoId: "u-3" },
+    ]);
+  });
+
+  it("saves a usage limit and the choice to resume at its reset with the chat", () => {
+    const session = newSession("codex", "/tmp/project");
+    session.blocks = [{ id: "u", role: "user", text: "go" }];
+    const resetsAt = Date.now() + 60 * 60 * 1000;
+    session.usageLimit = { resetsAt, resumeAtReset: true, queueWasPaused: true };
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.usageLimit).toEqual(session.usageLimit);
+    // Arming or cancelling is a change worth a save by itself.
+    expect(persistFingerprint(session)).not.toBe(
+      persistFingerprint({
+        ...session,
+        usageLimit: { ...session.usageLimit, resumeAtReset: false },
+      }),
+    );
+    expect(persistFingerprint(session)).not.toBe(
+      persistFingerprint({ ...session, usageLimit: undefined }),
+    );
+  });
+
+  it("saves a limit whose reset time is not known yet", () => {
+    const session = newSession("codex", "/tmp/project");
+    session.usageLimit = {};
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.usageLimit).toEqual({});
+  });
+
+  it("drops a saved usage limit it cannot read, field by field", () => {
+    const session = newSession("codex", "/tmp/project");
+    const saved = sanitizeSessionForPersist(session);
+    const load = (usageLimit: unknown) =>
+      recordToSession(
+        JSON.parse(
+          JSON.stringify({
+            ...saved,
+            worktreeMeta: { usageLimit },
+            createdAt: 1,
+            updatedAt: 1,
+          }),
+        ),
+      ).usageLimit;
+    expect(load("soon")).toBeUndefined();
+    expect(load([1])).toBeUndefined();
+    expect(load({ resetsAt: "tomorrow", resumeAtReset: "yes" })).toEqual({});
+    expect(load({ resetsAt: -5, resumeAtReset: true })).toEqual({
+      resumeAtReset: true,
+    });
+    expect(load({ resetsAt: 1_900_000_000_000, extra: 1 })).toEqual({
+      resetsAt: 1_900_000_000_000,
+    });
+  });
+
   it("round-trips the list of earlier handoff links", () => {
     const session = newSession("claude", "/tmp/project");
     session.handedOffTo = { sessionId: "b", title: "B", reason: "switch", at: 2 };

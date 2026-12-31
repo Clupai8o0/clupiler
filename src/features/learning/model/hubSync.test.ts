@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { remoteRequest } from "../../connections/model/connections";
 import demo from "./__fixtures__/demo-pack.json";
 import {
-  buildDeck, encodeHubLog, HUB_SYNC_CHANGE_EVENT, hubSyncStatus, parseHubLog, pushDeck, startLearnHubSync,
+  beginRoadmapRefresh, buildDeck, encodeHubLog, HUB_SYNC_CHANGE_EVENT, hubSyncStatus, parseHubLog,
+  publishAfterRoadmapSave, pushDeck, startLearnHubSync,
   subscribeHubSync, syncLearnHubNow, syncLog, type HubDoc, type HubRequest,
 } from "./hubSync";
 import { saveLearnSettings } from "./learnSettings";
@@ -122,18 +123,28 @@ it("projects only recall fields and rewrites the deck only for substantive chang
   const hub = fakeHub();
   const source = structuredClone(packs);
   source[0].pack.tutor = "private";
+  source[0].pack.days = [{ date: "2026-12-30", steps: ["pairs"] }];
+  Object.assign(source[0].pack.days[0], { extra: "private" });
   const guide = { url: "https://example.org/guide", file: "private.md" };
   source[0].pack.links = [guide];
   const step = source[0].pack.units[0].steps[0];
+  const lesson = { explanation: "Match tiles.", example: "a a", question: "Which?", answer: "Same" };
+  step.lesson = { ...lesson };
+  Object.assign(step.lesson, { hidden: "private" });
   step.links = [guide, { url: step.video!.url, label: "Duplicate" }];
   Object.assign(step.exercise!, { dir: "src", file: "x", test: "cmd", tests: ["a"], xp: 4 });
   const deck = buildDeck(source, 5, 1);
   expect(deck.packs[0].links).toStrictEqual([{ url: guide.url }]);
+  expect(deck.packs[0].days).toStrictEqual([{ date: "2026-12-30", steps: ["pairs"] }]);
   expect(deck.packs[0].units[0].steps[0]).toStrictEqual({
-    id: step.id, title: step.title, cards: step.cards, exercise: { title: step.exercise!.title },
-    links: [{ url: step.video!.url, label: "Pairs" }, { url: guide.url }],
+    id: step.id, title: step.title, minutes: step.minutes, lesson, cards: step.cards,
+    exercise: { title: step.exercise!.title },
+    links: [
+      { url: step.video!.url, label: "Pairs" }, { url: guide.url },
+      { url: step.exercise!.url, label: "Exercise" },
+    ],
   });
-  expect(JSON.stringify(deck)).not.toMatch(/"(dir|file|test|tests|xp|note|video|tutor|minutes)":/);
+  expect(JSON.stringify(deck)).not.toMatch(/"(dir|file|test|tests|xp|note|video|tutor|hidden|extra|file)":/);
   expect(await pushDeck(hub.request, deck)).toBe("pushed");
   delete source[0].pack.tutor;
   expect(await pushDeck(hub.request, buildDeck(source, 5, 2))).toBe("unchanged");
@@ -156,6 +167,147 @@ it("keeps the first URL occurrence, labels an untitled video and caps both lists
   expect(deck.packs[0].units[0].steps[0].links).toStrictEqual([
     { url: step.video.url, label: "Video" }, ...links.slice(0, 12),
   ]);
+});
+
+it("publishes a safe exercise URL as a deduped link within the 13-link cap", async () => {
+  const source = structuredClone(packs);
+  const step = source[0].pack.units[0].steps[0];
+  const linksOf = () => buildDeck(source, 5, 1).packs[0].units[0].steps[0].links;
+  step.video = undefined;
+  step.links = [];
+  step.exercise = { title: "Try it", url: "https://example.org/try" };
+  expect(linksOf()).toStrictEqual([{ url: "https://example.org/try", label: "Exercise" }]);
+  step.links = [
+    { url: "https://example.org/try", label: "Problem" },
+    { url: "https://example.org/other" },
+  ];
+  expect(linksOf()).toStrictEqual(step.links);
+  for (const url of [
+    undefined, "javascript:alert(1)", "file:///tmp/x", "https://example.org/a b", "https://user:pass@example.org/",
+    `https://example.org/${"x".repeat(2000)}`,
+  ]) {
+    step.links = [];
+    step.exercise = url === undefined ? { title: "Try it" } : { title: "Try it", url };
+    expect(linksOf()).toBeUndefined();
+  }
+  const many = Array.from({ length: 13 }, (_, i) => ({ url: `https://example.org/${i}`, label: `Link ${i}` }));
+  step.links = many;
+  step.video = { url: "https://example.org/video" };
+  step.exercise = { title: "Try it", url: "https://example.org/try" };
+  const links = linksOf()!;
+  expect(links).toHaveLength(13);
+  expect(links).toStrictEqual([{ url: step.video.url, label: "Video" }, ...many.slice(0, 12)]);
+
+  step.links = [];
+  step.video = undefined;
+  const hub = fakeHub();
+  const deck = buildDeck(source, 5, 1);
+  expect(await pushDeck(hub.request, deck)).toBe("pushed");
+  step.exercise = { title: "Try it", url: "https://example.org/new" };
+  step.lesson = { explanation: "New lesson." };
+  expect(await pushDeck(hub.request, buildDeck(source, 5, 2))).toBe("pushed");
+  const body = JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
+  expect(body.packs[0].units[0].steps[0].links).toContainEqual({
+    url: "https://example.org/new", label: "Exercise",
+  });
+  expect(body.packs[0].units[0].steps[0].lesson).toStrictEqual({ explanation: "New lesson." });
+});
+
+it("upgrades the old phone format only where the hub still has this Mac's last copy", async () => {
+  const hub = fakeHub();
+  const old = buildDeck(packs, 5, 1);
+  old.packs.push({ ...structuredClone(old.packs[0]), slug: "other" });
+  old.packs.push({ ...structuredClone(old.packs[0]), slug: "edited" });
+  for (const pack of old.packs) {
+    for (const step of pack.units.flatMap(unit => unit.steps)) {
+      delete step.minutes;
+    }
+  }
+  await pushDeck(hub.request, old, "mac");
+  const key = "monocode.learn.publishedDecks";
+  const saved = JSON.parse(localStorage.getItem(key)!);
+  saved.mac.v = 2;
+  localStorage.setItem(key, JSON.stringify(saved));
+  const remote = structuredClone(old);
+  remote.packs[1].units[0].steps[0].lesson = { explanation: "From another Mac" };
+  remote.packs[2].title = "Also changed elsewhere";
+  await pushDeck(hub.request, remote, "other-mac");
+  const local = structuredClone(old);
+  for (const pack of local.packs) {
+    pack.days = [{ date: "2026-12-30", steps: ["pairs"] }];
+  }
+  local.packs[2].units[0].steps[0].lesson = { explanation: "An explicit new lesson" };
+  expect(await pushDeck(hub.request, local, "mac")).toBe("pushed");
+  expect(await pushDeck(hub.request, local, "mac")).toBe("unchanged");
+  const stored = JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!);
+  expect(stored.packs).toEqual([local.packs[0], remote.packs[1], local.packs[2]]);
+  expect(JSON.parse(localStorage.getItem(key)!).mac.v).toBe(3);
+});
+
+it("keeps authored Exercise links distinct during upgrade and retries a schedule-only save", async () => {
+  const hub = fakeHub();
+  const source = structuredClone(packs);
+  const [firstStep, secondStep] = source[0].pack.units[0].steps;
+  firstStep.exercise = { title: "Try", url: "https://example.org/a" };
+  firstStep.links = [{ label: "Exercise", url: "https://example.org/a" }];
+  secondStep.exercise = { title: "Try", url: "https://example.org/b" };
+  const oldSource = structuredClone(source);
+  for (const unit of oldSource[0].pack.units) {
+    for (const step of unit.steps) {
+      delete step.minutes;
+      if (step.exercise) {
+        delete step.exercise.url;
+      }
+    }
+  }
+  const old = buildDeck(oldSource, 5, 1);
+  await pushDeck(hub.request, old, "mac");
+  const key = "monocode.learn.publishedDecks";
+  const saved = JSON.parse(localStorage.getItem(key)!);
+  saved.mac.v = 2;
+  localStorage.setItem(key, JSON.stringify(saved));
+  const newer = structuredClone(old);
+  newer.packs[0].title = "Newer remote course";
+  await pushDeck(hub.request, newer, "another");
+  expect(await pushDeck(hub.request, buildDeck(source, 5, 2), "mac", source)).toBe("unchanged");
+  expect(JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!).packs).toEqual(newer.packs);
+
+  // Same baseline, but an agent deliberately edits the schedule while the hub is offline.
+  localStorage.setItem(key, JSON.stringify(saved));
+  saveLearnSettings({ hub: "mac" });
+  source[0].pack.days = [{ date: "2026-12-30", steps: ["pairs"] }];
+  const earlier = pushDeck(hub.request, buildDeck(source, 5, 3), "mac", source);
+  const finish = beginRoadmapRefresh("demo");
+  try {
+    expect(JSON.parse(localStorage.getItem(key)!).mac.packs).not.toHaveProperty("demo");
+    await earlier;
+    expect(JSON.parse(localStorage.getItem(key)!).mac.packs).not.toHaveProperty("demo");
+  } finally {
+    finish();
+  }
+  remote.mockRejectedValueOnce(new Error("Offline"));
+  await publishAfterRoadmapSave();
+  expect(await pushDeck(hub.request, buildDeck(source, 5, 3), "mac", source)).toBe("pushed");
+  expect(JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!).packs[0].days).toEqual(source[0].pack.days);
+});
+
+it("publishes a new lesson after an overlapping sync even without window focus", async () => {
+  const hub = fakeHub();
+  hub.connect();
+  saveLearnSettings({ hub: "shared", currentPack: "other" });
+  const source = structuredClone(packs);
+  const other = structuredClone(source[0]);
+  other.pack.slug = "other";
+  other.pack.units[0].steps[0].lesson = { explanation: "New lesson" };
+  const ready = { status: "ready" as const, folder: "/packs", problems: [], readAt: 1 };
+  vi.mocked(packsSnapshot)
+    .mockReturnValueOnce({ ...ready, packs: source })
+    .mockReturnValueOnce({ ...ready, packs: [...source, other] });
+  await Promise.all([syncLearnHubNow(), publishAfterRoadmapSave()]);
+  const stored = JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
+  expect(stored.currentPack).toBe("other");
+  expect(stored.packs.map(pack => pack.slug)).toEqual(["demo", "other"]);
+  expect(stored.packs[1].units[0].steps[0].lesson).toEqual({ explanation: "New lesson" });
 });
 
 it("keeps the original deck bytes and skips the write when there are no links or videos", async () => {

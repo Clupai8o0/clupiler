@@ -3,6 +3,8 @@ import {
   errorRateLimits,
   fetchingRateLimits,
   idleRateLimits,
+  RATE_LIMIT_POLL_MS,
+  RATE_LIMIT_RETRY_MS,
   type ProviderRateLimits,
   type RateLimitProvider,
 } from "./rateLimits";
@@ -18,6 +20,8 @@ const snapshots = new Map<string, ProviderRateLimits>();
 const pending = new Map<string, Promise<ProviderRateLimits>>();
 const queuedRefreshes = new Map<string, Promise<ProviderRateLimits>>();
 const listeners = new Set<() => void>();
+/** Accounts whose last read failed: how often in a row, and when to try again. */
+const failures = new Map<string, { count: number; retryAt: number }>();
 let allSnapshots: Record<string, ProviderRateLimits> = {};
 
 function keyFor(provider: RateLimitProvider, accountId: string): string {
@@ -69,10 +73,30 @@ export function setCachedRateLimits(
   accountId: string,
   value: ProviderRateLimits,
 ): void {
-  publish(keyFor(provider, accountId), value);
+  const key = keyFor(provider, accountId);
+  noteResult(key, value.status);
+  publish(key, value);
 }
 
-/** Fetch an account once per window lifetime, or again on explicit refresh. */
+/** A failed read is tried again after 1 min, then 2, 4, 8, up to 15. */
+function noteResult(key: string, status: ProviderRateLimits["status"]): void {
+  if (status !== "error") {
+    failures.delete(key);
+    return;
+  }
+  const count = (failures.get(key)?.count ?? 0) + 1;
+  failures.set(key, {
+    count,
+    retryAt:
+      Date.now() +
+      Math.min(RATE_LIMIT_RETRY_MS * 2 ** (count - 1), RATE_LIMIT_POLL_MS),
+  });
+}
+
+/**
+ * Fetch an account once per window lifetime, or again on explicit refresh.
+ * A failed read is not an answer: a later call reads again once its wait is over.
+ */
 export function loadRateLimits(
   provider: RateLimitProvider,
   accountId = "default",
@@ -92,7 +116,14 @@ export function loadRateLimits(
     return next;
   }
   const cached = snapshots.get(key);
-  if (cached && !force) return Promise.resolve(cached);
+  if (
+    cached &&
+    !force &&
+    (cached.status !== "error" ||
+      Date.now() < (failures.get(key)?.retryAt ?? 0))
+  ) {
+    return Promise.resolve(cached);
+  }
 
   if (provider === "devin" && !isFeatureOn("provider.devin")) {
     publish(key, idle[provider]);
@@ -109,6 +140,7 @@ export function loadRateLimits(
             : provider === "devin"
               ? await fetchDevinRateLimits()
               : await fetchOpencodeGoRateLimits();
+      noteResult(key, result.status);
       publish(key, result);
       return result;
     } catch (error) {
@@ -117,6 +149,7 @@ export function loadRateLimits(
         error instanceof Error ? error.message : String(error),
         getCachedRateLimits(provider, accountId),
       );
+      noteResult(key, "error");
       publish(key, result);
       return result;
     } finally {
@@ -135,10 +168,12 @@ export function clearCachedRateLimits(
   if (provider && accountId) {
     const key = keyFor(provider, accountId);
     snapshots.delete(key);
+    failures.delete(key);
     const { [key]: _removed, ...rest } = allSnapshots;
     allSnapshots = rest;
   } else {
     snapshots.clear();
+    failures.clear();
     allSnapshots = {};
   }
   for (const listener of listeners) listener();

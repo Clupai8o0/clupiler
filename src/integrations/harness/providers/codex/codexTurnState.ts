@@ -74,6 +74,8 @@ export type Live = {
   turnDone: (() => void) | null;
   turnFailed: ((error: Error) => void) | null;
   onTurnResult?: SendTurnInput["onTurnResult"];
+  /** Compaction gets its id only in turn/started, possibly after Stop. */
+  compaction?: { cancel: () => Promise<void>; waitForTerminal: boolean };
   interruptRequestedFor?: string;
   /** turn/completed arrived before runTurn registered turnDone. */
   turnEndPending: boolean;

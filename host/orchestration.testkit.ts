@@ -22,11 +22,14 @@ export function git(cwd: string, ...args: string[]): string {
 export async function orchestrationFixture(tcp = false, withCodex = false) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "monocode-orchestration-")));
   const cwd = join(directory, "project");
-  mkdirSync(cwd);
-  git(cwd, "init", "--quiet");
-  writeFileSync(join(cwd, "base.txt"), "base\n");
-  git(cwd, "add", ".");
-  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base");
+  const checkout = (path: string) => {
+    mkdirSync(path);
+    git(path, "init", "--quiet");
+    writeFileSync(join(path, "base.txt"), "base\n");
+    git(path, "add", ".");
+    git(path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base");
+  };
+  checkout(cwd);
   const policyPath = join(directory, "operator-policy.json");
   const registry = join(directory, "env.jsonl");
   const binary = join(directory, "claude");
@@ -123,7 +126,22 @@ import(${JSON.stringify(pathToFileURL(resolve("tests/fake-agent/fake-codex.mjs")
       return reply.result;
     },
     envs() { return readFileSync(registry, "utf8").trim().split("\n").map((line) => JSON.parse(line)); },
-    async restart() { await stop(); await boot(); },
+    /** Another project with its own checkout: two leads cannot share one. */
+    project(name: string) {
+      checkout(join(directory, name));
+      return store.addProject(join(directory, name), name).id;
+    },
+    /** `between` runs while the engine is down, e.g. to change its saved files. */
+    async restart(between?: () => void | Promise<void>) {
+      await stop();
+      await between?.();
+      try {
+        await boot();
+      } catch (error) {
+        await stop();
+        throw error;
+      }
+    },
     async close() { await stop(); rmSync(directory, { recursive: true, force: true }); },
   };
 }

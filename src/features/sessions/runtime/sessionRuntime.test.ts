@@ -378,6 +378,63 @@ describe("SessionRuntime", () => {
     h.runtime.dispatch({ type: "queue.resume" });
     expect(h.turns[0].request.id).toBe("fixed");
   });
+  it("sends only failure-held follow-ups after a limit continuation", async () => {
+    const h = setup({ restore: {
+      sessionId: "test", phase: "failed", savedAt: 1, queuePaused: true,
+      queue: [message("paused"), message("waiting"), message("stopped"), message("bad")],
+      holds: [
+        { owner: "user", key: "user", ids: ["paused"], seq: 1 },
+        { owner: "stop", key: "stop", ids: ["stopped"], seq: 2 },
+        { owner: "failure", key: "refused:bad", ids: ["bad"], seq: 3 },
+        { owner: "failure", key: "failure", ids: ["paused", "waiting"], seq: 4 },
+      ],
+    } });
+    h.send("continue");
+    h.turns[0].sink.accepted();
+    h.runtime.dispatch({ type: "queue.release", owner: "failure" });
+    expect(h.turns).toHaveLength(1);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((turn) => turn.request.id)).toEqual(["continue", "waiting"]);
+    expect(h.runtime.snapshot().heldIds).toEqual(["paused", "stopped", "bad"]);
+    expect(h.ids()).toEqual(["paused", "stopped", "bad"]);
+  });
+  it("does not resend an unconfirmed steer when continuing after a limit", async () => {
+    const h = setup();
+    h.send("limited");
+    h.turns[0].sink.accepted();
+    h.send("steer", "steer");
+    h.send("waiting", "queue");
+    h.turns[0].sink.event({ type: "usage.limited" });
+    h.turns[0].resolve({ status: "failed", error: "Usage limit reached" });
+    await flush();
+    h.send("continue");
+    h.advance(2_001);
+    expect(h.turns[1].request.id).toBe("continue");
+    h.runtime.dispatch({ type: "queue.release", owner: "failure" });
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[2].request.id).toBe("waiting");
+    expect(h.runtime.snapshot().heldIds).toEqual(["steer"]);
+  });
+  it("does not resend an unconfirmed steer when a move lets its own stop go", async () => {
+    const h = setup();
+    h.send("woken");
+    h.turns[0].sink.accepted();
+    h.send("steer", "steer");
+    h.send("waiting", "queue");
+    h.runtime.dispatch({ type: "stop" });
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    h.send("continue");
+    h.advance(2_001);
+    expect(h.turns[1].request.id).toBe("continue");
+    h.runtime.dispatch({ type: "queue.release", owner: "stop" });
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[2].request.id).toBe("waiting");
+    expect(h.runtime.snapshot().heldIds).toEqual(["steer"]);
+  });
   it("stops once, holds what waited at Stop and runs what was sent after it", async () => {
     const h = setup();
     h.send("a");

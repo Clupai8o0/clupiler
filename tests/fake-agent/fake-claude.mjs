@@ -16,6 +16,7 @@ import {
   runShellCapture,
   fatal,
   FILE_CONTENT,
+  limitResetAt,
   longStream,
   OPTIONS,
   pendingReply,
@@ -30,6 +31,7 @@ import {
   uniqueId,
   userText,
   waitForAbort,
+  waitForCompaction,
 } from "./scenarios.mjs";
 
 const args = process.argv.slice(2);
@@ -74,6 +76,7 @@ const transcript = new Transcript(
 );
 const session_id = transcript.id;
 let active = null;
+let nextCompaction;
 const queue = [];
 const pending = new Map();
 const jobs = new Map();
@@ -223,7 +226,13 @@ const emit = createWire(async (frame) => {
     return;
   }
   if (frame.type === "user") {
-    queue.push({ prompt: userText(frame.message?.content) });
+    // A resumed Claude is given messages again in case it never saw them. This
+    // one saved them before it was killed, so like Claude it leaves them be.
+    const content = frame.message?.content;
+    const again = Array.isArray(content)
+      ? content.findIndex((block) => block.text?.startsWith("The messages below may not have reached you."))
+      : -1;
+    queue.push({ prompt: userText(again < 0 ? content : content.slice(0, again)) });
     pump();
     return;
   }
@@ -365,7 +374,13 @@ function pump() {
     controller: new AbortController(),
     text: "",
   };
-  turn.deaf = !turn.origin && scenarioFor(turn.prompt).name === "deaf";
+  if (!turn.origin && turn.prompt.trim() === "/compact") {
+    turn.compaction = nextCompaction ?? {};
+    nextCompaction = undefined;
+    turn.deaf = turn.compaction.deaf;
+  } else {
+    turn.deaf = !turn.origin && scenarioFor(turn.prompt).name === "deaf";
+  }
   active = turn;
   void run(turn)
     .catch(fatal)
@@ -380,6 +395,7 @@ async function run(turn) {
   const { signal } = turn.controller;
   let status = "completed";
   let error;
+  let scenario;
   async function say(text, seconds = 1, longSeconds, hang = false) {
     signal.throwIfAborted();
     const id = uniqueId("message");
@@ -447,7 +463,7 @@ async function run(turn) {
   }
   try {
     await abortable(startup, signal);
-    const scenario = scenarioFor(turn.origin ? "" : turn.prompt);
+    scenario = scenarioFor(turn.origin ? "" : turn.prompt);
     if (scenario.name === "slow-start" && scenario.explicit) {
       await delay(scenario.secs, signal);
     }
@@ -462,8 +478,13 @@ async function run(turn) {
       });
       await say(`Got message: ${turn.origin.body}`, 0);
     } else if (turn.origin) {
-      await say("Job finished.", 0);
+      await say("Job finished.", 0, undefined, turn.wake === "hang");
+      if (turn.wake === "limit") status = "limit";
+    } else if (turn.compaction) {
+      await waitForCompaction(turn.compaction, signal);
+      emit({ type: "system", subtype: "compact_boundary", session_id });
     } else {
+      if (scenario.name === "compact") nextCompaction = scenario;
       status = await play(scenario, {
         signal,
         prompt: turn.prompt,
@@ -474,6 +495,13 @@ async function run(turn) {
           args.includes("--dangerously-skip-permissions"),
         say,
         peerSend,
+        cutOff: (kind) => {
+          if (kind === "killed") {
+            transcript.save({ user: turn.prompt, assistant: turn.text, status: "interrupted", model, effort });
+            process.kill(process.pid, "SIGKILL");
+          }
+          return "dropped";
+        },
         hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
         long: (secs) => say("", 0, secs),
         shell: async (secs) => {
@@ -528,7 +556,7 @@ async function run(turn) {
           });
           return response.updatedInput?.answers?.[QUESTION] ?? "skipped";
         },
-        background: async (secs) => {
+        background: async (secs, wake) => {
           const tool_use_id = tool("Bash", {
             command: SHELL_COMMAND,
             run_in_background: true,
@@ -577,6 +605,7 @@ async function run(turn) {
                 queue.push({
                   prompt: "",
                   origin: { kind: "task-notification", task_id },
+                  wake,
                 });
                 pump();
               })
@@ -593,6 +622,26 @@ async function run(turn) {
     status = signal.aborted ? "interrupted" : "failed";
     error = caught.message;
   }
+  // As Claude Code 2.1 reports it: subtype "success" with an error flag.
+  const dropped = status === "dropped";
+  if (dropped) {
+    status = "completed";
+    turn.text = "API Error: Connection lost mid-response. The response above may be incomplete.";
+    emit({
+      type: "assistant",
+      session_id,
+      parent_tool_use_id: null,
+      is_api_error_message: true,
+      error: "server_error",
+      api_error: "connection_failed",
+      message: {
+        id: uniqueId("message"),
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text: turn.text }],
+      },
+    });
+  }
   const limited = status === "limit";
   if (limited) {
     emit({
@@ -601,7 +650,7 @@ async function run(turn) {
       rate_limit_info: {
         status: "rejected",
         rateLimitType: "five_hour",
-        resetsAt: 4102444800,
+        resetsAt: limitResetAt(scenario.reset),
         isUsingOverage: false,
       },
     });
@@ -621,7 +670,8 @@ async function run(turn) {
     type: "result",
     session_id,
     subtype: status === "completed" ? "success" : "error_during_execution",
-    is_error: status !== "completed",
+    is_error: dropped || status !== "completed",
+    ...(dropped ? { terminal_reason: "api_error" } : {}),
     result: limited ? error : turn.text,
     num_turns: 1,
     queued_turn_count: queue.filter((queued) => !queued.origin).length,

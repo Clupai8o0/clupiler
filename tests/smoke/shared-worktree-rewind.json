@@ -1,0 +1,64 @@
+{
+  "name": "shared-worktree-rewind",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": { "a.txt": "one\n" }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.projectProviderSettings.v1": "{\"{{project}}\":{\"stayInFolder\":true}}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "[aria-label=\"Workspace Current checkout\"]" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:edit path=a.txt]] first chat" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote a.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-turn-changes-files]", "timeout": 10000 },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "snapshot", "name": "01-first-chat-edited-a" },
+
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "[aria-label=\"Workspace Current checkout\"]" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:edit path=b.txt]] second chat" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote b.txt", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-turn-changes-files]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[data-session-select][aria-current=\"true\"]" },
+    { "do": "press", "selector": "[data-session-select][aria-current=\"true\"]", "key": "F2" },
+    { "do": "waitFor", "selector": "[data-session-list] input:not([placeholder])" },
+    { "do": "type", "selector": "[data-session-list] input:not([placeholder])", "text": "Edit file B" },
+    { "do": "press", "selector": "[data-session-list] input:not([placeholder])", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-title-tab-active]", "text": "Edit file B" },
+    { "do": "file", "path": "{{project}}/b.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "snapshot", "name": "02-second-chat-edited-b" },
+
+    { "do": "click", "selector": "[data-session-list] [data-session-select]:not([aria-current])" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Wrote a.txt" },
+    { "do": "waitFor", "selector": "button[data-rewind-code]:enabled" },
+    { "do": "click", "selector": "button[data-rewind-code]", "nth": 0 },
+    { "do": "waitFor", "selector": "[data-rewind-confirm] button[data-confirm]" },
+    { "do": "snapshot", "name": "03-before-first-message" },
+    {
+      "do": "measure",
+      "name": "shared-rewind-refusal",
+      "action": { "do": "click", "selector": "[data-rewind-confirm] button[data-confirm]" },
+      "in": "[data-rewind-confirm] [role=\"alert\"]",
+      "text": "Cannot rewind: files in this folder changed while another chat was working here (b.txt). Commit or move those changes first. Working here: \"Edit file B\".",
+      "timeout": 300
+    },
+    { "do": "snapshot", "name": "04-refusal-names-second-chat" },
+    { "do": "file", "path": "{{project}}/a.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "snapshot", "name": "05-a-unchanged" },
+    { "do": "file", "path": "{{project}}/b.txt", "equals": "Written by fake-agent.\n" },
+    { "do": "snapshot", "name": "06-b-unchanged" }
+  ]
+}

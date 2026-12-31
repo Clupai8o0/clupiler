@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import { forgetHarnessSession } from "../../integrations/harness/core/registry";
 import { killAllChildren } from "../../integrations/harness/core/child";
 import { newSession } from "../../features/sessions/model/session";
@@ -30,12 +30,14 @@ import {
   upsertSession,
 } from "../../features/sessions/data/sessionStore";
 import { reconcileProjectReturn } from "../../features/projects/model/projectReturn";
+import { updateWhileBusyMessage } from "../../features/sessions/model/inFlight";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   ask: vi.fn().mockResolvedValue(true),
+  message: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("./windowTransferBootstrap", () => ({
   loadWindowTransfer: vi.fn().mockResolvedValue(null),
@@ -542,6 +544,26 @@ describe("coordinated quit", () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(vi.mocked(ask).mock.calls[0]?.[0]).toContain("5");
     expect(invokedWith("quit_decision")).toEqual({ id: 4, confirmed: true });
+  });
+
+  it("asks about a restart for an update in its own words", async () => {
+    await askQuitConfirmation(6, 2, true);
+    expect(vi.mocked(ask).mock.calls[0]?.[0]).toBe(updateWhileBusyMessage(2));
+    expect(vi.mocked(ask).mock.calls[0]?.[1]).toMatchObject({ okLabel: "Update and restart" });
+    expect(invokedWith("quit_decision")).toEqual({ id: 6, confirmed: true });
+  });
+
+  it("says the update is installed when a restart for it is declined", async () => {
+    vi.mocked(ask).mockResolvedValue(false);
+    await askQuitConfirmation(7, 1, true);
+    expect(invokedWith("quit_decision")).toEqual({ id: 7, confirmed: false });
+    expect(vi.mocked(message).mock.calls[0]?.[0]).toContain("The update is installed");
+  });
+
+  it("says nothing more when a plain quit is declined", async () => {
+    vi.mocked(ask).mockResolvedValue(false);
+    await askQuitConfirmation(8, 1);
+    expect(message).not.toHaveBeenCalled();
   });
 
   it("tells the coordinator when a required quit write fails", async () => {

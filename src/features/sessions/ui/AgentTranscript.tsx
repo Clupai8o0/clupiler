@@ -58,7 +58,7 @@ import { PlanPreview } from "./PlanPreview";
 import { OrchestrationPreview } from "../../orchestration/ui/OrchestrationPreview";
 import { TaskListPreview } from "./TaskListPreview";
 import { TurnChangesChip, turnCheckpointIds } from "./TurnChangesChip";
-import { RewindCodeAction } from "./RewindCodeConfirm";
+import { RewindCodeAction, UndoRewindAction } from "./RewindCodeConfirm";
 import { HandoffButton, SecondOpinionButton } from "./SecondOpinionButton";
 import { SecondOpinionCard } from "./SecondOpinionCard";
 import { HandbackCard } from "./HandbackCard";
@@ -2973,7 +2973,7 @@ function UserMessageBlock({
           messageAt != null ||
           onEdit ||
           block.checkpointTurnId) ? (
-          <div className="user-message-actions flex items-center gap-1 px-3 pt-1">
+          <div className="user-message-actions flex items-center gap-1 px-3 pt-1 has-[[data-undo-rewind-error]]:static! has-[[data-undo-rewind-error]]:flex-wrap has-[[data-undo-rewind-error]]:opacity-100!">
             {text || block.attachments?.length ? (
               <CopyTurnButton
                 text={text}
@@ -2988,6 +2988,7 @@ function UserMessageBlock({
               <SaveNoteButton text={text} onSave={onSaveNote} />
             ) : null}
             <RewindCodeAction block={block} />
+            <UndoRewindAction block={block} />
             {messageAt != null ? (
               <time
                 dateTime={new Date(messageAt).toISOString()}

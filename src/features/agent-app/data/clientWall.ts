@@ -6,7 +6,7 @@ import {
   operatorWorkspaceClient,
   type OperatorPolicy,
 } from "../model/operatorPolicy";
-import { loadOperatorPolicy } from "./operatorPolicyStore";
+import { loadOperatorPolicy, operatorPolicyError } from "./operatorPolicyStore";
 
 /** The project a chat belongs to, and the linked worktree it runs in. */
 export type ChatPlace = { cwd: string; worktreeCwd?: string };
@@ -22,6 +22,32 @@ const canonical = (path: string) => invoke<string>("operator_path_canonical", { 
 
 /** A client's worktree can sit anywhere, and be opened as a project of its own. */
 const worktreeProject = (path: string) => invoke<string | null>("operator_worktree_project", { path });
+
+/** Check a Mono's chat and projects against a single fresh policy for this run. */
+export async function clientToday(paths: string[]): Promise<boolean>
+{
+  const policy = await loadOperatorPolicy({ fresh: true });
+  const error = operatorPolicyError();
+  if (error) {
+    throw new Error(`Could not read Operator policy (${error.path}): ${error.message}`);
+  }
+  const folders = [...new Set(paths)];
+  const projects = await Promise.all(folders.map(worktreeProject));
+  const locations = new Set([...folders, ...projects]);
+  const lookups = new Map<string, Promise<string>>();
+  function resolve(path: string)
+  {
+    const lookup = lookups.get(path) ?? canonical(path);
+    lookups.set(path, lookup);
+    return lookup;
+  }
+  const client = await Promise.all(Array.from(locations, (path) =>
+    path ? operatorProjectClient(policy, path, resolve) : false,
+  ));
+  // operatorProjectClient can fall back to the written path. A habit needs a definite answer.
+  await Promise.all(lookups.values());
+  return client.includes(true);
+}
 
 /** Keeps client projects to the agents allowed there, for every prompt the window sends. */
 export function createClientWall(source: ClientWallSource): ProjectWall

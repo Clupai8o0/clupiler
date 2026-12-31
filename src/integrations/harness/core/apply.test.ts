@@ -46,6 +46,18 @@ describe("follow-up readiness", () => {
     expect(session.queueStatus).toBe("paused");
     expect(session.queuedMessages).toBe(queuedMessages);
   });
+  it("drops a connection line that promises more when the chat is stopped", () => {
+    const line = (text: string) =>
+      stopStreaming(
+        applyHarnessEvent(appendUser(newSession("claude", "/tmp"), "First"), {
+          type: "status",
+          key: "claude-connection",
+          text,
+        }),
+      ).blocks.map((block) => block.text);
+    expect(line("Claude lost its connection. Carrying on (try 1 of 5)…")).toEqual(["First"]);
+    expect(line("Reconnected to Claude.")).toEqual(["First", "Reconnected to Claude."]);
+  });
   it("becomes ready only after acceptance and resets when stopped or restarted", () => {
     let session = appendUser(newSession("codex", "/tmp"), "First");
     expect(session.turnReady).toBe(false);

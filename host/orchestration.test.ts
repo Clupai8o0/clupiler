@@ -1,4 +1,4 @@
-import { readFileSync, existsSync, writeFileSync, statSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, statSync, readdirSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { orchestrationFixture, git } from "./orchestration.testkit";
@@ -86,6 +86,12 @@ describe("host orchestration", () => {
     expect(git(f.cwd, "rev-parse", "HEAD")).toBe(head);
     expect(readFileSync(join(f.cwd, ".git/index"))).toEqual(index);
     expect(statSync(join(f.directory, "orchestration", `${lead}.json`)).mode & 0o777).toBe(0o600);
+    // A finished run, with its checks, reviews and dispatches, is still a run after a restart.
+    const saved = JSON.parse(readFileSync(join(f.directory, "orchestration", `${lead}.json`), "utf8"));
+    expect(saved.dispatches.length).toBeGreaterThan(0);
+    await f.restart();
+    expect(f.engine.control.orchestrator.run(lead)?.status).toBe("finished");
+    expect(readdirSync(join(f.directory, "orchestration")).filter((name) => name.includes(".damaged-"))).toEqual([]);
   });
 
   it("reloads active runs with interrupted tasks and retained worktrees", async () => {
@@ -105,6 +111,132 @@ describe("host orchestration", () => {
     f.send(lead, "[[fake:hang]] resume this run");
     await vi.waitFor(() => expect(f.engine.control.orchestrator.run(lead)?.status).toBe("active"));
     await vi.waitFor(() => expect(f.engine.control.orchestrator.run(lead)?.tasks[0].status).toBe("running"));
+  });
+
+  it("sets a damaged run file aside and still loads every other run", async () => {
+    const f = await orchestrationFixture();
+    cleanups.push(() => f.close());
+    const leads = [f.create(true), f.create(true, f.project("second")), f.create(true, f.project("third"))];
+    for (const lead of leads) {
+      f.send(lead, "[[fake:hang]] coordinate");
+      await f.running(lead);
+    }
+    const [first, broken, last] = leads;
+    const folder = join(f.directory, "orchestration");
+    const run = (lead: string) => f.engine.control.orchestrator.run(lead);
+    await vi.waitFor(() => leads.forEach((lead) => expect(existsSync(join(folder, `${lead}.json`))).toBe(true)));
+    // Startup must finish: restart() waits for the engine to load its runs.
+    await f.restart(() => writeFileSync(join(folder, `${broken}.json`), "{ not a run"));
+    expect(run(first)?.status).toBe("paused");
+    expect(run(last)?.status).toBe("paused");
+    expect(run(broken)).toBeFalsy();
+    // The file is kept under a new name, with what was in it.
+    const kept = () => readdirSync(folder).filter((name) => name.startsWith(`${broken}.json.damaged-`));
+    expect(kept()).toHaveLength(1);
+    expect(readFileSync(join(folder, kept()[0]), "utf8")).toBe("{ not a run");
+    expect(existsSync(join(folder, `${broken}.json`))).toBe(false);
+    // Its chat says so once and names the file; the other chats say nothing.
+    const errors = (lead: string) => f.engine.session(lead)!.session.blocks
+      .filter((block) => block.role === "system" && block.notice === "error");
+    expect(errors(broken)).toHaveLength(1);
+    expect(errors(broken)[0].text).toContain(kept()[0]);
+    expect(errors(first)).toHaveLength(0);
+    expect(errors(last)).toHaveLength(0);
+    await f.restart();
+    expect(errors(broken)).toHaveLength(1);
+    expect(kept()).toHaveLength(1);
+    expect(run(first)?.status).toBe("paused");
+  });
+
+  it("sets aside a run file that is not a run this version knows", async () => {
+    const f = await orchestrationFixture();
+    cleanups.push(() => f.close());
+    const lead = f.create(true);
+    f.send(lead, "[[fake:hang]] coordinate");
+    await f.running(lead);
+    const folder = join(f.directory, "orchestration");
+    const unknown = JSON.stringify({ version: 99, leadId: lead, tasks: [] });
+    await f.restart(() => writeFileSync(join(folder, `${lead}.json`), unknown));
+    const kept = readdirSync(folder).filter((name) => name.startsWith(`${lead}.json.damaged-`));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(join(folder, kept[0]), "utf8")).toBe(unknown);
+    expect(f.engine.control.orchestrator.run(lead)).toBeFalsy();
+  });
+
+  it.each([
+    ["an empty place", () => [null]],
+    ["a task with no id or chat", () => [{ title: "half a task", status: "running" }]],
+    ["a task whose dependencies are not a list", (task: object) => [{ ...task, dependsOn: null }]],
+    ["a task whose files are not a list", (task: object) => [{ ...task, files: "a.txt" }]],
+    ["a task whose check result is not a result", (task: object) => [{ ...task, verify: true }]],
+    ["a task whose review is not a review", (task: object) => [{ ...task, review: "fine" }]],
+  ])("sets aside a run file with the right header and tasks it cannot read: %s", async (_name, damage) => {
+    const f = await orchestrationFixture();
+    cleanups.push(() => f.close());
+    const lead = f.create(true);
+    f.send(lead, "[[fake:hang]] coordinate");
+    await f.running(lead);
+    const folder = join(f.directory, "orchestration");
+    const path = join(folder, `${lead}.json`);
+    await f.call(lead, "delegate", { title: "long", harness: "claude", model: "claude:sonnet-5", files: ["long.txt"], prompt: "[[fake:hang]]" });
+    await vi.waitFor(() => expect(f.engine.control.orchestrator.run(lead)?.tasks[0].workspace).toBeDefined());
+    let broken = "";
+    await f.restart(() => {
+      // A real saved run, damaged in one place only.
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      broken = JSON.stringify({ ...saved, tasks: damage(saved.tasks[0]) });
+      writeFileSync(path, broken);
+    });
+    const kept = readdirSync(folder).filter((name) => name.startsWith(`${lead}.json.damaged-`));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(join(folder, kept[0]), "utf8")).toBe(broken);
+    expect(existsSync(path)).toBe(false);
+    expect(f.engine.control.orchestrator.run(lead)).toBeFalsy();
+    // The chat is not stuck: the next message runs.
+    f.send(lead, "[[fake:hang]] again");
+    await f.running(lead);
+  });
+
+  it("leaves a run file it cannot open in place, and never starts a new run over it", async () => {
+    const f = await orchestrationFixture();
+    cleanups.push(() => f.close());
+    const lead = f.create(true);
+    const other = f.create(true, f.project("other"));
+    for (const id of [lead, other]) {
+      f.send(id, "[[fake:hang]] coordinate");
+      await f.running(id);
+    }
+    const run = (id: string) => f.engine.control.orchestrator.run(id);
+    await f.call(lead, "delegate", { title: "long", harness: "claude", model: "claude:sonnet-5", files: ["long.txt"], prompt: "[[fake:hang]]" });
+    await vi.waitFor(() => expect(run(lead)?.tasks[0].workspace).toBeDefined());
+    const task = run(lead)!.tasks[0].id;
+    const folder = join(f.directory, "orchestration");
+    const path = join(folder, `${lead}.json`);
+    let saved = "";
+    await f.restart(() => {
+      saved = readFileSync(path, "utf8");
+      chmodSync(path, 0o000);
+    });
+    cleanups.push(async () => { if (existsSync(path)) chmodSync(path, 0o600); });
+    // The engine still started, with the other run, and renamed nothing.
+    expect(run(other)?.status).toBe("paused");
+    expect(run(lead)).toBeFalsy();
+    expect(readdirSync(folder).filter((name) => name.includes("damaged"))).toEqual([]);
+    const errors = () => f.engine.session(lead)!.session.blocks
+      .filter((block) => block.role === "system" && block.notice === "error");
+    expect(errors()).toHaveLength(1);
+    expect(errors()[0].text).toContain(`${lead}.json`);
+    // A message while it still cannot be opened fails, and writes nothing.
+    f.send(lead, "[[fake:hang]] carry on");
+    await vi.waitFor(() => expect(errors().length).toBeGreaterThan(1));
+    expect(run(lead)).toBeFalsy();
+    chmodSync(path, 0o600);
+    expect(readFileSync(path, "utf8")).toBe(saved);
+    // Readable again: the next message loads the old run and resumes it.
+    await vi.waitFor(() => expect(f.engine.session(lead)!.status).not.toBe("running"));
+    f.send(lead, "[[fake:hang]] resume this run");
+    await vi.waitFor(() => expect(run(lead)?.status).toBe("active"));
+    expect(run(lead)!.tasks[0].id).toBe(task);
   });
 
   it("refuses deletion of an idle lead while its run still owns the checkout", async () => {

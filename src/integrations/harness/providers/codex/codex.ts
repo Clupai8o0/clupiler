@@ -151,8 +151,13 @@ export async function compactCodexContext(
   live.turns = live.turns
     .catch(() => undefined)
     .then(async () => {
+      if (input.canStart?.() === false) return;
       live.cancelled = false;
       live.muteUpdates = false;
+      live.compaction = {
+        cancel: () => cancelCodexTurn(input.sessionId),
+        waitForTerminal: input.waitForTerminal === true,
+      };
       try {
         // Compaction uses the model of the thread we just opened or resumed.
         if (fallback) reportModelFallback(fallback, live.onEvent);
@@ -160,6 +165,8 @@ export async function compactCodexContext(
       } catch (error) {
         if (live.cancelled) return;
         throw error;
+      } finally {
+        live.compaction = undefined;
       }
     });
   await live.turns;
@@ -337,13 +344,16 @@ export async function cancelCodexTurn(sessionId: string): Promise<void> {
     return;
   }
   const completion = live.turnDone;
-  const waitForTerminal = live.onTurnResult !== undefined;
+  const waitForTerminal = live.compaction?.waitForTerminal ?? (live.onTurnResult !== undefined);
   live.cancelled = true;
   live.muteUpdates = true;
   clearServerRequests(live);
   const turnId = live.activeTurnId;
   if (turnId) {
     await interruptTurn(live, turnId);
+  } else if (live.compaction) {
+    // turn/started will retry this cancellation with the provider's id.
+    return;
   }
   // The RPC receipt acknowledges the request, not the turn's end. Only the
   // provider terminal notification may settle it; SessionRuntime owns fallback.

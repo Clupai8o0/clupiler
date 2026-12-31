@@ -255,7 +255,12 @@ export type SendTurnInput = HarnessSessionInput & {
   }) => void;
 };
 
-export type CompactContextInput = HarnessSessionInput;
+export type CompactContextInput = HarnessSessionInput & {
+  /** Stop can arrive while waiting for the registry or a warm child. */
+  canStart?: () => boolean;
+  /** The caller owns the kill fallback if an interrupt is only acknowledged. */
+  waitForTerminal?: boolean;
+};
 
 export type SteerTurnInput = {
   sessionId: string;

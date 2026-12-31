@@ -52,6 +52,14 @@ export const EXERCISE_XP = 10;
 
 export type PackLink = { url: string; label?: string };
 
+/** A short self-contained teaching block for a step, shown on the phone. */
+export type PackLesson = {
+  explanation: string;
+  example?: string;
+  question?: string;
+  answer?: string;
+};
+
 export type PackStep = {
   /** Unique within the pack. Progress is keyed by `<pack slug>/<step id>`. */
   id: string;
@@ -62,6 +70,7 @@ export type PackStep = {
   links?: PackLink[];
   /** A markdown note, relative to the pack's folder. */
   note?: string;
+  lesson?: PackLesson;
   cards: PackCard[];
   exercise?: PackExercise;
   /** XP for finishing the step. Given once. */
@@ -75,10 +84,13 @@ export type PackUnit = {
   steps: PackStep[];
 };
 
+export type StudyDay = { date: string; steps: string[] };
+
 export type Pack = {
   schema: 1;
   /** Folder-safe id, e.g. "js-algorithms". Must match ^[a-z0-9][a-z0-9-]{0,63}$. */
   slug: string;
+  days?: StudyDay[];
   title: string;
   links?: PackLink[];
   /** Optional tutor prompt for "Teach me". Placeholders: {pack} {unit} {step} {note} {exercise}. */
@@ -221,11 +233,13 @@ export type PathUnit = {
   total: number;
 };
 
+export type PlannedStep = { pack: LoadedPack; unit: PackUnit; step: PackStep };
+
 export type TodayPlan = {
   /** Cards to review now, due first then new ones, capped. */
   review: ReviewItem[];
-  /** The first unfinished step of the first pack with one, if any. */
-  next?: { pack: LoadedPack; unit: PackUnit; step: PackStep };
+  scheduled?: PlannedStep[];
+  next?: PlannedStep;
 };
 
 // Settings. Stored apart from settings.ts under monocode.learn.* keys.
@@ -291,6 +305,8 @@ export type DeckStep = {
   title: string;
   cards: PackCard[];
   links?: PackLink[];
+  minutes?: number;
+  lesson?: PackLesson;
   /** Only the title, so the phone can say which laptop problem came back. */
   exercise?: { title: string };
 };
@@ -298,6 +314,7 @@ export type DeckStep = {
 export type DeckPack = {
   slug: string;
   title: string;
+  days?: StudyDay[];
   links?: PackLink[];
   units: { id: string; title: string; steps: DeckStep[] }[];
 };
@@ -309,6 +326,8 @@ export type HubDeck = {
   updatedAt: number;
   /** The laptop's LearnSettings.newPerDay, so the phone introduces as many new cards. */
   newPerDay: number;
+  /** Prioritise this course in Today without changing the review queue. */
+  currentPack?: string;
   packs: DeckPack[];
 };
 

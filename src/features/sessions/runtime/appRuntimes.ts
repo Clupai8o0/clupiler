@@ -26,6 +26,7 @@ import {
 /** The App's turn pipeline, read through a ref so closures stay current. */
 export type AppTurnHooks = {
   startTurn(sessionId: string, request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
+  compactTurn?(sessionId: string, sink: TurnSink): Promise<PortTurnResult>;
   steerTurn(sessionId: string, message: QueuedMessage, guard: SteerGuard): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
   killTurn(sessionId: string): Promise<void>;
@@ -41,6 +42,9 @@ export type AppTurnHooks = {
   event?(sessionId: string, event: HarnessEvent): void;
   /** Whether the chat still runs its turns on this runtime. */
   canStart?(sessionId: string): boolean;
+  /** The app paused the chat's queue to move it to another account, so the
+   * continue lets it go again (owner `failure`, never the user's own pause). */
+  queuePausedByMove?(sessionId: string): boolean;
 };
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
@@ -178,6 +182,7 @@ type RetryableOptions = {
   queuedMessageId?: string;
   resendEdited?: boolean;
   onResendRejected?: unknown;
+  resumeFromLimit?: boolean;
 };
 
 /**
@@ -194,6 +199,9 @@ export function retryOptions<T extends RetryableOptions>(options: T, rewound = f
     onSettled: undefined,
     draftBlockId: undefined,
     queuedMessageId: undefined,
+    // The limit's hold was released by the first start. A retry must not
+    // release the hold its own failure put on the queue.
+    resumeFromLimit: undefined,
     ...(rewound ? { resendEdited: undefined, onResendRejected: undefined } : {}),
   };
 }
@@ -221,6 +229,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     return existing;
   }
   const sessionId = session.id;
+  const initialHooks = hooks();
   const saved = loadRuntimeState(sessionId);
   const restore: PersistedRuntime | undefined =
     saved ??
@@ -230,19 +239,26 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
-          holdReason: session.queueStatus !== "active" ? "paused" : undefined,
+          holdReason:
+            session.queueStatus === "active"
+              ? undefined
+              : initialHooks.queuePausedByMove?.(sessionId)
+                ? "failed"
+                : "paused",
           // The session store already judged this queue's age.
           savedAt: Date.now(),
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;
-  const initialHooks = hooks();
   const runtime = createSessionRuntime({
     sessionId,
     restore,
     providerLabel: session.harness === "claude" ? "Claude" : "Codex",
     port: {
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
+      ...(initialHooks.compactTurn
+        ? { compact: (sink: TurnSink) => hooks().compactTurn!(sessionId, sink) }
+        : {}),
       steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
       cancel: () => hooks().cancelTurn(sessionId),
       kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
@@ -341,7 +357,7 @@ function sameQueue(a: readonly QueuedMessage[] | undefined, b: readonly QueuedMe
 export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Session {
   const busy = BUSY_PHASES.has(snapshot.phase);
   const runtimeBusy = busy || !!snapshot.stopUnconfirmed;
-  const turnReady = snapshot.phase === "running";
+  const turnReady = snapshot.phase === "running" && !snapshot.compacting;
   const queue = snapshot.visibleQueue ?? snapshot.queue;
   const queued = queue.length > 0;
   const hasJobs = snapshot.jobs.length > 0;

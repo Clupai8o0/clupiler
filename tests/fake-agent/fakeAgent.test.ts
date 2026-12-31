@@ -482,6 +482,26 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
     expect(a.ends()[0].status).toBe("failed");
   });
 
+  it("puts the limit's reset a few seconds ahead with reset=N", async () => {
+    const before = Date.now();
+    const a = await launch(provider);
+    await a.start("[[fake:limit reset=40]]");
+    await a.wait(() => a.ends().length === 1);
+    const resets = a.frames
+      .map((f) =>
+        provider === "claude"
+          ? usageLimitFromRateLimitEvent(f)?.resetsAt
+          : f.method === "account/rateLimits/updated"
+            ? f.params.rateLimits.primary.resetsAt * 1000
+            : undefined,
+      )
+      .find((at) => at != null);
+    // Whole seconds on the wire, so allow one either side.
+    expect(resets).toBeGreaterThanOrEqual(before + 39_000);
+    expect(resets).toBeLessThanOrEqual(Date.now() + 41_000);
+    expect(a.ends()[0].status).toBe("failed");
+  });
+
   it("skips approval in full-access mode", async () => {
     const a = await launch(provider, { fullAccess: true });
     await a.start("[[fake:approval]]");
@@ -869,6 +889,25 @@ it("Claude deaf acknowledges interrupt without ending", async () => {
   a.send(buildControlRequest("interrupt", { subtype: "interrupt" }));
   await a.wait(() => a.frames.some((f) => parseControlResponse(f)?.requestId === "interrupt"));
   await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(a.ends()).toEqual([]);
+});
+
+it("Claude dropped ends as an API error that claims success, then answers again", async () => {
+  const a = await launch("claude");
+  const results = () => a.frames.filter((frame) => frame.type === "result");
+  await a.start("[[fake:dropped]]");
+  await a.wait(() => results().length === 1);
+  expect(results()[0]).toMatchObject({ subtype: "success", is_error: true, terminal_reason: "api_error" });
+  await a.start("Continue from where you left off.");
+  await a.wait(() => results().length === 2);
+  expect(results()[1]).toMatchObject({ subtype: "success", is_error: false });
+});
+
+it("Claude killed dies from SIGKILL without a result", async () => {
+  const a = await launch("claude");
+  await a.start("[[fake:killed]]");
+  await a.wait(() => a.child.signalCode !== null);
+  expect(a.child.signalCode).toBe("SIGKILL");
   expect(a.ends()).toEqual([]);
 });
 

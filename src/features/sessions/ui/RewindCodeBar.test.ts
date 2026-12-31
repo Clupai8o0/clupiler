@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nameRewindBlockers } from "../model/rewindBlocked";
 import type { CodeRewind } from "../model/session";
 import { RewindCodeBar } from "./RewindCodeBar";
 
@@ -83,6 +84,29 @@ describe("RewindCodeBar", () => {
     });
     expect(container.querySelector("[role='alert']")?.textContent).toBe(
       "Couldn’t undo the rewind: the undo point is gone",
+    );
+  });
+
+  it("can ask several blocking chats without running undo again", async () => {
+    const error = nameRewindBlockers("Cannot undo. [chats:b,c]", (id) => id);
+    const onUndo = vi.fn().mockRejectedValue(error);
+    const onAskChatsToCommit = vi.fn();
+    render({ rewind, onUndo, getChatsToAsk: (ids) => ids, onAskChatsToCommit });
+    await act(async () => {
+      button("Undo")!.click();
+    });
+    expect(container.querySelector("[role='alert']")?.textContent).toContain(
+      error.message,
+    );
+    const ask = button("Ask those chats to commit")!;
+    expect(ask.hasAttribute("data-ask-chats-to-commit")).toBe(true);
+    act(() => ask.click());
+    expect(onAskChatsToCommit).toHaveBeenCalledExactlyOnceWith(["b", "c"]);
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[role='alert']")).toBeNull();
+    expect(container.querySelector("[data-ask-chats-to-commit]")).toBeNull();
+    expect(container.textContent).toContain(
+      "Asked. Undo again once the work is committed.",
     );
   });
 });

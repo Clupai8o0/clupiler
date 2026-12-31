@@ -1,10 +1,7 @@
 import { useState } from "react";
 import { RotateCcw, X } from "../../../shared/ui/icons";
 import type { CodeRewind } from "../model/session";
-
-function message(caught: unknown): string {
-  return caught instanceof Error ? caught.message : String(caught);
-}
+import { RewindFailure, type RewindCommitActions } from "./RewindFailure";
 
 /** "Code rewound to before message 2 · 3 files". */
 export function rewindBarLabel(rewind: CodeRewind): string {
@@ -22,14 +19,16 @@ export function RewindCodeBar({
   busy = false,
   onUndo,
   onDismiss,
-}: {
+  getChatsToAsk,
+  onAskChatsToCommit,
+}: RewindCommitActions & {
   rewind?: CodeRewind;
   busy?: boolean;
   onUndo?: () => Promise<void> | void;
   onDismiss?: () => void;
 }) {
   const [undoing, setUndoing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   if (!rewind) return null;
 
   const undo = () => {
@@ -42,7 +41,7 @@ export function RewindCodeBar({
         () => setUndoing(false),
         (caught: unknown) => {
           setUndoing(false);
-          setError(message(caught));
+          setError(caught instanceof Error ? caught : new Error(String(caught)));
         },
       );
   };
@@ -92,9 +91,12 @@ export function RewindCodeBar({
           ) : null}
         </div>
         {error ? (
-          <p role="alert" className="pb-1 text-[11px] text-red-400">
-            Couldn’t undo the rewind: {error}
-          </p>
+          <RewindFailure
+            error={error}
+            undo
+            getChatsToAsk={getChatsToAsk}
+            onAskChatsToCommit={onAskChatsToCommit}
+          />
         ) : null}
       </div>
     </section>

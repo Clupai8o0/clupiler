@@ -16,6 +16,7 @@ import {
   compactHarnessContext,
   configureHarnessIdlePark,
   enforceHarnessIdleLimit,
+  parkIdleHarnessSession,
   isLiveHarness,
   listHarnesses,
   refreshHarnessCatalogs,
@@ -484,6 +485,26 @@ describe("harness registry", () => {
         onEvent: () => undefined,
       });
 
+    it("parks a hidden idle child once, preserving resume state and live work", async () => {
+      vi.useFakeTimers();
+      const stopSession = vi.fn(async () => undefined);
+      const forgetSession = vi.fn(async () => undefined);
+      let working = true;
+      registerHarness(stub("cursor", { stopSession, forgetSession, hasLiveWork: () => working }));
+      await turn("waiting");
+      await vi.advanceTimersByTimeAsync(250);
+      parkIdleHarnessSession("waiting");
+      expect(stopSession).not.toHaveBeenCalled();
+
+      working = false;
+      parkIdleHarnessSession("waiting");
+      expect(stopSession).toHaveBeenCalledExactlyOnceWith("waiting");
+      parkIdleHarnessSession("waiting");
+      await vi.advanceTimersByTimeAsync(HARNESS_IDLE_PARK_MS);
+      expect(stopSession).toHaveBeenCalledTimes(1);
+      expect(forgetSession).not.toHaveBeenCalled();
+    });
+
     it("parks the longest-idle child once too many are warm", async () => {
       vi.useFakeTimers();
       const stopSession = vi.fn(async () => undefined);
@@ -861,6 +882,42 @@ describe("harness registry", () => {
       end();
       await running;
     }
+  });
+
+  it("tells the adapter whether the turn Stop reached was still held back", async () => {
+    const cancelTurn = vi.fn(async () => {});
+    const ends: (() => void)[] = [];
+    const sendTurn = vi.fn(() => new Promise<void>(resolve => { ends.push(resolve); }));
+    registerHarness(stub("cursor", { cancelTurn, sendTurn }));
+    const turn = {
+      harness: "cursor" as const, sessionId: "early", cwd: "/repo", model: "cursor:auto",
+      runtimeMode: "supervised" as const, text: "Go", onEvent: () => undefined,
+    };
+    // Nothing sent yet: the app is still preparing the message.
+    await cancelHarnessTurn("cursor", "early");
+    expect(cancelTurn).toHaveBeenLastCalledWith("early", { heldBack: false });
+    let pass!: () => void;
+    const check = vi.fn(() => new Promise<void>(resolve => { pass = resolve; }));
+    const unregister = registerProjectWall({ check, limits: () => true, blocks: () => false });
+    try {
+      // Held at the wall check: the registry stops it; the adapter never sees it.
+      const held = sendHarnessTurn(turn);
+      await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+      await cancelHarnessTurn("cursor", "early");
+      expect(cancelTurn).toHaveBeenLastCalledWith("early", { heldBack: true });
+      pass();
+      await held;
+      expect(sendTurn).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+    // Handed to the adapter: the cancel is the adapter's to act on.
+    const running = sendHarnessTurn(turn);
+    await vi.waitFor(() => expect(sendTurn).toHaveBeenCalledOnce());
+    await cancelHarnessTurn("cursor", "early");
+    expect(cancelTurn).toHaveBeenLastCalledWith("early", { heldBack: false });
+    ends[0]();
+    await running;
   });
 
   it("writes a client project's commit messages with an agent its wall lets in", () => {

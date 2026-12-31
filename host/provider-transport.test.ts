@@ -1,3 +1,4 @@
+import { withEffortStay } from "../src/features/sessions/model/effortNote";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   mkdtempSync,
@@ -462,7 +463,10 @@ describe("existing providers over headless process I/O", () => {
           if (harness === "codex") {
             const foreground = calls.filter((call) =>
               call.codexInput?.some(
-                (block) => block.type === "text" && block.text === text,
+                (block) =>
+                  block.type === "text" &&
+                  // The engine adds its effort note after the message.
+                  block.text === withEffortStay({ id: sessionId, harness }, text),
               ),
             );
             expect(foreground).toHaveLength(1);
@@ -472,7 +476,10 @@ describe("existing providers over headless process I/O", () => {
             // --effort: dropping that flag on a foreground turn must still fail.
             const foreground = calls.filter((call) =>
               call.claudeTurn?.content.some(
-                (block) => block.type === "text" && block.text === text,
+                (block) =>
+                  block.type === "text" &&
+                  // The engine adds its effort note after the message.
+                  block.text === withEffortStay({ id: sessionId, harness }, text),
               ),
             );
             expect(foreground).toHaveLength(1);

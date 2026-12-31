@@ -151,6 +151,8 @@ export type AppSessionListing = {
   harness: HarnessId;
   model: string;
   busy: boolean;
+  /** Includes background work even when the chat can take a new turn. */
+  working?: boolean;
   hasDraft: boolean;
   archived: boolean;
   /** A side conversation from the inbox; never listed to other projects. */
@@ -181,6 +183,8 @@ export type AgentAppHost = {
    * have changed it); a rejection blocks normal sessions' app access.
    */
   policy?(): Promise<OperatorPolicy>;
+  /** Why the engine must restrict launches to CLIENT_HARNESSES. */
+  clientOnlyReason?: string;
   /** Slot 8b: when every account of a harness is out of quota (see harnessQuotaUntil). */
   quotaUntil?(harness: HarnessId, cwd: string, model?: string): number | null | undefined;
   /** Background sessions use one snapshot for both quota and usage. */
@@ -391,7 +395,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ["projects.look", ["project"]],
   ["projects.look.set", ["label", "color", "mascot", "project"]],
   ["projects.create", ["name", "parent"]],
-  ["sessions.list", ["project"]],
+  ["sessions.list", ["project", "workingOnly"]],
   ["sessions.read", ["sessionId", "before", "limit", "maxChars", "project"]],
   ["sessions.send", ["sessionId", "prompt", "project", "notifyOnComplete"]],
   ["sessions.draft", ["sessionId", "prompt", "project"]],
@@ -884,7 +888,7 @@ async function pickLaunchRole(
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
-  const client = await clientProject(host, policy, cwd, checkout, source.worktreeCwd);
+  const client = !!host.clientOnlyReason || await clientProject(host, policy, cwd, checkout, source.worktreeCwd);
   const usage = host.modelUsage?.(cwd);
   const live = usage ? undefined : windowRouting(
     cwd, Date.now(), policy.routing ?? DEFAULT_ROUTING, host.quotaUntil?.bind(host), { account, source },
@@ -900,10 +904,12 @@ async function pickLaunchRole(
   const result = pickForRole(roles.list(role), roles.availability);
   const { pick } = result;
   const note = rolePickNote(result);
-  if (!pick)
+  if (!pick) {
     throw new Error(
-      `No model in the ${role} list can run in ${projectName(cwd)}${note ? ` (${note})` : ""}; change Settings → Models and roles, or pass harness and model`,
+      host.clientOnlyReason ??
+        `No model in the ${role} list can run in ${projectName(cwd)}${note ? ` (${note})` : ""}; change Settings → Models and roles, or pass harness and model`,
     );
+  }
   return { harness: pick.harness, model: pick.model, ...(note ? { note } : {}) };
 }
 
@@ -957,6 +963,9 @@ async function startLaunch(
   if (!isKnownHarness(harness))
     throw new Error("Unknown harness; run models.list for available providers");
   const chosenHarness = harness as HarnessId;
+  if (host.clientOnlyReason && !CLIENT_HARNESSES.includes(chosenHarness)) {
+    throw new Error(host.clientOnlyReason);
+  }
   if (!isHarnessAvailable(chosenHarness))
     throw new Error(`${chosenHarness} is not available in Clupiler`);
   // A client project's work stays with the agents allowed there.
@@ -1301,11 +1310,11 @@ async function handleMemory(
   throw new Error(`Unknown app action: ${action}`);
 }
 
-export function habitView(habit: Habit) {
+export function habitView(habit: Habit, monoId: string) {
   return {
     ...habitSummary(habit),
     nextRun: habit.enabled ? new Date(habit.nextRunAt).toLocaleString() : null,
-    ...(habitRunningSince(habit.id) != null ? { running: true } : {}),
+    ...(habitRunningSince(habit.id, monoId) != null ? { running: true } : {}),
     ...(habit.lastRunAt
       ? {
           lastRun: new Date(habit.lastRunAt).toLocaleString(),
@@ -1338,7 +1347,7 @@ async function handleHabits(
   };
   switch (action) {
     case "habits.list":
-      return { habits: (await habits.load(monoId)).map(habitView) };
+      return { habits: (await habits.load(monoId)).map((habit) => habitView(habit, monoId)) };
     case "habits.add": {
       const name = requiredString(input.name, "name", 80);
       const instructions = requiredString(input.instructions, "instructions", 4_000);
@@ -1352,7 +1361,7 @@ async function handleHabits(
         };
         return { habits: [...list, created], result: created };
       });
-      return { habit: habitView(habit) };
+      return { habit: habitView(habit, monoId) };
     }
     case "habits.update": {
       const patch = {
@@ -1392,10 +1401,10 @@ async function handleHabits(
           result: next,
         };
       });
-      return { habit: habitView(habit) };
+      return { habit: habitView(habit, monoId) };
     }
     case "habits.run": {
-      const running = habitRunningSince(requiredString(input.id, "id", 128));
+      const running = habitRunningSince(requiredString(input.id, "id", 128), monoId);
       if (running != null)
         throw new Error(
           `That habit is already running (started ${new Date(running).toLocaleTimeString()}); its result will be posted here when it ends`,
@@ -1414,7 +1423,7 @@ async function handleHabits(
       });
       checkHabitsNow();
       return {
-        habit: habitView(habit),
+        habit: habitView(habit, monoId),
         note: "It starts now, on its own. Whatever it finds is posted to this chat, or nothing if there is nothing to say.",
       };
     }
@@ -1710,9 +1719,15 @@ export async function handleAgentApp(
     }
     case "sessions.list": {
       const cwd = await requireProject(source, input, host);
-      const listed = (await host.sessions(cwd)).map((session) =>
-        session.id === source.id ? { ...session, self: true } : session,
-      );
+      if (input.workingOnly !== undefined && typeof input.workingOnly !== "boolean")
+        throw new Error("workingOnly must be a boolean");
+      const listed = (await host.sessions(cwd))
+        .map((session) => ({
+          ...session,
+          working: session.busy || !!session.working,
+          ...(session.id === source.id ? { self: true } : {}),
+        }))
+        .filter((session) => !input.workingOnly || session.working);
       if (isMcpSource(source.id))
         return {
           cwd,

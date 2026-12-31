@@ -44,6 +44,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `reply`      | Short streamed Markdown reply in about one second, followed by usage and turn completion.                                                                                                              |
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
 | `say`        | `text="exact reply"`: streams only this text, with `\n` converted to a newline, then completes (Claude and Codex). |
+| `plan`       | **Codex only**, `text="1. Do it"`: completes a plan item with this text, which the app shows as a plan card with Build. |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
 | `shell-write` | `path=x.txt text="hello" mode=755`: shown as a `Bash` / `commandExecution` tool (`printf ... > x.txt`) and really writes the file through a child `/bin/sh -c` in the agent cwd; no edit event. `text` defaults to `Written by shell.\n` (`\n` becomes a newline); `mode` (octal) is optional. |
@@ -54,12 +55,15 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `slow-start` | `secs=8`: with the environment selector, delays **all initialization output**. A message token delays that turn's first output; it cannot retroactively delay an initialization that already happened. |
 | `crash`      | Streams `Before crash.`, writes `fake-agent: scripted crash` to stderr, exits 1.                                                                                                                       |
 | `hang`       | Starts a turn and streams one text delta, then waits indefinitely for interruption.                                                                                                                    |
-| `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports completion and starts a separate `Job finished.` wake turn after this delay; the job survives interrupt.                                                             |
+| `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports completion and starts a separate `Job finished.` wake turn after this delay; the job survives interrupt. `wake=hang` keeps that turn open until it is interrupted, `wake=limit` ends it at the usage limit.                                                             |
 | `checklist-tool` | **Claude only**, `json='<op json>'`: one `mcp__side-checklist__checklist` tool call with that input, a successful tool result, then a short reply. |
-| `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
+| `limit`      | Claude reports a rejected `rate_limit_event` and Codex reports `usageLimitExceeded`. Both fail the turn. `[[fake:limit reset=45]]` sets the reset 45 seconds ahead, in whole epoch seconds. Omit `reset` for the year 2100. |
+| `dropped` | **Claude only**: half a reply, then the lost-connection error Claude Code ends a turn with (`subtype: "success"`, `is_error: true`, `terminal_reason: "api_error"`). |
+| `killed` | **Claude only**: half a reply, saves the transcript, then kills itself with SIGKILL, as macOS does when memory runs out. |
 | `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
 | `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |
 | `deaf` | Hangs and acknowledges interrupt without ending; requires the host's kill fallback (Claude and Codex). |
+| `compact` | Claude and Codex reply normally to the arming prompt. `[[fake:compact secs=N]]` makes the next manual compaction take N seconds. `[[fake:compact deaf]]` makes it ignore interrupts until killed. Unarmed compactions take about 50 ms. Delays scale with `FAKE_AGENT_SPEED`. |
 | `recall` | **Claude only**: reads the saved transcript and reports the previous user message, current model and effort. |
 | `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
@@ -86,7 +90,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 - Codex accepts `app-server`; model/effort defaults can be passed as `--model`,
   `--effort`, or `-c model='"name"' -c model_reasoning_effort='"high"'`.
   Thread/turn params and collaboration settings override defaults. `initialize`,
-  `thread/start`, `thread/resume`, `turn/start`, `turn/steer`, `turn/interrupt`, and
+  `thread/start`, `thread/resume`, `thread/compact/start`, `turn/start`, `turn/steer`, `turn/interrupt`, and
   server-request responses are supported; unsupported RPC methods return errors.
 - Claude full access means `bypassPermissions` or `--dangerously-skip-permissions`.
   Codex skips shell approval for `approvalPolicy: "never"` or the app's

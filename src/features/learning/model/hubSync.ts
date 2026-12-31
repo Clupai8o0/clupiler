@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { textVersion } from "../../../platform/tauri/fs";
 import { remoteRequest } from "../../connections/model/connections";
 import { loadLearnSettings, subscribeLearnSettings } from "./learnSettings";
+import { readLesson } from "./packParser";
 import { packsSnapshot } from "./packs";
 import { addEvents, loadEvents, mergeEvents, subscribeProgress, validEvent } from "./progress";
 import { isRecord, jsonStore } from "./storage";
@@ -84,36 +85,53 @@ export async function syncLog(
   });
 }
 
-function deckLinks(links: PackLink[] = [], limit: number, video?: PackLink)
+function safeDeckUrl(url: unknown): url is string
+{
+  if (typeof url !== "string" || url.length > 2000 || !/^https?:\/\//i.test(url) || !URL.canParse(url) ||
+      /[\s\u0000-\u001f\u007f]/.test(url)) {
+    return false;
+  }
+  const parsed = new URL(url);
+  return !parsed.username && !parsed.password;
+}
+
+function deckLinks(links: PackLink[] = [], limit: number, video?: PackLink, exerciseUrl?: string, legacyHash = false)
 {
   const unique = new Map<string, PackLink>();
-  if (video) {
+  if (video && (legacyHash || safeDeckUrl(video.url))) {
     unique.set(video.url, { url: video.url, label: video.label || "Video" });
   }
   for (const { url, label } of links) {
-    if (!unique.has(url)) {
+    if ((legacyHash || safeDeckUrl(url)) && !unique.has(url)) {
       unique.set(url, label === undefined ? { url } : { url, label });
     }
     if (unique.size === limit) {
       break;
     }
   }
+  if (safeDeckUrl(exerciseUrl) && unique.size < limit && !unique.has(exerciseUrl)) {
+    unique.set(exerciseUrl, { url: exerciseUrl, label: "Exercise" });
+  }
   return unique.size ? { links: [...unique.values()] } : {};
 }
 
-/** Publish recall cards, exercise titles and course and step links. Notes, tutor text and files stay local. */
-export function buildDeck(packs: readonly LoadedPack[], newPerDay: number, now: number): HubDeck
+/** Publish recall cards, lessons, exercise titles and course and step links. Notes, tutor text and files stay local. */
+export function buildDeck(packs: readonly LoadedPack[], newPerDay: number, now: number, currentPack = ""): HubDeck
 {
   return {
     schema: 1, updatedAt: now, newPerDay,
+    ...(currentPack && packs.some(({ pack }) => pack.slug === currentPack) ? { currentPack } : {}),
     packs: packs.map(({ pack }) => ({
       slug: pack.slug, title: pack.title,
+      ...(pack.days?.length ? { days: pack.days.map(({ date, steps }) => ({ date, steps: [...steps] })) } : {}),
       ...deckLinks(pack.links, 12),
       units: pack.units.map(unit => ({
         id: unit.id, title: unit.title,
         steps: unit.steps.map(step => ({
           id: step.id, title: step.title,
-          ...deckLinks(step.links, 13, step.video),
+          ...(step.minutes !== undefined && { minutes: step.minutes }),
+          ...(step.lesson !== undefined && { lesson: readLesson(step.lesson) }),
+          ...deckLinks(step.links, 13, step.video, step.exercise?.url),
           cards: step.cards.map(({ id, kind, prompt, answer, example, why }) => ({
             id, kind, prompt, answer,
             ...(example !== undefined && { example }),
@@ -142,7 +160,13 @@ function sameDeckValue(a: unknown, b: unknown): boolean
 const published = jsonStore("monocode.learn.publishedDecks", value => isRecord(value) ? value : {});
 
 /** What changed here since this laptop last published to the hub. A removed pack maps to its published hash. */
-type DeckChanges = { changed: Set<string>; removed: Map<string, string>; newPerDayChanged: boolean };
+type DeckChanges = {
+  changed: Set<string>;
+  removed: Map<string, string>;
+  newPerDayChanged: boolean;
+  currentPackChanged?: boolean;
+  upgrading?: Map<string, string>;
+};
 
 // Sorted keys, so a client that writes fields in another order hashes the same.
 function canonical(value: unknown): unknown
@@ -161,14 +185,42 @@ function packHash(pack: unknown): Promise<string>
   return textVersion(JSON.stringify(canonical(pack)));
 }
 
+/** Only the first sync after a v2 upgrade needs this comparison. A lesson
+ * cannot predate this release, so it always represents a real edit. */
+async function formatChangeOnly(pack: HubDeck["packs"][number], previous: string, original?: LoadedPack): Promise<boolean>
+{
+  if (pack.units.some(unit => unit.steps.some(step => step.lesson))) {
+    return false;
+  }
+  const legacy = structuredClone(pack);
+  delete legacy.days;
+  // Rebuild link lists from the exact source snapshot, never from the label
+  // of a link. This local comparison is the only use of the old projection.
+  if (original) {
+    delete legacy.links;
+    Object.assign(legacy, deckLinks(original.pack.links, 12, undefined, undefined, true));
+  }
+  for (const [u, unit] of legacy.units.entries()) {
+    for (const [s, step] of unit.steps.entries()) {
+      delete step.minutes;
+      if (original) {
+        const source = original.pack.units[u].steps[s];
+        delete step.links;
+        Object.assign(step, deckLinks(source.links, 13, source.video, undefined, true));
+      }
+    }
+  }
+  return await packHash(legacy) === previous;
+}
+
 function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string, string>): DeckChanges
 {
   const last = published.read()[machineId];
   const slugs = [...hashes.keys()];
   if (!isRecord(last)) {
-    return { changed: new Set(slugs), removed: new Map(), newPerDayChanged: true };
+    return { changed: new Set(slugs), removed: new Map(), newPerDayChanged: true, currentPackChanged: !!deck.currentPack };
   }
-  if (last.v !== 2 || !isRecord(last.packs)) {
+  if ((last.v !== 2 && last.v !== 3) || !isRecord(last.packs)) {
     // Development builds kept other hashes (one for the whole deck, or unsorted
     // keys), which can't tell whose copy the hub holds. Keep the hub's packs and
     // setting; only fill in gaps.
@@ -179,6 +231,8 @@ function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string, strin
     changed: new Set(slugs.filter(slug => before.get(slug) !== hashes.get(slug))),
     removed: new Map([...before].filter(([slug]) => !hashes.has(slug))),
     newPerDayChanged: last.newPerDay !== deck.newPerDay,
+    currentPackChanged: last.currentPack !== deck.currentPack,
+    upgrading: last.v === 2 ? before : undefined,
   };
 }
 
@@ -192,13 +246,18 @@ export async function pushDeck(
   request: HubRequest,
   deck: HubDeck,
   machineId = loadLearnSettings().hub,
+  source?: readonly LoadedPack[],
 ): Promise<"unchanged" | "pushed">
 {
+  const baseline = published.read()[machineId];
   const hashes = new Map<string, string>();
   for (const pack of deck.packs) {
     hashes.set(pack.slug, await packHash(pack));
   }
-  const { changed, removed, newPerDayChanged } = deckChanges(machineId, deck, hashes);
+  if (published.read()[machineId] !== baseline) {
+    return "unchanged";
+  }
+  const { changed, removed, newPerDayChanged, currentPackChanged, upgrading } = deckChanges(machineId, deck, hashes);
   const result = await updateDoc<"unchanged" | "pushed">(request, HUB_DECK_DOC, async body => {
     if (body === null) {
       return { result: "pushed", body: JSON.stringify(deck) };
@@ -224,17 +283,33 @@ export async function pushDeck(
     }
     for (const pack of deck.packs) {
       if (changed.has(pack.slug) || !combined.has(pack.slug)) {
+        // Preserve another Mac's edits when only the format changed here.
+        // Real edits keep the same last-editor-wins policy as ordinary syncs.
+        const previous = upgrading?.get(pack.slug);
+        const remote = combined.get(pack.slug);
+        if (previous && remote && await packHash(remote) !== previous &&
+            await formatChangeOnly(pack, previous, source?.find(row => row.pack.slug === pack.slug))) {
+          continue;
+        }
         combined.set(pack.slug, pack);
       }
     }
     const packs = [...combined.values()];
     const newPerDay = newPerDayChanged || typeof current.newPerDay !== "number" ? deck.newPerDay : current.newPerDay;
-    if (current.newPerDay === newPerDay && sameDeckValue(current.packs, packs)) {
+    const selected = currentPackChanged ? deck.currentPack : current.currentPack;
+    const currentPack = typeof selected === "string" && combined.has(selected) ? selected : undefined;
+    if (current.newPerDay === newPerDay && current.currentPack === currentPack && sameDeckValue(current.packs, packs)) {
       return { result: "unchanged" };
     }
-    return { result: "pushed", body: JSON.stringify({ ...deck, newPerDay, packs }) };
+    return { result: "pushed", body: JSON.stringify({ ...deck, newPerDay, currentPack, packs }) };
   });
-  published.write({ ...published.read(), [machineId]: { v: 2, packs: Object.fromEntries(hashes), newPerDay: deck.newPerDay } });
+  // A save while the request was in flight invalidated the old snapshot.
+  // Its retry must survive even if the app closes before the next sync.
+  if (published.read()[machineId] === baseline) {
+    published.write({ ...published.read(), [machineId]: {
+      v: 3, packs: Object.fromEntries(hashes), newPerDay: deck.newPerDay, currentPack: deck.currentPack,
+    } });
+  }
   return result;
 }
 
@@ -351,8 +426,9 @@ async function syncHub(machineId: string)
     addEvents(events);
     // A loading or unavailable folder must not erase the phone's deck.
     const source = packsSnapshot();
-    if (source.status === "ready" && !source.problems.length) {
-      await pushDeck(request, buildDeck(source.packs, loadLearnSettings().newPerDay, Date.now()), machineId);
+    if (!roadmapRefreshes && source.status === "ready" && !source.problems.length) {
+      const { newPerDay, currentPack } = loadLearnSettings();
+      await pushDeck(request, buildDeck(source.packs, newPerDay, Date.now(), currentPack), machineId, source.packs);
     }
     if (active()) {
       saveStatus({ machineId, lastSynced: Date.now(), unsent: countUnsent(machineId) });
@@ -382,6 +458,36 @@ export async function syncLearnHubNow(): Promise<void>
   }
   pending ??= { machineId, task: syncHub(machineId).finally(() => { pending = undefined; }) };
   return pending.task;
+}
+
+let roadmapRefreshes = 0;
+
+/** V2 hashes cannot distinguish a schedule-only edit from a format change.
+ * Persist the retry before the first await and keep stale scans from consuming it. */
+export function beginRoadmapRefresh(slug: string): () => void
+{
+  const hub = loadLearnSettings().hub;
+  const saved = published.read();
+  const last = saved[hub];
+  if (hub && isRecord(last) && last.v === 2 && isRecord(last.packs)) {
+    const packs = { ...last.packs };
+    delete packs[slug];
+    published.write({ ...saved, [hub]: { ...last, packs } });
+  }
+  roadmapRefreshes++;
+  return () => { roadmapRefreshes--; };
+}
+
+/** An in-flight sync may already have read the packs before the MCP save. */
+export async function publishAfterRoadmapSave(): Promise<void>
+{
+  const hub = loadLearnSettings().hub;
+  if (hub) {
+    await pending?.task;
+    if (loadLearnSettings().hub === hub) {
+      await syncLearnHubNow();
+    }
+  }
 }
 
 /** Sync at start, 3 s after a local event, and every 60 s while the window has focus. Returns stop. */

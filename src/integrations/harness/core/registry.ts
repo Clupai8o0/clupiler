@@ -71,7 +71,12 @@ export type HarnessAdapter = {
   /** Rewind provider state so the last user turn can be replaced. */
   rewindLastTurn?(input: RewindLastTurnInput): Promise<RewindLastTurnResult>;
   steerTurn(input: SteerTurnInput): Promise<void>;
-  cancelTurn(sessionId: string): Promise<void>;
+  /**
+   * `heldBack`: the registry still holds the turn and stops it by itself, so
+   * the provider will never see it. Unset or false: the turn is with the
+   * provider, or the app has not sent it yet.
+   */
+  cancelTurn(sessionId: string, options?: { heldBack?: boolean }): Promise<void>;
   respondApproval(
     sessionId: string,
     requestId: number,
@@ -170,21 +175,26 @@ const sessionSteerTails = new Map<string, Promise<void>>();
 const activeTurnSessions = new Set<string>();
 
 /** The send or compaction each chat is on, from before its checks until it ends. */
-type SessionTurn = { stopped: boolean; cwd: string };
+type SessionTurn = { stopped: boolean; cwd: string; handedOver?: boolean };
 const sessionTurns = new Map<string, SessionTurn>();
 
 /** Lets a Stop land while a turn is still being checked and has no child to stop. */
-async function withSessionTurn(
+function queueSessionTurn(
   { sessionId, cwd }: { sessionId: string; cwd: string },
   run: (turn: SessionTurn) => Promise<void>,
 ): Promise<void> {
   const turn: SessionTurn = { stopped: false, cwd };
-  sessionTurns.set(sessionId, turn);
-  try {
-    await run(turn);
-  } finally {
-    sessionTurns.delete(sessionId);
-  }
+  // Stop can arrive before the first queued callback. Never replace a turn
+  // already running with one waiting behind it.
+  if (!sessionTurns.has(sessionId)) sessionTurns.set(sessionId, turn);
+  return queueSessionOperation(sessionId, async () => {
+    sessionTurns.set(sessionId, turn);
+    try {
+      if (!turn.stopped) await run(turn);
+    } finally {
+      sessionTurns.delete(sessionId);
+    }
+  });
 }
 
 function stopStartingTurn(sessionId: string): void {
@@ -270,19 +280,25 @@ export function configureHarnessIdlePark(policy: HarnessIdleParkPolicy) {
   idleParkPolicy = policy;
 }
 
+/** Stop a warm child once, keeping the provider binding for the next prompt. */
+export function parkIdleHarnessSession(sessionId: string): boolean {
+  const idle = idleParkTimers.get(sessionId);
+  if (!idle || sessionOperationTails.has(sessionId)) return false;
+  if (getHarness(idle.harness)?.hasLiveWork?.(sessionId)) return false;
+  void stopHarnessSession(idle.harness, sessionId);
+  return true;
+}
+
 /** Park the longest-idle children past the limit; also run when it drops. */
 export function enforceHarnessIdleLimit(): void {
   clearTimeout(idleLimitCheck);
   idleLimitCheck = undefined;
   const limit = Math.max(0, idleParkPolicy.limit());
   let excess = idleParkTimers.size - limit;
-  for (const [sessionId, { harness }] of [...idleParkTimers]) {
+  for (const sessionId of [...idleParkTimers.keys()]) {
     if (excess <= 0) return;
-    if (sessionOperationTails.has(sessionId)) continue;
-    if (getHarness(harness)?.hasLiveWork?.(sessionId)) continue;
     if (limit > 0 && idleParkPolicy.keep(sessionId)) continue;
-    excess -= 1;
-    void stopHarnessSession(harness, sessionId);
+    if (parkIdleHarnessSession(sessionId)) excess -= 1;
   }
 }
 
@@ -338,7 +354,7 @@ export function listHarnesses(): HarnessAdapter[] {
 }
 
 export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
-  return queueSessionOperation(input.sessionId, () => withSessionTurn(input, async (turn) => {
+  return queueSessionTurn(input, async (turn) => {
     if (input.signal?.aborted) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
@@ -360,6 +376,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
     activeTurnSessions.add(input.sessionId);
     try {
       if (turn.stopped) return;
+      turn.handedOver = true;
       await adapter.sendTurn({
         ...input,
         onAccepted: () => {
@@ -373,7 +390,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
         await invoke("control_turn_finished", { sessionId: input.sessionId });
       scheduleIdlePark(input.harness, input.sessionId);
     }
-  }));
+  });
 }
 
 export function canCompactHarnessContext(id: HarnessId): boolean {
@@ -384,7 +401,8 @@ export function canCompactHarnessContext(id: HarnessId): boolean {
 export function compactHarnessContext(
   input: CompactContextInput & { harness: HarnessId },
 ): Promise<void> {
-  return queueSessionOperation(input.sessionId, () => withSessionTurn(input, async (turn) => {
+  return queueSessionTurn(input, async (turn) => {
+    if (input.canStart?.() === false) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);
@@ -395,12 +413,13 @@ export function compactHarnessContext(
     await checkProjectWall(input.harness, input.cwd, input.sessionId);
     if (turn.stopped) return;
     cancelIdlePark(input.sessionId);
+    turn.handedOver = true;
     try {
       await adapter.compactContext(input);
     } finally {
       scheduleIdlePark(input.harness, input.sessionId);
     }
-  }));
+  });
 }
 
 export function canSteerHarness(id: HarnessId): boolean {
@@ -460,9 +479,10 @@ export async function cancelHarnessTurn(
 ): Promise<void> {
   const adapter = getHarness(harness);
   if (!adapter?.live) return;
+  const turn = sessionTurns.get(sessionId);
   stopStartingTurn(sessionId);
   cancelIdlePark(sessionId);
-  await adapter.cancelTurn(sessionId);
+  await adapter.cancelTurn(sessionId, { heldBack: !!turn && !turn.handedOver });
   scheduleIdlePark(harness, sessionId);
 }
 

@@ -7,6 +7,11 @@ mod attributes;
 use attributes::RestoreAttributes;
 mod recovery;
 use recovery::{apply_restore, prepare_restore};
+mod scoped;
+mod shared;
+use shared::{Boundary, Current};
+
+const KEEP_POINTS: usize = 5;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +19,18 @@ pub struct RewindResult {
     pub undo_id: String,
     pub files: Vec<String>,
     pub head_moved: bool,
+}
+
+/// One rewind the chat can still undo.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindEntry {
+    pub undo_id: String,
+    /// The turn the code was rewound to.
+    pub turn_id: String,
+    pub created_at: u64,
+    /// Number of files changed by the original rewind.
+    pub files: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -24,11 +41,102 @@ struct UndoPoint {
     head: Option<String>,
     snapshot: String,
     #[serde(default)]
+    created_at: Option<u64>,
+    #[serde(default)]
     head_moved: bool,
     #[serde(default)]
     branch: Option<String>,
     #[serde(default)]
     index_tree: Option<String>,
+    /// Only a rewind has a turn. Undo's own backup can be used by id.
+    #[serde(default)]
+    turn_id: Option<String>,
+    /// None is the old, whole-snapshot format. An empty map is a real no-op.
+    #[serde(default)]
+    restored: Option<scoped::Files>,
+    #[serde(default)]
+    head_after: Option<String>,
+    #[serde(default)]
+    index_after: Option<String>,
+}
+
+impl UndoPoint {
+    fn can_move_head(&self, root: &Path, branch: &str, tip: Option<&str>, index: &str) -> bool {
+        if self.branch.as_deref() != Some(branch) {
+            return false;
+        }
+        if self.restored.is_none() {
+            return true;
+        }
+        // write-tree omits intent-to-add entries. A mixed reset would
+        // discard them even though the staged tree still looks identical.
+        self.head_after.as_deref() == tip
+            && self.index_after.as_deref() == Some(index)
+            && index_matches(root, index)
+    }
+
+    fn persist(&self, root: &Path, reference: &str, path: &Path) -> Result<(), String> {
+        // A staged-only blob may be absent from HEAD and the workspace snapshot.
+        // Pin its tree too, so garbage collection cannot discard Undo's index.
+        let index = self.index_tree.as_deref().ok_or("Missing Undo index.")?;
+        run_git(root, &["update-ref", &format!("{reference}-index"), index])?;
+        write_json(path, self)
+    }
+}
+
+struct GitRestore<'a> {
+    branch: Option<String>,
+    index_before: String,
+    move_to: Option<&'a str>,
+    restore_index: Option<&'a str>,
+}
+
+impl<'a> GitRestore<'a> {
+    fn plan(
+        root: &Path,
+        tip: Option<&str>,
+        head: Option<&'a str>,
+        saved: Option<&'a UndoPoint>,
+        shared: bool,
+    ) -> Result<Self, String> {
+        // write-tree can refresh the real index. Wait until the guards pass.
+        let index_before = staged_tree(root)?;
+        let branch = current_branch(root);
+        let move_to = head.filter(|_| {
+            !shared
+                && head != tip
+                && branch.as_deref().is_some_and(|name| {
+                    name.starts_with("mc/")
+                        && saved
+                            .is_none_or(|point| point.can_move_head(root, name, tip, &index_before))
+                })
+        });
+        // A mixed reset is the only operation that changes the index on a
+        // new rewind. Legacy points restored it independently.
+        let restore_index = saved
+            .filter(|point| !shared && (move_to.is_some() || point.restored.is_none()))
+            .and_then(|point| point.index_tree.as_deref());
+        Ok(Self {
+            branch,
+            index_before,
+            move_to,
+            restore_index,
+        })
+    }
+
+    fn index_after(&self, root: &Path) -> Result<String, String> {
+        if let Some(tree) = self.restore_index {
+            return Ok(tree.to_string());
+        }
+        let Some(head) = self.move_to else {
+            return Ok(self.index_before.clone());
+        };
+        let tree = run_git(root, &["rev-parse", &format!("{head}^{{tree}}")])?;
+        Ok(String::from_utf8(tree)
+            .map_err(|e| e.to_string())?
+            .trim()
+            .to_string())
+    }
 }
 
 struct RestoreFile {
@@ -38,6 +146,13 @@ struct RestoreFile {
     source: PathBuf,
     permissions: Option<u32>,
     parent_modes: Vec<(PathBuf, u32)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test make the rollback after a failed restore fail as well.
+    pub(super) static FAIL_ROLLBACK: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 struct RestoreStage(PathBuf);
@@ -81,10 +196,90 @@ impl CheckpointStore {
             session_id,
             &root,
             before.as_deref().unwrap(),
-            saved.turn.head.as_deref(),
-            move_head,
+            saved.turn.head.as_deref().filter(|_| move_head),
             None,
+            Boundary::Turn(&saved.turn),
         )
+    }
+
+    /// The rewinds of this chat in this folder that can still be undone,
+    /// newest first.
+    pub(super) fn rewind_list(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<Vec<RewindEntry>, String> {
+        validate_id(session_id, "session")?;
+        let Some(root) = project_root(cwd)
+            .ok()
+            .and_then(|path| std::fs::canonicalize(path).ok())
+        else {
+            return Ok(Vec::new());
+        };
+        let cwd = path_to_js(&root);
+        Ok(self
+            .rewind_points(session_id)?
+            .into_iter()
+            .filter(|(_, point)| point.cwd == cwd)
+            .filter_map(|(undo_id, point)| {
+                let turn_id = point.turn_id?;
+                validate_id(&turn_id, "turn").ok()?;
+                Some(RewindEntry {
+                    undo_id,
+                    turn_id,
+                    created_at: point.created_at?,
+                    files: point.restored?.len(),
+                })
+            })
+            .take(KEEP_POINTS)
+            .collect())
+    }
+
+    fn rewind_points(&self, session_id: &str) -> Result<Vec<(String, UndoPoint)>, String> {
+        let dir = self.session_dir(session_id).join("rewinds");
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut points: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let id = path.file_name()?.to_str()?.strip_suffix(".json")?;
+                validate_id(id, "undo").ok()?;
+                let point: UndoPoint = read_json(&path).ok()?;
+                point.restored.as_ref()?;
+                Some((id.to_owned(), point))
+            })
+            .collect();
+        points.sort_by(|a, b| (b.1.created_at, &b.0).cmp(&(a.1.created_at, &a.0)));
+        Ok(points)
+    }
+
+    fn prune_rewinds(&self, session_id: &str) {
+        let Ok(points) = self.rewind_points(session_id) else {
+            return;
+        };
+        let dir = self.session_dir(session_id).join("rewinds");
+        let (mut rewinds, mut backups) = (0, 0);
+        for (id, point) in points {
+            let count = if point.turn_id.is_some() {
+                &mut rewinds
+            } else {
+                &mut backups
+            };
+            *count += 1;
+            if *count > KEEP_POINTS {
+                // Forget the point first. A listed point whose refs are gone
+                // could name a snapshot Git has already dropped; refs left
+                // behind only cost space until the chat is deleted.
+                if std::fs::remove_file(dir.join(format!("{id}.json"))).is_ok() {
+                    let reference = format!("refs/monocode/rewinds/{session_id}/{id}");
+                    let _ = delete_refs(Path::new(&point.repo), &reference);
+                }
+            }
+        }
     }
 
     pub(super) fn rewind_undo(
@@ -95,22 +290,30 @@ impl CheckpointStore {
     ) -> Result<RewindResult, String> {
         validate_id(session_id, "session")?;
         validate_id(undo_id, "undo")?;
-        let saved: UndoPoint = read_json(
-            &self
-                .session_dir(session_id)
-                .join("rewinds")
-                .join(format!("{undo_id}.json")),
-        )?;
+        let path = self
+            .session_dir(session_id)
+            .join("rewinds")
+            .join(format!("{undo_id}.json"));
+        let saved: UndoPoint = read_json(&path)?;
+        if saved.restored.is_none()
+            && (saved.turn_id.is_some()
+                || saved.index_after.is_some()
+                || saved.head_after.is_some())
+        {
+            return Err("Missing the paths of this rewind.".into());
+        }
         let root = self.rewind_root(session_id, cwd, &saved.cwd)?;
-        let move_head =
-            saved.head_moved && saved.branch.is_some() && saved.branch == current_branch(&root);
+        let since = match saved.created_at {
+            Some(time) => time,
+            None => shared::modified_ms(&path)?,
+        };
         self.restore_with_undo(
             session_id,
             &root,
             &saved.snapshot,
-            saved.head.as_deref(),
-            move_head,
-            saved.index_tree.as_deref(),
+            saved.head.as_deref().filter(|_| saved.head_moved),
+            Some((undo_id, &saved)),
+            Boundary::Undo(since),
         )
     }
 
@@ -123,7 +326,11 @@ impl CheckpointStore {
         {
             return Err("Cannot rewind while this chat has an active turn.".into());
         }
-        let repo = repository_root(&root)?;
+        let repo = match repository_root(&root) {
+            Ok(repo) => repo,
+            Err(error) if error.contains("not a git repository") => root.clone(),
+            Err(error) => return Err(error),
+        };
         if !self.active_turns(&repo, session_id)?.is_empty() {
             return Err(
                 "Cannot rewind while another chat has an active turn in this repository.".into(),
@@ -138,83 +345,152 @@ impl CheckpointStore {
         root: &Path,
         target: &str,
         head: Option<&str>,
-        move_head: bool,
-        restore_index: Option<&str>,
+        undo: Option<(&str, &UndoPoint)>,
+        boundary: Boundary<'_>,
     ) -> Result<RewindResult, String> {
+        let saved = undo.map(|(_, point)| point);
+        // Check only the affected files before paying for a workspace capture.
+        // Shared-folder refusals must retain their chat ids and take precedence.
+        let preview = if let Some(files) = saved.and_then(|point| point.restored.as_ref()) {
+            let preview = scoped::Preview::new(root, files)?;
+            let tip = current_tip(root);
+            let shared = self.check_shared_rewind(
+                session_id,
+                root,
+                boundary,
+                Current::Paths(&preview),
+                target,
+                tip.as_deref(),
+            )?;
+            preview.check(root, files, tip.as_deref())?;
+            Some((preview, tip, shared))
+        } else {
+            None
+        };
         let mut rollback = recovery::Rollback::new(root)?;
         let undo_id = uuid::Uuid::new_v4().to_string();
         let reference = format!("refs/monocode/rewinds/{session_id}/{undo_id}");
-        let current_head = current_head(root);
-        let branch = current_branch(root);
-        let head_moved = move_head
-            && head.is_some()
-            && head != current_head.as_deref()
-            && branch
-                .as_deref()
-                .is_some_and(|branch| branch.starts_with("mc/"));
-        let index_tree = String::from_utf8(run_git(root, &["write-tree"]).map_err(|error| {
-            format!(
-                "Cannot save staged changes for Undo; resolve any unmerged files first: {error}"
-            )
-        })?)
-        .map_err(|e| e.to_string())?
-        .trim()
-        .to_string();
-        // A staged-only blob may be absent from HEAD and the workspace snapshot.
-        // Pin its tree too, so garbage collection cannot discard Undo's index.
-        run_git(
-            root,
-            &["update-ref", &format!("{reference}-index"), &index_tree],
-        )?;
-        let snapshot = capture_workspace(root, &reference)?;
-        let point = UndoPoint {
-            cwd: path_to_js(root),
-            repo: path_to_js(&repository_root(root)?),
-            head: current_head.clone(),
-            snapshot,
-            head_moved,
-            branch,
-            index_tree: Some(index_tree),
+        let dir = self.session_dir(session_id).join("rewinds");
+        let path = dir.join(format!("{undo_id}.json"));
+        let capture = match &preview {
+            Some((preview, _, _)) => preview.capture(&reference),
+            None => WorkspaceCapture::Checkpoint(&reference),
         };
-        // Persist before any file or branch mutation, including on preflight failure.
-        write_json(
-            &self
-                .session_dir(session_id)
-                .join("rewinds")
-                .join(format!("{undo_id}.json")),
-            &point,
-        )?;
-        let (_stage, plan) = prepare_restore(
-            root,
-            target,
-            if head_moved {
-                head
-            } else {
-                current_head.as_deref()
-            },
-            &point.snapshot,
-            head_moved,
-        )?;
-        rollback.prepare_files(root, &plan)?;
+        let (snapshot, (mut point, _stage, plan, restore_index)) =
+            capture_workspace_checked(root, capture, |current, tip| {
+                let (shared, target) = if let Some((preview, expected, shared)) = &preview {
+                    if tip != expected.as_deref() {
+                        return Err("The branch changed during Undo. Try again.".into());
+                    }
+                    (*shared, preview.target(root, current, target)?)
+                } else {
+                    (
+                        self.check_shared_rewind(
+                            session_id,
+                            root,
+                            boundary,
+                            Current::Tree(current),
+                            target,
+                            tip,
+                        )?,
+                        target.to_string(),
+                    )
+                };
+                let git = GitRestore::plan(root, tip, head, saved, shared)?;
+                let head_moved = git.move_to.is_some();
+                let head_after = git.move_to.or(tip);
+                let index_after = git.index_after(root)?;
+                let (stage, plan) =
+                    prepare_restore(root, &target, head_after, current, head_moved)?;
+                let restored = scoped::restored_files(&plan)?;
+                rollback.prepare_files(root, &plan)?;
+                if let Some((preview, _, _)) = &preview {
+                    preview.verify(root, &plan)?;
+                    // Materializing the restore can be slow. Recheck before
+                    // publishing a backup that would authorize a mixed reset.
+                    if head_moved
+                        && (current_tip(root).as_deref() != tip
+                            || current_branch(root) != git.branch
+                            || !index_matches(root, &git.index_before))
+                    {
+                        return Err(
+                            "The branch or staged files changed during Undo. Try again.".into()
+                        );
+                    }
+                }
+                let point = UndoPoint {
+                    cwd: path_to_js(root),
+                    repo: path_to_js(&repository_root(root)?),
+                    head: tip.map(str::to_owned),
+                    snapshot: current.to_string(),
+                    created_at: Some(unix_ms()?),
+                    head_moved,
+                    branch: git.branch,
+                    index_tree: Some(git.index_before),
+                    turn_id: match boundary {
+                        Boundary::Turn(turn) => Some(turn.id.clone()),
+                        _ => None,
+                    },
+                    restored: Some(restored),
+                    head_after: head_after.map(str::to_owned),
+                    index_after: Some(index_after),
+                };
+                Ok((point, stage, plan, git.restore_index))
+            })?;
+        // Replace the private tree id with the commit that also pins its HEAD.
+        point.snapshot = snapshot;
+        if let Err(error) = point.persist(root, &reference, &path) {
+            let _ = delete_refs(root, &reference);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("json.tmp"));
+            return Err(error);
+        }
         let mut touched = HashSet::new();
-        if let Err(error) = apply_restore(
+        let result = apply_restore(
             root,
             &plan,
-            head.filter(|_| head_moved),
+            head.filter(|_| point.head_moved),
             restore_index,
             &mut touched,
-        ) {
+        )
+        .and_then(|_| {
+            // Consuming the id is part of Undo. Never report success with a
+            // second usable copy of the same rewind.
+            if let Some((id, _)) = undo {
+                std::fs::remove_file(dir.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
             return Err(match rollback.restore(root, &point, &touched) {
-                Ok(()) => format!("Could not rewind: {error}. Nothing was changed."),
-                Err(undo_error) => format!(
-                    "Could not rewind: {error}. Undo also failed ({undo_error}); the previous state is saved as undo point {undo_id}."
-                ),
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = delete_refs(root, &reference);
+                    format!("Could not rewind: {error}. Nothing was changed.")
+                }
+                Err(undo_error) => {
+                    // The folder is now between two states, so the paths this
+                    // point expected to write no longer describe it. Keep it
+                    // as a plain point that restores the whole snapshot.
+                    point.turn_id = None;
+                    point.restored = None;
+                    point.head_after = None;
+                    point.index_after = None;
+                    let _ = write_json(&path, &point);
+                    format!(
+                        "Could not rewind: {error}. Undo also failed ({undo_error}); the previous state is saved as undo point {undo_id}."
+                    )
+                }
             });
         }
+        if let Some((id, _)) = undo {
+            let _ = delete_refs(root, &format!("refs/monocode/rewinds/{session_id}/{id}"));
+        }
+        self.prune_rewinds(session_id);
         Ok(RewindResult {
             undo_id,
             files: plan.into_iter().map(|file| file.relative).collect(),
-            head_moved,
+            head_moved: point.head_moved,
         })
     }
 
@@ -257,22 +533,53 @@ impl CheckpointStore {
     }
 }
 
+fn delete_refs(root: &Path, reference: &str) -> Result<(), String> {
+    run_git(root, &["update-ref", "-d", reference])?;
+    run_git(root, &["update-ref", "-d", &format!("{reference}-index")])?;
+    Ok(())
+}
+
 fn repository_root(root: &Path) -> Result<PathBuf, String> {
     let path = String::from_utf8(run_git(root, &["rev-parse", "--show-toplevel"])?)
         .map_err(|e| e.to_string())?;
     std::fs::canonicalize(path.trim_end_matches(['\r', '\n'])).map_err(|e| e.to_string())
 }
 
-fn current_head(root: &Path) -> Option<String> {
+fn current_branch(root: &Path) -> Option<String> {
+    run_git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
+fn current_tip(root: &Path) -> Option<String> {
     run_git(root, &["rev-parse", "--verify", "HEAD"])
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
-fn current_branch(root: &Path) -> Option<String> {
-    run_git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+fn index_matches(root: &Path, tree: &str) -> bool {
+    run_git(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--quiet",
+            "--ita-visible-in-index",
+            tree,
+            "--",
+        ],
+    )
+    .is_ok()
+}
+
+fn staged_tree(root: &Path) -> Result<String, String> {
+    let tree = run_git(root, &["write-tree"]).map_err(|error| {
+        format!("Cannot save staged changes for Undo; resolve any unmerged files first: {error}")
+    })?;
+    Ok(String::from_utf8(tree)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .to_string())
 }
 
 fn restore_plan(

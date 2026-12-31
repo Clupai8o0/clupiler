@@ -2,9 +2,14 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TurnSummary } from "../model/turnHistory";
+import {
+  rewindSessionCode,
+  undoRewind,
+  type TurnSummary,
+} from "../model/turnHistory";
 import { TurnChangesChip } from "./TurnChangesChip";
 import {
+  refreshSessionTurns,
   resetSessionTurnsForTest,
   TurnToolsContext,
   useSessionTurns,
@@ -75,6 +80,89 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+describe("rewinds in the turn cache", () => {
+  const newest = { turnId: "t1", undoId: "new", createdAt: 3, files: 1 };
+  const older = { ...newest, undoId: "old", createdAt: 2 };
+  const other = { ...newest, turnId: "t2", undoId: "other", createdAt: 1 };
+  function Rewinds({ cwd, busy }: { cwd: string; busy: boolean }) {
+    const { rewinds } = useSessionTurns("chat-1", busy, cwd);
+    return [...(rewinds ?? [])]
+      .map(([id, entry]) => `${id}:${entry.undoId}`)
+      .join(",");
+  }
+  async function open(cwd: string, busy = false) {
+    await act(async () => root.render(createElement(Rewinds, { cwd, busy })));
+  }
+
+  it("keeps the newest per turn and reloads on turn end and explicit refresh", async () => {
+    let rows = [newest, older, other];
+    invoke.mockImplementation(async (cmd) =>
+      cmd === "session_checkpoint_rewinds" ? rows : [],
+    );
+    await open("/work", true);
+    expect(invoke).toHaveBeenCalledWith("session_checkpoint_rewinds", {
+      sessionId: "chat-1",
+      cwd: "/work",
+    });
+    expect(container.textContent).toBe("t1:new,t2:other");
+    rows = [older, other];
+    await open("/work");
+    expect(container.textContent).toBe("t1:old,t2:other");
+    rows = [];
+    await act(async () => {
+      refreshSessionTurns("chat-1");
+      refreshSessionTurns("chat-1");
+    });
+    expect(container.textContent).toBe("");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "session_checkpoint_rewinds"),
+    ).toHaveLength(3);
+  });
+
+  it("never shows another work folder's rewinds while the new one loads", async () => {
+    invoke.mockImplementation(async (cmd, { cwd }) => {
+      if (cmd !== "session_checkpoint_rewinds") return [];
+      return cwd === "/work" ? [newest] : new Promise(() => {});
+    });
+    await open("/work");
+    expect(container.textContent).toBe("t1:new");
+    await open("/moved");
+    expect(container.textContent).toBe("");
+    expect(invoke).toHaveBeenCalledWith("session_checkpoint_rewinds", {
+      sessionId: "chat-1",
+      cwd: "/moved",
+    });
+  });
+
+  it("publishes rewinds even when the turn lookup fails", async () => {
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === "session_checkpoint_turns") throw new Error("unavailable");
+      return [newest];
+    });
+    await open("/work");
+    expect(container.textContent).toBe("t1:new");
+  });
+
+  it("refreshes after rewind and undo", async () => {
+    let rows: typeof newest[] = [];
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === "session_checkpoint_turns") return [turn("t1")];
+      if (cmd === "session_checkpoint_rewinds") return rows;
+      rows = cmd === "session_checkpoint_rewind" ? [newest] : [];
+      return { undoId: "new", files: ["a.txt"], headMoved: false };
+    });
+    await open("/work");
+    await act(async () => {
+      await rewindSessionCode("chat-1", "/work", "t1", false);
+    });
+    expect(container.textContent).toBe("t1:new");
+    await act(async () => {
+      await undoRewind("chat-1", "/work", "new");
+    });
+    expect(container.textContent).toBe("");
+  });
 });
 
 describe("TurnChangesChip", () => {

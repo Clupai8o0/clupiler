@@ -8,7 +8,8 @@ export async function waitUntilIdle(
   {
     intervalMs = 250,
     timeoutMs = 30 * 60_000,
-  }: { intervalMs?: number; timeoutMs?: number } = {},
+    timeoutError = "The turn is still running. Try the merge again when it ends.",
+  }: { intervalMs?: number; timeoutMs?: number; timeoutError?: string } = {},
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -20,9 +21,7 @@ export async function waitUntilIdle(
       return;
     }
     if (Date.now() >= deadline) {
-      throw new Error(
-        "The turn is still running. Try the merge again when it ends.",
-      );
+      throw new Error(timeoutError);
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }

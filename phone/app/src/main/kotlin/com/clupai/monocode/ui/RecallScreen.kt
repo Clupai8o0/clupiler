@@ -12,15 +12,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,16 +49,20 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.R
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.CourseOutline
 import com.clupai.monocode.core.learn.DeckLink
+import com.clupai.monocode.core.learn.LessonItem
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
 import com.clupai.monocode.core.learn.StepOutline
@@ -83,6 +91,11 @@ fun RecallScreen(ui: PhoneUi)
     val busy by model.pairingBusy.collectAsState()
     val haptics = LocalHapticFeedback.current
     val openLink = linkOpener(model)
+    // Today when there is a plan for the day; Review stays one tap away.
+    var tab by rememberSaveable { mutableStateOf("today") }
+    var opened by remember { mutableStateOf<LessonItem?>(null) }
+    val hasToday = state.today.isNotEmpty()
+    val todayMode = hasToday && tab == "today"
     Column(Modifier.fillMaxSize().background(Mono.Background).navigationBarsPadding()) {
         PageBar(
             "Learn",
@@ -92,27 +105,166 @@ fun RecallScreen(ui: PhoneUi)
             TextTap("Courses", ui::openCourses, Modifier.testTag("recall-courses"), Mono.Text)
         }
         if (state.offline) {
-            val noun = if (state.pending == 1) "answer" else "answers"
+            val noun = if (state.pending == 1) "change" else "changes"
             Hint(
-                "Offline. ${state.pending} $noun will sync later.",
+                if (state.pending == 0) "Offline. Showing saved lessons and reviews."
+                else "Offline. ${state.pending} $noun will sync later.",
                 Modifier.fillMaxWidth().testTag("recall-offline").background(Mono.NeedsYou.copy(alpha = 0.08f))
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 Mono.NeedsYou,
                 Type.Caption,
             )
         }
-        RecallRefresh(model, state.refreshing, Modifier.weight(1f).testTag("recall-content")) {
-            Crossfade(state.queue?.items?.firstOrNull(), animationSpec = tween(150), label = "card") { item ->
-                if (item == null) {
-                    RecallEmpty(state.queue, state.refreshing)
-                } else {
-                    RecallCard(item, openLink, enabled = !busy) { result ->
-                        if (!model.pairingBusy.value && model.recall.value.queue?.items?.firstOrNull() == item) {
-                            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            model.answerRecall(item, result)
+        if (hasToday) {
+            LearnSwitch(todayMode) { tab = if (it) "today" else "review" }
+        }
+        if (todayMode) {
+            RecallRefresh(model, state.refreshing, Modifier.weight(1f).testTag("recall-content")) {
+                TodayList(state.today) { opened = it }
+            }
+        } else {
+            RecallRefresh(model, state.refreshing, Modifier.weight(1f).testTag("recall-content")) {
+                Crossfade(state.queue?.items?.firstOrNull(), animationSpec = tween(150), label = "card") { item ->
+                    if (item == null) {
+                        RecallEmpty(state.queue, state.refreshing)
+                    } else {
+                        RecallCard(item, openLink, enabled = !busy) { result ->
+                            if (!model.pairingBusy.value && model.recall.value.queue?.items?.firstOrNull() == item) {
+                                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                model.answerRecall(item, result)
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+    opened?.let { item ->
+        LessonSheet(model, item) { opened = null }
+    }
+}
+
+/** The compact Today / Review switch above the cards. */
+@Composable
+private fun LearnSwitch(today: Boolean, pick: (Boolean) -> Unit)
+{
+    Row(
+        Modifier.padding(horizontal = 20.dp).padding(top = 2.dp, bottom = 6.dp)
+            .background(Mono.Surface, CircleShape).padding(3.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        LearnTab("Today", "lesson-today", today) { pick(true) }
+        LearnTab("Review", "lesson-review", !today) { pick(false) }
+    }
+}
+
+@Composable
+private fun LearnTab(label: String, tag: String, active: Boolean, pick: () -> Unit)
+{
+    Box(
+        Modifier.testTag(tag).tap(role = Role.Tab, onClick = pick)
+            .semantics { selected = active }
+            .background(if (active) Mono.Selected else Color.Transparent, CircleShape)
+            .heightIn(min = 42.dp).padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (active) Mono.Text else Mono.TextMuted, style = Type.Subheadline.semibold)
+    }
+}
+
+/** Today's steps in the order the deck gives them. */
+@Composable
+private fun TodayList(today: List<LessonItem>, open: (LessonItem) -> Unit)
+{
+    val done = today.count { it.step.done }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "today-count") {
+            TodayCount(done, today.size)
+        }
+        items(today, key = { "${it.pack}/${it.step.id}" }) { item ->
+            TodayRow(item) { open(item) }
+        }
+    }
+}
+
+@Composable
+private fun TodayCount(done: Int, total: Int)
+{
+    Column(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$done of $total done",
+                Modifier.weight(1f).testTag("lesson-today-count"),
+                color = Mono.TextMuted,
+                style = Type.Footnote.medium,
+            )
+            if (total > 0 && done == total) {
+                Text("All done", color = Mono.Success, style = Type.Footnote.semibold)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(4.dp).background(Mono.Fill, RoundedCornerShape(2.dp))) {
+            if (done > 0 && total > 0) {
+                Box(
+                    Modifier.fillMaxWidth(done.toFloat() / total).height(4.dp)
+                        .background(Mono.Success, RoundedCornerShape(2.dp)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayRow(item: LessonItem, open: () -> Unit)
+{
+    val step = item.step
+    val minutes = lessonMinutes(step.minutes)
+    Row(
+        Modifier.fillMaxWidth().testTag("lesson-step-${step.id}")
+            .tap(label = "Open lesson", onClick = open)
+            .semantics { stateDescription = if (step.done) "Done" else "Not done" }
+            .background(Mono.Surface, Mono.RowShape)
+            .heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    item.course,
+                    Modifier.weight(1f, fill = false),
+                    color = Mono.TextMuted,
+                    style = Type.Footnote.medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (minutes != null) {
+                    Text("·", Modifier.clearAndSetSemantics {}, color = Mono.TextFaint, style = Type.Footnote)
+                    Text(minutes, color = Mono.TextMuted, style = Type.Footnote)
+                }
+            }
+            Text(
+                step.title,
+                color = if (step.done) Mono.TextMuted else Mono.Text,
+                style = Type.Headline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier.size(28.dp).background(
+                if (step.done) Mono.Success.copy(alpha = 0.16f) else Mono.Fill,
+                CircleShape,
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (step.done) {
+                Text("✓", color = Mono.Success, style = Type.Subheadline.semibold)
+            } else {
+                Box(Modifier.size(7.dp).background(Mono.TextFaint, CircleShape))
             }
         }
     }
@@ -139,7 +291,7 @@ private fun RecallRefresh(model: PhoneModel, refreshing: Boolean, modifier: Modi
 
 /** Opens a course link in the browser, or says why not. */
 @Composable
-private fun linkOpener(model: PhoneModel): (String) -> Unit
+internal fun linkOpener(model: PhoneModel): (String) -> Unit
 {
     val handler = LocalUriHandler.current
     return { url ->
@@ -255,7 +407,7 @@ private fun RecallCard(item: ReviewItem, openLink: (String) -> Unit, enabled: Bo
 }
 
 @Composable
-private fun RecallButton(
+internal fun RecallButton(
     title: String,
     modifier: Modifier,
     main: Boolean = true,
@@ -280,7 +432,7 @@ private fun RecallButton(
 }
 
 @Composable
-private fun LinkRow(link: DeckLink, openLink: (String) -> Unit, modifier: Modifier = Modifier)
+internal fun LinkRow(link: DeckLink, openLink: (String) -> Unit, modifier: Modifier = Modifier)
 {
     val title = remember(link) { link.title }
     Row(
@@ -300,20 +452,24 @@ fun CoursesScreen(ui: PhoneUi)
 {
     val state by ui.model.recall.collectAsState()
     val openLink = linkOpener(ui.model)
+    var opened by remember { mutableStateOf<LessonItem?>(null) }
     Column(Modifier.fillMaxSize().background(Mono.Background).navigationBarsPadding()) {
         PageBar("Courses", ui::back)
         RecallRefresh(ui.model, state.refreshing, Modifier.weight(1f)) {
             if (state.courses.isEmpty()) {
                 RecallEmpty(null, state.refreshing)
             } else {
-                CourseList(state.courses, openLink)
+                CourseList(state.courses, openLink) { opened = it }
             }
         }
+    }
+    opened?.let { item ->
+        LessonSheet(ui.model, item) { opened = null }
     }
 }
 
 @Composable
-private fun CourseList(courses: List<CourseOutline>, openLink: (String) -> Unit)
+private fun CourseList(courses: List<CourseOutline>, openLink: (String) -> Unit, openLesson: (LessonItem) -> Unit)
 {
     var expanded by rememberSaveable(
         courses.map { it.slug },
@@ -346,24 +502,40 @@ private fun CourseList(courses: List<CourseOutline>, openLink: (String) -> Unit)
                     Text(unit.title, Modifier.padding(top = 20.dp, bottom = 4.dp), color = Mono.TextMuted,
                         style = Type.Caption.medium)
                 }
-                items(unit.steps) { CourseStep(course.slug, it, openLink) }
+                items(unit.steps) { step ->
+                    CourseStep(course.slug, course.title, step, openLink) { openLesson(it) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CourseStep(slug: String, step: StepOutline, openLink: (String) -> Unit)
+private fun CourseStep(
+    slug: String,
+    course: String,
+    step: StepOutline,
+    openLink: (String) -> Unit,
+    openLesson: (LessonItem) -> Unit,
+)
 {
     val (symbol: String, color: Color, spoken: String) = when {
         step.done -> Triple("✓", Mono.TextMuted, "Done")
         step.current -> Triple("→", Mono.Accent, "Current step")
         else -> Triple("○", Mono.Text, "Not started")
     }
-    Column(Modifier.fillMaxWidth().testTag("recall-step-$slug-${step.id}")) {
-        Row(Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) { stateDescription = spoken }) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().testTag("recall-step-$slug-${step.id}")
+                .tap(label = "Open lesson") { openLesson(LessonItem(slug, course, step)) }
+                .semantics(mergeDescendants = true) { stateDescription = spoken }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(symbol, Modifier.width(24.dp).clearAndSetSemantics {}, color = color)
-            Text(step.title, color = color)
+            Text(step.title, Modifier.weight(1f), color = color)
+            MonoIcon(R.drawable.ic_forward, 14.dp, tint = Mono.TextFaint)
         }
         for (link in step.links) {
             LinkRow(link, openLink, Modifier.padding(start = 24.dp))

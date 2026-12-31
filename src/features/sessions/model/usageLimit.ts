@@ -159,7 +159,7 @@ export function mobileUsageLimit(
         ? "Limit has reset"
         : "Reset time unknown",
     limitation: supported
-      ? "Automatic continuation requires Clupiler running with this session loaded. This preference is kept only until the session closes or the app restarts."
+      ? "Clupiler must be running to resume automatically. Your choice is saved across restarts."
       : session.worktreeRemoved
         ? "This session’s working copy was removed. Open it on desktop to recover."
         : "Continue this session on its remote desktop. Mobile usage-limit recovery is unavailable for this session.",
