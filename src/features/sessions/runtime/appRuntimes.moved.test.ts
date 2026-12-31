@@ -12,7 +12,8 @@ import {
   saveRuntimeState,
   type AppTurnHooks,
 } from "./appRuntimes";
-import type { PortTurnResult, RuntimeSnapshot, TurnSink } from "./runtimeTypes";
+import { STOP_KILL_AFTER_MS } from "./runtimeTypes";
+import type { PortTurnResult, RuntimeSnapshot, SteerGuard, TurnSink } from "./runtimeTypes";
 
 const message = (id: string, text = id): QueuedMessage => ({ id, text, attachments: [] });
 
@@ -280,5 +281,122 @@ describe("retireRuntime", () => {
     await retired;
     await flush();
     expect(events.length).toBe(before);
+  });
+});
+
+describe("a retired runtime", () => {
+  it("kills only the agent it was made for when its stop falls back to a kill", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = codexSession();
+      const cancel = vi.fn(async () => undefined);
+      const kill = vi.fn(async () => undefined);
+      const old = hooks({ cancelTurn: cancel, killTurn: kill });
+      const runtime = ensureRuntime(session, () => old.value);
+      runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+      await vi.advanceTimersByTimeAsync(0);
+      old.turns[0].sink.accepted();
+      // The stop itself is still the chat's own.
+      runtime.dispatch({ type: "stop" });
+      expect(cancel).toHaveBeenLastCalledWith(session.id, undefined, undefined);
+      void retireRuntime(session.id);
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS);
+      expect(kill).toHaveBeenCalledOnce();
+      expect(kill).toHaveBeenLastCalledWith(session.id, "codex");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is down only once the kill its stop fell back to has landed", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = codexSession();
+      let landed = () => {};
+      const old = hooks({
+        killTurn: () =>
+          new Promise<void>((resolve) => {
+            landed = resolve;
+          }),
+      });
+      const runtime = ensureRuntime(session, () => old.value);
+      runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+      await vi.advanceTimersByTimeAsync(0);
+      old.turns[0].sink.accepted();
+      runtime.dispatch({ type: "stop" });
+      let down = false;
+      void retireRuntime(session.id).then(() => {
+        down = true;
+      });
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS);
+      // The turn has settled, the child may still be writing.
+      expect(runtime.snapshot().phase).toBe("idle");
+      expect(down).toBe(false);
+      landed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(down).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never starts a message it still holds once its turn is down", async () => {
+    const session = codexSession();
+    const old = hooks();
+    const runtime = ensureRuntime(session, () => old.value);
+    runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+    await flush();
+    old.turns[0].sink.accepted();
+    runtime.dispatch({ type: "stop" });
+    // Sent while the stop lands: it waits with no hold of its own.
+    runtime.dispatch({ type: "send", message: message("m2"), mode: "queue" });
+    const retired = retireRuntime(session.id);
+    old.turns[0].finish({ status: "interrupted" });
+    await retired;
+    await flush();
+    expect(old.turns.map((turn) => turn.request.id)).toEqual(["m1"]);
+  });
+
+  it("does not show a follow-up the old agent took after the chat left", async () => {
+    const session = codexSession();
+    let guard: SteerGuard | undefined;
+    let taken = () => {};
+    const old = hooks({
+      steerTurn: (_id, _message, g) =>
+        new Promise<void>((resolve) => {
+          guard = g;
+          taken = resolve;
+        }),
+    });
+    const runtime = ensureRuntime(session, () => old.value);
+    runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+    await flush();
+    old.turns[0].sink.accepted();
+    runtime.dispatch({ type: "send", message: message("follow-up"), mode: "steer" });
+    await flush();
+    expect(guard?.waiting()).toBe(true);
+    void retireRuntime(session.id);
+    // The chat took the row for the new agent: the old one's answer shows nothing.
+    expect(guard?.waiting()).toBe(false);
+    expect(guard?.beginDelivery()).toBe(false);
+    taken();
+    old.turns[0].finish({ status: "interrupted" });
+    await flush();
+  });
+
+  it("refuses a follow-up sent to it after the chat left", async () => {
+    const session = codexSession();
+    const steer = vi.fn(async () => undefined);
+    const old = hooks({ steerTurn: steer });
+    const runtime = ensureRuntime(session, () => old.value);
+    runtime.dispatch({ type: "send", message: message("m1"), mode: "queue" });
+    await flush();
+    old.turns[0].sink.accepted();
+    void retireRuntime(session.id);
+    runtime.dispatch({ type: "send", message: message("late"), mode: "steer" });
+    await flush();
+    expect(steer).not.toHaveBeenCalled();
+    old.turns[0].finish({ status: "interrupted" });
+    await flush();
   });
 });
