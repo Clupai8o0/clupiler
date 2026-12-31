@@ -37,6 +37,9 @@ const PRO_PRICE: Price = Price {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Call {
+    /// The request itself: a forked chat's log starts with a copy of its
+    /// parent's lines, and a copy must not count again.
+    id: String,
     time_ms: i64,
     cost: f64,
 }
@@ -323,6 +326,7 @@ fn parse_billed_line(line: &str, seen: &mut HashSet<(String, String)>, calls: &m
     } else {
         (field("turn"), field("step"))
     };
+    let id = format!("{}/{}", key.0, key.1);
     if !seen.insert(key) {
         return;
     }
@@ -340,6 +344,7 @@ fn parse_billed_line(line: &str, seen: &mut HashSet<(String, String)>, calls: &m
     let hit = token_count(usage.get("cacheReadTokens"));
     let out = token_count(usage.get("outputTokens"));
     calls.push(Call {
+        id: format!("{time_ms}/{id}/{miss}/{hit}/{out}"),
         time_ms,
         cost: call_cost(&model, miss, hit, out, time_ms),
     });
@@ -478,6 +483,7 @@ fn collect_calls(dir: &Path, cutoff: i64, cache: &mut FileCache) -> Option<Vec<C
         return None;
     }
     let mut calls = Vec::new();
+    let mut counted = HashSet::new();
     let projects = std::fs::read_dir(dir).ok()?;
     for project in projects.flatten() {
         let project_path = project.path();
@@ -505,7 +511,11 @@ fn collect_calls(dir: &Path, cutoff: i64, cache: &mut FileCache) -> Option<Vec<C
             if mtime_ms < cutoff {
                 continue;
             }
-            calls.extend(cache.calls_for(&file, &metadata));
+            for call in cache.calls_for(&file, &metadata) {
+                if counted.insert(call.id.clone()) {
+                    calls.push(call);
+                }
+            }
         }
     }
     Some(calls)
@@ -632,6 +642,27 @@ mod tests {
     }
 
     #[test]
+    fn a_forked_chat_does_not_count_its_parents_calls_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let peak = utc_ms(2026, Month::January, 5, 2, 0);
+        let parent = call_line(1, 1, "deepseek-flash", 1_000_000, peak);
+        let own = call_line(2, 1, "deepseek-flash", 1_000_000, peak + 5);
+        // Same turn and step as the parent's, but a request of its own.
+        let other = call_line(1, 1, "deepseek-flash", 1_000_000, peak + 9);
+        for (name, lines) in [
+            ("parent", vec![parent.clone()]),
+            ("fork", vec![parent, own]),
+            ("other", vec![other]),
+        ] {
+            let session = dir.path().join("project").join(name);
+            std::fs::create_dir_all(&session).unwrap();
+            write_zstd(&session.join("session.v3.jsonl.zstd"), &lines);
+        }
+        let calls = collect_calls(dir.path(), 0, &mut FileCache::default()).unwrap();
+        assert_eq!(calls.len(), 3);
+    }
+
+    #[test]
     fn counts_each_compaction_summary_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.v3.jsonl.zstd");
@@ -666,18 +697,22 @@ mod tests {
     fn sums_calls_by_window() {
         let calls = vec![
             Call {
+                id: "500".into(),
                 time_ms: 500,
                 cost: 1.0,
             },
             Call {
+                id: "1500".into(),
                 time_ms: 1500,
                 cost: 2.0,
             },
             Call {
+                id: "2500".into(),
                 time_ms: 2500,
                 cost: 4.0,
             },
             Call {
+                id: "3500".into(),
                 time_ms: 3500,
                 cost: 8.0,
             },
@@ -747,6 +782,7 @@ mod tests {
         let first = cache.calls_for(&path, &metadata);
         assert_eq!(first.len(), 1);
         let sentinel = Call {
+            id: "123".into(),
             time_ms: 123,
             cost: 4.5,
         };
