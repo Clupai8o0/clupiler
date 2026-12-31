@@ -6,7 +6,7 @@
  * for these sessions.
  */
 import { report } from "../../../platform/errors/report";
-import { stopAndWaitForChildExit } from "../../../integrations/harness/core/child";
+import { stopAndWaitForSessionExit } from "../../../integrations/harness/core/child";
 import {
   canSteerHarness,
   getHarness,
@@ -432,7 +432,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
         : {}),
       steer: (message, guard) => hooks().steerTurn(sessionId, message, guard),
       cancel,
-      kill: () => stopAndWaitForChildExit(sessionId, kill),
+      kill: () => stopAndWaitForSessionExit(sessionId, kill),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
       ...(watch

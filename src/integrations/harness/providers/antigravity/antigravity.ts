@@ -52,9 +52,10 @@ type Live = {
   configOptions: SessionConfigOption[];
   muteUpdates: boolean;
   cancelled: boolean;
-  /** The process exited while a prompt was in flight, before any user intent:
-   *  the turn fails with "exited" instead of settling quietly as cancelled. */
-  exitedMidPrompt: boolean;
+  /** The process exited while a turn was running (set-up or prompt), before
+   *  any user intent: the turn fails with "exited" instead of settling quietly
+   *  as cancelled. */
+  exitedMidTurn: boolean;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
   stale: boolean;
   runtimeMode: RuntimeMode;
@@ -177,18 +178,24 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
       // in-flight state-changing request whose server-side effect is
       // unknowable — mark the transport stale so the next send recycles.
       live.turnActive = true;
+      // A process that died under this turn is a failure, never a quiet end:
+      // the message was not delivered.
+      const ended = () => {
+        if (live.exitedMidTurn) throw new Error("Antigravity exited");
+        return live.cancelled || cancelled();
+      };
       try {
         await applyModelSelection(live, input);
-        if (live.cancelled || cancelled()) return;
+        if (ended()) return;
         await applyRuntimeMode(
           live,
           input.runtimeMode,
           input.intent === "plan",
         );
-        if (live.cancelled || cancelled()) return;
+        if (ended()) return;
         await prompt(live, input);
       } catch (error) {
-        if (live.cancelled && !live.exitedMidPrompt) return;
+        if (live.cancelled && !live.exitedMidTurn) return;
         // A timed-out or failed turn leaves the process state unknowable. Keep
         // its provider session id, but recycle this generation's child so the
         // next turn resumes on a fresh transport. Skip if a newer live already
@@ -455,12 +462,13 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       }
       // Settle before closing so in-flight requests unwind as cancelled rather
       // than surfacing a transport error for a dead process. A process that
-      // died while a prompt was on the wire is still a failed turn unless the
-      // user already cancelled, stopped or forgot it.
+      // died under a running turn (set-up or prompt) is still a failed turn
+      // unless the user already cancelled, stopped or forgot it.
       if (live) {
-        const exitedMidPrompt = live.promptInFlight && !live.cancelled;
+        const exitedMidTurn =
+          (live.turnActive || live.promptInFlight) && !live.cancelled;
         settleLive(live);
-        live.exitedMidPrompt = exitedMidPrompt;
+        live.exitedMidTurn = exitedMidTurn;
       }
       acp.close(new Error("Antigravity exited"));
       // A generation retired by user intent settles quietly — no session.ended
@@ -573,7 +581,7 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       configOptions,
       muteUpdates: didLoad,
       cancelled: false,
-      exitedMidPrompt: false,
+      exitedMidTurn: false,
       stale: false,
       runtimeMode: input.runtimeMode,
       planning: input.intent === "plan",
@@ -729,7 +737,7 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     live.onEvent({ type: "message.completed" });
     live.onEvent({ type: "reasoning.completed" });
   } catch (error) {
-    if (live.cancelled && !live.exitedMidPrompt) return;
+    if (live.cancelled && !live.exitedMidTurn) return;
     const failure = antigravityError(error);
     live.onEvent({
       type: "session.error",

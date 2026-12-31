@@ -924,6 +924,28 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     expect(mock.sent.some((m) => m.method === "session/resume")).toBe(true);
   });
 
+  it.each(["session/set_config_option", "session/set_mode"] as const)(
+    "fails the turn when the process exits during %s, before the prompt",
+    async (stage) => {
+      mock.silent.add(stage);
+      const onAccepted = vi.fn();
+      const turn = provider.send({ ...input, onAccepted, modelSettings: { effort: "high" } });
+      const outcome = turn.then(() => "resolved", (e: Error) => e.message);
+      await vi.waitFor(() => expect(mock.sent.some((m) => m.method === stage)).toBe(true));
+      mock.exits.get(liveKey())!(1);
+      // The message was never delivered: not a finished turn, and not accepted.
+      await expect(outcome).resolves.toMatch(/exited/i);
+      expect(onAccepted).not.toHaveBeenCalled();
+      expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(false);
+      expect(events).toContainEqual({ type: "session.ended", code: 1 });
+      expect(events.some((e) => e.type === "message.completed")).toBe(false);
+      mock.silent.delete(stage);
+      mock.autoPrompt = true;
+      await provider.send({ ...input, text: "recover" });
+      expect(mock.spawn).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("ends quietly when the process exits after the user's cancel", async () => {
     const turn = provider.send(input);
     await waitPrompt();

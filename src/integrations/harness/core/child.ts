@@ -474,6 +474,53 @@ export async function stopAndWaitForChildExit(
   }
 }
 
+/** The same promise for a chat's Stop: an adapter may run its process under a
+ * key of its own per start (`<chat id>#<n>`, as Antigravity does), so the
+ * wait covers the chat's id and every such key. */
+export async function stopAndWaitForSessionExit(
+  sessionId: string,
+  stop: () => Promise<void>,
+): Promise<void> {
+  const prefix = `${sessionId}#`;
+  const mine = (key: string) => key === sessionId || key.startsWith(prefix);
+  const waiting = new Map<string, number>();
+  for (const [key, pid] of livePid) {
+    if (mine(key)) waiting.set(key, pid);
+  }
+  // A spawn still crossing the bridge has no pid to wait on.
+  const unconfirmed = [...ownedChildren].some((key) => mine(key) && !livePid.has(key));
+  if (waiting.size === 0) {
+    await stop();
+    if (unconfirmed) throw new Error("Child exit was not confirmed");
+    return;
+  }
+  let notify!: (exit: ExitPayload) => void;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exited = new Promise<void>((resolve, reject) => {
+    notify = (exit) => {
+      if (waiting.get(exit.sessionId) !== exit.pid) return;
+      if (exit.treeExited !== true) {
+        reject(new Error("Child exit was not confirmed"));
+        return;
+      }
+      waiting.delete(exit.sessionId);
+      if (waiting.size === 0) resolve();
+    };
+    exitWaiters.add(notify);
+    timer = setTimeout(
+      () => reject(new Error("Child exit was not confirmed")),
+      10_000,
+    );
+  });
+  try {
+    await Promise.all([stop(), exited]);
+  } finally {
+    clearTimeout(timer);
+    exitWaiters.delete(notify);
+  }
+  if (unconfirmed) throw new Error("Child exit was not confirmed");
+}
+
 export function killChild(sessionId: string): Promise<void> {
   livePid.delete(sessionId);
   pendingExit.delete(sessionId);

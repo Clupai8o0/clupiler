@@ -151,17 +151,60 @@ describe("withUsageLimitAccount", () => {
 });
 
 describe("usageLimitFromError, Antigravity's wording", () => {
+  const hour = 60 * 60 * 1000;
+
   // Read from the CLI at a real limit, 31 Dec 2026.
+  it("reads the CLI's quota error as a usage limit, with its reset time", () => {
+    expect(
+      usageLimitFromError(
+        "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 102h33m18s.",
+        1_000,
+      ),
+    ).toEqual({ resetsAt: 1_000 + 102 * hour + 33 * 60_000 + 18_000 });
+  });
+
+  it("reads the quota description as a usage limit, with its reset time", () => {
+    expect(
+      usageLimitFromError(
+        "You have hit your weekly limit, it refreshes in 4 days, 6 hours.",
+        1_000,
+      ),
+    ).toEqual({ resetsAt: 1_000 + (4 * 24 + 6) * hour });
+  });
+
+  // The other limit strings in the installed CLI.
   it.each([
-    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 102h33m18s.",
-    "You have hit your weekly limit, it refreshes in 4 days, 6 hours.",
-  ])("reads %s as a usage limit", (message) => {
+    "Third-party quota reached.",
+    "Model quota reached",
+    "Quota limit reached",
+    "You've hit your 5-hour limit.",
+    "You have hit your five-hour limit",
+  ])("reads %s as a usage limit with no reset time", (message) => {
     expect(usageLimitFromError(message)).toEqual({});
   });
 
-  it("does not read a plain rate limit or an unrelated error as a usage limit", () => {
-    expect(usageLimitFromError("Rate limit: too many requests, retry in 2s")).toBeUndefined();
-    expect(usageLimitFromError("Antigravity exited")).toBeUndefined();
-    expect(usageLimitFromError("The request reached the server but the model refused")).toBeUndefined();
+  it.each([
+    "Rate limit: too many requests, retry in 2s",
+    "Requests per minute quota reached, retry in 12s",
+    "Disk quota reached",
+    "Antigravity exited",
+    "The request reached the server but the model refused",
+  ])("does not read %s as a usage limit", (message) => {
+    expect(usageLimitFromError(message)).toBeUndefined();
+  });
+
+  it.each([
+    ["Usage limit reached. Resets in 3 months.", "a unit it does not know"],
+    ["Usage limit reached. Resets in 900h.", "further out than a billing month"],
+    ["Usage limit reached. Resets in 0s.", "no time at all"],
+    ["Usage limit reached. Try again later.", "no reset in the text"],
+  ])("keeps the limit but no reset time for %s (%s)", (message) => {
+    expect(usageLimitFromError(message, 1_000)).toEqual({});
+  });
+
+  it("reads minutes and seconds written out", () => {
+    expect(
+      usageLimitFromError("Weekly limit reached, resets in 2 hrs and 5 mins", 0),
+    ).toEqual({ resetsAt: 2 * hour + 5 * 60_000 });
   });
 });

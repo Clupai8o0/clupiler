@@ -1,13 +1,46 @@
 import { formatResetDuration } from "../../providers/model/rateLimits";
 import type { Session, UsageLimit } from "./session";
 
-/** A fallback for adapters that report exhausted accounts as plain errors. */
-export function usageLimitFromError(message: string): UsageLimit | undefined {
-  return /(?:usage|spending|monthly|weekly|daily) limit (?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted|reached)|insufficient[_ ](?:quota|credits)|hit your (?:(?:usage|weekly|daily|monthly|five[- ]hour) )?limit|credit balance is too low/i.test(
-    message,
-  )
-    ? {}
-    : undefined;
+/** Anything further out than a billing month is treated as an unknown reset time. */
+export const MAX_USAGE_LIMIT_RESET_MS = 31 * 24 * 60 * 60 * 1000;
+
+// "quota reached" alone is not a usage limit ("Requests per minute quota
+// reached", "Disk quota reached"), so only the account's own quotas are named.
+const USAGE_LIMIT_ERROR =
+  /(?:usage|spending|monthly|weekly|daily) limit (?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted)|(?:individual|third-party|model|plan|account|weekly|daily|monthly) quota reached|quota limit reached|insufficient[_ ](?:quota|credits)|hit your (?:(?:usage|weekly|daily|monthly|(?:five|5)[- ]hour) )?limit|credit balance is too low/i;
+
+const RESET_UNIT_MS: Record<string, number> = {
+  d: 24 * 60 * 60 * 1000,
+  h: 60 * 60 * 1000,
+  m: 60 * 1000,
+  s: 1000,
+};
+
+/** "Resets in 102h33m18s" or "refreshes in 4 days, 6 hours", as milliseconds. */
+function resetDelayFromError(message: string): number | undefined {
+  const lead = /\b(?:resets?|refresh(?:es)?) in\s+/i.exec(message);
+  if (!lead) return undefined;
+  const part =
+    /(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[,\s]*(?:and\s+)?/iy;
+  part.lastIndex = lead.index + lead[0].length;
+  let total = 0;
+  for (let match = part.exec(message); match; match = part.exec(message)) {
+    total += Number(match[1]) * RESET_UNIT_MS[match[2][0].toLowerCase()];
+  }
+  return total > 0 && total <= MAX_USAGE_LIMIT_RESET_MS ? total : undefined;
+}
+
+/**
+ * A fallback for adapters that report exhausted accounts as plain errors. The
+ * reset time is kept when the error names one.
+ */
+export function usageLimitFromError(
+  message: string,
+  now = Date.now(),
+): UsageLimit | undefined {
+  if (!USAGE_LIMIT_ERROR.test(message)) return undefined;
+  const delay = resetDelayFromError(message);
+  return delay === undefined ? {} : { resetsAt: now + delay };
 }
 
 /** Release the stopped outbox only when the user chooses to recover. */
@@ -55,9 +88,6 @@ export function withUsageLimitAccount(
 
 /** Providers can still refuse right at the reset; give them a moment. */
 export const USAGE_LIMIT_RESUME_GRACE_MS = 30_000;
-
-/** Anything further out than a billing month is treated as an unknown reset time. */
-export const MAX_USAGE_LIMIT_RESET_MS = 31 * 24 * 60 * 60 * 1000;
 
 /** "3:16 AM · in 4h 42m" today, "Sep 26, 3:16 AM · in 1d 4h" later; null when implausible. */
 export function formatUsageLimitReset(

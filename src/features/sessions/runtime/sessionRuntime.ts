@@ -580,6 +580,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     ) {
       // Adapters that report exhausted accounts as plain errors (Cursor).
       turn.limited = true;
+      turn.resetsAt = usageLimitFromError(event.message)?.resetsAt;
     } else if (
       event.type === "approval.requested" ||
       event.type === "question.asked"

@@ -199,6 +199,67 @@ describe("child bridge", () => {
     release();
   });
 
+  it("waits for a chat's process that runs under the adapter's own key", async () => {
+    installResolvedListeners();
+    const child = await loadChild();
+    const release = await child.acquireHarnessBridge();
+    mocks.invoke.mockResolvedValue(42);
+    // Antigravity runs each start under `<chat id>#<n>`; a neighbour chat's id only shares a prefix.
+    await child.spawnChild("chat#0", "fake", [], "/repo");
+    await child.spawnChild("chat2#0", "fake", [], "/repo");
+    let settled = false;
+    const stopped = child
+      .stopAndWaitForSessionExit("chat", () => child.killChild("chat#0"))
+      .then(() => {
+        settled = true;
+      });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(mocks.invoke).toHaveBeenCalledWith("harness_kill", { sessionId: "chat#0" });
+    expect(settled).toBe(false);
+    mocks.handlers.get("harness-exit")?.({
+      payload: { sessionId: "chat2#0", pid: 42, code: null, treeExited: true } as never,
+    });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(settled).toBe(false);
+    mocks.handlers.get("harness-exit")?.({
+      payload: { sessionId: "chat#0", pid: 42, code: null, treeExited: true } as never,
+    });
+    await stopped;
+    expect(settled).toBe(true);
+    release();
+  });
+
+  it("does not confirm a chat's stop while a start under the adapter's key is still spawning", async () => {
+    const child = await loadChild();
+    const spawned = deferred<number>();
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "harness_spawn" ? spawned.promise : Promise.resolve(undefined),
+    );
+    const starting = child.spawnChild("chat#3", "fake", [], "/repo");
+    await expect(
+      child.stopAndWaitForSessionExit("chat", () => child.killChild("chat#3")),
+    ).rejects.toThrow("Child exit was not confirmed");
+    spawned.reject(new Error("cancelled"));
+    await expect(starting).rejects.toThrow("cancelled");
+  });
+
+  it("keeps a bare chat id working as before", async () => {
+    installResolvedListeners();
+    const child = await loadChild();
+    const release = await child.acquireHarnessBridge();
+    mocks.invoke.mockResolvedValue(42);
+    await child.spawnChild("probe", "fake", [], "/repo");
+    const stopped = child.stopAndWaitForSessionExit("probe", () => child.killChild("probe"));
+    mocks.handlers.get("harness-exit")?.({
+      payload: { sessionId: "probe", pid: 42, code: null, treeExited: true } as never,
+    });
+    await expect(stopped).resolves.toBeUndefined();
+    await expect(
+      child.stopAndWaitForSessionExit("probe", async () => undefined),
+    ).resolves.toBeUndefined();
+    release();
+  });
+
   it("rejects a stop when the bridge never receives the child's exit", async () => {
     vi.useFakeTimers();
     const child = await loadChild();

@@ -135,13 +135,19 @@ describe("Antigravity runtime glue", () => {
       const runtime = ensureRuntime(agySession(), () => value);
       runtime.dispatch({ type: "send", message: message("limit") });
       turns[0].sink.accepted();
-      turns[0].sink.event({ type: "session.error", message: "Usage limit reached" });
-      turns[0].finish({ status: "failed", error: "Usage limit reached" });
+      // The CLI's own words at a real limit, 31 Dec 2026.
+      const quota =
+        "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 102h33m18s.";
+      const before = Date.now();
+      turns[0].sink.event({ type: "session.error", message: quota });
+      turns[0].finish({ status: "failed", error: quota });
       await vi.waitFor(() => expect(runtime.snapshot().phase).toBe("failed"));
-      expect(runtime.snapshot().failure).toMatchObject({
-        kind: "limit",
-        message: "Antigravity hit its usage limit.",
-      });
+      const failure = runtime.snapshot().failure;
+      expect(failure).toMatchObject({ kind: "limit", detail: quota });
+      expect(failure?.message).toMatch(/^Antigravity hit its usage limit\. It resets /);
+      const wait = (102 * 60 + 33) * 60_000 + 18_000;
+      expect(failure?.resetsAt).toBeGreaterThanOrEqual(before + wait);
+      expect(failure?.resetsAt).toBeLessThanOrEqual(Date.now() + wait);
       expect(runtimeNotice(runtime.snapshot())?.text).toContain("Antigravity");
     }
   });
