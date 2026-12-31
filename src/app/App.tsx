@@ -839,9 +839,11 @@ import {
   loadRuntimeState,
   owningRuntime,
   projectRuntime,
+  retireRuntime,
   retryOptions,
   runtimeFor,
   runtimeIdle,
+  runtimeOutgoing,
   monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
@@ -1401,10 +1403,12 @@ function lastAssistantTextInTurn(session: Session): string {
 }
 
 /** Whether the chat's turns run on its SessionRuntime now: a local chat, a
- * Mono included, that is not mid-switch to another provider or account. */
+ * Mono included. A runtime made for the agent or account the chat has moved
+ * away from is not the chat's: the next send makes the new agent's. A turn
+ * that is preparing its handoff keeps its runtime through being busy. */
 function runtimeEligible(session: Session): boolean {
   return (
-    !pendingComposerSwitch(session) &&
+    !runtimeOutgoing(session) &&
     !isPreparingHandoff(session) &&
     usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
   );
@@ -8870,6 +8874,11 @@ function Workspace({
   /** What the turn pipeline answered for a send the runtime started at once. */
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
+  // The stop of a runtime a chat left with its turn still running, by chat,
+  // until that turn is down: the new agent's first turn waits for it.
+  const outgoingStops = useRef(new Map<string, Promise<void>>());
+  // Set below, beside the code that releases a moved chat's runtime.
+  const leaveOutgoingRuntime = useRef<(session: Session) => Session>((session) => session);
 
   const takeRewindNoteRef = useRef<
     (
@@ -9053,9 +9062,17 @@ function Workspace({
         !!current.busy &&
         !options?.queuedMessageId &&
         !!chatRuntime(sessionId, current);
+      // Any other message sent after a switch of agent or account: the
+      // runtime the chat is leaving goes first. It stops its own turn out of
+      // sight and the chat takes what it left, so the new agent's runtime
+      // starts this turn and owns the chat from here. That turn waits for
+      // the stop before it asks the old agent for its recap.
+      if (!options?.runtimeTurn && !monoWaitsForSwitch && runtimeOutgoing(current)) {
+        current = leaveOutgoingRuntime.current(current);
+      }
       if (
         !options?.runtimeTurn &&
-        (!pendingComposerSwitch(current) || monoWaitsForSwitch) &&
+        (!runtimeOutgoing(current) || monoWaitsForSwitch) &&
         usesSessionRuntime(current, !!remoteProjectFor(current.cwd)) &&
         !directTurnRunning(current)
       ) {
@@ -9586,8 +9603,12 @@ function Workspace({
       // A runtime-owned turn stops through its runtime, which kills a child
       // that has not ended in time; the handoff waits for that. Stopping
       // starts a new turn generation, so it goes before this turn takes one.
-      let outgoingStopped: Promise<void> | undefined;
-      if (pendingSwitch && current.busy) {
+      // A turn its runtime started is busy by its own start: the runtime the
+      // chat left was already stopped by the send, and its stop is waited for.
+      let outgoingStopped: Promise<void> | undefined = options?.runtimeTurn
+        ? outgoingStops.current.get(sessionId)
+        : undefined;
+      if (pendingSwitch && current.busy && !options?.runtimeTurn) {
         const outgoing = chatRuntime(sessionId, current);
         if (outgoing) {
           outgoing.dispatch({ type: "stop" });
@@ -10076,10 +10097,14 @@ function Workspace({
               text: handoffCard.brief,
             }
           : queuedHandoff;
+        // Stop pressed while the handoff was being prepared: the turn is over
+        // now, so its runtime need not wait out the stop to kill anything.
+        const stoppedInHandoff = () =>
+          options?.onSettled?.({ status: "cancelled", text: "" });
         if (pendingSwitch) {
           if (outgoingStopped) {
             await outgoingStopped;
-            if (turnGen.current.get(sessionId) !== gen) return;
+            if (turnGen.current.get(sessionId) !== gen) return stoppedInHandoff();
           }
           let agentText = "";
           if (
@@ -10101,11 +10126,11 @@ function Workspace({
               agentText = "";
             }
           }
-          if (turnGen.current.get(sessionId) !== gen) return;
+          if (turnGen.current.get(sessionId) !== gen) return stoppedInHandoff();
           const latest = sessionsRef.current.find((s) => s.id === sessionId);
           const brief = chooseHandoffBrief(agentText, latest ?? current, text);
           await forgetHarnessSession(pendingSwitch.from, sessionId);
-          if (turnGen.current.get(sessionId) !== gen) return;
+          if (turnGen.current.get(sessionId) !== gen) return stoppedInHandoff();
           wrap = { from: pendingSwitch.from, to: current.harness, text: brief };
         }
 
@@ -15017,6 +15042,44 @@ function Workspace({
   // once that runtime's own turn is over (`takeOverMovedQueue`), and the
   // runtime goes: Stop, answers and the queue belong to the new provider.
   const releasedRuntimes = useRef(new WeakSet<object>());
+  /** What a chat is without the runtime it moved away from, read from that
+   * runtime once: the turn it showed is over (`outgoing`; left out, a switch
+   * away from this runtime's provider says so), and what the runtime left is
+   * the chat's own queue. */
+  const takeFromMoved = (
+    runtime: NonNullable<ReturnType<typeof runtimeFor>>,
+    sessionId: string,
+    outgoing?: boolean,
+  ): ((current: Session) => Session) => {
+    // The chat takes the queue without its holds. A steer that may already
+    // have arrived, or was refused, must not go by itself: the user decides.
+    const snapshot = runtime.snapshot();
+    if (
+      snapshot.steeringIds.length ||
+      snapshot.holds.some((h) => h.key === KEPT_QUIT_HOLD || h.key.startsWith("refused:"))
+    ) {
+      moveHolds.current.delete(sessionId);
+    }
+    const left = runtime.unsent();
+    const goOn = isMonoSession(sessionId) && monoQueueGoesOn(snapshot);
+    return (current) => {
+      // Only a switch away from this runtime's provider still shows its turn;
+      // a later switch away from the provider the chat moved to does not.
+      const pending = pendingComposerSwitch(current);
+      const taken = takeOverMovedQueue(
+        current,
+        left,
+        outgoing ?? (!!pending && usesSessionRuntime({ harness: pending.from }, false)),
+        goOn,
+      );
+      // The agent the Mono had already picked answers the old agent's limit:
+      // what waited goes on there. A switch of account alone keeps the limit,
+      // which its Continue needs.
+      return goOn && left.length && pending && pending.from !== current.harness
+        ? leaveLimitForPickedAgent(taken)
+        : taken;
+    };
+  };
   const releaseMovedRuntime = useCallback((sessionId: string) => {
     const runtime = runtimeFor(sessionId);
     const current = sessionsRef.current.find((s) => s.id === sessionId);
@@ -15028,33 +15091,7 @@ function Workspace({
     )
       return;
     releasedRuntimes.current.add(runtime);
-    // The chat takes the queue without its holds. A steer that may already
-    // have arrived, or was refused, must not go by itself: the user decides.
-    const { steeringIds, holds } = runtime.snapshot();
-    if (
-      steeringIds.length ||
-      holds.some((h) => h.key === KEPT_QUIT_HOLD || h.key.startsWith("refused:"))
-    ) {
-      moveHolds.current.delete(sessionId);
-    }
-    const left = runtime.unsent();
-    // Only a switch away from this runtime's provider still shows its turn;
-    // a later switch away from the provider the chat moved to does not.
-    const pending = pendingComposerSwitch(current);
-    const goOn = isMonoSession(sessionId) && monoQueueGoesOn(runtime.snapshot());
-    const taken = takeOverMovedQueue(
-      current,
-      left,
-      !!pending && usesSessionRuntime({ harness: pending.from }, false),
-      goOn,
-    );
-    // The agent the Mono had already picked answers the old agent's limit:
-    // what waited goes on there. A switch of account alone keeps the limit,
-    // which its Continue needs.
-    const updated =
-      goOn && left.length && pending && pending.from !== current.harness
-        ? leaveLimitForPickedAgent(taken)
-        : taken;
+    const updated = takeFromMoved(runtime, sessionId)(current);
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.
     queueMicrotask(() => {
@@ -15068,6 +15105,34 @@ function Workspace({
     sessionsRef.current = next;
     setSessions(next);
   }, []);
+  // A send after a switch does the same at once, whatever the old runtime is
+  // doing: a turn it still runs is stopped as Stop would stop it, and ends
+  // out of sight. Answers the chat as it is to be sent from (`session` may
+  // carry a plan's build target the stored chat does not have yet).
+  leaveOutgoingRuntime.current = (session) => {
+    const sessionId = session.id;
+    const runtime = runtimeFor(sessionId);
+    if (!runtime) return session;
+    const stopping = runtime.dispatch({ type: "stop" }).accepted;
+    let next = session;
+    if (!releasedRuntimes.current.has(runtime)) {
+      releasedRuntimes.current.add(runtime);
+      const take = takeFromMoved(runtime, sessionId, true);
+      updateSessionState(sessionsRef, setSessions, (prev) =>
+        prev.map((s) => (s.id === sessionId ? take(s) : s)),
+      );
+      next = take(session);
+    }
+    const stopped = retireRuntime(sessionId);
+    if (stopping) {
+      outgoingStops.current.set(sessionId, stopped);
+      void stopped.then(() => {
+        if (outgoingStops.current.get(sessionId) === stopped)
+          outgoingStops.current.delete(sessionId);
+      });
+    }
+    return next;
+  };
   useEffect(() => {
     for (const session of sessions) releaseMovedRuntime(session.id);
   }, [sessions, releaseMovedRuntime]);
@@ -15270,8 +15335,27 @@ function Workspace({
       sessionsRef.current = next;
       setSessions(next);
     },
-    cancelTurn: (sessionId, killed) =>
-      cancelLocalTurn(sessionId, false, killed).then(() => undefined),
+    cancelTurn: (sessionId, killed) => {
+      // Stop while the handoff is being prepared: the agent the chat left is
+      // not asked again, so its session goes once its own turn is down.
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      const from =
+        session && isPreparingHandoff(session)
+          ? lastHandoffBlock(session.blocks)?.handoff?.from
+          : undefined;
+      const cancelled = cancelLocalTurn(sessionId, false, killed).then(() => undefined);
+      if (from) {
+        const gen = turnGen.current.get(sessionId);
+        void (outgoingStops.current.get(sessionId) ?? Promise.resolve())
+          .then(() =>
+            turnGen.current.get(sessionId) === gen
+              ? forgetHarnessSession(from, sessionId)
+              : undefined,
+          )
+          .catch(console.error);
+      }
+      return cancelled;
+    },
     killTurn: async (sessionId) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       for (const id of session ? sessionChildHarnesses(session) : [])
