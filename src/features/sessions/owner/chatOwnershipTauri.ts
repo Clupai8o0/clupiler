@@ -44,7 +44,8 @@ export function installChatOwnership(): void {
 /** Asks for these chats before the window does anything with them. Answers
  * the ones another window already runs. `fresh` is for a page that has just
  * loaded: whatever it held before the load and does not ask for now is let go. */
-export function claimOpenChats(ids: string[], fresh = false): Promise<Set<string>> {
+export async function claimOpenChats(ids: string[], fresh = false): Promise<Set<string>> {
+  // Async so a failure to connect is the caller's to catch, like a failed claim.
   installChatOwnership();
   return claimChats(ids, fresh);
 }
