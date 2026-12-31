@@ -8,10 +8,7 @@ import {
   shouldAskOutgoingAgent,
 } from "../../sessions/model/handoff";
 import { newSession, type Session } from "../../sessions/model/session";
-import {
-  resumeMonoUsageLimit,
-  switchMonoUsageLimitAccount,
-} from "./monoUsageLimit";
+import { resumeMonoUsageLimit } from "./monoUsageLimit";
 
 function limited(patch: Partial<Session> = {}): Session {
   return {
@@ -102,35 +99,6 @@ describe("Mono usage recovery", () => {
     expect(pendingComposerSwitch(resumed)?.from).toBe("claude");
     expect(shouldAskOutgoingAgent(resumed)).toBe(false);
     expect(canDispatchQueuedHead(resumed)).toBe(true);
-  });
-
-  it("uses a fresh account-owned thread while preserving the conversation", () => {
-    const original = limited();
-    const resumed = switchMonoUsageLimitAccount(original, "account-work");
-    expect(resumed.providerAccountId).toBe("account-work");
-    expect(resumed.providerSessionId).toBeUndefined();
-    expect(resumed.blocks.slice(0, 2)).toEqual(original.blocks);
-    expect(pendingComposerSwitch(resumed)).toMatchObject({
-      from: "claude",
-      fromProviderSessionId: "old-thread",
-      fromProviderAccountId: "default",
-      skipOutgoingRecap: true,
-    });
-    expect(shouldAskOutgoingAgent(resumed)).toBe(false);
-    expect(canDispatchQueuedHead(resumed)).toBe(true);
-    expect(switchMonoUsageLimitAccount(original, "default")).toBe(original);
-    const legacy = limited({ providerAccountId: undefined });
-    expect(switchMonoUsageLimitAccount(legacy, "default")).toBe(legacy);
-  });
-
-  it("resumes the same provider session when its transcript was carried over", () => {
-    const original = limited();
-    const resumed = switchMonoUsageLimitAccount(original, "account-work", true);
-    expect(resumed.providerAccountId).toBe("account-work");
-    expect(resumed.providerSessionId).toBe("old-thread");
-    expect(pendingComposerSwitch(resumed)).toBeNull();
-    expect(resumed.usageLimit).toBeUndefined();
-    expect(resumed.queuedMessages?.[0].text).toBe(CONTINUE_PROMPT);
   });
 
   it("shows recovery again if the replacement account also runs out", () => {

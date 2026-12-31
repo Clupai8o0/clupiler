@@ -1,9 +1,7 @@
 import { CONTINUE_PROMPT } from "../../sessions/model/inFlight";
 import { habitDelegation, type Session } from "../../sessions/model/session";
-import { sameProviderAccountId } from "../../providers/model/providerAccounts";
 import {
   resumeUsageLimitedSession,
-  withUsageLimitAccount,
 } from "../../sessions/model/usageLimit";
 import { enqueueMonoMessage } from "./monoMessaging";
 
@@ -19,22 +17,4 @@ export function resumeMonoUsageLimit(session: Session): Session {
         habitTurn: habitDelegation(session),
         attachments: [],
       });
-}
-
-/** Continue under another account, carrying the native transcript when it
- * was copied there, otherwise through a transcript handoff. */
-export function switchMonoUsageLimitAccount(
-  session: Session,
-  accountId: string,
-  carried = false,
-): Session {
-  if (
-    !session.usageLimit ||
-    session.busy ||
-    sameProviderAccountId(session.providerAccountId, accountId)
-  )
-    return session;
-  return resumeMonoUsageLimit(
-    withUsageLimitAccount(session, accountId, carried),
-  );
 }

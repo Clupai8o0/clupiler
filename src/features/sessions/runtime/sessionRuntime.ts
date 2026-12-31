@@ -31,6 +31,7 @@ import {
   RUNTIME_LOG_LIMIT,
   STOP_KILL_AFTER_MS,
   TurnNotReadyError,
+  GuidanceRefused,
   type FollowUpMode,
   type PendingRequest,
   type PersistedRuntime,
@@ -102,6 +103,20 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   const pendingOrder = new Map<string, number>();
   let order = 0;
   let flushingSteers = false;
+  type PendingGuidance = {
+    message: QueuedMessage;
+    rank: number;
+    done: (error?: unknown) => void;
+  };
+  const pendingGuidance: PendingGuidance[] = [];
+  const guidedIds = new Set<string>();
+  function rejectPendingGuidance(error: unknown): void {
+    const waiting = pendingGuidance.splice(0);
+    for (const entry of waiting) {
+      guidedIds.delete(entry.message.id);
+      entry.done(error);
+    }
+  }
   let disposed = false;
   let disposal: Promise<void> | undefined;
   // Outstanding stop fallbacks, for `stopped()` and handoff eligibility.
@@ -237,7 +252,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       heldIds,
       holdReason,
     } = snapshot;
-    const unconfirmed = [...inFlight(), ...snapshot.pendingSteers];
+    const unconfirmed = [...inFlight(), ...snapshot.pendingSteers].filter(
+      (m) => !m.guidance && !guidedIds.has(m.id),
+    );
     const ids = new Set(unconfirmed.map((m) => m.id));
     const queue = snapshot.visibleQueue ?? snapshot.queue;
     const visible = new Set(queue.map(m => m.id));
@@ -428,6 +445,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     active = undefined;
     clearStop(turn);
     if (disposed) return;
+    rejectPendingGuidance(new GuidanceRefused("missed"));
     for (const pending of steering.values()) {
       if (pending.turn === turn) pending.startGrace();
     }
@@ -605,6 +623,92 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     // Do not guard finish with live(turn): a late rejection still owns this message.
   }
 
+  function guideSteer(
+    turn: LiveTurn,
+    message: QueuedMessage,
+    rank: number,
+    done: (error?: unknown) => void,
+  ): void {
+    let timer: unknown;
+    let preparing = false;
+    const finish = (error?: { value: unknown }) => {
+      if (!steering.delete(rank)) return;
+      if (timer !== undefined) clearTimer(timer);
+      const wake = () => {
+        if (steering.size > 0) return;
+        const waiters = steerWaiters;
+        steerWaiters = [];
+        for (const settle of waiters) settle();
+      };
+      if (disposed) {
+        wake();
+        done(new GuidanceRefused("disposed"));
+        return;
+      }
+      change(
+        { steeringIds: inFlight().map((m) => m.id) },
+        error ? "guidance failed" : "guidance accepted",
+      );
+      if (error) {
+        done(
+          error.value instanceof TurnNotReadyError
+            ? new GuidanceRefused("missed")
+            : error.value,
+        );
+      } else done();
+      wake();
+    };
+    steering.set(rank, {
+      message,
+      turn,
+      startGrace: () => {
+        if (preparing) {
+          queueMicrotask(() =>
+            finish({ value: new TurnNotReadyError("Turn ended during preparation") }),
+          );
+        } else {
+          timer = setTimer(() => finish({ value: new Error(UNCONFIRMED) }), STEER_GRACE_MS);
+        }
+      },
+    });
+    change(
+      { steeringIds: inFlight().map((m) => m.id) },
+      "guidance requested",
+      () => {
+        if (!live(turn) || turn.stopping) {
+          finish({ value: new TurnNotReadyError("turn stopped before steer") });
+          return;
+        }
+        try {
+          void deps.port.steer(message, {
+            preparing: () => {
+              preparing = true;
+            },
+            beginDelivery: () => {
+              if (!live(turn) || turn.stopping || turn.providerEnded || !steering.has(rank))
+                return false;
+              preparing = false;
+              return true;
+            },
+            waiting: () => !disposed && steering.has(rank),
+          }).then(
+            () => finish(),
+            (value: unknown) => finish({ value }),
+          );
+        } catch (value) {
+          finish({ value });
+        }
+      },
+    );
+  }
+
+  function flushGuidance(turn: LiveTurn): void {
+    while (pendingGuidance.length && live(turn) && !turn.stopping) {
+      const entry = pendingGuidance.shift()!;
+      guideSteer(turn, entry.message, entry.rank, entry.done);
+    }
+  }
+
   function flushSteers(turn: LiveTurn): void {
     if (flushingSteers) return;
     flushingSteers = true;
@@ -618,6 +722,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     } finally {
       flushingSteers = false;
     }
+    // Guidance given while the follow-ups went out goes right behind them.
+    if (turn.accepted) flushGuidance(turn);
   }
 
   function accept(turn: LiveTurn): void {
@@ -1242,9 +1348,45 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         ? { accepted: false, reason, revision: state.revision }
         : { accepted: true, revision: state.revision };
     },
+    guide(message: QueuedMessage) {
+      if (disposed) return Promise.reject(new GuidanceRefused("disposed"));
+      return new Promise<void>((resolve, reject) => {
+        const owned = immutable(message);
+        guidedIds.add(owned.id);
+        const done = (error?: unknown) => {
+          guidedIds.delete(owned.id);
+          if (error === undefined) resolve();
+          else reject(error);
+        };
+        if (!active || state.compacting || active.stopping || state.phase === "stopping") {
+          done(new GuidanceRefused("not-busy"));
+          return;
+        }
+        if (deps.abilities?.steer === false) {
+          done(new GuidanceRefused("unsupported"));
+          return;
+        }
+        const turn = active;
+        const rank = ++order;
+        if (
+          state.phase === "starting" ||
+          !turn.accepted ||
+          state.pendingSteers.length > 0 ||
+          flushingSteers ||
+          pendingGuidance.length > 0
+        ) {
+          pendingGuidance.push({ message: owned, rank, done });
+          // Nothing else flushes it once the turn is accepted.
+          if (turn.accepted && !flushingSteers) flushGuidance(turn);
+          return;
+        }
+        guideSteer(turn, owned, rank, done);
+      });
+    },
     dispose() {
       if (disposal) return disposal;
       disposed = true;
+      rejectPendingGuidance(new GuidanceRefused("disposed"));
       if (unwatch) {
         const stop = unwatch;
         unwatch = undefined;
