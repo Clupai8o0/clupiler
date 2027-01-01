@@ -397,7 +397,14 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   // The page has just loaded: what it held before a reload and does not open
   // again is let go, so no chat stays held by a window that no longer has it.
   const viewed = await claimOpenChats([...ids], true).catch(() => new Set<string>());
-  const ownRefs = refs.filter((ref) => !viewed.has(ref.sessionId));
+  // A turn another window ran when the list was read may have ended, and
+  // its chat been let go, before this window claimed it. That turn was not
+  // cut off: only what is still listed now that the chat is this window's
+  // counts. A list that cannot be read again leaves the first one standing.
+  const still = refs.length
+    ? new Set((await listInFlightSessions().catch(() => refs)).map((ref) => ref.sessionId))
+    : new Set<string>();
+  const ownRefs = refs.filter((ref) => !viewed.has(ref.sessionId) && still.has(ref.sessionId));
   const interrupted = new Set(ownRefs.map((ref) => ref.sessionId));
 
   const loaded = new Map<string, Session>();

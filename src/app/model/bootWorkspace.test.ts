@@ -100,3 +100,26 @@ it("still persists the interruption marker for a recovered running turn", async 
   expect(store.upsertSession).toHaveBeenCalledWith(restored?.sessions[0]);
   expect(restored?.sessions[0].blocks.at(-1)?.notice).toBe("interrupt");
 });
+
+it("does not mark a turn cut off that another window finished before the chat was claimed", async () => {
+  const sessions = savedWorkspace();
+  // Running in another window when the list was read; done, and the chat
+  // let go, by the time this window had claimed it.
+  store.listInFlightSessions
+    .mockResolvedValueOnce([{ sessionId: sessions[0].id, cwd: "/repo" }])
+    .mockResolvedValue([]);
+  const { loadResumedWorkspace } = await import("./appLifecycle");
+  const restored = await loadResumedWorkspace();
+  expect(store.upsertSession).not.toHaveBeenCalled();
+  expect(restored?.sessions[0].blocks.at(-1)?.notice).not.toBe("interrupt");
+});
+
+it("keeps the first list of running turns when it cannot be read again", async () => {
+  const sessions = savedWorkspace();
+  store.listInFlightSessions
+    .mockResolvedValueOnce([{ sessionId: sessions[0].id, cwd: "/repo" }])
+    .mockRejectedValue(new Error("database is locked"));
+  const { loadResumedWorkspace } = await import("./appLifecycle");
+  const restored = await loadResumedWorkspace();
+  expect(restored?.sessions[0].blocks.at(-1)?.notice).toBe("interrupt");
+});
