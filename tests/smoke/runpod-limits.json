@@ -1,7 +1,12 @@
 {
   "name": "runpod-limits",
   "timeoutMs": 900000,
+  "realOpenCode": true,
   "env": {
+    "XDG_DATA_HOME": "{{project}}-oc/data",
+    "XDG_CONFIG_HOME": "{{project}}-oc/config",
+    "XDG_STATE_HOME": "{{project}}-oc/state",
+    "XDG_CACHE_HOME": "{{project}}-oc/cache",
     "MONOCODE_RUNPOD_API_BASE": "http://127.0.0.1:43871/v2",
     "MONOCODE_RUNPOD_HUB_BASE": "http://127.0.0.1:43871/hub",
     "RUNPOD_FAKE_VLLM_PORT": "43872"
@@ -39,8 +44,9 @@
     {"do": "node", "name": "normal-price", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"podCostFactor\":1}"], "timeout": 30000},
     {"do": "click", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-change]"},
     {"do": "type", "selector": "input[name=\"quiet\"]", "text": "5"},
+    {"do": "waitFor", "text": "GB to download", "timeout": 5000},
     {"do": "click", "text": "Save changes"},
-    {"do": "waitFor", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-quote]", "timeout": 5000},
+    {"do": "waitFor", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-change]", "timeout": 5000},
     {"do": "click", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-quote]"},
     {"do": "waitFor", "selector": "[data-runpod-card]", "timeout": 5000},
     {"do": "click", "selector": "[data-runpod-start]"},

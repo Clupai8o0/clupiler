@@ -1,7 +1,12 @@
 {
   "name": "runpod-temporary",
   "timeoutMs": 900000,
+  "realOpenCode": true,
   "env": {
+    "XDG_DATA_HOME": "{{project}}-oc/data",
+    "XDG_CONFIG_HOME": "{{project}}-oc/config",
+    "XDG_STATE_HOME": "{{project}}-oc/state",
+    "XDG_CACHE_HOME": "{{project}}-oc/cache",
     "MONOCODE_RUNPOD_API_BASE": "http://127.0.0.1:43871/v2",
     "MONOCODE_RUNPOD_HUB_BASE": "http://127.0.0.1:43871/hub",
     "RUNPOD_FAKE_VLLM_PORT": "43872"
@@ -36,7 +41,7 @@
     {"do": "click", "selector": "[data-runpod-form] [data-runpod-quote]"},
     {"do": "waitFor", "selector": "[data-runpod-card]", "timeout": 5000},
     {"do": "snapshot", "name": "02-card"},
-    {"do": "node", "name": "slow-download", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"downloadMs\":6000}"], "timeout": 30000},
+    {"do": "node", "name": "slow-download", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"downloadMs\":25000}"], "timeout": 30000},
     {"do": "click", "selector": "[data-runpod-start]"},
     {"do": "waitFor", "text": "Downloading the model", "timeout": 30000},
     {"do": "snapshot", "name": "03-downloading"},
