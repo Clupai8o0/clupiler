@@ -1507,6 +1507,8 @@ export function Composer({
   // A send waiting for files must never send a different prompt brought
   // into the box by recall or a swap.
   const fillText = (text: string, tags: McpTag[] = []) => {
+    // An Undo or an approval for the old draft must not carry over.
+    keyGuard.forget();
     replacementRef.current += 1;
     pasteOrigin.current = undefined;
     draftRevisionRef.current += 1;

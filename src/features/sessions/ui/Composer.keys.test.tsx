@@ -7,6 +7,7 @@ import { MonoComposer } from "../../monos/ui/MonoComposer";
 import { QuickComposer } from "../../quick-composer/ui/QuickComposer";
 import { clearComposerDraft, getComposerDraft } from "../model/draftCache";
 import { Composer } from "./Composer";
+import { MessageQueue } from "./MessageQueue";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -290,6 +291,42 @@ it("does not restore into a literal marker from the same paste", async () => {
   type(marker + " ");
   if (box.textContent!.includes("Undo")) await click("Undo");
   expect(field.value).toBe(marker + " ");
+});
+
+it("stashes an undone key as its marker and asks again before it is sent", async () => {
+  await render("main");
+  paste(key);
+  await click("Undo");
+  expect(field.value).toBe(key);
+  await act(async () => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  expect(field.value).toBe("");
+  expect(box.textContent).toContain("Stashed: " + marker);
+  expect(box.textContent).not.toContain(key);
+  await click("Restore");
+  expect(field.value).toBe(marker);
+  expect(onDraftChange).not.toHaveBeenCalledWith(expect.stringContaining(key));
+  type(key);
+  await enter();
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it("hides a key pasted into a queued message being edited", async () => {
+  const onEdit = vi.fn();
+  await act(async () => root.render(
+    <MessageQueue
+      messages={[{ id: "q1", text: "later", attachments: [] } as never]}
+      onDelete={vi.fn()} onEdit={onEdit} onSteer={vi.fn()} onMove={vi.fn()}
+    />,
+  ));
+  await click("Edit queued message");
+  field = box.querySelector("textarea")!;
+  act(() => field.setSelectionRange(field.value.length, field.value.length));
+  paste(" " + key);
+  expect(field.value).toBe("later " + marker);
+  await click("Save queued message");
+  expect(JSON.stringify(onEdit.mock.calls)).not.toContain(key);
 });
 
 it("retires Undo if a copy of the marker is pasted", async () => {

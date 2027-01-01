@@ -35,6 +35,14 @@
       "timeout": 10000
     },
     {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
       "text": "[[fake:shell-write path=early.txt text=\"hi\"]] first-early"

@@ -114,6 +114,13 @@ describe("precheckSkipReason", () => {
     expect(reason.length).toBeLessThanOrEqual(240);
   });
 
+  it("hides a bare provider key the check printed", () => {
+    const google = "AI" + "za" + "Sy" + "Ab9dQ2x7".repeat(4) + "A";
+    const reason = precheckSkipReason({ code: 1, timedOut: false, output: "using " + google + "\n" });
+    expect(reason).not.toContain(google);
+    expect(reason).toContain("Check failed (exit 1): using ");
+  });
+
   it("says when the check was changed outside the app", () => {
     expect(precheckSkipReason("unapproved")).toBe("Check not approved: it was changed outside the app");
   });

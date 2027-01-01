@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { CapturedDraft } from "../../../shared/lib/draftRestore";
+import { hideKeys } from "../../../shared/lib/pastedKeys";
 import { draftTextFits } from "../data/chatStateStore";
 import {
   getComposerStash,
@@ -89,7 +90,10 @@ export function useComposerStash(
     };
   }
 
-  function swap(text: string, removedPrefix = 0) {
+  function swap(typed: string, removedPrefix = 0) {
+    // A stash outlives the message a key was put back for, so it holds
+    // the marker, in memory as well as on disk.
+    const text = hideKeys(typed).text;
     if (!draftTextFits(text)) {
       onError("This message is too long to stash.");
       return;

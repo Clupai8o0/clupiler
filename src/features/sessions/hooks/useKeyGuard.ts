@@ -265,5 +265,5 @@ export function useKeyGuard(
     return { text: choice === "hide" ? masked : text, masked };
   }
 
-  return { notice, draftChanged, insert, prepareFile, insertFile, keepFiles, undo, dismiss, check, maskRestored };
+  return { notice, draftChanged, insert, prepareFile, insertFile, keepFiles, undo, dismiss, forget: clear, check, maskRestored };
 }

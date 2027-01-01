@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { findKeys } from "../../../shared/lib/pastedKeys";
 import { redactSecrets } from "../../../shared/lib/redactSecrets";
 import { HABIT_RUNS_KEPT, loadHabits, updateHabits, type Habit, type HabitRun } from "./monoHabits";
 
@@ -123,7 +124,12 @@ export function precheckSkipReason(result: CheckResult | "unapproved"): string {
   // Terminal colours can split a token or hide its leading word boundary.
   const output = result.output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   // Mask credentials first, while adjacent JSON field names are still intact.
-  const lines = redactSecrets(output, () => "«redacted»")
+  // Then the bare provider keys the composer also catches.
+  let safe = redactSecrets(output, () => "«redacted»");
+  for (const hit of findKeys(safe).reverse()) {
+    safe = `${safe.slice(0, hit.start)}«redacted»${safe.slice(hit.end)}`;
+  }
+  const lines = safe
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi, "«redacted URL»")
     .trimEnd().split(/[\r\n]/);
   if (new TextEncoder().encode(result.output).length >= 4096 - 3) lines.shift();
