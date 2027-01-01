@@ -1,0 +1,144 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptance";
+import * as harness from "../../../integrations/harness";
+import * as mono from "../../monos/model/mono";
+import { newSession } from "../model/session";
+import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "./appRuntimes";
+import type { Submit, SubmitOptions } from "./chatTurns";
+import { useTurnHooks } from "./useTurnHooks";
+
+let root: Root;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  resetRuntimes();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function mount() {
+  const session = newSession("codex", "/project");
+  const runtimeHooksRef = { current: null as AppTurnHooks | null };
+  const args = {
+    sessionsRef: { current: [session] },
+    setSessions: vi.fn(),
+    runtimeHooksRef,
+    runtimeSubmitOptions: { current: new Map<string, SubmitOptions>() },
+    runtimeFailedRequest: { current: new Map<string, string>() },
+    turnsToFinish: { current: new Map<string, string>() },
+    runtimeStartAccepted: { current: new Map<string, SubmissionAcceptance>() },
+    runtimeSyncSendId: { current: "request" },
+    outgoingStops: { current: new Map<string, Promise<void>>() },
+    moveHolds: { current: new Set<string>() },
+    movingChats: { current: new Set<string>() },
+    postHandbackRef: { current: vi.fn() },
+    activeSessionIdRef: { current: session.id },
+    compactTurn: vi.fn(),
+    submitSession: vi.fn<Submit>().mockReturnValue(true),
+    userTurnCards: vi.fn(),
+    flushHarnessEvents: vi.fn(),
+    cancelLocalTurn: vi.fn(),
+    releaseMovedRuntime: vi.fn(),
+    applyLiveSettings: vi.fn(),
+    enqueueHarnessEvent: vi.fn(),
+    late: () => ({ nudgeWorkspace: vi.fn(), nudgeOpenEditors: vi.fn(), trackSessionEdits: vi.fn() }),
+  };
+  let hooks!: AppTurnHooks;
+  function Tree() {
+    useTurnHooks(args);
+    hooks = runtimeHooksRef.current!;
+    return null;
+  }
+  const render = () => act(() => root.render(<Tree />));
+  render();
+  return { ...args, hooks, session, render };
+}
+
+const request = { id: "request", text: "hello", attachments: [] };
+const sink = { accepted: vi.fn(), event: vi.fn() };
+
+describe("useTurnHooks", () => {
+  it("publishes callbacks during render and answers through the current harness", async () => {
+    const app = mount();
+    const approval = vi.spyOn(harness, "respondHarnessApproval").mockReturnValue(undefined);
+    const question = vi.spyOn(harness, "respondHarnessQuestion").mockResolvedValue(false);
+    const { id } = app.session;
+    app.sessionsRef.current = [{ ...app.session, harness: "claude" }];
+    app.render();
+    const next = app.runtimeHooksRef.current!;
+    expect(next).not.toBe(app.hooks);
+    expect(next.compactTurn).toBe(app.compactTurn);
+    next.respondApproval(id, 5, "deny");
+    expect(approval).toHaveBeenCalledWith("claude", id, 5, "deny");
+    const reply = { kind: "skipped" } as const;
+    expect(await next.respondQuestion(id, 6, reply)).toBe(false);
+    expect(question).toHaveBeenCalledWith("claude", id, 6, reply);
+  });
+
+  it("keeps retry options after a refused start but drops the stale draft and callback", async () => {
+    const app = mount();
+    const { id } = app.session;
+    app.runtimeSubmitOptions.current.set(request.id, {
+      draftBlockId: "draft", onSettled: vi.fn(), refreshTitle: true,
+    });
+    app.submitSession.mockReturnValue(false);
+    const result = await app.hooks.startTurn(id, request, sink);
+    expect(result.status).toBe("failed");
+    expect(app.runtimeStartAccepted.current.get(request.id)).toBe(false);
+    expect(app.runtimeFailedRequest.current.get(id)).toBe(request.id);
+    expect(app.runtimeSubmitOptions.current.get(request.id)).toMatchObject({
+      draftBlockId: undefined, onSettled: undefined, refreshTitle: true,
+    });
+    expect(app.turnsToFinish.current.has(id)).toBe(false);
+  });
+
+  it("reuses a visible Mono bubble and preserves the next turn when cancellation settles late", async () => {
+    const app = mount();
+    const { id } = app.session;
+    vi.spyOn(mono, "isMonoSession").mockReturnValue(true);
+    app.session.blocks.push({ id: request.id, role: "user", text: request.text });
+    const onSettled = vi.fn();
+    app.runtimeSubmitOptions.current.set(request.id, { onSettled });
+    const result = app.hooks.startTurn(id, request, sink);
+    const options = app.submitSession.mock.calls[0][3]!;
+    expect(options.monoBubble).toEqual({ ...request, blockId: request.id });
+    expect(options.runtimeTurn).toBe(sink);
+    expect(app.turnsToFinish.current.get(id)).toBe(request.id);
+    app.turnsToFinish.current.set(id, "next");
+    options.onSettled!({ status: "cancelled", text: "" });
+    expect(await result).toEqual({ status: "interrupted" });
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(app.turnsToFinish.current.get(id)).toBe("next");
+  });
+
+  it("interrupts only the outgoing agent after a provider change", async () => {
+    const app = mount();
+    const cancel = vi.spyOn(harness, "cancelHarnessTurn").mockResolvedValue(undefined);
+    await app.hooks.cancelTurn(app.session.id, undefined, "claude");
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("claude", app.session.id);
+    expect(app.cancelLocalTurn).not.toHaveBeenCalled();
+    expect(app.setSessions).not.toHaveBeenCalled();
+  });
+
+  it("records the compaction interruption once when the runtime starts stopping", () => {
+    const app = mount();
+    const runtime = ensureRuntime(app.session, () => ({ ...app.hooks, watchSession: undefined }));
+    const before = { ...runtime.snapshot(), phase: "running", compacting: true } as const;
+    const stopping = { ...before, phase: "stopping" } as const;
+    app.hooks.changed(app.session.id, stopping, before);
+    const updated = app.sessionsRef.current[0];
+    expect(updated.blocks).toMatchObject([{ text: "Compaction interrupted" }]);
+    expect(updated.busy).toBe(true);
+    expect(updated.turnReady).toBe(false);
+    app.hooks.changed(app.session.id, stopping, stopping);
+    expect(app.sessionsRef.current[0]).toBe(updated);
+  });
+});

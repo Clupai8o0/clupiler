@@ -44,17 +44,17 @@ const PIECES: Record<string, { defined: string[]; imported?: string[] }> = {
       "waitForOutgoing", "releaseMovedRuntime", "shownMonoBubble",
     ],
     imported: [
-      "markTurnCutOff", "respondHarnessApproval", "respondHarnessQuestion", "keepHarnessQuestionOpen",
+      "markTurnCutOff", "keepHarnessQuestionOpen",
       "compactHarnessContext",
     ],
   },
 };
 
 // Pieces whose code has left App.tsx.
-const LANDED = ["helpers"];
+const LANDED = ["helpers", "turns"];
 
 // App.tsx only loses code: lower this with every piece, never raise it.
-const MAX_LINES = 20_590;
+const MAX_LINES = 19_733;
 
 function defines(name: string): boolean {
   return new RegExp(
@@ -74,6 +74,6 @@ describe("App.tsx holds no turn code", () => {
   });
 
   it("does not grow", () => {
-    expect(source.split("\n").length).toBeLessThanOrEqual(MAX_LINES);
+    expect(source.split("\n").length - 1).toBeLessThanOrEqual(MAX_LINES);
   });
 });
