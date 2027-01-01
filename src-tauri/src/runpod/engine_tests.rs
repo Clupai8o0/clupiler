@@ -58,6 +58,8 @@ struct Play {
     /// Runpod refuses the next create for good.
     refuse: bool,
     exec_down: bool,
+    /// The key may read, but not delete.
+    read_only: bool,
 }
 
 #[derive(Clone)]
@@ -222,6 +224,9 @@ impl World for Fake {
     fn delete_pod(&self, id: &str) -> Result<(), ApiError> {
         let mut play = self.play();
         play.net()?;
+        if play.read_only {
+            return Err(ApiError::Unauthorized("read only".into()));
+        }
         if play.delete_fails {
             return Err(ApiError::Unclear("timed out".into()));
         }
@@ -1619,4 +1624,109 @@ fn a_dear_pod_from_the_queue_is_turned_off_even_if_its_stop_time_fails() {
     assert_eq!(stage.run().phase, Phase::Stopping);
     stage.until(Phase::Failed);
     assert_eq!(stage.fake.play().running(), 0);
+}
+
+#[test]
+fn a_new_pod_that_can_not_be_read_yet_is_never_followed_by_another() {
+    for download in [true, false] {
+        let mut stage = Stage::new(a_run(download));
+        while stage.fake.play().pods.is_empty() {
+            stage.step();
+        }
+        let pod = stage.fake.play().pods.pop().unwrap();
+        stage.fake.pass(20);
+        stage.step();
+        assert!(!stage.run().phase.over());
+        assert_eq!(stage.run().pods.len(), 1);
+        assert!(stage.run().pods[0].ended_at.is_none());
+        stage.fake.play().pods.push(pod);
+        stage.fake.pass(20);
+        stage.step();
+        assert_eq!(stage.engine.problem, None);
+        assert_eq!(stage.fake.play().asked.len(), 1);
+    }
+}
+
+#[test]
+fn a_new_pod_that_can_not_be_read_at_the_stop_is_removed_once_it_shows() {
+    let mut stage = Stage::new(a_run(false));
+    while stage.fake.play().pods.is_empty() {
+        stage.step();
+    }
+    let pod = stage.fake.play().pods.pop().unwrap();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    stage.fake.play().pods.push(pod);
+    stage.fake.pass(61);
+    stage.engine.step();
+    assert_eq!(stage.fake.play().running(), 0);
+}
+
+#[test]
+fn a_known_place_that_can_not_be_read_yet_is_waited_for() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    let places = std::mem::take(&mut stage.fake.play().queue);
+    stage.engine.step();
+    assert_eq!(stage.run().phase, Phase::Queued);
+    stage.fake.pass(30);
+    stage.fake.play().queue = places;
+    stage.step();
+    assert_eq!(stage.engine.problem, None);
+    // Gone for good.
+    stage.fake.play().queue.clear();
+    for _ in 0..5 {
+        stage.fake.pass(30);
+        stage.step();
+    }
+    assert_eq!(stage.run().phase, Phase::NoStock);
+}
+
+#[test]
+fn a_key_that_may_not_delete_can_be_replaced() {
+    let mut stage = Stage::ready();
+    stage.step();
+    assert!(!stage.engine.refused());
+    stage.fake.play().read_only = true;
+    want_stop(&stage);
+    stage.step();
+    stage.step();
+    assert!(!stage.run().phase.over());
+    assert!(stage.engine.refused());
+    stage.fake.play().read_only = false;
+    stage.until(Phase::Stopped);
+    stage.step();
+    assert!(!stage.engine.refused());
+}
+
+#[test]
+fn storage_with_half_a_model_is_used_again() {
+    let mut stage = Stage::new(a_run(true));
+    let key = pod::model_key(&stage.run().quote.setup);
+    stage.until(Phase::Downloading);
+    while stage.fake.play().pods.is_empty() {
+        stage.step();
+    }
+    let store = stage.engine.shared.get();
+    let id = store.storage_for(&key, 100).unwrap().id.clone();
+    assert!(id.is_some());
+    assert!(store.storage_for(&key, 101).is_none());
+    assert!(store.storage_for("other", 1).is_none());
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let mut again = a_run(true);
+    again.id = "run2".into();
+    again.quote.volume_id = id;
+    again.started_at = stage.fake.now();
+    again.end_by = stage.fake.now() + 120 * 60;
+    let edit = |store: &mut Store| {
+        store.run = Some(again);
+        Ok(())
+    };
+    stage.engine.shared.change(edit).unwrap();
+    stage.fake.play().status = serde_json::json!({"state": "done"});
+    stage.until(Phase::WaitingGpu);
+    assert_eq!(stage.fake.play().volumes.len(), 1);
+    let store = stage.engine.shared.get();
+    assert_eq!(store.storage_for(&key, 1).unwrap().models, [key]);
 }

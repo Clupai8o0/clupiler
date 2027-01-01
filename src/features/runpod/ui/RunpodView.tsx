@@ -96,7 +96,7 @@ function Account({ snapshot, active, projectCwd, menuProblem }: {
     <>
       {run && (on || !quote) && (
         <LiveRun key={run.id} run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
-          menuProblem={menuProblem} />
+          unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
       )}
       {!on && quote && (
         <CostCard key={quote.id} quote={quote} saved={setupSaved(quote.setup, setups)} offset={offset} />

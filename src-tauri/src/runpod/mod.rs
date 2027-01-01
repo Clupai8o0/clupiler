@@ -40,6 +40,8 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Seen {
     problem: Option<String>,
+    /// Runpod does not let the key turn things off.
+    refused: bool,
     unknown: Vec<UnknownPod>,
     balance: Option<f64>,
     checked_at: i64,
@@ -364,6 +366,7 @@ fn supervise(service: &Arc<Service>, app: &AppHandle) {
         if (refresh || old) && service.shared.get().has_key {
             look_around(service, &engine);
         }
+        guard(&service.seen).refused = engine.refused();
         if next.is_some() || refresh {
             let mut seen = guard(&service.seen);
             seen.problem = engine.problem.clone().or(if refresh || next.is_none() {
@@ -580,10 +583,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
     let cpus = cloud.cpus().map_err(text)?;
     let store = service.shared.get();
     let model = pod::model_key(&setup);
-    let own = store
-        .volumes
-        .iter()
-        .find(|v| v.id.is_some() && v.account == store.account && v.models.contains(&model));
+    let own = store.storage_for(&model, needed_gb);
     let place_id = rules::pick_place(
         &places,
         &cpus,
@@ -600,7 +600,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         .iter()
         .find(|gpu| gpu.id == choice.id)
         .map_or(Stock::None, |gpu| gpu.stock);
-    let needs_download = own.is_none();
+    let needs_download = !own.is_some_and(|v| v.models.contains(&model));
     let download_hour = if needs_download {
         rules::pick_cpu(place, &cpus)
             .map(|cpu| cpu.price_vcpu_hour * f64::from(pod::DOWNLOAD_VCPUS))
@@ -769,12 +769,11 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         // A new key may be the only way left to turn the model off, but never trade a key
         // that works for one that may not be allowed to.
         if let Some(old) = old.as_ref().filter(|old| **old != key) {
-            let needed = on(&service.shared.get()) || nothing_loose(service).is_err();
-            let refused = || {
-                let answer = Runpod::for_key(old).account();
-                matches!(answer, Err(ApiError::Unauthorized(_)))
-            };
-            if needed && !refused() {
+            let store = service.shared.get();
+            let needed = on(&store) || loose_until(&store).is_some();
+            // One that reads but may not delete is no use either.
+            let weak = store.account == account && guard(&service.seen).refused;
+            if needed && !weak && !dead_key(old) {
                 return Err("Turn the model off first, and wait until Clupiler is done cleaning up. The key it uses now still works.".into());
             }
         }
@@ -815,25 +814,37 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
     .await
 }
 
-/// The key is needed until a request without an answer can no longer bring a paid pod.
-fn nothing_loose(service: &Service) -> Result<(), String> {
+fn dead_key(key: &str) -> bool {
+    let answer = Runpod::for_key(key).account();
+    matches!(answer, Err(ApiError::Unauthorized(_)))
+}
+
+/// Until when a request without an answer may still bring something paid.
+fn loose_until(store: &Store) -> Option<i64> {
     let now = unix_now();
-    let store = service.shared.get();
-    // Taken off the list only once Runpod has said that nothing is there. Should that never
-    // come, a key that no longer works must not stay for good.
-    let pods = store.loose.iter().filter(|l| l.until + engine::DAY > now);
-    let pods = pods.map(|l| (&l.account, l.until.max(now)));
+    // Taken off the list only once Runpod has said that nothing is there.
+    let pods = store.loose.iter().map(|l| (&l.account, l.until.max(now)));
     let volumes = store.volumes.iter().filter(|v| v.id.is_none());
     let volumes = volumes.map(|v| (&v.account, v.asked_at + engine::UNANSWERED));
     let open = pods
         .chain(volumes)
         .filter(|(account, _)| **account == store.account);
-    match open.map(|(_, until)| until).max().filter(|until| *until >= now) {
-        Some(until) => Err(format!(
+    open.map(|(_, until)| until)
+        .max()
+        .filter(|until| *until >= now)
+}
+
+/// The key is needed for what may still come, unless Runpod no longer takes it at all.
+fn nothing_loose(service: &Service) -> Result<(), String> {
+    let Some(until) = loose_until(&service.shared.get()) else {
+        return Ok(());
+    };
+    match service.secrets.get(ACCOUNT_KEY)? {
+        Some(key) if !dead_key(&key) => Err(format!(
             "Runpod never answered an earlier request, so Clupiler still needs this key to remove what it may have made. Try again in {} minutes.",
-            (until - now) / 60 + 2
+            (until - unix_now()).max(0) / 60 + 2
         )),
-        None => Ok(()),
+        _ => Ok(()),
     }
 }
 

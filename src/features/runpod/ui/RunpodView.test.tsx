@@ -401,6 +401,10 @@ it("shows no running time while no GPU is on", () => {
   render({ run: { ...run, phase: "queued", offAt: null, offWhy: null, note: "Runpod has not said whether you are in the queue." } });
   expect(container.textContent).toContain("has not said");
   expect(container.textContent).not.toContain("No GPU is on");
+  // Runpod can't be read, so nobody knows.
+  render({ run: { ...run, phase: "queued", offAt: null, offWhy: null }, problem: "No network." });
+  expect(container.textContent).toContain("No network.");
+  expect(container.textContent).not.toContain("No GPU is on");
 });
 
 it("offers the bill of the newest run as soon as it is over", async () => {

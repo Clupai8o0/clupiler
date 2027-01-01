@@ -594,6 +594,12 @@ fn hub_fake() -> (
                             r#"{"sha":"abc","gated":false,"siblings":[{"rfilename":"a.gguf","size":1}]}"#
                                 .to_string(),
                         )
+                    } else if path.contains("/adapter?") {
+                        (
+                            "200 OK",
+                            r#"{"sha":"abc","siblings":[{"rfilename":"x/adapter_model.safetensors","size":1}]}"#
+                                .to_string(),
+                        )
                     } else if path.contains("/nosize?") {
                         (
                             "200 OK",
@@ -628,8 +634,14 @@ fn hub_model_facts_cases() {
     let (hub, stop, handle) = hub_fake();
     let client = Runpod::new(NO_RUNPOD_API, &hub, "k");
     let facts = client.model_facts("owner/model", "").unwrap();
-    assert_eq!(facts.bytes, 15);
-    assert_eq!(facts.files, 2);
+    // The .bin beside it is never downloaded.
+    assert_eq!((facts.bytes, facts.files), (10, 1));
+    let script = include_str!("pod/download.sh");
+    let skip = script.lines().find(|l| l.starts_with("SKIP = ")).unwrap();
+    assert_eq!(skip.matches("\"*.").count(), NOT_FETCHED.len());
+    assert!(NOT_FETCHED
+        .iter()
+        .all(|end| skip.contains(&format!("\"*{end}\""))));
     assert!(client.model_facts("owner/gated", "").is_err());
     assert!(client.model_facts("owner/private", "").is_err());
     assert!(client.model_facts("owner/missing", "").is_err());
@@ -637,6 +649,7 @@ fn hub_model_facts_cases() {
     let said = |repo: &str| client.model_facts(repo, "").unwrap_err().to_string();
     assert!(said("owner/asks").contains("not open to everyone"));
     assert!(said("owner/gguf").contains("no safetensors"));
+    assert!(said("owner/adapter").contains("no safetensors"));
     assert!(client.model_facts("bad/../name", "").is_err());
     // The exact version the setup names, not the newest one.
     let exact = client.model_facts("owner/exact", "0123abcd").unwrap();

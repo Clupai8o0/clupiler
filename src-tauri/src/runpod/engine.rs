@@ -16,7 +16,7 @@ const STALL_TIMEOUT: i64 = 15 * 60;
 const SETTLE: i64 = 90;
 /// Runpod takes no repeat key for storage or the queue, so those are asked for only once.
 pub const UNANSWERED: i64 = 10 * 60;
-pub const DAY: i64 = 24 * 3600;
+const DAY: i64 = 24 * 3600;
 const MAX_DOWNLOAD_PODS: usize = 3;
 /// A GPU is not worth renting for less than this before the limit.
 pub const MIN_LEFT: i64 = 10 * 60;
@@ -127,14 +127,19 @@ pub struct Engine<W: World> {
     tidied: i64,
     /// The pod whose price was last confirmed, and when.
     priced: Option<(String, i64)>,
-    /// A pod the queue speaks of that can't be read yet, and since when.
+    /// A pod or place from the queue that can't be read, and since when.
     unseen: Option<(String, i64)>,
+    /// Runpod refused the key in the last round, or while cleaning up.
+    refused: bool,
+    tidy_refused: bool,
 }
 
 /// Why a round ended early.
 enum Halt {
     /// Try again next round; nothing is lost.
     Later(String),
+    /// As `Later`, and it takes another key.
+    Refused(String),
     /// Runpod asked us to wait this many seconds.
     Busy(String, u64),
     /// This run can't go on.
@@ -146,6 +151,7 @@ impl From<ApiError> for Halt {
         match error {
             ApiError::Rejected { .. } => Halt::Fail(error.to_string()),
             ApiError::Busy { retry_after } => Halt::Busy(error.to_string(), retry_after),
+            ApiError::Unauthorized(_) => Halt::Refused(error.to_string()),
             _ => Halt::Later(error.to_string()),
         }
     }
@@ -189,7 +195,27 @@ impl<W: World> Engine<W> {
             tidied: 0,
             priced: None,
             unseen: None,
+            refused: false,
+            tidy_refused: false,
         }
+    }
+
+    /// The key may still read, but it can't do what turning things off needs.
+    pub fn refused(&self) -> bool {
+        self.refused || self.tidy_refused
+    }
+
+    /// Whether a 404 may only mean that Runpod's reading is behind.
+    fn just_asked(&self, record: &PodRecord) -> bool {
+        self.world.now() - record.tried_at.max(record.asked_at) < SETTLE
+    }
+
+    /// As `just_asked`, for what the queue made: counted from the first time it was missing.
+    fn just_missing(&mut self, id: &str) -> bool {
+        let now = self.world.now();
+        let unseen = self.unseen.take().filter(|(seen, _)| seen == id);
+        let (_, since) = self.unseen.insert(unseen.unwrap_or((id.into(), now)));
+        now - *since < SETTLE
     }
 
     fn run(&self) -> Option<Run> {
@@ -237,6 +263,7 @@ impl<W: World> Engine<W> {
     /// One round. Returns the seconds until the next one, or None when there is nothing to watch.
     pub fn step(&mut self) -> Option<u64> {
         self.tidy();
+        self.refused = false;
         let Some(run) = self.run() else {
             self.world.close_link();
             self.metrics = None;
@@ -249,6 +276,10 @@ impl<W: World> Engine<W> {
         match self.round(&run) {
             Ok(()) => self.problem = None,
             Err(Halt::Later(why)) => self.problem = Some(why),
+            Err(Halt::Refused(why)) => {
+                self.problem = Some(why);
+                self.refused = true;
+            }
             Err(Halt::Busy(why, seconds)) => {
                 self.problem = Some(why);
                 pause = seconds.min(60);
@@ -303,17 +334,22 @@ impl<W: World> Engine<W> {
             return;
         }
         let (loose, volumes) = self.open_ends();
+        self.tidy_refused = false;
         if loose.is_empty() && volumes.is_empty() {
             return;
         }
         self.tidied = now;
         for loose in loose {
             // Without an answer it stays in the list and is looked for again.
-            if matches!(self.remove_all(&loose.run, &loose.name), Ok(false)) && loose.until < now {
-                let _ = self.shared.change(|store| {
-                    store.loose.retain(|l| l.name != loose.name);
-                    Ok(())
-                });
+            match self.remove_all(&loose.run, &loose.name) {
+                Ok(false) if loose.until < now => {
+                    let _ = self.shared.change(|store| {
+                        store.loose.retain(|l| l.name != loose.name);
+                        Ok(())
+                    });
+                }
+                Err(Halt::Refused(_)) => self.tidy_refused = true,
+                _ => {}
             }
         }
         for volume in volumes {
@@ -471,6 +507,7 @@ impl<W: World> Engine<W> {
                                 data_center: run.quote.data_center.clone(),
                                 gb_month,
                                 models: vec![],
+                                made_for: pod::model_key(&run.quote.setup),
                                 account: store.account.clone(),
                                 asked_at,
                             });
@@ -725,6 +762,9 @@ impl<W: World> Engine<W> {
         match &record.id {
             Some(id) => match self.world.pod(id) {
                 Ok(view) => Ok(Some(view)),
+                Err(ApiError::NotFound) if self.just_asked(&record) => {
+                    Err(save("Waiting for Runpod to show the new machine".into()))
+                }
                 Err(ApiError::NotFound) => {
                     self.mark_gone(run, &record.name)?;
                     Ok(None)
@@ -743,7 +783,7 @@ impl<W: World> Engine<W> {
                         self.check_cost(run, record.kind, &view)?;
                         Ok(Some(view))
                     }
-                    None if now - record.tried_at.max(record.asked_at) < SETTLE => Ok(None),
+                    None if self.just_asked(&record) => Ok(None),
                     // Same name and same body, so Runpod gives the first pod again.
                     None => self.ask_for_pod(&record),
                 }
@@ -919,6 +959,15 @@ impl<W: World> Engine<W> {
     fn end_pod(&self, run: &Run, name: &str, id: &str) -> Step<bool> {
         let off = match self.world.pod(id) {
             Err(ApiError::NotFound) => {
+                if run
+                    .pods
+                    .iter()
+                    .any(|p| p.name == name && self.just_asked(p))
+                {
+                    // Maybe only not shown yet: removed once it is.
+                    self.watch_for(run, name, self.world.now() + UNANSWERED)?;
+                    self.world.delete_pod(id)?;
+                }
                 self.mark_gone(run, name)?;
                 return Ok(true);
             }
@@ -983,7 +1032,9 @@ impl<W: World> Engine<W> {
                 Ok(()) => stop_at = Some(wanted),
                 // Stopped or busy just now: the next reading tells.
                 Err(ApiError::Conflict(_)) => {}
-                Err(error @ ApiError::Busy { .. }) => return Err(error.into()),
+                Err(error @ (ApiError::Busy { .. } | ApiError::Unauthorized(_))) => {
+                    return Err(error.into())
+                }
                 // A limit that can't be set on Runpod's side would not hold without this Mac.
                 Err(ApiError::Rejected { .. }) if view.stop_at.is_none_or(|at| at > wanted) => {
                     return Err(Halt::Fail(
@@ -1194,7 +1245,10 @@ impl<W: World> Engine<W> {
             {
                 return self.take_queued(run, &name, pod);
             }
-            if run.queued_id.is_some() {
+            if let Some(id) = &run.queued_id {
+                if self.just_missing(id) {
+                    return Err(save("Waiting for Runpod's queue".into()));
+                }
                 // The list may be behind: looked for a while longer, so it can't stay on unseen.
                 self.watch_for(run, &name, self.world.now() + UNANSWERED)?;
                 return self.leave_queue(run, "The wait in the queue ended".into());
@@ -1211,10 +1265,7 @@ impl<W: World> Engine<W> {
             ("DEPLOYED", Some(id)) => match self.world.pod(id) {
                 Ok(pod) => self.take_queued(run, &name, &pod),
                 Err(ApiError::NotFound) => {
-                    let now = self.world.now();
-                    let unseen = self.unseen.take().filter(|(seen, _)| seen == id);
-                    let (_, since) = self.unseen.insert(unseen.unwrap_or((id.clone(), now)));
-                    if now - *since < SETTLE {
+                    if self.just_missing(id) {
                         // Maybe only the reading is behind, and another Start would pay twice.
                         return Err(save("Waiting for the GPU from the queue".into()));
                     }
@@ -1433,6 +1484,9 @@ impl<W: World> Engine<W> {
             Ok(view) => {
                 self.view = Some((view.clone(), now));
                 Ok(view)
+            }
+            Err(ApiError::NotFound) if self.just_asked(record) => {
+                Err(save("Waiting for Runpod to show the new GPU".into()))
             }
             Err(ApiError::NotFound) => {
                 self.mark_gone(run, &record.name)?;
@@ -1696,7 +1750,6 @@ impl<W: World> Engine<W> {
 
     /// Pods from calls without an answer. Says whether one may still be there.
     fn stop_unanswered(&self, run: &Run) -> Step<bool> {
-        let now = self.world.now();
         let mut open = self.clear_late(run)?;
         for record in run
             .pods
@@ -1709,7 +1762,7 @@ impl<W: World> Engine<W> {
                     self.adopt(run, &record.name, &view)?;
                     open = true;
                 }
-                None if now - record.tried_at.max(record.asked_at) < SETTLE => open = true,
+                None if self.just_asked(record) => open = true,
                 None => self.give_up(run, record)?,
             }
         }

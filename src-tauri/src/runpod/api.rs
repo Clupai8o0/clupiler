@@ -14,6 +14,10 @@ const RUNPOD_DEFAULT_BASE: &str = "https://api.runpod.io/v2";
 const HUB_DEFAULT_BASE: &str = "https://huggingface.co";
 /// What a smoke run gets without a usable test server: no API at all.
 const NO_RUNPOD_API: &str = "";
+/// What `download.sh` leaves out, so it takes no time and no room.
+const NOT_FETCHED: [&str; 8] = [
+    ".py", ".pt", ".pth", ".bin", ".pkl", ".ckpt", ".gguf", ".onnx",
+];
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -589,20 +593,24 @@ impl Runpod {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         };
-        if !siblings
-            .iter()
-            .filter_map(name)
-            .any(|name| name.ends_with(".safetensors"))
-        {
+        // An adapter is only a change to another model.
+        let weights = |name: String| {
+            let file = name.rsplit('/').next().unwrap_or(&name);
+            file.ends_with(".safetensors") && !file.starts_with("adapter_")
+        };
+        if !siblings.iter().filter_map(name).any(weights) {
             // Nothing else is downloaded, so it could never load.
             return Err(ApiError::Rejected {
                 status: 0,
-                detail: "This model has no safetensors files, so it can't run here. Pick another version of it.".into(),
+                detail: "This model has no safetensors files of its own, so it can't run here. Pick another version of it.".into(),
             });
         }
         let mut bytes = 0u64;
         let mut files = 0u32;
         for sibling in siblings {
+            if name(sibling).is_some_and(|name| NOT_FETCHED.iter().any(|end| name.ends_with(end))) {
+                continue;
+            }
             let Some(size) = sibling.get("size").and_then(Value::as_u64) else {
                 return Err(ApiError::Unclear(
                     "Hugging Face did not give a size for every model file".into(),

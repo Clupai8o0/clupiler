@@ -90,10 +90,12 @@ type Props = {
   now: number;
   spent: number;
   selfStopProven: boolean;
+  /** Runpod can't be read right now, so what is on there is not certain. */
+  unsure: boolean;
   menuProblem: string | null;
 };
 
-export function LiveRun({ run, now, spent, selfStopProven, menuProblem }: Props) {
+export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }: Props) {
   const { quote, id } = run;
   const [adding, setAdding] = useState(false);
   const [alternative, setAlternative] = useState<number>();
@@ -159,7 +161,7 @@ export function LiveRun({ run, now, spent, selfStopProven, menuProblem }: Props)
         <Bar fraction={spent / run.limitUsd} />
         {phase === "noStock" || phase === "queued" ? (
           // With a note, Runpod has not confirmed the place yet, so this is not certain.
-          !(phase === "queued" && run.note) && (
+          !unsure && !(phase === "queued" && run.note) && (
             <p className="runpod-muted">No GPU is on, so none is being paid for.</p>
           )
         ) : (

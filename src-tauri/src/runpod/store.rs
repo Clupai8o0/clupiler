@@ -19,6 +19,9 @@ pub struct OwnVolume {
     pub gb_month: f64,
     #[serde(default)]
     pub models: Vec<String>,
+    /// The model it was made for, which may be there only in part.
+    #[serde(default)]
+    pub made_for: String,
     /// The Runpod account it is on.
     #[serde(default)]
     pub account: String,
@@ -56,6 +59,19 @@ pub struct Store {
     pub loose: Vec<Loose>,
     pub self_stop_proven: bool,
     pub local_port: Option<u16>,
+}
+
+impl Store {
+    /// Storage to use again: with the whole model, or else with room for it where its download
+    /// did not finish. A second one would cost every month too.
+    pub fn storage_for(&self, model: &str, needed_gb: u32) -> Option<&OwnVolume> {
+        let ours = |v: &&OwnVolume| v.id.is_some() && v.account == self.account;
+        let whole = |v: &&OwnVolume| v.models.iter().any(|m| m == model);
+        let part =
+            |v: &&OwnVolume| v.models.is_empty() && v.made_for == model && v.size_gb >= needed_gb;
+        let mut all = self.volumes.iter().filter(ours);
+        all.clone().find(whole).or_else(|| all.find(part))
+    }
 }
 
 /// An unreadable file is an error, never an empty store: it may name a pod that still costs money.
