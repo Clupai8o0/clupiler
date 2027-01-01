@@ -1033,6 +1033,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
         />
       ) : null}
       {jobsStrip}
+      {progressBar}
       {freshHandoffStrips(session, freshHandoff)}
     </Composer>
   );
@@ -1579,7 +1580,6 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {suggestionChip}
-                  {progressBar}
                   {composer}
                 </>
               )}
