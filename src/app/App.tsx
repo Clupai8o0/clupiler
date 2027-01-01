@@ -868,8 +868,14 @@ import {
   flushChatState,
   hasSavedChatState,
   refreshSavedChatState,
+  typedInThisWindow,
 } from "../features/sessions/data/chatStateStore";
-import { adoptChat, chatWasSaved, movedChatUnread } from "../features/sessions/owner/adoption";
+import {
+  adoptChat,
+  chatWasSaved,
+  movedChatUnread,
+  unsentChatTypedIn,
+} from "../features/sessions/owner/adoption";
 import {
   adoptsChat,
   heldChatsChanged,
@@ -18698,6 +18704,17 @@ options?.monoBubble;
           // went on: a delete takes what is saved beside the chat with it,
           // and the read just made found some.
           if (hasSavedChatState(id)) return false;
+          // The same with nothing saved beside it, when something is typed
+          // into it here: the chat stays, and so does what is typed.
+          if (
+            unsentChatTypedIn(
+              id,
+              sessionsRef.current.find((session) => session.id === id),
+              typedInThisWindow(id),
+            )
+          ) {
+            return false;
+          }
           return armedChatGone(() => peekSession(id));
         },
         blank: (id) => {

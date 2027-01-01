@@ -708,6 +708,11 @@ export function saveDraft(key: string, draft: SavedDraft): void {
   request(draftTable, key, normalised, DRAFT_SAVE_MS);
 }
 
+/** Whether something is typed in this window into a chat another window runs. */
+export function typedInThisWindow(key: string): boolean {
+  return viewerDrafts.has(key);
+}
+
 export function forgetDraft(key: string): void {
   viewerDrafts.delete(key);
   if (viewsChat(key)) return;

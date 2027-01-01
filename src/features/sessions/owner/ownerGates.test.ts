@@ -21,6 +21,7 @@ import {
   savedDraft,
   savedRuntime,
   setChatStateBackend,
+  typedInThisWindow,
   type ChatStateBackend,
 } from "../data/chatStateStore";
 
@@ -283,6 +284,19 @@ describe("what is saved beside a chat this window let go", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("knows whether something is typed here into a chat another window runs", async () => {
+    setChatStateBackend(memoryChatBackend());
+    saveDraft("c1", { text: "mine", attachments: [] });
+    expect(typedInThisWindow("c1")).toBe(false);
+    setChatOwnerBackend(ownershipBackend());
+    await claimChats(["c1"]);
+    expect(typedInThisWindow("c1")).toBe(false);
+    saveDraft("c1", { text: "typed while watching", attachments: [] });
+    expect(typedInThisWindow("c1")).toBe(true);
+    saveDraft("c1", { text: "", attachments: [] });
+    expect(typedInThisWindow("c1")).toBe(false);
   });
 
   it("knows whether anything is saved beside a chat", async () => {

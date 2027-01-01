@@ -594,8 +594,9 @@ pub async fn chat_owner_action(
         queued
     };
     let _ = app.emit_to(EventTarget::webview_window(&owner), REQUEST, ());
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        receiver.recv_timeout(Duration::from_secs(30))
+    let (result, receiver) = tauri::async_runtime::spawn_blocking(move || {
+        let result = receiver.recv_timeout(Duration::from_secs(30));
+        (result, receiver)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -607,12 +608,28 @@ pub async fn chat_owner_action(
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let owners = app.state::<ChatOwners>();
             let mut inner = owners.0.lock().unwrap();
-            if inner.expire(id) {
-                Err(STILL_WORKING.into())
-            } else {
-                Err("The window that runs this chat did not answer.".into())
-            }
+            timed_out(&mut inner, id, &receiver)
         }
+    }
+}
+
+/// What a window is told when its wait for the owner ran out. An answer the
+/// owner gave in that same moment is in already (answers are given with the
+/// list locked), and is what the window is told: "no answer" for a message
+/// that was taken would have it sent a second time.
+fn timed_out(
+    inner: &mut Inner,
+    id: u32,
+    receiver: &mpsc::Receiver<Result<Value, String>>,
+) -> Result<Value, String> {
+    let taken = inner.expire(id);
+    if let Ok(reply) = receiver.try_recv() {
+        return reply;
+    }
+    if taken {
+        Err(STILL_WORKING.into())
+    } else {
+        Err("The window that runs this chat did not answer.".into())
     }
 }
 
@@ -946,6 +963,28 @@ mod tests {
         // What the old page had picked up is lost with it.
         assert_eq!(rx.recv().unwrap().unwrap_err(), CLOSED_FAIL);
         assert!(!inner.viewers.get("theirs").unwrap().contains("main"));
+    }
+
+    #[test]
+    fn an_answer_given_as_the_wait_ran_out_is_the_answer() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["c1".into()], &always_alive);
+        inner.claim("v1", &["c1".into()], &always_alive);
+        let (tx, rx) = mpsc::channel();
+        let (_, id) = inner.enqueue("v1", "c1", json!({}), Some(tx)).unwrap();
+        inner.take("main");
+        assert!(inner.reply("main", id, Ok(json!(true))));
+        assert_eq!(timed_out(&mut inner, id, &rx), Ok(json!(true)));
+        // With no answer in, it is as before.
+        let (tx, rx) = mpsc::channel();
+        let (_, waiting) = inner.enqueue("v1", "c1", json!({}), Some(tx)).unwrap();
+        assert!(timed_out(&mut inner, waiting, &rx)
+            .unwrap_err()
+            .contains("did not answer"));
+        let (tx, rx) = mpsc::channel();
+        let (_, picked) = inner.enqueue("v1", "c1", json!({}), Some(tx)).unwrap();
+        inner.take("main");
+        assert_eq!(timed_out(&mut inner, picked, &rx).unwrap_err(), STILL_WORKING);
     }
 
     #[test]

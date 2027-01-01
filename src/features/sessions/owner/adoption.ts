@@ -50,6 +50,24 @@ export function chatWasSaved(
 }
 
 /**
+ * Whether a chat that has no saved record is kept all the same: nothing in
+ * it was ever sent, going by the last copy its owner sent or else the copy
+ * kept here, and something is typed into it in this window. With no record
+ * left, a chat whose only block, a saved draft, was removed looks the same
+ * as one that was deleted, and closing it would drop what is typed.
+ */
+export function unsentChatTypedIn(
+  chatId: string,
+  open: Session | undefined,
+  typed: boolean,
+): boolean {
+  if (!typed) return false;
+  const sent = viewedChatState(chatId) as Session | undefined;
+  const last = sent?.id === chatId ? sent : open;
+  return !!last && !last.blocks.some((block) => block.role !== "user" || !block.draft);
+}
+
+/**
  * Whether a chat another window ran since this one last had it must stay
  * closed here for now: what that window saved beside it (its queue and its
  * typed text) was not read. This holds with no saved chat too. A chat with

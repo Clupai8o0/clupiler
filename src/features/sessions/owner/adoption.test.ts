@@ -6,6 +6,7 @@ import {
   adoptChat,
   chatWasSaved,
   movedChatUnread,
+  unsentChatTypedIn,
   type AdoptionHost,
 } from "./adoption";
 import {
@@ -258,6 +259,23 @@ describe("taking a chat over", () => {
     // The owner's last copy is newer than the copy kept here.
     await given(chat("b", { blocks: [] }));
     expect(chatWasSaved("b", written, saves)).toBe(false);
+  });
+
+  it("keeps a chat with nothing sent when something is typed into it here", async () => {
+    const drafted = chat("b", {
+      blocks: [{ id: "d", role: "user", text: "later", draft: true }],
+    });
+    const sent = chat("b", { blocks: [{ id: "u", role: "user", text: "hi" }] });
+    expect(unsentChatTypedIn("b", drafted, true)).toBe(true);
+    expect(unsentChatTypedIn("b", chat("b", { blocks: [] }), true)).toBe(true);
+    // Nothing typed here, a message that was sent, or no copy at all: a
+    // chat with no saved record was deleted.
+    expect(unsentChatTypedIn("b", drafted, false)).toBe(false);
+    expect(unsentChatTypedIn("b", sent, true)).toBe(false);
+    expect(unsentChatTypedIn("b", undefined, true)).toBe(false);
+    // The owner's last copy is newer than the copy kept here.
+    await given(sent);
+    expect(unsentChatTypedIn("b", drafted, true)).toBe(false);
   });
 
   it("runs nothing when there is neither a saved chat nor a copy the owner sent", async () => {

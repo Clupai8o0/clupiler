@@ -23,8 +23,10 @@ const URGENT = new Set(["onStop", "onStopJob", "onApproval", "onQuestionReply"])
  * to this window, so the saved chat is read a moment later. */
 export const ADOPT_READ_DELAY_MS = 250;
 
-/** How long a chat's last save is waited for before it is let go anyway. */
-export const RELEASE_SAVE_WAIT_MS = 5000;
+/** How long a chat's last save is waited for before it is let go anyway.
+ * Long enough for large pictures to be stored: a save that lands after the
+ * chat is let go is refused once another window has opened it. */
+export const RELEASE_SAVE_WAIT_MS = 60_000;
 
 /** How long before a takeover that failed is tried again. */
 export const ADOPT_RETRY_MS = 2000;
