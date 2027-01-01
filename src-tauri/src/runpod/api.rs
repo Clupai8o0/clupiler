@@ -556,6 +556,18 @@ impl Runpod {
         };
         let url = format!("{}/api/models/{repo}{exact}?blobs=true", self.hub);
         let value = self.hub_json(&url)?;
+        // Some show their files to everyone but hand them out only after signing in.
+        let closed = |key: &str| match value.get(key) {
+            Some(Value::Bool(closed)) => *closed,
+            Some(Value::String(_)) => true,
+            _ => false,
+        };
+        if ["gated", "private", "disabled"].into_iter().any(closed) {
+            return Err(ApiError::Rejected {
+                status: 0,
+                detail: "This model is not open to everyone on Hugging Face, so the pod could not download it.".into(),
+            });
+        }
         let revision = value
             .get("sha")
             .and_then(Value::as_str)

@@ -312,9 +312,9 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         .map_err(|e| e.to_string())?
         .join("runpod");
     // Two copies of the app would each rent and turn off for the same list.
-    let one = FileLock::acquire_within(&dir.join("app.lock"), Duration::from_secs(2));
-    let one = one.map_err(|_| {
-        "Another copy of Clupiler is open and looks after Runpod. Use the page there, or quit it and open this one again."
+    let one = FileLock::require(&dir.join("app.lock"), Duration::from_secs(2));
+    let one = one.map_err(|error| {
+        format!("Another copy of Clupiler may be looking after Runpod. Use the page there, or quit it and open this one again. ({error})")
     })?;
     let shared = Shared::open(dir.join("runpod.json"))?;
     let secrets = if testing() {
@@ -519,8 +519,12 @@ pub async fn runpod_gpus(app: AppHandle, count: u32) -> Result<Vec<GpuOffer>, St
 #[tauri::command]
 pub async fn runpod_quote(app: AppHandle, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
     blocking(app, move |service| {
+        let account = service.shared.get().account;
         let quote = make_quote(service, setup, gpu_index)?;
         service.shared.change(|store| {
+            if store.account != account {
+                return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
+            }
             store.quote = Some(quote.clone());
             Ok(())
         })?;
@@ -765,8 +769,13 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         // A new key may be the only way left to turn the model off, but never trade a key
         // that works for one that may not be allowed to.
         if let Some(old) = old.as_ref().filter(|old| **old != key) {
-            if on(&service.shared.get()) && Runpod::for_key(old).account().is_ok() {
-                return Err("Turn the model off first. The key it uses now still works.".into());
+            let needed = on(&service.shared.get()) || nothing_loose(service).is_err();
+            let refused = || {
+                let answer = Runpod::for_key(old).account();
+                matches!(answer, Err(ApiError::Unauthorized(_)))
+            };
+            if needed && !refused() {
+                return Err("Turn the model off first, and wait until Clupiler is done cleaning up. The key it uses now still works.".into());
             }
         }
         if service.shared.get().account != account {

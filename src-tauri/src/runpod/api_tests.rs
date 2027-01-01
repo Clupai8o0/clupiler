@@ -582,6 +582,18 @@ fn hub_fake() -> (
                         )
                     } else if path.contains("/missing?") {
                         ("404 Not Found", r#"{"error":"not found"}"#.to_string())
+                    } else if path.contains("/asks?") {
+                        (
+                            "200 OK",
+                            r#"{"sha":"abc","gated":"auto","siblings":[{"rfilename":"a.safetensors","size":1}]}"#
+                                .to_string(),
+                        )
+                    } else if path.contains("/gguf?") {
+                        (
+                            "200 OK",
+                            r#"{"sha":"abc","gated":false,"siblings":[{"rfilename":"a.gguf","size":1}]}"#
+                                .to_string(),
+                        )
                     } else if path.contains("/nosize?") {
                         (
                             "200 OK",
@@ -622,6 +634,9 @@ fn hub_model_facts_cases() {
     assert!(client.model_facts("owner/private", "").is_err());
     assert!(client.model_facts("owner/missing", "").is_err());
     assert!(client.model_facts("owner/nosize", "").is_err());
+    let said = |repo: &str| client.model_facts(repo, "").unwrap_err().to_string();
+    assert!(said("owner/asks").contains("not open to everyone"));
+    assert!(said("owner/gguf").contains("no safetensors"));
     assert!(client.model_facts("bad/../name", "").is_err());
     // The exact version the setup names, not the newest one.
     let exact = client.model_facts("owner/exact", "0123abcd").unwrap();

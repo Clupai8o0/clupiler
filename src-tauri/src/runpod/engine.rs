@@ -127,6 +127,8 @@ pub struct Engine<W: World> {
     tidied: i64,
     /// The pod whose price was last confirmed, and when.
     priced: Option<(String, i64)>,
+    /// A pod the queue speaks of that can't be read yet, and since when.
+    unseen: Option<(String, i64)>,
 }
 
 /// Why a round ended early.
@@ -186,6 +188,7 @@ impl<W: World> Engine<W> {
             view: None,
             tidied: 0,
             priced: None,
+            unseen: None,
         }
     }
 
@@ -981,6 +984,12 @@ impl<W: World> Engine<W> {
                 // Stopped or busy just now: the next reading tells.
                 Err(ApiError::Conflict(_)) => {}
                 Err(error @ ApiError::Busy { .. }) => return Err(error.into()),
+                // A limit that can't be set on Runpod's side would not hold without this Mac.
+                Err(ApiError::Rejected { .. }) if view.stop_at.is_none_or(|at| at > wanted) => {
+                    return Err(Halt::Fail(
+                        "Runpod refused the shut-off time, so the pod was turned off".into(),
+                    ))
+                }
                 Err(error) => return Err(Halt::Later(error.to_string())),
             }
         }
@@ -1202,6 +1211,13 @@ impl<W: World> Engine<W> {
             ("DEPLOYED", Some(id)) => match self.world.pod(id) {
                 Ok(pod) => self.take_queued(run, &name, &pod),
                 Err(ApiError::NotFound) => {
+                    let now = self.world.now();
+                    let unseen = self.unseen.take().filter(|(seen, _)| seen == id);
+                    let (_, since) = self.unseen.insert(unseen.unwrap_or((id.clone(), now)));
+                    if now - *since < SETTLE {
+                        // Maybe only the reading is behind, and another Start would pay twice.
+                        return Err(save("Waiting for the GPU from the queue".into()));
+                    }
                     self.watch_for(run, &name, self.world.now() + UNANSWERED)?;
                     self.leave_queue(run, "The GPU came and was gone again".into())
                 }

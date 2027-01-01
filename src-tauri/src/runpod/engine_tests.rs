@@ -35,6 +35,8 @@ struct Play {
     busy: bool,
     /// Stop is clicked while the next lookup of a pod is under way.
     click_stop: Option<Shared>,
+    /// Runpod refuses every new stop time.
+    no_stop_at: bool,
     /// The queue's own list fails.
     queue_down: bool,
     /// The next create is refused as a repeat.
@@ -200,6 +202,12 @@ impl World for Fake {
         let mut play = self.play();
         play.net()?;
         assert!(at > play.now, "a stop time in the past");
+        if play.no_stop_at {
+            return Err(ApiError::Rejected {
+                status: 422,
+                detail: "no".into(),
+            });
+        }
         let pod = play
             .pods
             .iter_mut()
@@ -1485,6 +1493,36 @@ fn a_pod_from_the_queue_that_is_off_already_is_removed() {
     }
     assert!(stage.run().phase.over());
     assert!(stage.fake.play().pods.is_empty());
+}
+
+#[test]
+fn a_refused_shorter_stop_time_turns_it_off() {
+    let mut stage = Stage::ready();
+    let limit = stage.run().limit_usd;
+    stage.fake.play().no_stop_at = true;
+    // Six minutes at this price is the whole limit.
+    stage.fake.play().pods[0].view.cost_hour = limit * 10.0;
+    for _ in 0..6 {
+        stage.fake.pass(15);
+        stage.engine.step();
+    }
+    assert!(stage.run().phase.over());
+    assert_eq!(stage.fake.play().running(), 0);
+}
+
+#[test]
+fn a_gpu_from_the_queue_that_can_not_be_read_yet_is_waited_for() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    let pod = stage.fake.play().pods.pop().unwrap();
+    stage.engine.step();
+    assert_eq!(stage.run().phase, Phase::Queued);
+    stage.fake.pass(30);
+    stage.fake.play().pods.push(pod);
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Starting);
+    assert_eq!(stage.fake.play().running(), 1);
 }
 
 #[test]
