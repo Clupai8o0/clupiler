@@ -40,6 +40,8 @@ export type Habit = {
   name: string;
   /** What to do and when it is worth telling the user. */
   instructions: string;
+  /** Scheduled runs only. Approval lives outside the agent's folder. */
+  precheck?: string;
   schedule: HabitSchedule;
   enabled: boolean;
   /** Operator-configured work retains its source's permission ceiling. */
@@ -175,6 +177,7 @@ function readHabits(
       id,
       name,
       instructions,
+      ...(isString(value.precheck) && value.precheck.trim() ? { precheck: value.precheck } : {}),
       schedule: {
         scheduleKind: kind,
         minute: field(schedule, "minute", isNumber) ?? 0,
@@ -282,7 +285,7 @@ export function habitSchedule(value: unknown): HabitSchedule {
 }
 
 /** What it takes to start a habit, from the CLI or the panel. */
-export type HabitDraft = Pick<Habit, "name" | "instructions" | "schedule">;
+export type HabitDraft = Pick<Habit, "name" | "instructions" | "schedule" | "precheck">;
 
 /** A new, enabled habit first due at its next time after `now`. */
 export function newHabit(draft: HabitDraft, now: number): Habit {

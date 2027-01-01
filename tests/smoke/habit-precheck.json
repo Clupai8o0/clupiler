@@ -1,0 +1,37 @@
+{
+  "name": "habit-precheck",
+  "timeoutMs": 330000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "env": { "FAKE_AGENT_LOG": "{{appData}}/habit-precheck.jsonl" },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode:mono-roster": "[{\"id\":\"55555555-5555-4555-8555-555555555555\",\"name\":\"Runner\",\"mascot\":\"owl\",\"color\":\"#3b82f6\",\"projects\":[\"{{project}}\"]}]",
+      "monocode.habitPrechecks.v1": "{\"55555555-5555-4555-8555-555555555555:watch-ci\":\"exit 1\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 20000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "[aria-label^=\"Runner\"]", "timeout": 15000 },
+    { "do": "node", "name": "seed-due-habit", "script": "tests/smoke/habit-precheck.mjs", "args": ["seed", "{{appData}}"] },
+    { "do": "click", "selector": "[aria-label^=\"Runner\"]" },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Runner\"]", "timeout": 10000 },
+    { "do": "click", "selector": "[role=tab][aria-label=Habits]" },
+    { "do": "waitFor", "selector": "[data-habit=watch-ci]", "timeout": 15000 },
+    { "do": "click", "selector": "[data-habit=watch-ci] > button" },
+    { "do": "waitFor", "in": "[data-habit-page=watch-ci]", "text": "Skipped", "timeout": 260000 },
+    { "do": "click", "selector": "[data-habit-page=watch-ci] li button" },
+    { "do": "expect", "in": "[data-habit-page=watch-ci]", "text": "Check failed (exit 1)" },
+    { "do": "snapshot", "name": "01-skipped" },
+    { "do": "click", "selector": "[data-habit-page=watch-ci] button[aria-label=Back]" },
+    { "do": "waitFor", "selector": "[role=tab][aria-label=Sessions]" },
+    { "do": "click", "selector": "[role=tab][aria-label=Sessions]" },
+    { "do": "expect", "in": "[data-mono-overview=sessions]", "text": "Ask Runner to start a session" },
+    { "do": "expectNot", "selector": "[data-mono-session]" },
+    { "do": "node", "name": "no-habit-turn", "script": "tests/smoke/habit-precheck.mjs", "args": ["verify", "{{appData}}"] },
+    { "do": "snapshot", "name": "02-no-chat" },
+    { "do": "quit" }
+  ]
+}

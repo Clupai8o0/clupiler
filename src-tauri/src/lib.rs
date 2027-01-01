@@ -31,6 +31,7 @@ mod external_editor;
 mod file_preview;
 mod fs;
 mod gitlab;
+mod habit_precheck;
 mod harness;
 mod harness_updates;
 mod inbox_media;
@@ -763,6 +764,7 @@ pub fn run() {
             mono::mono_load,
             mono::mono_read,
             mono::mono_save,
+            habit_precheck::habit_precheck,
             checkpoint::session_checkpoint_ensure,
             checkpoint::session_checkpoint_begin_turn,
             checkpoint::session_checkpoint_finish_turn,

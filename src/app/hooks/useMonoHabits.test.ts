@@ -5,6 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Habit } from "../../features/monos/model/monoHabits";
 import type { Block, Session } from "../../features/sessions/model/session";
 
+const invoke = vi.fn();
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<object>()),
+  invoke: (...args: unknown[]) => invoke(...args),
+}));
+
 let stored: Habit[] = [];
 let fileVersion = 0;
 const MONO = {
@@ -59,8 +65,9 @@ vi.mock("../../features/monos/model/monoFiles", async (original) => {
 const { useMonoHabits } = await import("./useMonoHabits");
 const { shouldPersistSession } =
   await import("../../features/sessions/data/sessionStore");
-const { checkHabitsNow, noteHabitRunLaunch, relayApproval } =
+const { checkHabitsNow, habitRunningSince, noteHabitRunLaunch, relayApproval } =
   await import("../../features/monos/model/monoHabits");
+const { approvePrecheck } = await import("../../features/monos/model/habitPrecheck");
 const { loadMonoFiles } = await import("../../features/monos/model/monoFiles");
 
 let root: Root;
@@ -68,6 +75,7 @@ let extraRoots: Root[] = [];
 const originalWindow = window;
 beforeEach(() => {
   fileVersion = 0;
+  invoke.mockReset();
   extraRoots = [];
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -182,7 +190,7 @@ function makeHost(reply: string, approve?: { wait: Promise<void> }) {
 function mountHost(
   host: ReturnType<typeof makeHost>,
   target = root,
-  surface = originalWindow,
+  surface: Window = originalWindow,
 ) {
   function Probe() {
     useMonoHabits(host);
@@ -328,6 +336,252 @@ function unflaggedHabit(): Habit {
     runtimeMode: "supervised",
   };
 }
+
+function withCheck(approved = true) {
+  const habit = { ...unflaggedHabit(), precheck: "test -f ready" };
+  stored = [habit];
+  if (approved) approvePrecheck(MONO.id, habit);
+  return makeHost("NOTHING_TO_REPORT");
+}
+
+it("skips at the original due time without creating a chat or advancing a second time", async () => {
+  const host = withCheck();
+  const dueAt = stored[0].nextRunAt;
+  const hold = deferred();
+  invoke.mockImplementationOnce(async () => {
+    await hold.promise;
+    return { code: 3, timedOut: false, output: "checking\nnot ready\n" };
+  });
+  mountHost(host);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledWith("habit_precheck", { command: "test -f ready", cwd: "/data/monos/a" });
+  expect(stored[0].nextRunAt).toBeGreaterThan(Date.now());
+  // A reschedule while the check runs must also survive a retry of the save.
+  const next = stored[0].nextRunAt + 60_000;
+  stored[0].nextRunAt = next;
+  const { writeAgentFile } = await import("../../features/monos/model/monoFiles");
+  const write = vi.mocked(writeAgentFile);
+  const save = write.getMockImplementation()!;
+  write.mockImplementationOnce(async (...args) => {
+    await save(...args);
+    throw new Error("lost reply");
+  });
+  hold.resolve();
+  await vi.waitFor(() => expect(habitRunningSince(stored[0].id, MONO.id)).toBeUndefined());
+  expect(stored[0].runs).toEqual([
+    { at: dueAt, durationMs: 0, outcome: "skipped", reason: "Check failed (exit 3): not ready" },
+  ]);
+  expect(stored[0].nextRunAt).toBe(next);
+  expect(stored[0].lastRunAt).toBeUndefined();
+  expect(host.add).not.toHaveBeenCalled();
+  expect(host.run).not.toHaveBeenCalled();
+  expect(host.remove).not.toHaveBeenCalled();
+  expect(host.post).not.toHaveBeenCalled();
+});
+
+it.each(["passed", "Run now"])("starts the habit when the check is %s", async (mode) => {
+  const host = withCheck();
+  if (mode === "Run now") stored[0].runRequested = true;
+  invoke.mockResolvedValue({ code: 0, timedOut: false, output: "" });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("quiet"));
+  expect(host.run).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledTimes(mode === "passed" ? 1 : 0);
+});
+
+it.each([
+  ["unapproved", "Check not approved: it was changed outside the app", 0],
+  ["remote", "Checks can't run on a remote host", 0],
+  ["timeout", "Check did not finish in 30 s", 1],
+  ["failed call", "Could not run the check", 1],
+] as const)("skips the habit on %s", async (mode, reason, calls) => {
+  const host = withCheck(mode !== "unapproved");
+  if (mode === "remote") host.sessions()[0].cwd = "remote://host/repo";
+  if (mode === "failed call") invoke.mockRejectedValue(new Error("bridge error"));
+  else invoke.mockResolvedValue({ code: null, timedOut: true, output: "" });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0]).toMatchObject({ outcome: "skipped", reason });
+  expect(invoke).toHaveBeenCalledTimes(calls);
+  expect(host.add).not.toHaveBeenCalled();
+  expect(habitRunningSince(stored[0].id, MONO.id)).toBeUndefined();
+});
+
+it("applies the client wall before a check can run", async () => {
+  const host = withCheck();
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockResolvedValue(true);
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(invoke).not.toHaveBeenCalled();
+  expect(host.run).not.toHaveBeenCalled();
+});
+
+it("checks an outside provider again after waiting to claim the habit", async () => {
+  const host = withCheck();
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockImplementation(async () => fileVersion > 0);
+  invoke.mockResolvedValue({ code: 0, timedOut: false, output: "" });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("failed"));
+  expect(invoke).not.toHaveBeenCalled();
+  expect(host.add).not.toHaveBeenCalled();
+});
+
+it("blocks an outside provider if the folder becomes client-only during the check", async () => {
+  const host = withCheck();
+  host.sessions()[0].harness = "grok";
+  host.clientToday.mockImplementation(async () => invoke.mock.calls.length > 0);
+  invoke.mockResolvedValue({ code: 0, timedOut: false, output: "" });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].lastOutcome).toBe("failed");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(host.add).not.toHaveBeenCalled();
+  expect(host.run).not.toHaveBeenCalled();
+});
+
+it("logs a skip if the scheduler stops while the check is running", async () => {
+  const host = withCheck();
+  const hold = deferred();
+  invoke.mockImplementationOnce(async () => {
+    await hold.promise;
+    return { code: 0, timedOut: false, output: "" };
+  });
+  mountHost(host);
+  try {
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    act(() => root.render(null));
+  } finally {
+    hold.resolve();
+  }
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0].outcome).toBe("skipped");
+  expect(stored[0].lastOutcome).toBeUndefined();
+  expect(host.add).not.toHaveBeenCalled();
+  expect(habitRunningSince(stored[0].id, MONO.id)).toBeUndefined();
+});
+
+it("never logs the fragment of a secret whose prefix fell out of the command buffer", async () => {
+  const host = withCheck();
+  const output = ("TOKEN=" + "z".repeat(5000)).slice(-4096);
+  invoke.mockResolvedValue({ code: 1, timedOut: false, output });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0].reason).toBe("Check failed (exit 1)");
+});
+
+it("does not trust a check when the approval store is unreadable", async () => {
+  const host = withCheck();
+  localStorage.setItem("monocode.habitPrechecks.v1", "broken");
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0].outcome).toBe("skipped");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(host.add).not.toHaveBeenCalled();
+});
+
+it("does not launch a deleted habit when its check succeeds", async () => {
+  const host = withCheck();
+  invoke.mockImplementationOnce(async () => {
+    stored = [];
+    fileVersion++;
+    return { code: 0, timedOut: false, output: "" };
+  });
+  mountHost(host);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(habitRunningSince("old", MONO.id)).toBeUndefined());
+  expect(host.add).not.toHaveBeenCalled();
+  expect(stored).toEqual([]);
+});
+
+it("uses live chat paths if the worktree goes remote during the check", async () => {
+  const host = withCheck();
+  invoke.mockImplementationOnce(async () => {
+    host.sessions()[0] = { ...host.sessions()[0], worktreeCwd: "remote://host/new" };
+    return { code: 0, timedOut: false, output: "" };
+  });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0].outcome).toBe("skipped");
+  expect(host.add).not.toHaveBeenCalled();
+});
+
+it("skips if a remote project is added before the check finishes", async () => {
+  const host = withCheck();
+  host.sessions()[0].harness = "grok";
+  const projects = MONO.projects;
+  invoke.mockImplementationOnce(async () => {
+    MONO.projects = ["remote://host/repo"];
+    return { code: 0, timedOut: false, output: "" };
+  });
+  try {
+    mountHost(host);
+    await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+    expect(stored[0].runs?.[0].outcome).toBe("skipped");
+    expect(host.add).not.toHaveBeenCalled();
+  } finally {
+    MONO.projects = projects;
+  }
+});
+
+it("does not run a local command for a remote project", async () => {
+  const host = withCheck();
+  const projects = MONO.projects;
+  MONO.projects = ["remote://host/repo"];
+  try {
+    mountHost(host);
+    await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+    expect(stored[0].runs?.[0]).toMatchObject({ outcome: "skipped", reason: expect.stringContaining("remote") });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(host.add).not.toHaveBeenCalled();
+  } finally {
+    MONO.projects = projects;
+  }
+});
+
+it("redacts login details and private paths in a failed check's URLs", async () => {
+  const host = withCheck();
+  const key = "sk-" + "z".repeat(24);
+  const output = "fetch \x1b[31mhttps://user:pass@example.org/file?sig=private123\x1b[0m " +
+    "https://hooks.example.org/private456 failed \x1b[32m" + key + "\x1b[0m";
+  invoke.mockResolvedValue({ code: 1, timedOut: false, output });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0].reason).not.toContain("user:pass");
+  expect(stored[0].runs?.[0].reason).not.toContain("private123");
+  expect(stored[0].runs?.[0].reason).not.toContain("private456");
+  expect(stored[0].runs?.[0].reason).not.toContain(key);
+});
+
+it("redacts credentials beside a URL in a JSON error", async () => {
+  const host = withCheck();
+  const output = '{"url":"https://example.org/private","password": "dummy-value"}';
+  invoke.mockResolvedValue({ code: 1, timedOut: false, output });
+  mountHost(host);
+  await vi.waitFor(() => expect(stored[0].runs).toHaveLength(1));
+  expect(stored[0].runs?.[0].reason).not.toContain("dummy-value");
+  expect(stored[0].runs?.[0].reason).not.toContain("private");
+});
+
+it("does not duplicate a saved skip when another window adds a newer run before retry", async () => {
+  const { writeAgentFile } = await import("../../features/monos/model/monoFiles");
+  const write = vi.mocked(writeAgentFile);
+  const save = write.getMockImplementation()!;
+  const host = withCheck();
+  invoke.mockImplementationOnce(async () => {
+    write.mockImplementationOnce(async (...args) => {
+      await save(...args);
+      stored[0].runs!.unshift({ at: Date.now(), durationMs: 1, outcome: "quiet" });
+      fileVersion++;
+      throw new Error("lost reply");
+    });
+    return { code: 1, timedOut: false, output: "" };
+  });
+  mountHost(host);
+  await vi.waitFor(() => expect(write.mock.calls.length).toBeGreaterThanOrEqual(3));
+  expect(stored[0].runs?.map((run) => run.outcome)).toEqual(["quiet", "skipped"]);
+});
 
 it("asks today's policy about the Mono's folder and its projects before each run", async () => {
   const host = makeHost("Review complete.");
@@ -531,7 +785,7 @@ it(
       timeout: 5_000,
     });
     const [monoId, habit, runId, block] = host.askApproval.mock.calls[0];
-    expect([monoId, habit.id, block.approval.requestId]).toEqual([
+    expect([monoId, habit.id, block.approval?.requestId]).toEqual([
       "mono",
       "h1",
       7,
