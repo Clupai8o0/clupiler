@@ -252,15 +252,25 @@ it("shows the flags only one GPU gets, keeps them as written and doesn't send th
   await click("More settings");
   expect(api.runpodQuote).not.toHaveBeenCalled();
   input('[name="gpu-flags"]', "--tensor-parallel-size 1\n--pipeline-parallel-size 2");
+  input('[name="flags"]', '--speculative-config={"method": "mtp"}');
+  // Looking at another GPU doesn't lose what was typed.
+  await act(async () => gpu("NVIDIA RTX PRO 6000", 2).click());
+  expect(container.querySelector<HTMLTextAreaElement>('[name="gpu-flags"]')!.value).not.toContain("pipeline");
+  await act(async () => gpu("NVIDIA H200", 2).click());
   await click("Save changes");
   expect(vi.mocked(api.runpodSaveSetup).mock.calls[0][0].gpus[0]).toEqual({
     id: "NVIDIA H200", count: 2, args: ["--tensor-parallel-size", "1", "--pipeline-parallel-size", "2"],
   });
+  expect(vi.mocked(api.runpodSaveSetup).mock.calls[0][0].args).toEqual(['--speculative-config={"method": "mtp"}']);
   // The saved setup has that GPU first now.
   await click("See cost");
   expect(api.runpodQuote).toHaveBeenLastCalledWith(setup, 0);
   await click("Change");
   await click("More settings");
+  input('[name="storage"]', "10");
+  await click("Save changes");
+  expect(container.textContent).toContain("GB of storage.");
+  input('[name="storage"]', "");
   input('[name="flags"]', "--tensor-parallel-size 2");
   await click("Save changes");
   expect(container.textContent).toContain("Write it in the box for that GPU.");

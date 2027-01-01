@@ -1367,3 +1367,24 @@ fn off_why_names_the_end_that_comes_first() {
     assert_eq!(off_why(400, 500, Some(400)), StopReason::Limit);
     assert_eq!(off_why(500, 500, None), StopReason::Time);
 }
+
+#[test]
+fn shared_and_gpu_settings_must_work_together() {
+    let mut setup = Setup {
+        args: strings(&["--dtype", "auto"]),
+        gpus: vec![GpuChoice {
+            id: "A".into(),
+            count: 2,
+            args: strings(&["--tensor-parallel-size", "2"]),
+        }],
+        ..setup()
+    };
+    assert_eq!(check_choice(&setup, 0).unwrap().id, "A");
+    assert!(check_choice(&setup, 1).is_err());
+    setup.gpus[0].args = vec![];
+    assert!(check_choice(&setup, 0).is_err());
+    setup.gpus[0].args = strings(&["--tensor-parallel-size", "2", "--dtype=bfloat16"]);
+    assert!(check_choice(&setup, 0)
+        .unwrap_err()
+        .contains("more than once"));
+}

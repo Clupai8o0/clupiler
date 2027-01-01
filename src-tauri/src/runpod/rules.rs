@@ -291,6 +291,18 @@ fn bad_config_key(value: &Value) -> Option<String> {
     }
 }
 
+/// Whether the shared settings and this GPU's own ones work together.
+pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
+    let choice = setup
+        .gpus
+        .get(index)
+        .ok_or("That GPU is not in the setup")?;
+    gpu_matches_args(choice.count, &setup.args, &choice.args)?;
+    // vLLM quietly takes the last of two, so a repeat would hide what the card promised.
+    check_args(&[&setup.args[..], &choice.args[..]].concat())?;
+    Ok(choice)
+}
+
 pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Result<(), String> {
     let mut tensor: Option<u128> = None;
     let mut pipeline: Option<u128> = None;

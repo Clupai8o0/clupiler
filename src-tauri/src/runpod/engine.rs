@@ -1221,7 +1221,10 @@ impl<W: World> Engine<W> {
         let progress = (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0));
         let update = |run: &mut Run| {
             if run.quote.setup.temporary {
-                run.since = now;
+                // A missed reading may hide that loading began, so it doesn't move the clock.
+                if status["state"] == "downloading" {
+                    run.since = now;
+                }
                 run.progress = progress.or(run.progress).or(Some(0.0));
             } else {
                 run.progress = progress;

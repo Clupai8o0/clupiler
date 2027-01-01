@@ -619,6 +619,9 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
         stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
         stage.fake.pass(6 * 60);
         stage.relaunch();
+        stage.fake.play().exec_down = true;
+        stage.step();
+        stage.fake.play().exec_down = false;
         stage.until(Phase::Loading);
         stage.step();
         assert_eq!(stage.run().phase, Phase::Loading);

@@ -30,7 +30,8 @@ function flagLines(args: string[]) {
 
 function readFlags(text: string) {
   return text.split("\n").flatMap((line) => {
-    const [, flag, value] = line.trim().match(/^(\S+)\s*(.*)$/) ?? [];
+    // `--flag=value` is one argument, spaces and all.
+    const [, flag, value] = line.trim().match(/^([^\s=]+=.*|\S+)\s*(.*)$/) ?? [];
     return flag ? (value ? [flag, value] : [flag]) : [];
   });
 }
@@ -38,6 +39,10 @@ function readFlags(text: string) {
 /** The same whole-number rule as the app's own pick, so both ask for the same size. */
 function roomFor(bytes: number) {
   return Math.ceil(bytes * 11 / 1e11) * 10 + 20;
+}
+
+function gpuKey({ id, count }: { id: string; count: number }) {
+  return `${count}x ${id}`;
 }
 
 function shortName(model: string) {
@@ -110,7 +115,8 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
   const [context, setContext] = useState(String(setup.contextTokens));
   const [storage, setStorage] = useState(setup.volumeGb ? String(setup.volumeGb) : "");
   const [flags, setFlags] = useState(() => flagLines(start.args));
-  const [gpuFlags, setGpuFlags] = useState(() => first ? flagLines(gpuArgs(start, first)) : "");
+  // What was typed for each GPU, kept while the user looks at another one.
+  const [typedFlags, setTypedFlags] = useState<Record<string, string>>({});
   const [count, setCount] = useState<number | null>(first?.count ?? null);
   const [all, setAll] = useState(false);
 
@@ -127,6 +133,7 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
     .find((option) => option.id === pick.id);
   // The other model's flags and GPUs don't carry over.
   const base = sameModel ? start : { ...start, args: [], gpus: [] };
+  const gpuFlags = pick ? typedFlags[gpuKey(pick)] ?? flagLines(gpuArgs(base, pick)) : "";
   const total = Number(hours) * 60;
   const canRun = picked && Number(limit) > 0 ? Number(limit) / picked.hour * 60 : Infinity;
 
@@ -138,19 +145,11 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
     }
     // The flags, size and name belonged to the other model.
     setModel(next);
-    const from = next === setup.model ? start : { ...start, args: [], gpus: [] };
-    setFlags(flagLines(from.args));
-    setGpuFlags(pick ? flagLines(gpuArgs(from, pick)) : "");
+    setFlags(next === setup.model ? flagLines(start.args) : "");
+    setTypedFlags({});
     setStorage("");
     if (!name || name === setup.name || name === shortName(model)) {
       setName(shortName(next));
-    }
-  }
-
-  function choose({ id, count }: GpuOption) {
-    if (id !== pick?.id || count !== pick.count) {
-      setPick({ id, count });
-      setGpuFlags(flagLines(gpuArgs(base, { id, count })));
     }
   }
 
@@ -170,6 +169,10 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
     }
     return withGpuArgs({
       ...base,
+      gpus: base.gpus.map((gpu) => {
+        const typed = typedFlags[gpuKey(gpu)];
+        return typed === undefined ? gpu : { ...gpu, args: readFlags(typed) };
+      }),
       name: name.trim() || shortName(model),
       model,
       revision: (sameModel && setup.revision) || (known?.facts?.revision ?? ""),
@@ -190,6 +193,9 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
         // Without its version, a saved setup would follow whatever the model's owner uploads next.
         if (!next.revision || !next.volumeGb) {
           throw new Error(known?.error || "Still reading the model's size. Try again in a moment.");
+        }
+        if (!temporary && bytes && next.volumeGb < Math.ceil(bytes / 1e9 * 1.05)) {
+          throw new Error(`The model needs at least ${Math.ceil(bytes / 1e9 * 1.05)} GB of storage.`);
         }
         await runpodSaveSetup({ ...next, id });
         close();
@@ -236,7 +242,7 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
           {shown.map((option) => (
             <GpuRow key={`${option.id} ${option.count}`} option={option} temporary={temporary}
               chosen={option.id === pick?.id && option.count === pick.count}
-              choose={() => choose(option)} />
+              choose={() => setPick({ id: option.id, count: option.count })} />
           ))}
         </div>
         {options.length > SHORT_LIST && (
@@ -299,7 +305,7 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
         {pick && (
           <label className="block">Only on {gpuLabel(pick, picked?.name)}
             <textarea name="gpu-flags" rows={2} spellCheck={false} value={gpuFlags}
-              onChange={(event) => setGpuFlags(event.target.value)} />
+              onChange={(event) => setTypedFlags({ ...typedFlags, [gpuKey(pick)]: event.target.value })} />
           </label>
         )}
       </Disclosure>

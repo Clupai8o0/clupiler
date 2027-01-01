@@ -609,13 +609,7 @@ fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote
     } else {
         rules::check_setup(&setup)?;
     }
-    let choice = setup
-        .gpus
-        .get(gpu_index)
-        .ok_or("That GPU is not in the setup")?;
-    rules::gpu_matches_args(choice.count, &setup.args, &choice.args)?;
-    // vLLM quietly takes the last of two, so a repeat would hide what the card promised.
-    rules::check_args(&[&setup.args[..], &choice.args[..]].concat())?;
+    let choice = rules::check_choice(&setup, gpu_index)?;
     let cloud = service.cloud()?;
     let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
     let newer = !setup.revision.is_empty() && setup.revision != newest.revision;
@@ -1251,6 +1245,7 @@ pub async fn runpod_drop_quote(app: AppHandle) -> Result<(), String> {
 pub async fn runpod_save_setup(app: AppHandle, setup: Setup) -> Result<Setup, String> {
     blocking(app, move |service| {
         rules::check_setup(&setup)?;
+        rules::check_choice(&setup, 0)?;
         let mut setup = setup;
         if setup.id.is_empty() {
             setup.id = short_id();
