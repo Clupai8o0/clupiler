@@ -1479,7 +1479,7 @@ fn a_model_that_never_loads_is_turned_off_even_without_answers_from_the_pod() {
     let mut stage = Stage::new(a_run(false));
     stage.until(Phase::Loading);
     stage.fake.play().exec_down = true;
-    for _ in 0..(LOAD_TIMEOUT / 8 + 10) {
+    for _ in 0..((LOAD_TIMEOUT + LINK_GRACE) / 8 + 10) {
         stage.fake.pass(8);
         stage.step();
     }
