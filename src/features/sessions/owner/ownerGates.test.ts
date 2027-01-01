@@ -14,6 +14,7 @@ import {
   forgetDraft,
   forgetRuntime,
   hasSavedChatState,
+  moveDraft,
   refreshSavedChatState,
   resetSavedChatState,
   saveDraft,
@@ -297,6 +298,26 @@ describe("what is saved beside a chat this window let go", () => {
     expect(typedInThisWindow("c1")).toBe(true);
     saveDraft("c1", { text: "", attachments: [] });
     expect(typedInThisWindow("c1")).toBe(false);
+  });
+
+  it("moves what is typed here into a chat another window runs, and leaves that window's saved text", async () => {
+    const backend = memoryChatBackend();
+    setChatStateBackend(backend);
+    saveDraft("c1", { text: "the owner's", attachments: [] });
+    await flushChatState();
+    setChatOwnerBackend(ownershipBackend());
+    await claimChats(["c1"]);
+    saveDraft("c1", { text: "typed while watching", attachments: [] });
+    moveDraft("c1", "elsewhere");
+    expect(typedInThisWindow("c1")).toBe(false);
+    expect(savedDraft("elsewhere")?.text).toBe("typed while watching");
+    await flushChatState();
+    // The saved text of the chat is its owner's: neither moved nor removed.
+    expect((await backend.loadOne("c1")).draft?.text).toBe("the owner's");
+    expect((await backend.loadOne("elsewhere")).draft).toBeUndefined();
+    // Back under a chat this window only shows, it is typed text again.
+    moveDraft("elsewhere", "c1");
+    expect(savedDraft("c1")?.text).toBe("typed while watching");
   });
 
   it("knows whether anything is saved beside a chat", async () => {

@@ -83,6 +83,10 @@ const publishAgain = new Set<string>();
 let draining = false;
 let drainAgain = false;
 const chains = new Map<string, Promise<void>>();
+/** How often this window let each chat go. What another window asked of a
+ * chat before it was let go is not done after: that window was told no then,
+ * and may have sent it again. */
+const letGoCount = new Map<string, number>();
 let readingWatched = false;
 let readWatchedAgain = false;
 let version = 0;
@@ -343,8 +347,10 @@ async function answer(
   b: ChatOwnerBackend,
   h: ChatOwnerHost,
   myEpoch: number,
+  heldSince: number,
 ): Promise<void> {
   if (myEpoch !== epoch || backend !== b || host !== h) return;
+  if ((letGoCount.get(request.chatId) ?? 0) !== heldSince) return;
   let result: unknown;
   let failure: string | undefined;
   try {
@@ -377,6 +383,7 @@ async function drainPass(myEpoch: number): Promise<void> {
   }
   if (myEpoch !== epoch || backend !== b || host !== h) return;
   for (const request of requests) {
+    const heldSince = letGoCount.get(request.chatId) ?? 0;
     let urgent = false;
     try {
       urgent = h.urgent?.(request.action) ?? false;
@@ -384,11 +391,11 @@ async function drainPass(myEpoch: number): Promise<void> {
       urgent = false;
     }
     if (urgent) {
-      void answer(request, b, h, myEpoch);
+      void answer(request, b, h, myEpoch, heldSince);
       continue;
     }
     const before = chains.get(request.chatId) ?? Promise.resolve();
-    const next = before.then(() => answer(request, b, h, myEpoch));
+    const next = before.then(() => answer(request, b, h, myEpoch, heldSince));
     chains.set(request.chatId, next);
     void next.then(() => {
       if (chains.get(request.chatId) === next) chains.delete(request.chatId);
@@ -577,6 +584,7 @@ function forget(ids: string[]): void {
   const before = new Set(viewed.keys());
   for (const id of releases) {
     known.delete(id);
+    letGoCount.set(id, (letGoCount.get(id) ?? 0) + 1);
     // Let go while another window's, or before a takeover read it: the app
     // core may already count it as this window's and say "not moved" next
     // time, yet what is kept here of it is old.
@@ -770,6 +778,7 @@ export function resetChatOwnership(): void {
   reclaiming.clear();
   reclaimAgain.clear();
   chains.clear();
+  letGoCount.clear();
   readingWatched = false;
   readWatchedAgain = false;
   watched.clear();

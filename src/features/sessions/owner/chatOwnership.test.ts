@@ -580,6 +580,35 @@ describe("a chat another window runs", () => {
     expect(order.slice(2)).toEqual(["a:1", "a:2"]);
   });
 
+  it("drops what was asked of a chat it let go since, though it holds the chat again", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    await claimChats(["a"]);
+    const order: string[] = [];
+    let slow: () => void = () => undefined;
+    setChatOwnerHost({
+      deliver: async (chatId, action) => {
+        if (action === "1") await new Promise<void>((resolve) => (slow = resolve));
+        order.push(`${chatId}:${String(action)}`);
+      },
+      state: () => undefined,
+    });
+    await settle();
+    core.queue.push(
+      { id: 1, chatId: "a", action: "1", from: "w" },
+      { id: 2, chatId: "a", action: "2", from: "w" },
+    );
+    core.emit("chat_owner_request", {});
+    await settle();
+    // Let go and opened again while the first is still being done: the
+    // window that asked was told no for the second when the chat was let go.
+    syncOpenChats([]);
+    await claimChats(["a"]);
+    slow();
+    await settle();
+    expect(order).toEqual(["a:1"]);
+  });
+
   it("keeps watching when another window took the chat first", async () => {
     const core = fakeBackend();
     core.owners.set("b", "window-2");

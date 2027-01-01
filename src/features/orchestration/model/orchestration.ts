@@ -640,21 +640,12 @@ export class Orchestrator {
   /**
    * This window let the lead go. Another window may run it next, and start
    * or change its run, so what is held of it here is read again when the lead
-   * is opened here. A run that goes on stays: its lead is not let go.
+   * is opened here. A run held here stays as it is: one that goes on keeps
+   * its lead, and one being stopped is still read by that work.
    */
-  async letGo(id: string) {
-    const going = () => {
-      const status = this.run(id)?.status;
-      return this.starting.has(id) || status === "active" || status === "paused";
-    };
-    if (going()) return;
-    await this.saves.catch(() => undefined);
-    if (going()) return;
+  letGo(id: string) {
+    if (this.starting.has(id) || this.run(id)) return;
     this.loaded.delete(id);
-    this.persisted.delete(id);
-    if (!this.run(id)) return;
-    this.runs = this.runs.filter((entry) => entry.leadId !== id);
-    this.emit();
   }
   /** Why this chat can't change to that agent: it leads a run the agent couldn't. */
   switchError(leadId: string, harness: HarnessId): string | null {

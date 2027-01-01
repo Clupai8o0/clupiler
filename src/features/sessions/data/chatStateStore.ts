@@ -708,6 +708,13 @@ export function saveDraft(key: string, draft: SavedDraft): void {
   request(draftTable, key, normalised, DRAFT_SAVE_MS);
 }
 
+/** What was typed here into a chat another window runs, under another key:
+ * saved if that key is this window's to save, kept in this window if not. */
+function saveTyped(key: string, typed: SavedDraft): void {
+  if (runsChat(key)) saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
+  else viewerDrafts.set(key, typed);
+}
+
 /** Whether something is typed in this window into a chat another window runs. */
 export function typedInThisWindow(key: string): boolean {
   return viewerDrafts.has(key);
@@ -754,6 +761,16 @@ export function hasSavedChatState(key: string): boolean {
 export function moveDraft(from: string, to: string): void {
   changed(draftTable, from);
   changed(draftTable, to);
+  const typed = viewerDrafts.get(from);
+  if (viewsChat(from) || (typed && !runsChat(from))) {
+    // Typed here into a chat another window runs: it is this window's alone
+    // and moves as such. The chat's saved text is that window's and stays.
+    viewerDrafts.delete(from);
+    if (typed) saveTyped(to, typed);
+    return;
+  }
+  // Typed here before the chat became this window's: it goes on as its text.
+  if (typed) savedDraft(from);
   const draft = draftMemory.get(from);
   draftMemory.delete(from);
   if (!draft || draftEmpty(draft)) {

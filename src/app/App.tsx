@@ -18660,7 +18660,7 @@ options?.monoBubble;
       if (sessionsRef.current.some((session) => session.id === chatId)) return;
       runtimeRestoreChecked.current.delete(chatId);
       // Its run, if another window starts or changes one, is read again here.
-      await orchestrator.letGo(chatId).catch(() => undefined);
+      orchestrator.letGo(chatId);
       // The chat stays this window's until its last save is in: the next
       // window reads that save, and one that lands later would be refused.
       await disposeRuntime(chatId, false).catch(() => undefined);
