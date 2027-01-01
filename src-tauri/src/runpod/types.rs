@@ -206,6 +206,9 @@ pub struct PodRecord {
     pub paid: f64,
     #[serde(default)]
     pub rate_from: Option<i64>,
+    /// Turned up after it was given up on: only counted and removed, never used.
+    #[serde(default)]
+    pub late: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

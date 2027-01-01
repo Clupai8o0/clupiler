@@ -795,10 +795,18 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
 fn nothing_loose(service: &Service) -> Result<(), String> {
     let now = unix_now();
     let store = service.shared.get();
-    let until = store.loose.iter().filter(|l| l.account == store.account);
-    match until.map(|l| l.until).max().filter(|until| *until > now) {
+    // Taken off the list only once Runpod has said that nothing is there. Should that never
+    // come, a key that no longer works must not stay for good.
+    let pods = store.loose.iter().filter(|l| l.until + engine::DAY > now);
+    let pods = pods.map(|l| (&l.account, l.until.max(now)));
+    let volumes = store.volumes.iter().filter(|v| v.id.is_none());
+    let volumes = volumes.map(|v| (&v.account, v.asked_at + engine::UNANSWERED));
+    let open = pods
+        .chain(volumes)
+        .filter(|(account, _)| **account == store.account);
+    match open.map(|(_, until)| until).max().filter(|until| *until >= now) {
         Some(until) => Err(format!(
-            "Runpod never answered an earlier request, so Clupiler still needs this key to remove a late pod. Try again in {} minutes.",
+            "Runpod never answered an earlier request, so Clupiler still needs this key to remove what it may have made. Try again in {} minutes.",
             (until - now) / 60 + 2
         )),
         None => Ok(()),

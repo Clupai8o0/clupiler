@@ -62,12 +62,21 @@ pub fn download_env(setup: &Setup) -> Vec<(String, String)> {
     ]
 }
 
+/// A pod from the queue has no stop time yet, so it gives itself one.
+pub struct Guard {
+    pub minutes: i64,
+    /// Never more than this many minutes since Runpod started it.
+    pub most: i64,
+    /// The price an hour on the cost card. A dearer pod turns itself off.
+    pub rate: f64,
+}
+
 pub fn serve_env(
     setup: &Setup,
     gpu: &GpuChoice,
     public_key: &str,
     model_secret: &str,
-    guard: Option<(i64, i64)>,
+    guard: Option<Guard>,
 ) -> Vec<(String, String)> {
     let args: Vec<&String> = setup.args.iter().chain(&gpu.args).collect();
     let mut env = vec![
@@ -81,11 +90,10 @@ pub fn serve_env(
         ("PUBLIC_KEY".into(), public_key.trim().into()),
         ("VLLM_API_KEY".into(), model_secret.into()),
     ];
-    // A pod from the queue has no stop time yet. It gives itself this many minutes,
-    // and never more than the second number since Runpod started it.
-    if let Some((minutes, most)) = guard {
-        env.push(("CL_GUARD".into(), minutes.to_string()));
-        env.push(("CL_GUARD_MOST".into(), most.to_string()));
+    if let Some(guard) = guard {
+        env.push(("CL_GUARD".into(), guard.minutes.to_string()));
+        env.push(("CL_GUARD_MOST".into(), guard.most.to_string()));
+        env.push(("CL_GUARD_RATE".into(), format!("{:.4}", guard.rate)));
     }
     env
 }

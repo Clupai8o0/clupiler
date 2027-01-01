@@ -50,11 +50,14 @@ def prove():
     after = call("PATCH", "", {"stopAt": now}).get("stopAt")
     return bool(after) and abs(stamp(after) - stamp(now)) < 2
 
-def guard(minutes, most):
+def guard(minutes, most, rate):
     # A pod from the queue starts with no stop time. It gets one before it may do any work.
     for attempt in range(6):
         try:
             pod = call("GET")
+            # The card's limit was worked out with its own price.
+            if float(pod.get("cost") or 0) > rate + 0.01:
+                return False
             if pod.get("stopAt"):
                 return True
             # Pulling the image is paid time too, so the longest time counts from the start.
@@ -78,7 +81,7 @@ if sys.argv[1] == "prove":
         ok = False
     sys.exit(0 if ok else 1)
 if sys.argv[1] == "guard":
-    if guard(int(sys.argv[2]), int(sys.argv[3])):
+    if guard(int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])):
         sys.exit(0)
     # No stop time could be set, so the pod must go now. It has done no work yet and the
     # model is on the storage, so removing it loses nothing.

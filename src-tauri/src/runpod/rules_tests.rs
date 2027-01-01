@@ -55,6 +55,7 @@ fn pod(
         stop_at: None,
         paid: 0.0,
         rate_from: None,
+        late: false,
     }
 }
 

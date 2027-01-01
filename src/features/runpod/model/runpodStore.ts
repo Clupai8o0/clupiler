@@ -74,7 +74,9 @@ export function startRunpod(): void {
   }
   started = true;
   onRunpodChanged(apply).then(refreshRunpod, () => {
+    // The page then tries again when it is opened, and shows what there is until then.
     started = false;
+    return refreshRunpod();
   });
 }
 

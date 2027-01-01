@@ -31,6 +31,10 @@ struct Play {
     lose_delete: bool,
     /// The lists fail, single pods still answer.
     lists_down: bool,
+    /// Runpod asks to wait at the next create.
+    busy: bool,
+    /// The queue's own list fails.
+    queue_down: bool,
     /// The next create is refused as a repeat.
     conflict: bool,
     delete_sticks: bool,
@@ -122,6 +126,9 @@ impl World for Fake {
         let gpu = matches!(pod.compute, Compute::Gpu { .. });
         if std::mem::take(&mut play.conflict) {
             return Err(ApiError::Conflict("key used with another body".into()));
+        }
+        if std::mem::take(&mut play.busy) {
+            return Err(ApiError::Busy { retry_after: 5 });
         }
         if std::mem::take(&mut play.refuse) {
             return Err(ApiError::Rejected {
@@ -234,6 +241,9 @@ impl World for Fake {
     fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
         let play = self.play();
         play.net()?;
+        if play.queue_down {
+            return Err(ApiError::Busy { retry_after: 5 });
+        }
         Ok(play
             .queue
             .values()
@@ -1302,6 +1312,137 @@ fn a_pod_that_turns_up_after_the_stop_is_removed_and_counted() {
     stage.engine.step();
     assert!(stage.engine.shared.get().loose.is_empty());
     assert!(stage.engine.step().is_none());
+}
+
+#[test]
+fn a_busy_answer_to_a_repeat_never_brings_a_second_pod() {
+    let mut stage = Stage::new(a_run(false));
+    stage.step();
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    let hidden = stage.fake.play().pods.pop().unwrap();
+    stage.fake.pass(SETTLE + 1);
+    stage.fake.play().busy = true;
+    stage.step();
+    let run = stage.run();
+    assert_eq!(run.pods.len(), 1);
+    assert!(run.pods[0].ended_at.is_none());
+    stage.fake.play().pods.push(hidden);
+    stage.until(Phase::Starting);
+    assert_eq!(stage.fake.play().pods.len(), 1);
+}
+
+#[test]
+fn a_late_pod_is_removed_while_the_queue_list_is_down() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    stage.fake.play().queue_down = true;
+    forget_place(&stage);
+    want_stop(&stage);
+    stage.engine.step();
+    stage.engine.step();
+    assert_eq!(stage.fake.play().running(), 0);
+    stage.fake.play().queue_down = false;
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.run().pods.len(), 1);
+}
+
+#[test]
+fn a_pod_from_the_queue_gets_its_stop_time_on_a_full_disk() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    // The check in `step` fails if the pod is still without a stop time here.
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Starting);
+    std::fs::remove_file(&stage.dir).unwrap();
+}
+
+#[test]
+fn nothing_is_rented_on_a_full_disk() {
+    for needs_download in [false, true] {
+        let mut run = a_run(needs_download);
+        run.quote.volume_id = None;
+        let mut stage = Stage::new(run);
+        std::fs::remove_dir_all(&stage.dir).unwrap();
+        std::fs::write(&stage.dir, "full").unwrap();
+        for _ in 0..5 {
+            stage.step();
+            stage.fake.pass(15);
+        }
+        assert!(stage.fake.play().asked.is_empty());
+        assert!(stage.fake.play().volumes.is_empty());
+        std::fs::remove_file(&stage.dir).unwrap();
+    }
+}
+
+#[test]
+fn a_crash_before_the_price_check_still_checks_the_price() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Starting);
+    stage.fake.play().pods[0].view.cost_hour = 6.0;
+    stage.relaunch();
+    stage.until(Phase::Failed);
+    assert!(stage.run().note.unwrap().contains("$6.01 an hour"));
+}
+
+#[test]
+fn a_late_pod_counts_as_running_until_it_is_deleted() {
+    let mut stage = Stage::new(a_run(false));
+    stage.fake.play().conflict = true;
+    stage.until(Phase::Starting);
+    let first = stage.run().pods[0].name.clone();
+    {
+        let mut play = stage.fake.play();
+        play.healthy = true;
+        play.metrics = metrics(0, 0);
+        let mut late = play.pods[0].clone();
+        late.view.id = "late".into();
+        late.view.name = first;
+        play.pods.push(late);
+        play.delete_fails = true;
+    }
+    stage.fake.pass(61);
+    stage.engine.step();
+    let open = |run: &Run| run.pods.iter().filter(|p| p.ended_at.is_none()).count();
+    assert_eq!(open(&stage.run()), 2);
+    stage.until(Phase::Ready);
+    // Never taken for the pod the model runs on.
+    assert_eq!(stage.fake.play().links, 1);
+    {
+        // This time it works, but the answer is lost.
+        let mut play = stage.fake.play();
+        play.delete_fails = false;
+        play.lose_delete = true;
+    }
+    for _ in 0..2 {
+        stage.fake.pass(61);
+        stage.engine.step();
+    }
+    assert_eq!(open(&stage.run()), 1);
+    assert_eq!(stage.fake.play().running(), 1);
+    assert_eq!(stage.run().phase, Phase::Ready);
+}
+
+#[test]
+fn a_pod_that_was_never_seen_is_not_followed_by_another() {
+    let mut stage = Stage::new(a_run(false));
+    stage.step();
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    stage.fake.play().pods.clear();
+    let asked = stage.fake.play().asked.len();
+    for _ in 0..30 {
+        stage.fake.play().conflict = true;
+        stage.fake.pass(60);
+        stage.engine.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Failed);
+    let play = stage.fake.play();
+    assert!(play.asked[asked..].iter().all(|p| *p == play.asked[0]));
 }
 
 #[test]

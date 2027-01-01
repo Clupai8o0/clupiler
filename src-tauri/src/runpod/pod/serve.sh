@@ -1,7 +1,7 @@
 # GPU pod: loads the model from the network volume and answers only on its own localhost.
 if [ -n "${CL_GUARD:-}" ]; then
   status '{"state":"starting"}'
-  python3 /clupiler/lease.py guard "$CL_GUARD" "$CL_GUARD_MOST" || exit 1
+  python3 /clupiler/lease.py guard "$CL_GUARD" "$CL_GUARD_MOST" "$CL_GUARD_RATE" || exit 1
 fi
 fail() { status "{\"state\":\"failed\",\"reason\":\"$1\"}"; echo "failed: $1"; sleep 240; exit 1; }
 [ -f "$CL_DIR/.complete" ] || fail "The model is not on the storage, or its download never finished"
