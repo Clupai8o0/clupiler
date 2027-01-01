@@ -110,6 +110,8 @@ import { CompactionsLabel, StatusStrip } from "./StatusStrip";
 import { useSessionStatus, type StatusSession } from "../model/statusStrip";
 import { AttachmentChip } from "./AttachmentChip";
 import { LargePasteNote } from "./LargePasteNote";
+import { highlightKeyMarkers, KeyNotice } from "./KeyNotice";
+import { useKeyGuard, type KeyChoice } from "../hooks/useKeyGuard";
 import {
   isLargePaste,
   pastedFirstLine,
@@ -474,12 +476,16 @@ export function Composer({
   onUsageLimitAccountChange,
   providerAccountId,
   onOpenFile,
-  onDraftChange,
+  onDraftChange: publishDraft,
   onRecallLastTurnReady,
   onEditingLastTurnChange,
   children,
 }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const keyGuard = useKeyGuard(ref, {
+    scope: sessionId, enabled, resetToken: draftResetToken, onDraftChange: publishDraft,
+  });
+  const { draftChanged: onDraftChange, keepFiles, maskRestored } = keyGuard;
   const boxRef = useRef<HTMLDivElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -557,6 +563,7 @@ export function Composer({
   const keptPendingRef = useRef<{ files: Attachment[]; generation: number } | null>(null);
   const replaceAttachments = useCallback(
     (next: Attachment[]) => {
+      keepFiles(next);
       attachmentsRef.current = next;
       setAttachments(next);
       const kept = keptPendingRef.current;
@@ -566,7 +573,7 @@ export function Composer({
           : next,
       );
     },
-    [onAttachmentsChange],
+    [keepFiles, onAttachmentsChange],
   );
   const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
   const [pasteError, setPasteError] = useState<string | null>(null);
@@ -1064,14 +1071,14 @@ export function Composer({
   useEffect(() => {
     const el = ref.current;
     if (!el || !initialDraft) return;
-    if (el.value !== initialDraft) el.value = initialDraft;
+    if (maskRestored(el.value) !== initialDraft) el.value = initialDraft;
     if (!positionedInitialDraft.current) {
       const end = el.value.length;
       el.setSelectionRange(end, end);
       positionedInitialDraft.current = true;
     }
     resizeComposer(el);
-  }, [initialDraft]);
+  }, [initialDraft, maskRestored]);
 
   // Measure once the browser has laid out the activated pane. A synchronous
   // read here forces layout before the pooled transcript has been attached,
@@ -1089,7 +1096,8 @@ export function Composer({
   }, [enabled]);
 
   useEffect(() => {
-    onDraftChange?.(draft);
+    // Hiding a warm tab can put markers back before this effect runs.
+    if (ref.current?.value === draft) onDraftChange(draft);
   }, [draft, onDraftChange]);
   useEffect(() => {
     if (
@@ -1189,7 +1197,7 @@ export function Composer({
       if (!onBtwCommand || inboxCard || noteCard || handoffCard) return false;
       if (attachmentsRef.current.length > 0) return false;
       const rest = consumeBtwPrefix(el.value);
-      if (rest == null || onBtwCommand(rest, { draft: true }) === false) {
+      if (rest == null || onBtwCommand(maskRestored(rest), { draft: true }) === false) {
         return false;
       }
       el.value = "";
@@ -1205,6 +1213,7 @@ export function Composer({
     [
       handoffCard,
       inboxCard,
+      maskRestored,
       noteCard,
       onBtwCommand,
       onDraftChange,
@@ -1458,14 +1467,14 @@ export function Composer({
     onRecallLastTurnReady(recallLastTurn);
   }, [editLastTurnSupported, onRecallLastTurnReady, recallLastTurn]);
 
-  const submit = (value: string) => {
+  const submit = (value: string, choice?: KeyChoice) => {
     if (disabled || worktreeRemoved || submitLockRef.current) return;
     submitLockRef.current = true;
-    void completeSubmit(value).finally(() => {
+    void completeSubmit(value, choice).finally(() => {
       submitLockRef.current = false;
     });
   };
-  const completeSubmit = async (submittedValue: string) => {
+  const completeSubmit = async (submittedValue: string, choice?: KeyChoice) => {
     let pending = pasteFlightRef.current;
     const generation = pasteGenerationRef.current;
     while (pending) {
@@ -1474,8 +1483,10 @@ export function Composer({
       if (pasteGenerationRef.current !== generation) return;
       pending = pasteFlightRef.current;
     }
-    const value = ref.current?.value ?? submittedValue;
     if (disabled || worktreeRemoved) return;
+    const checked = keyGuard.check(ref.current?.value ?? submittedValue, choice);
+    if (!checked) return;
+    const value = checked.text;
     if (isMcpCommand(value)) {
       mcpInsertAt.current = 0;
       if (ref.current) {
@@ -1490,8 +1501,8 @@ export function Composer({
       return;
     }
     const draftCommand = canSaveDraft
-      ? consumeDraftCommand(value)
-      : { text: value, matched: false };
+      ? consumeDraftCommand(checked.masked)
+      : { text: checked.masked, matched: false };
     if ((draftSelected || draftCommand.matched) && onSaveDraft) {
       const files = attachmentsRef.current;
       const text = draftCommand.text;
@@ -1594,6 +1605,7 @@ export function Composer({
       borrowedAttachmentIdsRef.current,
     );
     const resendSelectedMcp = selectedMcp;
+    const retryText = checked.masked === value ? text : checked.masked;
     onDraftChange?.("");
     // The files too: a composer mounted during onSubmit would take the kept
     // ones as its own and show what was just sent. A rejected send puts both back.
@@ -1617,7 +1629,7 @@ export function Composer({
               resendEdited: true,
               onResendRejected: ({ providerRewound }) => {
                 if (draftRevisionRef.current !== resendDraftRevision) return;
-                restoreDraft(text, files, resendBorrowedAttachmentIds);
+                restoreDraft(retryText, files, resendBorrowedAttachmentIds);
                 setSelectedMcp(resendSelectedMcp);
                 setResendEdited(!providerRewound);
                 onEditingLastTurnChange?.(!providerRewound);
@@ -1630,7 +1642,7 @@ export function Composer({
     // orchestration is paused). Keep the user's text, files and selected mode
     // intact so resolving the blocker never destroys their work.
     if (accepted === false) {
-      restoreDraft(text, files);
+      restoreDraft(retryText, files);
       return;
     }
     pasteGenerationRef.current += 1;
@@ -1827,9 +1839,10 @@ export function Composer({
     const el = ref.current;
     const start = el ? (el.selectionStart ?? el.value.length) : 0;
     const end = el ? (el.selectionEnd ?? start) : 0;
+    const inserted = keyGuard.insertFile(attachmentId, text);
     removeAttachment(attachmentId);
     setLargePaste(null);
-    if (!el) return;
+    if (!el || inserted) return;
     el.setRangeText(text, start, end, "end");
     resizeComposer(el);
     draftRevisionRef.current += 1;
@@ -1838,7 +1851,7 @@ export function Composer({
     setSlash(null);
     setMention(null);
     el.focus();
-  }, [largePaste, removeAttachment, syncHasValue]);
+  }, [keyGuard, largePaste, removeAttachment, syncHasValue]);
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     setPasteError(null);
@@ -1848,7 +1861,7 @@ export function Composer({
       const generation = pasteGenerationRef.current;
       const captured = captureDraft(e.currentTarget);
       const text = e.clipboardData.getData("text/plain");
-      if (captured) insertRestoredText(captured, text);
+      if (captured && !keyGuard.insert(text)) insertRestoredText(captured, text);
       if (!attachmentsSupported) return;
       rememberAttachmentRead(
         attachmentsFromFiles(messageFiles).then((pasted) => {
@@ -1866,14 +1879,13 @@ export function Composer({
       // A webview reports a paste as text only, so a screenshot or a file
       // copied in a file manager arrives with nothing to attach; both live on
       // the native clipboard.
-      if (!attachmentsSupported) return;
       const text = e.clipboardData.getData("text/plain");
-      if (text && !isFileReferenceText(text)) {
-        if (!isLargePaste(text)) return;
+      if (attachmentsSupported && isLargePaste(text) && !isFileReferenceText(text)) {
         e.preventDefault();
+        const { text: safe, finish } = keyGuard.prepareFile(text);
         const generation = pasteGenerationRef.current;
-        const file = pastedTextFile(text);
-        const firstLine = pastedFirstLine(text);
+        const file = pastedTextFile(safe);
+        const firstLine = pastedFirstLine(safe);
         const size = file.size;
         rememberAttachmentRead(
           attachmentsFromFiles([file])
@@ -1889,12 +1901,14 @@ export function Composer({
                 !attached ||
                 !attachmentsRef.current.some((item) => item.id === attached.id)
               ) {
+                finish?.();
                 setPasteError("Could not attach the pasted text.");
                 return false;
               }
+              finish?.({ id: attached.id, remove: () => removeAttachment(attached.id) });
               setLargePaste({
                 attachmentId: attached.id,
-                text,
+                text: safe,
                 firstLine,
                 size,
               });
@@ -1902,6 +1916,11 @@ export function Composer({
         );
         return;
       }
+      if (text && keyGuard.insert(text)) {
+        e.preventDefault();
+        return;
+      }
+      if (!attachmentsSupported || (text && !isFileReferenceText(text))) return;
       // A file URI becomes a chip, so it is kept out of the draft; with no text
       // at all the paste carried an image the webview cannot see.
       e.preventDefault();
@@ -2325,6 +2344,8 @@ export function Composer({
               onPasteAsText={pasteLargeAsText}
             />
           ) : null}
+
+          <KeyNotice guard={keyGuard} onSend={(choice) => submit(ref.current?.value ?? "", choice)} />
 
           {pasteError ? (
             <p role="alert" className="px-3 pt-2 text-xs text-red-400">
@@ -2841,7 +2862,7 @@ function FileMentionRuns({
             {part.text.slice(1)}
           </span>
         ) : (
-          part.text
+          highlightKeyMarkers(part.text)
         ),
       )}
     </>

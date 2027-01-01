@@ -1,0 +1,40 @@
+{
+  "name": "paste-key",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": { "a.txt": "one\n" }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "textarea[placeholder^=\"Ask, build\"]" },
+    { "do": "click", "selector": "textarea[placeholder^=\"Ask, build\"]" },
+    {
+      "do": "paste",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "use sk-smoketestSMOKETEST0123456789abcd here"
+    },
+    {
+      "do": "expect",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "use [key hidden ····abcd] here"
+    },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "use [key hidden ····abcd] here",
+      "timeout": 20000
+    },
+    { "do": "expectNot", "text": "sk-smoketestSMOKETEST0123456789abcd" },
+    { "do": "quit" }
+  ]
+}
