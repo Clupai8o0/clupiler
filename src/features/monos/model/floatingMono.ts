@@ -105,8 +105,8 @@ export type FloatingMonoHost = {
     sessionId: string,
     text: string,
     attachments: Attachment[],
-  ): boolean | void | Promise<boolean>;
-  stop(sessionId: string): void;
+  ): boolean | void;
+  stop(sessionId: string): void | Promise<unknown>;
   approval(
     sessionId: string,
     requestId: number,
@@ -139,15 +139,19 @@ export async function deliverFloatingMonoRequest(
   switch (action.kind) {
     case "open":
       break;
-    case "submit":
-      // A chat another window runs answers later; wait for its yes or no.
-      if ((await host.submit(session.id, action.text, action.attachments)) === false)
+    case "submit": {
+      // A chat another window runs answers in that window's own words. A
+      // late answer is not a refusal: "try again" would send it twice.
+      const sent = await chatWrite(session.id, "onSend", [action.text, action.attachments], () =>
+        host.submit(session.id, action.text, action.attachments));
+      if (sent === false)
         throw new Error(
           "The message could not be sent. Try again in a moment.",
         );
       break;
+    }
     case "stop":
-      host.stop(session.id);
+      await host.stop(session.id);
       break;
     case "approval":
       host.approval(session.id, action.requestId, action.decision);

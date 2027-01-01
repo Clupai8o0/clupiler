@@ -39,6 +39,7 @@ vi.mock("../data/sessionStore", () => ({
   replaceInFlightSessions: vi.fn(async () => {}),
   peekSession: vi.fn(async () => null),
   shouldPersistSession: (session: Session) => session.blocks.length > 0,
+  isPersistableId: (value: string) => /^[A-Za-z0-9_-]+$/.test(value),
 }));
 
 let root: Root;

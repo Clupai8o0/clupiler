@@ -13403,9 +13403,7 @@ options?.monoBubble;
                     resolveModel(launch.harness, launch.model).id,
                 });
               };
-              const open = sessionsRef.current.find(
-                (session) => session.id === id,
-              );
+              const open = await chatAsRun(id, sessionsRef.current.find((session) => session.id === id));
               const stored = open ? null : await getSession(id);
               const existing = open ?? stored;
               const previous = existing?.blocks.find(
@@ -15684,7 +15682,7 @@ options?.monoBubble;
           setSessions(sessionsRef.current);
         },
       }),
-    submit: (...args) => (viewsChat(args[0]) ? submitUserMessage(...args) : onSubmit(...args)),
+    submit: onSubmit,
     stop: onStop,
     approval: onApproval,
     question: onQuestionReply,

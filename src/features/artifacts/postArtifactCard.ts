@@ -1,5 +1,5 @@
 import { isHabitRun } from "../monos/model/monoHabits";
-import { upsertSession } from "../sessions/data/sessionStore";
+import { isPersistableId, upsertSession } from "../sessions/data/sessionStore";
 import type { SessionStateStore } from "../sessions/model/sessionStateStore";
 import { viewsChat } from "../sessions/owner/chatOwnership";
 import { relayToOwner } from "../sessions/owner/viewedChat";
@@ -10,8 +10,9 @@ export function isArtifactCard(value: unknown): value is ArtifactCard {
     return false;
   }
   const card = value as Partial<ArtifactCard>;
-  return typeof card.id === "string" && card.id.length > 0 &&
-    typeof card.title === "string" && card.kind !== undefined && ARTIFACT_KINDS.includes(card.kind) &&
+  // As the saved chat keeps a card: one it would drop must not be reported attached.
+  return typeof card.id === "string" && isPersistableId(card.id) &&
+    typeof card.title === "string" && !!card.title.trim() && card.kind !== undefined && ARTIFACT_KINDS.includes(card.kind) &&
     (card.summary === undefined || typeof card.summary === "string");
 }
 

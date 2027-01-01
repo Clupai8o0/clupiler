@@ -46,12 +46,27 @@ describe("floating Mono delivery", () => {
     const request: FloatingMonoRequest = {
       id: 1, monoId: "mono", action: { kind: "submit", text: "hi", attachments: [] },
     };
-    runtime.submit = vi.fn(async () => false);
+    const action = await watchChats(session);
+    action.mockResolvedValueOnce(false);
     await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
       .rejects.toThrow("could not be sent");
-    runtime.submit = vi.fn(async () => true);
+    // Taken but not answered yet: the owner's words, not "try again".
+    action.mockRejectedValueOnce(new Error("The other window is still working on this. It may still go through."));
+    await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
+      .rejects.toThrow("still working");
+    action.mockResolvedValueOnce(true);
     await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
       .resolves.toBe(session);
+    expect(action).toHaveBeenLastCalledWith(session.id, { name: "onSend", args: ["hi", []] });
+    expect(runtime.submit).not.toHaveBeenCalled();
+  });
+
+  it("tells a Stop the owning window could not take", async () => {
+    const runtime = host();
+    runtime.stop = vi.fn(async () => Promise.reject(new Error("That window is closing.")));
+    const request: FloatingMonoRequest = { id: 1, monoId: "mono", action: { kind: "stop" } };
+    await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
+      .rejects.toThrow("That window is closing.");
   });
 
   it("asks the workspace to add a Mono for the chat that requested it", async () => {

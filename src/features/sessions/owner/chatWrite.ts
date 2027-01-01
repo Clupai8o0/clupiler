@@ -143,7 +143,7 @@ export function elsewhereActions(chatId: string, draftProject?: string): RemoteA
  */
 export async function chatWrite<Result>(
   chatId: string,
-  name: RelayedHandler,
+  name: RelayedHandler | BackgroundWrite,
   args: unknown[],
   here: () => Result | Promise<Result>,
   expectedPaths?: Pick<Session, "cwd" | "worktreeCwd">,
