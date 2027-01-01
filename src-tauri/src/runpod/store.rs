@@ -27,12 +27,14 @@ pub struct OwnVolume {
     pub asked_at: i64,
 }
 
-/// A request to the queue that may still bring a pod after its run is over.
+/// A request without an answer that was given up on, and may still bring a pod.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Loose {
     pub name: String,
     pub run: String,
+    #[serde(default)]
+    pub account: String,
     /// After this nothing can come from it any more.
     pub until: i64,
 }

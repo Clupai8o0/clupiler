@@ -759,9 +759,12 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
                 "That key is for another Runpod account. Turn the model off first.",
             )?;
         }
+        if service.shared.get().account != account {
+            nothing_loose(service)?;
+        }
+        let old = service.secrets.get(ACCOUNT_KEY)?;
         service.secrets.set(ACCOUNT_KEY, &key)?;
-        *guard(&service.key) = Some(key);
-        service.shared.change(|store| {
+        let saved = service.shared.change(|store| {
             store.has_key = true;
             if store.account != account {
                 // Learned on the other account. Its storage stays in the list, marked as elsewhere.
@@ -770,13 +773,36 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
                 store.account = account;
             }
             Ok(())
-        })?;
+        });
+        if let Err(error) = saved {
+            // Never the new account's key beside the old account's list.
+            match old {
+                Some(old) => service.secrets.set(ACCOUNT_KEY, &old)?,
+                None => service.secrets.remove(ACCOUNT_KEY)?,
+            }
+            return Err(error);
+        }
+        *guard(&service.key) = Some(key);
         guard(&service.seen).unknown.clear();
         guard(&service.seen).balance = Some(balance);
         service.wake(true);
         Ok(())
     })
     .await
+}
+
+/// The key is needed until a request without an answer can no longer bring a paid pod.
+fn nothing_loose(service: &Service) -> Result<(), String> {
+    let now = unix_now();
+    let store = service.shared.get();
+    let until = store.loose.iter().filter(|l| l.account == store.account);
+    match until.map(|l| l.until).max().filter(|until| *until > now) {
+        Some(until) => Err(format!(
+            "Runpod never answered an earlier request, so Clupiler still needs this key to remove a late pod. Try again in {} minutes.",
+            (until - now) / 60 + 2
+        )),
+        None => Ok(()),
+    }
 }
 
 fn no_run(service: &Service, why: &str) -> Result<(), String> {
@@ -794,6 +820,7 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
             service,
             "Turn the model off first. Without the key Clupiler can't stop it.",
         )?;
+        nothing_loose(service)?;
         service.secrets.remove(ACCOUNT_KEY)?;
         *guard(&service.key) = None;
         let mut seen = guard(&service.seen);

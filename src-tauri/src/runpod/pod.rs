@@ -67,7 +67,7 @@ pub fn serve_env(
     gpu: &GpuChoice,
     public_key: &str,
     model_secret: &str,
-    guard_minutes: Option<i64>,
+    guard: Option<(i64, i64)>,
 ) -> Vec<(String, String)> {
     let args: Vec<&String> = setup.args.iter().chain(&gpu.args).collect();
     let mut env = vec![
@@ -81,9 +81,11 @@ pub fn serve_env(
         ("PUBLIC_KEY".into(), public_key.trim().into()),
         ("VLLM_API_KEY".into(), model_secret.into()),
     ];
-    // A pod from the queue has no stop time yet. It gives itself this many minutes at most.
-    if let Some(minutes) = guard_minutes {
+    // A pod from the queue has no stop time yet. It gives itself this many minutes,
+    // and never more than the second number since Runpod started it.
+    if let Some((minutes, most)) = guard {
         env.push(("CL_GUARD".into(), minutes.to_string()));
+        env.push(("CL_GUARD_MOST".into(), most.to_string()));
     }
     env
 }

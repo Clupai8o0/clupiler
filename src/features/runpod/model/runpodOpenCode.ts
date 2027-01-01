@@ -60,7 +60,7 @@ function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
   };
 }
 
-/** Left behind by this app, for example when its saved mark was lost. */
+/** What this app adds always looks like this, also when its saved mark was lost. */
 function isOurs(endpoint: OwnEndpoint): boolean {
   return endpoint.name === "Runpod" && endpoint.url.startsWith("http://127.0.0.1:");
 }
@@ -91,7 +91,7 @@ async function sync(
       const api = await deps.open();
       try {
         const before = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
-        if (before && added === null && !isOurs(before)) {
+        if (before && !isOurs(before)) {
           return { problem: `OpenCode already has a provider called ${ENDPOINT_ID} that Clupiler didn't add. Rename or remove it first.` };
         }
         deps.added.set(`adding:${readyRun}`);
@@ -106,6 +106,12 @@ async function sync(
     }
     const api = await deps.open();
     try {
+      // The user may have put their own in its place since.
+      const there = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
+      if (there && !isOurs(there)) {
+        deps.added.set(null);
+        return;
+      }
       await api.removeEndpoint(ENDPOINT_ID);
       deps.added.set(null);
     } finally {

@@ -111,8 +111,10 @@ export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previ
   const rate = run.pods.reduce((sum, pod) =>
     pod.endedAt === null && pod.id ? sum + pod.rate : sum, 0);
   const estimate = run.spentUsd + Math.max(0, now - snapshotNow) * rate / 3600;
-  // A late snapshot can lag the display. Hold the reading until the estimate catches up.
-  return previous?.id === run.id ? Math.max(estimate, previous.spentUsd) : estimate;
+  // A late snapshot can lag the display by some seconds. Hold the reading until the estimate catches up.
+  // A bigger step back is real: a pod that was asked for did not come.
+  const lag = previous?.id === run.id ? previous.spentUsd - estimate : 0;
+  return lag > 0 && lag <= rate / 30 ? estimate + lag : estimate;
 }
 
 // Opening the page from the chip must not restart the lifetime of a cached quote.

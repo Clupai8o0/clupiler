@@ -50,14 +50,19 @@ def prove():
     after = call("PATCH", "", {"stopAt": now}).get("stopAt")
     return bool(after) and abs(stamp(after) - stamp(now)) < 2
 
-def guard(minutes):
+def guard(minutes, most):
     # A pod from the queue starts with no stop time. It gets one before it may do any work.
     for attempt in range(6):
         try:
             pod = call("GET")
             if pod.get("stopAt"):
                 return True
-            at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)
+            # Pulling the image is paid time too, so the longest time counts from the start.
+            began = stamp(pod.get("startedAt") or pod["createdAt"])
+            at = min(time.time() + minutes * 60, began + most * 60)
+            if at < time.time() + 30:
+                return False
+            at = datetime.datetime.fromtimestamp(at, datetime.timezone.utc)
             if call("PATCH", "", {"stopAt": at.isoformat(timespec="seconds")}).get("stopAt"):
                 return True
         except Exception as error:
@@ -73,7 +78,7 @@ if sys.argv[1] == "prove":
         ok = False
     sys.exit(0 if ok else 1)
 if sys.argv[1] == "guard":
-    if guard(int(sys.argv[2])):
+    if guard(int(sys.argv[2]), int(sys.argv[3])):
         sys.exit(0)
     # No stop time could be set, so the pod must go now. It has done no work yet and the
     # model is on the storage, so removing it loses nothing.

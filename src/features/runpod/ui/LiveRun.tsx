@@ -176,6 +176,9 @@ export function LiveRun({ run, now, spent, selfStopProven, menuProblem }: Props)
           {!selfStopProven && (
             <p className="runpod-muted">The queue is offered after the first download has shown that a pod can turn itself off.</p>
           )}
+          {selfStopProven && (
+            <p className="runpod-muted">From the queue, the pod sets its own shut-off time. If it loses its network while this Mac is off too, it stays on until one of them is back.</p>
+          )}
           <div className="runpod-actions">
             {selfStopProven && (
               <button data-runpod-queue="" disabled={pending} onClick={() => perform(() => runpodQueue(id))}>

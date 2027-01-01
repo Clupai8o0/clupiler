@@ -81,6 +81,13 @@ describe("the rented model in OpenCode", () => {
     expect(await syncRunpodModel("run1", f.deps)).toEqual({ problem: expect.stringContaining("didn't add") });
     expect(f.log).toEqual(["close"]);
     expect(f.added()).toBeNull();
+    // Also when they put it in the place of ours.
+    const swapped = fixture("run1", [theirs]);
+    expect(await syncRunpodModel("run2", swapped.deps)).toEqual({ problem: expect.stringContaining("didn't add") });
+    const off = fixture("run1", [theirs]);
+    await syncRunpodModel(null, off.deps);
+    expect(off.log).toEqual(["close"]);
+    expect(off.added()).toBeNull();
     // Our own one, left behind when the saved mark was lost.
     const left = fixture(null, [wanted]);
     await syncRunpodModel("run1", left.deps);

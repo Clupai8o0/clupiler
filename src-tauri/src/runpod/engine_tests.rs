@@ -34,6 +34,8 @@ struct Play {
     /// The next create is refused as a repeat.
     conflict: bool,
     delete_sticks: bool,
+    /// Deletes get no answer and do nothing.
+    delete_fails: bool,
     status: serde_json::Value,
     log: String,
     healthy: bool,
@@ -196,6 +198,9 @@ impl World for Fake {
     fn delete_pod(&self, id: &str) -> Result<(), ApiError> {
         let mut play = self.play();
         play.net()?;
+        if play.delete_fails {
+            return Err(ApiError::Unclear("timed out".into()));
+        }
         play.deleted.push(id.into());
         if !play.delete_sticks {
             play.pods.retain(|p| p.view.id != id);
@@ -1065,7 +1070,7 @@ fn a_price_that_rises_while_on_counts_for_the_limit() {
     stage.step();
     assert!(stage.run().pods[0].rate > 12.0);
     // What is past stays at the old price.
-    assert!(stage.run().spent_usd < before + 0.05);
+    assert!(stage.run().spent_usd < before + 0.11);
     for round in 60..460 {
         stage.fake.play().metrics = metrics(1, round * 100);
         stage.fake.pass(15);
@@ -1237,7 +1242,160 @@ fn a_refused_repeat_takes_a_new_name_and_a_late_pod_is_removed() {
         play.pods.push(late);
     }
     assert!(stage.engine.unknown().unwrap().is_empty());
+    stage.fake.pass(61);
+    stage.engine.step();
     let play = stage.fake.play();
     assert_eq!(play.deleted, ["late"]);
     assert_eq!(play.running(), 1);
+}
+
+#[test]
+fn a_repeat_that_is_refused_never_brings_a_second_pod() {
+    let mut stage = Stage::new(a_run(false));
+    stage.step();
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    let hidden = stage.fake.play().pods.pop().unwrap();
+    for _ in 0..4 {
+        stage.fake.pass(SETTLE + 1);
+        stage.fake.play().conflict = true;
+        stage.step();
+    }
+    let run = stage.run();
+    assert_eq!(run.pods.len(), 1);
+    assert!(run.pods[0].ended_at.is_none());
+    // It shows up after all, and is the one that is used.
+    stage.fake.play().pods.push(hidden);
+    stage.until(Phase::Starting);
+    assert_eq!(stage.fake.play().pods.len(), 1);
+}
+
+#[test]
+fn a_pod_that_turns_up_after_the_stop_is_removed_and_counted() {
+    let mut stage = Stage::new(a_run(false));
+    stage.step();
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    let late = stage.fake.play().pods.pop().unwrap();
+    want_stop(&stage);
+    stage.fake.pass(SETTLE + 1);
+    stage.until(Phase::Stopped);
+    // Another round is asked for while it may still come.
+    assert_eq!(stage.engine.step(), Some(60));
+    {
+        let mut play = stage.fake.play();
+        play.pods.push(late);
+        play.delete_fails = true;
+    }
+    stage.fake.pass(61);
+    stage.engine.step();
+    stage.fake.play().delete_fails = false;
+    stage.fake.pass(120);
+    stage.engine.step();
+    assert_eq!(stage.fake.play().running(), 0);
+    let run = stage.run();
+    assert_eq!(run.pods.len(), 1);
+    // Counted until it was really gone, not until the first try.
+    assert_eq!(run.pods[0].ended_at, Some(stage.fake.now()));
+    assert!(run.spent_usd > 0.3, "{}", run.spent_usd);
+    stage.fake.pass(DAY);
+    stage.engine.step();
+    assert!(stage.engine.shared.get().loose.is_empty());
+    assert!(stage.engine.step().is_none());
+}
+
+#[test]
+fn another_account_is_never_searched_for_loose_ends() {
+    let mut stage = Stage::ready();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let until = stage.fake.now() + DAY;
+    let edit = |store: &mut Store| {
+        store.account = "two".into();
+        store.loose.push(Loose {
+            name: "x".into(),
+            run: "run1".into(),
+            account: "one".into(),
+            until,
+        });
+        Ok(())
+    };
+    stage.engine.shared.change(edit).unwrap();
+    stage.fake.pass(61);
+    assert!(stage.engine.step().is_none());
+    assert_eq!(stage.engine.shared.get().loose.len(), 1);
+}
+
+#[test]
+fn a_pod_that_stopped_itself_is_open_until_it_is_deleted() {
+    let mut stage = Stage::ready();
+    {
+        let mut play = stage.fake.play();
+        play.pods[0].view.status = "EXITED".into();
+        play.delete_fails = true;
+    }
+    for _ in 0..10 {
+        stage.fake.pass(15);
+        stage.engine.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Stopping);
+    assert!(stage.run().pods[0].ended_at.is_none());
+    stage.fake.play().delete_fails = false;
+    for _ in 0..5 {
+        stage.fake.pass(15);
+        stage.engine.step();
+    }
+    assert!(stage.run().phase.over());
+    assert!(stage.fake.play().pods.is_empty());
+}
+
+#[test]
+fn a_higher_price_shortens_the_stop_time_on_a_full_disk() {
+    let mut stage = Stage::ready();
+    let limit = stage.run().limit_usd;
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    stage.fake.play().pods[0].view.cost_hour = limit * 6.0;
+    stage.fake.pass(20);
+    stage.engine.step();
+    let now = stage.fake.now();
+    let run = stage.run();
+    assert!(run.pods[0].rate >= limit * 6.0);
+    let at = stage.fake.play().pods.first().and_then(|p| p.view.stop_at);
+    // A sixth of an hour at this price is the whole limit.
+    assert!(at.is_none_or(|at| at <= now + 600), "{at:?} {now}");
+    std::fs::remove_file(&stage.dir).unwrap();
+}
+
+#[test]
+fn a_price_that_rose_while_away_counts_from_the_last_look() {
+    let mut stage = Stage::ready();
+    stage.fake.pass(15);
+    stage.step();
+    let before = stage.run().spent_usd;
+    stage.fake.play().offline = true;
+    for _ in 0..8 {
+        stage.fake.pass(15);
+        stage.step();
+    }
+    {
+        let mut play = stage.fake.play();
+        play.offline = false;
+        play.pods[0].view.cost_hour = 8.0;
+    }
+    stage.step();
+    // 120 seconds at 8.01 an hour, not at 4.01.
+    assert!(stage.run().spent_usd >= before + 0.26);
+}
+
+#[test]
+fn a_dear_pod_from_the_queue_is_turned_off_even_if_its_stop_time_fails() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    stage.fake.play().pods[0].view.cost_hour = 9.0;
+    stage.engine.step();
+    assert_eq!(stage.run().phase, Phase::Stopping);
+    stage.until(Phase::Failed);
+    assert_eq!(stage.fake.play().running(), 0);
 }

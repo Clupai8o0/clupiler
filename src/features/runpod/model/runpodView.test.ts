@@ -32,6 +32,8 @@ describe("Runpod cost between readings", () => {
     expect(spentNow(next, 105, 105, previous)).toBe(1.01);
     expect(spentNow(next, 105, 115, previous)).toBeCloseTo(1.015);
     expect(spentNow(reading([], 0, "next"), 105, 115, previous)).toBe(0);
+    // A pod that was counted but never came is a real step back.
+    expect(spentNow(reading([pod], 0.2), 105, 105, previous)).toBe(0.2);
   });
 });
 
