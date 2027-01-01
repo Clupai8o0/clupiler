@@ -135,6 +135,18 @@ describe("relayToOwner", () => {
 });
 
 describe("runRelayedAction", () => {
+  it.each(["onSend", "onMoveQueuedMessage"])("checks the hub's approved folder again before %s", async (name) => {
+    const owner = baseSession({ worktreeCwd: "/work/new" });
+    const action = { name, args: ["q"], expectedPaths: { cwd: owner.cwd, worktreeCwd: owner.worktreeCwd } };
+    const handler = vi.fn(() => true);
+    const deliver = (chat: Session) => runRelayedAction(owner.id, action, true, { [name]: handler }, chat);
+    await expect(deliver({ ...owner, worktreeCwd: "/private" })).rejects.toThrow("Open it on the Mac");
+    await expect(deliver({ ...owner, ephemeral: true })).rejects.toThrow("Open it on the Mac");
+    expect(handler).not.toHaveBeenCalled();
+    await expect(deliver(owner)).resolves.toBe(true);
+    expect(handler).toHaveBeenCalledExactlyOnceWith(owner.id, "q");
+  });
+
   it("calls the handler with the chat id first and passes through boolean results", async () => {
     const onStop = vi.fn(() => true);
     await expect(

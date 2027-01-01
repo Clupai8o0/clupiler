@@ -8,6 +8,8 @@ import { formatSessionTitle, newSession, type Session } from "../features/sessio
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
 import { commitRequest } from "../features/sessions/model/rewindBlocked";
+import { resetChatOwnership } from "../features/sessions/owner/chatOwnership";
+import { watchChat } from "../features/sessions/owner/testing/watchChat";
 import { buildPlanPrompt } from "../features/sessions/model/plan";
 import { rewindNote, undoRewindNote } from "../features/sessions/model/turnHistory";
 import { rewindTurnId, useSessionTurns } from "../features/sessions/ui/useSessionTurns";
@@ -131,6 +133,40 @@ it("only acknowledges phone changes after the sidebar saves them", async () => {
     hub.mockRestore();
   }
 }, 30_000);
+
+it("verifies a phone pin in the owner's current project without saving the shell", async () => {
+  const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");
+  const shell = newSession("codex", "/original");
+  const owner = { ...shell, cwd: "/moved" };
+  const save = vi.fn();
+  try {
+    await withWorkspace([shell], async () => {
+      const update = hub.mock.lastCall![7]!;
+      await act(async () => {
+        await watchChat(shell.id, owner);
+        save.mockClear();
+        expect(await update(shell.id, { pinned: true })).toEqual({ accepted: true });
+        expect(save).not.toHaveBeenCalled();
+      });
+    }, [], (cmd, args) => {
+      if (cmd === "session_upsert") {
+        save();
+        return null;
+      }
+      if (cmd === "session_list_by_project") {
+        return (args as { cwd: string }).cwd === owner.cwd
+          ? [{ ...owner, createdAt: 1, updatedAt: 2, pinned: true }] : [];
+      }
+      if (cmd === "session_set_pinned") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    hub.mockRestore();
+    resetChatOwnership();
+  }
+});
 
 it("quietly refuses phone archives of working chats and saved chats with unmerged work", async () => {
   const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");

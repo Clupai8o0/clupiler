@@ -20,6 +20,7 @@ import {
 import { notifyGitChanged } from "../../../platform/tauri/fs";
 import { nudgeWatchedFiles } from "../../files/model/fileWatch";
 import { inboxAskPrompt } from "../../inbox/model/inboxAsk";
+import { queuedPhoneRequest, trackPhoneSend } from "../../mobile/model/phoneRequest";
 import { isMonoSession } from "../../monos/model/mono";
 import { isHabitRun } from "../../monos/model/monoHabits";
 import { acknowledgeMonoMessage } from "../../monos/model/monoMessaging";
@@ -191,12 +192,14 @@ export function useTurnHooks(args: UseTurnHooksArgs) {
                 ? error.message
                 : "The chat could not start this message.",
           });
+        const appRequestId = original.appRequestId ?? queuedPhoneRequest(request.id);
         const accepted = submitSession(
           sessionId,
           request.text,
           request.attachments,
           {
             ...original,
+            appRequestId,
             habitTurn: request.habitTurn ?? original.habitTurn,
             onResendRejected,
             followUpBehavior: undefined,
@@ -229,6 +232,9 @@ export function useTurnHooks(args: UseTurnHooksArgs) {
             },
           },
         );
+        if (appRequestId && typeof accepted !== "boolean") {
+          trackPhoneSend(sessionId, appRequestId, accepted);
+        }
         if (runtimeSyncSendId.current === request.id)
           runtimeStartAccepted.current.set(request.id, accepted);
         if (accepted === false) notStarted();
@@ -301,19 +307,23 @@ export function useTurnHooks(args: UseTurnHooksArgs) {
       flushHarnessEvents();
       // A Mono's message already has its bubble: fill it in.
       const bubble = shownMonoBubble(sessionId, message);
+      // A steer skips the usual turn start that records a phone request.
+      // Keep the receipt on its block after it leaves the runtime queue.
+      const appRequestId = runtimeSubmitOptions.current.get(message.id)?.appRequestId ?? queuedPhoneRequest(message.id);
+      const cards = { ...userTurnCards(message.noteCard), appRequestId };
       const next = sessionsRef.current.map((s) =>
         s.id !== sessionId
           ? s
           : bubble
             ? acknowledgeMonoMessage(s, bubble, {
                 mode: "follow-up",
-                cards: userTurnCards(message.noteCard),
+                cards,
               })
             : appendSteerUser(
                 s,
                 message.text,
                 displayAttachments(message.attachments),
-                userTurnCards(message.noteCard),
+                cards,
               ),
       );
       sessionsRef.current = next;

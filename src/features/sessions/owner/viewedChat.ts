@@ -142,7 +142,11 @@ export function resetRefusals(): void {
 }
 
 /** A pane button a watching window passes to the owner, by handler name. */
-export type RelayedAction = { name: string; args: unknown[] };
+export type RelayedAction = {
+  name: string;
+  args: unknown[];
+  expectedPaths?: Pick<Session, "cwd" | "worktreeCwd">;
+};
 
 /**
  * The pane handlers a watching window may ask the owner to run. Each takes
@@ -208,8 +212,13 @@ export function relayToOwner(
   chatId: string,
   name: RelayedHandler | BackgroundWrite,
   args: unknown[],
+  expectedPaths?: RelayedAction["expectedPaths"],
 ): Promise<unknown> {
   const action: RelayedAction = { name, args };
+  if (expectedPaths) {
+    const { cwd, worktreeCwd } = expectedPaths;
+    action.expectedPaths = { cwd, worktreeCwd };
+  }
   return sendToOwner(chatId, action);
 }
 
@@ -244,9 +253,18 @@ export async function runRelayedAction(
   action: unknown,
   held: boolean,
   handlers: Handlers,
+  current?: Session,
 ): Promise<unknown> {
   if (!isRelayedAction(action)) throw new Error("Unknown chat action.");
   if (!held) throw new Error("That window no longer has this chat.");
+  // The phone hub approved these folders. The owner may have moved the
+  // chat since publishing it, even before the next copy reaches the hub.
+  const paths = action.expectedPaths;
+  if (paths !== undefined && (!paths || !current || current.id !== chatId ||
+    paths.cwd !== current.cwd || paths.worktreeCwd !== current.worktreeCwd ||
+    current.ephemeral || current.inboxAsk || current.pendingSwitch || current.worktreeRemoved)) {
+    throw new Error("Open it on the Mac to answer this chat");
+  }
   // Editing the last message rewinds the chat to it. The other window may
   // not have seen the newest turn yet, and would cut that one instead.
   if (action.name === "onSubmit" && (action.args[2] as { resendEdited?: boolean } | undefined)?.resendEdited) {

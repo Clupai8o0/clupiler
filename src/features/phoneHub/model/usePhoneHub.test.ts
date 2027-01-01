@@ -13,6 +13,9 @@ import { notifyTabGroupLogosChanged, saveTabGroupLabel } from "../../workspace/m
 import { ensureRuntime, loadRuntimeState, resetRuntimes, type AppTurnHooks } from "../../sessions/runtime/appRuntimes";
 import type { TurnSink } from "../../sessions/runtime/runtimeTypes";
 import { SessionStateStore } from "../../sessions/model/sessionStateStore";
+import { resetChatOwnership } from "../../sessions/owner/chatOwnership";
+import { RUNS_IN_ANOTHER_WINDOW } from "../../sessions/owner/chatOwnershipTauri";
+import { watchChat } from "../../sessions/owner/testing/watchChat";
 import type { Session } from "../../sessions/model/session";
 import { flushSessionWrites, listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { PhoneHubSettings } from "../ui/PhoneHubSettings";
@@ -132,6 +135,7 @@ afterEach(() => {
   container.remove();
   document.querySelectorAll("[data-dialog-popover]").forEach(node => node.parentElement?.remove());
   resetRuntimes();
+  resetChatOwnership();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -277,6 +281,125 @@ it("sends to an idle Cursor chat whose runtime has not started yet through the w
     deliver({ commands: [send] });
   });
   expect(dispatchQueue).toHaveBeenCalledExactlyOnceWith(cursor, expect.objectContaining({ type: "send" }));
+});
+
+it("withdraws a watched chat when its owner moves to a private worktree during another transcript load", async () => {
+  const action = await watchChat(chat.id, chat);
+  const pending = Promise.withResolvers<Session>();
+  vi.mocked(peekSession).mockReturnValue(pending.promise);
+  await render();
+  await click();
+  expect(peekSession).toHaveBeenCalledWith(saved.id);
+  await act(async () => {
+    action.publish({ ...chat, worktreeCwd: "/alias" });
+    pending.resolve({ ...chat, ...saved });
+  });
+  expect(publications[0].sessions.map(entry => entry.summary.id)).toEqual([saved.id]);
+});
+
+it("publishes the owner's queue and follows updates without a change to the shell", async () => {
+  const owner = { ...chat, busy: true, queuedMessages: [{ id: "q", text: "waiting", attachments: [] }] };
+  const action = await watchChat(chat.id, owner);
+  await render();
+  await click();
+  const latest = () => publications.at(-1)?.sessions.find(entry => entry.summary.id === chat.id);
+  expect(latest()?.content?.session.queuedMessages).toEqual(owner.queuedMessages);
+  expect(latest()?.summary.status).toBe("running");
+  await act(async () => {
+    action.publish({ ...chat, title: "Finished" });
+    await vi.advanceTimersByTimeAsync(1100);
+  });
+  expect(latest()?.summary).toMatchObject({ title: "Finished", status: "idle" });
+  expect(latest()?.content?.session.queuedMessages).toBeUndefined();
+});
+
+it("never dispatches watched phone commands to a leftover runtime or guesses a turn id", async () => {
+  const startTurn = vi.fn<AppTurnHooks["startTurn"]>(() => new Promise(() => {}));
+  ensureRuntime(chat, () => ({
+    startTurn, cancelTurn: async () => undefined, killTurn: vi.fn(), steerTurn: vi.fn(),
+    respondApproval: vi.fn(), respondQuestion: vi.fn(), changed: vi.fn(),
+  }));
+  await watchChat(chat.id, { ...chat, busy: true });
+  await render();
+  await click();
+  await act(async () => deliver({ commands: [
+    { type: "send", commandId: "send", sessionId: chat.id, text: "Hello" },
+    { type: "cancel", commandId: "stop", sessionId: chat.id, runId: "turn-1" },
+    { type: "approve", commandId: "approve", sessionId: chat.id, runId: "turn-1", requestId: 7, decision: "allow" },
+    { type: "answer", commandId: "answer", sessionId: chat.id, runId: "turn-1", requestId: 7, reply: { kind: "skipped" } },
+    { type: "updateSession", commandId: "rename", sessionId: chat.id, patch: { title: "next" }, expiresAfterPollMs: 15_000 },
+    { type: "updateSession", commandId: "archive", sessionId: chat.id, patch: { archived: true }, expiresAfterPollMs: 15_000 },
+  ] }));
+  expect(startTurn).not.toHaveBeenCalled();
+  expect(dispatchQueue).toHaveBeenCalledExactlyOnceWith(chat, expect.objectContaining({ type: "send" }), { cwd: chat.cwd }, expect.any(AbortSignal));
+  expect(updateSession).not.toHaveBeenCalled();
+  for (const commandId of ["stop", "approve", "answer", "rename", "archive"]) {
+    expect(invoke).toHaveBeenCalledWith("remote_request", expect.objectContaining({
+      method: "node.ack", params: expect.objectContaining({
+        commandId, receipt: { accepted: false, error: RUNS_IN_ANOTHER_WINDOW },
+      }),
+    }));
+  }
+});
+
+it("reserves a watched move as unconfirmed until its owner replies", async () => {
+  await watchChat(chat.id, chat);
+  await render();
+  await click();
+  const read = () => JSON.parse(localStorage.getItem("monocode.phoneHub.receipts.v1") ?? "[]") as { receipt: { accepted: boolean } }[];
+  const initial = vi.fn();
+  dispatchQueue.mockImplementationOnce(() => {
+    initial(read().at(-1)?.receipt.accepted);
+    return { accepted: true };
+  });
+  await act(async () => deliver({ commands: [
+    { type: "moveQueued", commandId: "move", sessionId: chat.id, messageId: "q" },
+  ] }));
+  expect(initial).toHaveBeenCalledWith(false);
+  expect(read().at(-1)?.receipt.accepted).toBe(true);
+});
+
+it("uses a published owner worktree for queue commands even when the shell has no worktree", async () => {
+  const worktreeCwd = "/work/new";
+  const action = await watchChat(chat.id, { ...chat, worktreeCwd });
+  await render();
+  await click();
+  const send = { type: "send", commandId: "send", sessionId: chat.id, text: "Hello" } as const;
+  await act(async () => deliver({ commands: [send] }));
+  expect(dispatchQueue).toHaveBeenCalledExactlyOnceWith(chat, expect.objectContaining({ type: "send" }), { cwd: chat.cwd, worktreeCwd }, expect.any(AbortSignal));
+  await act(async () => {
+    action.publish({ ...chat, worktreeCwd: "/other" });
+    deliver({ commands: [{ ...send, commandId: "again" }] });
+  });
+  expect(dispatchQueue).toHaveBeenCalledOnce();
+});
+
+it("checks the owner's folder before accepting a pin and skips a private copy", async () => {
+  const action = await watchChat(chat.id, chat);
+  await render();
+  await click();
+  const pin = { type: "updateSession", sessionId: chat.id, patch: { pinned: true },
+    commandId: "pin", expiresAfterPollMs: 15_000 } as const;
+  await act(async () => deliver({ commands: [pin] }));
+  expect(updateSession).toHaveBeenCalledExactlyOnceWith(chat.id, pin.patch, expect.any(Function));
+  await act(async () => {
+    action.publish({ ...chat, worktreeCwd: "/alias" });
+    deliver({ commands: [{ ...pin, commandId: "again" }] });
+    await vi.advanceTimersByTimeAsync(1100);
+  });
+  expect(updateSession).toHaveBeenCalledOnce();
+  expect(publications.at(-1)?.sessions.some(entry => entry.summary.id === chat.id)).toBe(false);
+});
+
+it("blocks project archive while the owner is busy or has not answered", async () => {
+  rememberProject(row.cwd);
+  const action = await watchChat(chat.id);
+  expect(archive(row.cwd)).toMatchObject({ accepted: false, error: expect.stringContaining("has not answered yet") });
+  action.publish({ ...chat, busy: true });
+  expect(archive(row.cwd)).toEqual({ accepted: false, error: "A chat is still running in this project" });
+  action.publish({ ...chat, cwd: saved.cwd, busy: true });
+  expect(archive(saved.cwd)).toEqual({ accepted: false, error: "A chat is still running in this project" });
+  expect(remove).not.toHaveBeenCalled();
 });
 
 it("archives a published project through the rail once, keeps history off the wire and allows restore", async () => {

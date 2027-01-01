@@ -6,6 +6,8 @@ import { seenCliProjects } from "../../connections/model/cliProjects";
 import { remoteRequest, useRemoteMachines } from "../../connections/model/connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HostSessionSummary, UpdateSessionCommand } from "../../connections/model/protocol";
+import { usePhoneChatUpdates } from "../../mobile/hooks/usePhoneChatUpdates";
+import { NO_OWNER_COPY, phoneSnapshot } from "../../mobile/model/phoneChat";
 import { isMonoSession } from "../../monos/model/mono";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
 import {
@@ -14,6 +16,9 @@ import {
 import { flushSessionWrites, listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import type { SessionStateStore } from "../../sessions/model/sessionStateStore";
+import { viewsChat } from "../../sessions/owner/chatOwnership";
+import { RUNS_IN_ANOTHER_WINDOW } from "../../sessions/owner/chatOwnershipTauri";
+import { chatAsRun } from "../../sessions/owner/chatWrite";
 import {
   listRuntimes, runtimeFor, subscribeRuntimeRegistry, usesSessionRuntime,
 } from "../../sessions/runtime/appRuntimes";
@@ -29,7 +34,7 @@ type Workspace = {
   runSourceRemoved?: (id: string, cwd: string) => boolean;
   recents: RecentProject[];
   loadedProjects: ReadonlySet<string>;
-  dispatchQueue?: (session: Session, command: QueueCommand) => QueueReceipt;
+  dispatchQueue?: (session: Session, command: QueueCommand, paths?: PublishedChat["paths"], signal?: AbortSignal) => QueueReceipt;
   archiveProject?: (path: string) => ArchiveReceipt;
   updateSession?: (id: string, patch: UpdateSessionCommand["patch"], check?: () => void) => Promise<ArchiveReceipt>;
 };
@@ -189,7 +194,16 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       if (chat && sameProjectPath(chat.row.cwd, detached.cwd)) chat.detached = detached;
     }
     const now = Date.now();
-    for (const session of store.snapshot()) {
+    const watched = new Set<string>();
+    for (const openChat of store.snapshot()) {
+      if (viewsChat(openChat.id)) {
+        watched.add(openChat.id);
+      }
+      const session = phoneSnapshot(openChat);
+      if (!session) {
+        chats.delete(openChat.id);
+        continue;
+      }
       const { id, cwd, harness, model, runtimeMode, title } = session;
       const stored = chats.get(id)?.row;
       if (!stored && !session.busy && !session.modelRuns?.some(run => run.expiresAt > now) && !sessionNeedsInput(session) &&
@@ -206,7 +220,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       const row = stored ?? { id, cwd, harness, model, runtimeMode, title, createdAt: timestamp, updatedAt };
       chats.set(id, {
         row: { ...row, updatedAt }, session,
-        runtime: usesSessionRuntime(session, false) ? runtimeFor(id)?.snapshot() : undefined,
+        runtime: !viewsChat(id) && usesSessionRuntime(session, false) ? runtimeFor(id)?.snapshot() : undefined,
       });
     }
     const eligible = pickSessions([...chats.values()].filter(({ session, row }) =>
@@ -251,7 +265,17 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       const latest = workspace().history;
       const current = latest === history ? sidebarRows : new Map(latest.map(row => [row.id, row]));
       const hidden = new Set(loadArchivedProjects().map(item => projectKey(item.path)));
-      for (const { row } of eligible) {
+      for (const { row, session } of eligible) {
+        // Loading a different transcript can take long enough for the
+        // owner to move this one. Publish only the folders we checked.
+        if (watched.has(row.id) || viewsChat(row.id)) {
+          const open = store.session(row.id);
+          const copy = open && viewsChat(row.id) && phoneSnapshot(open);
+          if (!copy || !session || !watched.has(row.id) || copy.ephemeral || copy.inboxAsk || copy.cwd !== session.cwd ||
+            copy.worktreeCwd !== session.worktreeCwd || !shareable(copy, clients)) {
+            ids.add(row.id);
+          }
+        }
         if (hidden.has(projectKey(row.cwd)) || runSourceRemoved?.(row.id, row.cwd)) ids.add(row.id);
         if (latest === history) continue;
         const before = sidebarRows.get(row.id);
@@ -286,31 +310,69 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
   }
 
   function currentRuns(id: string) {
-    return (store.session(id) ?? workspace().reportedSessions?.find(s => s.id === id))?.modelRuns;
+    const open = store.session(id) ?? workspace().reportedSessions?.find(s => s.id === id);
+    return open && phoneSnapshot(open)?.modelRuns;
   }
 
   async function runtime(id: string, published: HostSessionSummary, clients: boolean) {
     const current = store.session(id);
+    if (current && viewsChat(id)) {
+      // The shell can predate a worktree. Authorize the folders the phone
+      // saw, and require the owner to check them again on delivery.
+      const { cwd, worktreeCwd } = published;
+      if (!cwd) {
+        return;
+      }
+      const paths = { cwd, worktreeCwd };
+      const { dispatchQueue } = workspace();
+      if (!dispatchQueue || !await pathCheck(clients)(paths)) {
+        return;
+      }
+      const open = store.session(id);
+      if (!open || !viewsChat(id) || workspace().history.some(row => row.id === id && row.archived)) {
+        return;
+      }
+      const copy = phoneSnapshot(open);
+      if (copy && (copy.cwd !== cwd || copy.worktreeCwd !== worktreeCwd || copy.ephemeral || copy.inboxAsk)) {
+        return;
+      }
+      // Only the owner can check a turn id. An old runtime still here
+      // belongs to a different turn, even if its number happens to match.
+      return {
+        dispatchQueue: (command: QueueCommand, signal?: AbortSignal) => dispatchQueue(open, command, paths, signal),
+        watched: true,
+      };
+    }
     if (!current || !await pathCheck(clients)(current)) return undefined;
     const session = store.session(id);
-    if (!session || session.ephemeral || session.inboxAsk ||
+    if (!session || viewsChat(id) || session.ephemeral || session.inboxAsk ||
       session.cwd !== current.cwd || session.worktreeCwd !== current.worktreeCwd ||
       session.cwd !== published.cwd || session.worktreeCwd !== published.worktreeCwd ||
       workspace().history.some(row => row.id === id && row.archived)) return undefined;
     // A Mono's queue is not a phone's to change: the window answers for it.
     const mono = isMonoSession(id);
+    const { dispatchQueue } = workspace();
     const owner = runtimeFor(id);
     if (owner && !mono && usesSessionRuntime(session, false)) return owner;
     // Other harnesses, and a chat whose runtime has not started yet (the
     // window's own send creates it), use the window's composer and queue
     // after the same checks.
-    const { dispatchQueue } = workspace();
     if (dispatchQueue && !session.pendingSwitch && !session.worktreeRemoved && (mono || !runtimeFor(id))) {
       return { dispatchQueue: (command: QueueCommand) => dispatchQueue(session, command) };
     }
   }
   async function archive(cwd: string, clients: boolean, signal: AbortSignal, expired: () => boolean) {
     if (!await pathCheck(clients)({ cwd }) || signal.aborted) return;
+    const watched = store.snapshot().filter(chat => viewsChat(chat.id) && sameProjectPath((phoneSnapshot(chat) ?? chat).cwd, cwd));
+    if (watched.length) {
+      const copies = await Promise.all(watched.map(chat => chatAsRun(chat.id, chat)));
+      if (signal.aborted) {
+        return;
+      }
+      if (copies.some(chat => !chat)) {
+        return { accepted: false, error: NO_OWNER_COPY };
+      }
+    }
     if (expired()) return { accepted: false, error: "Archive request expired" };
     return workspace().archiveProject?.(cwd);
   }
@@ -318,14 +380,26 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     { sessionId: id, patch }: UpdateSessionCommand, target: PublishedChat, clients: boolean,
     signal: AbortSignal, expired: () => boolean,
   ) {
-    const current = store.session(id) ?? await peekSession(id);
+    const open = store.session(id);
+    const current = viewsChat(id) ? await chatAsRun(id, open) : open ?? await peekSession(id);
+    if (!current && viewsChat(id)) {
+      return { accepted: false, error: NO_OWNER_COPY };
+    }
     if (!current || current.id !== id || !await pathCheck(clients)(current) || signal.aborted) return;
     const { paths } = target;
     const same = (chat: PublishedChat["paths"]) => chat.cwd === paths.cwd && chat.worktreeCwd === paths.worktreeCwd;
     if (!same(current)) return;
     const check = () => {
       if (signal.aborted || expired()) throw new Error("Chat request expired");
-      const session = store.session(id) ?? current;
+      const session = phoneSnapshot(store.session(id) ?? current);
+      if (!session) {
+        throw new Error(NO_OWNER_COPY);
+      }
+      // Pinning changes a flag kept beside the chat. Renaming or archiving
+      // would change the chat itself, which its owner alone can do.
+      if (viewsChat(id) && !("pinned" in patch)) {
+        throw new Error(RUNS_IN_ANOTHER_WINDOW);
+      }
       const latest = published.get(id);
       if (!latest || latest.summary.projectId !== target.summary.projectId || !same(latest.paths) ||
         !same(session) || session.ephemeral || session.inboxAsk ||
@@ -367,6 +441,7 @@ export function usePhoneHub(
   const localEnvironment = machine?.id === LOCAL_ENGINE_MACHINE_ID ? machine.environmentId : undefined;
   const workspace = useRef({ history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession, reportedSessions, runSourceRemoved });
   const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
+  usePhoneChatUpdates(enabled && paired ? store.snapshot() : [], () => publisher.current?.changed());
   useEffect(() => {
     workspace.current = { history, recents, loadedProjects, dispatchQueue, archiveProject, updateSession, reportedSessions, runSourceRemoved };
     publisher.current?.changed();

@@ -5,6 +5,7 @@ import {
 import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptance";
 import type { Attachment, Session } from "../model/session";
 import type { SubmitOptions } from "../runtime/chatTurns";
+import { BUSY_PHASES, type RuntimeSnapshot } from "../runtime/runtimeTypes";
 import { viewsChat } from "./chatOwnership";
 import { ownersCopy, relayToOwner, type BackgroundWrite, type RelayedHandler } from "./viewedChat";
 
@@ -91,12 +92,18 @@ export function sentFromOutside(
   return { text, attachments: attachments as Attachment[], options: given };
 }
 
-/** Whether the chat already holds the message this app request asked for. */
-export function tookRequest(chat: Session, requestId: string | undefined): boolean {
+/** While a message starts a turn or reaches the agent as a follow-up it
+ * can have neither a queue row nor a transcript block. The owner can
+ * check its runtime then, even if a retry came from a different window. */
+export function tookRequest(chat: Session, requestId: string | undefined, live?: RuntimeSnapshot): boolean {
   return (
     !!requestId &&
     (chat.blocks.some((block) => block.appRequestId === requestId) ||
-      !!chat.queuedMessages?.some((message) => message.id === requestId))
+      !!chat.queuedMessages?.some((message) => message.id === requestId) ||
+      !!live && (live.steeringIds.includes(requestId) ||
+        live.pendingSteers.some((message) => message.id === requestId) ||
+        live.queue.some((message) => message.id === requestId) ||
+        (BUSY_PHASES.has(live.phase) && live.turn?.request.id === requestId)))
   );
 }
 
@@ -124,8 +131,9 @@ export async function chatWrite<Result>(
   name: RelayedHandler,
   args: unknown[],
   here: () => Result | Promise<Result>,
+  expectedPaths?: Pick<Session, "cwd" | "worktreeCwd">,
 ): Promise<Result | unknown> {
-  return viewsChat(chatId) ? relayToOwner(chatId, name, args) : here();
+  return viewsChat(chatId) ? relayToOwner(chatId, name, args, expectedPaths) : here();
 }
 
 /**

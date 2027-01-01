@@ -2,6 +2,7 @@ import { projectKey } from "../../../shared/lib/paths";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { WindowCommand, HostSession, HostSessionSummary, PublishReceipt, UpdateSessionCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
+import { RUNS_IN_ANOTHER_WINDOW } from "../../sessions/owner/chatOwnershipTauri";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceipt, type RuntimeSnapshot } from "../../sessions/runtime/runtimeTypes";
 import { ICON_BUDGET, MAX_LOOKS, MAX_PUBLISH_BODY, MAX_SEEN, pendingApproval } from "./limits";
 import { createLooks } from "./looks";
@@ -26,7 +27,7 @@ type Runtime = {
 };
 export type QueueCommand = Extract<RuntimeCommand, { type: "queue.move" | "queue.sendNow" | "queue.edit" | "queue.remove" | "send" }>;
 export type QueueReceipt = Receipt | Promise<Receipt>;
-type Target = Runtime | { dispatchQueue(command: QueueCommand): QueueReceipt };
+type Target = Runtime | { dispatchQueue(command: QueueCommand, signal?: AbortSignal): QueueReceipt; watched?: boolean };
 type Options = {
   machineId: string;
   nodeId: string;
@@ -203,6 +204,10 @@ export function startPublisher(options: Options) {
       return { accepted: false, error: "Open it on the Mac to answer this chat" };
     }
     // Request ids may start at 1 again after a provider restart.
+    if ("dispatchQueue" in runtime && runtime.watched &&
+      (command.type === "cancel" || command.type === "approve" || command.type === "answer")) {
+      return { accepted: false, error: RUNS_IN_ANOTHER_WINDOW };
+    }
     if ("snapshot" in runtime && (command.type === "cancel" || command.type === "approve" || command.type === "answer")) {
       const { phase, turn } = runtime.snapshot();
       if (!turn || !BUSY_PHASES.has(phase) || command.runId !== `turn-${turn.seq}`) {
@@ -219,7 +224,7 @@ export function startPublisher(options: Options) {
     // the id synchronously first. A failed write must prevent dispatch.
     // A phone drops an edit's text once it is accepted, and a deleted message must not run, so those have to be true.
     const unsure = mapped.type === "queue.edit" || mapped.type === "queue.remove" ||
-      ("dispatchQueue" in runtime && (mapped.type === "queue.sendNow" || mapped.type === "send"));
+      ("dispatchQueue" in runtime && (runtime.watched || mapped.type === "queue.sendNow" || mapped.type === "send"));
     recordReceipt(key, unsure
       ? { accepted: false, error: "The Mac hasn't confirmed delivery. Check the chat before trying again." }
       : { accepted: true });
@@ -238,7 +243,7 @@ export function startPublisher(options: Options) {
           mapped.type !== "queue.sendNow" && mapped.type !== "send") {
           return { accepted: false, error: "Open it on the Mac to answer this chat" };
         }
-        const receipt = await runtime.dispatchQueue(mapped);
+        const receipt = await (runtime.watched ? runtime.dispatchQueue(mapped, signal) : runtime.dispatchQueue(mapped));
         confirm(receipt);
         return receipt;
       }

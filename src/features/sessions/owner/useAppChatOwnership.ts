@@ -2,6 +2,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import { isQuitSaving } from "../../../app/model/appLifecycle";
 import { updateSessionState } from "../../../app/model/sessionState";
 import { bindHarnessSession, isLiveHarness } from "../../../integrations/harness";
+import { pendingPhoneSend } from "../../mobile/model/phoneRequest";
 import { isMonoSession } from "../../monos/model/mono";
 import { orchestrator } from "../../orchestration/model/orchestration";
 import type { ArchiveMode } from "../../tidy/model/archiveRefusals";
@@ -22,12 +23,14 @@ import {
   replaceInFlightSessions,
   shouldPersistSession,
 } from "../data/sessionStore";
+import { isPreparingHandoff } from "../model/handoff";
 import { canAutoContinue, inFlightRefs, inFlightSnapshotKey } from "../model/inFlight";
-import { sessionWorkCwd, type QueuedMessage, type Session } from "../model/session";
+import { isKnownHarness, sessionWorkCwd, type QueuedMessage, type Session } from "../model/session";
 import type { HandbackMeta } from "../model/sessionHandback";
 import type { SessionStateStore } from "../model/sessionStateStore";
+import { validateMobileUsageLimit } from "../model/usageLimit";
 import { armedChatGone } from "../model/usageLimitResume";
-import { disposeRuntime, subscribeRuntimeWork, workingRuntimeIds } from "../runtime/appRuntimes";
+import { disposeRuntime, runtimeFor, subscribeRuntimeWork, workingRuntimeIds } from "../runtime/appRuntimes";
 import type { Submit } from "../runtime/chatTurns";
 import { adoptChat, chatWasSaved, unsentChatTypedIn } from "./adoption";
 import { adoptsChat, heldChatsChanged } from "./chatOwnership";
@@ -112,12 +115,76 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
       sessionsRef.current.find((session) => session.id === id),
       shouldPersistSession,
     );
+  // The owner may have started editing or sending the row since the last
+  // copy went out. A change from another window must not clear that lock.
+  const checkQueue = (chatId: string, messageId: unknown) => {
+    const chat = sessionState.session(chatId);
+    const live = runtimeFor(chatId)?.snapshot();
+    if (typeof messageId !== "string" || !chat) {
+      throw new Error("This message was already sent or removed");
+    }
+    if (chat.editingQueuedMessageId === messageId || live?.editingId === messageId) {
+      throw new Error("This message is being edited on the Mac");
+    }
+    if (chat.sendingQueuedMessageId === messageId || live?.steeringIds.includes(messageId) ||
+      live?.pendingSteers.some(message => message.id === messageId)) {
+      throw new Error("This message is already being sent");
+    }
+  };
+  // A phone request carries the limit it saw. A new limit, even on the
+  // same chat, needs its own confirmation. Pane buttons have no token.
+  const checkLimit = (chatId: string, token: unknown, automatic: boolean) => {
+    if (token !== undefined) {
+      const chat = sessionState.session(chatId);
+      if (!chat) {
+        throw new Error("Session is no longer available");
+      }
+      validateMobileUsageLimit(chat, token, automatic);
+    }
+  };
   // One window runs each chat. Another window that has it open shows it and
   // passes its buttons here; when this window lets a chat go, that one takes
   // it over by reading it again, as if it had just been opened.
   useChatOwnership(sessions, sessionState, {
     handlers: {
       ...sessionPaneProps,
+      onEditQueuedMessage: (chatId: string, messageId: unknown, text: unknown) => {
+        checkQueue(chatId, messageId);
+        const edit = sessionPaneProps.onEditQueuedMessage;
+        return typeof edit === "function" && typeof text === "string" && edit(chatId, messageId, text);
+      },
+      onDeleteQueuedMessage: (chatId: string, messageId: unknown) => {
+        checkQueue(chatId, messageId);
+        const remove = sessionPaneProps.onDeleteQueuedMessage;
+        return typeof remove === "function" && remove(chatId, messageId);
+      },
+      onUsageLimitResume: (chatId: string, token?: unknown) => {
+        checkLimit(chatId, token, false);
+        const resume = sessionPaneProps.onUsageLimitResume;
+        return typeof resume === "function" && resume(chatId);
+      },
+      onUsageLimitResumeAtReset: (chatId: string, enabled: unknown, token?: unknown) => {
+        checkLimit(chatId, token, true);
+        const automatic = sessionPaneProps.onUsageLimitResumeAtReset;
+        return typeof automatic === "function" && typeof enabled === "boolean" && automatic(chatId, enabled);
+      },
+      // Only this window knows which chats lead a run. Tell the caller why
+      // a switch is refused before it applies the rest of the model choice.
+      onModelChange: (chatId: string, harness: unknown, model: unknown) => {
+        const change = sessionPaneProps.onModelChange;
+        if (!isKnownHarness(harness) || typeof model !== "string" || typeof change !== "function") {
+          throw new Error("That model is not available for this chat.");
+        }
+        const chat = sessionState.session(chatId);
+        if (chat && isPreparingHandoff(chat)) {
+          throw new Error("Wait for the handoff to finish before switching models.");
+        }
+        const refused = orchestrator.switchError(chatId, harness);
+        if (refused) {
+          throw new Error(refused);
+        }
+        return change(chatId, harness, model);
+      },
       // What another window's own work writes into a chat this one runs.
       onHandback: (leadId: string, workerCwd: unknown, meta: unknown) => {
         if (typeof workerCwd !== "string" || !meta || typeof meta !== "object")
@@ -141,8 +208,14 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
       onSend: async (chatId: string, text: unknown, attachments: unknown, options: unknown) => {
         const asked = sentFromOutside(text, attachments, options);
         if (!asked) return false;
+        const pending = pendingPhoneSend(chatId, asked.options.appRequestId);
+        if (pending) {
+          return pending;
+        }
         const chat = sessionsRef.current.find((session) => session.id === chatId);
-        if (chat && tookRequest(chat, asked.options.appRequestId)) return true;
+        if (chat && tookRequest(chat, asked.options.appRequestId, runtimeFor(chatId)?.snapshot())) {
+          return true;
+        }
         try {
           return (await submitUserMessage(chatId, asked.text, asked.attachments, asked.options)) === true;
         } catch {

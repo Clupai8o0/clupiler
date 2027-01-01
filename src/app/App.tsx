@@ -7,7 +7,7 @@ import {
   endedForEffortRaise,
   withEffortChange,
 } from "../features/sessions/model/effortAsk";
-import { recoverMobileUsage } from "../features/mobile/model/mobileUsageLimit";
+import { useMobileCommands } from "../features/mobile/hooks/useMobileCommands";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { isChatAction, type ChatSummary } from "../features/agent-app/model/agentAppChats";
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
@@ -16,15 +16,6 @@ import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
 import { archiveFromPhone, runningOnMac } from "../features/phoneHub/model/projectArchive";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
 import { useMachineUpkeep } from "../features/connections/model/machineUpkeep";
-import { hasMobileAttachments, mobileAttachments } from "../features/mobile/model/mobileAttachments";
-import {
-  applyMobileChoice,
-  mobileWorkspaceChoice,
-  mobileChoice,
-  mobileNewSession,
-  mobileProjectId,
-  mobileQuestionReply,
-} from "../features/mobile/model/mobileWorkspace";
 import { readMonoConversation } from "../features/monos/model/monoConversation";
 import {
   acknowledgeMonoMessage,
@@ -771,7 +762,6 @@ import {
 } from "../features/sessions/model/usageLimit";
 import {
   heldChatsChanged,
-  viewedChatState,
   viewsChat,
 } from "../features/sessions/owner/chatOwnership";
 import {
@@ -779,7 +769,7 @@ import {
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
-import { acceptance, elsewhereActions } from "../features/sessions/owner/chatWrite";
+import { acceptance, chatAsRun, elsewhereActions } from "../features/sessions/owner/chatWrite";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -792,9 +782,6 @@ import {
 } from "../features/sessions/hooks/useUsageLimit";
 import { useAppChatOwnership } from "../features/sessions/owner/useAppChatOwnership";
 import { useOpenSession } from "../features/sessions/owner/useOpenSession";
-import {
-  relayToOwner,
-} from "../features/sessions/owner/viewedChat";
 import { dropContextWindow } from "../features/sessions/model/contextUsage";
 import {
   discardDraftSessionRecord,
@@ -11264,159 +11251,21 @@ options?.monoBubble;
 
   useMobileWorkspace({
     sessions,
-    command: async (method, params, commandId) => {
-      const text = typeof params.text === "string" ? params.text.trim() : "";
-      if (
-        (method === "session.start" || method === "conversation.send") &&
-        ((!text && !hasMobileAttachments(params.attachments)) || text.length > 100_000)
-      )
-        throw new Error("Enter a message under 100,000 characters");
-      if (method === "session.start") {
-        const paths = [...loadRecents().map((project) => project.path), ...loadPinnedProjects(), ...listMonos().flatMap((mono) => mono.projects)];
-        const cwd = paths.find((path) => mobileProjectId(path) === params.projectId);
-        if (!cwd) throw new Error("Project is no longer available");
-        const id = String(params.sessionId ?? "");
-        if (!id) throw new Error("Missing mobile session ID");
-        const existing = sessionsRef.current.find(current => current.id === id) ?? await getSession(id);
-        if (existing?.blocks.some(block => block.appRequestId === commandId)) return { sessionId: id };
-        // Staged before the session exists, so a bad file leaves nothing behind.
-        const attachments = await mobileAttachments(params.attachments);
-        const session = existing ?? {
-          ...applyMobileChoice(mobileNewSession(cwd), params),
-          ...(await mobileWorkspaceChoice(cwd, params)),
-        };
-        // A placeholder title, so the first send seeds and generates one as the composer does.
-        session.id = id;
-        if (!existing) session.title = harnessLabel(session.harness);
-        if (!sessionsRef.current.some(current => current.id === id))
-          updateSessionState(sessionsRef, setSessions, (current) => [...current, session]);
-        if (!(await submitUserMessage(session.id, text, attachments, { appRequestId: commandId })))
-          throw new Error("Desktop could not start this session");
-        await upsertSession(sessionsRef.current.find((current) => current.id === session.id) ?? session);
-        return { sessionId: session.id };
-      }
-      const conversationId = String(params.conversationId ?? "");
-      const mono = conversationId.startsWith("mono:") ? findMono(conversationId.slice(5)) : undefined;
-      if (conversationId.startsWith("mono:") && !mono) throw new Error("Mono is no longer available");
-      if (method === "session.rename") {
-        // As the sidebar's rename, which also renames a session that isn't open.
-        const title = typeof params.title === "string" ? params.title.trim() : "";
-        if (!title || title.length > 200) throw new Error("Enter a title under 200 characters");
-        if (mono) throw new Error("A Mono's conversation can't be renamed");
-        await onRenameHistorySession(conversationId, title);
-        return { sessionId: conversationId };
-      }
-      if (method === "session.delete" || method === "session.archive") {
-        // As the CLI's delete and archive: no desktop dialogs, and the worktree stays.
-        const mode = method === "session.archive" ? "archive" : "delete";
-        const verb = mode === "archive" ? "archived" : "deleted";
-        const target = mono ? undefined : await ensureOpenSessionRef.current(conversationId);
-        if (!target || target.orchestrationLeadId || isMonoSession(target.id) || isHabitRun(target.id))
-          throw new Error(`This session can't be ${verb} from the phone`);
-        if (!(await onRemoveHistorySession(target.id, mode, true, "cli")))
-          throw new Error(`Session could not be ${verb}; another session operation is in progress`);
-        return { sessionId: target.id };
-      }
-      const monoSession = mono ? await ensureMonoSession(mono.id, {
-        home: homeDir,
-        load: openMonoChat,
-        create: (path) => newDefaultSession(path),
-        replaced: moveComposerDraft,
-        add: (created) => updateSessionState(sessionsRef, setSessions, (current) => [...current, created]),
-      }) : undefined;
-      const sessionId = monoSession?.id ?? conversationId;
-      const session = monoSession ?? await ensureOpenSessionRef.current(sessionId);
-      if (!session) throw new Error("Session is no longer available");
-      if (method === "session.resumeUsage" || method === "session.resumeUsageAtReset") {
-        await recoverMobileUsage({
-          session: sessionsRef.current.find((current) => current.id === session.id),
-          token: params.token,
-          automatic: method === "session.resumeUsageAtReset",
-          enabled: params.enabled,
-          pending: mobileUsagePending.current,
-          resume: mobileUsageActions.current!.resume,
-          setAutomatic: mobileUsageActions.current!.automatic,
-        });
-        return { sessionId: session.id };
-      }
-      if (method === "session.cancel") {
-        await onStop(session.id);
-        return { sessionId: session.id };
-      }
-      if (method === "session.configure") {
-        // The phone's model sheet, through the same paths as the composer's
-        // pickers, so a provider switch hands off on the next send as here.
-        const choice = mobileChoice(params);
-        const refused = choice.harness && orchestrator.switchError(session.id, choice.harness);
-        if (refused) throw new Error(refused);
-        if (choice.harness && choice.model && (choice.harness !== session.harness || choice.model !== session.model))
-          onModelChange(session.id, choice.harness, choice.model);
-        if (choice.modelSettings) {
-          const resolved = resolveModel(choice.harness ?? session.harness, choice.model ?? session.model);
-          onModelSettingsChange(session.id, mergeModelSettings(resolved, choice.modelSettings));
-        }
-        if (choice.runtimeMode) onRuntimeModeChange(session.id, choice.runtimeMode);
-        return { sessionId: session.id };
-      }
-      if (method === "session.answerQuestion" || method === "session.keepQuestionOpen") {
-        // As the composer's question card; only the question still waiting,
-        // read as it is now since opening the session may have taken a while.
-        const live = sessionsRef.current.find((current) => current.id === session.id);
-        if (!live || live.worktreeRemoved) throw new Error("Session is no longer available");
-        // Another window runs this chat: the question is in the copy that
-        // window sends, and the answer is passed to it. Just after opening,
-        // the first copy may still be on its way.
-        for (
-          let waited = 0;
-          viewsChat(live.id) && !viewedChatState(live.id) && waited < 2000;
-          waited += 50
-        ) {
-          await new Promise((done) => setTimeout(done, 50));
-        }
-        const viewing = viewsChat(live.id);
-        const question = viewing
-          ? (viewedChatState(live.id) as Session | undefined)?.pendingQuestion
-          : (sessionsRef.current.find((current) => current.id === live.id) ?? live)
-              .pendingQuestion;
-        if (!question || question.requestId !== params.requestId)
-          throw new Error("This question was already answered");
-        if (viewing) {
-          if (method === "session.keepQuestionOpen") {
-            await relayToOwner(live.id, "onQuestionInteraction", [question.requestId]);
-            return { sessionId: live.id };
-          }
-          const reply = mobileQuestionReply(params.reply, question);
-          if (!reply) throw new Error("Choose an answer or skip the question");
-          const taken = await relayToOwner(live.id, "onQuestionReply", [question.requestId, reply]);
-          // Answered in that window first: the phone keeps what was typed.
-          if (taken === false) throw new Error("This question was already answered");
-          return { sessionId: live.id };
-        }
-        if (method === "session.keepQuestionOpen") {
-          onQuestionInteraction(live.id, question.requestId);
-          return { sessionId: live.id };
-        }
-        // A remote session answers through its open tab; without one it would be dropped.
-        if (runsElsewhere(live) && !remoteSessionActions(live.id))
-          throw new Error("Open this session on the desktop to answer it");
-        const reply = mobileQuestionReply(params.reply, question);
-        if (!reply) throw new Error("Choose an answer or skip the question");
-        onQuestionReply(live.id, question.requestId, reply);
-        return { sessionId: live.id };
-      }
-      if (method !== "conversation.send") throw new Error("Unsupported mobile command");
-      if (
-        session.blocks.some((block) => block.appRequestId === commandId) ||
-        session.queuedMessages?.some((message) => message.id === commandId)
-      )
-        return { sessionId: session.id };
-      const attachments = await mobileAttachments(params.attachments);
-      // Mid-turn it steers or queues, as a message typed in the composer would.
-      if (!(await submitUserMessage(session.id, text, attachments, { appRequestId: commandId, followsUp: true })))
-        throw new Error("Desktop could not accept the message. Wait for the current turn to finish and try again.");
-      await upsertSession(sessionsRef.current.find(current => current.id === session.id) ?? session);
-      return { sessionId: session.id };
-    },
+    command: useMobileCommands({
+      sessionsRef,
+      setSessions,
+      submitUserMessage,
+      onRenameHistorySession,
+      ensureOpenSessionRef,
+      onRemoveHistorySession,
+      openMonoChat,
+      mobileUsagePending,
+      mobileUsageActions,
+      onModelChange,
+      onModelSettingsChange,
+      onRuntimeModeChange,
+      late: () => ({ onStop, onQuestionInteraction, onQuestionReply }),
+    }),
   });
 
   const appReceipts = useRef(
@@ -11623,7 +11472,7 @@ options?.monoBubble;
       if ("title" in patch) {
         return await onRenameHistorySession(id, patch.title, check) ? { accepted: true } : failed;
       }
-      const session = sessionState.session(id) ?? await peekSession(id).catch(() => null);
+      const session = viewsChat(id) ? await chatAsRun(id, sessionState.session(id)) : sessionState.session(id) ?? await peekSession(id).catch(() => null);
       if (!session || session.id !== id) return failed;
       check?.();
       if ("pinned" in patch) {

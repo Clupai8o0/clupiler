@@ -1,4 +1,5 @@
 import { loadArchivedProjects, loadPinnedProjects, loadRecents, sameProjectPath } from "../../projects/model/recents";
+import { NO_OWNER_COPY, phoneSnapshot } from "../../mobile/model/phoneChat";
 import { isInFlightSession } from "../../sessions/model/inFlight";
 import type { Session } from "../../sessions/model/session";
 import { runtimeFor } from "../../sessions/runtime/appRuntimes";
@@ -25,8 +26,14 @@ export function archiveFromPhone(
   const matches = (item: { path: string }) => sameProjectPath(item.path, path);
   if (loadArchivedProjects().some(matches)) return { accepted: true };
   for (const session of sessions) {
-    if (!sameProjectPath(session.cwd, path)) continue;
-    if (runningOnMac(session)) {
+    const current = phoneSnapshot(session);
+    if (!sameProjectPath((current ?? session).cwd, path)) {
+      continue;
+    }
+    if (!current) {
+      return { accepted: false, error: NO_OWNER_COPY };
+    }
+    if (runningOnMac(current)) {
       return { accepted: false, error: "A chat is still running in this project" };
     }
   }

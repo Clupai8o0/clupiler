@@ -3,25 +3,29 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuitSaving } from "../../../app/model/appLifecycle";
+import { trackPhoneSend } from "../../mobile/model/phoneRequest";
 import { orchestrator } from "../../orchestration/model/orchestration";
 import * as chatState from "../data/chatStateStore";
 import { WindowModelRuns } from "../data/sessionCache";
 import { flushSessionWrites, replaceInFlightSessions } from "../data/sessionStore";
 import { newSession, type Session } from "../model/session";
 import { SessionStateStore } from "../model/sessionStateStore";
-import { disposeRuntime, workingRuntimeIds } from "../runtime/appRuntimes";
+import { mobileUsageLimit } from "../model/usageLimit";
+import { disposeRuntime, runtimeFor, workingRuntimeIds } from "../runtime/appRuntimes";
 import * as ownership from "./chatOwnership";
 import { useAppChatOwnership } from "./useAppChatOwnership";
 import { useChatOwnership } from "./useChatOwnership";
+import { runRelayedAction } from "./viewedChat";
 
 vi.mock("./useChatOwnership", () => ({ useChatOwnership: vi.fn() }));
 vi.mock("../../../app/model/appLifecycle", () => ({ isQuitSaving: vi.fn(() => false) }));
 vi.mock("../../../integrations/harness", () => ({ bindHarnessSession: vi.fn(), isLiveHarness: vi.fn() }));
 vi.mock("../../monos/model/mono", () => ({ isMonoSession: () => false }));
-vi.mock("../../orchestration/model/orchestration", () => ({ orchestrator: { letGo: vi.fn() } }));
+vi.mock("../../orchestration/model/orchestration", () => ({ orchestrator: { letGo: vi.fn(), switchError: vi.fn() } }));
 vi.mock("../../tidy/model/folderCleanup", () => ({ restoreTidyFolder: vi.fn(async () => {}) }));
 vi.mock("../runtime/appRuntimes", () => ({
   disposeRuntime: vi.fn(async () => {}),
+  runtimeFor: vi.fn(),
   subscribeRuntimeWork: vi.fn(),
   workingRuntimeIds: vi.fn(() => []),
 }));
@@ -41,7 +45,10 @@ function renderHost(sessions: Session[] = []) {
     sessionState: store,
     sessionsRef: store.ref,
     setSessions: store.setState,
-    sessionPaneProps: { onStop: vi.fn() },
+    sessionPaneProps: {
+      onStop: vi.fn(), onModelChange: vi.fn(), onEditQueuedMessage: vi.fn(), onDeleteQueuedMessage: vi.fn(),
+      onUsageLimitResume: vi.fn(), onUsageLimitResumeAtReset: vi.fn(),
+    },
     deliverHandback: vi.fn(),
     queueMonoSessionCompletionRef: { current: vi.fn(async () => {}) },
     windowClosing: { current: false },
@@ -83,6 +90,62 @@ afterEach(() => {
 });
 
 describe("useAppChatOwnership", () => {
+  it.each(["onUsageLimitResume", "onUsageLimitResumeAtReset"] as const)(
+    "rechecks the phone's token at delivery before %s", async (name) => {
+      const chat = newSession("codex", "/repo");
+      const automatic = name === "onUsageLimitResumeAtReset";
+      chat.usageLimit = automatic ? { resetsAt: Date.now() + 60_000 } : {};
+      const { args, host } = renderHost([chat]);
+      const values = automatic ? [true] : [];
+      const action = { name, args: [...values, mobileUsageLimit(chat)!.token] };
+      args.sessionState.update([{ ...chat, providerAccountId: "changed" }]);
+      await expect(runRelayedAction(chat.id, action, true, host.handlers)).rejects.toThrow("session changed");
+      expect(args.sessionPaneProps[name]).not.toHaveBeenCalled();
+      args.sessionState.update([chat]);
+      await runRelayedAction(chat.id, action, true, host.handlers);
+      expect(args.sessionPaneProps[name]).toHaveBeenCalledExactlyOnceWith(chat.id, ...values);
+      await runRelayedAction(chat.id, { name, args: values }, true, host.handlers);
+      expect(args.sessionPaneProps[name]).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["onEditQueuedMessage", "onDeleteQueuedMessage"] as const)(
+    "checks the latest owner edit lock before %s", async (name) => {
+      const chat = newSession("codex", "/repo");
+      chat.queuedMessages = [{ id: "q", text: "before", attachments: [] }];
+      const { args, host } = renderHost([chat]);
+      const action = { name, args: name === "onEditQueuedMessage" ? ["q", "new"] : ["q"] };
+      args.sessionState.update([{ ...chat, editingQueuedMessageId: "q" }]);
+      await expect(runRelayedAction(chat.id, action, true, host.handlers)).rejects.toThrow("being edited");
+      args.sessionState.update([{ ...chat, sendingQueuedMessageId: "q" }]);
+      await expect(runRelayedAction(chat.id, action, true, host.handlers)).rejects.toThrow("being sent");
+      expect(args.sessionPaneProps[name]).not.toHaveBeenCalled();
+      args.sessionState.update([chat]);
+      await runRelayedAction(chat.id, action, true, host.handlers);
+      expect(args.sessionPaneProps[name]).toHaveBeenCalledWith(chat.id, ...action.args);
+    },
+  );
+
+  it("does not confirm a model switch while the owner's handoff blocks it", async () => {
+    const chat = newSession("codex", "/repo");
+    chat.blocks.push({ id: "h", role: "handoff", text: "", handoff: { from: "codex", to: "claude", status: "preparing" } });
+    const { args, host } = renderHost([chat]);
+    const action = { name: "onModelChange", args: ["claude", "chosen"] };
+    await expect(runRelayedAction(chat.id, action, true, host.handlers)).rejects.toThrow("handoff");
+    expect(args.sessionPaneProps.onModelChange).not.toHaveBeenCalled();
+  });
+
+  it("returns the running window's reason for refusing a model change", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const action = { name: "onModelChange", args: ["claude", "chosen"] };
+    vi.mocked(orchestrator.switchError).mockReturnValueOnce("This chat leads a run.");
+    await expect(runRelayedAction(chat.id, action, true, host.handlers)).rejects.toThrow("This chat leads a run.");
+    expect(args.sessionPaneProps.onModelChange).not.toHaveBeenCalled();
+    await runRelayedAction(chat.id, action, true, host.handlers);
+    expect(args.sessionPaneProps.onModelChange).toHaveBeenCalledExactlyOnceWith(chat.id, "claude", "chosen");
+  });
+
   it("flushes a closed chat before saving the remaining running turns and their key", async () => {
     const busy = newSession("cursor", "/repo");
     busy.blocks.push({ id: "u", role: "user", text: "hi" });
@@ -152,6 +215,34 @@ describe("useAppChatOwnership", () => {
     await host.adopt(chat.id);
     expect(args.onRemoveHistorySession).toHaveBeenCalledWith(chat.id, "delete", true, "cli");
     expect(args.deletedElsewhere.current.has(chat.id)).toBe(false);
+  });
+
+  it("waits for a starting turn's refusal before answering a watched retry", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    let refuse!: () => void;
+    trackPhoneSend(chat.id, "retry", new Promise<boolean>(resolve => { refuse = () => resolve(false); }));
+    const action = { name: "onSend", args: ["hi", [], { appRequestId: "retry" }] };
+    const result = runRelayedAction(chat.id, action, true, host.handlers);
+    refuse();
+    await expect(result).resolves.toBe(false);
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges a retry while a follow-up is waiting or being delivered", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    vi.mocked(runtimeFor).mockReturnValue({
+      snapshot: () => ({
+        steeringIds: ["sending"], pendingSteers: [{ id: "waiting" }], queue: [],
+        phase: "starting", turn: { request: { id: "starting" } },
+      }),
+    } as unknown as ReturnType<typeof runtimeFor>);
+    for (const appRequestId of ["waiting", "sending", "starting"]) {
+      const action = { name: "onSend", args: ["hi", [], { appRequestId, followsUp: true }] };
+      await expect(runRelayedAction(chat.id, action, true, host.handlers)).resolves.toBe(true);
+    }
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
   });
 
   it("takes a message another window passed on and answers whether it was taken", async () => {

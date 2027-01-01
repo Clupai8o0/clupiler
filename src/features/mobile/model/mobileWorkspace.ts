@@ -70,6 +70,8 @@ import {
 } from "../../sessions/model/models";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { mobileTranscript } from "./mobileTranscript";
+import { viewsChat } from "../../sessions/owner/chatOwnership";
+import { phoneChat, phoneSnapshot } from "./phoneChat";
 import {
   CUSTOM_OPTION_ID,
   buildQuestionReply,
@@ -145,7 +147,15 @@ export async function mobileCatalog(
     )
       sessions.set(summary.id, mobileSummary(summary));
   }
-  for (const session of live) {
+  for (const open of live) {
+    // A saved row can predate the owner hiding or moving the chat.
+    if (viewsChat(open.id)) {
+      sessions.delete(open.id);
+    }
+    const session = phoneSnapshot(open);
+    if (!session) {
+      continue;
+    }
     if (
       session.inboxAsk ||
       session.orchestrationLeadId ||
@@ -179,11 +189,10 @@ export async function mobileCatalog(
   }
   const monos = await Promise.all(
     roster.map(async (mono) => {
-      const session =
-        live.find((session) => session.id === mono.sessionId) ??
-        (mono.sessionId
-          ? await getSession(mono.sessionId).catch(() => undefined)
-          : undefined);
+      const open = live.find((session) => session.id === mono.sessionId);
+      const session = open ? phoneSnapshot(open) : mono.sessionId
+        ? await getSession(mono.sessionId).catch(() => undefined)
+        : undefined;
       const messages = session ? mobileMessages(session) : [];
       const last = messages[messages.length - 1];
       const lastActiveAt = session
@@ -256,7 +265,9 @@ export function mobileMessages(session: Session) {
  * has open cannot be running, so it reads as done, as on the desktop.
  */
 function mobileLaunch(launch: MonoSpawnedSession, live: readonly Session[]) {
-  const session = live.find((entry) => entry.id === launch.sessionId);
+  const open = live.find((entry) => entry.id === launch.sessionId);
+  const copy = open && phoneSnapshot(open);
+  const session = copy && (!viewsChat(copy.id) || visibleToPhone(copy)) ? copy : undefined;
   const state = session ? launchedSessionState(session) : "done";
   return {
     id: launch.sessionId,
@@ -285,10 +296,7 @@ export async function mobileConversation(
   if (id.startsWith("mono:") && !mono)
     throw new Error("Mono is no longer available");
   const sessionId = mono ? mono.sessionId : id;
-  const session = sessionId
-    ? (live.find((session) => session.id === sessionId) ??
-      (await readSaved(sessionId, saved)))
-    : undefined;
+  const session = sessionId ? await readMobileSession(sessionId, live, saved, mono?.id) : undefined;
   return {
     id,
     messages: session ? mobileMessages(session) : [],
@@ -343,11 +351,7 @@ export async function mobileModels(
       ? listMonos().find((mono) => mono.id === params.conversationId!.slice(5))
       : undefined;
     const sessionId = mono ? mono.sessionId : params.conversationId;
-    current = sessionId
-      ? (live.find((session) => session.id === sessionId) ??
-        (await readSaved(sessionId, saved)) ??
-        undefined)
-      : undefined;
+    current = sessionId ? (await readMobileSession(sessionId, live, saved, mono?.id)) ?? undefined : undefined;
   }
   if (!current) {
     const path = mobileProjectPaths().find(
@@ -518,7 +522,29 @@ function mobileProjectPaths() {
   ];
 }
 
-async function readSaved(sessionId: string, saved?: Map<string, Session>) {
+export function visibleToPhone(session: Session, monoId?: string) {
+  const mono = listMonos().find(entry => entry.sessionId === session.id);
+  if (mono || monoId) {
+    return mono?.id === monoId;
+  }
+  return !session.inboxAsk && !session.orchestrationLeadId && !session.sidebarHidden &&
+    mobileProjectPaths().some(path => path && path !== "~" && sameProjectPath(path, session.cwd));
+}
+
+async function readMobileSession(sessionId: string, live: readonly Session[], saved?: Map<string, Session>, monoId?: string) {
+  const open = live.find((session) => session.id === sessionId);
+  if (viewsChat(sessionId)) {
+    const session = await phoneChat(sessionId, open);
+    // A watch can outlive its catalog entry. Recheck the owner's folder
+    // and visibility before sending another frame to the phone.
+    if (!visibleToPhone(session, monoId)) {
+      throw new Error("Session is no longer available");
+    }
+    return session;
+  }
+  if (open) {
+    return open;
+  }
   const cached = saved?.get(sessionId);
   if (cached) return cached;
   const started = performance.now();

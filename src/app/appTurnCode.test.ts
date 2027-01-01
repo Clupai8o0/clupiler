@@ -54,7 +54,7 @@ const PIECES: Record<string, { defined: string[]; imported?: string[] }> = {
 const LANDED = ["helpers", "handbacks", "queueAndLimit", "opening", "turns", "handoff"];
 
 // App.tsx only loses code: lower this with every piece, never raise it.
-const MAX_LINES = 17_853;
+const MAX_LINES = 17_701;
 
 function defines(name: string): boolean {
   return new RegExp(
