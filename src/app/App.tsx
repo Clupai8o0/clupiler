@@ -807,8 +807,6 @@ import {
   runtimeFor,
   runtimeIdle,
   runtimeOutgoing,
-  subscribeRuntimeWork,
-  workingRuntimeIds,
   monoQueueGoesOn,
   takeOverMovedQueue,
   usesSessionRuntime,
@@ -834,36 +832,15 @@ import {
   resumeUsageLimitedSession,
 } from "../features/sessions/model/usageLimit";
 import {
-  armedChatGone,
-} from "../features/sessions/model/usageLimitResume";
-import {
-  dropUnsavedChatState,
-  flushChatState,
-  hasSavedChatState,
-  refreshSavedChatState,
-  typedInThisWindow,
-} from "../features/sessions/data/chatStateStore";
-import {
-  adoptChat,
-  chatWasSaved,
-  movedChatUnread,
-  unsentChatTypedIn,
-} from "../features/sessions/owner/adoption";
-import {
-  adoptsChat,
   heldChatsChanged,
-  keepMovedChat,
-  takeMovedChat,
   viewedChatState,
   viewsChat,
 } from "../features/sessions/owner/chatOwnership";
 import {
   anyRunsInAnotherWindow,
-  claimOpenChats,
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
-import { useChatOwnership } from "../features/sessions/owner/useChatOwnership";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -874,10 +851,10 @@ import {
   useUsageLimitQueue,
   useUsageLimitState,
 } from "../features/sessions/hooks/useUsageLimit";
+import { useAppChatOwnership } from "../features/sessions/owner/useAppChatOwnership";
+import { useOpenSession } from "../features/sessions/owner/useOpenSession";
 import {
   relayToOwner,
-  viewerShell,
-  ownersCopy,
 } from "../features/sessions/owner/viewedChat";
 import { dropContextWindow } from "../features/sessions/model/contextUsage";
 import {
@@ -886,13 +863,10 @@ import {
   getSession,
   peekSession,
   readSession,
-  repairSession,
-  applySessionRepair,
   listLinkedSessions,
   listSessionsByProject,
   persistFingerprint,
   rebaseProjectSessions,
-  replaceInFlightSessions,
   saveWorkspaceSnapshot,
   setSessionArchived,
   setSessionLinkedWorkItem,
@@ -908,6 +882,7 @@ import {
   TranscriptPoolOutlet,
 } from "../features/sessions/ui/TranscriptPool";
 import type { ModelRunOp } from "../features/sessions/model/modelRuns";
+import { useInFlightList } from "../features/sessions/hooks/useInFlightList";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
@@ -940,7 +915,7 @@ import {
   noteArchiveRefusal,
   noteArchiveRefusalIfNone,
 } from "../features/tidy/model/archiveRefusals";
-import { folderBeingRemoved, restoreTidyFolder } from "../features/tidy/model/folderCleanup";
+import { folderBeingRemoved } from "../features/tidy/model/folderCleanup";
 import { mergeForTidy } from "../platform/tauri/worktreeTidy";
 import { TidyControl } from "../features/tidy/ui/TidyControl";
 import {
@@ -1202,9 +1177,6 @@ import {
   lastBlockIsInterrupt,
   continuePrompt,
   markTurnCutOff,
-  inFlightRefs,
-  inFlightSnapshotKey,
-  shouldWriteInFlightSnapshot,
 } from "../features/sessions/model/inFlight";
 import {
   isBlankSession,
@@ -2449,8 +2421,6 @@ function Workspace({
   const lastPersisted = useRef(new Map<string, string>());
   const lastBoundProvider = useRef(new Map<string, string>());
   const lastPersistedUserBlock = useRef(new Map<string, string>());
-  const inFlightSyncKey = useRef<string | null>(null);
-  const sawInFlight = useRef(false);
   const workspaceSyncKey = useRef<string | null>(null);
   const observedSessions = useRef(new Map<string, Session>());
   const pendingPersist = useRef(new Map<string, Session>());
@@ -3684,29 +3654,7 @@ function Workspace({
     };
   }, [keepSavedBranch, persistSession, sessionState]);
 
-  useEffect(() => {
-    // The quit writes the final list; chats going idle now must not clear it.
-    // Forget the last key, so a called-off quit writes the list again.
-    if (isQuitSaving()) {
-      inFlightSyncKey.current = null;
-      return;
-    }
-    const refs = inFlightRefs(sessions, tabs);
-    if (refs.length > 0) sawInFlight.current = true;
-    const key = inFlightSnapshotKey(refs);
-    if (
-      !shouldWriteInFlightSnapshot(
-        key,
-        refs,
-        inFlightSyncKey.current,
-        sawInFlight.current,
-      )
-    ) {
-      return;
-    }
-    inFlightSyncKey.current = key;
-    void replaceInFlightSessions(refs).catch(() => undefined);
-  }, [sessions, tabs]);
+  const { inFlightSyncKey, sawInFlight } = useInFlightList({ sessions, tabs });
 
   useEffect(() => {
     if (windowTransfer) return;
@@ -5971,150 +5919,20 @@ function Workspace({
     return loading;
   };
 
-  // Chats not opened because what another window saved could not be read.
-  const unreadOpens = useRef(new Set<string>());
-  // A Mono whose conversation is there and could not be read is not given a
-  // new one in its place: the open fails, and can be tried again.
-  const openMonoChat = useCallback(async (id: string) => {
-    const open = await ensureOpenSessionRef.current(id);
-    if (!open && unreadOpens.current.has(id)) {
-      throw new Error("This chat was last run in another window and could not be read here.");
-    }
-    return open;
-  }, []);
-  const ensureOpenSession = useCallback(
-    async (sessionId: string): Promise<Session | null> => {
-      const open = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (open) return open;
-
-      // Counted as this window's from here, so nothing lets the chat go
-      // between asking for it and its place among the open chats.
-      openingSessionIds.current.add(sessionId);
-      // Another window may already run this chat. This one then only shows
-      // it: the folder, the agent and what is saved stay that window's.
-      const viewed = (
-        await claimOpenChats([sessionId]).catch(() => new Set<string>())
-      ).has(sessionId);
-      // Dropping what is in memory also drops the mark set above; the chat
-      // is still being opened here, so the mark goes back in the same step.
-      const forgetLoaded = (id: string) => {
-        invalidateLoadedSession(id);
-        openingSessionIds.current.add(id);
-      };
-      // Another window ran the chat since this one last had it: the copy
-      // kept here on closing it, or read on a hover, is older than what that
-      // window saved.
-      const moved = !viewed && takeMovedChat(sessionId);
-      if (moved) {
-        forgetLoaded(sessionId);
-        // The same goes for its queue and typed text as held here.
-        dropUnsavedChatState(sessionId);
-      }
-      if (!viewed) {
-        try {
-          await restoreTidyFolder(sessionId, forgetLoaded);
-        } catch (error) {
-          // Keep the saved transcript accessible with the working copy picker.
-          forgetLoaded(sessionId);
-          void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
-        }
-      }
-      // Another window may have sent this chat's queue or changed its typed
-      // text since this one started, so both are read again beside the chat.
-      const [loaded, state] = await Promise.all([
-        loadStoredSession(sessionId),
-        viewed ? undefined : refreshSavedChatState(sessionId),
-      ]);
-      // Without what the other window saved, its queue could be sent again
-      // from an old copy: the chat is not opened on a guess. Nor is a chat
-      // with nothing sent yet taken for a missing one, and made anew.
-      const unread = movedChatUnread(moved, state);
-      // A chat with nothing sent yet is not saved (a fresh Mono, say): the
-      // window that runs it has the only copy, and sends it here.
-      const source = loaded ?? (viewed ? await ownersCopy(sessionId) : undefined);
-      unreadOpens.current.delete(sessionId);
-      // Shown by another window and not read here: that is not a chat that
-      // does not exist, and whoever asked must not make a new one for it.
-      if (!source && viewed && viewsChat(sessionId)) unreadOpens.current.add(sessionId);
-      if (unread) {
-        unreadOpens.current.add(sessionId);
-        // Letting the chat go forgets that it moved: the next try to open it
-        // must read what was saved again all the same.
-        keepMovedChat(sessionId);
-        void message(
-          "Could not read what another window saved for this chat. Open it again in a moment.",
-          { title: "Clupiler", kind: "error" },
-        );
-      }
-      if (!source || unread || removingSessionIds.current.has(sessionId)) {
-        openingSessionIds.current.delete(sessionId);
-        // Not opened after all: the chat is free for another window.
-        heldChatsChanged();
-        void refreshHistory(sidebarCwd);
-        return null;
-      }
-      loadedSessionCache.current.delete(sessionId);
-      const appeared = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (appeared) return appeared;
-      // An existing runtime keeps its watcher while the pane is detached.
-      const jobs = chatRuntime(sessionId, source)?.snapshot().jobs;
-      const restored = viewed
-        ? viewerShell(source)
-        : windowRuns.restore(
-            jobs?.length ? { ...source, jobs: [...jobs] } : source,
-          );
-      if (
-        !viewed &&
-        !restored.worktreeRemoved &&
-        restored.providerSessionId &&
-        isLiveHarness(restored.harness)
-      ) {
-        bindHarnessSession(
-          restored.harness,
-          restored.id,
-          restored.providerSessionId,
-          sessionWorkCwd(restored),
-          restored.providerAccountId,
-          restored.blocks,
-        );
-      }
-      lastPersisted.current.set(restored.id, persistFingerprint(restored));
-      if (!sessionsRef.current.some((session) => session.id === restored.id)) {
-        const next = [...sessionsRef.current, restored];
-        sessionsRef.current = next;
-        setSessions(next);
-        // Provider log reads (old shell labels, subagent trails, interjections)
-        // must not sit between the hotkey and the saved conversation. Apply
-        // them later only if this transcript has not advanced in the meantime.
-        if (viewed) return restored;
-        void repairSession(restored, { persist: false })
-          .then((repaired) => {
-            if (repaired.blocks === restored.blocks) return;
-            updateSessionState(sessionsRef, setSessions, (current) => {
-              let changed = false;
-              const next = current.map((session) => {
-                if (session.id !== restored.id) return session;
-                const repairedSession = applySessionRepair(
-                  session,
-                  restored,
-                  repaired,
-                );
-                changed ||= repairedSession !== session;
-                return repairedSession;
-              });
-              return changed ? next : current;
-            });
-          })
-          .catch(() => undefined);
-      }
-      return restored;
-    },
-    [invalidateLoadedSession, loadStoredSession, refreshHistory, sidebarCwd, windowRuns],
-  );
+  const { unreadOpens, openMonoChat, ensureOpenSession } = useOpenSession({
+    sessionsRef,
+    setSessions,
+    openingSessionIds,
+    invalidateLoadedSession,
+    loadStoredSession,
+    removingSessionIds,
+    refreshHistory,
+    sidebarCwd,
+    loadedSessionCache,
+    windowRuns,
+    lastPersisted,
+    late: () => ({ ensureOpenSessionRef }),
+  });
 
   const onPrefetchHistorySession = useCallback(
     (sessionId: string) => {
@@ -17573,175 +17391,29 @@ options?.monoBubble;
     onAddToTerminal,
   };
 
-  const everSaved = (id: string) =>
-    chatWasSaved(
-      id,
-      sessionsRef.current.find((session) => session.id === id),
-      shouldPersistSession,
-    );
-  // One window runs each chat. Another window that has it open shows it and
-  // passes its buttons here; when this window lets a chat go, that one takes
-  // it over by reading it again, as if it had just been opened.
-  useChatOwnership(sessions, sessionState, {
-    handlers: {
-      ...sessionPaneProps,
-      // What another window's own work writes into a chat this one runs.
-      onHandback: (leadId: string, workerCwd: unknown, meta: unknown) => {
-        if (typeof workerCwd !== "string" || !meta || typeof meta !== "object")
-          return false;
-        deliverHandback(leadId, workerCwd, meta as HandbackMeta, 0);
-        return true;
-      },
-      onMonoReport: (monoId: string, message: unknown) => {
-        if (
-          !message ||
-          typeof message !== "object" ||
-          typeof (message as QueuedMessage).id !== "string"
-        )
-          return false;
-        void queueMonoSessionCompletionRef.current(monoId, message as QueuedMessage);
-        return true;
-      },
-    },
-    closing: () => isQuitSaving() || windowClosing.current,
-    update: (change) => updateSessionState(sessionsRef, setSessions, change),
-    // A closed chat stays this window's only while something of it works
-    // here; an idle one is free for another window to run.
-    running: () => [
-      ...workingRuntimeIds(),
-      ...openingSessionIds.current,
-      ...writeHolds.current.keys(),
-    ],
-    watchRunning: subscribeRuntimeWork,
-    released: async (chatId) => {
-      // Another window may run it next: what is in memory here is then old,
-      // so the chat's runtime is made again from what is saved.
-      if (sessionsRef.current.some((session) => session.id === chatId)) return;
-      runtimeRestoreChecked.current.delete(chatId);
-      // Its run, if another window starts or changes one, is read again here.
-      orchestrator.letGo(chatId);
-      // The chat stays this window's until its last save is in: the next
-      // window reads that save, and one that lands later would be refused.
-      await disposeRuntime(chatId, false).catch(() => undefined);
-      await Promise.all([
-        flushSessionWrites(chatId),
-        flushChatState().catch(() => undefined),
-      ]);
-      // The list of running turns is written without this chat before it is
-      // let go. A window starting up just then would else find the chat free
-      // and still listed, and take its finished turn for one cut off.
-      if (sawInFlight.current && !isQuitSaving()) {
-        const refs = inFlightRefs(sessionsRef.current, tabsRef.current);
-        inFlightSyncKey.current = inFlightSnapshotKey(refs);
-        await replaceInFlightSessions(refs).catch(() => undefined);
-      }
-    },
-    // A chat whose tab is closed here while its agent still works is held
-    // without being loaded: another window that shows it needs it loaded.
-    load: async (chatId) => {
-      if (openingSessionIds.current.has(chatId)) return;
-      if (![...workingRuntimeIds()].includes(chatId)) return;
-      try {
-        await ensureOpenSessionRef.current(chatId);
-      } finally {
-        openingSessionIds.current.delete(chatId);
-        heldChatsChanged();
-      }
-    },
-    adopt: (chatId) =>
-      adoptChat(chatId, {
-        isOpen: (id) => sessionsRef.current.some((session) => session.id === id),
-        isOpening: (id) => openingSessionIds.current.has(id),
-        read: async (id) => {
-          await restoreTidyFolder(id, invalidateLoadedSession).catch(() => undefined);
-          invalidateLoadedSession(id);
-          // Nothing this window held beside the chat counts: another window
-          // ran it, and may have sent the queue that is remembered here.
-          dropUnsavedChatState(id);
-          const [loaded, state] = await Promise.all([
-            loadStoredSession(id),
-            refreshSavedChatState(id),
-          ]);
-          if (!state.ok) throw new Error("What is saved beside the chat could not be read.");
-          // A saved chat that came back empty was not read: only a chat that
-          // is not saved at all (deleted, or never written) answers nothing.
-          if (!loaded && !(await armedChatGone(() => peekSession(id)))) {
-            throw new Error("The saved chat could not be read.");
-          }
-          return loaded;
-        },
-        gone: async (id) => {
-          // A Mono's conversation is not closed from under it, and a chat
-          // with nothing sent yet was never saved: no saved chat does not
-          // mean its owner deleted it. What was typed in it stays.
-          if (isMonoSession(id) || !everSaved(id)) return false;
-          // Its owner removed its only block, a saved draft, and the chat
-          // went on: a delete takes what is saved beside the chat with it,
-          // and the read just made found some.
-          if (hasSavedChatState(id)) return false;
-          // The same with nothing saved beside it, when something is typed
-          // into it here: the chat stays, and so does what is typed.
-          if (
-            unsentChatTypedIn(
-              id,
-              sessionsRef.current.find((session) => session.id === id),
-              typedInThisWindow(id),
-            )
-          ) {
-            return false;
-          }
-          return armedChatGone(() => peekSession(id));
-        },
-        blank: (id) => {
-          const open = sessionsRef.current.find((session) => session.id === id);
-          return open && !shouldPersistSession(open) ? open : undefined;
-        },
-        close: async (id) => {
-          // The delete is this window's to finish: it closes the chat's tabs
-          // and clears what is left of it, as its own delete would. Until
-          // that is done the chat stays one this window only shows, so
-          // nothing saves it back; a close that has to wait is tried again.
-          deletedElsewhere.current.add(id);
-          try {
-            while (
-              adoptsChat(id) &&
-              sessionsRef.current.some((session) => session.id === id) &&
-              !(await onRemoveHistorySession(id, "delete", true, "cli"))
-            ) {
-              await new Promise((done) => setTimeout(done, 500));
-            }
-          } finally {
-            deletedElsewhere.current.delete(id);
-          }
-        },
-        place: (id, loaded, saved) => {
-          const restored = saved ? windowRuns.restore(loaded) : loaded;
-          if (
-            !restored.worktreeRemoved &&
-            restored.providerSessionId &&
-            isLiveHarness(restored.harness)
-          ) {
-            bindHarnessSession(
-              restored.harness,
-              restored.id,
-              restored.providerSessionId,
-              sessionWorkCwd(restored),
-              restored.providerAccountId,
-              restored.blocks,
-            );
-          }
-          // The old window's user chose to stop this turn when closing it:
-          // picking it up here by itself would undo that choice.
-          if (canAutoContinue(restored)) adoptedCutOff.current.add(id);
-          if (saved) lastPersisted.current.set(restored.id, persistFingerprint(restored));
-          // What this window still held of the chat is older than the copy.
-          void disposeRuntime(id, false);
-          runtimeRestoreChecked.current.delete(id);
-          updateSessionState(sessionsRef, setSessions, (open) =>
-            open.map((session) => (session.id === id ? restored : session)),
-          );
-        },
-      }),
+  useAppChatOwnership({
+    sessions,
+    sessionState,
+    sessionsRef,
+    setSessions,
+    sessionPaneProps,
+    deliverHandback,
+    queueMonoSessionCompletionRef,
+    windowClosing,
+    openingSessionIds,
+    writeHolds,
+    runtimeRestoreChecked,
+    sawInFlight,
+    tabsRef,
+    inFlightSyncKey,
+    ensureOpenSessionRef,
+    invalidateLoadedSession,
+    loadStoredSession,
+    deletedElsewhere,
+    onRemoveHistorySession,
+    windowRuns,
+    adoptedCutOff,
+    lastPersisted,
   });
 
   // Renames, mascot picks and new projects show up on the rail.
