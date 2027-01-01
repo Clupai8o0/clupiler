@@ -253,7 +253,11 @@ pub struct SessionRecord {
 /// Whether another workspace window runs this chat. Windows that are not
 /// workspaces (the quick composer, a floating chat) own nothing and are not
 /// held to this.
-fn saved_by_another_window(app: &AppHandle, window: &tauri::WebviewWindow, id: &str) -> bool {
+pub(crate) fn saved_by_another_window(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    id: &str,
+) -> bool {
     crate::window::is_workspace_window(window.label())
         && crate::chat_owner::runs_elsewhere(app, window.label(), id)
 }
@@ -297,6 +301,11 @@ pub fn session_upsert(
     }
 
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    // Asked again with the store in hand: another window may have taken the
+    // chat while this save waited its turn.
+    if saved_by_another_window(&app, &window, &session.id) {
+        return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
+    }
     let summary = upsert_session(&conn, &session).map_err(|e| e.to_string())?;
     Ok(summary)
 }
@@ -577,11 +586,11 @@ pub fn session_delete(
     mut image_paths: Vec<String>,
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     // Its agent would keep running in the other window and save it back.
     if saved_by_another_window(&app, &window, &session_id) {
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
-    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     let persisted_paths = get_session(&conn, &session_id)
         .ok()
         .flatten()
@@ -691,13 +700,18 @@ pub fn chat_state_get(
 
 /// What is saved beside a chat (its queue and turn, its typed text) is the
 /// running window's, like the chat itself: a late write from a window that
-/// let the chat go would undo what the next one saved.
+/// let the chat go would undo what the next one saved. That holds after the
+/// next window has let it go too, so a write tried again later is refused.
+/// It is asked with the store in hand, so no other window takes the chat
+/// between the answer and the write.
 fn chat_state_is_this_windows(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
     key: &str,
 ) -> Result<(), String> {
-    if saved_by_another_window(app, window, key) {
+    if crate::window::is_workspace_window(window.label())
+        && crate::chat_owner::state_is_anothers(app, window.label(), key)
+    {
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
     Ok(())
@@ -711,8 +725,8 @@ pub fn chat_runtime_set(
     session_id: String,
     state_json: String,
 ) -> Result<(), String> {
-    chat_state_is_this_windows(&app, &window, &session_id)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    chat_state_is_this_windows(&app, &window, &session_id)?;
     set_chat_runtime(&conn, &session_id, &state_json)
 }
 
@@ -723,8 +737,8 @@ pub fn chat_runtime_remove(
     store: State<'_, SessionStore>,
     session_id: String,
 ) -> Result<(), String> {
-    chat_state_is_this_windows(&app, &window, &session_id)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    chat_state_is_this_windows(&app, &window, &session_id)?;
     remove_chat_runtime(&conn, &session_id)
 }
 
@@ -737,8 +751,8 @@ pub fn chat_draft_set(
     text: String,
     attachments_json: String,
 ) -> Result<(), String> {
-    chat_state_is_this_windows(&app, &window, &key)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    chat_state_is_this_windows(&app, &window, &key)?;
     set_chat_draft(&conn, &key, &text, &attachments_json)
 }
 
@@ -749,8 +763,8 @@ pub fn chat_draft_remove(
     store: State<'_, SessionStore>,
     key: String,
 ) -> Result<(), String> {
-    chat_state_is_this_windows(&app, &window, &key)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    chat_state_is_this_windows(&app, &window, &key)?;
     remove_chat_draft(&conn, &key)
 }
 

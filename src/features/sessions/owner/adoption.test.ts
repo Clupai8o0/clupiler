@@ -112,7 +112,7 @@ describe("taking a chat over", () => {
     expect(h.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "third" }), true);
   });
 
-  it("goes on from the last copy the old owner sent when nothing saved can be read", async () => {
+  it("goes on from the last copy the old owner sent for a chat that was never saved", async () => {
     const queued = [{ id: "q1", text: "next", attachments: [] }];
     await given(chat("b", { title: "last sent", busy: true, queuedMessages: queued }));
     const read = vi.fn<AdoptionHost["read"]>().mockResolvedValue(null);
@@ -122,7 +122,7 @@ describe("taking a chat over", () => {
     // Not busy here: the turn belonged to the window that is gone.
     expect(h.place).toHaveBeenCalledWith(
       "b",
-      // Its queue is kept: this copy may be saved over the unread row.
+      // Its queue is kept: there is no saved row that could hold a newer one.
       expect.objectContaining({ title: "last sent", busy: false, queuedMessages: queued }),
       false,
     );
@@ -182,16 +182,50 @@ describe("taking a chat over", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("does not take a read that failed for a deleted chat", async () => {
-    await given(chat("b", { title: "last sent" }));
+  it("does not take a read that failed for a deleted chat, nor run the chat from the old copy", async () => {
+    // The copy the old owner sent may show a queue that window sent since.
+    const queued = [{ id: "q1", text: "sent already", attachments: [] }];
+    await given(chat("b", { title: "last sent", queuedMessages: queued }));
     const close = vi.fn();
     const gone = vi.fn(async () => true);
     const read = vi.fn<AdoptionHost["read"]>().mockRejectedValue(new Error("database is locked"));
     const h = host({ read, gone, close });
-    await adoptChat("b", h);
+    await expect(adoptChat("b", h)).rejects.toThrow("could not be read");
+    expect(read).toHaveBeenCalledTimes(ADOPT_READ_TRIES);
     expect(gone).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    expect(h.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "last sent" }), false);
+    expect(h.place).not.toHaveBeenCalled();
+    // Still being taken over: whoever called tries again.
+    expect(adoptsChat("b")).toBe(true);
+  });
+
+  it("stops an older takeover once a newer one of the same chat has started", async () => {
+    await given();
+    let goOn: () => void = () => undefined;
+    const firstRead = vi.fn<AdoptionHost["read"]>().mockResolvedValue(null);
+    const first = host({
+      read: firstRead,
+      wait: () => new Promise<void>((done) => (goOn = done)),
+    });
+    const older = adoptChat("b", first);
+    await settle();
+    expect(firstRead).toHaveBeenCalledTimes(1);
+    let answer: (session: Session) => void = () => undefined;
+    const second = host({
+      read: () => new Promise<Session>((done) => (answer = done)),
+    });
+    const newer = adoptChat("b", second);
+    await settle();
+    // The older one wakes up: it reads nothing more, as its read would drop
+    // what the newer one is about to put in.
+    goOn();
+    await older;
+    expect(firstRead).toHaveBeenCalledTimes(1);
+    expect(first.place).not.toHaveBeenCalled();
+    answer(chat("b", { title: "saved" }));
+    await newer;
+    expect(second.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "saved" }), true);
+    expect(adoptsChat("b")).toBe(false);
   });
 
   it("runs nothing when there is neither a saved chat nor a copy the owner sent", async () => {

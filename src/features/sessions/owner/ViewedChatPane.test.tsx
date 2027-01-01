@@ -69,6 +69,9 @@ function Probe({ owner }: { owner: OwnerProbe }) {
       >
         Send
       </button>
+      <button type="button" onClick={() => owner.onSaveDraft?.("c1", "a draft", [])}>
+        Save draft
+      </button>
     </div>
   );
 }
@@ -176,6 +179,24 @@ describe("ViewedChat", () => {
     });
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("hello");
+  });
+
+  it("shows the text of a draft the owner did not save", async () => {
+    const action = vi.fn(async (_chatId: string, payload: unknown) =>
+      (payload as { name: string }).name !== "onSaveDraft",
+    );
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    const shell = shellSession();
+    act(() => {
+      root.render(<ViewedChat shell={shell} render={(owner) => <Probe owner={owner} />} />);
+    });
+    await act(async () => {
+      container.querySelectorAll("button")[2]?.click();
+      await settle();
+    });
+    // The box was cleared when the draft was passed on: the text is not lost.
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("a draft");
   });
 
   it("does not take a message while the chat is moving to this window", async () => {

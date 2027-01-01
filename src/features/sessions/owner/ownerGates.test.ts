@@ -166,6 +166,20 @@ describe("chat state store gates for a viewed chat", () => {
     expect(setDraft).toHaveBeenCalledWith("c1", "typed", expect.any(String));
   });
 
+  it("keeps both when the window that ran the chat had text typed for it too", async () => {
+    const backend = memoryChatBackend();
+    setChatStateBackend(backend);
+    await makeViewed("c1");
+    saveDraft("c1", { text: "typed here", attachments: [] });
+    await backend.setDraft("c1", "typed there", "[]");
+    // The other window let the chat go; this one read what it saved and took over.
+    resetChatOwnership();
+    await refreshSavedChatState("c1");
+    expect(savedDraft("c1")?.text).toBe("typed here\n\ntyped there");
+    // Once: asking again adds nothing.
+    expect(savedDraft("c1")?.text).toBe("typed here\n\ntyped there");
+  });
+
   it("forgets what was typed there once it is sent", async () => {
     await makeViewed("c1");
     saveDraft("c1", { text: "typed", attachments: [] });
@@ -197,20 +211,21 @@ describe("what is saved beside a chat this window let go", () => {
     }
   });
 
-  it("drops a failed write instead of trying it again after the chat is let go", async () => {
+  it("keeps trying a failed write after the chat is let go while nobody else has run it", async () => {
     vi.useFakeTimers();
     try {
       const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const backend = memoryChatBackend();
-      const setRuntime = vi.spyOn(backend, "setRuntime").mockRejectedValue("database is locked");
+      const setRuntime = vi
+        .spyOn(backend, "setRuntime")
+        .mockRejectedValueOnce("database is locked");
       setChatStateBackend(backend);
       saveRuntime(runtime("c1", "running"));
       await vi.advanceTimersByTimeAsync(0);
       expect(setRuntime).toHaveBeenCalledTimes(1);
-      dropUnsavedChatState("c1");
+      // Closing the chat drops nothing: what was not written would be lost.
       await vi.advanceTimersByTimeAsync(120_000);
-      // A later try could land after the next window's save and undo it.
-      expect(setRuntime).toHaveBeenCalledTimes(1);
+      expect(setRuntime).toHaveBeenCalledTimes(2);
       errors.mockRestore();
     } finally {
       vi.useRealTimers();
@@ -221,7 +236,7 @@ describe("what is saved beside a chat this window let go", () => {
     setChatStateBackend(memoryChatBackend());
     saveRuntime(runtime("c1", "running"));
     saveDraft("c1", { text: "old", attachments: [] });
-    dropUnsavedChatState("c1", true);
+    dropUnsavedChatState("c1");
     expect(savedRuntime("c1")).toBeUndefined();
     expect(savedDraft("c1")).toBeUndefined();
   });

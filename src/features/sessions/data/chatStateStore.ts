@@ -653,8 +653,28 @@ export function savedDraft(key: string): SavedDraft | undefined {
   if (viewsChat(key)) return viewerDrafts.get(key);
   // The chat became this window's: what was typed here goes on as its text.
   const typed = viewerDrafts.get(key);
-  if (typed) saveDraft(key, typed);
+  if (typed) saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
   return draftMemory.get(key);
+}
+
+/** The window that ran the chat had text typed for it as well: neither is
+ * dropped. What was typed here comes first, as it is what this window shows. */
+function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraft {
+  if (!saved || draftEmpty(saved)) return typed;
+  const text =
+    !saved.text.trim() || saved.text === typed.text
+      ? typed.text
+      : typed.text.trim()
+        ? `${typed.text}\n\n${saved.text}`
+        : saved.text;
+  const have = new Set(typed.attachments.map((attachment) => attachment.id));
+  return {
+    text,
+    attachments: [
+      ...typed.attachments,
+      ...saved.attachments.filter((attachment) => !have.has(attachment.id)),
+    ],
+  };
 }
 
 export function saveDraft(key: string, draft: SavedDraft): void {
@@ -683,22 +703,20 @@ export function forgetDraft(key: string): void {
 }
 
 /**
- * This window no longer runs the chat. What it has not written for it yet is
- * dropped: a write tried again later could undo what the next window to run
- * the chat saves. With `stale`, another window has run the chat since, so
- * what is held here is dropped as well, whatever it is: the saved rows are
- * newer and are read again.
+ * Another window has run the chat since this one last did. What is held here
+ * for it is dropped, written or not: the saved rows are newer and are read
+ * again. (A write that failed for a chat nobody else has run since is kept
+ * and tried again; the app core refuses it once another window has.)
  */
-export function dropUnsavedChatState(key: string, stale = false): void {
+export function dropUnsavedChatState(key: string): void {
   for (const table of [runtimeTable, draftTable] as unknown as Table<unknown>[]) {
     cancel(table, key);
     const chain = table.chains.get(key);
-    if (chain && stale) {
+    if (chain) {
       chain.refused = false;
       chain.partial = undefined;
     }
   }
-  if (!stale) return;
   changed(runtimeTable, key);
   changed(draftTable, key);
   runtimeMemory.delete(key);

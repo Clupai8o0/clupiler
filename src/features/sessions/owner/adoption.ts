@@ -16,7 +16,8 @@ export type AdoptionHost = {
   /** The chat is on its way there. */
   isOpening(chatId: string): boolean;
   /** Read the saved chat again, with what is saved beside it. It throws when
-   * either could not be read. */
+   * either could not be read, and answers nothing only for a chat that is
+   * not saved at all. */
   read(chatId: string): Promise<Session | null | undefined>;
   /** Whether the chat is no longer saved at all: its owner deleted it. A
    * read that failed is not that. */
@@ -33,6 +34,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
 }
 
+/** The newest takeover of each chat: an older one that is still waiting
+ * stops, so it cannot read or place anything over the newer one. */
+const runs = new Map<string, object>();
+
 /**
  * Take over a chat whose owner let it go. Until the fresh copy is in, the
  * chat still counts as another window's here, so nothing in this window acts
@@ -41,50 +46,67 @@ function sleep(ms: number): Promise<void> {
  */
 export async function adoptChat(chatId: string, host: AdoptionHost): Promise<void> {
   const wait = host.wait ?? sleep;
-  // However long the open takes: the copy it puts in was read as another
-  // window's chat, so the chat is not this window's until it is read again.
-  let waited = 0;
-  while (adoptsChat(chatId) && !host.isOpen(chatId) && host.isOpening(chatId)) {
-    const step = waited < ADOPT_OPEN_WAIT_MS ? OPEN_POLL_MS : OPEN_SLOW_POLL_MS;
-    await wait(step);
-    waited += step;
-  }
-  // Closed here meanwhile: letting it go ends the takeover.
-  if (!adoptsChat(chatId) || !host.isOpen(chatId)) return;
-  let loaded: Session | null | undefined;
-  for (let attempt = 0; attempt < ADOPT_READ_TRIES && !loaded; attempt++) {
-    if (attempt) await wait(ADOPT_READ_RETRY_MS);
+  const run = {};
+  runs.set(chatId, run);
+  // Closed here meanwhile, or closed and shown again so that a newer
+  // takeover runs: this one ends, and reads and places nothing more.
+  const mine = () => runs.get(chatId) === run && adoptsChat(chatId);
+  try {
+    // However long the open takes: the copy it puts in was read as another
+    // window's chat, so the chat is not this window's until it is read again.
+    let waited = 0;
+    while (mine() && !host.isOpen(chatId) && host.isOpening(chatId)) {
+      const step = waited < ADOPT_OPEN_WAIT_MS ? OPEN_POLL_MS : OPEN_SLOW_POLL_MS;
+      await wait(step);
+      waited += step;
+    }
+    if (!mine() || !host.isOpen(chatId)) return;
+    let loaded: Session | null | undefined;
     let failed = false;
-    loaded = await host.read(chatId).catch(() => {
-      failed = true;
-      return null;
-    });
-    // Closed here while it was read: it is no longer this window's to place.
-    if (!adoptsChat(chatId) || !host.isOpen(chatId)) return;
-    if (!loaded && !failed && (await host.gone?.(chatId).catch(() => false))) {
-      if (!adoptsChat(chatId) || !host.isOpen(chatId)) return;
-      // Its owner deleted it. Placing the copy here would save it back.
-      await host.close?.(chatId);
-      return;
+    for (let attempt = 0; attempt < ADOPT_READ_TRIES && !loaded; attempt++) {
+      if (attempt) {
+        await wait(ADOPT_READ_RETRY_MS);
+        // The read drops what this window holds of the chat, so it is not
+        // made for a chat that is no longer being taken over.
+        if (!mine() || !host.isOpen(chatId)) return;
+      }
+      failed = false;
+      loaded = await host.read(chatId).catch(() => {
+        failed = true;
+        return null;
+      });
+      // Closed here while it was read: it is no longer this window's to place.
+      if (!mine() || !host.isOpen(chatId)) return;
+      if (!loaded && !failed && (await host.gone?.(chatId).catch(() => false))) {
+        if (!mine() || !host.isOpen(chatId)) return;
+        // Its owner deleted it. Placing the copy here would save it back.
+        await host.close?.(chatId);
+        return;
+      }
     }
-  }
-  if (loaded) {
-    host.place(chatId, loaded, true);
-  } else {
-    // Nothing saved could be read. The last copy the old owner sent is newer
-    // than the shell kept here, so the chat goes on from that. Its agent went
-    // with the old window; its queue, its limit and the rest still hold, and
-    // this copy may be saved over the row that could not be read.
-    const last = viewedChatState(chatId) as Session | undefined;
-    if (last?.id !== chatId) {
-      // Nothing to go on from: the shell kept here must not be run.
+    if (loaded) {
+      host.place(chatId, loaded, true);
+    } else if (failed) {
+      // What is saved is there and could not be read. The last copy the old
+      // owner sent may show a queue that window has sent since, so the chat
+      // is not run from it: the takeover is tried again.
       throw new Error("The chat could not be read after its window let it go.");
+    } else {
+      // The chat was never saved (one with nothing in it yet). The last copy
+      // the old owner sent is all there is, so the chat goes on from that.
+      const last = viewedChatState(chatId) as Session | undefined;
+      if (last?.id !== chatId) {
+        // Nothing to go on from: the shell kept here must not be run.
+        throw new Error("The chat could not be read after its window let it go.");
+      }
+      host.place(
+        chatId,
+        { ...last, busy: false, jobs: undefined, pendingQuestion: undefined },
+        false,
+      );
     }
-    host.place(
-      chatId,
-      { ...last, busy: false, jobs: undefined, pendingQuestion: undefined },
-      false,
-    );
+    finishAdoption(chatId);
+  } finally {
+    if (runs.get(chatId) === run) runs.delete(chatId);
   }
-  finishAdoption(chatId);
 }

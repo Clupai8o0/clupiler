@@ -117,7 +117,12 @@ export function ViewedChat({
       },
       onSaveDraft: (_, text, attachments) => {
         if (moving()) return false;
-        void pass("onSaveDraft", [text, attachments], "The draft was not saved.");
+        void pass(
+          "onSaveDraft",
+          [text, attachments],
+          `The other window did not save this draft: “${text}”.`,
+          `“${text}”`,
+        );
         return true;
       },
       onRemoveDraft: (_, draftBlockId) => {
@@ -133,6 +138,8 @@ export function ViewedChat({
       onQuestionReply: done("onQuestionReply"),
       onQuestionInteraction: done("onQuestionInteraction"),
       onDeleteQueuedMessage: done("onDeleteQueuedMessage"),
+      // A no comes back when the message was sent meanwhile: the list then
+      // hands the edited text back to the box.
       onEditQueuedMessage: (_, messageId, text) =>
         pass("onEditQueuedMessage", [messageId, text]),
       // The owner does not hold a message while it is edited here.

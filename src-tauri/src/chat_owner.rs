@@ -104,8 +104,15 @@ impl Inner {
         });
     }
 
-    fn drop_pending_from(&mut self, from: &str) {
-        self.pending.retain(|p| p.from != from);
+    /// What a window asked other windows for is still theirs to do once it
+    /// is gone (a message sent just before it closed): only the answer has
+    /// nobody left to go to.
+    fn orphan_pending_from(&mut self, from: &str) {
+        for pending in &mut self.pending {
+            if pending.from == from {
+                pending.reply = None;
+            }
+        }
     }
 
     fn viewer_count(&self, chat_id: &str) -> usize {
@@ -342,7 +349,7 @@ impl Inner {
             }
         }
         self.fail_pending_to(label, None, CLOSED_FAIL);
-        self.drop_pending_from(label);
+        self.orphan_pending_from(label);
         out
     }
 
@@ -367,6 +374,26 @@ impl Inner {
         match self.owners.get(chat_id) {
             Some(owner) => owner.as_str() != label && alive(owner.as_str()),
             None => false,
+        }
+    }
+
+    /// Whether what is saved beside a chat is another window's to write: one
+    /// that is open runs the chat, or one ran it after this window last did.
+    /// A write this window still had waiting is then older than what that
+    /// window saved.
+    pub fn state_is_anothers(
+        &self,
+        label: &str,
+        chat_id: &str,
+        alive: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        match self.owners.get(chat_id) {
+            Some(owner) if owner.as_str() == label => false,
+            Some(owner) if alive(owner.as_str()) => true,
+            _ => self
+                .last_owner
+                .get(chat_id)
+                .is_some_and(|last| last.as_str() != label),
         }
     }
 
@@ -399,6 +426,16 @@ pub fn runs_elsewhere(app: &AppHandle, label: &str, chat_id: &str) -> bool {
     let live: std::collections::HashSet<_> = app.webview_windows().keys().cloned().collect();
     let inner = owners.0.lock().unwrap();
     let result = inner.runs_elsewhere(label, chat_id, &|l| live.contains(l));
+    result
+}
+
+pub fn state_is_anothers(app: &AppHandle, label: &str, chat_id: &str) -> bool {
+    let Some(owners) = app.try_state::<ChatOwners>() else {
+        return false;
+    };
+    let live: std::collections::HashSet<_> = app.webview_windows().keys().cloned().collect();
+    let inner = owners.0.lock().unwrap();
+    let result = inner.state_is_anothers(label, chat_id, &|l| live.contains(l));
     result
 }
 
@@ -564,7 +601,10 @@ pub async fn chat_owner_action(
     .map_err(|e| e.to_string())?;
     match result {
         Ok(reply) => reply,
-        Err(_) => {
+        // This window's page went away while it waited. The request stays
+        // with the owner, who may not have picked it up yet.
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(CLOSED_FAIL.into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             let owners = app.state::<ChatOwners>();
             let mut inner = owners.0.lock().unwrap();
             if inner.expire(id) {
@@ -826,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_owner_window_closed_frees_owned_fails_incoming_drops_outgoing() {
+    fn chat_owner_window_closed_frees_owned_fails_incoming_keeps_outgoing() {
         let mut inner = Inner::default();
         inner.claim("main", &["c1".into()], &always_alive);
         inner.publish("main", "c1", json!({})).unwrap();
@@ -849,7 +889,43 @@ mod tests {
             rx_in.recv().unwrap().unwrap_err(),
             CLOSED_FAIL
         );
+        // What the closed window asked for is still done; nobody hears back.
         assert!(rx_out.try_recv().is_err());
+        let left = inner.take("other");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].chat_id, "c2");
+        assert!(inner.reply("other", left[0].id, Ok(json!(true))));
+        assert!(inner.pending.is_empty());
+    }
+
+    #[test]
+    fn chat_owner_state_is_anothers_while_another_window_runs_the_chat() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["c1".into()], &always_alive);
+        assert!(!inner.state_is_anothers("main", "c1", &always_alive));
+        assert!(inner.state_is_anothers("v1", "c1", &always_alive));
+    }
+
+    #[test]
+    fn chat_owner_state_is_anothers_after_another_window_ran_the_chat() {
+        let mut inner = Inner::default();
+        inner.claim("main", &["c1".into()], &always_alive);
+        inner.release("main", &["c1".into()]);
+        // Nobody ran it since: a write this window still had waiting lands.
+        assert!(!inner.state_is_anothers("main", "c1", &always_alive));
+        inner.claim("v1", &["c1".into()], &always_alive);
+        inner.release("v1", &["c1".into()]);
+        assert!(inner.state_is_anothers("main", "c1", &always_alive));
+        assert!(!inner.state_is_anothers("v1", "c1", &always_alive));
+        // Running it again makes it this window's.
+        inner.claim("main", &["c1".into()], &always_alive);
+        assert!(!inner.state_is_anothers("main", "c1", &always_alive));
+    }
+
+    #[test]
+    fn chat_owner_state_is_not_anothers_for_a_chat_nobody_ran() {
+        let inner = Inner::default();
+        assert!(!inner.state_is_anothers("main", "draft:new", &always_alive));
     }
 
     #[test]

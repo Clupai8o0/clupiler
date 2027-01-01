@@ -400,6 +400,8 @@ fn upsert_with_mode(
 
 #[tauri::command(async)]
 pub fn mono_session_upsert(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     session: SessionUpsert,
     after_block_id: Option<String>,
@@ -425,6 +427,10 @@ pub fn mono_session_upsert(
         return Err("Invalid Mono session".into());
     }
     let conn = store.lock_conn()?;
+    // As for any chat: only the window that runs it saves it.
+    if session_store::saved_by_another_window(&app, &window, &session.id) {
+        return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
+    }
     upsert_with_mode(
         &conn,
         &session,

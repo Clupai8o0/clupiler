@@ -208,7 +208,9 @@ async function windowStillOpen(label: string): Promise<boolean> {
     const windows = await getAll();
     return windows.some((window) => window.label === label);
   } catch {
-    return false;
+    // Not known: it counts as open, so the step asks again and fails in the
+    // end instead of passing on a guess.
+    return true;
   }
 }
 

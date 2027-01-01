@@ -60,6 +60,9 @@ const adopting = new Set<string>();
 /** Chats another window ran since this one last did: what this window kept
  * of them in memory is old, until whoever reads them next asks here. */
 const movedHere = new Set<string>();
+/** Moved chats whose saved copy has not been read yet. Letting the chat go
+ * does not clear this. */
+const movedUnread = new Set<string>();
 /** Claims on their way, by chat, and the chats whose owner let go meanwhile. */
 const claimsOut = new Map<string, number>();
 const letGo = new Set<string>();
@@ -623,7 +626,17 @@ export function viewsChat(chatId: string): boolean {
  * is answered yes once.
  */
 export function takeMovedChat(chatId: string): boolean {
-  return movedHere.delete(chatId);
+  const moved = movedHere.delete(chatId);
+  return movedUnread.delete(chatId) || moved;
+}
+
+/**
+ * What another window saved for a moved chat could not be read, so the chat
+ * was not opened. It is let go with that, and claiming it again no longer
+ * says "moved": this keeps the word until a read has worked.
+ */
+export function keepMovedChat(chatId: string): void {
+  movedUnread.add(chatId);
 }
 
 /** A chat this window held without having it open is no longer held (an open
@@ -738,6 +751,7 @@ export function resetChatOwnership(): void {
   viewedListeners.clear();
   adopting.clear();
   movedHere.clear();
+  movedUnread.clear();
   claimsOut.clear();
   letGo.clear();
   heldListeners.clear();

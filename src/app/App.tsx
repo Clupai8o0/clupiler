@@ -864,8 +864,9 @@ import {
 } from "../features/sessions/data/chatStateStore";
 import { adoptChat } from "../features/sessions/owner/adoption";
 import {
-  finishAdoption,
+  adoptsChat,
   heldChatsChanged,
+  keepMovedChat,
   takeMovedChat,
   viewedChatState,
   viewsChat,
@@ -2548,6 +2549,8 @@ function Workspace({
   const observedSessions = useRef(new Map<string, Session>());
   const pendingPersist = useRef(new Map<string, Session>());
   const removingSessionIds = useRef(new Set<string>());
+  // Chats the window that ran them deleted, being closed here.
+  const deletedElsewhere = useRef(new Set<string>());
   const loadedSessionCache = useRef(new Map<string, Session>());
   const [reportedSessions, setReportedSessions] = useState<Session[]>([]);
   const [windowRuns] = useState(() => new WindowModelRuns(setReportedSessions));
@@ -6085,7 +6088,7 @@ function Workspace({
       if (moved) {
         forgetLoaded(sessionId);
         // The same goes for its queue and typed text as held here.
-        dropUnsavedChatState(sessionId, true);
+        dropUnsavedChatState(sessionId);
       }
       if (!viewed) {
         try {
@@ -6106,6 +6109,9 @@ function Workspace({
       // from an old copy: the chat is not opened on a guess.
       const unread = moved && !!loaded && !state?.ok;
       if (unread) {
+        // Letting the chat go forgets that it moved: the next try to open it
+        // must read what was saved again all the same.
+        keepMovedChat(sessionId);
         void message(
           "Could not read what another window saved for this chat. Open it again in a moment.",
           { title: "Clupiler", kind: "error" },
@@ -7114,7 +7120,7 @@ function Workspace({
         );
         return false;
       }
-      if (await runsInAnotherWindow(sessionId)) {
+      if (!deletedElsewhere.current.has(sessionId) && (await runsInAnotherWindow(sessionId))) {
         noteArchiveRefusal(sessionId, "Another window runs this chat.");
         if (origin === "ui") void message(RUNS_IN_ANOTHER_WINDOW, { kind: "info" });
         return false;
@@ -11849,11 +11855,20 @@ options?.monoBubble;
         const live = sessionsRef.current.find((current) => current.id === session.id);
         if (!live || live.worktreeRemoved) throw new Error("Session is no longer available");
         // Another window runs this chat: the question is in the copy that
-        // window sends, and the answer is passed to it.
+        // window sends, and the answer is passed to it. Just after opening,
+        // the first copy may still be on its way.
+        for (
+          let waited = 0;
+          viewsChat(live.id) && !viewedChatState(live.id) && waited < 2000;
+          waited += 50
+        ) {
+          await new Promise((done) => setTimeout(done, 50));
+        }
         const viewing = viewsChat(live.id);
         const question = viewing
           ? (viewedChatState(live.id) as Session | undefined)?.pendingQuestion
-          : live.pendingQuestion;
+          : (sessionsRef.current.find((current) => current.id === live.id) ?? live)
+              .pendingQuestion;
         if (!question || question.requestId !== params.requestId)
           throw new Error("This question was already answered");
         if (viewing) {
@@ -12174,13 +12189,16 @@ options?.monoBubble;
   );
 
   const onEditQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, text: string) => {
+    (sessionId: string, messageId: string, text: string): Promise<boolean> => {
       const runtime = queueRuntime(sessionId);
-      if (!runtime) return;
-      runtime.dispatch({ type: "queue.edit", id: messageId, text });
+      if (!runtime) return Promise.resolve(false);
+      // The message may have been sent meanwhile. Whoever edited it is told,
+      // so the edited text is handed back instead of being dropped.
+      const taken = !!runtime.dispatch({ type: "queue.edit", id: messageId, text }).accepted;
       if (runtime.snapshot().editingId === messageId) {
         runtime.dispatch({ type: "queue.editing", id: undefined });
       }
+      return Promise.resolve(taken);
     },
     [queueRuntime],
   );
@@ -12216,7 +12234,7 @@ options?.monoBubble;
           onDeleteQueuedMessage(session.id, command.id);
         } else {
           if (!session.busy && pausedForRowErrors(session)) repairedIdleQueues.current.add(session.id);
-          onEditQueuedMessage(session.id, command.id, command.text);
+          void onEditQueuedMessage(session.id, command.id, command.text);
         }
         return { accepted: true };
       }
@@ -18293,12 +18311,6 @@ options?.monoBubble;
         flushChatState().catch(() => undefined),
       ]);
     },
-    // A save that failed and would be tried again later could land after
-    // the next window to run the chat has saved, and undo that.
-    letGo: (chatId) => {
-      if (sessionsRef.current.some((session) => session.id === chatId)) return;
-      dropUnsavedChatState(chatId);
-    },
     // A chat whose tab is closed here while its agent still works is held
     // without being loaded: another window that shows it needs it loaded.
     load: async (chatId) => {
@@ -18320,20 +18332,37 @@ options?.monoBubble;
           invalidateLoadedSession(id);
           // Nothing this window held beside the chat counts: another window
           // ran it, and may have sent the queue that is remembered here.
-          dropUnsavedChatState(id, true);
+          dropUnsavedChatState(id);
           const [loaded, state] = await Promise.all([
             loadStoredSession(id),
             refreshSavedChatState(id),
           ]);
           if (!state.ok) throw new Error("What is saved beside the chat could not be read.");
+          // A saved chat that came back empty was not read: only a chat that
+          // is not saved at all (deleted, or never written) answers nothing.
+          if (!loaded && !isMonoSession(id) && !(await armedChatGone(() => peekSession(id)))) {
+            throw new Error("The saved chat could not be read.");
+          }
           return loaded;
         },
         gone: async (id) => !isMonoSession(id) && (await armedChatGone(() => peekSession(id))),
         close: async (id) => {
           // The delete is this window's to finish: it closes the chat's tabs
-          // and clears what is left of it, as its own delete would.
-          finishAdoption(id);
-          await onRemoveHistorySession(id, "delete", true, "cli");
+          // and clears what is left of it, as its own delete would. Until
+          // that is done the chat stays one this window only shows, so
+          // nothing saves it back; a close that has to wait is tried again.
+          deletedElsewhere.current.add(id);
+          try {
+            while (
+              adoptsChat(id) &&
+              sessionsRef.current.some((session) => session.id === id) &&
+              !(await onRemoveHistorySession(id, "delete", true, "cli"))
+            ) {
+              await new Promise((done) => setTimeout(done, 500));
+            }
+          } finally {
+            deletedElsewhere.current.delete(id);
+          }
         },
         place: (id, loaded, saved) => {
           const restored = saved ? windowRuns.restore(loaded) : loaded;

@@ -12,6 +12,7 @@ import {
   sendToOwner,
   setChatOwnerBackend,
   setChatOwnerHost,
+  keepMovedChat,
   subscribeAdopted,
   subscribeChatOwnership,
   subscribeViewedChat,
@@ -165,6 +166,22 @@ describe("a chat another window ran in between", () => {
     ]);
     await claimChats(["a", "b"]);
     expect(takeMovedChat("b")).toBe(false);
+    expect(takeMovedChat("a")).toBe(true);
+    expect(takeMovedChat("a")).toBe(false);
+  });
+
+  it("still says so after the chat was let go, when what was saved could not be read", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    core.backend.claim.mockResolvedValueOnce([
+      { chatId: "a", owner: "me", mine: true, moved: true },
+    ]);
+    syncOpenChats(["a"]);
+    await settle();
+    expect(takeMovedChat("a")).toBe(true);
+    // The open was refused: the chat is let go, and the word is kept.
+    keepMovedChat("a");
+    syncOpenChats([]);
     expect(takeMovedChat("a")).toBe(true);
     expect(takeMovedChat("a")).toBe(false);
   });
