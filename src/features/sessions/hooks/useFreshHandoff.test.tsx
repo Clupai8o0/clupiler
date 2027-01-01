@@ -79,6 +79,23 @@ afterEach(() => {
 });
 
 describe("useFreshHandoff", () => {
+  it("moves a default-armed chat and clears the old reset schedule", async () => {
+    const { chat, store, launch } = setup({
+      usageLimit: { resetsAt: Date.now() + 60_000, resumeAtReset: true, armedByDefault: true },
+    });
+    await act(async () => setContinueElsewhereAuto(true));
+    expect(launch).toHaveBeenCalledOnce();
+    expect(store.session(chat.id)?.usageLimit).toBeUndefined();
+    expect(store.session(chat.id)?.handedOffTo?.sessionId).toBe(launch.mock.calls[0][1]);
+  });
+
+  it("keeps the chat where it is when the person chose to wait", async () => {
+    const { chat, launch } = setup({ usageLimit: { resumeAtReset: true } });
+    await act(async () => setContinueElsewhereAuto(true));
+    expect(launch).not.toHaveBeenCalled();
+    expect(result.autoHandoffTried.current.has(chat.id)).toBe(false);
+  });
+
   it("links one new chat and pauses follow-ups added during the switch", async () => {
     const queued = { id: "q1", text: "Check keyboard navigation", attachments: [] };
     const later = { id: "q2", text: "Check the menu", attachments: [] };

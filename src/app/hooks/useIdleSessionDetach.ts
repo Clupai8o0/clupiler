@@ -12,6 +12,7 @@ import { rememberLoadedSession } from "../../features/sessions/data/sessionCache
 import { shouldPersistSession } from "../../features/sessions/data/sessionStore";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import type { Session } from "../../features/sessions/model/session";
+import { usageResetLookups } from "../../features/sessions/model/usageLimit";
 import { viewsChat, watchesChat } from "../../features/sessions/owner/chatOwnership";
 import {
   leafIds,
@@ -29,7 +30,7 @@ const SESSION_DETACH_DELAY_MS = 250;
 /** Arming a continuation clears the alert, but the timer reads loaded chats. */
 export function hasScheduledResume(session: Session): boolean {
   const limit = session.usageLimit;
-  return !!limit?.resumeAtReset && limit.resetsAt != null;
+  return !!limit?.resumeAtReset && (limit.resetsAt != null || !!usageResetLookups.get(limit)?.pending);
 }
 
 /** The lead and the agents of every run that goes on: they stay this

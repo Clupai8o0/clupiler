@@ -774,6 +774,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "usage limit meter bar left used quota percent",
   },
   {
+    id: "resume-at-reset",
+    section: "providers",
+    label: "Continue limited chats at reset",
+    keywords: "usage limit quota resume automatically retry",
+  },
+  {
     id: "mask-emails",
     section: "providers",
     label: "Mask account emails",

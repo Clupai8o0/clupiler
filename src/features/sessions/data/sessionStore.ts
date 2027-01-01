@@ -226,12 +226,13 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
 
 function restoreUsageLimit(value: unknown): Session["usageLimit"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { resetsAt, resumeAtReset, queueWasPaused } = value as Record<string, unknown>;
+  const { resetsAt, resumeAtReset, armedByDefault, queueWasPaused } = value as Record<string, unknown>;
   return {
     ...(typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0
       ? { resetsAt }
       : {}),
-    ...(resumeAtReset === true ? { resumeAtReset } : {}),
+    ...(typeof resumeAtReset === "boolean" ? { resumeAtReset } : {}),
+    ...(resumeAtReset === true && armedByDefault === true ? { armedByDefault } : {}),
     ...(queueWasPaused === true ? { queueWasPaused } : {}),
   };
 }

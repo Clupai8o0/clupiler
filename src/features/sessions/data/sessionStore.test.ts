@@ -798,6 +798,18 @@ describe("sanitizeSessionForPersist", () => {
     );
   });
 
+  it.each([
+    { resumeAtReset: true, armedByDefault: true },
+    { resumeAtReset: false },
+  ])("keeps the reset choice across restarts: %o", (usageLimit) => {
+    const session = newSession("codex", "/tmp/project");
+    const saved = sanitizeSessionForPersist({ ...session, usageLimit });
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.usageLimit).toEqual(usageLimit);
+  });
+
   it("saves a limit whose reset time is not known yet", () => {
     const session = newSession("codex", "/tmp/project");
     session.usageLimit = {};
