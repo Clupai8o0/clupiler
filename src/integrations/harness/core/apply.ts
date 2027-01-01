@@ -31,7 +31,14 @@ import {
   resolveModel,
 } from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
-import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
+import {
+  armNewLimit,
+  keepResetLookup,
+  plausibleResetAt,
+  resumeAtResetDefault,
+  usageLimitFromError,
+  withResumeChoice,
+} from "../../../features/sessions/model/usageLimit";
 import {
   addTurnToTotals,
   countsTowardTotals,
@@ -47,7 +54,13 @@ export function applyHarnessEvents(
   for (let index = 0; index < events.length; index++) {
     const event = events[index];
     if (event.type !== "message.delta" && event.type !== "reasoning.delta") {
-      next = applyHarnessEvent(next, event);
+      // A placeholder date must not override a usable reset from a plain error.
+      next = applyHarnessEvent(
+        next,
+        event.type === "usage.limited" && !plausibleResetAt(event.resetsAt)
+          ? { type: "usage.limited" }
+          : event,
+      );
       continue;
     }
     const texts = [event.text];
@@ -64,15 +77,34 @@ export function applyHarnessEvents(
       true,
     );
   }
+  // Only desktop delivery schedules a reset. The host uses the single-event
+  // reducer below, and loading a saved notice never passes this boundary.
+  if (!session.usageLimit && next.usageLimit) {
+    // A rejected continue can itself report a limit, even with a new time.
+    // Leave that notice for a manual retry until a new turn starts.
+    const usageLimit = session.resumingFromLimit
+      ? withResumeChoice(next.usageLimit, false)
+      : armNewLimit(next.usageLimit, {
+          remote: next.cwd.startsWith("remote://"),
+          defaultOn: resumeAtResetDefault(),
+        });
+    if (usageLimit !== next.usageLimit) return { ...next, usageLimit };
+  }
   return next;
 }
 
 /** A provider can report the same limit as both an error and a usage event. */
-function limitWithQueueState(session: Session, limit: UsageLimit | undefined) {
-  const paused = session.usageLimit
-    ? session.usageLimit.queueWasPaused
-    : session.queueStatus === "paused";
-  return limit && paused ? { ...limit, queueWasPaused: true } : limit;
+function limitWithQueueState(session: Session, limit: UsageLimit | undefined, fromError = false) {
+  const previous = session.usageLimit;
+  if (previous) {
+    if (limit?.resetsAt == null || limit.resetsAt === previous.resetsAt) return previous;
+    // An estimate in an error may extend the wait. Only a provider timestamp
+    // can move a known reset earlier.
+    if (fromError && plausibleResetAt(previous.resetsAt) && limit.resetsAt < previous.resetsAt) return previous;
+    const updated = { ...previous, resetsAt: limit.resetsAt };
+    return fromError ? keepResetLookup(previous, updated) : updated;
+  }
+  return limit && session.queueStatus === "paused" ? { ...limit, queueWasPaused: true } : limit;
 }
 
 export function applyHarnessEvent(
@@ -192,9 +224,7 @@ export function applyHarnessEvent(
       return appendBlock(
         failStreaming({
           ...session,
-          usageLimit:
-            session.usageLimit ??
-            limitWithQueueState(session, usageLimitFromError(event.message)),
+          usageLimit: limitWithQueueState(session, usageLimitFromError(event.message), true),
           // Do not drain remaining messages into the same failed connection.
           queueStopped: session.queuedMessages?.length ? true : undefined,
           queueStatus: session.queuedMessages?.length
@@ -592,6 +622,7 @@ function lastMatchingBlock(
 }
 
 type UserTurnExtra = {
+  resumeFromLimit?: boolean;
   secondOpinion?: Block["secondOpinion"];
   noteCard?: Block["noteCard"];
   ciContext?: string;
@@ -666,7 +697,7 @@ export function appendUser(
 ): Session {
   session = settlePendingApprovals(session);
   return appendBlock(
-    { ...session, busy: true, turnReady: false },
+    { ...session, busy: true, turnReady: false, resumingFromLimit: extra?.resumeFromLimit },
     {
       id: crypto.randomUUID(),
       role: "user",

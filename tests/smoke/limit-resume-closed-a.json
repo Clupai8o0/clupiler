@@ -72,6 +72,10 @@
       "timeout": 30000
     },
     {
+      "do": "click",
+      "text": "Cancel auto-resume"
+    },
+    {
       "do": "waitFor",
       "text": "Resume at reset",
       "timeout": 10000

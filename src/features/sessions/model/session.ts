@@ -319,6 +319,8 @@ export type UsageLimit = {
   resetsAt?: number;
   /** Send a continue turn once the window resets. */
   resumeAtReset?: boolean;
+  /** The default set this schedule. A manual choice takes priority over handoff. */
+  armedByDefault?: boolean;
 };
 
 /** Slot 6: one end of a handoff between two sessions. */
@@ -646,8 +648,10 @@ export type Session = {
   editingQueuedMessageId?: string;
   /** Pending delivery locks this row against edits and deletion. Not persisted. */
   sendingQueuedMessageId?: string;
-  /** Last turn hit a provider usage limit; cleared by the next send. In-memory only. */
+  /** Last turn hit a provider usage limit. Saved until the next send. */
   usageLimit?: UsageLimit;
+  /** This turn is already a retry of a limited turn. In-memory only. */
+  resumingFromLimit?: boolean;
   /**
    * Lives only in memory: never saved, never listed with the project's chats.
    * A Mono's habit runs are, and disappear when the run ends.
