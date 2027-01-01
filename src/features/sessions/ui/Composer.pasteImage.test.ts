@@ -354,6 +354,185 @@ it("leaves a whitespace-only paste to the webview", async () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it("does not insert an old file URI into a recalled prompt", async () => {
+  let release: (() => void) | undefined;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "clipboard_file_paths") {
+      await new Promise<void>((resolve) => { release = resolve; });
+    }
+    return [];
+  });
+  draw({ getPrompts: () => ["recalled"] });
+  const field = container.querySelector("textarea")!;
+  paste(field, "file:///home/dev/report.pdf");
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  });
+  release?.();
+  await settle();
+  expect(field.value).toBe("recalled");
+});
+
+it("keeps a pending paste in the visible box when discarding a stash", async () => {
+  clipboardPaths = [];
+  const field = render("/stash held");
+  await send();
+  paste(field, "file:///home/dev/report.pdf");
+  act(() => {
+    [...container.querySelectorAll("button")].find((button) => button.textContent === "Discard")!.click();
+  });
+  await settle();
+  expect(field.value).toBe("file:///home/dev/report.pdf");
+});
+
+it("keeps a pending URI with the draft put aside by Ctrl+S", async () => {
+  const field = render("see ");
+  paste(field, "file:///home/dev/report.pdf");
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  expect(field.value).toBe("");
+  act(() => {
+    field.value = "next draft";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle();
+  expect(field.value).toBe("next draft");
+  expect(container.textContent).toContain("Stashed: see file:///home/dev/report.pdf");
+});
+
+it("keeps a pending paste with its original draft across two swaps", async () => {
+  const field = render("see ");
+  paste(field, "file:///home/dev/report.pdf");
+  for (let i = 0; i < 2; i++) {
+    act(() => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    });
+  }
+  await settle();
+  expect(field.value).toBe("see file:///home/dev/report.pdf");
+  expect(container.textContent).not.toContain("Stashed:");
+});
+
+it.each(["hold", "restore", "send"])("keeps a pending URI with the stash through Edit and %s", async (action) => {
+  let edit: (() => void) | undefined;
+  let finish!: () => void;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "clipboard_file_paths") {
+      await new Promise<void>((resolve) => { finish = resolve; });
+    }
+    return [];
+  });
+  draw({
+    initialDraft: "see ",
+    editLastTurnSupported: true,
+    lastTurnRecall: { text: "edit this", attachments: [] },
+    onRecallLastTurnReady: (callback: () => void) => { edit = callback; },
+  });
+  const field = container.querySelector("textarea")!;
+  paste(field, "file:///report.pdf");
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  act(() => edit?.());
+  if (action === "restore") {
+    act(() => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    });
+  } else if (action === "send") {
+    await send();
+  }
+  finish();
+  await settle();
+  if (action === "hold") {
+    expect(field.value).toBe("edit this");
+    expect(container.textContent).toContain("Stashed: see file:///report.pdf");
+  } else {
+    expect(field.value).toBe("see file:///report.pdf");
+    expect(submit).toHaveBeenCalledTimes(action === "send" ? 1 : 0);
+  }
+});
+
+it("keeps a URI pasted after Edit sent but before a rejection", async () => {
+  let edit: (() => void) | undefined;
+  draw({
+    editLastTurnSupported: true,
+    lastTurnRecall: { text: "try again", attachments: [] },
+    onRecallLastTurnReady: (callback: () => void) => { edit = callback; },
+  });
+  act(() => edit?.());
+  await send();
+  const field = container.querySelector("textarea")!;
+  paste(field, "file:///report.pdf");
+  act(() => submit.mock.calls[0][2].onResendRejected({ providerRewound: false }));
+  await settle();
+  expect(field.value).toBe("try again");
+  expect(container.textContent).toContain("Stashed: file:///report.pdf");
+});
+
+it.each([
+  ["", 0, 0, "file:///report.pdf"],
+  ["/stash see here", 11, 15, "see file:///report.pdf"],
+] as const)("stashes a pending URI at the captured position in %s", async (draft, start, end, expected) => {
+  const field = render(draft);
+  field.setSelectionRange(start, end);
+  paste(field, "file:///report.pdf");
+  act(() => {
+    const command = draft ? { key: "Enter" } : { key: "s", ctrlKey: true };
+    field.dispatchEvent(new KeyboardEvent("keydown", { ...command, bubbles: true }));
+  });
+  await settle();
+  expect(field.value).toBe("");
+  expect(container.textContent).toContain("Stashed: " + expected);
+});
+
+it.each([false, true])("keeps the clipboard error visible after a swap (Edit %s)", async (editing) => {
+  let edit!: () => void;
+  invoke.mockRejectedValue(new Error("Could not read the clipboard."));
+  draw({
+    initialDraft: "see ",
+    editLastTurnSupported: true,
+    lastTurnRecall: { text: "edit this", attachments: [] },
+    onRecallLastTurnReady: (callback: () => void) => { edit = callback; },
+  });
+  const field = container.querySelector("textarea")!;
+  paste(field, "file:///home/dev/report.pdf");
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  if (editing) act(() => edit());
+  await settle();
+  expect(alert()).toContain("Could not read the clipboard.");
+});
+
+it("shows a failed lookup with the stash returned by an edited send", async () => {
+  let edit!: () => void;
+  let fail!: () => void;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "clipboard_file_paths") {
+      await new Promise<void>((_, reject) => { fail = () => reject("Clipboard failed."); });
+    }
+    return [];
+  });
+  draw({
+    initialDraft: "see ",
+    editLastTurnSupported: true,
+    lastTurnRecall: { text: "edit this", attachments: [] },
+    onRecallLastTurnReady: (callback: () => void) => { edit = callback; },
+  });
+  const field = container.querySelector("textarea")!;
+  paste(field, "file:///report.pdf");
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  act(() => edit());
+  await send();
+  fail();
+  await settle();
+  expect(field.value).toBe("see ");
+  expect(alert()).toBe("Clipboard failed.");
+});
+
 it("attaches a copied file even when the webview sees no text at all", async () => {
   clipboardPaths = ["/home/dev/notes.md"];
   paste(render());
@@ -424,7 +603,7 @@ it("fills the turn from later paths when an early one cannot be attached", async
   const attached = submit.mock.calls[0][1] as { name: string }[];
   expect(attached).toHaveLength(MAX_ATTACHMENTS);
   expect(attached.map((file) => file.name)).not.toContain(".DS_Store");
-  expect(attached.at(-1)!.name).toBe(`file-${MAX_ATTACHMENTS - 1}.txt`);
+  expect(attached[attached.length - 1].name).toBe(`file-${MAX_ATTACHMENTS - 1}.txt`);
 });
 
 it("leaves a text paste to the webview without reading the native clipboard", async () => {

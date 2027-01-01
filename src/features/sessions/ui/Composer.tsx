@@ -89,6 +89,7 @@ import type {
 import { isImeComposition } from "../../../shared/lib/keyboard";
 import {
   captureDraft,
+  type CapturedDraft,
   dropPastedText,
   insertRestoredText,
 } from "../../../shared/lib/draftRestore";
@@ -180,6 +181,10 @@ import {
   ORCHESTRATOR_COMMAND,
 } from "../model/orchestratorCommand";
 import { consumeDraftCommand, DRAFT_COMMAND } from "../model/draftCommand";
+import { consumeStashCommand, STASH_COMMAND } from "../model/stashCommand";
+import { StashChip, useComposerStash } from "./ComposerStash";
+import { savedDraftRevision } from "../data/chatStateStore";
+import { usePromptRecall } from "../hooks/usePromptRecall";
 import {
   leadingModeCommand,
   MODE_COMMAND_INDENT,
@@ -283,6 +288,7 @@ type Props = {
   /** Allow typed text to replace Stop with Send while a turn is running. */
   allowBusySubmit?: boolean;
   editLastTurnSupported?: boolean;
+  getPrompts?: () => string[];
   lastTurnRecall?: LastTurnRecall | null;
   queuedMessages?: QueuedMessage[];
   queueStatus?: MessageQueueStatus;
@@ -429,6 +435,7 @@ export function Composer({
   busy = false,
   allowBusySubmit = true,
   editLastTurnSupported = false,
+  getPrompts,
   lastTurnRecall = null,
   queuedMessages = [],
   queueStatus,
@@ -500,11 +507,14 @@ export function Composer({
   const pasteGenerationRef = useRef(0);
   /** A failed read cancels the send waiting for this batch. */
   const pasteFlightRef = useRef<Promise<boolean> | null>(null);
-  const submitLockRef = useRef(false);
+  const submitLockRef = useRef<number | null>(null);
+  const replacementRef = useRef(0);
+  const pasteOrigin = useRef<Set<CapturedDraft> | undefined>(undefined);
   const positionedInitialDraft = useRef(false);
   const slashRef = useRef<SlashToken | null>(null);
   const mentionRef = useRef<MentionToken | null>(null);
   const [draft, setDraft] = useState(initialDraft ?? "");
+  const recall = usePromptRecall(draft, getPrompts);
   // React rewrites a textarea's text node whenever defaultValue changes, and
   // WebKit then resets the field, committing any IME composition. Parents
   // re-render with the latest draft (remote sessions on every poll), so keep
@@ -679,6 +689,7 @@ export function Composer({
         ? [
             ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
             ...(planAvailable ? [PLAN_COMMAND] : []),
+            ...(textOnly ? [] : [STASH_COMMAND]),
             COMPACT_COMMAND,
           ]
         : [
@@ -688,10 +699,12 @@ export function Composer({
             ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
             ...(planAvailable ? [PLAN_COMMAND] : []),
             ...(canSaveDraft && onSaveDraft ? [DRAFT_COMMAND] : []),
+            ...(textOnly ? [] : [STASH_COMMAND]),
             COMPACT_COMMAND,
             ...(supportsBtwHarness(harness) ? [BTW_COMMAND] : []),
             ...skills.filter(
               (skill) =>
+                (textOnly || skill.name !== STASH_COMMAND.name) &&
                 ![OPERATOR_COMMAND.name, "mono", "monocode"].includes(
                   skill.name,
                 ) &&
@@ -709,6 +722,7 @@ export function Composer({
       harness,
       skills,
       remote,
+      textOnly,
       operatorAvailable,
       orchestrateAvailable,
       planAvailable,
@@ -720,7 +734,13 @@ export function Composer({
   const skillLimit = hasNativeCommands(harness)
     ? Number.POSITIVE_INFINITY
     : undefined;
-  const rankedSkills = rankSkills(slashItems, slash?.query ?? "", skillLimit);
+  const rankedSkills = rankSkills(
+    slash && draft.slice(0, slash.start).trim()
+      ? slashItems.filter((item) => item !== STASH_COMMAND)
+      : slashItems,
+    slash?.query ?? "",
+    skillLimit,
+  );
   const attachmentsSupported =
     !textOnly &&
     (!remote || !!remoteFeatures?.attachments) &&
@@ -1109,6 +1129,7 @@ export function Composer({
     }
     draftResetTokenRef.current = draftResetToken;
     pasteGenerationRef.current += 1;
+    pasteOrigin.current = undefined;
     draftRevisionRef.current += 1;
     if (ref.current) {
       ref.current.value = "";
@@ -1154,7 +1175,7 @@ export function Composer({
   }, [draft, syncHighlightScroll]);
 
   const syncTokensFromTextarea = (el: HTMLTextAreaElement) => {
-    if (creatingSkill) return;
+    if (creatingSkill || recall.active(el.value)) return;
     const cursor = el.selectionStart ?? 0;
     const token = slashTokenAt(el.value, cursor, hasNativeCommands(harness));
     setSlash(token);
@@ -1404,6 +1425,7 @@ export function Composer({
   const exitEditMode = useCallback(() => {
     draftRevisionRef.current += 1;
     pasteGenerationRef.current += 1;
+    pasteOrigin.current = undefined;
     if (ref.current) {
       ref.current.value = "";
       ref.current.style.height = "auto";
@@ -1431,9 +1453,21 @@ export function Composer({
 
   const recallLastTurn = useCallback(() => {
     if (!editLastTurnSupported || !lastTurnRecall) return;
+    recall.reset();
+    replacementRef.current += 1;
+    pasteOrigin.current = undefined;
     if (resendEdited) {
       exitEditMode();
       return;
+    }
+    draftRevisionRef.current += 1;
+    // Wait for pending URI text in a stash. A cancelled file read from the
+    // previous draft can't veto the edited send or suppress a new failure.
+    pasteGenerationRef.current += 1;
+    const retired = pasteFlightRef.current;
+    if (retired) {
+      pasteFlightRef.current = null;
+      rememberAttachmentRead(retired.then(() => true));
     }
     restoreDraft(
       lastTurnRecall.text,
@@ -1447,6 +1481,8 @@ export function Composer({
     exitEditMode,
     lastTurnRecall,
     onEditingLastTurnChange,
+    recall.reset,
+    rememberAttachmentRead,
     resendEdited,
     restoreDraft,
   ]);
@@ -1468,24 +1504,64 @@ export function Composer({
     onRecallLastTurnReady(recallLastTurn);
   }, [editLastTurnSupported, onRecallLastTurnReady, recallLastTurn]);
 
+  // A send waiting for files must never send a different prompt brought
+  // into the box by recall or a swap.
+  const fillText = (text: string, tags: McpTag[] = []) => {
+    replacementRef.current += 1;
+    pasteOrigin.current = undefined;
+    draftRevisionRef.current += 1;
+    // The parent will echo this as initialDraft on its next stream update.
+    positionedInitialDraft.current = true;
+    restoreDraft(text, attachmentsRef.current);
+    setSlash(null);
+    setMention(null);
+    setSelectedMcp(tags);
+    if (resendEdited) {
+      setResendEdited(false);
+      onEditingLastTurnChange?.(false);
+    }
+  };
+  const stash = useComposerStash(
+    textOnly ? undefined : sessionId, selectedMcp, pasteOrigin, fillText, setPasteError,
+    ({ text, files, borrowed, tags, providerRewound }) => {
+      replacementRef.current += 1;
+      pasteOrigin.current = undefined;
+      restoreDraft(text, files, borrowed);
+      setSelectedMcp(tags);
+      setResendEdited(!providerRewound);
+      onEditingLastTurnChange?.(!providerRewound);
+    },
+  );
   const submit = (value: string, choice?: KeyChoice) => {
-    if (disabled || worktreeRemoved || submitLockRef.current) return;
-    submitLockRef.current = true;
+    if (disabled) return;
+    const stashCommand = textOnly ? null : consumeStashCommand(value);
+    if (stashCommand?.matched) {
+      stash.swap(stashCommand.text, value.length - stashCommand.text.length);
+      return;
+    }
+    if (worktreeRemoved) return;
+    const replacement = replacementRef.current;
+    if (submitLockRef.current === replacement) return;
+    submitLockRef.current = replacement;
     void completeSubmit(value, choice).finally(() => {
-      submitLockRef.current = false;
+      if (submitLockRef.current === replacement) submitLockRef.current = null;
     });
   };
   const completeSubmit = async (submittedValue: string, choice?: KeyChoice) => {
     let pending = pasteFlightRef.current;
     const generation = pasteGenerationRef.current;
+    const replacement = replacementRef.current;
     while (pending) {
       if (!(await pending)) return;
       // A reset or an earlier send retired this draft while the read was out.
       if (pasteGenerationRef.current !== generation) return;
       pending = pasteFlightRef.current;
     }
+    if (replacementRef.current !== replacement) return;
     if (disabled || worktreeRemoved) return;
-    const checked = keyGuard.check(ref.current?.value ?? submittedValue, choice);
+    const typed = ref.current?.value ?? submittedValue;
+    if (typed !== submittedValue && !textOnly && consumeStashCommand(typed).matched) return;
+    const checked = keyGuard.check(typed, choice);
     if (!checked) return;
     const value = checked.text;
     if (isMcpCommand(value)) {
@@ -1597,7 +1673,7 @@ export function Composer({
         : text;
     const files = attachmentsRef.current;
     if (!text && files.length === 0 && !noteCard && !handoffCard) return;
-    // Clear the parent draft before onSubmit. The app can synchronously remount
+    // Prepare the next draft before onSubmit. The app can synchronously remount
     // the composer when the first message leaves an empty session (EmptySession →
     // docked layout). If draftRef still holds the sent text, the new instance
     // resurrects it as initialDraft.
@@ -1607,10 +1683,13 @@ export function Composer({
     );
     const resendSelectedMcp = selectedMcp;
     const retryText = checked.masked === value ? text : checked.masked;
-    onDraftChange?.("");
+    const returned = stash.prepareSend();
+    const nextDraft = returned.text;
+    onDraftChange?.(nextDraft);
     // The files too: a composer mounted during onSubmit would take the kept
     // ones as its own and show what was just sent. A rejected send puts both back.
     onAttachmentsChange?.([]);
+    const savedRevision = resendEdited && sessionId ? savedDraftRevision(sessionId) : undefined;
     const accepted = onSubmit(
       mcpContextText(
         taggedMcpServers(submittedText, selectedMcp),
@@ -1630,10 +1709,11 @@ export function Composer({
               resendEdited: true,
               onResendRejected: ({ providerRewound }) => {
                 if (draftRevisionRef.current !== resendDraftRevision) return;
-                restoreDraft(retryText, files, resendBorrowedAttachmentIds);
-                setSelectedMcp(resendSelectedMcp);
-                setResendEdited(!providerRewound);
-                onEditingLastTurnChange?.(!providerRewound);
+                if (sessionId && savedDraftRevision(sessionId) !== savedRevision) return;
+                returned.undo({
+                  text: retryText, files, borrowed: resendBorrowedAttachmentIds,
+                  tags: resendSelectedMcp, providerRewound,
+                });
               },
             }
           : {}),
@@ -1643,20 +1723,23 @@ export function Composer({
     // orchestration is paused). Keep the user's text, files and selected mode
     // intact so resolving the blocker never destroys their work.
     if (accepted === false) {
+      returned.undo();
       restoreDraft(retryText, files);
       return;
     }
+    recall.reset();
     pasteGenerationRef.current += 1;
     if (ref.current) {
-      ref.current.value = "";
+      ref.current.value = nextDraft;
       ref.current.style.height = "auto";
+      if (nextDraft) resizeComposer(ref.current);
     }
-    setDraft("");
-    onDraftChange?.("");
+    setDraft(nextDraft);
+    onDraftChange?.(nextDraft);
     borrowedAttachmentIdsRef.current.clear();
     replaceAttachments([]);
     setLargePaste(null);
-    setSelectedMcp([]);
+    setSelectedMcp(returned.tags);
     setResendEdited(false);
     onEditingLastTurnChange?.(false);
     setPlanSelected(false);
@@ -1669,17 +1752,27 @@ export function Composer({
     setMention(null);
     setCreatingSkill(false);
     setCreateError(null);
-    setPasteError(null);
-    syncHasValue("", []);
+    setPasteError(returned.pasteError ?? null);
+    syncHasValue(nextDraft, []);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (disabled) return;
     if (isImeComposition(e.nativeEvent)) return;
     if (creatingSkill) return;
     if (
+      !textOnly && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+      e.key.toLowerCase() === "s"
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) stash.swap(e.currentTarget.value);
+      return;
+    }
+    if (
       e.key === "Enter" &&
       !e.shiftKey &&
-      consumeBtwCommand(e.currentTarget.value).matched
+      (consumeBtwCommand(e.currentTarget.value).matched ||
+        (!textOnly && consumeStashCommand(e.currentTarget.value).matched))
     ) {
       e.preventDefault();
       submit(e.currentTarget.value);
@@ -1792,17 +1885,7 @@ export function Composer({
       }
     }
 
-    if (
-      e.key === "ArrowUp" &&
-      editLastTurnSupported &&
-      navigationEmpty &&
-      e.currentTarget.selectionStart === 0 &&
-      e.currentTarget.selectionEnd === 0
-    ) {
-      e.preventDefault();
-      recallLastTurn();
-      return;
-    }
+    if (recall.step(e, fillText)) return;
 
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -1812,6 +1895,16 @@ export function Composer({
 
   const onComposerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
+    // A held Enter must not send the text that just came back from the stash.
+    if (
+      e.key === "Enter" && e.repeat && !isImeComposition(e.nativeEvent) &&
+      ((e.target === ref.current && !e.shiftKey) ||
+        (e.target instanceof HTMLButtonElement && e.target.classList.contains("composer-send")))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (
       !draftWorkspace ||
       !onWorkspaceModeChange ||
@@ -1931,26 +2024,30 @@ export function Composer({
       const captured = isFileReferenceText(text)
         ? captureDraft(e.currentTarget)
         : null;
+      const pasteHere = captured && stash.trackUri(captured, text);
       rememberAttachmentRead(
         nativeClipboardAttachments(text)
           .then(({ files: pasted, warning }) => {
+            const sameText = captured && pasteHere?.(ref.current ? pasted.length > 0 : undefined);
             if (pasteGenerationRef.current !== generation) {
+              // The original text can have been stashed and restored during Edit.
+              if (sameText && !pasted.length) insertRestoredText(captured, text);
               pasted.forEach(revokeAttachment);
               return;
             }
             if (pasted.length) {
               // WebKit can insert the URI after preventDefault. The chip
               // replaces it, so the draft must not keep that text.
-              if (captured) dropPastedText(captured, text);
+              if (sameText) dropPastedText(captured, text);
               addAttachments(pasted);
-            } else if (captured) insertRestoredText(captured, text);
+            } else if (sameText) insertRestoredText(captured, text);
             if (warning) setPasteError(warning);
           })
           .catch((reason: unknown) => {
-            if (pasteGenerationRef.current !== generation) return;
-            setPasteError(
-              reason instanceof Error ? reason.message : String(reason),
-            );
+            const error = reason instanceof Error ? reason.message : String(reason);
+            const kept = pasteHere?.(undefined, error);
+            if (!ref.current || (!kept && pasteGenerationRef.current !== generation)) return;
+            setPasteError(error);
           }),
       );
       return;
@@ -2143,6 +2240,17 @@ export function Composer({
         onMove={onMoveQueuedMessage}
         onResume={onResumeQueue}
       />
+      {stash.held ? (
+        <StashChip
+          text={stash.held.text}
+          disabled={disabled}
+          onRestore={() => stash.swap(ref.current?.value ?? "")}
+          onDiscard={() => {
+            stash.discard();
+            ref.current?.focus();
+          }}
+        />
+      ) : null}
       <div className="relative overflow-visible">
         {mcpPickerOpen ? (
           <div className="absolute inset-x-0 bottom-full z-30 mb-1">
@@ -2423,6 +2531,7 @@ export function Composer({
               onSelect={(e) => syncTokensFromTextarea(e.currentTarget)}
               onInput={(e) => {
                 const el = e.currentTarget;
+                recall.reset();
                 if (enterBtwFromPrefix(el)) return;
                 resizeComposer(el);
                 draftRevisionRef.current += 1;
@@ -2739,7 +2848,7 @@ export function Composer({
               <ComposerAction
                 busy={busy}
                 disabled={disabled}
-                hasValue={hasValue && !worktreeRemoved}
+                hasValue={hasValue && (!worktreeRemoved || (!textOnly && consumeStashCommand(draft).matched))}
                 allowBusySubmit={allowBusySubmit}
                 label={draftActive ? "Save draft" : "Send"}
                 onSend={() => submit(ref.current?.value ?? "")}

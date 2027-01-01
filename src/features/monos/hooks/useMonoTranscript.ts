@@ -5,7 +5,9 @@ import {
   type MonoTranscriptPage,
 } from "../../sessions/data/sessionStore";
 import { findTranscriptBlocks } from "../../sessions/model/transcriptFind";
+import { earlierPrompts } from "../../sessions/model/promptRecall";
 import type { Session } from "../../sessions/model/session";
+import { monoMessageDeliveries } from "../model/monoMessaging";
 
 /** History belongs to the viewer, never to the live session's writable tail. */
 export function useMonoTranscript(session: Session, enabled: boolean) {
@@ -81,6 +83,17 @@ export function useMonoTranscript(session: Session, enabled: boolean) {
 
   return {
     blocks: enabled ? blocks : session.blocks,
+    getPrompts() {
+      if (!enabled) return earlierPrompts(session.blocks);
+      let loaded = blocks;
+      if (history?.hasNewer) {
+        // A search jump shows a detached page. Recall starts at the live tail.
+        const live = new Set(session.blocks.map((block) => block.id));
+        loaded = [...blocks.filter((block) => !live.has(block.id)), ...session.blocks];
+      }
+      const pending = monoMessageDeliveries(session);
+      return earlierPrompts(pending.size ? loaded.filter((block) => !pending.has(block.id)) : loaded);
+    },
     historicalBlockIds: enabled ? historicalBlockIds : undefined,
     hasEarlier: enabled && before != null,
     loadEarlier,

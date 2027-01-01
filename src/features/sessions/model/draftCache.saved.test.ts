@@ -13,12 +13,14 @@ import {
   composerDraft,
   getComposerAttachments,
   getComposerDraft,
+  getComposerStash,
   hostChatDraftKey,
   moveComposerDraft,
   resetComposerDrafts,
   returnToComposer,
   setComposerAttachments,
   setComposerDraft,
+  setComposerStash,
 } from "./draftCache";
 import type { Attachment } from "./session";
 
@@ -30,8 +32,8 @@ function database(rows: Record<string, SavedDraftRow> = {}) {
     loadOne: async (key) => (drafts.has(key) ? { draft: drafts.get(key)! } : {}),
     setRuntime: async () => undefined,
     removeRuntime: async () => undefined,
-    setDraft: async (key, text, attachmentsJson) => {
-      drafts.set(key, { text, attachmentsJson });
+    setDraft: async (key, text, attachmentsJson, stash) => {
+      drafts.set(key, { text, attachmentsJson, stash });
     },
     removeDraft: async (key) => {
       drafts.delete(key);
@@ -70,6 +72,39 @@ beforeEach(() => {
 });
 
 describe("typed text is saved", () => {
+  it("gives a large stash its own text budget, independent of the next draft and files", async () => {
+    const db = database();
+    setChatStateBackend(db.backend);
+    const large = "x".repeat(1200 * 1024);
+    setComposerStash("s1", large);
+    setComposerDraft("s1", "next");
+    await restart(db);
+    expect(getComposerDraft("s1")).toBe("next");
+    expect(getComposerStash("s1")?.length).toBe(large.length);
+    expect(db.drafts.get("s1")?.attachmentsJson).toBe("[]");
+  });
+
+  it("keeps a stash alone or with a draft and files until the chat is cleared", async () => {
+    const db = database();
+    setChatStateBackend(db.backend);
+    setComposerStash("s1", "after this");
+    await restart(db);
+    expect(getComposerStash("s1")).toBe("after this");
+    expect(getComposerDraft("s1")).toBeUndefined();
+    setComposerDraft("s1", "before that");
+    setComposerAttachments("s1", [pasted("a")]);
+    moveComposerDraft("s1", "s2");
+    await restart(db);
+    expect(getComposerStash("s1")).toBeUndefined();
+    expect(getComposerStash("s2")).toBe("after this");
+    expect(getComposerDraft("s2")).toBe("before that");
+    expect(getComposerAttachments("s2")).toHaveLength(1);
+    clearComposerDraft("s2");
+    await restart(db);
+    expect(getComposerStash("s2")).toBeUndefined();
+    expect(db.drafts.size).toBe(0);
+  });
+
   it("as it is typed, and is back after a restart", async () => {
     const db = database();
     setChatStateBackend(db.backend);
@@ -209,5 +244,13 @@ describe("another window changed the draft", () => {
     await refreshSavedChatState("s1");
     expect(getComposerDraft("s1")).toBe("typed there");
     expect(composerDraft("s1").text).toBe("typed there");
+  });
+});
+
+describe("a stash is saved without its keys", () => {
+  it("saves a key-shaped value as its marker", () => {
+    const key = `sk-${"a1B2c3D4".repeat(4)}`;
+    setComposerStash("s1", `export OPENAI=${key} for later`);
+    expect(getComposerStash("s1")).toBe(`export OPENAI=[key hidden ····${key.slice(-4)}] for later`);
   });
 });

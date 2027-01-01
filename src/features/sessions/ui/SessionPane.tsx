@@ -1031,6 +1031,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       }
       onOpenFile={onOpenFile}
       busy={!!session.busy}
+      getPrompts={monoTranscript.getPrompts}
       editLastTurnSupported={editLastTurnSupported}
       lastTurnRecall={turnRecall}
       onRecallLastTurnReady={(recall) => {
@@ -1499,6 +1500,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   <MonoComposer
                     key={session.id}
                     sessionId={session.id}
+                    getPrompts={monoTranscript.getPrompts}
                     name={agent.name}
                     enabled={visible}
                     quoteRequest={quoteRequest}
