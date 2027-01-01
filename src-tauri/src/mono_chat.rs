@@ -24,6 +24,8 @@ const TRAY: &str = "mono-menu-bar";
 const SELECT: &str = "mono-chat:";
 const CHANGED: &str = "mono_chat_changed";
 const REQUEST: &str = "mono_chat_request";
+const UNCONFIRMED: &str =
+    "The Mono has not confirmed this yet. It may still go through: check the chat before trying again.";
 /// A 384pt conversation plus the 56pt Mono rail beside it.
 const WIDTH: f64 = 440.0;
 const HEIGHT: f64 = 560.0;
@@ -890,9 +892,12 @@ pub async fn mono_chat_action(
                 .find(|p| p.request.id == id)
                 .is_some_and(|p| p.accepted);
             inner.pending.retain(|p| p.request.id != id);
-            // Once accepted, retrying could send the same message twice.
+            // Once accepted it may still go through, and sending it again
+            // could send it twice. It may also be refused yet: the window
+            // that has it may be waiting on another one. So neither "sent"
+            // nor "not sent" is told, and the composer keeps the words.
             if accepted {
-                Ok(())
+                Err(UNCONFIRMED.into())
             } else {
                 Err("The Mono did not respond. Your message is still in the composer.".into())
             }

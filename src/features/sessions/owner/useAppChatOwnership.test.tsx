@@ -294,6 +294,15 @@ describe("useAppChatOwnership", () => {
     },
   );
 
+  it("refuses a passed-on edit that would empty a waiting message", async () => {
+    const chat = newSession("codex", "/repo");
+    chat.queuedMessages = [{ id: "q", text: "before", attachments: [] }];
+    const { args, host } = renderHost([chat]);
+    const edit = { name: "onEditQueuedMessage" as const, args: ["q", "  "] };
+    await expect(runRelayedAction(chat.id, edit, true, host.handlers)).rejects.toThrow("Invalid prompt");
+    expect(args.sessionPaneProps.onEditQueuedMessage).not.toHaveBeenCalled();
+  });
+
   it("does not confirm a model switch while the owner's handoff blocks it", async () => {
     const chat = newSession("codex", "/repo");
     chat.blocks.push({ id: "h", role: "handoff", text: "", handoff: { from: "codex", to: "claude", status: "preparing" } });

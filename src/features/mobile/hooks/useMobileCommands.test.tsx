@@ -18,6 +18,7 @@ import { watchChat } from "../../sessions/owner/testing/watchChat";
 import * as runtimes from "../../sessions/runtime/appRuntimes";
 import type { Submit } from "../../sessions/runtime/chatTurns";
 import { useTurnStop } from "../../sessions/runtime/useTurnStop";
+import * as files from "../model/mobileAttachments";
 import { mobileCatalog, mobileConversation, mobileModels, mobileProjectId } from "../model/mobileWorkspace";
 import { trackPhoneSend } from "../model/phoneRequest";
 import { useMobileCommands } from "./useMobileCommands";
@@ -162,6 +163,20 @@ describe.each(["conversation.send", "session.start"])("%s", (method) => {
     expect(store.upsertSession).toHaveBeenCalledExactlyOnceWith(session);
   });
 });
+
+it.each(["session.start", "conversation.send"])(
+  "does not send a %s again when it came in another way while its files were staged", async (method) => {
+    const chat = renderCommands();
+    vi.spyOn(files, "mobileAttachments").mockImplementation(async () => {
+      chat.setSessions((current) => current.map((session) => ({
+        ...session, blocks: [{ id: "u", role: "user", text: "hi", appRequestId: "raced" }],
+      })));
+      return [];
+    });
+    await expect(chat.command(method, params, "raced")).resolves.toEqual({ sessionId: id });
+    expect(chat.submitUserMessage).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps session.start's local block-only retry check", async () => {
   const chat = renderCommands({ queuedMessages: [{ id: "local", text: "waiting", attachments: [] }] });

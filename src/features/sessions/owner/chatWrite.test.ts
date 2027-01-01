@@ -199,6 +199,10 @@ describe("sentFromOutside", () => {
     expect(sentFromOutside("hello", [[file]], {})).toBeUndefined();
     expect(sentFromOutside("hello", [{ ...file, kind: "folder" }], {})).toBeUndefined();
     expect(sentFromOutside("hello", [{ ...file, size: "3" }], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [{ ...file, size: -1 }], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [{ ...file, size: Infinity }], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [{ ...file, path: 7 }], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [{ ...file, copyFromPath: "yes" }], {})).toBeUndefined();
     expect(sentFromOutside("hello", [file, { name: "b.png" }], {})).toBeUndefined();
   });
 

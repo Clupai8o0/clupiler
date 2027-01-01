@@ -13479,7 +13479,7 @@ options?.monoBubble;
                   archived: !!session.archived,
                 });
               }
-              for (const session of sessionsRef.current) {
+              for (const session of chatsAsRun(sessionsRef.current)) {
                 if (
                   session.orchestrationLeadId ||
                   isHabitRun(session.id) ||

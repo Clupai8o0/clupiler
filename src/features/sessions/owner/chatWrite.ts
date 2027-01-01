@@ -118,12 +118,17 @@ function isAttachment(value: unknown): boolean {
     return false;
   }
   const file = value as Record<string, unknown>;
+  const optional = (key: string, type: string) => file[key] === undefined || typeof file[key] === type;
   return (
     typeof file.id === "string" &&
     typeof file.name === "string" &&
     typeof file.mimeType === "string" &&
     (file.kind === "image" || file.kind === "audio" || file.kind === "file") &&
-    typeof file.size === "number"
+    typeof file.size === "number" &&
+    Number.isFinite(file.size) &&
+    file.size >= 0 &&
+    optional("copyFromPath", "boolean") &&
+    ["path", "data", "dataPath", "previewUrl"].every((key) => optional(key, "string"))
   );
 }
 

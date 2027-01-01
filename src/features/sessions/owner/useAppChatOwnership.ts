@@ -30,6 +30,7 @@ import {
   shouldPersistSession,
 } from "../data/sessionStore";
 import { isPreparingHandoff } from "../model/handoff";
+import { queueEditError } from "../model/messageQueue";
 import { canAutoContinue, inFlightRefs, inFlightSnapshotKey } from "../model/inFlight";
 import { chatsToAsk, commitRequest } from "../model/rewindBlocked";
 import { isKnownHarness, sessionWorkCwd, type QueuedMessage, type Session } from "../model/session";
@@ -180,6 +181,14 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
       },
       onEditQueuedMessage: (chatId: string, messageId: unknown, text: unknown) => {
         checkQueue(chatId, messageId);
+        // The list in the other window checks an edit against its own copy
+        // of the row, which can be behind this one.
+        const row = sessionState.session(chatId)?.queuedMessages?.find((message) => message.id === messageId) ??
+          runtimeFor(chatId)?.snapshot().queue.find((message) => message.id === messageId);
+        const problem = row && typeof text === "string" ? queueEditError(row, text) : undefined;
+        if (problem) {
+          throw new Error(problem);
+        }
         const edit = sessionPaneProps.onEditQueuedMessage;
         return typeof edit === "function" && typeof text === "string" && edit(chatId, messageId, text);
       },
