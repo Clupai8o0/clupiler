@@ -170,6 +170,7 @@ type SessionUpsertPayload = {
  * target and rewind here; slot 6 adds the handoff links and the Auto pick.
  */
 type WorktreeMeta = {
+  lastTurnBlockId?: string;
   mergeTarget?: string;
   codeRewind?: CodeRewind;
   pendingRewindNotes?: PendingRewindNote[];
@@ -191,6 +192,7 @@ type WorktreeMeta = {
 
 function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
   const meta: WorktreeMeta = {
+    ...(session.lastTurnBlockId ? { lastTurnBlockId: session.lastTurnBlockId } : {}),
     ...(session.mergeTarget ? { mergeTarget: session.mergeTarget } : {}),
     ...(session.codeRewind ? { codeRewind: session.codeRewind } : {}),
     ...(session.pendingRewindNotes?.length
@@ -888,7 +890,23 @@ export async function peekSession(sessionId: string): Promise<Session | null> {
       sessionId,
     },
   );
-  return record ? recordToSession(record) : null;
+  if (!record) return null;
+  const session = recordToSession(record);
+  const id = session.lastTurnBlockId;
+  if (id && session.monoTranscript?.before != null && !session.blocks.some((b) => b.id === id)) {
+    // A retried bubble keeps its position. Don't splice an older page into
+    // the live transcript or change the cursor used for incremental saves.
+    const page = await getMonoTranscriptPage(sessionId, { aroundBlockId: id }).catch(() => null);
+    const turn = page?.blocks.find((b) => b.id === id && b.role === "user" && !b.draft);
+    if (turn) {
+      const { startedAt, durationMs, turnMetrics, turnModel } = turn;
+      session.monoTranscript = {
+        ...session.monoTranscript,
+        cacheTurn: { id, startedAt, durationMs, turnMetrics, turnModel },
+      };
+    }
+  }
+  return session;
 }
 
 /** Read the saved conversation without waiting for optional provider-log repairs. */
@@ -1584,6 +1602,9 @@ function sanitizeTurnMetrics(value: unknown): TurnMetrics | undefined {
     ...(number("cacheWriteTokens") != null
       ? { cacheWriteTokens: number("cacheWriteTokens") }
       : {}),
+    ...(number("cacheWrite1hTokens") != null
+      ? { cacheWrite1hTokens: number("cacheWrite1hTokens") }
+      : {}),
     ...(number("cacheHitPercent") != null
       ? { cacheHitPercent: number("cacheHitPercent") }
       : {}),
@@ -1923,6 +1944,7 @@ export function recordToSession(record: SessionRecord): Session {
       ? record.worktreeMeta
       : undefined;
   const mergeTarget = sanitizeMergeTarget(worktreeMeta?.mergeTarget);
+  const lastTurnBlockId = worktreeMeta?.lastTurnBlockId;
   const codeRewind = sanitizeCodeRewind(worktreeMeta?.codeRewind);
   const pendingRewindNotes = sanitizeRewindNotes(worktreeMeta?.pendingRewindNotes);
   const handoff = sanitizeHandoffMeta(
@@ -1930,6 +1952,11 @@ export function recordToSession(record: SessionRecord): Session {
   );
   return {
     id: record.id,
+    ...(typeof lastTurnBlockId === "string" &&
+    (record.monoTranscript?.before != null ||
+      blocks.some((block) => block.id === lastTurnBlockId && block.role === "user" && !block.draft))
+      ? { lastTurnBlockId }
+      : {}),
     sidebarHidden: record.sidebarHidden === true || undefined,
     cwd: record.cwd,
     harness: asHarness(record.harness),

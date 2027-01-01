@@ -868,6 +868,36 @@ describe("contextFromResult", () => {
 });
 
 describe("turnMetricsFromResult", () => {
+  it("keeps one-hour writes separate without counting them twice", () => {
+    const usage = { cache_creation_input_tokens: 50, cache_read_input_tokens: 50 };
+    expect(turnMetricsFromResult({ usage })).not.toHaveProperty("cacheWrite1hTokens");
+    expect(turnMetricsFromResult({
+      usage: {
+        ...usage,
+        cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 20 },
+      },
+    })).toMatchObject({ cacheWriteTokens: 50, cacheWrite1hTokens: 20, cacheHitPercent: 50 });
+  });
+
+  it("counts the split once if the aggregate write count is absent", () => {
+    const usage = {
+      cache_read_input_tokens: 50,
+      cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 20 },
+    };
+    expect(turnMetricsFromResult({ usage })).toMatchObject({
+      cacheWriteTokens: 50,
+      cacheWrite1hTokens: 20,
+      cacheHitPercent: 50,
+    });
+    expect(contextFromResult({ usage })?.used).toBe(100);
+  });
+
+  it("preserves an explicit zero in the cache split", () => {
+    expect(turnMetricsFromResult({
+      usage: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } },
+    })).toHaveProperty("cacheWrite1hTokens", 0);
+  });
+
   it("normalizes aggregate input, output, and cache usage", () => {
     expect(
       turnMetricsFromResult({

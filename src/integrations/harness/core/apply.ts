@@ -302,8 +302,12 @@ function isMidTurnMessage(block: Block): boolean {
   return block.role === "user" && block.sentAt != null && block.startedAt == null;
 }
 
-function turnPromptIndex(blocks: Block[]): number {
-  return lastMatchingBlock(blocks, block => block.role === "user" && !isMidTurnMessage(block));
+function turnPromptIndex(blocks: Block[], lastTurnBlockId?: string): number {
+  if (lastTurnBlockId) {
+    const index = lastMatchingBlock(blocks, block => block.id === lastTurnBlockId);
+    if (index >= 0) return index;
+  }
+  return lastMatchingBlock(blocks, block => block.role === "user" && !block.draft && !isMidTurnMessage(block));
 }
 
 function mergeTurnMetrics(
@@ -324,6 +328,9 @@ function mergeTurnMetrics(
     ...(event.cacheWriteTokens != null
       ? { cacheWriteTokens: event.cacheWriteTokens }
       : {}),
+    ...(event.cacheWrite1hTokens != null
+      ? { cacheWrite1hTokens: event.cacheWrite1hTokens }
+      : {}),
     ...(event.cacheHitPercent != null
       ? { cacheHitPercent: event.cacheHitPercent }
       : {}),
@@ -340,7 +347,7 @@ function mergeTurnMetrics(
  */
 function addLateCost(session: Session, costUsd: number | undefined): Session {
   if (costUsd == null || !Number.isFinite(costUsd) || costUsd <= 0) return session;
-  const userIndex = turnPromptIndex(session.blocks);
+  const userIndex = turnPromptIndex(session.blocks, session.lastTurnBlockId);
   const current = userIndex >= 0 ? session.blocks[userIndex] : undefined;
   const hadCost = current?.turnMetrics?.costUsd != null;
   const blocks = session.blocks.slice();
@@ -379,7 +386,7 @@ function addReportedTurn(
   session: Session,
   event: Extract<HarnessEvent, { type: "turn.metrics" }>,
 ): Session {
-  const index = turnPromptIndex(session.blocks);
+  const index = turnPromptIndex(session.blocks, session.lastTurnBlockId);
   const user = session.blocks[index];
   const next = addUsageTotals(mergeTurnMetrics(session, event, index), event);
   if (!user?.turnMetrics?.lateCounted || next === session || !countsTowardTotals(event)) return next;
@@ -665,10 +672,11 @@ export function appendUser(
   extra?: UserTurnExtra,
 ): Session {
   session = settlePendingApprovals(session);
+  const id = crypto.randomUUID();
   return appendBlock(
-    { ...session, busy: true, turnReady: false },
+    { ...session, busy: true, turnReady: false, lastTurnBlockId: id },
     {
-      id: crypto.randomUUID(),
+      id,
       role: "user",
       text,
       startedAt: Date.now(),
@@ -723,6 +731,7 @@ export function stopStreaming(session: Session, endedAt = Date.now()): Session {
         .filter((block) => !isBareProseStream(block) && !isWaitingLine(block))
         .map(stopBlockProgress),
       endedAt,
+      settled.lastTurnBlockId,
     ),
   };
 }
@@ -892,17 +901,9 @@ function stopBlockProgress(block: Block): Block {
   };
 }
 
-function stampTurnDuration(blocks: Block[], endedAt: number): Block[] {
-  let lastUser = -1;
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    // A message sent mid-turn joined it; the turn is timed from its start.
-    if (block.role === "user" && block.sentAt != null) continue;
-    if (block.role === "user") {
-      lastUser = i;
-      break;
-    }
-  }
+function stampTurnDuration(blocks: Block[], endedAt: number, lastTurnBlockId?: string): Block[] {
+  // A queued Mono bubble keeps its sentAt when it starts its own turn.
+  const lastUser = turnPromptIndex(blocks, lastTurnBlockId);
   if (lastUser < 0) return blocks;
   const user = blocks[lastUser];
   if (user.durationMs != null || user.startedAt == null) return blocks;

@@ -88,6 +88,7 @@ import {
 import type { LaunchedSessionView } from "../../monos/model/monoSpawnedSessions";
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { ContextMeter } from "./ContextMeter";
+import { CacheTimer } from "./CacheTimer";
 import { JobsStrip } from "./JobsStrip";
 import { ProgressBar } from "../../progress/ui/ProgressBar";
 import { progressVisible } from "../../progress/model/view";
@@ -1574,6 +1575,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                             onModelSettingsChange(session.id, settings)
                           }
                         />
+                        {visible ? <CacheTimer chat={session} /> : null}
                         {/* A Mono is one long conversation; this is how full
                             its current thread is. It rotates threads itself,
                             so there is nothing to compact here. */}
