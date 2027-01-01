@@ -584,6 +584,9 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
     let store = service.shared.get();
     let model = pod::model_key(&setup);
     let own = store.storage_for(&model, needed_gb);
+    if own.is_none() {
+        no_storage_pending(&store, &model)?;
+    }
     let place_id = rules::pick_place(
         &places,
         &cpus,
@@ -814,6 +817,18 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
     .await
 }
 
+/// Asking again too soon could make a second one, and both cost every month.
+fn no_storage_pending(store: &Store, model: &str) -> Result<(), String> {
+    let now = unix_now();
+    match store.storage_pending(model, engine::UNANSWERED) {
+        Some(until) if until > now => Err(format!(
+            "Runpod has not said yet whether it made the storage you asked for. Try again in {} minutes.",
+            (until - now) / 60 + 1
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn dead_key(key: &str) -> bool {
     let answer = Runpod::for_key(key).account();
     matches!(answer, Err(ApiError::Unauthorized(_)))
@@ -887,6 +902,7 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
         let store = service.shared.get();
         let quote = store
             .quote
+            .clone()
             .filter(|quote| quote.id == quote_id)
             .ok_or("That cost card is gone. Make a new one.")?;
         let now = unix_now();
@@ -910,6 +926,10 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
         let balance = balance.map_err(broken)?.map_err(text)?;
         if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
             if !there.iter().any(|volume| &volume.id == id) {
+                let own = store.volumes.iter().find(|v| v.id.as_ref() == Some(id));
+                if own.is_some_and(|v| v.asked_at + engine::UNANSWERED > now) {
+                    return Err("Runpod does not show the new storage yet. Try again in a few minutes.".into());
+                }
                 service.shared.change(|store| {
                     store.volumes.retain(|v| v.id.as_ref() != Some(id));
                     store.quote = None;
@@ -924,6 +944,9 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
                 "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
                 quote.gpu_hour
             ));
+        }
+        if quote.volume_id.is_none() {
+            no_storage_pending(&store, &pod::model_key(&quote.setup))?;
         }
         let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
         service.secrets.set(MODEL_KEY, &secret)?;

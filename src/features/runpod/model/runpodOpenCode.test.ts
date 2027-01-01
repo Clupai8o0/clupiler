@@ -44,6 +44,7 @@ describe("the rented model in OpenCode", () => {
     expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
     expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", undefined);
     expect(f.log).toEqual(["save", "close", "show"]);
+    expect(f.deps.showNewModels).toHaveBeenCalledWith("deepseek");
     await syncRunpodModel("run1", f.deps);
     expect(f.deps.open).toHaveBeenCalledTimes(1);
   });

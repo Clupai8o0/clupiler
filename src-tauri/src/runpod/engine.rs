@@ -6,6 +6,8 @@ use super::pod;
 use super::rules::{self, Metrics, Prices};
 use super::store::{self, Loose, OwnVolume, Store};
 use super::types::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -128,8 +130,8 @@ pub struct Engine<W: World> {
     tidied: i64,
     /// The pod whose price was last confirmed, and when.
     priced: Option<(String, i64)>,
-    /// A pod or place from the queue that can't be read, and since when.
-    unseen: Option<(String, i64)>,
+    /// Pods and places from the queue that can't be read, and since when.
+    unseen: RefCell<HashMap<String, i64>>,
     /// Runpod refused the key in the last round, or while cleaning up.
     refused: bool,
     tidy_refused: bool,
@@ -195,7 +197,7 @@ impl<W: World> Engine<W> {
             view: None,
             tidied: 0,
             priced: None,
-            unseen: None,
+            unseen: RefCell::default(),
             refused: false,
             tidy_refused: false,
         }
@@ -212,11 +214,17 @@ impl<W: World> Engine<W> {
     }
 
     /// As `just_asked`, for what the queue made: counted from the first time it was missing.
-    fn just_missing(&mut self, id: &str) -> bool {
+    fn just_missing(&self, id: &str) -> bool {
         let now = self.world.now();
-        let unseen = self.unseen.take().filter(|(seen, _)| seen == id);
-        let (_, since) = self.unseen.insert(unseen.unwrap_or((id.into(), now)));
-        now - *since < SETTLE
+        let mut unseen = self.unseen.borrow_mut();
+        now - *unseen.entry(id.into()).or_insert(now) < SETTLE
+    }
+
+    /// A pod whose end was already written down.
+    fn known_gone(&self, id: &str) -> bool {
+        let store = self.shared.get();
+        let mut pods = store.run.iter().chain(&store.past).flat_map(|r| &r.pods);
+        pods.any(|p| p.id.as_deref() == Some(id) && p.ended_at.is_some())
     }
 
     fn run(&self) -> Option<Run> {
@@ -1388,12 +1396,15 @@ impl<W: World> Engine<W> {
         }
         let mut pods = self.world.pods()?;
         pods.retain(|p| p.name == name);
+        let mut coming = false;
         // The queue may know it before the list does.
         for id in places.iter().filter_map(|p| p.pod_id.as_ref()) {
             if !pods.iter().any(|p| p.id == *id) {
                 match self.world.pod(id) {
                     Ok(pod) => pods.push(pod),
-                    Err(ApiError::NotFound) => {}
+                    Err(ApiError::NotFound) => {
+                        coming |= !self.known_gone(id) && self.just_missing(id);
+                    }
                     Err(error) => halted = Some(error),
                 }
             }
@@ -1422,7 +1433,7 @@ impl<W: World> Engine<W> {
         }
         match halted {
             Some(error) => Err(error.into()),
-            None => Ok(!pods.is_empty() || places.iter().any(|p| p.status == "QUEUED")),
+            None => Ok(coming || !pods.is_empty() || places.iter().any(|p| p.status == "QUEUED")),
         }
     }
 

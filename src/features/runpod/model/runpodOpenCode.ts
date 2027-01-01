@@ -26,7 +26,8 @@ export type RunpodOpenCodeApi = Pick<
 export type RunpodOpenCodeDeps = {
   endpoint: () => Promise<RunpodEndpointInfo | null>;
   open: () => Promise<RunpodOpenCodeApi>;
-  showNewModels: () => Promise<void>;
+  /** Fails when the menu does not list this model afterwards. */
+  showNewModels: (model: string) => Promise<void>;
   dropModels: (id: string) => Promise<void>;
   /** The run whose model and key are in OpenCode now. Kept over restarts, so a crash still cleans up. */
   added: { get: () => string | null; set: (runId: string | null) => void };
@@ -37,10 +38,10 @@ const ADDED_KEY = "monocode.runpod.opencode";
 export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
   endpoint: runpodEndpoint,
   open: () => OpenCodeProviders.open(),
-  showNewModels: async () => {
+  showNewModels: async (model) => {
     await showNewModels();
     // A failed look leaves the old list without a word, while the GPU is being paid for.
-    if (!modelsFor("opencode").some((model) => model.provider?.id === ENDPOINT_ID)) {
+    if (!modelsFor("opencode").some(({ nativeId }) => nativeId === `${ENDPOINT_ID}/${model}`)) {
       throw new Error("OpenCode doesn't list the model yet. Clupiler tries again in a minute.");
     }
   },
@@ -107,7 +108,7 @@ async function sync(
       } finally {
         await api.close();
       }
-      await deps.showNewModels();
+      await deps.showNewModels(info.model);
       deps.added.set(readyRun);
       return;
     }

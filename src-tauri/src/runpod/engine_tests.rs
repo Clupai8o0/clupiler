@@ -281,7 +281,10 @@ impl World for Fake {
     fn cancel_queued(&self, id: &str) -> Result<(), ApiError> {
         let mut play = self.play();
         play.net()?;
-        play.queue.remove(id);
+        // As Runpod: it stays in the list, and one that is over already does not change.
+        if let Some(place) = play.queue.get_mut(id).filter(|p| p.status == "QUEUED") {
+            place.status = "CANCELLED".into();
+        }
         Ok(())
     }
     fn volumes(&self) -> Result<Vec<VolumeView>, ApiError> {
@@ -731,7 +734,12 @@ fn a_lost_queue_answer_never_leaves_a_second_place() {
     }
     want_stop(&stage);
     stage.until(Phase::Stopped);
-    assert!(stage.fake.play().queue.is_empty());
+    assert!(!stage
+        .fake
+        .play()
+        .queue
+        .values()
+        .any(|q| q.status == "QUEUED"));
 }
 
 /// As if the answer to the queue call was lost.
@@ -775,7 +783,12 @@ fn stop_while_queued_leaves_the_queue() {
         })
         .unwrap();
     stage.until(Phase::Stopped);
-    assert!(stage.fake.play().queue.is_empty());
+    assert!(!stage
+        .fake
+        .play()
+        .queue
+        .values()
+        .any(|q| q.status == "QUEUED"));
 }
 
 #[test]
@@ -1768,4 +1781,42 @@ fn storage_with_half_a_model_is_used_again() {
     assert_eq!(stage.fake.play().volumes.len(), 1);
     let store = stage.engine.shared.get();
     assert_eq!(store.storage_for(&key, 1).unwrap().models, [key]);
+}
+
+#[test]
+fn a_gpu_that_comes_from_the_queue_just_at_the_stop_is_waited_for() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    stage.fake.pass(600);
+    deliver(&stage);
+    let pod = stage.fake.play().pods.pop().unwrap();
+    want_stop(&stage);
+    for _ in 0..3 {
+        stage.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Stopping);
+    stage.fake.play().pods.push(pod);
+    stage.engine.step();
+    stage.step();
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.fake.play().running(), 0);
+}
+
+#[test]
+fn storage_without_an_answer_blocks_a_second_one_for_the_same_model() {
+    let mut stage = Stage::new(a_run(true));
+    let key = pod::model_key(&stage.run().quote.setup);
+    stage.fake.play().lose_answer = true;
+    stage.fake.play().slow_list = true;
+    stage.step();
+    let store = stage.engine.shared.get();
+    assert_eq!(
+        store.storage_pending(&key, UNANSWERED),
+        Some(T0 + UNANSWERED)
+    );
+    assert_eq!(store.storage_pending("other", UNANSWERED), None);
+    stage.fake.pass(61);
+    stage.step();
+    let store = stage.engine.shared.get();
+    assert_eq!(store.storage_pending(&key, UNANSWERED), None);
 }

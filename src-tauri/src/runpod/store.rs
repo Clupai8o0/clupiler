@@ -62,6 +62,14 @@ pub struct Store {
 }
 
 impl Store {
+    /// Until when Runpod may still show storage for this model that it never answered about.
+    pub fn storage_pending(&self, model: &str, wait: i64) -> Option<i64> {
+        let open =
+            |v: &&OwnVolume| v.id.is_none() && v.account == self.account && v.made_for == model;
+        let until = self.volumes.iter().filter(open).map(|v| v.asked_at + wait);
+        until.max()
+    }
+
     /// Storage to use again: with the whole model, or else with room for it where its download
     /// did not finish. A second one would cost every month too.
     pub fn storage_for(&self, model: &str, needed_gb: u32) -> Option<&OwnVolume> {
