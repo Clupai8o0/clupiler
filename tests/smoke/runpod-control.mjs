@@ -2,15 +2,20 @@
 // node tests/smoke/runpod-control.mjs <port> set '{"gpuStock":"none"}'    change how the fake Runpod behaves
 // node tests/smoke/runpod-control.mjs <port> pods <made> <running>        fail unless this many of our pods were made and run now
 // node tests/smoke/runpod-control.mjs <port> settled <made>               wait until this many were made and none runs
+// node tests/smoke/runpod-control.mjs <port> gpu <id> <count>             check the GPU pod that actually started
+// node tests/smoke/runpod-control.mjs <port> no-volumes                   fail if a network volume was ever made
 const [, , port, what, ...rest] = process.argv;
 const at = `http://127.0.0.1:${port}/control`;
 
 async function ours() {
   const state = await (await fetch(at)).json();
   const gone = new Set(["EXITED", "TERMINATED", "ERROR"]);
+  const active = state.pods.filter((pod) => pod.id !== "someone-elses-pod" && !gone.has(pod.status));
   return {
     made: state.podsMade,
-    running: state.pods.filter((pod) => pod.id !== "someone-elses-pod" && !gone.has(pod.status)).length,
+    running: active.length,
+    gpu: active.find((pod) => pod.status === "RUNNING" && pod.gpu)?.gpu,
+    volumesMade: state.volumes.length + state.deletedVolumes.length,
   };
 }
 
@@ -36,6 +41,16 @@ if (what === "set") {
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+} else if (what === "gpu") {
+  const { gpu } = await ours();
+  if (!gpu || gpu.id !== rest[0] || gpu.count !== Number(rest[1])) {
+    throw new Error(`Expected ${rest[1]} x ${rest[0]}, saw ${gpu ? JSON.stringify(gpu) : "no running GPU"}`);
+  }
+} else if (what === "no-volumes") {
+  const { volumesMade } = await ours();
+  if (volumesMade !== 0) {
+    throw new Error(`Expected no network volumes, saw ${volumesMade} created`);
+  }
 } else {
-  throw new Error("Expected set, pods or settled");
+  throw new Error("Expected set, pods, settled, gpu or no-volumes");
 }

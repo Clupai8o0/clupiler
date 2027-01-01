@@ -39,18 +39,7 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
     if has_control(&setup.name) {
         return Err("The setup name can't contain tabs or line breaks.".into());
     }
-    if setup.model.contains("..") {
-        return Err("The model name can't contain two dots in a row.".into());
-    }
-    if !valid_repo(&setup.model) {
-        return Err(
-            "Write the model as owner/name using only letters, numbers, dots, dashes and underscores."
-                .into(),
-        );
-    }
-    if !valid_revision(&setup.revision) {
-        return Err("The model revision must be 40 lowercase hex characters.".into());
-    }
+    check_model(&setup.model, &setup.revision)?;
     if !(2048..=1_048_576).contains(&setup.context_tokens) {
         return Err("The context length must be between 2,048 and 1,048,576 tokens.".into());
     }
@@ -91,6 +80,22 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
 
 fn has_control(text: &str) -> bool {
     text.chars().any(char::is_control)
+}
+
+pub fn check_model(model: &str, revision: &str) -> Result<(), String> {
+    if model.contains("..") {
+        return Err("The model name can't contain two dots in a row.".into());
+    }
+    if !valid_repo(model) {
+        return Err(
+            "Write the model as owner/name using only letters, numbers, dots, dashes and underscores."
+                .into(),
+        );
+    }
+    if !valid_revision(revision) {
+        return Err("The model revision must be 40 lowercase hex characters.".into());
+    }
+    Ok(())
 }
 
 fn valid_repo(model: &str) -> bool {
@@ -286,6 +291,26 @@ fn bad_config_key(value: &Value) -> Option<String> {
     }
 }
 
+/// Whether the shared settings and this GPU's own ones work together.
+pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
+    let choice = setup
+        .gpus
+        .get(index)
+        .ok_or("That GPU is not in the setup")?;
+    gpu_matches_args(choice.count, &setup.args, &choice.args)?;
+    // vLLM quietly takes the last of two, so a repeat would hide what the card promised.
+    check_args(&[&setup.args[..], &choice.args[..]].concat())?;
+    Ok(choice)
+}
+
+pub fn check_choices(setup: &Setup) -> Result<(), String> {
+    for (index, gpu) in setup.gpus.iter().enumerate() {
+        check_choice(setup, index)
+            .map_err(|reason| format!("For {}x {}: {reason}", gpu.count, gpu.id))?;
+    }
+    Ok(())
+}
+
 pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Result<(), String> {
     let mut tensor: Option<u128> = None;
     let mut pipeline: Option<u128> = None;
@@ -400,11 +425,10 @@ pub fn still_the_price(quote: &Quote, now: &Prices) -> Result<(), String> {
     let gpu = now
         .gpu_hour
         .ok_or("Runpod no longer sells that GPU. Make a new card.")?;
+    let cpu = quote.needs_download && !quote.setup.temporary;
     let download = match &now.download {
         Some((_, hour)) => *hour,
-        None if quote.needs_download => {
-            return Err("Runpod has no small machine for the download there now".into())
-        }
+        None if cpu => return Err("Runpod has no small machine for the download there now".into()),
         None => 0.0,
     };
     let size = f64::from(quote.setup.volume_gb);
@@ -416,14 +440,14 @@ pub fn still_the_price(quote: &Quote, now: &Prices) -> Result<(), String> {
             quote.download_hour,
             download,
             "an hour",
-            quote.needs_download,
+            cpu,
         ),
         (
             "The storage",
             quote.storage_month,
             now.volume_gb_month * size,
             "a month",
-            quote.volume_id.is_none(),
+            !quote.setup.temporary && quote.volume_id.is_none(),
         ),
     ]
     .into_iter()

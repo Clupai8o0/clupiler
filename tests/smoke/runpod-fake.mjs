@@ -30,6 +30,7 @@ const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeF
 const MODEL_REPO = "prem-research/DeepSeek-V4-Flash-0731-abliterated";
 const MODEL_SHA = "457210de3a9d27d8142407cd0dac7b6ed6ad9325";
 const MODEL_BYTES = 166900000000;
+const TEMPORARY_DISK_GB = Math.ceil(MODEL_BYTES / 1e9 + 40);
 const CHAT_TEXT = "Hello from the rented GPU";
 const CHAT_CHUNKS = ["Hello", " from", " the", " rented", " GPU"];
 
@@ -48,6 +49,31 @@ const GPUS = {
     price: 3.4,
     dataCenters: ["EUR-FAKE-1", "US-FAKE-2"],
   },
+  "NVIDIA H100 NVL": {
+    id: "NVIDIA H100 NVL",
+    name: "H100 NVL",
+    memory: 94,
+    price: 3.19,
+    availability: "LOW",
+    dataCenters: ["US-FAKE-2"],
+  },
+  "AMD Instinct MI350 OAM": {
+    id: "AMD Instinct MI350 OAM",
+    name: "Instinct MI350 OAM",
+    manufacturer: "AMD",
+    memory: 294,
+    price: 5.49,
+    availability: "LOW",
+    dataCenters: ["US-FAKE-2"],
+  },
+  "NVIDIA B300 SXM6 AC": {
+    id: "NVIDIA B300 SXM6 AC",
+    name: "B300 SXM6 AC",
+    memory: 288,
+    price: 9.29,
+    availability: "LOW",
+    dataCenters: [],
+  },
 };
 const CPU_ID = "cpu5c";
 const CPU_PRICE = 0.03;
@@ -58,7 +84,6 @@ const DATACENTERS = [
     name: "EU Fake 1",
     region: "EUROPE",
     volumes: true,
-    gpus: ["NVIDIA RTX PRO 6000 Blackwell Server Edition", "NVIDIA H200"],
     cpus: [CPU_ID],
   },
   {
@@ -66,7 +91,6 @@ const DATACENTERS = [
     name: "US Fake 2",
     region: "NORTH_AMERICA",
     volumes: false,
-    gpus: ["NVIDIA H200"],
     cpus: [],
   },
 ];
@@ -76,6 +100,7 @@ const DEFAULT_CONTROLS = {
   bootMs: 100,
   downloadMs: 500,
   loadMs: 300,
+  failFetch: false,
   failLoad: false,
   offline: false,
   createLosesReply: false,
@@ -337,11 +362,28 @@ function hasRunningGpuPod() {
   return Boolean(runningGpuPod());
 }
 
-function isVllmLoaded(pod) {
-  if (!pod || pod.status !== "RUNNING" || controls.failLoad || !modelOnStorage(pod)) {
-    return false;
+function gpuStatus(pod) {
+  const elapsed = Math.max(0, Date.now() - pod.runningAtMs);
+  let downloadMs = 0;
+  if (pod.env.CL_FETCH === "1") {
+    if (controls.failFetch) {
+      return { state: "failed", reason: "No space left on device" };
+    }
+    downloadMs = scaled(controls.downloadMs);
+    if (elapsed < downloadMs) {
+      return downloadStatus(pod, elapsed, downloadMs);
+    }
+  } else if (!modelOnStorage(pod)) {
+    return { state: "failed", reason: "The model is not on the storage" };
   }
-  return Date.now() - (pod.runningAtMs ?? Date.now()) >= scaled(controls.loadMs);
+  if (controls.failLoad) {
+    return { state: "failed" };
+  }
+  return { state: elapsed >= downloadMs + scaled(controls.loadMs) ? "ready" : "loading" };
+}
+
+function isVllmLoaded(pod) {
+  return pod?.status === "RUNNING" && gpuStatus(pod).state === "ready";
 }
 
 function modelOnStorage(pod) {
@@ -671,7 +713,7 @@ function chooseDataCenter(body, hasGpu) {
     }
     const dataCenter = requested.length
       ? requested.find((id) => offered.includes(id))
-      : offered[0];
+      : offered[0] ?? "US-FAKE-9";
     if (!dataCenter) {
       return { status: 400, detail: `no capacity for ${gpu.id}` };
     }
@@ -752,6 +794,14 @@ function createPodFromBody(body, { fromQueue = false } = {}) {
     };
     pods.set(id, pod);
     podHistory.push(pod);
+    if (env.CL_FETCH === "1") {
+      if (pod.disk < TEMPORARY_DISK_GB) {
+        addViolation("temporary-disk-too-small", `temporary pod ${id} needs at least ${TEMPORARY_DISK_GB} GB of disk, got ${pod.disk}`, { podId: id });
+      }
+      if (mounts.network?.length) {
+        addViolation("temporary-network-mount", `temporary pod ${id} mounted a network volume`, { podId: id });
+      }
+    }
     if (!fromQueue && body.stopAt == null && !hasQueue) {
       addViolation("pod-without-stop", `pod ${pod.name} (${pod.id}) was created without stopAt or queue`, {
         podId: pod.id,
@@ -933,15 +983,19 @@ function listResponse(urlObj, key, sorted) {
   };
 }
 
+function gpuStock(gpu) {
+  return controls.gpuStock === "none" ? "NONE" : gpu.availability ?? "HIGH";
+}
+
 function catalogGpus() {
-  const stock = controls.gpuStock === "none" ? "NONE" : "HIGH";
   const gpus = Object.values(GPUS).map((gpu) => {
+    const stock = gpuStock(gpu);
     const price = money(gpu.price);
     return {
       id: gpu.id,
       name: gpu.name,
       pool: null,
-      manufacturer: "NVIDIA",
+      manufacturer: gpu.manufacturer ?? "NVIDIA",
       memory: gpu.memory,
       secure: true,
       community: false,
@@ -980,7 +1034,6 @@ function catalogCpus() {
 }
 
 function catalogDataCenters() {
-  const stock = controls.gpuStock === "none" ? "NONE" : "HIGH";
   const dataCenters = DATACENTERS.map((dc) => ({
     id: dc.id,
     name: dc.name,
@@ -999,10 +1052,10 @@ function catalogDataCenters() {
       volumeDiskStoppedPerGbMonth: money(0.2),
     },
     compliance: ["GDPR"],
-    gpuAvailability: dc.gpus.map((id) => ({
-      id,
-      name: GPUS[id].name,
-      availability: stock,
+    gpuAvailability: Object.values(GPUS).filter((gpu) => gpu.dataCenters.includes(dc.id)).map((gpu) => ({
+      id: gpu.id,
+      name: gpu.name,
+      availability: gpuStock(gpu),
     })),
     cpuAvailability: dc.cpus.map((id) => ({ id, name: "Compute-Optimized", availability: "HIGH" })),
   }));
@@ -1095,10 +1148,15 @@ function execResult(stdout, exitCode, stderr = "") {
 function podLogText(pod) {
   const lines = [...pod.logs];
   if (pod.gpu) {
-    if (controls.failLoad) {
+    const status = gpuStatus(pod);
+    if (status.state === "downloading") {
+      lines.push("download still running");
+    } else if (status.reason) {
+      lines.push(status.reason);
+    } else if (controls.failLoad) {
       lines.push("Traceback (most recent call last):");
       lines.push("torch.OutOfMemoryError: CUDA out of memory");
-    } else if (isVllmLoaded(pod)) {
+    } else if (status.state === "ready") {
       lines.push("INFO: Application startup complete.");
     } else if (pod.status === "RUNNING") {
       lines.push("Loading model weights...");
@@ -1109,27 +1167,26 @@ function podLogText(pod) {
   return lines.slice(-50).join("\n");
 }
 
-function podStatusText(pod) {
-  if (pod.gpu) {
-    if (!modelOnStorage(pod)) {
-      return JSON.stringify({ state: "failed", reason: "The model is not on the storage" });
-    }
-    if (controls.failLoad) {
-      return JSON.stringify({ state: "failed" });
-    }
-    return JSON.stringify({ state: "loading" });
-  }
-  const elapsed = Math.max(0, Date.now() - pod.runningAtMs);
-  const duration = scaled(controls.downloadMs);
+function downloadStatus(pod, elapsed, duration) {
   const finished = Boolean(pod.downloadDone);
   const progress = finished || duration === 0 ? 1 : Math.min(1, elapsed / duration);
   const done = finished ? MODEL_BYTES : Math.min(MODEL_BYTES - 1, Math.floor(MODEL_BYTES * progress));
-  return JSON.stringify({
+  return {
     state: finished ? "done" : "downloading",
     done,
     total: MODEL_BYTES,
     selfStop: pod.stopAtMs != null,
-  });
+  };
+}
+
+function podStatusText(pod) {
+  if (pod.gpu) {
+    const status = gpuStatus(pod);
+    // Only vLLM reports readiness. The startup script leaves its last status in place.
+    return JSON.stringify(status.state === "ready" ? { state: "loading" } : status);
+  }
+  const elapsed = Math.max(0, Date.now() - pod.runningAtMs);
+  return JSON.stringify(downloadStatus(pod, elapsed, scaled(controls.downloadMs)));
 }
 
 function handleExec(res, pod, body) {
@@ -1555,7 +1612,7 @@ function applyControls(body) {
       });
     }
   }
-  for (const key of ["failLoad", "offline", "createLosesReply", "idle"]) {
+  for (const key of ["failFetch", "failLoad", "offline", "createLosesReply", "idle"]) {
     if (Object.prototype.hasOwnProperty.call(body, key)) {
       if (typeof body[key] !== "boolean") {
         return `${key} must be a boolean`;

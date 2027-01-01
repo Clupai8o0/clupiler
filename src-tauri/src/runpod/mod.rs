@@ -144,40 +144,86 @@ fn local_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/v1")
 }
 
-/// What the parts of a card cost right now. Asked at Start and again before every pod.
-fn live_prices(cloud: &Runpod, quote: &Quote) -> Result<Prices, ApiError> {
-    let choice = &quote.setup.gpus[quote.gpu_index];
+struct Catalog {
+    offer: Option<GpuOffer>,
+    places: Vec<Place>,
+    cpus: Vec<CpuOffer>,
+}
+
+fn catalog(cloud: &Runpod, choice: &GpuChoice, temporary: bool) -> Result<Catalog, ApiError> {
     let (gpus, places, cpus) = std::thread::scope(|scope| {
         let gpus = scope.spawn(|| cloud.gpus(choice.count));
-        let places = scope.spawn(|| cloud.places());
-        let cpus = cloud.cpus();
+        let places = scope.spawn(|| cloud.places(temporary));
+        let cpus = if temporary { Ok(vec![]) } else { cloud.cpus() };
         (gpus.join(), places.join(), cpus)
     });
     let broken = |_| ApiError::Offline("the price check stopped".into());
-    let (gpus, places, cpus) = (gpus.map_err(broken)??, places.map_err(broken)??, cpus?);
-    let place = places
-        .iter()
-        .find(|place| place.id == quote.data_center)
-        .ok_or(ApiError::Rejected {
-            status: 0,
-            detail: "that data center is gone".into(),
-        })?;
-    Ok(Prices {
-        gpu_hour: gpus
-            .iter()
-            .find(|gpu| gpu.id == choice.id)
-            .map(|gpu| gpu.price_hour * f64::from(choice.count)),
-        disk_hour: disk_hour(place),
-        download: rules::pick_cpu(place, &cpus).map(|cpu| {
-            let hour = cpu.price_vcpu_hour * f64::from(pod::DOWNLOAD_VCPUS);
-            (cpu.id, hour)
-        }),
-        volume_gb_month: place.volume_gb_month,
+    Ok(Catalog {
+        offer: gpus
+            .map_err(broken)??
+            .into_iter()
+            .find(|gpu| gpu.id == choice.id),
+        places: places.map_err(broken)??,
+        cpus: cpus?,
     })
 }
 
-fn disk_hour(place: &Place) -> f64 {
-    place.disk_gb_month * f64::from(pod::SERVE_DISK_GB) / 730.0
+impl Catalog {
+    fn place(&self, id: &str) -> Result<Option<&Place>, ApiError> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(Some)
+            .ok_or(ApiError::Rejected {
+                status: 0,
+                detail: "that data center is gone".into(),
+            })
+    }
+
+    fn prices(
+        &self,
+        setup: &Setup,
+        count: u32,
+        bytes: u64,
+        place: Option<&Place>,
+    ) -> Result<Prices, ApiError> {
+        let disk = match place {
+            Some(place) => place.disk_gb_month,
+            // Runpod picks the place, so allow for the dearest disk.
+            None => self
+                .places
+                .iter()
+                .map(|p| p.disk_gb_month)
+                .filter(|price| price.is_finite() && *price >= 0.0)
+                .reduce(f64::max)
+                .ok_or_else(|| ApiError::Unclear("No disk price is available".into()))?,
+        };
+        Ok(Prices {
+            gpu_hour: self
+                .offer
+                .as_ref()
+                .map(|gpu| gpu.price_hour * f64::from(count)),
+            disk_hour: disk * f64::from(pod::serve_disk_gb(setup, bytes)) / 730.0,
+            download: place
+                .and_then(|p| rules::pick_cpu(p, &self.cpus))
+                .map(|cpu| {
+                    let hour = cpu.price_vcpu_hour * f64::from(pod::DOWNLOAD_VCPUS);
+                    (cpu.id, hour)
+                }),
+            volume_gb_month: place.map_or(0.0, |p| p.volume_gb_month),
+        })
+    }
+}
+
+/// What the parts of a card cost right now. Asked at Start and again before every pod.
+fn live_prices(cloud: &Runpod, quote: &Quote) -> Result<Prices, ApiError> {
+    let choice = &quote.setup.gpus[quote.gpu_index];
+    let catalog = catalog(cloud, choice, quote.data_center.is_empty())?;
+    let place = catalog.place(&quote.data_center)?;
+    catalog.prices(&quote.setup, choice.count, quote.model_bytes, place)
 }
 
 /// The real world behind the supervisor.
@@ -487,6 +533,7 @@ fn first_setup() -> Setup {
             },
         ],
         volume_gb: 250,
+        temporary: false,
         max_minutes: 180,
         quiet_minutes: 20,
         limit_usd: 15.0,
@@ -520,6 +567,22 @@ pub async fn runpod_gpus(app: AppHandle, count: u32) -> Result<Vec<GpuOffer>, St
 }
 
 #[tauri::command]
+pub async fn runpod_model(
+    app: AppHandle,
+    model: String,
+    revision: String,
+) -> Result<ModelFacts, String> {
+    rules::check_model(&model, &revision)?;
+    blocking_quiet(app, move |service| {
+        service
+            .cloud()?
+            .model_facts(&model, &revision)
+            .map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn runpod_quote(app: AppHandle, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
     blocking(app, move |service| {
         let account = service.shared.get().account;
@@ -536,18 +599,20 @@ pub async fn runpod_quote(app: AppHandle, setup: Setup, gpu_index: usize) -> Res
     .await
 }
 
-fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Quote, String> {
-    rules::check_setup(&setup)?;
-    let choice = setup
-        .gpus
-        .get(gpu_index)
-        .cloned()
-        .ok_or("That GPU is not in the setup")?;
-    rules::gpu_matches_args(choice.count, &setup.args, &choice.args)?;
+fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
+    // Only a proposal may leave the size for us to pick.
+    if setup.volume_gb == 0 {
+        rules::check_setup(&Setup {
+            volume_gb: 20,
+            ..setup.clone()
+        })?;
+    } else {
+        rules::check_setup(&setup)?;
+    }
+    let choice = rules::check_choice(&setup, gpu_index)?;
     let cloud = service.cloud()?;
     let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
     let newer = !setup.revision.is_empty() && setup.revision != newest.revision;
-    let mut warnings = Vec::new();
     // A saved setup keeps its exact model version until the user makes a new one.
     let facts = if !newer {
         newest
@@ -556,22 +621,48 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
             .model_facts(&setup.model, &setup.revision)
             .map_err(text)?
     };
-    if setup.revision.is_empty() {
-        setup.revision = facts.revision.clone();
-    } else if newer {
-        warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".to_string());
+    let catalog = catalog(&cloud, choice, setup.temporary).map_err(text)?;
+    let mut quote = cost_card(&service.shared.get(), setup, gpu_index, facts, &catalog)?;
+    if newer {
+        quote.warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".into());
     }
-    let needed_gb = room_for(facts.bytes);
-    if setup.volume_gb < needed_gb {
+    let balance = cloud.balance().map_err(text)?;
+    guard(&service.seen).balance = Some(balance);
+    if balance < quote.estimate_usd {
+        quote.warnings.push(format!(
+            "Your Runpod balance is ${balance:.2}, less than the estimate."
+        ));
+    }
+    Ok(quote)
+}
+
+fn cost_card(
+    store: &Store,
+    mut setup: Setup,
+    gpu_index: usize,
+    facts: ModelFacts,
+    catalog: &Catalog,
+) -> Result<Quote, String> {
+    let mut warnings = Vec::new();
+    if setup.revision.is_empty() {
+        setup.revision = facts.revision;
+    }
+    if setup.volume_gb == 0 {
+        // Ten percent spare, rounded up to tens of GB, and another 20 GB.
+        let tens = (u128::from(facts.bytes) * 11).div_ceil(100_000_000_000);
+        setup.volume_gb = u32::try_from(tens * 10 + 20).unwrap_or(u32::MAX);
+    }
+    rules::check_setup(&setup)?;
+    let needed_gb = pod::room_for(facts.bytes);
+    if !setup.temporary && setup.volume_gb < needed_gb {
         return Err(format!(
             "The model needs at least {needed_gb} GB of storage"
         ));
     }
-    let offer = cloud
-        .gpus(choice.count)
-        .map_err(text)?
-        .into_iter()
-        .find(|gpu| gpu.id == choice.id)
+    let choice = &setup.gpus[gpu_index];
+    let offer = catalog
+        .offer
+        .as_ref()
         .ok_or("Runpod does not sell that GPU in its secure data centers now")?;
     if choice.count > offer.max_count {
         return Err(format!(
@@ -579,40 +670,54 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
             offer.max_count
         ));
     }
-    let places = cloud.places().map_err(text)?;
-    let cpus = cloud.cpus().map_err(text)?;
-    let store = service.shared.get();
     let model = pod::model_key(&setup);
-    let own = store.storage_for(&model, needed_gb);
-    if own.is_none() {
-        no_storage_pending(&store, &model)?;
-    }
-    let place_id = rules::pick_place(
-        &places,
-        &cpus,
-        &setup.gpus,
-        gpu_index,
-        own.map(|v| v.data_center.as_str()),
-    )?;
-    let place = places
-        .iter()
-        .find(|p| p.id == place_id)
-        .ok_or("That data center is gone")?;
-    let stock = place
-        .gpus
-        .iter()
-        .find(|gpu| gpu.id == choice.id)
-        .map_or(Stock::None, |gpu| gpu.stock);
+    let (own, place_id) = if setup.temporary {
+        if store
+            .volumes
+            .iter()
+            .any(|v| v.id.is_some() && v.account == store.account && v.models.contains(&model))
+        {
+            warnings.push(
+                "This model is already on your storage. A normal run would start sooner.".into(),
+            );
+        }
+        (None, String::new())
+    } else {
+        let own = store.storage_for(&model, needed_gb);
+        if own.is_none() {
+            no_storage_pending(store, &model)?;
+        }
+        let id = rules::pick_place(
+            &catalog.places,
+            &catalog.cpus,
+            &setup.gpus,
+            gpu_index,
+            own.map(|v| v.data_center.as_str()),
+        )?;
+        (own, id)
+    };
+    let place = catalog.place(&place_id).map_err(text)?;
+    let prices = catalog
+        .prices(&setup, choice.count, facts.bytes, place)
+        .map_err(text)?;
+    let stock = place.map_or(offer.stock, |place| {
+        place
+            .gpus
+            .iter()
+            .find(|gpu| gpu.id == choice.id)
+            .map_or(Stock::None, |gpu| gpu.stock)
+    });
     let needs_download = !own.is_some_and(|v| v.models.contains(&model));
-    let download_hour = if needs_download {
-        rules::pick_cpu(place, &cpus)
-            .map(|cpu| cpu.price_vcpu_hour * f64::from(pod::DOWNLOAD_VCPUS))
+    let download_hour = if needs_download && !setup.temporary {
+        prices
+            .download
+            .map(|(_, hour)| hour)
             .ok_or("Runpod has no small machine for the download there now")?
     } else {
         0.0
     };
-    let gpu_hour = offer.price_hour * f64::from(choice.count);
-    let disk_hour = disk_hour(place);
+    let gpu_hour = prices.gpu_hour.ok_or("Runpod no longer sells that GPU")?;
+    let disk_hour = prices.disk_hour;
     let estimate_usd = rules::estimate(
         gpu_hour,
         disk_hour,
@@ -654,20 +759,17 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         warnings.push("Tight fit: the model fills most of the GPU memory and may not load.".into());
     }
     if stock == Stock::None {
-        warnings.push(
-            "Sold out right now. You can still start and then wait in Runpod's queue.".into(),
-        );
+        if setup.temporary && !store.self_stop_proven {
+            warnings.push("Sold out right now. You can try again later.".into());
+        } else {
+            warnings.push(
+                "Sold out right now. You can still start and then wait in Runpod's queue.".into(),
+            );
+        }
     }
     if limit_minutes < setup.max_minutes {
         warnings.push(format!(
             "The limit turns it off after about {limit_minutes} minutes, before the full time."
-        ));
-    }
-    let balance = cloud.balance().map_err(text)?;
-    guard(&service.seen).balance = Some(balance);
-    if balance < estimate_usd {
-        warnings.push(format!(
-            "Your Runpod balance is ${balance:.2}, less than the estimate."
         ));
     }
     let now = unix_now();
@@ -676,7 +778,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         made_at: now,
         expires_at: now + QUOTE_LIFE,
         gpu_index,
-        gpu_name: offer.name,
+        gpu_name: offer.name.clone(),
         gpu_memory_gb: offer.memory_gb,
         stock,
         data_center: place_id,
@@ -686,7 +788,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         gpu_hour,
         disk_hour,
         download_hour,
-        storage_month: own.map_or(place.volume_gb_month * f64::from(setup.volume_gb), |v| {
+        storage_month: own.map_or(prices.volume_gb_month * f64::from(setup.volume_gb), |v| {
             v.gb_month * f64::from(v.size_gb)
         }),
         ready_minutes,
@@ -737,6 +839,8 @@ pub async fn runpod_bill(app: AppHandle, run_id: String) -> Result<Bill, String>
             billed_usd: billed,
             note: if missing > 0 {
                 "Runpod has not billed every pod of this run yet. Look again in an hour.".into()
+            } else if run.quote.setup.temporary {
+                "This run used only the GPU pod and its own disk.".into()
             } else {
                 "Pods only. Storage is billed apart, every hour, until you delete it.".into()
             },
@@ -815,11 +919,6 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         Ok(())
     })
     .await
-}
-
-/// The model and a little room, in GB.
-fn room_for(bytes: u64) -> u32 {
-    (bytes as f64 / 1e9 * 1.05).ceil() as u32
 }
 
 /// Asking again too soon could make a second one, and both cost every month.
@@ -923,7 +1022,7 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
         let (prices, balance, volumes) = std::thread::scope(|scope| {
             let prices = scope.spawn(|| live_prices(&cloud, &quote));
             let balance = scope.spawn(|| cloud.balance());
-            let volumes = quote.volume_id.as_ref().map(|_| cloud.volumes());
+            let volumes = quote.volume_id.as_ref().filter(|_| !quote.setup.temporary).map(|_| cloud.volumes());
             (prices.join(), balance.join(), volumes.transpose())
         });
         let broken = |_| "The price check stopped. Try again.".to_string();
@@ -950,11 +1049,11 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
                 quote.gpu_hour
             ));
         }
-        if quote.volume_id.is_none() {
+        if !quote.setup.temporary && quote.volume_id.is_none() {
             let model = pod::model_key(&quote.setup);
             no_storage_pending(&store, &model)?;
             // Made by a run that was on when this card was written.
-            if store.storage_for(&model, room_for(quote.model_bytes)).is_some() {
+            if store.storage_for(&model, pod::room_for(quote.model_bytes)).is_some() {
                 return Err("There is storage for this model by now. Refresh the price to use it.".into());
             }
         }
@@ -1146,6 +1245,7 @@ pub async fn runpod_drop_quote(app: AppHandle) -> Result<(), String> {
 pub async fn runpod_save_setup(app: AppHandle, setup: Setup) -> Result<Setup, String> {
     blocking(app, move |service| {
         rules::check_setup(&setup)?;
+        rules::check_choices(&setup)?;
         let mut setup = setup;
         if setup.id.is_empty() {
             setup.id = short_id();
@@ -1293,4 +1393,204 @@ async fn blocking_quiet<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || work(&service))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card_inputs() -> (Setup, ModelFacts, Catalog) {
+        let mut setup = first_setup();
+        setup.volume_gb = 0;
+        let facts = ModelFacts {
+            repo: setup.model.clone(),
+            revision: setup.revision.clone(),
+            bytes: 100_000_000_000,
+            files: 20,
+            license: None,
+        };
+        let gpu = setup.gpus[0].id.clone();
+        let place = Place {
+            id: "A".into(),
+            name: "A".into(),
+            volumes: true,
+            volume_gb_month: 0.07,
+            disk_gb_month: 0.10,
+            gpus: vec![PlaceStock {
+                id: gpu.clone(),
+                stock: Stock::Low,
+            }],
+            cpus: vec![PlaceStock {
+                id: "cpu".into(),
+                stock: Stock::High,
+            }],
+        };
+        let catalog = Catalog {
+            offer: Some(GpuOffer {
+                id: gpu,
+                name: "GPU".into(),
+                memory_gb: 96,
+                max_count: 2,
+                price_hour: 1.0,
+                stock: Stock::High,
+                data_centers: vec![],
+            }),
+            places: vec![
+                Place {
+                    id: "B".into(),
+                    volumes: false,
+                    disk_gb_month: 0.20,
+                    ..place.clone()
+                },
+                place,
+            ],
+            cpus: vec![CpuOffer {
+                id: "cpu".into(),
+                name: "CPU".into(),
+                price_vcpu_hour: 0.05,
+                max_disk_gb_per_vcpu: 5.0,
+            }],
+        };
+        (setup, facts, catalog)
+    }
+
+    #[test]
+    fn a_temporary_card_charges_the_full_time_on_the_gpu_and_the_dearest_disk() {
+        let (mut setup, facts, mut catalog) = card_inputs();
+        setup.temporary = true;
+        catalog.cpus.clear();
+        let card = cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert_eq!(card.setup.volume_gb, 130);
+        assert!(card.data_center.is_empty());
+        assert_eq!(card.stock, Stock::High);
+        assert_eq!(card.volume_id, None);
+        assert!(card.needs_download);
+        assert_eq!((card.storage_month, card.download_hour), (0.0, 0.0));
+        assert_eq!(card.ready_minutes, rules::ready_minutes(facts.bytes, true));
+        assert_eq!(card.disk_hour, 145.0 * 0.2 / 730.0);
+        assert_eq!(card.estimate_usd, 6.12);
+        setup.volume_gb = 10;
+        let small =
+            cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert_eq!(small.disk_hour, card.disk_hour);
+        setup.max_minutes = card.ready_minutes.1;
+        let err =
+            cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap_err();
+        assert!(err.contains("time is too short"));
+        setup.max_minutes = 180;
+        setup.limit_usd = 0.9;
+        let err = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap_err();
+        assert!(err.contains("limit is too low"));
+    }
+
+    #[test]
+    fn a_sold_out_temporary_card_only_offers_the_queue_after_proof() {
+        let (mut setup, facts, mut catalog) = card_inputs();
+        setup.temporary = true;
+        catalog.offer.as_mut().unwrap().stock = Stock::None;
+        let mut store = Store::default();
+        let card = cost_card(&store, setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert!(card.warnings.iter().any(|w| w.contains("Sold out")));
+        assert!(!card.warnings.iter().any(|w| w.contains("queue")));
+        store.self_stop_proven = true;
+        let card = cost_card(&store, setup, 0, facts, &catalog).unwrap();
+        assert!(card.warnings.iter().any(|w| w.contains("queue")));
+    }
+
+    #[test]
+    fn no_disk_prices_cannot_mean_a_free_temporary_disk() {
+        let (mut setup, facts, mut catalog) = card_inputs();
+        setup.temporary = true;
+        catalog.places.clear();
+        let err = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap_err();
+        assert!(err.contains("disk price"));
+    }
+
+    #[test]
+    fn only_a_proposal_can_leave_the_volume_size_open() {
+        let (setup, mut facts, catalog) = card_inputs();
+        assert!(rules::check_setup(&setup).is_err());
+        for (bytes, size) in [(0, 20), (100_000_000_000, 130), (100_000_000_001, 140)] {
+            facts.bytes = bytes;
+            let card =
+                cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+            assert_eq!(card.setup.volume_gb, size);
+            rules::check_setup(&card.setup).unwrap();
+            assert_eq!(card.stock, Stock::Low);
+            assert_eq!(card.disk_hour, 40.0 * 0.1 / 730.0);
+            assert_eq!(card.download_hour, 0.2);
+            assert_eq!(card.storage_month, f64::from(size) * 0.07);
+        }
+    }
+
+    #[test]
+    fn a_temporary_card_ignores_pending_storage_and_warns_only_for_our_exact_model() {
+        let (mut setup, facts, catalog) = card_inputs();
+        setup.temporary = true;
+        let model = pod::model_key(&setup);
+        let mut store = Store::default();
+        store.volumes.push(store::OwnVolume {
+            id: None,
+            name: "storage".into(),
+            size_gb: 130,
+            data_center: "A".into(),
+            gb_month: 0.07,
+            models: vec![],
+            made_for: model.clone(),
+            account: store.account.clone(),
+            asked_at: unix_now(),
+        });
+        let card =
+            |store: &Store| cost_card(store, setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert!(card(&store).warnings.is_empty());
+        store.volumes[0].id = Some("vol".into());
+        store.volumes[0]
+            .models
+            .push(format!("{}@older", setup.model));
+        assert!(card(&store).warnings.is_empty());
+        store.volumes[0].models.push(model);
+        let warned = card(&store);
+        assert_eq!(
+            warned.warnings,
+            ["This model is already on your storage. A normal run would start sooner."]
+        );
+        assert_eq!(warned.volume_id, None);
+        assert!(warned.needs_download);
+        store.account = "another".into();
+        assert!(card(&store).warnings.is_empty());
+    }
+
+    #[test]
+    fn both_pods_have_valid_bash_and_only_the_cpu_installs_the_downloader() {
+        let download = pod::download_command();
+        let serve = pod::serve_command();
+        for command in [&download, &serve] {
+            let result = std::process::Command::new("bash")
+                .arg("-n")
+                .args(&command[1..])
+                .status()
+                .unwrap();
+            assert!(result.success());
+            assert!(command[2].contains("snapshot_download("));
+            assert!(
+                command[2].find("tell(state=\"downloading\"").unwrap()
+                    < command[2].find("files = wanted_files()").unwrap()
+            );
+        }
+        assert!(download[2].contains("pip install"));
+        assert!(!serve[2].contains("pip install"));
+        let script = &serve[2];
+        let order = [
+            "lease.py guard",
+            "CL_FETCH",
+            "lease.py prove",
+            "connect &",
+            "if ! fetch",
+            "$CL_DIR/.complete",
+        ];
+        for pair in order.windows(2) {
+            assert!(script.find(pair[0]).unwrap() < script.find(pair[1]).unwrap());
+        }
+        assert!(script.contains("HF_HUB_OFFLINE=\"1\""));
+    }
 }

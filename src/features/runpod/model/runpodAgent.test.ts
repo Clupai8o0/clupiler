@@ -5,7 +5,6 @@ import { handleRunpodAction, type RunpodAgentDeps } from "./runpodAgent";
 import type {
   RunpodGpuOffer,
   RunpodQuote,
-  RunpodSetup,
   RunpodSnapshot,
 } from "./runpodApi";
 
@@ -61,6 +60,7 @@ const offer: RunpodGpuOffer = {
 };
 
 const snapshot: RunpodSnapshot = {
+  rev: 1,
   hasKey: true,
   balanceUsd: 50,
   quote: null,
@@ -103,6 +103,8 @@ const snapshot: RunpodSnapshot = {
     },
     spentUsd: 1.25,
     offAt: 200,
+    offWhy: "quiet",
+    queueAsked: null,
   },
   past: [],
   setups: [],
@@ -124,10 +126,21 @@ function deps(overrides: Partial<RunpodAgentDeps> = {}): RunpodAgentDeps {
 }
 
 describe("runpod agent actions", () => {
-  it("returns the guide text", async () => {
+  it("returns the guide with both storage options and what can change on the card", async () => {
     expect(await handleRunpodAction("runpod.guide", {}, deps())).toEqual({
       text: RUNPOD_GUIDE,
     });
+    expect(RUNPOD_GUIDE).toMatch(/\| temporary \| .*true/);
+    expect(RUNPOD_GUIDE).toMatch(/\| volumeGb \| Optional/);
+    expect(RUNPOD_GUIDE).toContain("any data centre");
+    expect(RUNPOD_GUIDE).toContain("paid GPU");
+    expect(RUNPOD_GUIDE).toContain("several days");
+    expect(RUNPOD_GUIDE).toContain("AMD");
+    expect(RUNPOD_GUIDE).toContain("GPU, hours, limit and storage");
+  });
+
+  it("does not expose a model lookup action", async () => {
+    await expect(handleRunpodAction("runpod.model", {}, deps())).rejects.toThrow(/Unknown runpod action/);
   });
 
   it("summarizes status without the key, local address or pod ids", async () => {
@@ -223,6 +236,32 @@ describe("runpod agent actions", () => {
       card: quote,
       next: "The cost card is on the Runpod page. Only the user can click Start.",
     });
+  });
+
+  it.each([true, false])("passes temporary %s and lets the app size the storage", async (temporary) => {
+    const d = deps();
+    const { volumeGb: _size, ...rest } = setupInput;
+    await handleRunpodAction("runpod.propose", { setup: { ...rest, temporary } }, d);
+    expect(d.quote).toHaveBeenCalledWith({ ...quote.setup, volumeGb: 0, temporary }, 0);
+  });
+
+  it("accepts an explicit zero for automatic sizing", async () => {
+    const d = deps();
+    await handleRunpodAction("runpod.propose", { setup: { ...setupInput, volumeGb: 0 } }, d);
+    expect(d.quote).toHaveBeenCalledWith({ ...quote.setup, volumeGb: 0 }, 0);
+  });
+
+  it("refuses non-boolean storage choices and invalid sizes before asking for a quote", async () => {
+    const d = deps();
+    for (const temporary of ["true", 0, null]) {
+      await expect(handleRunpodAction("runpod.propose", { setup: { ...setupInput, temporary } }, d))
+        .rejects.toThrow(/temporary must be a boolean/);
+    }
+    for (const volumeGb of [-1, 1.5, null, "0"]) {
+      await expect(handleRunpodAction("runpod.propose", { setup: { ...setupInput, volumeGb } }, d))
+        .rejects.toThrow(/volumeGb/);
+    }
+    expect(d.quote).not.toHaveBeenCalled();
   });
 
   it("keeps proposed args and passes a chosen GPU index", async () => {

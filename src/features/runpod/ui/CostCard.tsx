@@ -3,20 +3,24 @@ import {
   runpodDropQuote, runpodQuote, runpodSaveSetup, runpodStart, type RunpodQuote,
 } from "../model/runpodApi";
 import { gpuLabel, minutes, money, useRunpodAction } from "../model/runpodView";
+import { SetupForm } from "./SetupForm";
 
 type Props = {
   quote: RunpodQuote;
   saved: boolean;
+  /** A saved setup has this id, with other settings. */
+  changed: boolean;
   offset: number;
 };
 
-export function CostCard({ quote, saved, offset }: Props) {
+export function CostCard({ quote, saved, changed, offset }: Props) {
   const { setup, gpuIndex, readyMinutes, limitUsd } = quote;
   const gpu = setup.gpus[gpuIndex];
   const duration = minutes(setup.maxMinutes);
   const { pending, error, perform } = useRunpodAction();
   const [starting, setStarting] = useState(false);
   const [savedHere, setSavedHere] = useState(false);
+  const [changing, setChanging] = useState(false);
   const busy = starting || pending;
   const expired = Date.now() / 1000 - offset >= quote.expiresAt;
   const check = (index: number) => perform(() => runpodQuote(setup, index));
@@ -36,6 +40,14 @@ export function CostCard({ quote, saved, offset }: Props) {
     });
   }
 
+  if (changing) {
+    return (
+      <section className="space-y-4" aria-label="Change the setup">
+        <h2 className="runpod-title">Change the setup</h2>
+        <SetupForm setup={setup} gpuIndex={gpuIndex} canSave={false} close={() => setChanging(false)} />
+      </section>
+    );
+  }
   return (
     <section className="runpod-card" data-runpod-card="" aria-label="Cost">
       <header>
@@ -53,11 +65,15 @@ export function CostCard({ quote, saved, offset }: Props) {
         {quote.needsDownload && (
           <>
             <dt>Download</dt>
-            <dd>{money(quote.downloadHour)} an hour on a small machine, before the GPU</dd>
+            <dd>
+              {setup.temporary ? "On the GPU itself, inside the price above"
+                : `${money(quote.downloadHour)} an hour on a small machine, before the GPU`}
+            </dd>
           </>
         )}
         <dt>Storage</dt>
-        <dd>{quote.volumeId ? "Already there" : `${money(quote.storageMonth)} a month until you delete it`}</dd>
+        <dd>{setup.temporary ? "Nothing kept, nothing to pay afterwards"
+          : quote.volumeId ? "Already there" : `${money(quote.storageMonth)} a month until you delete it`}</dd>
         <dt>Ready in</dt>
         <dd>
           {readyMinutes[0]} to {readyMinutes[1]} min{quote.needsDownload && ", downloads the model first"}
@@ -67,7 +83,7 @@ export function CostCard({ quote, saved, offset }: Props) {
         <dt>Limit</dt>
         <dd>{money(limitUsd)}, then it turns off</dd>
         <dt>Where</dt>
-        <dd>{quote.dataCenter}</dd>
+        <dd>{quote.dataCenter || "Wherever Runpod has the GPU"}</dd>
       </dl>
       <div className="space-y-2">
         {quote.warnings.map((warning) => <p className="runpod-warning" key={warning}>{warning}</p>)}
@@ -86,12 +102,13 @@ export function CostCard({ quote, saved, offset }: Props) {
           disabled={busy || expired} onClick={start}>
           {starting ? "Starting…" : `Start for up to ${money(limitUsd)}`}
         </button>
+        <button data-runpod-change="" disabled={busy} onClick={() => setChanging(true)}>Change</button>
         <button disabled={busy} onClick={() => perform(runpodDropQuote)}>Not now</button>
         {!saved && !savedHere && (
           <button disabled={busy} onClick={() => perform(async () => {
             await runpodSaveSetup(setup);
             setSavedHere(true);
-          })}>Save setup</button>
+          })}>{changed ? "Save changes" : "Save setup"}</button>
         )}
       </div>
       {setup.gpus.length > 1 && (

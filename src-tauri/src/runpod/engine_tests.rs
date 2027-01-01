@@ -19,6 +19,7 @@ struct Play {
     now: i64,
     pods: Vec<FakePod>,
     volumes: Vec<VolumeView>,
+    volume_reads: u32,
     queue: HashMap<String, QueuedView>,
     asked: Vec<NewPod>,
     deleted: Vec<String>,
@@ -288,7 +289,8 @@ impl World for Fake {
         Ok(())
     }
     fn volumes(&self) -> Result<Vec<VolumeView>, ApiError> {
-        let play = self.play();
+        let mut play = self.play();
+        play.volume_reads += 1;
         play.net()?;
         if play.slow_list && play.now - T0 < 60 {
             return Ok(vec![]);
@@ -387,6 +389,7 @@ fn a_run(needs_download: bool) -> Run {
             args: vec![],
         }],
         volume_gb: 100,
+        temporary: false,
         max_minutes: 120,
         quiet_minutes: 15,
         limit_usd: 20.0,
@@ -438,6 +441,16 @@ fn a_run(needs_download: bool) -> Run {
         off_why: None,
         queue_asked: None,
     }
+}
+
+fn temporary_run() -> Run {
+    let mut run = a_run(true);
+    run.quote.setup.temporary = true;
+    run.quote.data_center.clear();
+    run.quote.model_bytes = 100_000_000_000;
+    run.quote.download_hour = 0.0;
+    run.quote.storage_month = 0.0;
+    run
 }
 
 impl Stage {
@@ -515,6 +528,281 @@ impl Stage {
 }
 
 #[test]
+fn a_temporary_run_only_asks_for_a_gpu_with_its_own_disk() {
+    let mut stage = Stage::new(temporary_run());
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::WaitingGpu);
+    stage.until(Phase::Loading);
+    stage.fake.play().status =
+        serde_json::json!({"state":"downloading", "done":34, "total":100, "selfStop":true});
+    stage.step();
+    assert_eq!(stage.run().progress, Some(0.34));
+    assert!(stage.engine.shared.get().self_stop_proven);
+    stage.fake.play().status = serde_json::json!({"state":"loading"});
+    stage.step();
+    assert_eq!(stage.run().progress, None);
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    stage.fake.pass(15 * 60);
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.run().stop_reason, Some(StopReason::Quiet));
+    assert!(stage.engine.shared.get().volumes.is_empty());
+    let play = stage.fake.play();
+    assert_eq!(
+        (play.volume_reads, play.volumes.len(), play.running()),
+        (0, 0, 0)
+    );
+    assert_eq!(play.asked.len(), 1);
+    let pod = &play.asked[0];
+    assert!(matches!(pod.compute, Compute::Gpu { .. }));
+    let body = crate::runpod::api::new_pod_body(pod).unwrap();
+    assert!(body.get("dataCenterIds").is_none());
+    assert!(body.get("mounts").is_none());
+    assert_eq!(body["disk"], 145);
+    assert_eq!(body["env"]["CL_FETCH"], "1");
+    assert_eq!(body["env"]["CL_MODEL"], "org/model");
+    assert_eq!(body["env"]["CL_REVISION"], "a".repeat(40));
+}
+
+#[test]
+fn a_fifty_minute_download_leaves_the_whole_load_time_even_after_a_restart() {
+    let mut stage = Stage::new(temporary_run());
+    stage.until(Phase::Loading);
+    let first_lease = stage.run().off_at.unwrap();
+    for minute in 0..50 {
+        stage.fake.play().status =
+            serde_json::json!({"state":"downloading", "done":minute, "total":50});
+        stage.step();
+        assert_eq!(stage.run().progress, Some(f64::from(minute) / 50.0));
+        stage.fake.pass(60);
+    }
+    assert!(stage.run().off_at.unwrap() > first_lease);
+    stage.relaunch();
+    assert!(stage.run().progress.is_some());
+    // A missed reading is not the end of the download.
+    stage.fake.play().exec_down = true;
+    stage.step();
+    assert!(stage.run().progress.is_some());
+    stage.fake.play().exec_down = false;
+    stage.fake.play().status = serde_json::json!({"state":"loading"});
+    let load = stage.fake.now();
+    stage.step();
+    stage.relaunch();
+    assert_eq!(stage.run().since, load);
+    assert_eq!(stage.run().progress, None);
+    for _ in 0..9 {
+        stage.fake.pass(5 * 60);
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+    }
+    stage.fake.pass(1);
+    stage.until(Phase::Failed);
+    assert!(stage.run().note.unwrap().contains("45 minutes"));
+    assert_eq!(stage.fake.play().asked.len(), 1);
+}
+
+#[test]
+fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
+    // Away with the download running, or with the pod still starting.
+    for downloading in [true, false] {
+        let mut stage = Stage::new(temporary_run());
+        if downloading {
+            stage.until(Phase::Loading);
+            stage.fake.play().status =
+                serde_json::json!({"state":"downloading","done":1,"total":2});
+            stage.step();
+        } else {
+            stage.until(Phase::Starting);
+        }
+        stage.fake.pass(2 * 60);
+        let began = stage.fake.now();
+        stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
+        stage.fake.pass(6 * 60);
+        stage.relaunch();
+        stage.fake.play().exec_down = true;
+        stage.step();
+        stage.fake.play().exec_down = false;
+        stage.until(Phase::Loading);
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+        assert_eq!(stage.run().since, began);
+        assert_eq!(stage.run().progress, None);
+    }
+    // The link came up while the download's status was missed, and the Mac slept until loading.
+    let mut stage = Stage::new(temporary_run());
+    stage.until(Phase::Loading);
+    stage.fake.pass(4 * 60);
+    let began = stage.fake.now();
+    stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
+    stage.fake.pass(60);
+    stage.step();
+    assert_eq!(stage.run().since, began);
+    // A pod whose clock is off can't stretch or cut the time.
+    for (at, since) in [(50, 100), (150, 150), (900, 200)] {
+        let status = serde_json::json!({"state":"loading","at":at});
+        assert_eq!(load_began(&status, 100, 200), Some(since));
+    }
+}
+
+#[test]
+fn a_restart_after_the_load_time_asks_the_model_before_giving_up() {
+    for answers in [true, false] {
+        let mut stage = Stage::new(temporary_run());
+        stage.until(Phase::Loading);
+        for _ in 0..9 {
+            stage.step();
+            stage.fake.pass(290);
+        }
+        stage.relaunch();
+        stage.fake.pass(4 * 60);
+        // The first try gets no answer from the pod at all.
+        stage.fake.play().exec_down = true;
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+        stage.fake.pass(8);
+        // Then a link that looks alive and carries nothing.
+        stage.fake.play().exec_down = false;
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+        assert!(!stage.fake.play().linked);
+        if answers {
+            stage.fake.play().healthy = true;
+            stage.step();
+            assert_eq!(stage.run().phase, Phase::Ready);
+        } else {
+            stage.fake.pass(2 * 60);
+            stage.until(Phase::Failed);
+            assert_eq!(stage.fake.play().running(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_healthy_model_answers_even_if_the_last_download_status_is_lost() {
+    let mut stage = Stage::new(temporary_run());
+    stage.fake.play().status = serde_json::json!({"state":"downloading","done":0,"total":0});
+    stage.until(Phase::Loading);
+    stage.step();
+    assert_eq!(stage.run().progress, Some(0.0));
+    stage.fake.play().exec_down = true;
+    stage.fake.play().healthy = true;
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Ready);
+    assert_eq!(stage.run().progress, None);
+}
+
+#[test]
+fn a_download_that_stalls_on_either_pod_turns_it_off() {
+    for run in [temporary_run(), a_run(true)] {
+        let phase = if run.quote.setup.temporary {
+            Phase::Loading
+        } else {
+            Phase::Downloading
+        };
+        let mut stage = Stage::new(run);
+        stage.until(phase);
+        stage.fake.play().status = serde_json::json!({"state":"downloading","done":4,"total":10});
+        stage.step();
+        for _ in 0..3 {
+            stage.fake.pass(5 * 60);
+            stage.step();
+        }
+        assert_eq!(stage.run().phase, phase);
+        stage.fake.pass(1);
+        stage.until(Phase::Failed);
+        assert_eq!(
+            stage.run().note.as_deref(),
+            Some("The download made no progress for 15 minutes")
+        );
+        assert_eq!(stage.fake.play().running(), 0);
+    }
+}
+
+#[test]
+fn a_temporary_download_failure_keeps_its_reason_even_before_ssh() {
+    for phase in [Phase::Starting, Phase::Loading] {
+        let mut stage = Stage::new(temporary_run());
+        stage.until(phase);
+        stage.fake.play().status =
+            serde_json::json!({"state":"failed","reason":"A file is missing"});
+        stage.until(Phase::Failed);
+        assert_eq!(stage.run().note.as_deref(), Some("A file is missing"));
+        assert_eq!(stage.fake.play().running(), 0);
+    }
+}
+
+#[test]
+fn stop_time_and_spending_limit_apply_during_and_after_a_temporary_download() {
+    for ready in [false, true] {
+        for reason in [StopReason::User, StopReason::Time, StopReason::Limit] {
+            let mut run = temporary_run();
+            if reason == StopReason::Limit {
+                run.limit_usd = 1.0;
+            } else if reason == StopReason::Time {
+                run.end_by = T0 + 15 * 60;
+            }
+            let mut stage = Stage::new(run);
+            stage.until(Phase::Loading);
+            stage.fake.play().status =
+                serde_json::json!({"state":"downloading","done":1,"total":3});
+            stage.step();
+            if ready {
+                stage.fake.play().status = serde_json::json!({"state":"loading"});
+                stage.fake.play().healthy = true;
+                stage.until(Phase::Ready);
+            }
+            if reason == StopReason::User {
+                want_stop(&stage);
+            } else {
+                let at = stage.run().off_at.unwrap();
+                stage.fake.pass(at - stage.fake.now());
+            }
+            stage.until(Phase::Stopped);
+            assert_eq!(stage.run().stop_reason, Some(reason));
+            assert!(stage.run().spent_usd <= stage.run().limit_usd);
+            assert_eq!(stage.fake.play().running(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_temporary_gpu_can_be_retried_or_queued_without_storage() {
+    let mut stage = Stage::new(temporary_run());
+    stage.fake.play().sold_out = true;
+    stage.until(Phase::NoStock);
+    assert!(stage.run().pods.is_empty());
+    stage
+        .engine
+        .shared
+        .change(|store| {
+            store.run.as_mut().unwrap().phase = Phase::WaitingGpu;
+            Ok(())
+        })
+        .unwrap();
+    stage.fake.play().sold_out = false;
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    stage.relaunch();
+    stage.until(Phase::Loading);
+    assert_eq!(stage.fake.play().asked.len(), 2);
+    assert_eq!(stage.fake.play().running(), 1);
+
+    let mut stage = Stage::new(temporary_run());
+    queue_up(&mut stage);
+    stage.relaunch();
+    deliver(&stage);
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Starting);
+    let play = stage.fake.play();
+    assert!(play.pods[0].view.stop_at.is_some());
+    let queued = play.asked.last().unwrap();
+    assert!(queued.volume.is_none() && queued.data_center.is_empty());
+    assert_eq!(queued.disk_gb, 145);
+    assert!(queued.env.iter().any(|(key, _)| key == "CL_GUARD"));
+    assert!(queued.env.iter().any(|(key, _)| key == "CL_FETCH"));
+}
+
+#[test]
 fn downloads_on_a_cpu_pod_then_serves_and_stops_when_quiet() {
     let mut stage = Stage::new(a_run(true));
     stage.until(Phase::Downloading);
@@ -538,6 +826,16 @@ fn downloads_on_a_cpu_pod_then_serves_and_stops_when_quiet() {
     let store = stage.engine.shared.get();
     assert!(store.self_stop_proven);
     assert_eq!(store.volumes[0].models.len(), 1);
+    {
+        let play = stage.fake.play();
+        let gpu = &play.asked[1];
+        assert_eq!(gpu.disk_gb, pod::SERVE_DISK_GB);
+        assert!(gpu.volume.is_some());
+        assert!(!gpu
+            .env
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "CL_FETCH" | "CL_MODEL" | "CL_REVISION")));
+    }
     // In use for half an hour: it stays on.
     for round in 1..=120 {
         stage.fake.play().metrics = metrics(1, round * 100);
@@ -971,6 +1269,36 @@ fn storage_without_an_answer_is_asked_for_once_and_looked_for_a_day() {
 }
 
 #[test]
+fn earlier_storage_can_still_turn_up_during_a_temporary_run() {
+    let mut stage = Stage::new(a_run(true));
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    want_stop(&stage);
+    let hidden = std::mem::take(&mut stage.fake.play().volumes);
+    stage.until(Phase::Stopped);
+    assert!(stage.engine.shared.get().volumes[0].id.is_none());
+    stage
+        .engine
+        .shared
+        .change(|store| {
+            let mut next = temporary_run();
+            next.id = "temporary".into();
+            store.run = Some(next);
+            Ok(())
+        })
+        .unwrap();
+    stage.fake.play().volumes = hidden;
+    stage.fake.pass(61);
+    stage.until(Phase::Loading);
+    assert_eq!(
+        stage.engine.shared.get().volumes[0].id.as_deref(),
+        Some("vol1")
+    );
+    assert_eq!(stage.run().quote.volume_id, None);
+    assert_eq!(stage.fake.play().volumes.len(), 1);
+}
+
+#[test]
 fn storage_that_never_turns_up_is_forgotten_after_a_day() {
     let mut run = a_run(true);
     run.quote.volume_id = None;
@@ -1151,7 +1479,7 @@ fn a_model_that_never_loads_is_turned_off_even_without_answers_from_the_pod() {
     let mut stage = Stage::new(a_run(false));
     stage.until(Phase::Loading);
     stage.fake.play().exec_down = true;
-    for _ in 0..(LOAD_TIMEOUT / 8 + 10) {
+    for _ in 0..((LOAD_TIMEOUT + LINK_GRACE) / 8 + 10) {
         stage.fake.pass(8);
         stage.step();
     }

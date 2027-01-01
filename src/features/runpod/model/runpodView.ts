@@ -29,9 +29,8 @@ export function gpuLabel(gpu: RunpodGpuChoice, name = gpu.id) {
 
 export function setupSaved(setup: RunpodSetup, saved: RunpodSetup[]) {
   // Agent proposals get an id only when saved. The card keeps the original.
-  return saved.some((item) => setup.id
-    ? item.id === setup.id
-    : JSON.stringify({ ...item, id: "" }) === JSON.stringify(setup));
+  const content = (item: RunpodSetup) => JSON.stringify({ ...item, id: "" });
+  return saved.some((item) => (!setup.id || item.id === setup.id) && content(item) === content(setup));
 }
 
 type ActiveRun = RunpodRun & { phase: Exclude<RunpodPhase, "stopped" | "failed"> };
@@ -59,23 +58,23 @@ export function percent(fraction: number) {
 }
 
 export function stageText(phase: RunpodPhase, progress: number | null = null) {
-  return phase === "downloading" && progress !== null
-    ? `${stages[phase]} ${percent(progress)}` : stages[phase];
+  return (phase === "downloading" || phase === "loading") && progress !== null
+    ? `${stages.downloading} ${percent(progress)}` : stages[phase];
 }
 
-const sequence = [
-  ["downloading", "Downloading"],
-  ["waitingGpu", "Waiting for a GPU"],
-  ["starting", "Starting"],
-  ["loading", "Loading"],
-  ["ready", "Ready"],
-] as const;
+const stepLabels = { ...stages, downloading: "Downloading", loading: "Loading" };
+const sequence = ["downloading", "waitingGpu", "starting", "loading", "ready"] as const;
+const temporarySequence = ["waitingGpu", "starting", "downloading", "loading", "ready"] as const;
 
-export function steps(phase: RunpodPhase, needsDownload: boolean) {
-  const current = phase === "noStock" || phase === "queued" ? "waitingGpu" : phase;
-  const at = sequence.findIndex(([id]) => id === current);
-  return sequence.map(([id, label], i) => ({ id, label, current: i === at, done: i < at }))
-    .filter(({ id }) => needsDownload || id !== "downloading");
+export function steps(phase: RunpodPhase, needsDownload: boolean, temporary?: { downloading: boolean }) {
+  let current = phase === "noStock" || phase === "queued" ? "waitingGpu" : phase;
+  if (phase === "loading" && temporary?.downloading) {
+    current = "downloading";
+  }
+  const order = temporary ? temporarySequence : sequence;
+  const at = order.findIndex((id) => id === current);
+  return order.map((id, i) => ({ id, label: stepLabels[id], current: i === at, done: i < at }))
+    .filter(({ id }) => temporary || needsDownload || id !== "downloading");
 }
 
 export function stopText(run: RunpodRun) {

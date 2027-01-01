@@ -8,8 +8,10 @@ function deps(overrides: Partial<RunpodSetupAgentDeps> = {}): RunpodSetupAgentDe
     loadOperatorPolicy: vi.fn(async () => EMPTY_OPERATOR_POLICY),
     windowProjectClient: vi.fn(async () => false),
     loadRoleCatalogs: vi.fn(async () => {}),
-    windowPickForRole: vi.fn(() => ({ pick: { harness: "codex", model: "role-model" }, skipped: [] })),
-    defaultSessionChoice: vi.fn(() => ({ harness: "claude", model: "fallback-model" })),
+    windowPickForRole: vi.fn(() => ({
+      pick: { harness: "codex" as const, model: "role-model", weight: 1 }, skipped: [],
+    })),
+    defaultSessionChoice: vi.fn(() => ({ harness: "claude" as const, model: "fallback-model" })),
     preferredModelId: vi.fn(() => "preferred-model"),
     supportsProviderAccounts,
     autoAccountPick: vi.fn(() => ({ id: "auto-login", chip: "Auto lead", reason: "Most usage left" })),
@@ -57,6 +59,21 @@ describe("Runpod setup agent", () => {
     expect(d.loadRoleCatalogs).not.toHaveBeenCalled();
     expect(d.windowPickForRole).not.toHaveBeenCalled();
     expect(d.defaultSessionChoice).not.toHaveBeenCalled();
+  });
+
+  it("uses the requested model with a named agent and still picks its account", async () => {
+    const d = deps();
+    expect(await chooseRunpodSetupAgent({ ...request, harness: "codex", model: "mine" }, d)).toEqual({
+      cwd: "/current", harness: "codex", model: "mine", providerAccountId: "auto-login",
+      accountPick: { chip: "Auto lead", reason: "Most usage left" },
+    });
+    expect(d.preferredModelId).not.toHaveBeenCalled();
+    expect(d.autoAccountPick).toHaveBeenCalledWith("codex", "lead", [], "/current");
+  });
+
+  it("leaves the model to Auto when there is no named agent", async () => {
+    expect(await chooseRunpodSetupAgent({ ...request, model: "mine" }, deps()))
+      .toMatchObject({ harness: "codex", model: "role-model" });
   });
 
   it("omits login selection for agents without provider accounts", async () => {

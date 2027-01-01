@@ -140,19 +140,21 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
 
   const phase = stop.pending || stopSent ? "stopping" : run.phase;
   const stopping = phase === "stopping";
+  const onPodDownload = phase === "loading" && run.progress !== null;
+  const temporary = quote.setup.temporary ? { downloading: onPodDownload } : undefined;
   return (
     <section className="runpod-card" data-runpod-phase={phase}>
       <header className="space-y-2">
         <h2 className="runpod-title" aria-live="polite">{stageText(phase, run.progress)}</h2>
         <ol className="runpod-steps">
-          {steps(phase, quote.needsDownload).map((step) => (
+          {steps(phase, quote.needsDownload, temporary).map((step) => (
             <li key={step.id} aria-current={step.current ? "step" : undefined}
               className={step.done ? "runpod-done" : undefined}>
               {step.label}
             </li>
           ))}
         </ol>
-        {phase === "downloading" && <Bar fraction={run.progress ?? 0} />}
+        {(phase === "downloading" || onPodDownload) && <Bar fraction={run.progress ?? 0} />}
         {run.note && <p className="runpod-muted">{run.note}</p>}
       </header>
 

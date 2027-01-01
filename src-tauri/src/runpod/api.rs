@@ -14,7 +14,7 @@ const RUNPOD_DEFAULT_BASE: &str = "https://api.runpod.io/v2";
 const HUB_DEFAULT_BASE: &str = "https://huggingface.co";
 /// What a smoke run gets without a usable test server: no API at all.
 const NO_RUNPOD_API: &str = "";
-/// What `download.sh` leaves out, so it takes no time and no room.
+/// What `fetch.sh` leaves out, so it takes no time and no room.
 const NOT_FETCHED: [&str; 8] = [
     ".py", ".pt", ".pth", ".bin", ".pkl", ".ckpt", ".gguf", ".onnx",
 ];
@@ -280,7 +280,7 @@ impl Runpod {
         Ok(offers)
     }
 
-    pub fn places(&self) -> Result<Vec<Place>, ApiError> {
+    pub fn places(&self, temporary: bool) -> Result<Vec<Place>, ApiError> {
         let value = self.runpod_json(
             "GET",
             "/catalog/datacenters?include=GPU_AVAILABILITY,CPU_AVAILABILITY",
@@ -313,12 +313,14 @@ impl Runpod {
                 })
                 .unwrap_or(false);
             let price = |group: &str, name: &str| item.get(group)?.get(name)?.as_f64();
-            // Without a price it can't be on a cost card.
-            let (Some(volume_gb_month), Some(disk_gb_month)) = (
-                price("networkVolumePrice", "standardPerGbMonth"),
-                price("podDiskPrice", "containerDiskPerGbMonth"),
-            ) else {
+            // A temporary pod can land here even if there is no price for storage.
+            let Some(disk_gb_month) = price("podDiskPrice", "containerDiskPerGbMonth") else {
                 continue;
+            };
+            let volume_gb_month = match price("networkVolumePrice", "standardPerGbMonth") {
+                Some(price) => price,
+                None if temporary => 0.0,
+                None => continue,
             };
             let mut gpus = Vec::new();
             if let Some(list) = item.get("gpuAvailability").and_then(Value::as_array) {

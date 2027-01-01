@@ -1,10 +1,9 @@
-# GPU pod: loads the model from the network volume and answers only on its own localhost.
+# GPU pod: answers only on its own localhost.
 if [ -n "${CL_GUARD:-}" ]; then
   status '{"state":"starting"}'
   python3 /clupiler/lease.py guard "$CL_GUARD" "$CL_GUARD_MOST" "$CL_GUARD_RATE" || exit 1
 fi
 fail() { status "{\"state\":\"failed\",\"reason\":\"$1\"}"; echo "failed: $1"; sleep 240; exit 1; }
-[ -f "$CL_DIR/.complete" ] || fail "The model is not on the storage, or its download never finished"
 
 connect() {
   for attempt in 1 2 3 4; do
@@ -38,7 +37,17 @@ ClientAliveCountMax 4
 SSHD
   while true; do /usr/sbin/sshd -D -e -f /clupiler/sshd_config; sleep 2; done
 }
+# Finish the stop-time check before the host key can signal that loading has begun.
+if [ "${CL_FETCH:-}" = 1 ]; then
+  if python3 /clupiler/lease.py prove; then export CL_SELF_STOP=true; else export CL_SELF_STOP=false; fi
+fi
 connect &
+
+if [ "${CL_FETCH:-}" = 1 ]; then
+  # Leave the download's own reason for Clupiler to read.
+  if ! fetch; then sleep 240; exit 1; fi
+fi
+[ -f "$CL_DIR/.complete" ] || fail "The model is not on the storage, or its download never finished"
 
 cat > /clupiler/serve.py <<'PY'
 import json, os
@@ -51,6 +60,6 @@ command = ["vllm", "serve", os.environ["CL_DIR"], "--served-model-name", os.envi
 print("starting:", " ".join(command))
 os.execvpe(command[0], command, environment)
 PY
-status '{"state":"loading"}'
+status "{\"state\":\"loading\",\"selfStop\":${CL_SELF_STOP:-false},\"at\":$(date +%s)}"
 python3 /clupiler/serve.py
 fail "The model program stopped"

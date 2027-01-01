@@ -11905,9 +11905,12 @@ options?.monoBubble;
         setFilePickerOpen(false);
         await launchQuickSessionRef.current({
           cwd,
-          prompt: setupPrompt(!!getHarness(harness)?.respondQuestion),
+          prompt: setupPrompt(!!getHarness(harness)?.respondQuestion, request),
           harness,
           model,
+          modelSettings: request.modelSettings,
+          // The app holds the money rules, so the setup chat can run without asking for each command.
+          runtimeMode: "full-access",
           reveal: true,
           sessionPatch: { title: RUNPOD_CHAT_TITLE, ...account },
         }, crypto.randomUUID());
