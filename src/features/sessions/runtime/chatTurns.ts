@@ -35,6 +35,8 @@ export type SubmitOptions = ComposerTurnOptions & {
   managed?: boolean;
   orchestrationRetry?: OrchestrationProposal;
   appRequestId?: string;
+  /** The project and access checked by the window passing on a CLI or MCP send. */
+  appTarget?: QueuedMessage["appTarget"];
   habitTurn?: Session["habitTurn"];
   continuation?: boolean;
   resumeFromLimit?: boolean;

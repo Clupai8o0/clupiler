@@ -186,8 +186,12 @@ export type RelayedHandler = (typeof RELAYED_HANDLERS)[number];
  * sends, so the window that runs it is asked to make it. `onSend` is a
  * message from outside the pane (the phone, the CLI, an automation): unlike
  * the pane's `onSubmit` it answers only once the message was taken or not.
+ * A repair and a commit request need their own checks before starting a turn.
+ * An artifact card belongs on the owner's transcript.
  */
-export const BACKGROUND_WRITES = ["onHandback", "onMonoReport", "onSend"] as const;
+export const BACKGROUND_WRITES = [
+  "onHandback", "onMonoReport", "onSend", "onArtifactCard", "onCiRepair", "onCommitRequest", "onMonoLaunch",
+] as const;
 
 export type BackgroundWrite = (typeof BACKGROUND_WRITES)[number];
 

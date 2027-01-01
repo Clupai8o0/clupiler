@@ -68,6 +68,14 @@ const request = { id: "request", text: "hello", attachments: [] };
 const sink = { accepted: vi.fn(), event: vi.fn() };
 
 describe("useTurnHooks", () => {
+  it("rechecks a relayed app request after the window lost its in-memory options", async () => {
+    const app = mount();
+    const appTarget = { cwd: "/project", supervisedMcp: true };
+    app.submitSession.mockReturnValue(false);
+    await app.hooks.startTurn(app.session.id, { ...request, appTarget }, sink);
+    expect(app.submitSession.mock.calls[0][3]).toMatchObject({ appTarget, appRequestId: request.id });
+  });
+
   it("publishes callbacks during render and answers through the current harness", async () => {
     const app = mount();
     const approval = vi.spyOn(harness, "respondHarnessApproval").mockReturnValue(undefined);

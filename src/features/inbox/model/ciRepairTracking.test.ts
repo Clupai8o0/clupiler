@@ -61,11 +61,34 @@ it("keeps an active repair linked to a project after its folder moves", async ()
   );
 });
 
+it("settles in the new project when another window moved the running repair", async () => {
+  const owner = await import("./ciRepairTracking");
+  let finish!: (outcome: "completed") => void;
+  owner.trackCiRepair("/old", request, "chat", (settle) => {
+    finish = settle;
+    return true;
+  });
+  vi.resetModules();
+  (await import("./ciRepairTracking")).rebaseCiRepairs("/old", "/new");
+  finish("completed");
+  expect(owner.getCiRepairs()[0]).toMatchObject({ cwd: "/new", phase: "completed" });
+});
+
 it("does not retain a repair that the chat could not start", async () => {
   const { trackCiRepair, getCiRepairs } = await import("./ciRepairTracking");
   expect(() =>
     trackCiRepair("/web", request, "busy-chat", () => false),
   ).toThrow("Could not start this fix");
+  expect(getCiRepairs()).toEqual([]);
+});
+
+it("removes a repair if the owner refuses after project sync", async () => {
+  const { trackCiRepair, getCiRepairs } = await import("./ciRepairTracking");
+  await expect(trackCiRepair("/web", request, "busy", async () => false))
+    .rejects.toThrow("Could not start this fix");
+  await expect(trackCiRepair("/web", request, "gone", async () => {
+    throw new Error("Project unavailable");
+  })).rejects.toThrow("Project unavailable");
   expect(getCiRepairs()).toEqual([]);
 });
 
@@ -134,6 +157,31 @@ it("updates subscribers when a repair finishes in another window", async () => {
     );
     expect(second.getCiRepairs()[0].phase).toBe("completed");
     expect(changed).toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("picks up repairs completed in the owner while the inbox was closed", async () => {
+  const viewer = await import("./ciRepairTracking");
+  viewer.getCiRepairs();
+  const close = viewer.subscribeCiRepairs(vi.fn());
+  vi.resetModules();
+  const owner = await import("./ciRepairTracking");
+  let finish!: (outcome: "completed") => void;
+  owner.trackCiRepair("/web", request, "owner", (settle) => {
+    finish = settle;
+    return true;
+  });
+  window.dispatchEvent(new StorageEvent("storage", {
+    key: `monocode.ciRepairs.v1.${owner.getCiRepairs()[0].id}`,
+  }));
+  expect(viewer.getCiRepairs()[0].phase).toBe("running");
+  close();
+  finish("completed");
+  const unsubscribe = viewer.subscribeCiRepairs(vi.fn());
+  try {
+    expect(viewer.getCiRepairs()[0].phase).toBe("completed");
   } finally {
     unsubscribe();
   }

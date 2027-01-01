@@ -1435,6 +1435,15 @@ it("saves the exact CI context alongside the compact user message", () => {
 });
 
 describe("a queue read back after a restart", () => {
+  it("keeps the project and permission limit of a relayed app request", () => {
+    const chat = newSession("codex", "/repo");
+    const appTarget = { cwd: "/repo", supervisedMcp: true };
+    chat.queuedMessages = [{ id: "app-agent-1", text: "Go", attachments: [], appTarget }];
+    const saved = sanitizeSessionForPersist(chat);
+    const restored = recordToSession({ ...saved, createdAt: 1, updatedAt: Date.now() });
+    expect(restored.queuedMessages?.[0]).toMatchObject({ appTarget });
+  });
+
   const reload = (status: Session["queueStatus"], age = 0) => {
     const session = newSession("cursor", "/tmp/project");
     session.queuedMessages = [{ id: "q", text: "Then run the tests", attachments: [] }];

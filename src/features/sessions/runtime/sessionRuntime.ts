@@ -907,7 +907,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
-      const wantsSteer = mode !== "queue" && !state.compacting && !active.stopping && !owned.habitTurn;
+      const checkedTurn = owned.habitTurn || owned.appTarget;
+      const wantsSteer = mode !== "queue" && !state.compacting && !active.stopping && !checkedTurn;
       const cannotSteer = wantsSteer && deps.abilities?.steer === false;
       if (wantsSteer && !cannotSteer) {
         const rank = ++order;
@@ -935,7 +936,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           cannotSteer ? "cannot steer: queued to send next" : "queued to send next",
         );
         // Also while it is stopping already, so that a Stop after this holds the row.
-        if (active && !wait && deps.abilities?.steer === false && !state.compacting && !owned.habitTurn) {
+        if (active && !wait && deps.abilities?.steer === false && !state.compacting && !checkedTurn) {
           active.stopFor = owned.id;
           stopForSendNow(active);
         }

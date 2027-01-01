@@ -141,7 +141,13 @@ export function getCiRepairs(): readonly TrackedCiRepair[] {
 }
 
 export function subscribeCiRepairs(listener: () => void): () => void {
-  if (listeners.size === 0) window.addEventListener("storage", onStorage);
+  if (listeners.size === 0) {
+    window.addEventListener("storage", onStorage);
+    // The owner may have finished a repair while this inbox was closed.
+    if (repairs) {
+      refreshRepairs();
+    }
+  }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -158,6 +164,13 @@ function onStorage(event: StorageEvent) {
     return;
   if (event.key?.startsWith(ENTRY_PREFIX))
     interrupted.delete(event.key.slice(ENTRY_PREFIX.length));
+  refreshRepairs();
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function refreshRepairs() {
   repairs = load()
     .slice(0, 200)
     .map((item) =>
@@ -165,15 +178,14 @@ function onStorage(event: StorageEvent) {
         ? { ...item, phase: "interrupted" }
         : item,
     );
-  for (const listener of listeners) listener();
 }
 
 export function trackCiRepair(
   cwd: string,
   request: CiRepairRequest,
   sessionId: string,
-  submit: (settle: (outcome: CiRepairOutcome) => void) => boolean,
-): void {
+  submit: (settle: (outcome: CiRepairOutcome) => void) => boolean | Promise<boolean>,
+): void | Promise<void> {
   const repair: TrackedCiRepair = {
     ...request.target,
     id: crypto.randomUUID(),
@@ -189,18 +201,26 @@ export function trackCiRepair(
     phase: "running",
   };
   save(repair);
-  try {
-    const accepted = submit((phase) => {
-      const current = getCiRepairs().find((item) => item.id === repair.id) ?? repair;
-      save({ ...current, phase });
-    });
-    if (!accepted)
-      throw new Error(
-        "Could not start this fix. Choose another chat and try again.",
-      );
-  } catch (error) {
+  const check = (accepted: boolean) => {
+    if (!accepted) {
+      throw new Error("Could not start this fix. Choose another chat and try again.");
+    }
+  };
+  const failed = (error: unknown): never => {
     save(repair, true);
     throw error;
+  };
+  try {
+    const accepted = submit((phase) => {
+      // A project move in another window can outlive our inbox subscription.
+      const current = load().find((item) => item.id === repair.id) ??
+        getCiRepairs().find((item) => item.id === repair.id) ?? repair;
+      save({ ...current, phase });
+    });
+    // Another window waits for the real answer, including project sync.
+    return typeof accepted === "boolean" ? check(accepted) : accepted.then(check).catch(failed);
+  } catch (error) {
+    failed(error);
   }
 }
 

@@ -197,6 +197,7 @@ export function useTurnHooks(args: UseTurnHooksArgs) {
           request.attachments,
           {
             ...original,
+            ...(request.appTarget ? { appTarget: request.appTarget, appRequestId: request.id } : {}),
             habitTurn: request.habitTurn ?? original.habitTurn,
             onResendRejected,
             followUpBehavior: undefined,

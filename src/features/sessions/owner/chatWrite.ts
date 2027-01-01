@@ -26,7 +26,7 @@ function holdsCallback(options: unknown): boolean {
   );
 }
 
-function ownerActions(chatId: string): RemoteActions {
+function ownerActions(chatId: string, draftProject?: string): RemoteActions {
   const ask = (name: RelayedHandler | BackgroundWrite, args: unknown[]) =>
     relayToOwner(chatId, name, args);
   // Yes only when the owner said yes: a refusal and an owner that cannot be
@@ -45,11 +45,14 @@ function ownerActions(chatId: string): RemoteActions {
     buildPlan: (blockId, target) => void quietly(ask("onBuildPlan", [blockId, target])),
     submit: (text, attachments, options) =>
       holdsCallback(options) ? false : taken(ask("onSend", [text, attachments, options])),
-    // An app request's id goes along, so its repeat is known as saved.
-    saveDraft: (text, attachments, appRequestId) =>
-      taken(
-        ask("onSaveDraft", appRequestId ? [text, attachments, appRequestId] : [text, attachments]),
-      ),
+    // An empty chat can change projects while an app draft is in flight.
+    saveDraft: (text, attachments, appRequestId) => {
+      const args = appRequestId ? [text, attachments, appRequestId] : [text, attachments];
+      if (appRequestId && draftProject !== undefined) {
+        args.push(draftProject);
+      }
+      return taken(ask("onSaveDraft", args));
+    },
     stop: () => quietly(ask("onStop", [])),
     compact: () => {
       void quietly(ask("onCompactContext", []));
@@ -110,8 +113,8 @@ export function acceptance(answer: SubmissionAcceptance | void): SubmissionAccep
  * one, else straight to the window that runs it. Nothing for a chat on a
  * remote engine with no pane open, and for a chat this window runs itself.
  */
-export function elsewhereActions(chatId: string): RemoteActions | undefined {
-  return remoteSessionActions(chatId) ?? (viewsChat(chatId) ? ownerActions(chatId) : undefined);
+export function elsewhereActions(chatId: string, draftProject?: string): RemoteActions | undefined {
+  return remoteSessionActions(chatId) ?? (viewsChat(chatId) ? ownerActions(chatId, draftProject) : undefined);
 }
 
 /**

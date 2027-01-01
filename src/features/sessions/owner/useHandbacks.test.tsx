@@ -6,6 +6,8 @@ import { getSession, upsertSession } from "../data/sessionStore";
 import { newSession, type Session } from "../model/session";
 import { SessionStateStore } from "../model/sessionStateStore";
 import { claimOpenChats } from "./chatOwnershipTauri";
+import { resetChatOwnership } from "./chatOwnership";
+import { watchChats } from "./testing/watchChats";
 import { useHandbacks } from "./useHandbacks";
 
 vi.mock("./chatOwnershipTauri", () => ({
@@ -34,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetChatOwnership();
   act(() => root.unmount());
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -61,6 +64,19 @@ function renderHandbacks(sessions: Session[]) {
 }
 
 describe("useHandbacks", () => {
+  it("leaves handoff counters, nudge answers and sends to the lead's window", async () => {
+    const lead = { ...newSession("codex", "/repo"), lead: { since: 1000 } };
+    const answered = { ...lead, id: "answered", lead: { since: 1000, nudgedAt: 1500 } };
+    const { markLeadHandoffRef, checkLeadNudgeRef, store, args } = renderHandbacks([lead, answered]);
+    await watchChats(lead, answered);
+    await checkLeadNudgeRef.current(lead.id);
+    await checkLeadNudgeRef.current(answered.id);
+    markLeadHandoffRef.current(lead.id);
+    expect(store.snapshot()).toEqual([lead, answered]);
+    expect(args.persistSession).not.toHaveBeenCalled();
+    expect(args.submitSessionRef.current).not.toHaveBeenCalled();
+  });
+
   it("waits for a busy lead and posts one card for the worker's turn", async () => {
     vi.useFakeTimers();
     const lead = newSession("codex", "/repo");

@@ -3,22 +3,27 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuitSaving } from "../../../app/model/appLifecycle";
+import { isMonoSession } from "../../monos/model/mono";
 import { orchestrator } from "../../orchestration/model/orchestration";
 import * as chatState from "../data/chatStateStore";
 import { WindowModelRuns } from "../data/sessionCache";
-import { flushSessionWrites, replaceInFlightSessions } from "../data/sessionStore";
+import { flushSessionWrites, replaceInFlightSessions, upsertSession } from "../data/sessionStore";
 import { newSession, type Session } from "../model/session";
 import { SessionStateStore } from "../model/sessionStateStore";
+import { commitRequest } from "../model/rewindBlocked";
+import type { Submit } from "../runtime/chatTurns";
 import { disposeRuntime, workingRuntimeIds } from "../runtime/appRuntimes";
 import * as ownership from "./chatOwnership";
 import { useAppChatOwnership } from "./useAppChatOwnership";
 import { useChatOwnership } from "./useChatOwnership";
+import { runRelayedAction } from "./viewedChat";
 
 vi.mock("./useChatOwnership", () => ({ useChatOwnership: vi.fn() }));
 vi.mock("../../../app/model/appLifecycle", () => ({ isQuitSaving: vi.fn(() => false) }));
 vi.mock("../../../integrations/harness", () => ({ bindHarnessSession: vi.fn(), isLiveHarness: vi.fn() }));
-vi.mock("../../monos/model/mono", () => ({ isMonoSession: () => false }));
-vi.mock("../../orchestration/model/orchestration", () => ({ orchestrator: { letGo: vi.fn() } }));
+vi.mock("../../monos/model/mono", () => ({ isMonoSession: vi.fn(() => false) }));
+const { orchestrationRun } = vi.hoisted(() => ({ orchestrationRun: vi.fn() }));
+vi.mock("../../orchestration/model/orchestration", () => ({ orchestrator: { letGo: vi.fn(), run: orchestrationRun } }));
 vi.mock("../../tidy/model/folderCleanup", () => ({ restoreTidyFolder: vi.fn(async () => {}) }));
 vi.mock("../runtime/appRuntimes", () => ({
   disposeRuntime: vi.fn(async () => {}),
@@ -26,6 +31,7 @@ vi.mock("../runtime/appRuntimes", () => ({
   workingRuntimeIds: vi.fn(() => []),
 }));
 vi.mock("../data/sessionStore", () => ({
+  upsertSession: vi.fn(async (chat: Session) => chat),
   flushSessionWrites: vi.fn(async () => {}),
   replaceInFlightSessions: vi.fn(async () => {}),
   peekSession: vi.fn(async () => null),
@@ -41,7 +47,7 @@ function renderHost(sessions: Session[] = []) {
     sessionState: store,
     sessionsRef: store.ref,
     setSessions: store.setState,
-    sessionPaneProps: { onStop: vi.fn() },
+    sessionPaneProps: { onStop: vi.fn(), onSaveDraft: vi.fn(() => true) },
     deliverHandback: vi.fn(),
     queueMonoSessionCompletionRef: { current: vi.fn(async () => {}) },
     windowClosing: { current: false },
@@ -52,7 +58,7 @@ function renderHost(sessions: Session[] = []) {
     tabsRef: { current: [] },
     inFlightSyncKey: { current: "closed" },
     ensureOpenSessionRef: { current: vi.fn(async () => null) },
-    submitUserMessage: vi.fn(() => true),
+    submitUserMessage: vi.fn<Submit>(() => true),
     invalidateLoadedSession: vi.fn(),
     loadStoredSession: vi.fn(async () => null),
     deletedElsewhere: { current: new Set<string>() },
@@ -83,6 +89,168 @@ afterEach(() => {
 });
 
 describe("useAppChatOwnership", () => {
+  it("records a validated launch once on the owning Mono's original turn", async () => {
+    const chat = newSession("codex", "/repo");
+    chat.blocks.push({ id: "turn", role: "user", text: "Go" });
+    const { args, host } = renderHost([chat]);
+    const entry = { sessionId: "child", cwd: "/repo", harness: "codex", model: "default", title: "Work" };
+    const link = (turn: unknown, launch: unknown) => runRelayedAction(
+      chat.id, { name: "onMonoLaunch", args: [turn, launch] }, true, host.handlers,
+    );
+    expect(await link("turn", entry)).toBe(false);
+    vi.mocked(isMonoSession).mockReturnValue(true);
+    expect(await link("gone", entry)).toBe(false);
+    expect(await link(42, entry)).toBe(false);
+    expect(await link("turn", { ...entry, sessionId: [] })).toBe(false);
+    expect(await link("turn", entry)).toBe(true);
+    expect(await link("turn", entry)).toBe(true);
+    expect(args.sessionsRef.current[0].blocks[0].monoSpawnedSessions).toEqual([entry]);
+  });
+
+  it("validates artifact cards and their turn, saving only the owner's updated transcript", async () => {
+    const chat = newSession("codex", "/repo");
+    chat.blocks.push({ id: "one", role: "user", text: "Go" }, { id: "two", role: "user", text: "Again" });
+    const { args, host } = renderHost([chat]);
+    const card = { id: "a", title: "Report", kind: "html", summary: "Results" };
+    const post = (...sent: unknown[]) => runRelayedAction(
+      chat.id, { name: "onArtifactCard", args: sent }, true, host.handlers,
+    );
+    for (const bad of [null, {}, { ...card, id: 1 }, { ...card, title: false },
+      { ...card, kind: "other" }, { ...card, summary: [] }]) {
+      expect(await post(bad, "one")).toBe(false);
+    }
+    expect(await post(card, 1)).toBe(false);
+    expect(await post(card, "gone")).toBe(false);
+    expect(upsertSession).not.toHaveBeenCalled();
+    expect(await post(card, "one")).toBe(true);
+    expect(await post({ ...card, id: "b" }, null)).toBe(true);
+    const updated = args.sessionsRef.current[0];
+    expect(updated.blocks[0].artifactCards).toEqual([card]);
+    expect(updated.blocks[1].artifactCards).toEqual([{ ...card, id: "b" }]);
+    expect(upsertSession).toHaveBeenLastCalledWith(updated);
+  });
+
+  it("rechecks a commit request if the owner became busy after publishing the chat", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const ask = (action: unknown) => runRelayedAction(
+      chat.id, { name: "onCommitRequest", args: [action] }, true, host.handlers,
+    );
+    expect(await ask("other")).toBe(false);
+    chat.busy = true;
+    expect(await ask("merge")).toBe(false);
+    chat.busy = false;
+    chat.runtimeBusy = true;
+    expect(await ask("rewind")).toBe(false);
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+    chat.runtimeBusy = false;
+    args.submitUserMessage.mockResolvedValueOnce(false);
+    expect(await ask("merge")).toBe(false);
+    expect(await ask("rewind")).toBe(true);
+    expect(args.submitUserMessage).toHaveBeenLastCalledWith(chat.id, commitRequest("rewind"));
+  });
+
+  it("blocks CLI sends and drafts when only the owner knows about orchestration", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const checkBoth = async () => {
+      const request = "app-cli-new";
+      expect(await runRelayedAction(chat.id, {
+        name: "onSend", args: ["Go", [], { appRequestId: request }],
+      }, true, host.handlers)).toBe(false);
+      expect(await runRelayedAction(chat.id, {
+        name: "onSaveDraft", args: ["Go", [], request],
+      }, true, host.handlers)).toBe(false);
+    };
+    orchestrationRun.mockReturnValue({ leadId: chat.id });
+    await checkBoth();
+    orchestrationRun.mockReturnValue(undefined);
+    chat.orchestrationLeadId = "lead";
+    await checkBoth();
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+    expect(args.sessionPaneProps.onSaveDraft).not.toHaveBeenCalled();
+  });
+
+  it("rejects a relayed app message before dispatch when the chat has changed projects", async () => {
+    const chat = newSession("codex", "/moved");
+    const { args, host } = renderHost([chat]);
+    const options = { appRequestId: "app-cli-new", appTarget: { cwd: "/repo", supervisedMcp: false } };
+    expect(await runRelayedAction(chat.id, {
+      name: "onSend", args: ["Go", [], options],
+    }, true, host.handlers)).toBe(false);
+    expect(await runRelayedAction(chat.id, {
+      name: "onSaveDraft", args: ["Go", [], options.appRequestId, "/repo"],
+    }, true, host.handlers)).toBe(false);
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+    expect(args.sessionPaneProps.onSaveDraft).not.toHaveBeenCalled();
+  });
+
+  it("does not save a draft for a request the owner already sent or queued", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const save = (requestId: string) => runRelayedAction(
+      chat.id, { name: "onSaveDraft", args: ["Go", [], requestId] }, true, host.handlers,
+    );
+    chat.blocks.push({ id: "u", role: "user", text: "Go", appRequestId: "sent" });
+    chat.queuedMessages = [{ id: "queued", text: "Earlier", attachments: [] }];
+    expect(await save("sent")).toBe(false);
+    expect(await save("queued")).toBe(false);
+    expect(args.sessionPaneProps.onSaveDraft).not.toHaveBeenCalled();
+    expect(await save("new")).toBe(true);
+    expect(args.sessionPaneProps.onSaveDraft).toHaveBeenCalledWith(chat.id, "Go", [], "new");
+  });
+
+  it("rechecks CLI request ids and drafts saved since the last published copy", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const send = (appRequestId: string, text: string) => runRelayedAction(
+      chat.id, { name: "onSend", args: [text, [], { appRequestId }] }, true, host.handlers,
+    );
+    chat.blocks.push(
+      { id: "u", role: "user", text: "Sent", appRequestId: "app-cli-sent" },
+      { id: "d", role: "user", text: "Held", draft: true, appRequestId: "app-cli-held" },
+    );
+    expect(await send("app-cli-sent", "Sent")).toBe(true);
+    expect(await send("app-cli-new", "Go")).toBe(false);
+    expect(await send("app-cli-sent", "Different")).toBe(false);
+    expect(await send("app-cli-held", "Held")).toBe(false);
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("checks a relayed CI repair again and tracks the result in the owner", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const target = { repo: "a/b", number: 1, headOid: "sha", checks: [{ name: "tests", workflow: "CI", url: null }] };
+    const request = { text: "Fix CI", prompt: "Fix tests", target };
+    const repair = (cwd: unknown, data: unknown) => runRelayedAction(
+      chat.id, { name: "onCiRepair", args: [cwd, data] }, true, host.handlers,
+    );
+    expect(await repair("/other", request)).toBe(false);
+    expect(await repair(null, request)).toBe(false);
+    expect(await repair(chat.cwd, { ...request, target: { ...target, checks: [1] } })).toBe(false);
+    chat.busy = true;
+    expect(await repair(chat.cwd, request)).toBe(false);
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+    chat.busy = false;
+    chat.runtimeBusy = true;
+    expect(await repair(chat.cwd, request)).toBe(false);
+    chat.runtimeBusy = false;
+    chat.queuedMessages = [{ id: "waiting", text: "Being edited", attachments: [] }];
+    expect(await repair(chat.cwd, request)).toBe(false);
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+    chat.queuedMessages = undefined;
+    args.submitUserMessage.mockResolvedValueOnce(false);
+    expect(await repair(chat.cwd, request)).toBe(false);
+    const { getCiRepairs } = await import("../../inbox/model/ciRepairTracking");
+    expect(getCiRepairs().some((entry) => entry.sessionId === chat.id)).toBe(false);
+    expect(await repair(chat.cwd, request)).toBe(true);
+    expect(args.submitUserMessage).toHaveBeenCalledWith(
+      chat.id, request.text, [], expect.objectContaining({ ciRepair: request, onSettled: expect.any(Function) }),
+    );
+    args.submitUserMessage.mock.lastCall![3]!.onSettled!({ status: "completed", text: "Done" });
+    expect(getCiRepairs().find((entry) => entry.sessionId === chat.id)?.phase).toBe("completed");
+  });
+
   it("flushes a closed chat before saving the remaining running turns and their key", async () => {
     const busy = newSession("cursor", "/repo");
     busy.blocks.push({ id: "u", role: "user", text: "hi" });

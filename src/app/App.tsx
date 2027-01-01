@@ -9,6 +9,7 @@ import {
 } from "../features/sessions/model/effortAsk";
 import { recoverMobileUsage } from "../features/mobile/model/mobileUsageLimit";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
+import { appMessageTarget, canStartAppMessage, rememberMonoLaunch, sessionForAppRead } from "../features/agent-app/model/agentChat";
 import { isChatAction, type ChatSummary } from "../features/agent-app/model/agentAppChats";
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
@@ -99,10 +100,8 @@ import {
 } from "./model/submissionAcceptance";
 import type { CiRepairRequest } from "../features/inbox/model/ciRepair";
 import { ciRepairSessions } from "../features/inbox/model/ciRepairSessions";
-import {
-  rebaseCiRepairs,
-  trackCiRepair,
-} from "../features/inbox/model/ciRepairTracking";
+import { checkRepairChat, requestCiRepair } from "../features/inbox/model/ciRepairChat";
+import { rebaseCiRepairs } from "../features/inbox/model/ciRepairTracking";
 import { invoke } from "@tauri-apps/api/core";
 import {
   orchestrationCheckoutCwd,
@@ -269,7 +268,6 @@ import { MonoActivityView } from "../features/monos/ui/MonoActivityView";
 import {
   launchedSessionState,
   monoSpawnedSessions,
-  recordMonoSpawnedSession,
   type LaunchedSessionState,
   type LaunchedSessionView,
 } from "../features/monos/model/monoSpawnedSessions";
@@ -779,7 +777,7 @@ import {
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
-import { acceptance, elsewhereActions } from "../features/sessions/owner/chatWrite";
+import { acceptance, chatAsRun, elsewhereActions } from "../features/sessions/owner/chatWrite";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -963,10 +961,10 @@ import {
   getArtifact,
   saveArtifact,
   artifactCards,
-  recordArtifactCard,
   removeArtifactCard,
   ARTIFACT_DELETED_EVENT,
 } from "../features/artifacts/artifacts";
+import { postArtifactCard } from "../features/artifacts/postArtifactCard";
 import type { MonoChangesRequest } from "../features/monos/ui/MonoChangesView";
 import {
   claimDueAutomations,
@@ -4087,6 +4085,9 @@ function Workspace({
         card: LinkedWorkItemUpdateCard | undefined,
       ) => LinkedWorkItemUpdateCard | undefined,
     ) => {
+      if (viewsChat(sessionId)) {
+        return;
+      }
       const previous = sessionsRef.current;
       const next = previous.map((session) => {
         if (session.id !== sessionId) return session;
@@ -5890,6 +5891,9 @@ function Workspace({
 
   const revealLinkedSessionUpdate = useCallback(
     (sessionId: string, update: LinkedSessionUpdate) => {
+      if (viewsChat(sessionId)) {
+        return;
+      }
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
@@ -6180,6 +6184,9 @@ function Workspace({
 
   const onResetMono = useCallback(
     async (sessionId: string, keepOld = false): Promise<void> => {
+      if (viewsChat(sessionId)) {
+        throw new Error(RUNS_IN_ANOTHER_WINDOW);
+      }
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
@@ -6465,6 +6472,9 @@ function Workspace({
   const dismissNoticesForContinuedSession = useCallback(
     (sessionId: string) => {
       void sessionReminders.dismissDue(sessionId);
+      if (viewsChat(sessionId)) {
+        return;
+      }
       const updatedAt = sessionsRef.current.find(
         (session) => session.id === sessionId,
       )?.linkedWorkItemUpdateCard?.updatedAt;
@@ -7258,7 +7268,13 @@ function Workspace({
   );
 
   const onSetHistorySessionLinkedWorkItem = useCallback(
-    (sessionId: string, linkedWorkItem: LinkedWorkItem | undefined) => {
+    async (sessionId: string, linkedWorkItem: LinkedWorkItem | undefined) => {
+      // A history row can belong to another window without a tab open here.
+      const open = sessionsRef.current.some((session) => session.id === sessionId);
+      if ((!open && await runsInAnotherWindow(sessionId)) || viewsChat(sessionId)) {
+        void message(RUNS_IN_ANOTHER_WINDOW, { kind: "info" });
+        return;
+      }
       const previousLinkedWorkItem =
         sessionsRef.current.find((session) => session.id === sessionId)
           ?.linkedWorkItem ??
@@ -7296,6 +7312,7 @@ function Workspace({
         (error) => {
           const rolledBackSessions = sessionsRef.current.map((session) =>
             session.id === sessionId &&
+            !viewsChat(sessionId) &&
             session.linkedWorkItem === linkedWorkItem
               ? { ...session, linkedWorkItem: previousLinkedWorkItem }
               : session,
@@ -8162,7 +8179,7 @@ function Workspace({
       rebaseCiRepairs(from, to);
 
       const nextSessions = sessionsRef.current.map((session) =>
-        sameProjectPath(session.cwd, from) ? { ...session, cwd: to } : session,
+        !viewsChat(session.id) && sameProjectPath(session.cwd, from) ? { ...session, cwd: to } : session,
       );
       sessionsRef.current = nextSessions;
       setSessions(nextSessions);
@@ -8693,6 +8710,10 @@ function Workspace({
       const remote = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
+      // Check before forwarding and again when project sync retries the send.
+      if (options?.appTarget && remote && !viewsChat(sessionId) && !canStartAppMessage(remote, options.appTarget)) {
+        return false;
+      }
       if (remote && runsElsewhere(remote))
         return acceptance(elsewhereActions(sessionId)?.submit(text, attachments, options));
       if (editedResends.isActive(sessionId)) return false;
@@ -8900,6 +8921,7 @@ function Workspace({
         const id = options?.appRequestId ?? crypto.randomUUID();
         const message: QueuedMessage = {
           id, text, attachments, noteCard, handoffCard, intent, habitTurn,
+          ...(options?.appTarget ? { appTarget: options.appTarget } : {}),
           // A Mono's message is shown at once; its row remembers the bubble.
           ...(monoChat ? { blockId: id } : {}),
         };
@@ -10544,7 +10566,15 @@ options?.monoBubble;
   }, []);
 
   const getChatsToAsk = useCallback(
-    (chatIds: string[]) => chatsToAsk(chatIds, sessionsRef.current),
+    // The menu is synchronous. Until an owner sends its copy we cannot
+    // offer that chat as idle.
+    (chatIds: string[]) => chatsToAsk(chatIds, sessionsRef.current.flatMap((session) => {
+      if (!viewsChat(session.id)) {
+        return session;
+      }
+      const copy = viewedChatState(session.id) as Session | undefined;
+      return copy?.id === session.id ? copy : [];
+    })),
     [],
   );
 
@@ -10703,10 +10733,15 @@ options?.monoBubble;
   const onAskChatsToCommit = useCallback(
     (action: "merge" | "rewind", chatIds: string[]) => {
       // A blocking chat may have closed or started a new turn since the refusal.
+      const prompt = commitRequest(action);
       return askEachOnce(
         getChatsToAsk(chatIds),
         pendingCommitAsks.current,
-        (id) => submitSession(id, commitRequest(action)),
+        // An open pane answers before its owner does. Only count a send the
+        // owner took, even when the pane is open here.
+        (id) => viewsChat(id)
+          ? relayToOwner(id, "onCommitRequest", [action]).then((taken) => taken === true)
+          : submitSession(id, prompt),
       );
     },
     [getChatsToAsk, submitSession],
@@ -10815,6 +10850,9 @@ options?.monoBubble;
     // The chat shows it like any approval, and the usual approval banner
     // fires for the Mono; the answer is routed back in onApproval.
     askApproval: (monoId, habit, runId, block) => {
+      if (viewsChat(monoId)) {
+        return;
+      }
       const blockId = crypto.randomUUID();
       const requestId = relayApproval({
         monoId,
@@ -10865,6 +10903,7 @@ options?.monoBubble;
             ? sessionsRef.current.find(
                 (entry) =>
                   entry.id === automation.lastSessionId &&
+                  !viewsChat(entry.id) &&
                   entry.harness === automation.harness &&
                   !entry.busy &&
                   !entry.worktreeRemoved &&
@@ -13264,6 +13303,11 @@ options?.monoBubble;
           orchestrator.run(source.id)
         )
           throw new Error("This session cannot use the Clupiler app CLI");
+        // A watched Mono's last turn here may be older than the artifact.
+        // Wait before checking receipts so two retries cannot both get past.
+        const sourceChat = isMonoSession(source.id) && viewsChat(source.id)
+          ? await chatAsRun(source.id, source)
+          : source;
         const key = `${source.id}:${payload.requestId}`;
         const signature = JSON.stringify([payload.action, payload.input]);
         // Recheck access even if a habit retries after a policy change.
@@ -13332,10 +13376,15 @@ options?.monoBubble;
           ...listMonos().flatMap((mono) => mono.projects),
         ];
         const sourceTurn = turnGen.current.get(source.id) ?? 0;
-        const sourceTurns = isMonoSession(source.id)
-          ? groupMonoTurns(source.blocks)
+        const sourceTurns = sourceChat && isMonoSession(source.id)
+          ? groupMonoTurns(sourceChat.blocks)
           : [];
         const sourceTurnId = sourceTurns[sourceTurns.length - 1]?.[0]?.id;
+        const checkSourceTurn = () => {
+          if (!sourceChat || (viewsChat(source.id) && isMonoSession(source.id) && !sourceTurnId)) {
+            throw new Error("This session runs in another window that has not answered yet. Try again in a moment.");
+          }
+        };
         const rememberSession = (entry: MonoSpawnedSession) => {
           // A habit run is thrown away when it ends; its launches go on the
           // report it posts to the Mono's chat instead.
@@ -13343,20 +13392,9 @@ options?.monoBubble;
             noteHabitRunLaunch(source.id, entry);
             return;
           }
-          if (!sourceTurnId) return;
-          const next = sessionsRef.current.map((session) =>
-            session.id === source.id
-              ? recordMonoSpawnedSession(session, sourceTurnId, entry)
-              : session,
-          );
-          if (
-            next.every(
-              (session, index) => session === sessionsRef.current[index],
-            )
-          )
-            return;
-          sessionsRef.current = next;
-          setSessions(next);
+          if (sourceTurnId) {
+            rememberMonoLaunch(sessionState, source.id, sourceTurnId, entry);
+          }
         };
         const monitorCompletion = (
           monoId: string,
@@ -13414,6 +13452,8 @@ options?.monoBubble;
           );
         };
         let monoChats: Set<string | undefined> | undefined;
+        // Project access is checked before opening the chat for a send or a draft.
+        const checkedProjects = new Map<string, string>();
         const promise = handleAgentApp(
           source,
           payload.requestId,
@@ -13496,6 +13536,7 @@ options?.monoBubble;
               )?.progress;
             },
             start: async (launch, id, placement, notifyMonoId) => {
+              checkSourceTurn();
               const rememberLaunch = () => {
                 const created =
                   sessionsRef.current.find((session) => session.id === id) ??
@@ -13611,32 +13652,38 @@ options?.monoBubble;
               return [...byId.values()];
             },
             session: async (id) => {
-              const target =
-                sessionsRef.current.find((session) => session.id === id) ??
-                (await getSession(id));
-              return target &&
-                !target.orchestrationLeadId &&
-                (await canCommunicate(target))
-                ? target
-                : null;
+              const target = await sessionForAppRead(
+                id, sessionsRef.current.find((session) => session.id === id),
+              );
+              if (!target || target.orchestrationLeadId || !(await canCommunicate(target))) {
+                return null;
+              }
+              if (!checkedProjects.has(id)) {
+                checkedProjects.set(id, target.cwd);
+              }
+              return target;
             },
-            readConversation: async (target, options) =>
-              isMonoSession(target.id)
+            readConversation: async (session, options) => {
+              // A Mono reading its own chat comes straight here.
+              const target = await sessionForAppRead(session.id, session);
+              const ownMono = source.id === session.id && isMonoSession(source.id);
+              if (!target || (!ownMono && !sameProjectPath(target.cwd, session.cwd))) {
+                throw new Error("Session was not found in this project");
+              }
+              return isMonoSession(target.id)
                 ? readMonoConversation(target, options)
-                : sessionConversationPage(target, options),
+                : sessionConversationPage(target, options);
+            },
             send: async (id, prompt, requestId, notifyMonoId) => {
-              const target = await ensureOpenSessionRef.current(id);
-              if (
-                !target ||
-                target.orchestrationLeadId ||
-                !(await canCommunicate(target)) ||
-                orchestrator.run(id)
-              )
-                throw new Error("Session is unavailable in this project");
+              checkSourceTurn();
+              const { target, previous } = await appMessageTarget(
+                id, await ensureOpenSessionRef.current(id), prompt, requestId, canCommunicate,
+                checkedProjects.get(id),
+              );
               const rememberFollowUp = () => {
-                const current =
-                  sessionsRef.current.find((session) => session.id === id) ??
-                  target;
+                const current = viewsChat(id)
+                  ? target
+                  : sessionsRef.current.find((session) => session.id === id) ?? target;
                 rememberSession({
                   sessionId: id,
                   cwd: current.cwd,
@@ -13645,25 +13692,17 @@ options?.monoBubble;
                   model: current.model,
                 });
               };
-              const previous = target.blocks.find(
-                (block) => block.appRequestId === requestId,
-              );
               if (previous) {
-                if (previous.text !== prompt)
-                  throw new Error(
-                    "Request ID was already used with another prompt",
-                  );
                 if (previous.draft)
                   throw new Error("Request ID belongs to an unsent draft");
                 rememberFollowUp();
                 return { alreadySubmitted: true };
               }
-              if (target.busy)
-                throw new Error("Session is busy; try again when it finishes");
-              if (sessionDraftBlock(target))
+              if (notifyMonoId && viewsChat(id)) {
                 throw new Error(
-                  "Session already has a draft; send or remove it first",
+                  "A monitored follow-up has to be sent from the window that runs this session.",
                 );
+              }
               const habitTurn = requireDelegationMode(
                 source,
                 target,
@@ -13693,6 +13732,9 @@ options?.monoBubble;
                 : await submitSessionRef.current(id, prompt, [], {
                     appRequestId: requestId,
                     habitTurn,
+                    ...(viewsChat(id) ? {
+                      appTarget: { cwd: target.cwd, supervisedMcp: mcpCall?.runtimeMode === "supervised" },
+                    } : {}),
                   });
               if (!accepted) {
                 onSettled?.discard();
@@ -13703,33 +13745,16 @@ options?.monoBubble;
               return { alreadySubmitted: false };
             },
             draft: async (id, prompt, requestId) => {
-              const target = await ensureOpenSessionRef.current(id);
-              if (
-                !target ||
-                target.orchestrationLeadId ||
-                !(await canCommunicate(target)) ||
-                orchestrator.run(id)
-              )
-                throw new Error("Session is unavailable in this project");
-              const previous = target.blocks.find(
-                (block) => block.appRequestId === requestId,
+              const { target, previous } = await appMessageTarget(
+                id, await ensureOpenSessionRef.current(id), prompt, requestId, canCommunicate,
+                checkedProjects.get(id),
               );
               if (previous) {
-                if (previous.text !== prompt)
-                  throw new Error(
-                    "Request ID was already used with another prompt",
-                  );
-                return { alreadySaved: true, draft: !!previous.draft };
+                return { alreadySaved: true, draft: previous.draft };
               }
-              if (target.busy)
-                throw new Error("Session is busy; try again when it finishes");
-              if (sessionDraftBlock(target))
-                throw new Error(
-                  "Session already has a draft; send or remove it first",
-                );
-              const saved = flushSync(() =>
-                saveDraftRef.current(id, prompt, [], requestId),
-              );
+              const saved = viewsChat(id)
+                ? await acceptance(elsewhereActions(id, target.cwd)?.saveDraft(prompt, [], requestId))
+                : flushSync(() => saveDraftRef.current(id, prompt, [], requestId));
               if (!saved) throw new Error("Session could not accept a draft");
               return { alreadySaved: false, draft: true };
             },
@@ -13794,31 +13819,8 @@ options?.monoBubble;
             artifacts: () => invoke("artifacts_list"),
             artifact: getArtifact,
             saveArtifact,
-            postArtifact: async (sessionId, card) => {
-              const latest = sessionsRef.current.find(
-                (session) => session.id === sessionId,
-              );
-              const anchor =
-                sourceTurnId ??
-                latest?.blocks
-                  .slice()
-                  .reverse()
-                  .find((block) => block.role === "user")?.id;
-              if (
-                !latest ||
-                !anchor ||
-                !latest.blocks.some((block) => block.id === anchor)
-              )
-                throw new Error(
-                  "The artifact's conversation turn is no longer available",
-                );
-              const updated = recordArtifactCard(latest, anchor, card);
-              sessionsRef.current = sessionsRef.current.map((session) =>
-                session.id === sessionId ? updated : session,
-              );
-              setSessions(sessionsRef.current);
-              if (!isHabitRun(sessionId)) await upsertSession(updated);
-            },
+            postArtifact: (sessionId, card) =>
+              postArtifactCard(sessionState, sessionId, card, sourceTurnId),
             isMono: (id) => monoChats?.has(id) ?? isMonoSession(id),
             isHabitRun: (id) => isHabitRun(id),
             monos: {
@@ -14463,24 +14465,13 @@ options?.monoBubble;
       const cwd = item.projectPath;
       if (!cwd) throw new Error("Choose a local project for this PR first.");
       let session = sessionId ? await ensureOpenSession(sessionId) : undefined;
-      if (
-        sessionId &&
-        (!session ||
-          session.inboxAsk ||
-          session.orchestrationLeadId ||
-          !sameProjectPath(session.cwd, cwd))
-      ) {
+      if (sessionId && !session && !viewsChat(sessionId)) {
         throw new Error("Choose a chat from this project.");
       }
-      if (
-        session &&
-        (session.busy || session.pendingSwitch || isPreparingHandoff(session))
-      ) {
-        throw new Error(
-          "This chat is busy. Choose another chat or start a new one.",
-        );
-      }
-      if (!session) {
+      if (sessionId) {
+        session = await chatAsRun(sessionId, session ?? undefined);
+        checkRepairChat(session, cwd, viewsChat(sessionId));
+      } else {
         session = {
           ...newDefaultSession(cwd),
           title: `Fix CI #${item.number}: ${item.title}`,
@@ -14490,15 +14481,7 @@ options?.monoBubble;
         sessionsRef.current = next;
         setSessions(next);
       }
-      const repairSessionId = session.id;
-      trackCiRepair(cwd, request, repairSessionId, (settle) =>
-        onSubmit(repairSessionId, request.text, [], {
-          ciRepair: request,
-          noteCard: undefined,
-          handoffCard: undefined,
-          onSettled: (outcome) => settle(outcome.status),
-        }),
-      );
+      await requestCiRepair(session.id, cwd, request, onSubmit);
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setLearnViewOpen(false);
