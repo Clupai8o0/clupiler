@@ -834,6 +834,7 @@ fn with_run(
 #[tauri::command]
 pub async fn runpod_queue(app: AppHandle, run_id: String) -> Result<(), String> {
     blocking(app, move |service| {
+        let _one = guard(&service.clicks);
         let install = service.shared.get().install;
         with_run(service, &run_id, |run, proven| {
             if run.phase != Phase::NoStock {
@@ -863,6 +864,7 @@ pub async fn runpod_queue(app: AppHandle, run_id: String) -> Result<(), String> 
 #[tauri::command]
 pub async fn runpod_retry_gpu(app: AppHandle, run_id: String) -> Result<(), String> {
     blocking(app, move |service| {
+        let _one = guard(&service.clicks);
         with_run(service, &run_id, |run, _| {
             if run.phase != Phase::NoStock {
                 return Err("There is nothing to try again".into());

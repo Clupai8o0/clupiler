@@ -504,6 +504,12 @@ impl<W: World> Engine<W> {
             // Only a queue request can be queued.
             Ok(Created::Queued(_)) => Err(Halt::Fail("Runpod gave an unexpected answer".into())),
             Err(error @ (ApiError::Unclear(_) | ApiError::Offline(_))) => Err(error.into()),
+            // Runpod holds an earlier call with this name. Kept as ended, so a pod that still
+            // turns up is removed, and the next try has a new name.
+            Err(ApiError::Conflict(_)) => {
+                self.mark_ended(run, &record.name)?;
+                Ok(None)
+            }
             Err(error) => {
                 // A clear no: nothing was made.
                 self.drop_record(run, &record.name)?;
@@ -1086,11 +1092,13 @@ impl<W: World> Engine<W> {
                 continue;
             }
             let over = runs.iter().any(|run| {
-                run.phase.over()
-                    && run.pods.iter().any(|p| match &p.id {
-                        Some(id) => *id == pod.id,
-                        None => p.name == pod.name,
-                    })
+                run.pods.iter().any(|p| {
+                    (run.phase.over() || p.ended_at.is_some())
+                        && match &p.id {
+                            Some(id) => *id == pod.id,
+                            None => p.name == pod.name,
+                        }
+                })
             });
             if over {
                 let _ = self.world.delete_pod(&pod.id);

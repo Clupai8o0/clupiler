@@ -27,6 +27,8 @@ struct Play {
     offline: bool,
     /// The next create makes the pod but its answer is lost.
     lose_answer: bool,
+    /// The next create is refused as a repeat.
+    conflict: bool,
     delete_sticks: bool,
     status: serde_json::Value,
     log: String,
@@ -95,6 +97,9 @@ impl World for Fake {
         play.net()?;
         play.asked.push(pod.clone());
         let gpu = matches!(pod.compute, Compute::Gpu { .. });
+        if std::mem::take(&mut play.conflict) {
+            return Err(ApiError::Conflict("key used with another body".into()));
+        }
         if let Some(there) = play.pods.iter().find(|p| p.view.name == pod.name) {
             return Ok(Created::Pod(there.view.clone()));
         }
@@ -734,4 +739,25 @@ fn strange_pods_are_listed_and_never_touched() {
     stage.until(Phase::Stopped);
     assert!(!stage.fake.play().deleted.contains(&"theirs".to_string()));
     assert_eq!(stage.fake.play().pods.len(), 1);
+}
+
+#[test]
+fn a_refused_repeat_takes_a_new_name_and_a_late_pod_is_removed() {
+    let mut stage = Stage::new(a_run(false));
+    stage.fake.play().conflict = true;
+    stage.until(Phase::Starting);
+    let run = stage.run();
+    assert_eq!(run.pods.len(), 2);
+    assert_ne!(run.pods[0].name, run.pods[1].name);
+    {
+        let mut play = stage.fake.play();
+        let mut late = play.pods[0].clone();
+        late.view.id = "late".into();
+        late.view.name = run.pods[0].name.clone();
+        play.pods.push(late);
+    }
+    assert!(stage.engine.unknown().unwrap().is_empty());
+    let play = stage.fake.play();
+    assert_eq!(play.deleted, ["late"]);
+    assert_eq!(play.running(), 1);
 }
