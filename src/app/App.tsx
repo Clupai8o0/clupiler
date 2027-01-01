@@ -779,6 +779,7 @@ import {
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
+import { acceptance, elsewhereActions } from "../features/sessions/owner/chatWrite";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -8571,8 +8572,9 @@ function Workspace({
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
+      // A pane's draft: a writer with no pane asks the owner itself (the CLI).
       if (current && runsElsewhere(current))
-        return !!remoteSessionActions(sessionId)?.saveDraft(text, attachments);
+        return remoteSessionActions(sessionId)?.saveDraft(text, attachments) === true;
       if (
         !current ||
         current.busy ||
@@ -8692,11 +8694,7 @@ function Workspace({
         (session) => session.id === sessionId,
       );
       if (remote && runsElsewhere(remote))
-        return !!remoteSessionActions(sessionId)?.submit(
-          text,
-          attachments,
-          options,
-        );
+        return acceptance(elsewhereActions(sessionId)?.submit(text, attachments, options));
       if (editedResends.isActive(sessionId)) return false;
       // Output already received belongs before the submitted user message.
       // Flush before reading the session too, since pending errors can settle it.
@@ -10718,7 +10716,7 @@ options?.monoBubble;
   const submitUserMessage = useCallback<Submit>((...args) => {
     const result = submitSessionRef.current(...args);
     // Remote sends have their own acceptance receipt from the host.
-    if (!args[3]?.continuation && !remoteSessionActions(args[0])) onMessageAcceptance(result);
+    if (!args[3]?.continuation && !elsewhereActions(args[0])) onMessageAcceptance(result);
     return result;
   }, []);
   // Interactive callers use the immediate result to clear their composer. The
@@ -15946,6 +15944,7 @@ options?.monoBubble;
     sessionsRef,
     setSessions,
     sessionPaneProps,
+    submitUserMessage,
     deliverHandback,
     queueMonoSessionCompletionRef,
     windowClosing,

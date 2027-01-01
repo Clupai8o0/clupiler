@@ -13,7 +13,6 @@ import {
   stopStreaming,
 } from "../../../integrations/harness";
 import { notifyGitChanged } from "../../../platform/tauri/fs";
-import { remoteSessionActions } from "../../connections/model/remoteSessionActions";
 import { nudgeWatchedFiles } from "../../files/model/fileWatch";
 import { isMonoSession } from "../../monos/model/mono";
 import { orchestrator } from "../../orchestration/model/orchestration";
@@ -38,6 +37,7 @@ import {
   takeOverMovedQueue,
   usesSessionRuntime,
 } from "./appRuntimes";
+import { elsewhereActions } from "../owner/chatWrite";
 import { chatRuntime, runsElsewhere } from "./chatTurns";
 
 type UseLocalTurnCancelArgs = {
@@ -187,8 +187,9 @@ export function useTurnStop(args: UseTurnStopArgs) {
       if (!stoppingToMove.current) movingChats.current.delete(sessionId);
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
       if (remote && runsElsewhere(remote)) {
-        remoteSessionActions(sessionId)?.stop();
-        return;
+        // The phone and the CLI wait on this for the owner to have been asked.
+        const asked = elsewhereActions(sessionId)?.stop();
+        return asked instanceof Promise ? asked : undefined;
       }
       if (!managed) {
         const stopping = orchestrator.stopForSession(sessionId);

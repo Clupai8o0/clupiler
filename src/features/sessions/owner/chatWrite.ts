@@ -1,0 +1,139 @@
+import {
+  remoteSessionActions,
+  type RemoteActions,
+} from "../../connections/model/remoteSessionActions";
+import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptance";
+import type { Attachment, Session } from "../model/session";
+import type { SubmitOptions } from "../runtime/chatTurns";
+import { viewsChat } from "./chatOwnership";
+import { ownersCopy, relayToOwner, type BackgroundWrite, type RelayedHandler } from "./viewedChat";
+
+/**
+ * Writers from outside a chat's pane: the phone, the CLI, automations, the
+ * app's own effects. A chat another window runs has only a place-holding copy
+ * here, so a write made to it would be lost and a read of it would be wrong.
+ * These three send the write to the window that runs the chat and read the
+ * copy that window sent.
+ */
+
+// A function cannot cross to another window, and dropping it would leave its
+// caller waiting for an outcome that never comes.
+function holdsCallback(options: unknown): boolean {
+  return (
+    typeof options === "object" &&
+    options !== null &&
+    Object.values(options).some((value) => typeof value === "function")
+  );
+}
+
+function ownerActions(chatId: string): RemoteActions {
+  const ask = (name: RelayedHandler | BackgroundWrite, args: unknown[]) =>
+    relayToOwner(chatId, name, args);
+  // Yes only when the owner said yes: a refusal and an owner that cannot be
+  // reached both mean the write was not made.
+  const taken = (asked: Promise<unknown>) =>
+    asked.then(
+      (answer) => answer === true,
+      () => false,
+    );
+  const quietly = (asked: Promise<unknown>) =>
+    asked.then(
+      () => undefined,
+      () => undefined,
+    );
+  return {
+    buildPlan: (blockId, target) => void quietly(ask("onBuildPlan", [blockId, target])),
+    submit: (text, attachments, options) =>
+      holdsCallback(options) ? false : taken(ask("onSend", [text, attachments, options])),
+    saveDraft: (text, attachments) => taken(ask("onSaveDraft", [text, attachments])),
+    stop: () => quietly(ask("onStop", [])),
+    compact: () => {
+      void quietly(ask("onCompactContext", []));
+      return true;
+    },
+    approve: (requestId, decision) => void quietly(ask("onApproval", [requestId, decision])),
+    answer: (requestId, reply) => void quietly(ask("onQuestionReply", [requestId, reply])),
+  };
+}
+
+// Set by the window that runs a chat, for its own turns. Another window that
+// sent one would have its message start, rewind or settle the wrong thing.
+const OWNERS_OWN: (keyof SubmitOptions)[] = [
+  "resendEdited",
+  "managed",
+  "continuation",
+  "awaited",
+  "monoBubble",
+  "monoSessionCompletion",
+  "orchestrationRetry",
+  "resumeFromLimit",
+];
+
+/**
+ * The owner's check of a message another window passed on: its parts as
+ * sent, or nothing when it is not a message this window may take.
+ */
+export function sentFromOutside(
+  text: unknown,
+  attachments: unknown,
+  options: unknown,
+): { text: string; attachments: Attachment[]; options: SubmitOptions } | undefined {
+  if (typeof text !== "string" || !Array.isArray(attachments)) return undefined;
+  if (options !== undefined && options !== null && (typeof options !== "object" || Array.isArray(options))) {
+    return undefined;
+  }
+  const given = (options ?? {}) as SubmitOptions;
+  if (holdsCallback(given) || OWNERS_OWN.some((key) => given[key] !== undefined)) return undefined;
+  return { text, attachments: attachments as Attachment[], options: given };
+}
+
+/** Whether the chat already holds the message this app request asked for. */
+export function tookRequest(chat: Session, requestId: string | undefined): boolean {
+  return (
+    !!requestId &&
+    (chat.blocks.some((block) => block.appRequestId === requestId) ||
+      !!chat.queuedMessages?.some((message) => message.id === requestId))
+  );
+}
+
+/** What a pane answered at once, or the owner's answer when it comes. */
+export function acceptance(answer: SubmissionAcceptance | void): SubmissionAcceptance {
+  return typeof answer === "object" ? answer : !!answer;
+}
+
+/**
+ * How to act on a chat something else runs: through its open pane when it has
+ * one, else straight to the window that runs it. Nothing for a chat on a
+ * remote engine with no pane open, and for a chat this window runs itself.
+ */
+export function elsewhereActions(chatId: string): RemoteActions | undefined {
+  return remoteSessionActions(chatId) ?? (viewsChat(chatId) ? ownerActions(chatId) : undefined);
+}
+
+/**
+ * Makes one write to a chat: here when this window runs it, else in the
+ * window that does, by the name of its pane handler. Fails with that window's
+ * words when it refuses or cannot be reached.
+ */
+export async function chatWrite<Result>(
+  chatId: string,
+  name: RelayedHandler,
+  args: unknown[],
+  here: () => Result | Promise<Result>,
+): Promise<Result | unknown> {
+  return viewsChat(chatId) ? relayToOwner(chatId, name, args) : here();
+}
+
+/**
+ * The chat as the window running it has it: this window's own when it runs
+ * the chat, else the copy the owner sent, waited for a moment. Nothing when
+ * no copy came: the caller then does not know whether the chat is busy, has
+ * a draft or took a request already, and must not guess from its own copy.
+ */
+export async function chatAsRun(
+  chatId: string,
+  mine: Session | undefined,
+  waitMs?: number,
+): Promise<Session | undefined> {
+  return viewsChat(chatId) ? ownersCopy(chatId, waitMs) : mine;
+}

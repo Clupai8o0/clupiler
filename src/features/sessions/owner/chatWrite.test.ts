@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerRemoteSessionActions } from "../../connections/model/remoteSessionActions";
+import {
+  claimChats,
+  resetChatOwnership,
+  setChatOwnerBackend,
+  type ChatOwnerBackend,
+} from "./chatOwnership";
+import {
+  acceptance,
+  chatAsRun,
+  chatWrite,
+  elsewhereActions,
+  sentFromOutside,
+  tookRequest,
+} from "./chatWrite";
+import { isRelayedAction } from "./viewedChat";
+
+// Another window runs every chat claimed through this backend.
+function owned(
+  action: ChatOwnerBackend["action"] = vi.fn(async () => true),
+  state?: unknown,
+): ChatOwnerBackend {
+  return {
+    claim: async (ids) => ids.map((chatId) => ({ chatId, owner: "other", mine: false, state })),
+    release: async () => undefined,
+    publish: async () => 1,
+    action,
+    take: async () => [],
+    reply: async () => undefined,
+    watched: async () => ({}),
+    listen: async () => () => undefined,
+  };
+}
+
+async function watch(action?: ChatOwnerBackend["action"], state?: unknown) {
+  setChatOwnerBackend(owned(action, state));
+  await claimChats(["c1"]);
+}
+
+beforeEach(() => resetChatOwnership());
+afterEach(() => resetChatOwnership());
+
+describe("elsewhereActions", () => {
+  it("is nothing for a chat this window runs itself", () => {
+    expect(elsewhereActions("c1")).toBeUndefined();
+  });
+
+  it("uses the open pane's actions when the chat has one", async () => {
+    await watch();
+    const pane = {
+      buildPlan: vi.fn(),
+      submit: vi.fn(() => true),
+      saveDraft: vi.fn(() => true),
+      stop: vi.fn(),
+      compact: vi.fn(() => true),
+      approve: vi.fn(),
+      answer: vi.fn(),
+    };
+    const unregister = registerRemoteSessionActions("c1", pane);
+    try {
+      expect(elsewhereActions("c1")).toBe(pane);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("sends a message to the owner without a pane and answers what the owner answered", async () => {
+    const action = vi.fn<ChatOwnerBackend["action"]>(async () => true);
+    await watch(action);
+    const options = { appRequestId: "r1", followsUp: true };
+    await expect(elsewhereActions("c1")!.submit("hello", [], options)).resolves.toBe(true);
+    expect(action).toHaveBeenCalledWith("c1", { name: "onSend", args: ["hello", [], options] });
+
+    action.mockResolvedValueOnce(false);
+    await expect(elsewhereActions("c1")!.submit("again", [])).resolves.toBe(false);
+  });
+
+  it("says no when the owner cannot be reached", async () => {
+    await watch(vi.fn(async () => Promise.reject(new Error("That window no longer has this chat."))));
+    await expect(elsewhereActions("c1")!.submit("hello", [])).resolves.toBe(false);
+    await expect(elsewhereActions("c1")!.saveDraft("draft", [])).resolves.toBe(false);
+  });
+
+  it("refuses a message whose options hold a callback, which cannot cross windows", async () => {
+    const action = vi.fn(async () => true);
+    await watch(action);
+    const sent = elsewhereActions("c1")!.submit("hello", [], { onSettled: () => undefined } as never);
+    await expect(Promise.resolve(sent)).resolves.toBe(false);
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("passes a draft, Stop, compaction, an approval and an answer to the owner", async () => {
+    const action = vi.fn<ChatOwnerBackend["action"]>(async () => true);
+    await watch(action);
+    const actions = elsewhereActions("c1")!;
+    await expect(actions.saveDraft("draft", [])).resolves.toBe(true);
+    await actions.stop();
+    expect(actions.compact()).toBe(true);
+    actions.approve(4, "deny");
+    actions.answer(5, { kind: "skipped" });
+    await Promise.resolve();
+    expect(action.mock.calls.map(([, sent]) => sent)).toEqual([
+      { name: "onSaveDraft", args: ["draft", []] },
+      { name: "onStop", args: [] },
+      { name: "onCompactContext", args: [] },
+      { name: "onApproval", args: [4, "deny"] },
+      { name: "onQuestionReply", args: [5, { kind: "skipped" }] },
+    ]);
+  });
+
+  it("does not throw when Stop cannot reach the owner", async () => {
+    await watch(vi.fn(async () => Promise.reject(new Error("closing"))));
+    await expect(Promise.resolve(elsewhereActions("c1")!.stop())).resolves.toBeUndefined();
+  });
+});
+
+describe("the owner's side of a send", () => {
+  it("takes onSend as an action another window may ask for", () => {
+    expect(isRelayedAction({ name: "onSend", args: ["hello", []] })).toBe(true);
+  });
+});
+
+describe("sentFromOutside", () => {
+  it("takes a plain message with its options", () => {
+    const options = { appRequestId: "r1", followsUp: true };
+    expect(sentFromOutside("hello", [], options)).toEqual({ text: "hello", attachments: [], options });
+    // Nothing crosses windows as undefined: it arrives as null.
+    expect(sentFromOutside("hello", [], null)).toEqual({ text: "hello", attachments: [], options: {} });
+  });
+
+  it("takes nothing that is not a message", () => {
+    expect(sentFromOutside(undefined, [], {})).toBeUndefined();
+    expect(sentFromOutside("hello", "file", {})).toBeUndefined();
+    expect(sentFromOutside("hello", [], "options")).toBeUndefined();
+    expect(sentFromOutside("hello", [], [])).toBeUndefined();
+  });
+
+  it.each(["resendEdited", "managed", "continuation", "awaited", "resumeFromLimit"])(
+    "refuses %s, which only the window running the chat may set",
+    (key) => {
+      expect(sentFromOutside("hello", [], { [key]: true })).toBeUndefined();
+    },
+  );
+
+  it("refuses a Mono bubble, a Mono report and an Operator retry from another window", () => {
+    expect(sentFromOutside("hello", [], { monoBubble: { id: "m1" } })).toBeUndefined();
+    expect(sentFromOutside("hello", [], { monoSessionCompletion: {} })).toBeUndefined();
+    expect(sentFromOutside("hello", [], { orchestrationRetry: {} })).toBeUndefined();
+  });
+});
+
+describe("tookRequest", () => {
+  const chat = {
+    id: "c1",
+    blocks: [{ appRequestId: "sent" }],
+    queuedMessages: [{ id: "queued" }],
+  } as never;
+
+  it("knows a request the chat sent or queued already", () => {
+    expect(tookRequest(chat, "sent")).toBe(true);
+    expect(tookRequest(chat, "queued")).toBe(true);
+    expect(tookRequest(chat, "new")).toBe(false);
+    expect(tookRequest(chat, undefined)).toBe(false);
+  });
+});
+
+describe("acceptance", () => {
+  it("keeps the owner's promise and makes a pane's answer yes or no", async () => {
+    const later = Promise.resolve(true);
+    expect(acceptance(later)).toBe(later);
+    expect(acceptance(true)).toBe(true);
+    expect(acceptance(undefined)).toBe(false);
+  });
+});
+
+describe("chatWrite", () => {
+  it("runs the write here when this window runs the chat", async () => {
+    const action = vi.fn(async () => true);
+    setChatOwnerBackend(owned(action));
+    const here = vi.fn(() => "done");
+    await expect(chatWrite("c1", "onModelChange", ["codex", "gpt"], here)).resolves.toBe("done");
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("passes the write to the owner when this window only watches the chat", async () => {
+    const action = vi.fn(async () => null as unknown);
+    await watch(action);
+    const here = vi.fn();
+    await chatWrite("c1", "onModelChange", ["codex", "gpt"], here);
+    expect(here).not.toHaveBeenCalled();
+    expect(action).toHaveBeenCalledWith("c1", { name: "onModelChange", args: ["codex", "gpt"] });
+  });
+
+  it("fails with the owner's words when the owner refuses", async () => {
+    await watch(vi.fn(async () => Promise.reject(new Error("That window no longer has this chat."))));
+    await expect(chatWrite("c1", "onStop", [], vi.fn())).rejects.toThrow(
+      "That window no longer has this chat.",
+    );
+  });
+});
+
+describe("chatAsRun", () => {
+  const mine = { id: "c1", title: "mine", blocks: [] } as never;
+
+  it("is this window's own chat when it runs it", async () => {
+    expect(await chatAsRun("c1", mine)).toBe(mine);
+  });
+
+  it("is the copy the owner sent when another window runs it", async () => {
+    await watch(undefined, { id: "c1", title: "theirs", busy: true, blocks: [] });
+    expect(await chatAsRun("c1", mine)).toEqual(
+      expect.objectContaining({ title: "theirs", busy: true }),
+    );
+  });
+
+  it("is nothing when the owner has sent no copy in time", async () => {
+    await watch();
+    expect(await chatAsRun("c1", mine, 60)).toBeUndefined();
+  });
+});

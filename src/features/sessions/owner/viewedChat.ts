@@ -183,9 +183,11 @@ export type RelayedHandler = (typeof RELAYED_HANDLERS)[number];
  * What the app itself writes into a chat from outside its pane: a worker's
  * handback card, a Mono's "session finished" report. In a window that does
  * not run the chat the write would be refused or left in a copy nobody
- * sends, so the window that runs it is asked to make it.
+ * sends, so the window that runs it is asked to make it. `onSend` is a
+ * message from outside the pane (the phone, the CLI, an automation): unlike
+ * the pane's `onSubmit` it answers only once the message was taken or not.
  */
-export const BACKGROUND_WRITES = ["onHandback", "onMonoReport"] as const;
+export const BACKGROUND_WRITES = ["onHandback", "onMonoReport", "onSend"] as const;
 
 export type BackgroundWrite = (typeof BACKGROUND_WRITES)[number];
 

@@ -6,7 +6,6 @@ import {
   compactHarnessContext,
   type HarnessEvent,
 } from "../../../integrations/harness";
-import { remoteSessionActions } from "../../connections/model/remoteSessionActions";
 import { forgetHtmlPreviewRules } from "../../files/model/htmlPreviewRules";
 import { isMonoSession } from "../../monos/model/mono";
 import { isPastMonoChat } from "../../monos/model/monoPastChats";
@@ -19,6 +18,7 @@ import {
 import { isAddedHarness } from "../model/addedAgents";
 import { operatorEnabledInThread } from "../model/operatorCommand";
 import { harnessTitle, sessionWorkCwd, type Block, type Session } from "../model/session";
+import { elsewhereActions } from "../owner/chatWrite";
 import { runsElsewhere } from "./chatTurns";
 import type { PortTurnResult, SessionRuntime, TurnSink } from "./runtimeTypes";
 
@@ -148,7 +148,7 @@ export function useCompaction(args: UseCompactionArgs) {
         (session) => session.id === sessionId,
       );
       if (current && runsElsewhere(current))
-        return remoteSessionActions(sessionId)?.compact() ?? false;
+        return elsewhereActions(sessionId)?.compact() ?? false;
       if (!current || current.busy || current.worktreeRemoved) return false;
       if (!canCompactHarnessContext(current.harness)) {
         // No turn failed, so this notice must not pause an existing queue.

@@ -28,8 +28,10 @@ import type { HandbackMeta } from "../model/sessionHandback";
 import type { SessionStateStore } from "../model/sessionStateStore";
 import { armedChatGone } from "../model/usageLimitResume";
 import { disposeRuntime, subscribeRuntimeWork, workingRuntimeIds } from "../runtime/appRuntimes";
+import type { Submit } from "../runtime/chatTurns";
 import { adoptChat, chatWasSaved, unsentChatTypedIn } from "./adoption";
 import { adoptsChat, heldChatsChanged } from "./chatOwnership";
+import { sentFromOutside, tookRequest } from "./chatWrite";
 import { useChatOwnership, type ChatOwnershipHost } from "./useChatOwnership";
 
 type UseAppChatOwnershipArgs<PaneProps extends ChatOwnershipHost["handlers"]> = {
@@ -38,6 +40,7 @@ type UseAppChatOwnershipArgs<PaneProps extends ChatOwnershipHost["handlers"]> = 
   sessionsRef: RefObject<Session[]>;
   setSessions: Dispatch<SetStateAction<Session[]>>;
   sessionPaneProps: PaneProps;
+  submitUserMessage: Submit;
   deliverHandback: (
     leadId: string,
     workerCwd: string,
@@ -83,6 +86,7 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
     sessionsRef,
     setSessions,
     sessionPaneProps,
+    submitUserMessage,
     deliverHandback,
     queueMonoSessionCompletionRef,
     windowClosing,
@@ -130,6 +134,20 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
           return false;
         void queueMonoSessionCompletionRef.current(monoId, message as QueuedMessage);
         return true;
+      },
+      // A message from outside the pane in another window: the phone, the
+      // CLI. It answers once the message was taken, so the sender is told the
+      // truth, and a request this chat already took is not sent twice.
+      onSend: async (chatId: string, text: unknown, attachments: unknown, options: unknown) => {
+        const asked = sentFromOutside(text, attachments, options);
+        if (!asked) return false;
+        const chat = sessionsRef.current.find((session) => session.id === chatId);
+        if (chat && tookRequest(chat, asked.options.appRequestId)) return true;
+        try {
+          return (await submitUserMessage(chatId, asked.text, asked.attachments, asked.options)) === true;
+        } catch {
+          return false;
+        }
       },
     },
     closing: () => isQuitSaving() || windowClosing.current,

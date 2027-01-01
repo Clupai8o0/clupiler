@@ -52,6 +52,7 @@ function renderHost(sessions: Session[] = []) {
     tabsRef: { current: [] },
     inFlightSyncKey: { current: "closed" },
     ensureOpenSessionRef: { current: vi.fn(async () => null) },
+    submitUserMessage: vi.fn(() => true),
     invalidateLoadedSession: vi.fn(),
     loadStoredSession: vi.fn(async () => null),
     deletedElsewhere: { current: new Set<string>() },
@@ -151,5 +152,29 @@ describe("useAppChatOwnership", () => {
     await host.adopt(chat.id);
     expect(args.onRemoveHistorySession).toHaveBeenCalledWith(chat.id, "delete", true, "cli");
     expect(args.deletedElsewhere.current.has(chat.id)).toBe(false);
+  });
+
+  it("takes a message another window passed on and answers whether it was taken", async () => {
+    const chat = newSession("cursor", "/repo");
+    chat.blocks.push({ id: "u", role: "user", text: "hi", appRequestId: "old" });
+    const { args, host } = renderHost([chat]);
+    const send = (host.handlers as unknown as Record<string, (...sent: unknown[]) => Promise<boolean>>).onSend;
+    const options = { appRequestId: "r1", followsUp: true };
+    args.submitUserMessage.mockReturnValueOnce(Promise.resolve(true) as never);
+    await expect(send(chat.id, "hello", [], options)).resolves.toBe(true);
+    expect(args.submitUserMessage).toHaveBeenCalledWith(chat.id, "hello", [], options);
+
+    args.submitUserMessage.mockReturnValueOnce(false);
+    await expect(send(chat.id, "again", [], null)).resolves.toBe(false);
+    args.submitUserMessage.mockReturnValueOnce(Promise.reject(new Error("no project")) as never);
+    await expect(send(chat.id, "again", [], null)).resolves.toBe(false);
+    expect(args.submitUserMessage).toHaveBeenCalledTimes(3);
+
+    // The chat took this request already: yes, and nothing is sent twice.
+    await expect(send(chat.id, "hi", [], { appRequestId: "old" })).resolves.toBe(true);
+    // Only this window may rewind its chat or send its own turns' messages.
+    await expect(send(chat.id, "edited", [], { resendEdited: true })).resolves.toBe(false);
+    await expect(send(chat.id, 7, [], null)).resolves.toBe(false);
+    expect(args.submitUserMessage).toHaveBeenCalledTimes(3);
   });
 });

@@ -6,10 +6,10 @@ import {
   type ApprovalDecision,
   type UserQuestionReply,
 } from "../../../integrations/harness";
-import { remoteSessionActions } from "../../connections/model/remoteSessionActions";
 import { isMonoSession } from "../../monos/model/mono";
 import { takeRelayedApproval } from "../../monos/model/monoHabits";
 import type { Session } from "../model/session";
+import { elsewhereActions } from "../owner/chatWrite";
 import { chatRuntime, runsElsewhere } from "../runtime/chatTurns";
 
 type UseChatAnswersArgs = {
@@ -57,7 +57,7 @@ export function useChatAnswers(args: UseChatAnswersArgs) {
         }
       }
       if (runsElsewhere(session)) {
-        remoteSessionActions(sessionId)?.approve(requestId, decision);
+        elsewhereActions(sessionId)?.approve(requestId, decision);
         return;
       }
       // The runtime passes the answer on once, and only for its live turn.
@@ -76,7 +76,7 @@ export function useChatAnswers(args: UseChatAnswersArgs) {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session || session.worktreeRemoved) return;
       if (runsElsewhere(session)) {
-        remoteSessionActions(sessionId)?.answer(requestId, reply);
+        elsewhereActions(sessionId)?.answer(requestId, reply);
         return;
       }
       const runtime = chatRuntime(sessionId, session);

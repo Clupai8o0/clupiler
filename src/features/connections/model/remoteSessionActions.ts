@@ -1,11 +1,16 @@
 import type { Attachment, ComposerTurnOptions, PlanBuildTarget } from "../../sessions/model/session";
 import type { ApprovalDecision, UserQuestionReply } from "../../../integrations/harness";
+import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptance";
 
-type RemoteActions = {
+/**
+ * A chat something else runs, acted on from this window. A yes or no that
+ * comes as a promise is the answer of whoever runs the chat.
+ */
+export type RemoteActions = {
   buildPlan: (blockId: string, target?: PlanBuildTarget) => void;
-  submit: (text: string, attachments: Attachment[], options?: ComposerTurnOptions) => boolean | void;
-  saveDraft: (text: string, attachments: Attachment[]) => boolean | void;
-  stop: () => void;
+  submit: (text: string, attachments: Attachment[], options?: ComposerTurnOptions) => SubmissionAcceptance | void;
+  saveDraft: (text: string, attachments: Attachment[]) => SubmissionAcceptance | void;
+  stop: () => void | Promise<void>;
   compact: () => boolean;
   approve: (requestId: number, decision: ApprovalDecision) => void;
   answer: (requestId: number, reply: UserQuestionReply) => void;
