@@ -13,6 +13,7 @@ import {
   flushChatState,
   forgetDraft,
   forgetRuntime,
+  hasSavedChatState,
   refreshSavedChatState,
   resetSavedChatState,
   saveDraft,
@@ -282,6 +283,15 @@ describe("what is saved beside a chat this window let go", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("knows whether anything is saved beside a chat", async () => {
+    setChatStateBackend(memoryChatBackend());
+    expect(hasSavedChatState("c1")).toBe(false);
+    saveDraft("c1", { text: "typed", attachments: [] });
+    expect(hasSavedChatState("c1")).toBe(true);
+    dropUnsavedChatState("c1");
+    expect(hasSavedChatState("c1")).toBe(false);
   });
 
   it("drops what it holds of a chat another window ran since", async () => {

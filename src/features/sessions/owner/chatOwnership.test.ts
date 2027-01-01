@@ -207,6 +207,25 @@ describe("a chat another window ran in between", () => {
     expect(takeMovedChat("a")).toBe(false);
   });
 
+  it("does not read a chat again that it took over after watching it", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    core.backend.claim.mockResolvedValueOnce([{ chatId: "a", owner: "other", mine: false }]);
+    syncOpenChats(["a"]);
+    await settle();
+    // Closed and shown again while another window's, then taken over.
+    syncOpenChats([]);
+    core.backend.claim.mockResolvedValueOnce([{ chatId: "a", owner: "other", mine: false }]);
+    syncOpenChats(["a"]);
+    await settle();
+    core.backend.claim.mockResolvedValue([{ chatId: "a", owner: "me", mine: true }]);
+    core.emit("chat_owner_changed", { chatId: "a", owner: null });
+    await vi.waitFor(() => expect(adoptsChat("a")).toBe(true));
+    finishAdoption("a");
+    // What it holds from here on is its own: a later open drops nothing.
+    expect(takeMovedChat("a")).toBe(false);
+  });
+
   it("forgets it when the chat is closed here: what is kept then is new", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);

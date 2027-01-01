@@ -866,6 +866,7 @@ import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
 import {
   dropUnsavedChatState,
   flushChatState,
+  hasSavedChatState,
   refreshSavedChatState,
 } from "../features/sessions/data/chatStateStore";
 import { adoptChat, chatWasSaved, movedChatUnread } from "../features/sessions/owner/adoption";
@@ -14639,6 +14640,9 @@ options?.monoBubble;
           const s = sessionsRef.current.find((item) => item.id === sessionId);
           return (
             !!s &&
+            // Another window runs it: what is here is a shell that looks
+            // idle, and a continuation from it would work beside that agent.
+            !viewsChat(s.id) &&
             !isMonoSession(s.id) &&
             !s.ephemeral &&
             !s.inboxAsk &&
@@ -14649,7 +14653,7 @@ options?.monoBubble;
         },
         continueTo: (sessionId, harness, model, whenBusy) => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
-          if (!s || !continueAllowed(s, harness)) return;
+          if (!s || viewsChat(sessionId) || !continueAllowed(s, harness)) return;
           // Without a runtime a Stop pauses the queue too: remember whether
           // the user's queue was paused before it.
           const queuePaused = chatRuntime(sessionId, s)
@@ -18690,6 +18694,10 @@ options?.monoBubble;
           // with nothing sent yet was never saved: no saved chat does not
           // mean its owner deleted it. What was typed in it stays.
           if (isMonoSession(id) || !everSaved(id)) return false;
+          // Its owner removed its only block, a saved draft, and the chat
+          // went on: a delete takes what is saved beside the chat with it,
+          // and the read just made found some.
+          if (hasSavedChatState(id)) return false;
           return armedChatGone(() => peekSession(id));
         },
         blank: (id) => {

@@ -713,6 +713,7 @@ export function finishAdoption(chatId: string): void {
   if (!adopting.delete(chatId)) return;
   // Taking a chat over reads the saved copy already.
   movedHere.delete(chatId);
+  movedUnread.delete(chatId);
   const before = new Set(viewed.keys());
   viewed.delete(chatId);
   viewedStates.delete(chatId);

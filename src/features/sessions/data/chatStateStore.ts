@@ -738,6 +738,14 @@ export function dropUnsavedChatState(key: string): void {
   draftMemory.delete(key);
 }
 
+/**
+ * Whether a queue or typed text is held for the chat as its own, whoever
+ * runs it. Right after `refreshSavedChatState` this is what is saved.
+ */
+export function hasSavedChatState(key: string): boolean {
+  return runtimeMemory.has(key) || draftMemory.has(key);
+}
+
 export function moveDraft(from: string, to: string): void {
   changed(draftTable, from);
   changed(draftTable, to);
