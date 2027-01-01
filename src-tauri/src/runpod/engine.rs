@@ -1678,17 +1678,18 @@ impl<W: World> Engine<W> {
             late = now - began > LOAD_TIMEOUT;
         }
         let linked = self.connect(run, &view);
-        let up = matches!(linked, Ok(true));
-        if up && self.world.healthy() {
+        if matches!(linked, Ok(true)) && self.world.healthy() {
             return self.loaded(run, now);
         }
-        if !late {
+        if late {
+            // After a restart or sleep the link may be down or dead, and the model fine behind it.
+            self.world.close_link();
+            if now - *self.overdue.get_or_insert(now) > LINK_GRACE {
+                let why = "The model did not load within 45 minutes";
+                return self.fail_with_log(run, &view.id, why);
+            }
+        } else {
             self.overdue = None;
-        }
-        // After a restart the link may need a few tries, and the model may be fine behind it.
-        if late && (up || now - *self.overdue.get_or_insert(now) > LINK_GRACE) {
-            let why = "The model did not load within 45 minutes";
-            return self.fail_with_log(run, &view.id, why);
         }
         linked.map(|_| ())
     }

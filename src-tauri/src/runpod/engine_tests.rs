@@ -660,8 +660,12 @@ fn a_restart_after_the_load_time_asks_the_model_before_giving_up() {
         stage.step();
         assert_eq!(stage.run().phase, Phase::Loading);
         stage.fake.pass(8);
+        // Then a link that looks alive and carries nothing.
+        stage.fake.play().exec_down = false;
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+        assert!(!stage.fake.play().linked);
         if answers {
-            stage.fake.play().exec_down = false;
             stage.fake.play().healthy = true;
             stage.step();
             assert_eq!(stage.run().phase, Phase::Ready);
