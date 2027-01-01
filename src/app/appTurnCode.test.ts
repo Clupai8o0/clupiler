@@ -51,10 +51,10 @@ const PIECES: Record<string, { defined: string[]; imported?: string[] }> = {
 };
 
 // Pieces whose code has left App.tsx.
-const LANDED = ["helpers"];
+const LANDED = ["helpers", "opening"];
 
 // App.tsx only loses code: lower this with every piece, never raise it.
-const MAX_LINES = 20_590;
+const MAX_LINES = 20_266;
 
 function defines(name: string): boolean {
   return new RegExp(
@@ -74,6 +74,6 @@ describe("App.tsx holds no turn code", () => {
   });
 
   it("does not grow", () => {
-    expect(source.split("\n").length).toBeLessThanOrEqual(MAX_LINES);
+    expect(source.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(MAX_LINES);
   });
 });
