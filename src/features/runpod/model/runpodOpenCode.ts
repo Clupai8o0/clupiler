@@ -1,7 +1,4 @@
-import {
-  sameEndpoint,
-  type OwnEndpoint,
-} from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
+import type { OwnEndpoint } from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
 import { OpenCodeProviders } from "../../../integrations/harness/providers/opencode/opencodeProviders";
 import {
   dropModels,
@@ -9,8 +6,8 @@ import {
 } from "../../providers/model/modelProviders";
 import { runpodEndpoint } from "./runpodApi";
 
-const ENDPOINT_ID = "runpod";
-const LOCAL_PREFIX = "http://127.0.0.1:";
+/** Not plain "runpod": that could be a server the user added themselves. */
+const ENDPOINT_ID = "clupiler-runpod";
 
 export type RunpodEndpointInfo = {
   url: string;
@@ -30,13 +27,22 @@ export type RunpodOpenCodeDeps = {
   open: () => Promise<RunpodOpenCodeApi>;
   showNewModels: () => Promise<void>;
   dropModels: (id: string) => Promise<void>;
+  /** The run whose model and key are in OpenCode now. Kept over restarts, so a crash still cleans up. */
+  added: { get: () => string | null; set: (runId: string | null) => void };
 };
+
+const ADDED_KEY = "monocode.runpod.opencode";
 
 export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
   endpoint: runpodEndpoint,
   open: () => OpenCodeProviders.open(),
   showNewModels,
   dropModels,
+  added: {
+    get: () => localStorage.getItem(ADDED_KEY),
+    set: (runId) =>
+      runId === null ? localStorage.removeItem(ADDED_KEY) : localStorage.setItem(ADDED_KEY, runId),
+  },
 };
 
 function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
@@ -58,31 +64,43 @@ function problemText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** `readyRun` is the run whose model answers now, or null when none does. */
 async function sync(
+  readyRun: string | null,
   deps: RunpodOpenCodeDeps,
 ): Promise<{ problem: string } | undefined> {
   try {
-    const info = await deps.endpoint();
-    const api = await deps.open();
-    try {
-      if (info && !info.mine) {
+    const added = deps.added.get();
+    // The common case, so an ordinary app start never launches OpenCode for this.
+    if (readyRun === added) {
+      return;
+    }
+    if (readyRun) {
+      const info = await deps.endpoint();
+      if (!info?.mine) {
         return;
       }
-      const current = await api.endpoints();
-      const existing = current.find((endpoint) => endpoint.id === ENDPOINT_ID);
-      if (info) {
-        const wanted = wantedEndpoint(info);
-        if (!existing || !sameEndpoint(wanted, existing)) {
-          await api.saveEndpoint(wanted, info.key, existing);
-          await deps.showNewModels();
-        }
-      } else if (existing?.url.startsWith(LOCAL_PREFIX)) {
-        await api.removeEndpoint(ENDPOINT_ID);
-        await deps.dropModels(ENDPOINT_ID);
+      const api = await deps.open();
+      try {
+        deps.added.set(`adding:${readyRun}`);
+        const before = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
+        // Every run has a new key, so this is saved even when the address is the same.
+        await api.saveEndpoint(wantedEndpoint(info), info.key, before);
+        deps.added.set(readyRun);
+      } finally {
+        await api.close();
       }
+      await deps.showNewModels();
+      return;
+    }
+    const api = await deps.open();
+    try {
+      await api.removeEndpoint(ENDPOINT_ID);
+      deps.added.set(null);
     } finally {
       await api.close();
     }
+    await deps.dropModels(ENDPOINT_ID);
   } catch (cause) {
     return { problem: problemText(cause) };
   }
@@ -92,12 +110,10 @@ async function sync(
 let queue: Promise<unknown> = Promise.resolve();
 
 export function syncRunpodModel(
-  deps: RunpodOpenCodeDeps,
+  readyRun: string | null,
+  deps: RunpodOpenCodeDeps = appRunpodOpenCodeDeps,
 ): Promise<{ problem: string } | undefined> {
-  const result = queue.then(() => sync(deps));
-  queue = result.then(
-    () => undefined,
-    () => undefined,
-  );
+  const result = queue.then(() => sync(readyRun, deps));
+  queue = result;
   return result;
 }
