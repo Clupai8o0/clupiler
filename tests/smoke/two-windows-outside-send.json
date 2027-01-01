@@ -103,7 +103,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "peer-one; model=",
+      "text": "Previous user: [[fake:reply]] peer-one",
       "timeout": 20000
     },
     {
@@ -113,7 +113,7 @@
     {
       "do": "expectNot",
       "in": "[data-transcript-content]",
-      "text": "once-mark; model=",
+      "text": "Previous user: [[fake:recall]]once-mark",
       "timeout": 500
     },
     {
@@ -173,7 +173,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "peer-three; model=",
+      "text": "Previous user: [[fake:reply]] peer-three",
       "timeout": 30000
     },
     {
@@ -183,7 +183,7 @@
     {
       "do": "expectNot",
       "in": "[data-transcript-content]",
-      "text": "twice-mark; model=",
+      "text": "Previous user: [[fake:recall]]twice-mark",
       "timeout": 500
     },
     {
