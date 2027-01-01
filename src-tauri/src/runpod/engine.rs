@@ -182,10 +182,8 @@ fn end_of(run: &Run) -> i64 {
 }
 
 /// When the pod says loading began, so time the app was away still counts towards its longest load.
-fn load_began(status: &serde_json::Value, earliest: i64, latest: i64) -> i64 {
-    status["at"]
-        .as_i64()
-        .map_or(latest, |at| at.max(earliest).min(latest))
+fn load_began(status: &serde_json::Value, earliest: i64, now: i64) -> Option<i64> {
+    Some(status["at"].as_i64()?.max(earliest).min(now))
 }
 
 fn gone(status: &str) -> bool {
@@ -1659,7 +1657,7 @@ impl<W: World> Engine<W> {
                 return self.download_progress(run, &view.id, &status);
             }
             self.download = None;
-            let began = load_began(&status, run.since, now);
+            let began = load_began(&status, run.since, now).unwrap_or(now);
             self.edit(&run.id, |run| {
                 run.since = began;
                 run.progress = None;
@@ -1667,11 +1665,13 @@ impl<W: World> Engine<W> {
         } else {
             let open = run.pods.iter().filter(|pod| pod.ended_at.is_none());
             let asked = open.map(|pod| pod.asked_at).max().unwrap_or(run.since);
-            let began = load_began(&status, asked.min(run.since), run.since);
-            if began < run.since {
+            // Later than we thought when a download was missed, earlier when loading was.
+            let began = load_began(&status, asked, now).unwrap_or(run.since);
+            if began != run.since {
                 self.edit(&run.id, |run| run.since = began)?;
             }
-            if now - began > LOAD_TIMEOUT {
+            let late = now - began > LOAD_TIMEOUT;
+            if late && !(self.world.link_alive() && self.world.healthy()) {
                 let why = "The model did not load within 45 minutes";
                 return self.fail_with_log(run, &view.id, why);
             }

@@ -628,10 +628,19 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
         assert_eq!(stage.run().since, began);
         assert_eq!(stage.run().progress, None);
     }
+    // The link came up while the download's status was missed, and the Mac slept until loading.
+    let mut stage = Stage::new(temporary_run());
+    stage.until(Phase::Loading);
+    stage.fake.pass(4 * 60);
+    let began = stage.fake.now();
+    stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
+    stage.fake.pass(60);
+    stage.step();
+    assert_eq!(stage.run().since, began);
     // A pod whose clock is off can't stretch or cut the time.
     for (at, since) in [(50, 100), (150, 150), (900, 200)] {
         let status = serde_json::json!({"state":"loading","at":at});
-        assert_eq!(load_began(&status, 100, 200), since);
+        assert_eq!(load_began(&status, 100, 200), Some(since));
     }
 }
 
