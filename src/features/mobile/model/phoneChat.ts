@@ -1,11 +1,10 @@
 import type { Attachment, Session } from "../../sessions/model/session";
 import { viewedChatState, viewsChat } from "../../sessions/owner/chatOwnership";
-import { chatAsRun } from "../../sessions/owner/chatWrite";
-import { relayToOwner } from "../../sessions/owner/viewedChat";
+import { chatAsRun, NO_OWNER_COPY } from "../../sessions/owner/chatWrite";
+import { answersLate, relayToOwner } from "../../sessions/owner/viewedChat";
 import type { SubmitOptions } from "../../sessions/runtime/chatTurns";
 
-export const NO_OWNER_COPY =
-  "This session runs in another window that has not answered yet. Try again in a moment.";
+export { NO_OWNER_COPY };
 
 /** Background lists and the final check before an archive cannot wait on
  * one chat. Leave it out or refuse if its first copy is still on the way. */
@@ -25,8 +24,13 @@ export async function phoneChat(id: string, mine: Session | undefined): Promise<
   return chat;
 }
 
+export const LATE_ANSWER =
+  "The Mac has not confirmed this message yet. It may still go through: check the chat before sending it again.";
+
 /** An open pane accepts as soon as it passes a message on. The phone clears
- * its draft on success, so it needs the owner's receipt even with a pane. */
+ * its draft on success, so it needs the owner's receipt even with a pane.
+ * An owner that took the message and answers late has not refused it: that
+ * fails in its own words, since "try again" would send the message twice. */
 export function sendPhoneMessageToOwner(
   id: string,
   text: string,
@@ -36,6 +40,11 @@ export function sendPhoneMessageToOwner(
 ) {
   return relayToOwner(id, "onSend", [text, attachments, options], expectedPaths).then(
     (answer) => answer === true,
-    () => false,
+    (error: unknown) => {
+      if (answersLate(error)) {
+        throw new Error(LATE_ANSWER);
+      }
+      return false;
+    },
   );
 }

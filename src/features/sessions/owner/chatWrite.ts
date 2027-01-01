@@ -7,7 +7,14 @@ import type { Attachment, Session } from "../model/session";
 import type { SubmitOptions } from "../runtime/chatTurns";
 import { BUSY_PHASES, type RuntimeSnapshot } from "../runtime/runtimeTypes";
 import { viewedChatState, viewsChat } from "./chatOwnership";
-import { ownersCopy, relayToOwner, type BackgroundWrite, type RelayedHandler } from "./viewedChat";
+import {
+  answersLate,
+  ownersCopy,
+  relayToOwner,
+  reportLateProblem,
+  type BackgroundWrite,
+  type RelayedHandler,
+} from "./viewedChat";
 
 /**
  * Writers from outside a chat's pane: the phone, the CLI, automations, the
@@ -16,6 +23,11 @@ import { ownersCopy, relayToOwner, type BackgroundWrite, type RelayedHandler } f
  * These three send the write to the window that runs the chat and read the
  * copy that window sent.
  */
+
+/** Said when nothing is known of a chat another window runs: its copy has
+ * not come, and this window's own says nothing true about it. */
+export const NO_OWNER_COPY =
+  "This session runs in another window that has not answered yet. Try again in a moment.";
 
 // A function cannot cross to another window, and dropping it would leave its
 // caller waiting for an outcome that never comes.
@@ -61,7 +73,26 @@ function ownerActions(chatId: string, draftProject?: string): RemoteActions {
       return true;
     },
     approve: (requestId, decision) => void quietly(ask("onApproval", [requestId, decision])),
-    answer: (requestId, reply) => void quietly(ask("onQuestionReply", [requestId, reply])),
+    // Nobody waits on an answer, so words typed as one are shown when the
+    // owner does not take them. A picked option is one click to pick again.
+    answer: (requestId, reply) => {
+      const typed = reply.kind === "answered" ? Object.values(reply.custom ?? {}).filter((text) => text.trim()) : [];
+      const words = typed.map((text) => `“${text}”`).join(", ");
+      void ask("onQuestionReply", [requestId, reply]).then(
+        (taken) => {
+          if (taken === false && words) {
+            reportLateProblem(`The other window did not take this answer: ${words}.`);
+          }
+        },
+        (error: unknown) => {
+          if (words) {
+            reportLateProblem(answersLate(error)
+              ? `The other window has not answered yet. This answer may still go through: ${words}.`
+              : `The other window did not take this answer: ${words}. ${error instanceof Error ? error.message : String(error)}`);
+          }
+        },
+      );
+    },
   };
 }
 
@@ -82,6 +113,20 @@ const OWNERS_OWN: (keyof SubmitOptions)[] = [
   "onResendRejected",
 ];
 
+function isAttachment(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const file = value as Record<string, unknown>;
+  return (
+    typeof file.id === "string" &&
+    typeof file.name === "string" &&
+    typeof file.mimeType === "string" &&
+    (file.kind === "image" || file.kind === "audio" || file.kind === "file") &&
+    typeof file.size === "number"
+  );
+}
+
 /**
  * The owner's check of a message another window passed on: its parts as
  * sent, or nothing when it is not a message this window may take.
@@ -91,7 +136,7 @@ export function sentFromOutside(
   attachments: unknown,
   options: unknown,
 ): { text: string; attachments: Attachment[]; options: SubmitOptions } | undefined {
-  if (typeof text !== "string" || !Array.isArray(attachments)) return undefined;
+  if (typeof text !== "string" || !Array.isArray(attachments) || !attachments.every(isAttachment)) return undefined;
   if (options !== undefined && options !== null && (typeof options !== "object" || Array.isArray(options))) {
     return undefined;
   }

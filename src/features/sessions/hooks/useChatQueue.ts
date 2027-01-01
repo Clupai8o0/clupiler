@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { isLiveHarness } from "../../../integrations/harness";
-import { NO_OWNER_COPY, sendPhoneMessageToOwner } from "../../mobile/model/phoneChat";
+import { LATE_ANSWER, NO_OWNER_COPY, sendPhoneMessageToOwner } from "../../mobile/model/phoneChat";
 import { isMonoSession } from "../../monos/model/mono";
 import { windowQueueError } from "../../phoneHub/model/phoneHub";
 import type { QueueCommand } from "../../phoneHub/model/publisher";
@@ -213,9 +213,14 @@ export function useChatQueue(args: UseChatQueueArgs) {
         // it instead: the phone clears its draft on this answer.
         const followUpBehavior = !watching && queueRuntime(open.id) ? undefined : "queue" as const;
         const options = { appRequestId: id, followsUp: true, intent, followUpBehavior };
+        // Only a late answer from the owner fails here: the phone keeps its
+        // words and is told to look before it sends them again.
         const taken = watching
-          ? await sendPhoneMessageToOwner(open.id, text, attachments, options, target)
+          ? await sendPhoneMessageToOwner(open.id, text, attachments, options, target).catch(() => LATE_ANSWER)
           : await submitUserMessage(open.id, text, attachments, options);
+        if (taken === LATE_ANSWER) {
+          return { accepted: false, error: LATE_ANSWER };
+        }
         return taken
           ? { accepted: true }
           : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };

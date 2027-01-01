@@ -64,6 +64,15 @@ export function showsOwnersCopy(viewed: boolean, cwd: string): boolean {
 
 export const EDIT_IN_OWNER = "The last message is edited in the window that runs this chat.";
 
+/** Part of what a window is told when the owner took its request and had
+ * not answered within the wait (see `chat_owner.rs`): not a refusal, so not a
+ * reason to send again. */
+const STILL_WORKING = "still working";
+
+export function answersLate(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error)).includes(STILL_WORKING);
+}
+
 const lateListeners = new Set<(problem: string) => void>();
 
 /**

@@ -871,8 +871,11 @@ pub async fn mono_chat_action(
         (id, owner)
     };
     let _ = app.emit_to(EventTarget::webview_window(&owner), REQUEST, ());
+    // Longer than a window waits on the window that runs a chat
+    // (`chat_owner_action`, 30 s): a message passed on to that window is
+    // answered or given up there first, and the composer is told which.
     let result = tauri::async_runtime::spawn_blocking(move || {
-        receiver.recv_timeout(Duration::from_secs(30))
+        receiver.recv_timeout(Duration::from_secs(45))
     })
     .await
     .map_err(|e| e.to_string())?;

@@ -23,6 +23,7 @@ import {
   keepRefusal,
   keptRefusals,
   relayToOwner,
+  answersLate,
   reportLateProblem,
   subscribeRefusals,
   type RelayedHandler,
@@ -37,9 +38,6 @@ export function useViewsChat(chatId: string): boolean {
 }
 
 const noop = () => {};
-
-/** How the app words an answer that did not come in time (see `chat_owner.rs`). */
-const STILL_WORKING = "still working";
 
 const MOVING = "This chat is moving to this window. Try again in a moment.";
 
@@ -106,7 +104,7 @@ export function ViewedChat({
           // refused, so saying "not taken" would invite a second send. With
           // words in it the notice is kept like a refusal, so a second slow
           // message does not take the first one's words off the screen.
-          const slow = reason(error).includes(STILL_WORKING);
+          const slow = answersLate(error);
           say(
             slow
               ? `The other window has not answered yet. This may still go through${what ? `: ${what}` : "."}`

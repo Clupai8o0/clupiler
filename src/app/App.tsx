@@ -769,7 +769,7 @@ import {
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
-import { acceptance, chatAsRun, chatsAsRun, elsewhereActions } from "../features/sessions/owner/chatWrite";
+import { acceptance, chatAsRun, chatsAsRun, elsewhereActions, NO_OWNER_COPY } from "../features/sessions/owner/chatWrite";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -13390,9 +13390,7 @@ options?.monoBubble;
             start: async (launch, id, placement, notifyMonoId) => {
               checkSourceTurn();
               const rememberLaunch = () => {
-                const created =
-                  sessionsRef.current.find((session) => session.id === id) ??
-                  existing;
+                const created = (viewsChat(id) ? open : sessionsRef.current.find((session) => session.id === id)) ?? existing;
                 rememberSession({
                   sessionId: id,
                   cwd: created?.cwd ?? launch.cwd,
@@ -13404,6 +13402,7 @@ options?.monoBubble;
                 });
               };
               const open = await chatAsRun(id, sessionsRef.current.find((session) => session.id === id));
+              if (!open && viewsChat(id)) throw new Error(NO_OWNER_COPY);
               const stored = open ? null : await getSession(id);
               const existing = open ?? stored;
               const previous = existing?.blocks.find(

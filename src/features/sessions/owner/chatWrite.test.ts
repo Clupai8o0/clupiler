@@ -15,7 +15,7 @@ import {
   sentFromOutside,
   tookRequest,
 } from "./chatWrite";
-import { isRelayedAction } from "./viewedChat";
+import { isRelayedAction, subscribeLateProblems } from "./viewedChat";
 
 // Another window runs every chat claimed through this backend.
 function owned(
@@ -135,6 +135,35 @@ describe("elsewhereActions", () => {
     ]);
   });
 
+  it("shows words typed as an answer when the owner does not take them", async () => {
+    const said: string[] = [];
+    const stop = subscribeLateProblems((problem) => said.push(problem));
+    const action = vi.fn<ChatOwnerBackend["action"]>(async () => false);
+    await watch(action);
+    const typed = { kind: "answered" as const, answers: {}, custom: { q1: "my words" } };
+    try {
+      elsewhereActions("c1")!.answer(5, typed);
+      await vi.waitFor(() => expect(said).toHaveLength(1));
+      expect(said[0]).toContain("“my words”");
+      action.mockRejectedValueOnce(new Error("The other window is still working on this. It may still go through."));
+      elsewhereActions("c1")!.answer(5, typed);
+      await vi.waitFor(() => expect(said).toHaveLength(2));
+      expect(said[1]).toContain("may still go through: “my words”");
+      action.mockRejectedValueOnce(new Error("closing"));
+      elsewhereActions("c1")!.answer(5, typed);
+      await vi.waitFor(() => expect(said).toHaveLength(3));
+      expect(said[2]).toContain("“my words”. closing");
+      // A picked option is one click to pick again: nothing to keep.
+      elsewhereActions("c1")!.answer(5, { kind: "answered", answers: { q1: ["a"] } });
+      elsewhereActions("c1")!.answer(5, { kind: "skipped" });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(said).toHaveLength(3);
+    } finally {
+      stop();
+    }
+  });
+
   it("tells a caller that waits when Stop cannot reach the owner", async () => {
     await watch(vi.fn(async () => Promise.reject(new Error("closing"))));
     await expect(elsewhereActions("c1")!.stop()).rejects.toThrow("closing");
@@ -160,6 +189,17 @@ describe("sentFromOutside", () => {
     expect(sentFromOutside("hello", "file", {})).toBeUndefined();
     expect(sentFromOutside("hello", [], "options")).toBeUndefined();
     expect(sentFromOutside("hello", [], [])).toBeUndefined();
+  });
+
+  it("takes files only as the app makes them", () => {
+    const file = { id: "a1", name: "a.png", mimeType: "image/png", kind: "image", size: 3, data: "AAAA" };
+    expect(sentFromOutside("hello", [file], {})?.attachments).toEqual([file]);
+    expect(sentFromOutside("hello", [null], {})).toBeUndefined();
+    expect(sentFromOutside("hello", ["a.png"], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [[file]], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [{ ...file, kind: "folder" }], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [{ ...file, size: "3" }], {})).toBeUndefined();
+    expect(sentFromOutside("hello", [file, { name: "b.png" }], {})).toBeUndefined();
   });
 
   it.each(["resendEdited", "managed", "continuation", "awaited", "resumeFromLimit", "runtimeTurn", "projectLocationReady", "onSettled", "onResendRejected"])(

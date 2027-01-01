@@ -198,6 +198,24 @@ describe("useChatQueue", () => {
     expect(action).toHaveBeenLastCalledWith(chat.id, { name: "onDeleteQueuedMessage", args: ["new"], expectedPaths: paths });
   });
 
+  it("tells the phone to look before sending again when the owner answers late", async () => {
+    const chat = renderQueue();
+    const action = await watchChat(chat.id);
+    const message = { id: "new", text: "Hello", attachments: [] };
+    action.mockRejectedValueOnce(new Error("The other window is still working on this. It may still go through."));
+    const late = chat.dispatchWindowQueue(chat.session, { type: "send", message }, { cwd: chat.session.cwd });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(await late).toEqual({
+      accepted: false,
+      error: expect.stringContaining("check the chat before sending it again"),
+    });
+    // An owner that could not be reached did not take it: sending again is safe.
+    action.mockRejectedValueOnce(new Error("The window that runs this chat did not answer."));
+    const lost = chat.dispatchWindowQueue(chat.session, { type: "send", message }, { cwd: chat.session.cwd });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(await lost).toEqual({ accepted: false, error: expect.stringContaining("Try again") });
+  });
+
   it("does not relay a pending send after the phone hub shuts down", async () => {
     const chat = renderQueue();
     const action = await watchChat(chat.id);
