@@ -304,6 +304,24 @@ export function runtimeWorks(snapshot: RuntimeSnapshot): boolean {
   );
 }
 
+/** Work that goes on with nobody at the Mac. A queue whose next message is
+ * open for editing waits for the person, as a held one does. */
+export function runtimeWorksUnattended(snapshot: RuntimeSnapshot): boolean {
+  if (!runtimeWorks(snapshot)) return false;
+  if (snapshot.editingId === undefined) return true;
+  const next = snapshot.queue.find((message) => !snapshot.heldIds.includes(message.id));
+  return next?.id !== snapshot.editingId || runtimeWorks({ ...snapshot, queue: [] });
+}
+
+/** The chats in this window that keep going with nobody at the Mac. */
+export function unattendedRuntimeIds(): string[] {
+  const ids: string[] = [];
+  for (const [id, runtime] of runtimes) {
+    if (runtimeWorksUnattended(runtime.snapshot())) ids.push(id);
+  }
+  return ids;
+}
+
 /** The chats whose runtime still works in this window, open or not. */
 export function workingRuntimeIds(): string[] {
   const ids: string[] = [];
@@ -531,7 +549,10 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     const before = previous;
     previous = snapshot;
     hooks().changed(sessionId, snapshot, before);
-    if (!before || runtimeWorks(before) !== runtimeWorks(snapshot)) {
+    if (
+      !before || runtimeWorks(before) !== runtimeWorks(snapshot) ||
+      runtimeWorksUnattended(before) !== runtimeWorksUnattended(snapshot)
+    ) {
       workChanged();
     }
   });

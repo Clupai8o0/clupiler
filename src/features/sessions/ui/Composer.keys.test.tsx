@@ -312,6 +312,31 @@ it("stashes an undone key as its marker and asks again before it is sent", async
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
+it("stashes an undone key as its marker when it has lost its word boundary", async () => {
+  await render("main");
+  type("Bearer");
+  paste(key);
+  await click("Undo");
+  expect(field.value).toBe("Bearer" + key);
+  await act(async () => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  expect(box.textContent).toContain("Stashed: Bearer" + marker);
+  expect(box.textContent).not.toContain(key);
+  await click("Restore");
+  expect(field.value).toBe("Bearer" + marker);
+});
+
+it("keeps the text after an unfinished key block pasted in front of it", async () => {
+  await render("main");
+  type("\n\nMy notes stay here.");
+  act(() => field.setSelectionRange(0, 0));
+  paste("-----BEGIN PRIVATE KEY-----\n" + "Ab9d".repeat(12));
+  expect(field.value).toContain("[key hidden");
+  expect(field.value.endsWith("\n\nMy notes stay here.")).toBe(true);
+  expect(field.value).not.toContain("Ab9dAb9d");
+});
+
 it("hides a key pasted into a queued message being edited", async () => {
   const onEdit = vi.fn();
   await act(async () => root.render(

@@ -162,6 +162,13 @@ export function useKeyGuard(
     const next = value.slice(0, start) + added + value.slice(end);
     const hits = pasteHits(next, start, added);
     if (!hits.length) return false;
+    // An unfinished key block runs to the end of the text. Hide only what
+    // was pasted, never the words that were already after it.
+    const tail = hits[hits.length - 1];
+    if (tail.kind === "private key" && tail.end > after &&
+      !/-----END [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----$/.test(next.slice(tail.start, tail.end))) {
+      tail.end = after;
+    }
     const from = Math.min(start, hits[0].start);
     const to = Math.max(after, hits[hits.length - 1].end);
     const stop = end + to - after;

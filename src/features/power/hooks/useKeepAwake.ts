@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect } from "react";
 import { IS_MAC } from "../../../platform/tauri/platform";
-import { subscribeRuntimeWork, workingRuntimeIds } from "../../sessions/runtime/appRuntimes";
+import { subscribeRuntimeWork, unattendedRuntimeIds } from "../../sessions/runtime/appRuntimes";
 import { keepAwakeMode, subscribeKeepAwake, wantsAwake } from "../model/keepAwake";
 import { powerSaving, subscribePower } from "../model/powerMode";
 import { powerPage, readSystemPower } from "../model/powerSystem";
@@ -64,7 +64,7 @@ export function useKeepAwake() {
     let release: ReturnType<typeof setTimeout> | undefined;
 
     function sync() {
-      const working = workingRuntimeIds().length;
+      const working = unattendedRuntimeIds().length;
       const mode = keepAwakeMode();
       const saving = powerSaving();
       // Bridge a gap between queued turns only while another turn would qualify.

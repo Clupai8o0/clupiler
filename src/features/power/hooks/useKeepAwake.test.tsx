@@ -15,7 +15,7 @@ vi.mock("../../../platform/tauri/platform", () => ({ IS_MAC: true }));
 const listeners = new Set<() => void>();
 let working: string[];
 vi.mock("../../sessions/runtime/appRuntimes", () => ({
-  workingRuntimeIds: () => working,
+  unattendedRuntimeIds: () => working,
   subscribeRuntimeWork: (listener: () => void) => {
     listeners.add(listener);
     return () => listeners.delete(listener);

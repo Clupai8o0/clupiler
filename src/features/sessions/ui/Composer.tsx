@@ -1538,7 +1538,10 @@ export function Composer({
     if (disabled) return;
     const stashCommand = textOnly ? null : consumeStashCommand(value);
     if (stashCommand?.matched) {
-      stash.swap(stashCommand.text, value.length - stashCommand.text.length);
+      // Keys put back by Undo are hidden by position first: a rescan
+      // misses one that has lost its word boundary.
+      const safe = consumeStashCommand(keyGuard.maskRestored(value)).text;
+      stash.swap(safe, value.length - stashCommand.text.length);
       return;
     }
     if (worktreeRemoved) return;
@@ -1767,7 +1770,7 @@ export function Composer({
     ) {
       e.preventDefault();
       e.stopPropagation();
-      if (!e.repeat) stash.swap(e.currentTarget.value);
+      if (!e.repeat) stash.swap(keyGuard.maskRestored(e.currentTarget.value));
       return;
     }
     if (
@@ -2246,7 +2249,7 @@ export function Composer({
         <StashChip
           text={stash.held.text}
           disabled={disabled}
-          onRestore={() => stash.swap(ref.current?.value ?? "")}
+          onRestore={() => stash.swap(keyGuard.maskRestored(ref.current?.value ?? ""))}
           onDiscard={() => {
             stash.discard();
             ref.current?.focus();

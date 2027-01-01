@@ -7,6 +7,7 @@ import {
   ensureRuntime,
   resetRuntimes,
   runtimeWorks,
+  runtimeWorksUnattended,
   subscribeRuntimeWork,
   workingRuntimeIds,
   type AppTurnHooks,
@@ -77,6 +78,18 @@ describe("which runtimes still work", () => {
     const idle = runtime.snapshot();
     expect(runtimeWorks(idle)).toBe(false);
     expect(runtimeWorks({ ...idle, stopUnconfirmed: true })).toBe(true);
+  });
+
+  it("does not count a queue whose next message is open for editing as unattended work", () => {
+    const runtime = ensureRuntime(codexSession(), () => hooks().value);
+    const idle = runtime.snapshot();
+    const queued = { ...idle, queue: [message("m1"), message("m2")] };
+    expect(runtimeWorksUnattended(queued)).toBe(true);
+    expect(runtimeWorksUnattended({ ...queued, editingId: "m1" })).toBe(false);
+    expect(runtimeWorks({ ...queued, editingId: "m1" })).toBe(true);
+    // Editing a later message does not stop the first from going out.
+    expect(runtimeWorksUnattended({ ...queued, editingId: "m2" })).toBe(true);
+    expect(runtimeWorksUnattended({ ...queued, editingId: "m1", stopUnconfirmed: true })).toBe(true);
   });
 
   it("tells when a runtime is dropped", async () => {

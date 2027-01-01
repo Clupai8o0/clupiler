@@ -193,6 +193,20 @@ it.each([false, true])("shows the rejected edit and chip before another edit (re
   expect(container.querySelector("[data-composer-editing]")).not.toBeNull();
 });
 
+it.each(["chat", "mono"])("recalls a key sent on purpose as its marker in %s", async (id) => {
+  const sent = "sk-" + "Ab9d".repeat(8);
+  const field = await openChat(id, { blocks: [
+    { id: "a", role: "user", text: "first" },
+    { id: "b", role: "user", text: "use " + sent },
+  ] });
+  await key(field, "ArrowUp");
+  expect(field.value).toBe("use [key hidden ····Ab9d]");
+  await key(field, "ArrowUp");
+  expect(field.value).toBe("first");
+  await key(field, "ArrowDown");
+  expect(field.value).toBe("use [key hidden ····Ab9d]");
+});
+
 it("steps past a prompt with Windows newlines", async () => {
   const field = await openChat("chat", { blocks: [
     { id: "a", role: "user", text: "first" },
