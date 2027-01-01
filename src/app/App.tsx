@@ -769,7 +769,7 @@ import {
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
-import { acceptance, chatAsRun, elsewhereActions } from "../features/sessions/owner/chatWrite";
+import { acceptance, chatAsRun, chatsAsRun, elsewhereActions } from "../features/sessions/owner/chatWrite";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -16534,7 +16534,7 @@ options?.monoBubble;
   const messagesSendToAll = useMemo(
     () =>
       sendToAllAdapter(
-        () => sessionsRef.current,
+        () => chatsAsRun(sessionsRef.current),
         {
           isMono: isMonoSession,
           isOrchestration: (s) =>

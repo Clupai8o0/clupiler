@@ -412,6 +412,23 @@ describe("useAppChatOwnership", () => {
     expect(args.submitUserMessage).not.toHaveBeenCalled();
   });
 
+  it("refuses a Send to all another window passed on when this chat should be left out", async () => {
+    const busy = { ...newSession("codex", "/repo"), busy: true };
+    const drafting = newSession("codex", "/repo");
+    drafting.blocks.push({ id: "d", role: "user", text: "half", draft: true });
+    const asking = { ...newSession("codex", "/repo"), pendingQuestion: { requestId: 1 } as never };
+    const free = newSession("codex", "/repo");
+    const { args, host } = renderHost([busy, drafting, asking, free]);
+    const send = (host.handlers as unknown as Record<string, (...sent: unknown[]) => Promise<boolean>>).onSend;
+    for (const chat of [busy, drafting, asking]) {
+      await expect(send(chat.id, "all", [], { appRequestId: "all-b1-" + chat.id })).resolves.toBe(false);
+    }
+    expect(args.submitUserMessage).not.toHaveBeenCalled();
+    args.submitUserMessage.mockReturnValueOnce(true);
+    await expect(send(free.id, "all", [], { appRequestId: "all-b1-" + free.id })).resolves.toBe(true);
+    expect(args.submitUserMessage).toHaveBeenCalledOnce();
+  });
+
   it("takes a message another window passed on and answers whether it was taken", async () => {
     const chat = newSession("cursor", "/repo");
     chat.blocks.push({ id: "u", role: "user", text: "hi", appRequestId: "old" });

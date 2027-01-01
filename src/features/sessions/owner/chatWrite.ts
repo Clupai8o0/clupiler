@@ -6,7 +6,7 @@ import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptan
 import type { Attachment, Session } from "../model/session";
 import type { SubmitOptions } from "../runtime/chatTurns";
 import { BUSY_PHASES, type RuntimeSnapshot } from "../runtime/runtimeTypes";
-import { viewsChat } from "./chatOwnership";
+import { viewedChatState, viewsChat } from "./chatOwnership";
 import { ownersCopy, relayToOwner, type BackgroundWrite, type RelayedHandler } from "./viewedChat";
 
 /**
@@ -54,7 +54,8 @@ function ownerActions(chatId: string, draftProject?: string): RemoteActions {
       }
       return taken(ask("onSaveDraft", args));
     },
-    stop: () => quietly(ask("onStop", [])),
+    // Not quiet: the phone and the CLI wait on a Stop and tell a refusal.
+    stop: () => ask("onStop", []).then(() => undefined),
     compact: () => {
       void quietly(ask("onCompactContext", []));
       return true;
@@ -77,6 +78,8 @@ const OWNERS_OWN: (keyof SubmitOptions)[] = [
   "resumeFromLimit",
   "runtimeTurn",
   "projectLocationReady",
+  "onSettled",
+  "onResendRejected",
 ];
 
 /**
@@ -146,6 +149,22 @@ export async function chatWrite<Result>(
   expectedPaths?: Pick<Session, "cwd" | "worktreeCwd">,
 ): Promise<Result | unknown> {
   return viewsChat(chatId) ? relayToOwner(chatId, name, args, expectedPaths) : here();
+}
+
+/**
+ * Each chat as the window running it has it right now. This window's copy of
+ * a watched chat is never busy and holds no draft or question, so nothing may
+ * be decided from it. A watched chat whose owner has sent no copy yet is left
+ * out: nothing is known about it.
+ */
+export function chatsAsRun(mine: readonly Session[]): Session[] {
+  return mine.flatMap((chat) => {
+    if (!viewsChat(chat.id)) {
+      return [chat];
+    }
+    const sent = viewedChatState(chat.id) as Session | undefined;
+    return sent?.id === chat.id ? [sent] : [];
+  });
 }
 
 /**

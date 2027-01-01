@@ -58,7 +58,7 @@ export async function appMessageTarget(
       !(await canCommunicate(target))) {
     throw new Error("Session is unavailable in this project");
   }
-  return { target, previous: checkAppMessage(target, prompt, requestId, viewsChat(id)) };
+  return { target, previous: checkAppMessage(target, prompt, requestId) };
 }
 
 /** A blank chat can move to another project before the owner starts the turn. */
@@ -69,14 +69,14 @@ export function canStartAppMessage(chat: Session, allowed: NonNullable<SubmitOpt
 }
 
 /** Check again on delivery, in case the owner has changed since its last copy. */
-export function checkAppMessage(target: Session, prompt: string, requestId: string, checkQueue: boolean) {
+export function checkAppMessage(target: Session, prompt: string, requestId: string) {
   if (target.orchestrationLeadId || orchestrator.run(target.id)) {
     throw new Error("Session is unavailable in this project");
   }
   const block = target.blocks.find((entry) => entry.appRequestId === requestId);
-  const previous = block ?? (checkQueue
-    ? target.queuedMessages?.find((entry) => entry.id === requestId)
-    : undefined);
+  // A request another window passed on is queued under its own id, and
+  // stays so when the chat later moves to this window.
+  const previous = block ?? target.queuedMessages?.find((entry) => entry.id === requestId);
   if (previous) {
     if (previous.text !== prompt) {
       throw new Error("Request ID was already used with another prompt");

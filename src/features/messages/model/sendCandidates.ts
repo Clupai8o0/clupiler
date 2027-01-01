@@ -95,6 +95,15 @@ export async function submitToSession(
   return deps.submit(id, text, requestId);
 }
 
+/**
+ * The same refusals for one chat in hand: the window that runs a chat makes
+ * them again when another window passes a broadcast on.
+ */
+export function broadcastTarget(target: Session, requestId: string, facts: SendCandidateFacts): Session | "sent"
+{
+  return readyTarget({ session: () => target, submit: () => false, facts }, target.id, requestId);
+}
+
 function readyTarget(deps: SendSubmitDeps, id: string, requestId: string): Session | "sent"
 {
   const target = deps.session(id);

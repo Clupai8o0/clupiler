@@ -9,6 +9,7 @@ import {
 import {
   acceptance,
   chatAsRun,
+  chatsAsRun,
   chatWrite,
   elsewhereActions,
   sentFromOutside,
@@ -134,9 +135,9 @@ describe("elsewhereActions", () => {
     ]);
   });
 
-  it("does not throw when Stop cannot reach the owner", async () => {
+  it("tells a caller that waits when Stop cannot reach the owner", async () => {
     await watch(vi.fn(async () => Promise.reject(new Error("closing"))));
-    await expect(Promise.resolve(elsewhereActions("c1")!.stop())).resolves.toBeUndefined();
+    await expect(elsewhereActions("c1")!.stop()).rejects.toThrow("closing");
   });
 });
 
@@ -161,7 +162,7 @@ describe("sentFromOutside", () => {
     expect(sentFromOutside("hello", [], [])).toBeUndefined();
   });
 
-  it.each(["resendEdited", "managed", "continuation", "awaited", "resumeFromLimit", "runtimeTurn", "projectLocationReady"])(
+  it.each(["resendEdited", "managed", "continuation", "awaited", "resumeFromLimit", "runtimeTurn", "projectLocationReady", "onSettled", "onResendRejected"])(
     "refuses %s, which only the window running the chat may set",
     (key) => {
       expect(sentFromOutside("hello", [], { [key]: true })).toBeUndefined();
@@ -222,6 +223,24 @@ describe("chatWrite", () => {
     await expect(chatWrite("c1", "onStop", [], vi.fn())).rejects.toThrow(
       "That window no longer has this chat.",
     );
+  });
+});
+
+describe("chatsAsRun", () => {
+  const mine = { id: "c1", title: "mine", blocks: [] } as never;
+  const other = { id: "c2", title: "other", blocks: [] } as never;
+
+  it("keeps this window's own chats and swaps a watched one for the owner's copy", async () => {
+    expect(chatsAsRun([mine, other])).toEqual([mine, other]);
+    await watch(undefined, { id: "c1", title: "theirs", busy: true, blocks: [] });
+    expect(chatsAsRun([mine, other])).toEqual([
+      expect.objectContaining({ title: "theirs", busy: true }), other,
+    ]);
+  });
+
+  it("leaves out a watched chat whose owner has sent no copy", async () => {
+    await watch();
+    expect(chatsAsRun([mine, other])).toEqual([other]);
   });
 });
 

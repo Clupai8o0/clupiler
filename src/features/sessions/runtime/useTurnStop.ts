@@ -189,7 +189,12 @@ export function useTurnStop(args: UseTurnStopArgs) {
       if (remote && runsElsewhere(remote)) {
         // The phone and the CLI wait on this for the owner to have been asked.
         const asked = elsewhereActions(sessionId)?.stop();
-        return asked instanceof Promise ? asked : undefined;
+        if (!(asked instanceof Promise)) {
+          return undefined;
+        }
+        // A caller that does not wait (a shortcut) has nothing to catch.
+        void asked.catch(() => undefined);
+        return asked;
       }
       if (!managed) {
         const stopping = orchestrator.stopForSession(sessionId);

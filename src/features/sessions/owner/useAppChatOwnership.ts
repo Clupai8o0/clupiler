@@ -6,6 +6,7 @@ import { attachMonoLaunch, canStartAppMessage, checkAppMessage } from "../../age
 import { attachArtifactCard, isArtifactCard } from "../../artifacts/postArtifactCard";
 import { checkRepairChat, isCiRepairRequest, startCiRepair } from "../../inbox/model/ciRepairChat";
 import { pendingPhoneSend } from "../../mobile/model/phoneRequest";
+import { broadcastTarget } from "../../messages/model/sendCandidates";
 import { isMonoSession } from "../../monos/model/mono";
 import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
 import { orchestrator } from "../../orchestration/model/orchestration";
@@ -167,7 +168,7 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
             return false;
           }
           try {
-            const previous = checkAppMessage(chat, text, requestId, true);
+            const previous = checkAppMessage(chat, text, requestId);
             if (previous) {
               return previous.draft;
             }
@@ -290,12 +291,20 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
           // sessions.send gives CLI and MCP requests the app- prefix. A draft
           // with that id is still unsent, even if it just reached the owner.
           if (chat && !followsUp && appRequestId?.startsWith("app-")) {
-            const previous = checkAppMessage(chat, asked.text, appRequestId, true);
+            const previous = checkAppMessage(chat, asked.text, appRequestId);
             if (previous) {
               return !previous.draft;
             }
           } else if (chat && tookRequest(chat, appRequestId, runtimeFor(chatId)?.snapshot())) {
             return true;
+          } else if (chat && appRequestId?.startsWith("all-")) {
+            // Send to all leaves out a chat that is busy, waiting on the
+            // person or holding a draft. The sender saw a copy; this window
+            // knows. A refusal throws, and the sender is told no.
+            broadcastTarget(chat, appRequestId, {
+              isMono: isMonoSession,
+              isOrchestration: (session) => !!session.orchestrationLeadId || !!orchestrator.run(session.id),
+            });
           }
           return (await submitUserMessage(chatId, asked.text, asked.attachments, asked.options)) === true;
         } catch {
