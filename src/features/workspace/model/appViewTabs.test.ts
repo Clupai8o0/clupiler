@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  APP_VIEW_LABELS,
+  appViewForTab,
+  appViewTabId,
+  isViewTab,
   nextDisplayedTabAfterClose,
   reconcileTitleTabOrder,
 } from "./appViewTabs";
+
+it("recognizes Runpod as a titled app view", () => {
+  expect(APP_VIEW_LABELS.runpod).toBe("Runpod");
+  expect(appViewTabId("runpod")).toBe("app-view:runpod");
+  expect(appViewForTab("app-view:runpod")).toBe("runpod");
+  expect(isViewTab("app-view:runpod")).toBe(true);
+});
 
 describe("shared tab opening order", () => {
   it("appends a session after app tabs even when workspace tabs insert beside the active session", () => {

@@ -1,0 +1,183 @@
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { powerTimer } from "../../power/model/powerTimers";
+import type {
+  RunpodGpuChoice, RunpodPhase, RunpodRun, RunpodSetup, RunpodSnapshot,
+} from "./runpodApi";
+
+export function money(usd: number) {
+  return `$${usd.toFixed(2)}`;
+}
+
+export function validLimit(amount: number, minimum: number) {
+  return amount >= minimum && amount <= 500 && Number(amount.toFixed(2)) === amount;
+}
+
+export function minutes(value: number) {
+  const total = Math.max(0, Math.floor(value));
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  if (!hours) {
+    return `${rest} min`;
+  }
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+export function gpuLabel(gpu: RunpodGpuChoice, name = gpu.id) {
+  const short = name.replace(/^NVIDIA /i, "").replace(/ Blackwell Server Edition$/i, "");
+  return `${gpu.count}x ${short}`;
+}
+
+export function setupSaved(setup: RunpodSetup, saved: RunpodSetup[]) {
+  // Agent proposals get an id only when saved. The card keeps the original.
+  return saved.some((item) => setup.id
+    ? item.id === setup.id
+    : JSON.stringify({ ...item, id: "" }) === JSON.stringify(setup));
+}
+
+type ActiveRun = RunpodRun & { phase: Exclude<RunpodPhase, "stopped" | "failed"> };
+
+export function isOn(run: RunpodRun | null): run is ActiveRun {
+  return !!run && run.phase !== "stopped" && run.phase !== "failed";
+}
+
+const stages: Record<RunpodPhase, string> = {
+  storage: "Making storage",
+  downloading: "Downloading the model",
+  waitingGpu: "Waiting for a GPU",
+  noStock: "Sold out right now",
+  queued: "In Runpod's queue",
+  starting: "Starting",
+  loading: "Loading the model",
+  ready: "Ready",
+  stopping: "Turning off",
+  stopped: "Turned off",
+  failed: "It didn't work",
+};
+
+export function percent(fraction: number) {
+  return `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+}
+
+export function stageText(phase: RunpodPhase, progress: number | null = null) {
+  return phase === "downloading" && progress !== null
+    ? `${stages[phase]} ${percent(progress)}` : stages[phase];
+}
+
+const sequence = [
+  ["downloading", "Downloading"],
+  ["waitingGpu", "Waiting for a GPU"],
+  ["starting", "Starting"],
+  ["loading", "Loading"],
+  ["ready", "Ready"],
+] as const;
+
+export function steps(phase: RunpodPhase, needsDownload: boolean) {
+  const current = phase === "noStock" || phase === "queued" ? "waitingGpu" : phase;
+  const at = sequence.findIndex(([id]) => id === current);
+  return sequence.map(([id, label], i) => ({ id, label, current: i === at, done: i < at }))
+    .filter(({ id }) => needsDownload || id !== "downloading");
+}
+
+export function stopText(run: RunpodRun) {
+  switch (run.stopReason) {
+    case "user": return "You turned it off";
+    case "quiet": return `Turned off after ${run.quote.setup.quietMinutes} min without use`;
+    case "time": return "Time was up";
+    case "limit": return "Reached the limit";
+    case "runpod": return "Runpod turned it off";
+    case "failed": return stages.failed;
+    default: return stageText(run.phase);
+  }
+}
+
+/** Until the model is ready, `offAt` is only the short lease that is pushed back while it loads. */
+export function timeLeft(run: RunpodRun, now: number) {
+  const at = run.phase === "ready" ? run.offAt ?? run.endBy : run.endBy;
+  return minutes(Math.ceil((at - now) / 60));
+}
+
+export function offText(run: RunpodRun, now: number) {
+  const left = timeLeft(run, now);
+  if (run.phase !== "ready") {
+    return `Turns off in at most ${left}`;
+  }
+  const why = run.offWhy === "quiet" ? " if unused" : run.offWhy === "limit" ? ", at the limit" : "";
+  return `Turns off in ${left}${why}`;
+}
+
+type Reading = Pick<RunpodRun, "id" | "spentUsd">;
+
+export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previous?: Reading) {
+  const rate = run.pods.reduce((sum, pod) =>
+    pod.endedAt === null && pod.id ? sum + pod.rate : sum, 0);
+  const estimate = run.spentUsd + Math.max(0, now - snapshotNow) * rate / 3600;
+  // A late snapshot can lag the display by some seconds. Hold the reading until the estimate catches up.
+  // A bigger step back is real: a pod that was asked for did not come.
+  const lag = previous?.id === run.id ? previous.spentUsd - estimate : 0;
+  return lag > 0 && lag <= rate / 30 ? estimate + lag : estimate;
+}
+
+// Opening the page from the chip must not restart the lifetime of a cached quote.
+const offsets = new WeakMap<RunpodSnapshot, number>();
+
+function snapshotOffset(snapshot: RunpodSnapshot | null) {
+  if (!snapshot) {
+    return 0;
+  }
+  let offset = offsets.get(snapshot);
+  if (offset === undefined) {
+    offset = Date.now() / 1000 - snapshot.now;
+    offsets.set(snapshot, offset);
+  }
+  return offset;
+}
+
+export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean, interval: number) {
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  const previous = useRef<Reading>(undefined);
+  const run = snapshot?.run ?? null;
+  const on = isOn(run);
+  const offset = snapshotOffset(snapshot);
+  const now = Date.now() / 1000 - offset;
+  const expiresAt = snapshot?.quote?.expiresAt;
+  const expiry = !on && expiresAt !== undefined && now < expiresAt ? expiresAt + offset : null;
+  useEffect(() => {
+    if (active && on) {
+      return powerTimer(tick, interval, "clock");
+    }
+  }, [active, on, interval]);
+  useEffect(() => {
+    if (active && expiry !== null) {
+      const timer = setTimeout(tick, Math.ceil(expiry * 1000 - Date.now()));
+      return () => clearTimeout(timer);
+    }
+  }, [active, expiry]);
+  const spent = on && snapshot ? spentNow(run, snapshot.now, now, previous.current) : 0;
+  useLayoutEffect(() => {
+    previous.current = on ? { id: run.id, spentUsd: spent } : undefined;
+  }, [on, run, spent]);
+  return { now, offset, spent };
+}
+
+export function useRunpodAction() {
+  const locked = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function perform(action: () => Promise<unknown>) {
+    if (locked.current) {
+      return;
+    }
+    locked.current = true;
+    setPending(true);
+    setError("");
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      locked.current = false;
+      setPending(false);
+    }
+  }
+  return { pending, error, perform };
+}

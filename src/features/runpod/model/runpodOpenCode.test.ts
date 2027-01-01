@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from "vitest";
+import type { OwnEndpoint } from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
+import { syncRunpodModel, type RunpodEndpointInfo, type RunpodOpenCodeDeps } from "./runpodOpenCode";
+
+const ID = "clupiler-runpod";
+const info: RunpodEndpointInfo = {
+  url: "http://127.0.0.1:43117/v1",
+  key: "run-key",
+  model: "deepseek",
+  contextTokens: 131072,
+  mine: true,
+};
+const wanted: OwnEndpoint = {
+  id: ID,
+  name: "Runpod",
+  url: info.url,
+  models: ["deepseek"],
+  limits: { deepseek: { context: 131072, output: 32000 } },
+};
+
+function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpoint: RunpodEndpointInfo | null = info) {
+  let added = start;
+  const log: string[] = [];
+  const step = (name: string) => vi.fn(async () => void log.push(name));
+  const api = {
+    endpoints: vi.fn(async () => current),
+    saveEndpoint: step("save"),
+    removeEndpoint: step("remove"),
+    close: step("close"),
+  };
+  const deps: RunpodOpenCodeDeps = {
+    endpoint: vi.fn(async () => endpoint),
+    open: vi.fn(async () => api),
+    showNewModels: step("show"),
+    dropModels: step("drop"),
+    added: { get: () => added, set: (value) => void (added = value) },
+  };
+  return { api, deps, log, added: () => added };
+}
+
+describe("the rented model in OpenCode", () => {
+  it("is added once per run, with its key and limits", async () => {
+    const f = fixture();
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", undefined);
+    expect(f.log).toEqual(["save", "close", "show"]);
+    expect(f.deps.showNewModels).toHaveBeenCalledWith("deepseek");
+    await syncRunpodModel("run1", f.deps);
+    expect(f.deps.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("is tried again when the menu did not get it", async () => {
+    const f = fixture();
+    vi.mocked(f.deps.showNewModels).mockRejectedValueOnce(new Error("not listed"));
+    expect(await syncRunpodModel("run1", f.deps)).toEqual({ problem: "not listed" });
+    expect(f.added()).toBe("adding:run1");
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.added()).toBe("run1");
+  });
+
+  it("gets the new key on a new run, though the address is the same", async () => {
+    const f = fixture("run1", [wanted]);
+    await syncRunpodModel("run2", f.deps);
+    expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", wanted);
+    expect(f.added()).toBe("run2");
+  });
+
+  it("is removed when the pod is off, also after a crash in the middle of adding", async () => {
+    for (const before of ["run1", "adding:run1"]) {
+      const f = fixture(before);
+      await syncRunpodModel(null, f.deps);
+      expect(f.api.removeEndpoint).toHaveBeenCalledWith(ID);
+      expect(f.log).toEqual(["remove", "close", "drop"]);
+      expect(f.added()).toBeNull();
+    }
+  });
+
+  it("never starts OpenCode when there is nothing to do", async () => {
+    const off = fixture();
+    await syncRunpodModel(null, off.deps);
+    const other = fixture(null, [], { ...info, mine: false });
+    expect(await syncRunpodModel("run1", other.deps)).toEqual({ later: true });
+    expect(off.deps.open).not.toHaveBeenCalled();
+    expect(other.deps.open).not.toHaveBeenCalled();
+    expect(other.added()).toBeNull();
+  });
+
+  it("leaves a provider with the same name alone unless this app added it", async () => {
+    const theirs = { ...wanted, url: "https://my-server.example/v1" };
+    const f = fixture(null, [theirs]);
+    expect(await syncRunpodModel("run1", f.deps)).toEqual({ problem: expect.stringContaining("didn't add") });
+    expect(f.log).toEqual(["close"]);
+    expect(f.added()).toBeNull();
+    // Also when they put it in the place of ours.
+    const swapped = fixture("run1", [theirs]);
+    expect(await syncRunpodModel("run2", swapped.deps)).toEqual({ problem: expect.stringContaining("didn't add") });
+    const off = fixture("run1", [theirs]);
+    await syncRunpodModel(null, off.deps);
+    expect(off.log).toEqual(["close"]);
+    expect(off.added()).toBeNull();
+    // Our own one, left behind when the saved mark was lost.
+    const left = fixture(null, [wanted]);
+    await syncRunpodModel("run1", left.deps);
+    expect(left.added()).toBe("run1");
+  });
+
+  it("says what went wrong, closes OpenCode, and tries again next time", async () => {
+    const f = fixture();
+    f.api.saveEndpoint.mockRejectedValueOnce(new Error("OpenCode is not installed"));
+    expect(await syncRunpodModel("run1", f.deps)).toEqual({ problem: "OpenCode is not installed" });
+    expect(f.log).toEqual(["close"]);
+    await syncRunpodModel("run1", f.deps);
+    expect(f.added()).toBe("run1");
+  });
+});
