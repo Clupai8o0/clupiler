@@ -124,6 +124,9 @@ export function routeMcpSteps(input) {
  * Runs the smoke binary as the `monocode` CLI against the smoke app's data.
  * `until` (ms): run it again every 250 ms until it passes or the time is up,
  * e.g. to wait for the engine instead of sleeping a fixed time.
+ * `keep` ({ name: "regexp" }): keeps the first group of each match in the
+ * output, and a later cli step's `{{name}}` in its args is filled with it,
+ * e.g. the id of a session the script started.
  */
 export async function runCliStep(step, context) {
   return runCommand(step, (left) => runCliOnce(step, context, left));
@@ -186,13 +189,14 @@ export function cliTimeout(own, left) {
   return Number.isFinite(limit) ? Math.max(1, Math.ceil(limit)) : undefined;
 }
 
-function runCliOnce(step, { executable, appData }, left) {
+function runCliOnce(step, { executable, appData, kept = {} }, left) {
   if (!executable || !appData) {
     return { ok: false, error: "cli step needs the smoke binary and app data folder" };
   }
+  const args = step.args.map((arg) => expandTemplate(arg, kept));
   const fakeAgents = join(dirname(fileURLToPath(import.meta.url)), "..", "tests", "fake-agent", "bin");
   const started = Date.now();
-  const done = spawnSync(executable, step.args, {
+  const done = spawnSync(executable, args, {
     encoding: "utf8",
     timeout: cliTimeout(step.timeout, left),
     // A CLI that ignores SIGTERM must not outlive the deadline.
@@ -216,6 +220,13 @@ function runCliOnce(step, { executable, appData }, left) {
   }
   if (step.expect !== undefined && !output.includes(step.expect)) {
     return { ok: false, marks, error: `cli ${step.args.join(" ")}: output lacks ${JSON.stringify(step.expect)}: ${output.slice(0, 300)}` };
+  }
+  for (const [name, pattern] of Object.entries(step.keep ?? {})) {
+    const found = new RegExp(pattern).exec(output);
+    if (!found) {
+      return { ok: false, marks, error: `cli ${step.args.join(" ")}: nothing to keep as ${name}: ${output.slice(0, 300)}` };
+    }
+    kept[name] = found[1] ?? found[0];
   }
   return { ok: true, marks };
 }
@@ -615,7 +626,7 @@ function writeAtomic(path, text) {
 /** Answers `host-<i>.req.json` files in outDir until stop() is called. */
 export function serveHostSteps(outDir, context) {
   const controller = new AbortController();
-  const host = { ...context, mcpSteps: context.mcpSteps ?? new Map(), signal: controller.signal };
+  const host = { ...context, mcpSteps: context.mcpSteps ?? new Map(), kept: {}, signal: controller.signal };
   const handled = new Set();
   const marks = {};
   let busy = false;

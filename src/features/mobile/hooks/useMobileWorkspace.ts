@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listenInThisWindow } from "../../../platform/tauri/ownWindowEvents";
 import { useEffect, useRef } from "react";
 import {
   mobileCatalog,
@@ -166,7 +166,8 @@ export function useMobileWorkspace(options: Options) {
       [...watches.values()].find(
         (watch) => watch.conversationId === conversationId,
       )?.saved;
-    const listening = listen<WatchEvent>(
+    // The phone's requests are sent to the one window that has the chat.
+    const listening = listenInThisWindow<WatchEvent>(
       "monocode-mobile-watch",
       ({ payload }) => {
         if (payload.action === "start") {
@@ -232,7 +233,7 @@ export function useMobileWorkspace(options: Options) {
       if (!disposed)
         timer = setTimeout(() => void publish(), powerInterval(3000));
     };
-    const listening = listen<Request>(
+    const listening = listenInThisWindow<Request>(
       "monocode-mobile-request",
       ({ payload }) => {
         void (async () => {

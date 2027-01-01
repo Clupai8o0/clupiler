@@ -320,6 +320,21 @@ test("a cli step with `until` stops a hung try at the deadline", async () => {
   assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
 });
 
+test("a cli step keeps part of its output for a later step's args", async () => {
+  const context = { executable: "/bin/sh", appData: tmpdir(), kept: {} };
+  const started = await runCliStep(
+    { args: ["-c", `echo '{"ok":true,"sessionId":"abc-123"}'`], keep: { sid: '"sessionId":"([^"]+)"' } },
+    context,
+  );
+  assert.equal(started.ok, true);
+  assert.equal(context.kept.sid, "abc-123");
+  const sent = await runCliStep({ args: ["-c", "echo sent to {{sid}}"], expect: "sent to abc-123" }, context);
+  assert.equal(sent.ok, true);
+  const missing = await runCliStep({ args: ["-c", "echo none"], keep: { other: "id=(\\d+)" } }, context);
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /nothing to keep as other/);
+});
+
 test("a cli step's timeout is its own, capped by the deadline and never 0", () => {
   assert.equal(cliTimeout(undefined, undefined), 60_000);
   assert.equal(cliTimeout(0, undefined), undefined);

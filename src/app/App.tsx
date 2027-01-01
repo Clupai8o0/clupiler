@@ -174,6 +174,7 @@ import {
 } from "../features/checklist/model/checklist";
 import { progressOpProblem, runProgressClock } from "../features/progress/model/progress";
 import { listen } from "@tauri-apps/api/event";
+import { listenInThisWindow } from "../platform/tauri/ownWindowEvents";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
@@ -13179,7 +13180,7 @@ options?.monoBubble;
   removeSessionRef.current = onRemoveHistorySession;
 
   useEffect(() => {
-    const listening = listen<{
+    const listening = listenInThisWindow<{
       id: string;
       namespace: string;
       sessionId: string;
