@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../model/session";
-import { ADOPT_READ_TRIES, adoptChat, type AdoptionHost } from "./adoption";
+import { ADOPT_OPEN_WAIT_MS, ADOPT_READ_TRIES, adoptChat, type AdoptionHost } from "./adoption";
 import {
   adoptsChat,
   claimChats,
@@ -154,6 +154,53 @@ describe("taking a chat over", () => {
     await adoptChat("b", h);
     expect(polls).toBe(3);
     expect(h.place).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for an open that takes longer than usual, and places the chat then", async () => {
+    await given();
+    let waited = 0;
+    const h = host({
+      isOpen: () => waited >= ADOPT_OPEN_WAIT_MS * 5,
+      isOpening: () => true,
+      wait: async (ms) => {
+        waited += ms;
+      },
+    });
+    await adoptChat("b", h);
+    expect(h.place).toHaveBeenCalledTimes(1);
+    expect(viewsChat("b")).toBe(false);
+  });
+
+  it("closes a chat its owner deleted, and saves nothing back", async () => {
+    await given(chat("b", { title: "last sent" }));
+    const close = vi.fn();
+    const read = vi.fn<AdoptionHost["read"]>().mockResolvedValue(null);
+    const h = host({ read, gone: async () => true, close });
+    await adoptChat("b", h);
+    expect(close).toHaveBeenCalledWith("b");
+    expect(h.place).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take a read that failed for a deleted chat", async () => {
+    await given(chat("b", { title: "last sent" }));
+    const close = vi.fn();
+    const gone = vi.fn(async () => true);
+    const read = vi.fn<AdoptionHost["read"]>().mockRejectedValue(new Error("database is locked"));
+    const h = host({ read, gone, close });
+    await adoptChat("b", h);
+    expect(gone).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(h.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "last sent" }), false);
+  });
+
+  it("runs nothing when there is neither a saved chat nor a copy the owner sent", async () => {
+    await given();
+    const h = host({ read: async () => null });
+    await expect(adoptChat("b", h)).rejects.toThrow("could not be read");
+    expect(h.place).not.toHaveBeenCalled();
+    expect(viewsChat("b")).toBe(true);
+    expect(adoptsChat("b")).toBe(true);
   });
 
   it("leaves a chat that is neither open nor opening", async () => {

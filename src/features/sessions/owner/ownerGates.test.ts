@@ -9,8 +9,11 @@ import {
   type ChatOwnerClaim,
 } from "./chatOwnership";
 import {
+  dropUnsavedChatState,
+  flushChatState,
   forgetDraft,
   forgetRuntime,
+  refreshSavedChatState,
   resetSavedChatState,
   saveDraft,
   saveRuntime,
@@ -138,9 +141,88 @@ describe("upsertSession", () => {
 });
 
 describe("chat state store gates for a viewed chat", () => {
-  it("does not keep a draft saved or readable", async () => {
+  it("keeps what is typed there in this window, and saves none of it", async () => {
+    const backend = memoryChatBackend();
+    const setDraft = vi.spyOn(backend, "setDraft");
+    setChatStateBackend(backend);
     await makeViewed("c1");
     saveDraft("c1", { text: "typed", attachments: [] });
+    // The composer is mounted again when the chat changes hands.
+    expect(savedDraft("c1")?.text).toBe("typed");
+    await flushChatState();
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it("goes on with what was typed once the chat is this window's", async () => {
+    const backend = memoryChatBackend();
+    const setDraft = vi.spyOn(backend, "setDraft");
+    setChatStateBackend(backend);
+    await makeViewed("c1");
+    saveDraft("c1", { text: "typed", attachments: [] });
+    // The other window let the chat go and this one took it over.
+    resetChatOwnership();
+    expect(savedDraft("c1")?.text).toBe("typed");
+    await flushChatState();
+    expect(setDraft).toHaveBeenCalledWith("c1", "typed", expect.any(String));
+  });
+
+  it("forgets what was typed there once it is sent", async () => {
+    await makeViewed("c1");
+    saveDraft("c1", { text: "typed", attachments: [] });
+    forgetDraft("c1");
+    expect(savedDraft("c1")).toBeUndefined();
+  });
+});
+
+describe("what is saved beside a chat this window let go", () => {
+  it("does not try again a write refused because another window runs the chat", async () => {
+    vi.useFakeTimers();
+    try {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const backend = memoryChatBackend();
+      const setRuntime = vi
+        .spyOn(backend, "setRuntime")
+        .mockRejectedValue("Another window runs this chat.");
+      setChatStateBackend(backend);
+      saveRuntime(runtime("c1", "running"));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(setRuntime).toHaveBeenCalledTimes(1);
+      // Nothing is waiting, so the other window's row is taken on the next read.
+      await flushChatState();
+      expect((await refreshSavedChatState("c1")).ok).toBe(true);
+      expect(savedRuntime("c1")).toBeUndefined();
+      errors.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a failed write instead of trying it again after the chat is let go", async () => {
+    vi.useFakeTimers();
+    try {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const backend = memoryChatBackend();
+      const setRuntime = vi.spyOn(backend, "setRuntime").mockRejectedValue("database is locked");
+      setChatStateBackend(backend);
+      saveRuntime(runtime("c1", "running"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setRuntime).toHaveBeenCalledTimes(1);
+      dropUnsavedChatState("c1");
+      await vi.advanceTimersByTimeAsync(120_000);
+      // A later try could land after the next window's save and undo it.
+      expect(setRuntime).toHaveBeenCalledTimes(1);
+      errors.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops what it holds of a chat another window ran since", async () => {
+    setChatStateBackend(memoryChatBackend());
+    saveRuntime(runtime("c1", "running"));
+    saveDraft("c1", { text: "old", attachments: [] });
+    dropUnsavedChatState("c1", true);
+    expect(savedRuntime("c1")).toBeUndefined();
     expect(savedDraft("c1")).toBeUndefined();
   });
 

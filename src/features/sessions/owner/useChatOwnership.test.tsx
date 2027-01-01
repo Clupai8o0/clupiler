@@ -7,6 +7,7 @@ import { SessionStateStore } from "../model/sessionStateStore";
 import { floatingMonoSession } from "../../monos/model/floatingMono";
 import {
   CHAT_PUBLISH_DELAY_MS,
+  finishAdoption,
   heldChatsChanged,
   resetChatOwnership,
   setChatOwnerBackend,
@@ -15,7 +16,12 @@ import {
   type ChatOwnerRequest,
   viewsChat,
 } from "./chatOwnership";
-import { ADOPT_READ_DELAY_MS, useChatOwnership, type ChatOwnershipHost } from "./useChatOwnership";
+import {
+  ADOPT_READ_DELAY_MS,
+  ADOPT_RETRY_MS,
+  useChatOwnership,
+  type ChatOwnershipHost,
+} from "./useChatOwnership";
 
 vi.mock("./chatOwnershipTauri", () => ({
   installChatOwnership: vi.fn(),
@@ -218,6 +224,92 @@ describe("useChatOwnership", () => {
     expect(core.backend.release).toHaveBeenCalledWith(["b"]);
   });
 
+  it("keeps a closed chat when asking for its save changes the held list", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let saved: () => void = () => {};
+    let changed: () => void = () => {};
+    const letGo = vi.fn();
+    const host: ChatOwnershipHost = {
+      handlers: {},
+      update: vi.fn(),
+      adopt: vi.fn(),
+      watchRunning: (listener) => {
+        changed = listener;
+        return () => {};
+      },
+      // Dropping the chat's runtime tells the hook at once, inside the call.
+      released: () => {
+        changed();
+        return new Promise<void>((done) => (saved = done));
+      },
+      letGo,
+    };
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    core.backend.release.mockClear();
+    renderOwnership([session("a")], host);
+    await settle();
+    expect(core.backend.release).not.toHaveBeenCalled();
+    expect(letGo).not.toHaveBeenCalled();
+    saved();
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledWith(["b"]);
+    expect(letGo).toHaveBeenCalledWith("b");
+  });
+
+  it("saves a chat again when it is closed, opened and closed before the first save lands", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const saves: (() => void)[] = [];
+    const released = vi.fn(() => new Promise<void>((done) => saves.push(done)));
+    const host: ChatOwnershipHost = { handlers: {}, update: vi.fn(), adopt: vi.fn(), released };
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    renderOwnership([session("a")], host);
+    await settle();
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    renderOwnership([session("a")], host);
+    await settle();
+    expect(released).toHaveBeenCalledTimes(2);
+    core.backend.release.mockClear();
+    // The first close's save says nothing about what the second one wrote.
+    saves[0]();
+    await settle();
+    expect(core.backend.release).not.toHaveBeenCalled();
+    saves[1]();
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledWith(["b"]);
+  });
+
+  it("loads a chat it holds unloaded when another window shows it", async () => {
+    vi.useFakeTimers();
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const onStop = vi.fn();
+    const held = new Set(["b"]);
+    let sessions = [session("a")];
+    const host: ChatOwnershipHost = {
+      handlers: { onStop },
+      update: vi.fn(),
+      adopt: vi.fn(),
+      running: () => held,
+      load: vi.fn(async () => {
+        sessions = [session("a"), session("b")];
+        renderOwnership(sessions, host);
+      }),
+    };
+    renderOwnership(sessions, host);
+    await settle();
+    // Its tab is closed here and its agent still works: held, not loaded.
+    core.emit("chat_owner_viewers", { chatId: "b", viewers: 1 });
+    await settle();
+    expect(host.load).toHaveBeenCalledWith("b");
+    await vi.advanceTimersByTimeAsync(CHAT_PUBLISH_DELAY_MS);
+    expect(core.backend.publish).toHaveBeenCalledWith("b", expect.objectContaining({ id: "b" }));
+  });
+
   it("keeps a chat opened again while its last save was landing", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);
@@ -382,7 +474,7 @@ describe("useChatOwnership", () => {
     const core = fakeBackend();
     core.owners.set("b", "other");
     setChatOwnerBackend(core.backend);
-    const adopt = vi.fn();
+    const adopt = vi.fn((chatId: string) => finishAdoption(chatId));
     const host: ChatOwnershipHost = {
       handlers: {},
       update: vi.fn(),
@@ -409,7 +501,15 @@ describe("useChatOwnership", () => {
     core.owners.set("b", "other");
     setChatOwnerBackend(core.backend);
     let done: () => void = () => undefined;
-    const adopt = vi.fn(() => new Promise<void>((resolve) => (done = resolve)));
+    const adopt = vi.fn(
+      (chatId: string) =>
+        new Promise<void>((resolve) => {
+          done = () => {
+            finishAdoption(chatId);
+            resolve();
+          };
+        }),
+    );
     const host: ChatOwnershipHost = { handlers: {}, update: vi.fn(), adopt };
     renderOwnership([session("b")], host);
     await settle();
@@ -423,6 +523,69 @@ describe("useChatOwnership", () => {
     expect(viewsChat("b")).toBe(true);
     done();
     await vi.advanceTimersByTimeAsync(0);
+    expect(viewsChat("b")).toBe(false);
+  });
+
+  it("does not run a chat whose takeover ended without its fresh copy", async () => {
+    vi.useFakeTimers();
+    const core = fakeBackend();
+    core.owners.set("b", "other");
+    setChatOwnerBackend(core.backend);
+    // The open was slow, or the chat was closed: nothing was put in.
+    const adopt = vi.fn(async () => undefined);
+    renderOwnership([session("b")], { handlers: {}, update: vi.fn(), adopt });
+    await settle();
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    await vi.advanceTimersByTimeAsync(ADOPT_READ_DELAY_MS);
+    expect(adopt).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ADOPT_RETRY_MS * 2);
+    expect(viewsChat("b")).toBe(true);
+  });
+
+  it("tries a takeover that failed again, and runs nothing until it works", async () => {
+    vi.useFakeTimers();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const core = fakeBackend();
+    core.owners.set("b", "other");
+    setChatOwnerBackend(core.backend);
+    let fail = true;
+    const adopt = vi.fn(async (chatId: string) => {
+      if (fail) throw new Error("not read");
+      finishAdoption(chatId);
+    });
+    renderOwnership([session("b")], { handlers: {}, update: vi.fn(), adopt });
+    await settle();
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    await vi.advanceTimersByTimeAsync(ADOPT_READ_DELAY_MS);
+    expect(adopt).toHaveBeenCalledTimes(1);
+    expect(viewsChat("b")).toBe(true);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(ADOPT_RETRY_MS);
+    expect(adopt).toHaveBeenCalledTimes(2);
+    expect(viewsChat("b")).toBe(false);
+    errors.mockRestore();
+  });
+
+  it("takes over a chat handed to it before it was listening", async () => {
+    vi.useFakeTimers();
+    const core = fakeBackend();
+    core.owners.set("b", "other");
+    setChatOwnerBackend(core.backend);
+    // The window's first claim, made before the hook mounts.
+    const { claimChats } = await import("./chatOwnership");
+    await claimChats(["b"], true);
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    const adopt = vi.fn((chatId: string) => finishAdoption(chatId));
+    renderOwnership([session("b")], { handlers: {}, update: vi.fn(), adopt });
+    await settle();
+    await vi.advanceTimersByTimeAsync(ADOPT_READ_DELAY_MS);
+    expect(adopt).toHaveBeenCalledWith("b");
     expect(viewsChat("b")).toBe(false);
   });
 

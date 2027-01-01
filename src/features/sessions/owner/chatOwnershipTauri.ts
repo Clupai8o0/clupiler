@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { message } from "@tauri-apps/plugin-dialog";
 import {
   claimChats,
   setChatOwnerBackend,
@@ -8,6 +9,7 @@ import {
   type ChatOwnerClaim,
   type ChatOwnerRequest,
 } from "./chatOwnership";
+import { subscribeLateProblems } from "./viewedChat";
 
 let installed = false;
 
@@ -39,6 +41,9 @@ export function installChatOwnership(): void {
   if (installed || !isTauri()) return;
   installed = true;
   setChatOwnerBackend(tauriBackend());
+  subscribeLateProblems((problem) => {
+    void message(problem, { title: "Clupiler", kind: "warning" }).catch(console.error);
+  });
 }
 
 /** Asks for these chats before the window does anything with them. Answers
@@ -59,15 +64,16 @@ export async function runsInAnotherWindow(chatId: string): Promise<boolean> {
 }
 
 /** Whether another window runs any of these chats. The ids are only read
- * when some other window runs anything at all. */
+ * when some other window runs anything at all. It throws when either could
+ * not be read: not knowing is not a no. */
 export async function anyRunsInAnotherWindow(
   ids: () => Promise<string[]>,
 ): Promise<boolean> {
   if (!isTauri()) return false;
-  const elsewhere = await invoke<string[]>("chat_owner_all_elsewhere").catch(() => []);
+  const elsewhere = await invoke<string[]>("chat_owner_all_elsewhere");
   if (elsewhere.length === 0) return false;
   const theirs = new Set(elsewhere);
-  return (await ids().catch(() => [])).some((id) => theirs.has(id));
+  return (await ids()).some((id) => theirs.has(id));
 }
 
 export const RUNS_IN_ANOTHER_WINDOW =

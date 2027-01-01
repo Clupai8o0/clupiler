@@ -4,7 +4,6 @@ import type { SessionStateStore } from "../model/sessionStateStore";
 import { floatingMonoSession } from "../../monos/model/floatingMono";
 import {
   adoptsChat,
-  finishAdoption,
   publishChat,
   setChatOwnerHost,
   subscribeAdopted,
@@ -27,13 +26,18 @@ export const ADOPT_READ_DELAY_MS = 250;
 /** How long a chat's last save is waited for before it is let go anyway. */
 export const RELEASE_SAVE_WAIT_MS = 5000;
 
+/** How long before a takeover that failed is tried again. */
+export const ADOPT_RETRY_MS = 2000;
+
 export type ChatOwnershipHost = {
   /** The handlers this window's own panes use, by name. */
   handlers: Partial<Record<string, unknown>>;
   /** Change this window's open chats. */
   update(change: (sessions: Session[]) => Session[]): void;
   /** Take over a chat whose owner let it go: read it again and run it here.
-   * It calls `finishAdoption` in the step that puts the fresh copy in. */
+   * It calls `finishAdoption` in the step that puts the fresh copy in. Until
+   * then the chat stays another window's here, so one that throws is tried
+   * again: the old copy is never run. */
   adopt(chatId: string): void | Promise<void>;
   /** Chats this window holds without having them open: one being opened, or
    * one whose agent still works after its tab was closed here. They stay this
@@ -47,6 +51,13 @@ export type ChatOwnershipHost = {
    * this settles: return the chat's last save, so the next window to run it
    * reads that and this window's late save is not refused. */
   released?(chatId: string): void | Promise<void>;
+  /** The chat is let go now, saved or not: nothing more may be written for
+   * it from this window. */
+  letGo?(chatId: string): void;
+  /** Another window shows a chat this window holds without having it loaded
+   * (its tab is closed, its agent still works): load it, so that window sees
+   * it and its buttons can be done here. */
+  load?(chatId: string): void | Promise<unknown>;
 };
 
 /**
@@ -67,13 +78,27 @@ export function useChatOwnership(
     installChatOwnership();
     const held = (chatId: string) =>
       !viewsChat(chatId) && !!current.current.store.session(chatId);
+    const loads = new Map<string, Promise<unknown>>();
+    const load = (chatId: string): Promise<unknown> => {
+      const running = loads.get(chatId);
+      if (running) return running;
+      const loading = Promise.resolve()
+        .then(() => current.current.host.load?.(chatId))
+        .catch(console.error)
+        .finally(() => loads.delete(chatId));
+      loads.set(chatId, loading);
+      return loading;
+    };
     setChatOwnerHost({
-      deliver: (chatId, action) =>
-        runRelayedAction(chatId, action, held(chatId), current.current.host.handlers),
+      deliver: async (chatId, action) => {
+        if (!viewsChat(chatId) && !current.current.store.session(chatId)) await load(chatId);
+        return runRelayedAction(chatId, action, held(chatId), current.current.host.handlers);
+      },
       state: (chatId) => {
         if (viewsChat(chatId)) return undefined;
         // The store has streamed text before React has rendered it.
         const session = current.current.store.session(chatId);
+        if (!session) void load(chatId);
         return session ? floatingMonoSession(session) : undefined;
       },
       urgent: (action) => isRelayedAction(action) && URGENT.has(action.name),
@@ -94,19 +119,26 @@ export function useChatOwnership(
     };
     const stopOwnership = subscribeChatOwnership(shelve);
     const timers = new Set<ReturnType<typeof setTimeout>>();
-    const stopAdopted = subscribeAdopted((chatId) => {
+    let stopped = false;
+    const adoptSoon = (chatId: string, delayMs: number) => {
       const timer = setTimeout(() => {
         timers.delete(timer);
         if (!adoptsChat(chatId)) return;
+        // The chat becomes this window's only in the step that puts its
+        // fresh copy in. One that could not be read stays another window's
+        // here and is tried again: the old copy must never be run.
         void Promise.resolve()
           .then(() => current.current.host.adopt(chatId))
-          .catch(console.error)
-          // Whatever happened, the chat is this window's now.
-          .finally(() => finishAdoption(chatId));
-      }, ADOPT_READ_DELAY_MS);
+          .catch((error: unknown) => {
+            console.error(error);
+            if (!stopped && adoptsChat(chatId)) adoptSoon(chatId, ADOPT_RETRY_MS);
+          });
+      }, delayMs);
       timers.add(timer);
-    });
+    };
+    const stopAdopted = subscribeAdopted((chatId) => adoptSoon(chatId, ADOPT_READ_DELAY_MS));
     return () => {
+      stopped = true;
       stopOwnership();
       stopAdopted();
       for (const timer of timers) clearTimeout(timer);
@@ -117,47 +149,70 @@ export function useChatOwnership(
   const openKey = sessions.map((session) => session.id).join("\n");
   const held = useRef(new Set<string>());
   // Chats closed here whose last save is still landing: still this window's.
-  const leaving = useRef(new Map<string, Promise<void>>());
+  const leaving = useRef(new Map<string, object>());
   const latestSync = useRef(() => {});
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const letGo = (id: string) => {
+      try {
+        current.current.host.letGo?.(id);
+      } catch (error) {
+        console.error(error);
+      }
+    };
     const sync = () => {
       const ids = new Set(openKey ? openKey.split("\n") : []);
       for (const id of current.current.host.running?.() ?? []) ids.add(id);
+      // Opened again while its save was landing: held again, and a later
+      // close saves it anew.
+      for (const id of ids) leaving.current.delete(id);
       const gone = [...held.current].filter((id) => !ids.has(id));
       // Set first: letting a chat go can change the list and come back here.
       held.current = ids;
       for (const id of gone) {
         if (leaving.current.has(id)) continue;
+        // Kept before the save is asked for: asking can change the list of
+        // held chats and come back here, and the chat must not go then.
+        const ticket = {};
+        leaving.current.set(id, ticket);
         let saved: void | Promise<void> = undefined;
         try {
           saved = current.current.host.released?.(id);
         } catch (error) {
           console.error(error);
         }
-        if (!saved) continue;
-        const settled = Promise.race([
+        if (!saved) {
+          if (leaving.current.get(id) === ticket) {
+            leaving.current.delete(id);
+            letGo(id);
+          }
+          continue;
+        }
+        void Promise.race([
           Promise.resolve(saved).catch(console.error),
           new Promise<void>((done) => setTimeout(done, RELEASE_SAVE_WAIT_MS)),
         ]).then(() => {
-          if (leaving.current.get(id) !== settled) return;
+          if (leaving.current.get(id) !== ticket) return;
           leaving.current.delete(id);
+          letGo(id);
           if (mounted.current) latestSync.current();
         });
-        leaving.current.set(id, settled);
       }
       syncOpenChats([...ids, ...leaving.current.keys()]);
     };
     latestSync.current = sync;
     sync();
-    const stopRunning = current.current.host.watchRunning?.(sync);
-    const stopHeld = subscribeHeldChats(sync);
+    // Always the newest: one made for an older list of open chats would
+    // take a chat that has since been closed for held.
+    const newest = () => latestSync.current();
+    const stopRunning = current.current.host.watchRunning?.(newest);
+    const stopHeld = subscribeHeldChats(newest);
     return () => {
       stopRunning?.();
       stopHeld();

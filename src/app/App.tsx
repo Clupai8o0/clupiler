@@ -856,11 +856,18 @@ import {
   nextArmedCheck,
 } from "../features/sessions/model/usageLimitResume";
 import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
-import { flushChatState, refreshSavedChatState } from "../features/sessions/data/chatStateStore";
+import {
+  dropUnsavedChatState,
+  flushChatState,
+  forgetViewerDraft,
+  refreshSavedChatState,
+} from "../features/sessions/data/chatStateStore";
 import { adoptChat } from "../features/sessions/owner/adoption";
 import {
+  finishAdoption,
   heldChatsChanged,
   takeMovedChat,
+  viewedChatState,
   viewsChat,
 } from "../features/sessions/owner/chatOwnership";
 import {
@@ -870,7 +877,7 @@ import {
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
 import { useChatOwnership } from "../features/sessions/owner/useChatOwnership";
-import { viewerShell } from "../features/sessions/owner/viewedChat";
+import { relayToOwner, viewerShell } from "../features/sessions/owner/viewedChat";
 import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
@@ -6074,7 +6081,12 @@ function Workspace({
       // Another window ran the chat since this one last had it: the copy
       // kept here on closing it, or read on a hover, is older than what that
       // window saved.
-      if (!viewed && takeMovedChat(sessionId)) forgetLoaded(sessionId);
+      const moved = !viewed && takeMovedChat(sessionId);
+      if (moved) {
+        forgetLoaded(sessionId);
+        // The same goes for its queue and typed text as held here.
+        dropUnsavedChatState(sessionId, true);
+      }
       if (!viewed) {
         try {
           await restoreTidyFolder(sessionId, forgetLoaded);
@@ -6086,11 +6098,20 @@ function Workspace({
       }
       // Another window may have sent this chat's queue or changed its typed
       // text since this one started, so both are read again beside the chat.
-      const [loaded] = await Promise.all([
+      const [loaded, state] = await Promise.all([
         loadStoredSession(sessionId),
         viewed ? undefined : refreshSavedChatState(sessionId),
       ]);
-      if (!loaded || removingSessionIds.current.has(sessionId)) {
+      // Without what the other window saved, its queue could be sent again
+      // from an old copy: the chat is not opened on a guess.
+      const unread = moved && !!loaded && !state?.ok;
+      if (unread) {
+        void message(
+          "Could not read what another window saved for this chat. Open it again in a moment.",
+          { title: "Clupiler", kind: "error" },
+        );
+      }
+      if (!loaded || unread || removingSessionIds.current.has(sessionId)) {
         openingSessionIds.current.delete(sessionId);
         // Not opened after all: the chat is free for another window.
         heldChatsChanged();
@@ -8385,17 +8406,24 @@ function Workspace({
         return;
       }
       // Its saved chats go with it, and one of them may run in another window.
-      if (
-        options.purgeData &&
-        (await anyRunsInAnotherWindow(async () =>
+      if (options.purgeData) {
+        // Not knowing is not a no: the project is deleted only once it is
+        // known that no other window runs one of its chats.
+        const busy = await anyRunsInAnotherWindow(async () =>
           (await listSessionsByProject(normalizeProjectPath(path))).map((row) => row.id),
-        ))
-      ) {
-        void message(
-          "Another window runs a chat in this project. Close it there first.",
-          { kind: "error" },
-        );
-        return;
+        ).catch((error: unknown) => {
+          report(error, "chatOwner.purgeCheck");
+          return undefined;
+        });
+        if (busy !== false) {
+          void message(
+            busy
+              ? "Another window runs a chat in this project. Close it there first."
+              : "Could not check whether another window runs a chat in this project. Try again.",
+            { kind: "error" },
+          );
+          return;
+        }
       }
       onRemoveProject(path, options);
     },
@@ -11820,9 +11848,24 @@ options?.monoBubble;
         // read as it is now since opening the session may have taken a while.
         const live = sessionsRef.current.find((current) => current.id === session.id);
         if (!live || live.worktreeRemoved) throw new Error("Session is no longer available");
-        const question = live.pendingQuestion;
+        // Another window runs this chat: the question is in the copy that
+        // window sends, and the answer is passed to it.
+        const viewing = viewsChat(live.id);
+        const question = viewing
+          ? (viewedChatState(live.id) as Session | undefined)?.pendingQuestion
+          : live.pendingQuestion;
         if (!question || question.requestId !== params.requestId)
           throw new Error("This question was already answered");
+        if (viewing) {
+          if (method === "session.keepQuestionOpen") {
+            await relayToOwner(live.id, "onQuestionInteraction", [question.requestId]);
+            return { sessionId: live.id };
+          }
+          const reply = mobileQuestionReply(params.reply, question);
+          if (!reply) throw new Error("Choose an answer or skip the question");
+          await relayToOwner(live.id, "onQuestionReply", [question.requestId, reply]);
+          return { sessionId: live.id };
+        }
         if (method === "session.keepQuestionOpen") {
           onQuestionInteraction(live.id, question.requestId);
           return { sessionId: live.id };
@@ -18240,6 +18283,7 @@ options?.monoBubble;
       // Another window may run it next: what is in memory here is then old,
       // so the chat's runtime is made again from what is saved.
       if (sessionsRef.current.some((session) => session.id === chatId)) return;
+      forgetViewerDraft(chatId);
       runtimeRestoreChecked.current.delete(chatId);
       // The chat stays this window's until its last save is in: the next
       // window reads that save, and one that lands later would be refused.
@@ -18249,6 +18293,24 @@ options?.monoBubble;
         flushChatState().catch(() => undefined),
       ]);
     },
+    // A save that failed and would be tried again later could land after
+    // the next window to run the chat has saved, and undo that.
+    letGo: (chatId) => {
+      if (sessionsRef.current.some((session) => session.id === chatId)) return;
+      dropUnsavedChatState(chatId);
+    },
+    // A chat whose tab is closed here while its agent still works is held
+    // without being loaded: another window that shows it needs it loaded.
+    load: async (chatId) => {
+      if (openingSessionIds.current.has(chatId)) return;
+      if (![...workingRuntimeIds()].includes(chatId)) return;
+      try {
+        await ensureOpenSessionRef.current(chatId);
+      } finally {
+        openingSessionIds.current.delete(chatId);
+        heldChatsChanged();
+      }
+    },
     adopt: (chatId) =>
       adoptChat(chatId, {
         isOpen: (id) => sessionsRef.current.some((session) => session.id === id),
@@ -18256,11 +18318,22 @@ options?.monoBubble;
         read: async (id) => {
           await restoreTidyFolder(id, invalidateLoadedSession).catch(() => undefined);
           invalidateLoadedSession(id);
-          const [loaded] = await Promise.all([
+          // Nothing this window held beside the chat counts: another window
+          // ran it, and may have sent the queue that is remembered here.
+          dropUnsavedChatState(id, true);
+          const [loaded, state] = await Promise.all([
             loadStoredSession(id),
             refreshSavedChatState(id),
           ]);
+          if (!state.ok) throw new Error("What is saved beside the chat could not be read.");
           return loaded;
+        },
+        gone: async (id) => !isMonoSession(id) && (await armedChatGone(() => peekSession(id))),
+        close: async (id) => {
+          // The delete is this window's to finish: it closes the chat's tabs
+          // and clears what is left of it, as its own delete would.
+          finishAdoption(id);
+          await onRemoveHistorySession(id, "delete", true, "cli");
         },
         place: (id, loaded, saved) => {
           const restored = saved ? windowRuns.restore(loaded) : loaded;

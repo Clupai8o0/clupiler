@@ -30,6 +30,24 @@ export function viewerShell(session: Session): Session {
   };
 }
 
+const lateListeners = new Set<(problem: string) => void>();
+
+/**
+ * A refusal that came after the pane it belongs to was gone: the chat moved
+ * to this window while the other one still had the request. The notice above
+ * the chat went with the pane, so it is shown by whoever listens here.
+ */
+export function reportLateProblem(problem: string): void {
+  for (const listener of [...lateListeners]) listener(problem);
+}
+
+export function subscribeLateProblems(listener: (problem: string) => void): () => void {
+  lateListeners.add(listener);
+  return () => {
+    lateListeners.delete(listener);
+  };
+}
+
 /** A pane button a watching window passes to the owner, by handler name. */
 export type RelayedAction = { name: string; args: unknown[] };
 

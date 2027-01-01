@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -9,13 +10,14 @@ import { registerRemoteSessionActions } from "../../connections/model/remoteSess
 import type { Session } from "../model/session";
 import type { SessionPaneProps } from "../ui/SessionPane";
 import {
+  adoptsChat,
   chatOwnershipVersion,
   subscribeChatOwnership,
   subscribeViewedChat,
   viewedChatState,
   viewsChat,
 } from "./chatOwnership";
-import { relayToOwner, type RelayedHandler } from "./viewedChat";
+import { relayToOwner, reportLateProblem, type RelayedHandler } from "./viewedChat";
 
 export type ViewedChatOverrides = Partial<SessionPaneProps>;
 
@@ -29,6 +31,8 @@ const noop = () => {};
 
 /** How the app words an answer that did not come in time (see `chat_owner.rs`). */
 const STILL_WORKING = "still working";
+
+const MOVING = "This chat is moving to this window. Try again in a moment.";
 
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -51,22 +55,35 @@ export function ViewedChat({
     () => viewedChatState(chatId),
   );
   const [problem, setProblem] = useState<string>();
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   const overrides = useMemo<ViewedChatOverrides>(() => {
+    // Once the chat has moved to this window this pane is gone, and the
+    // notice above it with it: a refusal that comes then is shown elsewhere.
+    const say = (text: string) => {
+      if (shown.current) setProblem(text);
+      else reportLateProblem(text);
+    };
     // The answer comes later than the pane can wait, so a button counts as
     // done once it is passed on, and a refusal is shown above the chat.
     const pass = (name: RelayedHandler, args: unknown[], lost?: string, what?: string) => {
       setProblem(undefined);
       return relayToOwner(chatId, name, args).then(
         (result) => {
-          if (result === false && lost) setProblem(lost);
+          if (result === false && lost) say(lost);
           return result !== false;
         },
         (error: unknown) => {
           // The owner took the request and has not answered yet: it was not
           // refused, so saying "not taken" would invite a second send.
           const slow = reason(error).includes(STILL_WORKING);
-          setProblem(
+          say(
             slow
               ? `The other window has not answered yet. This may still go through${what ? `: ${what}` : "."}`
               : lost
@@ -77,11 +94,19 @@ export function ViewedChat({
         },
       );
     };
+    // While the chat moves here nobody takes a message: saying so at once
+    // keeps what was typed in the box.
+    const moving = () => {
+      if (!adoptsChat(chatId)) return false;
+      setProblem(MOVING);
+      return true;
+    };
     const done = (name: RelayedHandler) => (_: string, ...args: unknown[]) => {
       void pass(name, args);
     };
     return {
       onSubmit: (_, text, attachments, options) => {
+        if (moving()) return false;
         void pass(
           "onSubmit",
           [text, attachments, options],
@@ -91,6 +116,7 @@ export function ViewedChat({
         return true;
       },
       onSaveDraft: (_, text, attachments) => {
+        if (moving()) return false;
         void pass("onSaveDraft", [text, attachments], "The draft was not saved.");
         return true;
       },

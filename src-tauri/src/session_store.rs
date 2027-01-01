@@ -689,41 +689,67 @@ pub fn chat_state_get(
     chat_state_rows(&conn, &key)
 }
 
+/// What is saved beside a chat (its queue and turn, its typed text) is the
+/// running window's, like the chat itself: a late write from a window that
+/// let the chat go would undo what the next one saved.
+fn chat_state_is_this_windows(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    key: &str,
+) -> Result<(), String> {
+    if saved_by_another_window(app, window, key) {
+        return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn chat_runtime_set(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     session_id: String,
     state_json: String,
 ) -> Result<(), String> {
+    chat_state_is_this_windows(&app, &window, &session_id)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     set_chat_runtime(&conn, &session_id, &state_json)
 }
 
 #[tauri::command(async)]
 pub fn chat_runtime_remove(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     session_id: String,
 ) -> Result<(), String> {
+    chat_state_is_this_windows(&app, &window, &session_id)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     remove_chat_runtime(&conn, &session_id)
 }
 
 #[tauri::command(async)]
 pub fn chat_draft_set(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     key: String,
     text: String,
     attachments_json: String,
 ) -> Result<(), String> {
+    chat_state_is_this_windows(&app, &window, &key)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     set_chat_draft(&conn, &key, &text, &attachments_json)
 }
 
 #[tauri::command(async)]
 pub fn chat_draft_remove(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     store: State<'_, SessionStore>,
     key: String,
 ) -> Result<(), String> {
+    chat_state_is_this_windows(&app, &window, &key)?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     remove_chat_draft(&conn, &key)
 }

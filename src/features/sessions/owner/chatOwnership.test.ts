@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_CLAIM_RETRY_MS,
+  CHAT_CLAIM_SLOW_RETRY_MS,
   CHAT_PUBLISH_DELAY_MS,
   adoptsChat,
   chatOwnershipVersion,
@@ -261,6 +262,26 @@ describe("keeping the claims in step with the open chats", () => {
     expect(core.backend.release).not.toHaveBeenCalled();
   });
 
+  it("lets go at once of a chat closed while its claim was on its way", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let answer: (claims: ChatOwnerClaim[]) => void = () => undefined;
+    core.backend.claim.mockImplementationOnce(
+      () => new Promise<ChatOwnerClaim[]>((resolve) => (answer = resolve)),
+    );
+    syncOpenChats(["a"]);
+    syncOpenChats([]);
+    expect(core.backend.release).not.toHaveBeenCalled();
+    answer([{ chatId: "a", owner: "me", mine: true }]);
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledWith(["a"]);
+    // Nothing holds it: opening it again asks again.
+    core.backend.claim.mockClear();
+    syncOpenChats(["a"]);
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledWith(["a"]);
+  });
+
   it("counts chats claimed by hand as open, so a later sync can let them go", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);
@@ -388,6 +409,64 @@ describe("a chat another window runs", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps asking, and never makes itself owner, while the owner list does not answer", async () => {
+    vi.useFakeTimers();
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    const adopted = vi.fn();
+    subscribeAdopted(adopted);
+    core.owners.delete("b");
+    core.backend.claim.mockRejectedValue(new Error("no answer"));
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await vi.advanceTimersByTimeAsync(CHAT_CLAIM_RETRY_MS * 2 + CHAT_CLAIM_SLOW_RETRY_MS * 3);
+    // Two windows that each decided this for themselves would both run it.
+    expect(adopted).not.toHaveBeenCalled();
+    expect(adoptsChat("b")).toBe(false);
+    expect(viewsChat("b")).toBe(true);
+    core.backend.claim.mockImplementation(async (ids: string[]) =>
+      ids.map((chatId) => ({ chatId, owner: "me", mine: true })),
+    );
+    await vi.advanceTimersByTimeAsync(CHAT_CLAIM_SLOW_RETRY_MS);
+    expect(adopted).toHaveBeenCalledWith("b");
+  });
+
+  it("asks again when the next owner let go before the answer naming it came", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    const adopted = vi.fn();
+    subscribeAdopted(adopted);
+    let answer: (claims: ChatOwnerClaim[]) => void = () => undefined;
+    core.backend.claim.mockImplementationOnce(
+      () => new Promise<ChatOwnerClaim[]>((resolve) => (answer = resolve)),
+    );
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    // A third window took it and let it go while the answer was on its way.
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    answer([{ chatId: "b", owner: "window-3", mine: false }]);
+    await settle();
+    expect(adopted).toHaveBeenCalledWith("b");
+  });
+
+  it("tells whoever starts listening about a chat it was already given", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    setChatOwnerBackend(core.backend);
+    await claimChats(["b"]);
+    core.owners.delete("b");
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    expect(adoptsChat("b")).toBe(true);
+    const adopted = vi.fn();
+    subscribeAdopted(adopted);
+    expect(adopted).toHaveBeenCalledWith("b");
   });
 
   it("lets go of what a reloaded window no longer has open with its first claim", async () => {

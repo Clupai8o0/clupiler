@@ -12,7 +12,7 @@ import { rememberLoadedSession } from "../../features/sessions/data/sessionCache
 import { shouldPersistSession } from "../../features/sessions/data/sessionStore";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import type { Session } from "../../features/sessions/model/session";
-import { viewsChat } from "../../features/sessions/owner/chatOwnership";
+import { viewsChat, watchesChat } from "../../features/sessions/owner/chatOwnership";
 import {
   leafIds,
   type WorkspaceTab,
@@ -127,6 +127,8 @@ export function useIdleSessionDetach({
         continue;
       }
       if (keepLoadedRef.current.has(session.id)) continue;
+      // Another window shows this chat and is sent it from here.
+      if (watchesChat(session.id)) continue;
       detached = true;
       // Another window runs this chat: its saved row, its stream and its
       // agent are that window's, and this copy is only a tab's place.
@@ -153,6 +155,7 @@ export function useIdleSessionDetach({
           hasScheduledResume(session) ||
           openingSessionIds.current.has(session.id) ||
           keepLoadedRef.current.has(session.id) ||
+          watchesChat(session.id) ||
           skipForgetSessionIds.current.has(session.id),
       ),
     );

@@ -12,6 +12,7 @@ import {
   type ChatOwnerClaim,
 } from "./chatOwnership";
 import { useViewsChat, ViewedChat } from "./ViewedChatPane";
+import { subscribeLateProblems } from "./viewedChat";
 
 function shellSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -175,6 +176,69 @@ describe("ViewedChat", () => {
     });
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("hello");
+  });
+
+  it("does not take a message while the chat is moving to this window", async () => {
+    const action = vi.fn(async () => true);
+    const handlers = new Set<(payload: unknown) => void>();
+    const backend = fakeBackend(action);
+    backend.listen.mockImplementation((async (event: string, handler: (payload: unknown) => void) => {
+      if (event === "chat_owner_changed") handlers.add(handler);
+      return () => undefined;
+    }) as never);
+    setChatOwnerBackend(backend);
+    await claimChats(["c1"]);
+    let sent: boolean | void = true;
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(owner) => (
+            <button type="button" onClick={() => (sent = owner.onSubmit?.("c1", "hello", []))}>
+              Send
+            </button>
+          )}
+        />,
+      );
+    });
+    // The owner lets go: the chat is this window's, and not read again yet.
+    backend.claim.mockImplementation(async (ids: string[]) =>
+      ids.map((chatId) => ({ chatId, owner: "me", mine: true }) as ChatOwnerClaim),
+    );
+    for (const handler of handlers) handler({ chatId: "c1", owner: null });
+    await settle();
+    await act(async () => {
+      container.querySelector("button")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    });
+    // Not taken, so the composer keeps what was typed.
+    expect(sent).toBe(false);
+    expect(action).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("moving to this window");
+  });
+
+  it("still shows a refusal that comes after the pane is gone", async () => {
+    let refuse: (error: Error) => void = () => undefined;
+    const action = vi.fn(() => new Promise<unknown>((_, reject) => (refuse = reject)));
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    act(() => {
+      root.render(<ViewedChat shell={shellSession()} render={(owner) => <Probe owner={owner} />} />);
+    });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Send")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    });
+    // The chat became this window's: its pane is the usual one now.
+    act(() => root.render(<div />));
+    refuse(new Error("That window no longer has this chat."));
+    await settle();
+    expect(late).toHaveBeenCalledWith(expect.stringContaining("hello"));
+    stop();
   });
 
   it("useViewsChat is false before claim and true after", async () => {

@@ -178,9 +178,10 @@ async function mainWindowTransport(current: SmokeWindow) {
     }
     const deadline = Date.now() + SECOND_WINDOW_GRACE_MS;
     while (Date.now() < deadline) {
-      if (!(await windowStillOpen(label))) break;
+      if (!(await windowStillOpen(label))) return;
       await delay(50);
     }
+    throw new Error(`the second window did not close within ${SECOND_WINDOW_GRACE_MS} ms`);
   };
 
   return { openWindow, closeWindow, relay };

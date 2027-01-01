@@ -25,6 +25,14 @@ const DRAFT_FILES_MAX_BYTES = 1024 * 1024;
 
 class Unsavable extends Error {}
 
+/** How the app words a write it refused because another window runs the chat
+ * (see `chat_owner.rs`). */
+const RUNS_ELSEWHERE = "Another window runs this chat.";
+
+function runsElsewhere(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error)).includes(RUNS_ELSEWHERE);
+}
+
 function tooBig(text: string, limit: number): boolean {
   // UTF-8 takes at most three bytes for each UTF-16 unit.
   return (
@@ -58,6 +66,9 @@ let backend: ChatStateBackend | undefined;
 
 const runtimeMemory = new Map<string, PersistedRuntime>();
 const draftMemory = new Map<string, SavedDraft>();
+/** What is typed into a chat another window runs. It stays in this window:
+ * the saved text is that window's. */
+const viewerDrafts = new Map<string, SavedDraft>();
 const attachmentPaths = new Map<string, Map<string, string>>();
 const lsRemoveAfterWrite = new Map<string, string>();
 /** Counts this window's changes per table and chat, so a slow re-read cannot undo one. */
@@ -227,6 +238,17 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
           if (chain.want === write) {
             chain.want = undefined;
             chain.refused = true;
+            chain.partial = undefined;
+          }
+          continue;
+        }
+        if (runsElsewhere(error)) {
+          // The chat is another window's now, and so is what is saved for
+          // it: this state is older than that window's and is not tried again.
+          if (chain.want === write) {
+            chain.want = undefined;
+            chain.failures = 0;
+            chain.refused = false;
             chain.partial = undefined;
           }
           continue;
@@ -620,20 +642,29 @@ export function forgetRuntime(sessionId: string): void {
   request(runtimeTable, sessionId, undefined);
 }
 
+function normalDraft(draft: SavedDraft): SavedDraft {
+  return { text: draft.text, attachments: stripCopyFromPath(draft.attachments) };
+}
+
 export function savedDraft(key: string): SavedDraft | undefined {
   // What is typed into a chat another window runs stays in this window: the
   // saved text is that window's, and two windows writing it would each undo
   // the other.
-  if (viewsChat(key)) return undefined;
+  if (viewsChat(key)) return viewerDrafts.get(key);
+  // The chat became this window's: what was typed here goes on as its text.
+  const typed = viewerDrafts.get(key);
+  if (typed) saveDraft(key, typed);
   return draftMemory.get(key);
 }
 
 export function saveDraft(key: string, draft: SavedDraft): void {
-  if (viewsChat(key)) return;
-  const normalised: SavedDraft = {
-    text: draft.text,
-    attachments: stripCopyFromPath(draft.attachments),
-  };
+  const normalised = normalDraft(draft);
+  if (viewsChat(key)) {
+    if (draftEmpty(normalised)) viewerDrafts.delete(key);
+    else viewerDrafts.set(key, normalised);
+    return;
+  }
+  viewerDrafts.delete(key);
   if (draftEmpty(normalised)) {
     forgetDraft(key);
     return;
@@ -644,10 +675,40 @@ export function saveDraft(key: string, draft: SavedDraft): void {
 }
 
 export function forgetDraft(key: string): void {
+  viewerDrafts.delete(key);
   if (viewsChat(key)) return;
   changed(draftTable, key);
   draftMemory.delete(key);
   request(draftTable, key, undefined);
+}
+
+/**
+ * This window no longer runs the chat. What it has not written for it yet is
+ * dropped: a write tried again later could undo what the next window to run
+ * the chat saves. With `stale`, another window has run the chat since, so
+ * what is held here is dropped as well, whatever it is: the saved rows are
+ * newer and are read again.
+ */
+export function dropUnsavedChatState(key: string, stale = false): void {
+  for (const table of [runtimeTable, draftTable] as unknown as Table<unknown>[]) {
+    cancel(table, key);
+    const chain = table.chains.get(key);
+    if (chain && stale) {
+      chain.refused = false;
+      chain.partial = undefined;
+    }
+  }
+  if (!stale) return;
+  changed(runtimeTable, key);
+  changed(draftTable, key);
+  runtimeMemory.delete(key);
+  draftMemory.delete(key);
+}
+
+/** The chat is closed in this window: what was typed into it while another
+ * window ran it goes with it. */
+export function forgetViewerDraft(key: string): void {
+  viewerDrafts.delete(key);
 }
 
 export function moveDraft(from: string, to: string): void {
@@ -732,6 +793,7 @@ export function resetSavedChatState(): void {
   backend = undefined;
   runtimeMemory.clear();
   draftMemory.clear();
+  viewerDrafts.clear();
   attachmentPaths.clear();
   lsRemoveAfterWrite.clear();
   changes.clear();
