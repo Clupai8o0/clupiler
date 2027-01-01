@@ -50,6 +50,19 @@ describe("powerTimer while saving", () => {
     savePowerMode("always");
   });
 
+  it("respects a clock's maximum wait across power changes", () => {
+    const run = vi.fn();
+    const stop = powerTimer(run, 30_000, "clock", 60_000);
+    vi.advanceTimersByTime(59_999);
+    expect(run).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(run).toHaveBeenCalledOnce();
+    savePowerMode("never");
+    vi.advanceTimersByTime(30_000);
+    expect(run).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
   it.each([
     { pace: "poll" as const, ms: 2_000, gap: 10_000 },
     { pace: "poll" as const, ms: 30_000, gap: 120_000 },

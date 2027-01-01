@@ -106,6 +106,7 @@ import {
 import { AccessPicker } from "./AccessPicker";
 import { ComposerRunner } from "./ComposerRunner";
 import { ContextMeter } from "./ContextMeter";
+import { CacheTimer } from "./CacheTimer";
 import { CompactionsLabel, StatusStrip } from "./StatusStrip";
 import { useSessionStatus, type StatusSession } from "../model/statusStrip";
 import { AttachmentChip } from "./AttachmentChip";
@@ -2057,6 +2058,7 @@ export function Composer({
         {status?.data?.compactions ? (
           <CompactionsLabel compactions={status.data.compactions} />
         ) : null}
+        {enabled && statusSession ? <CacheTimer chat={statusSession} /> : null}
         <ContextMeter
           usage={context}
           usageTotals={usageTotals}

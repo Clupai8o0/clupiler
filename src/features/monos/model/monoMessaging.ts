@@ -113,7 +113,7 @@ export function acknowledgeMonoMessage(
       )
     : [...remaining.blocks, { ...accepted, id: message.id }];
   return options.mode === "new-turn"
-    ? { ...appended, blocks }
+    ? { ...appended, blocks, lastTurnBlockId: message.blockId ?? message.id }
     : { ...remaining, blocks };
 }
 
