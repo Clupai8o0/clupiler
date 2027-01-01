@@ -44,17 +44,17 @@ const PIECES: Record<string, { defined: string[]; imported?: string[] }> = {
       "waitForOutgoing", "releaseMovedRuntime", "shownMonoBubble",
     ],
     imported: [
-      "markTurnCutOff", "respondHarnessApproval", "respondHarnessQuestion", "keepHarnessQuestionOpen",
+      "markTurnCutOff", "keepHarnessQuestionOpen",
       "compactHarnessContext",
     ],
   },
 };
 
 // Pieces whose code has left App.tsx.
-const LANDED = ["helpers", "handbacks", "queueAndLimit", "opening"];
+const LANDED = ["helpers", "handbacks", "queueAndLimit", "opening", "turns"];
 
 // App.tsx only loses code: lower this with every piece, never raise it.
-const MAX_LINES = 19_304;
+const MAX_LINES = 18_450;
 
 function defines(name: string): boolean {
   return new RegExp(
