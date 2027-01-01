@@ -45,10 +45,13 @@ it("uses whole minutes, compact hardware names and dollars with cents", () => {
 });
 
 it("distinguishes the quiet period from the end of the run", () => {
-  const run = { offAt: 1080, endBy: 1200 } as RunpodRun;
+  const run = { phase: "ready", offAt: 1080, offWhy: "quiet", endBy: 1200 } as RunpodRun;
   expect(offText(run, 1)).toBe("Turns off in 18 min if unused");
-  expect(offText({ ...run, endBy: 1140 }, 0)).toBe("Turns off in 18 min");
-  expect(offText({ ...run, offAt: null }, 1200)).toBe("Turns off in 0 min");
+  expect(offText({ ...run, offWhy: "time" }, 0)).toBe("Turns off in 18 min");
+  expect(offText({ ...run, offWhy: "limit" }, 0)).toBe("Turns off in 18 min, at the limit");
+  expect(offText({ ...run, offAt: null, offWhy: null }, 1200)).toBe("Turns off in 0 min");
+  // The short lease while loading is not the time the user is waiting for.
+  expect(offText({ ...run, phase: "loading", offWhy: null }, 0)).toBe("Turns off in at most 20 min");
 });
 
 it("orders the stages and skips downloads for a model already on disk", () => {

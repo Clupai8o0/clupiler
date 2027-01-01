@@ -89,6 +89,8 @@ const DEFAULT_CONTROLS = {
 const controls = { ...DEFAULT_CONTROLS };
 const pods = new Map();
 const podHistory = [];
+// Idempotency-Key to what it made.
+const repeats = new Map();
 const queuedPods = new Map();
 const volumes = new Map();
 const deletedVolumes = [];
@@ -400,10 +402,11 @@ function scheduleBoot(pod, delay = scaled(controls.bootMs)) {
     pod.runningAtMs = Date.now();
     pod.intervals.push({ start: pod.runningAtMs, end: null, rate: podCost(pod) });
     if (pod.queued) {
-      if (pod.env.CL_QUEUED === "1") {
-        setStopAt(pod, Date.now() + 20 * 60 * 1000);
+      const guard = Number(pod.env.CL_GUARD);
+      if (guard > 0) {
+        setStopAt(pod, Date.now() + guard * 60 * 1000);
       } else {
-        addViolation("queue-without-self-stop", `queued pod ${pod.name} has no CL_QUEUED=1`);
+        addViolation("queue-without-self-stop", `queued pod ${pod.name} has no CL_GUARD`);
       }
     }
     scheduleDownload(pod);
@@ -854,6 +857,22 @@ function createQueuedPod(body) {
 }
 
 async function handlePostPods(req, res, body) {
+  const repeatKey = req.headers["idempotency-key"];
+  const repeatBody = JSON.stringify(body);
+  const earlier = repeatKey && repeats.get(repeatKey);
+  if (repeatKey && body?.queue) {
+    return problem(res, 400, "Bad Request", "Idempotency-Key cannot be used with queue");
+  }
+  if (earlier) {
+    const pod = pods.get(earlier.podId);
+    if (earlier.body !== repeatBody) {
+      return problem(res, 409, "Conflict", "Idempotency-Key was used with another body");
+    }
+    if (!pod || pod.deleted) {
+      return problem(res, 409, "Conflict", "what this Idempotency-Key created is gone");
+    }
+    return json(res, 201, serializePod(pod));
+  }
   const invalid = validateCreate(body);
   if (invalid) {
     return problem(res, invalid.status, invalid.status === 422 ? "Unprocessable Entity" : "Bad Request", invalid.detail);
@@ -875,6 +894,9 @@ async function handlePostPods(req, res, body) {
   if (result.error) {
     const title = result.error.status === 422 ? "Unprocessable Entity" : "Bad Request";
     return problem(res, result.error.status, title, result.error.detail);
+  }
+  if (repeatKey) {
+    repeats.set(repeatKey, { body: repeatBody, podId: result.pod.id });
   }
   if (controls.createLosesReply) {
     req.socket.destroy();
@@ -1146,6 +1168,9 @@ function handleV2(req, res, method, pathname, urlObj, body) {
   if (pathname === "/v2/billing/pods" && method === "GET") {
     return json(res, 200, billingPods(urlObj));
   }
+  if (pathname === "/v2/account" && method === "GET") {
+    return json(res, 200, { id: "user_fake1", email: "fake@example.com" });
+  }
   if (pathname === "/v2/account/limits" && method === "GET") {
     const current = activePodsSorted().filter((pod) => pod.status === "RUNNING").reduce((sum, pod) => sum + podCost(pod), 0);
     return json(res, 200, {
@@ -1371,7 +1396,8 @@ function handleV2(req, res, method, pathname, urlObj, body) {
     if (!dc.volumes) {
       return problem(res, 400, "Bad Request", `${dc.id} does not support network volumes`);
     }
-    const type = body.type ?? "STANDARD";
+    // Left out, Runpod takes the data centre's own default, which can be the dearer one.
+    const type = body.type ?? "HIGH_PERFORMANCE";
     if (type !== "STANDARD" && type !== "HIGH_PERFORMANCE") {
       return problem(res, 422, "Unprocessable Entity", "type must be STANDARD or HIGH_PERFORMANCE");
     }
@@ -1828,6 +1854,7 @@ function resetWorld() {
   }
   pods.clear();
   podHistory.length = 0;
+  repeats.clear();
   queuedPods.clear();
   volumes.clear();
   deletedVolumes.length = 0;
@@ -1920,8 +1947,11 @@ function startServer() {
       if (pathname === "/control") {
         return handleControl(res, method, body);
       }
-      const hubMatch = /^\/hub\/api\/models\/([^/]+)\/([^/]+)$/.exec(pathname);
+      const hubMatch = /^\/hub\/api\/models\/([^/]+)\/([^/]+)(?:\/revision\/([^/]+))?$/.exec(pathname);
       if (hubMatch) {
+        if (hubMatch[3] && safeDecode(hubMatch[3]) !== MODEL_SHA) {
+          return problem(res, 404, "Not Found", "Invalid rev id");
+        }
         return handleHub(res, method, pathname, `${safeDecode(hubMatch[1])}/${safeDecode(hubMatch[2])}`);
       }
       return problem(res, 404, "Not Found", "resource not found");
@@ -1973,6 +2003,13 @@ function answers(targetPort) {
 }
 
 async function runDetach() {
+  // A run that failed halfway never reaches --check: end the fake it left behind.
+  if ((await fetchControl(port))?.fake?.logPath === resolve(logPath)) {
+    await fetchControl(port, true);
+    for (let tries = 0; tries < 40 && ((await answers(port)) || (await answers(port + 1))); tries += 1) {
+      await sleep(50);
+    }
+  }
   if (await answers(port)) {
     throw new Error(`port ${port} is already taken, maybe by an earlier run's fake Runpod server`);
   }

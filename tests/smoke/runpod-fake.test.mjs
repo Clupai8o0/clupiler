@@ -242,7 +242,7 @@ test("creation validates compute, queue safety, timestamps, env and placement", 
     [f.pod({ stopAt: new Date(Date.now() - 1000).toISOString() }), 400],
     [f.pod({ stopAt: "not a date" }), 400],
     [f.pod({ env: ["VLLM_API_KEY=bad"] }), 422],
-    [f.pod({ env: { CL_QUEUED: 1 } }), 422],
+    [f.pod({ env: { CL_GUARD: 1 } }), 422],
     [f.pod({ entrypoint: "bash" }), 422],
     [f.pod({ gpu: { id: gpuId, count: 0 } }), 400],
     [f.cpu({ cpu: { id: "missing", vcpuCount: 4 } }), 400],
@@ -349,7 +349,7 @@ test("lost creates remain discoverable, and offline drops only Runpod connection
 test("queued creates have names, paginate, survive lost replies and set their own twenty-minute lease", async (t) => {
   const f = await fixture(t);
   await f.control({ gpuStock: "none", queueDeliversMs: 10000, createLosesReply: true });
-  const queuedBody = f.pod({ name: "lost-queue", stopAt: undefined, queue: {}, env: { CL_QUEUED: "1" } });
+  const queuedBody = f.pod({ name: "lost-queue", stopAt: undefined, queue: {}, env: { CL_GUARD: "20" } });
   await assert.rejects(http(f.port, "/v2/pods", { method: "POST", body: queuedBody, token: key }));
   await f.control({ createLosesReply: false });
   const second = await f.call("/pods", "POST", { ...queuedBody, name: "second-queue" });
@@ -370,7 +370,26 @@ test("queued creates have names, paginate, survive lost replies and set their ow
   assert.equal((await f.control()).violations.length, 0);
 });
 
-test("queue delivery without CL_QUEUED is a violation, including immediate queue fulfillment", async (t) => {
+test("an Idempotency-Key repeats one create, and refuses another body or a deleted pod", async (t) => {
+  const f = await fixture(t);
+  const body = f.pod({ name: "once" });
+  const create = (sent, repeat = "once") => fetch(`http://127.0.0.1:${f.port}/v2/pods`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "Idempotency-Key": repeat },
+    body: JSON.stringify(sent),
+  });
+  const first = await (await create(body)).json();
+  const again = await create(body);
+  assert.equal(again.status, 201);
+  assert.equal((await again.json()).id, first.id);
+  assert.equal((await create({ ...body, stopAt: new Date(Date.now() + 999000).toISOString() })).status, 409);
+  await f.call(`/pods/${first.id}`, "DELETE");
+  assert.equal((await create(body)).status, 409);
+  assert.equal((await create(f.pod({ stopAt: undefined, queue: {} }), "queued")).status, 400);
+  assert.equal((await f.call("/account")).id, "user_fake1");
+});
+
+test("queue delivery without CL_GUARD is a violation, including immediate queue fulfillment", async (t) => {
   const f = await fixture(t);
   await f.control({ bootMs: 0, gpuStock: "none", queueDeliversMs: 0 });
   const queued = await f.call("/pods", "POST", f.pod({ stopAt: undefined, queue: {}, env: {} }));
@@ -378,7 +397,7 @@ test("queue delivery without CL_QUEUED is a violation, including immediate queue
   await f.running(delivered.podId);
   assert.equal((await f.control()).violations[0].kind, "queue-without-self-stop");
   await f.control({ reset: true, bootMs: 0 });
-  const pod = await f.call("/pods", "POST", f.pod({ stopAt: undefined, queue: {}, env: { CL_QUEUED: "1" } }));
+  const pod = await f.call("/pods", "POST", f.pod({ stopAt: undefined, queue: {}, env: { CL_GUARD: "20" } }));
   assert.ok((await f.running(pod.id)).stopAt);
 });
 
@@ -392,7 +411,7 @@ test("stepMs scales boot, download, load, queue delivery and scheduled stops", a
   await eventually(() => f.exec(cpu.id), (value) => JSON.parse(value.stdout).state === "done", 700);
   await f.call(`/pods/${cpu.id}`, "DELETE");
   await f.control({ gpuStock: "none" });
-  const queue = await f.call("/pods", "POST", f.pod({ stopAt: undefined, queue: {}, mounts: f.mounts(storage.id), env: { CL_QUEUED: "1", CL_DIR: "/workspace/models/test" } }));
+  const queue = await f.call("/pods", "POST", f.pod({ stopAt: undefined, queue: {}, mounts: f.mounts(storage.id), env: { CL_GUARD: "20", CL_DIR: "/workspace/models/test" } }));
   const delivered = await eventually(() => f.call(`/queued-pods/${queue.id}`), (value) => value.status === "DEPLOYED", 700);
   await f.running(delivered.podId);
   await eventually(() => http(f.port + 1, "/health"), (value) => value.status === 200, 700);

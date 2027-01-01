@@ -193,6 +193,9 @@ pub struct PodRecord {
     pub id: Option<String>,
     pub kind: PodKind,
     pub asked_at: i64,
+    /// The newest create call for it.
+    #[serde(default)]
+    pub tried_at: i64,
     /// When Runpod confirmed it is gone or stopped.
     pub ended_at: Option<i64>,
     /// Dollars per hour, compute and container disk.
@@ -258,6 +261,12 @@ pub struct Run {
     pub spent_usd: f64,
     /// When it turns off if nobody uses it.
     pub off_at: Option<i64>,
+    /// What `off_at` comes from: no use, the time or the limit.
+    #[serde(default)]
+    pub off_why: Option<StopReason>,
+    /// When the queue was last asked for a place.
+    #[serde(default)]
+    pub queue_asked: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -270,6 +279,8 @@ pub struct Volume {
     pub month_usd: f64,
     /// `repo@revision` of every finished download on it.
     pub models: Vec<String>,
+    /// On another Runpod account than the key that is saved now.
+    pub elsewhere: bool,
 }
 
 /// A pod on the account that Clupiler did not make. Shown, never touched.
@@ -285,6 +296,8 @@ pub struct UnknownPod {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Snapshot {
+    /// Goes up with every snapshot, so a late one is never shown over a newer one.
+    pub rev: u64,
     pub has_key: bool,
     pub balance_usd: Option<f64>,
     pub quote: Option<Quote>,

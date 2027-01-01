@@ -190,6 +190,9 @@ describe("agent app commands", () => {
     await expect(
       handleAgentApp(source, "bad", "runpod.gpus", { count: 1, extra: true }, host),
     ).rejects.toThrow("Unknown runpod.gpus fields: extra");
+    await expect(
+      handleAgentApp(source, "client", "runpod.guide", {}, { ...host, clientOnlyReason: "Client work only" }),
+    ).rejects.toThrow("Runpod is unavailable in a client project.");
   });
 
   it("offers Learn to ordinary sessions and Monos, without project overrides or invalid write IDs", async () => {

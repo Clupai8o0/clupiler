@@ -13,11 +13,13 @@ const EMPTY: RunpodView = { snapshot: null, error: null, menuProblem: null };
 
 let view = EMPTY;
 let started = false;
-/** The run last handed to OpenCode. Undefined: not yet, or the last try failed. */
-let synced: string | null | undefined;
+/** The run OpenCode should have now. Undefined: not asked yet. */
+let wanted: string | null | undefined;
 /** OpenCode is started for each try, so a failing one waits. */
 const RETRY_MS = 60_000;
-let retryAt = 0;
+/** Another window does it. Asking costs nothing, and that window may close first. */
+const LATER_MS = 5_000;
+let retry: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 
 function set(next: Partial<RunpodView>) {
@@ -30,22 +32,29 @@ function readyRun(snapshot: RunpodSnapshot): string | null {
 }
 
 async function sync(run: string | null) {
-  synced = run;
+  wanted = run;
+  clearTimeout(retry);
   const result = await syncRunpodModel(run);
-  if (result) {
-    synced = undefined;
-    retryAt = Date.now() + RETRY_MS;
+  if (wanted !== run) {
+    return;
   }
-  set({ menuProblem: result?.problem ?? null });
+  const problem = result && "problem" in result ? result.problem : null;
+  if (result) {
+    clearTimeout(retry);
+    retry = setTimeout(() => void sync(run), problem === null ? LATER_MS : RETRY_MS);
+  }
+  if (view.menuProblem !== problem) {
+    set({ menuProblem: problem });
+  }
 }
 
 function apply(snapshot: RunpodSnapshot) {
-  if (view.snapshot && snapshot.now < view.snapshot.now) {
+  if (view.snapshot && snapshot.rev < view.snapshot.rev) {
     return;
   }
   set({ snapshot, error: null });
   const run = readyRun(snapshot);
-  if (run !== synced && Date.now() >= retryAt) {
+  if (run !== wanted) {
     void sync(run);
   }
 }

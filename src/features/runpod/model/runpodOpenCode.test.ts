@@ -69,10 +69,22 @@ describe("the rented model in OpenCode", () => {
     const off = fixture();
     await syncRunpodModel(null, off.deps);
     const other = fixture(null, [], { ...info, mine: false });
-    await syncRunpodModel("run1", other.deps);
+    expect(await syncRunpodModel("run1", other.deps)).toEqual({ later: true });
     expect(off.deps.open).not.toHaveBeenCalled();
     expect(other.deps.open).not.toHaveBeenCalled();
     expect(other.added()).toBeNull();
+  });
+
+  it("leaves a provider with the same name alone unless this app added it", async () => {
+    const theirs = { ...wanted, url: "https://my-server.example/v1" };
+    const f = fixture(null, [theirs]);
+    expect(await syncRunpodModel("run1", f.deps)).toEqual({ problem: expect.stringContaining("didn't add") });
+    expect(f.log).toEqual(["close"]);
+    expect(f.added()).toBeNull();
+    // Our own one, left behind when the saved mark was lost.
+    const left = fixture(null, [wanted]);
+    await syncRunpodModel("run1", left.deps);
+    expect(left.added()).toBe("run1");
   });
 
   it("says what went wrong, closes OpenCode, and tries again next time", async () => {

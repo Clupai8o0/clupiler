@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::runpod::types::{
-    CpuOffer, GpuChoice, Phase, Place, PodKind, PodRecord, Run, Setup, Stock, StopReason,
+    CpuOffer, GpuChoice, Phase, Place, PodKind, PodRecord, Quote, Run, Setup, Stock, StopReason,
 };
 
 /// Runpod can be up to 90 seconds late stopping a pod, so limits fire three minutes early.
@@ -366,6 +366,83 @@ pub fn limit_time(pods: &[PodRecord], limit_usd: f64, now: i64) -> Option<i64> {
         .saturating_add(seconds as i64)
         .saturating_sub(SLACK_SECONDS);
     Some(at)
+}
+
+/// What Runpod asks now, in dollars per hour for a whole pod.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prices {
+    /// None: Runpod no longer sells this GPU.
+    pub gpu_hour: Option<f64>,
+    pub disk_hour: f64,
+    /// The cheapest small machine for the download there now, and its price.
+    pub download: Option<(String, f64)>,
+    pub volume_gb_month: f64,
+}
+
+/// More than the card said. Half a cent is rounding.
+pub fn dearer(said: f64, now: f64) -> bool {
+    !now.is_finite() || now > said + 0.005
+}
+
+/// Start only goes on at the prices the user saw.
+pub fn still_the_price(quote: &Quote, now: &Prices) -> Result<(), String> {
+    let gpu = now
+        .gpu_hour
+        .ok_or("Runpod no longer sells that GPU. Make a new card.")?;
+    let download = match &now.download {
+        Some((_, hour)) => *hour,
+        None if quote.needs_download => {
+            return Err("Runpod has no small machine for the download there now".into())
+        }
+        None => 0.0,
+    };
+    let size = f64::from(quote.setup.volume_gb);
+    let went_up = [
+        ("The GPU", quote.gpu_hour, gpu, "an hour", true),
+        ("The disk", quote.disk_hour, now.disk_hour, "an hour", true),
+        (
+            "The download machine",
+            quote.download_hour,
+            download,
+            "an hour",
+            quote.needs_download,
+        ),
+        (
+            "The storage",
+            quote.storage_month,
+            now.volume_gb_month * size,
+            "a month",
+            quote.volume_id.is_none(),
+        ),
+    ]
+    .into_iter()
+    .find(|(_, said, now, _, counts)| *counts && dearer(*said, *now));
+    match went_up {
+        Some((what, _, now, per, _)) => Err(format!(
+            "{what} went up to ${now:.2} {per}. Refresh the card to see the new total."
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Seconds a new pod at `rate` can run before the limit, with the usual slack.
+pub fn seconds_left(pods: &[PodRecord], limit_usd: f64, rate: f64, now: i64) -> i64 {
+    if rate.is_nan() || rate <= 0.0 {
+        return 0;
+    }
+    let left = (limit_usd - spent(pods, now)) / rate * SECONDS_PER_HOUR as f64;
+    (left as i64).saturating_sub(SLACK_SECONDS)
+}
+
+/// Which of the three ends comes first once the model is ready.
+pub fn off_why(stop_at: i64, end_by: i64, limit_time: Option<i64>) -> StopReason {
+    if limit_time.is_some_and(|at| at <= end_by && at <= stop_at) {
+        StopReason::Limit
+    } else if end_by <= stop_at {
+        StopReason::Time
+    } else {
+        StopReason::Quiet
+    }
 }
 
 pub fn hard_end(end_by: i64, limit_time: Option<i64>) -> i64 {

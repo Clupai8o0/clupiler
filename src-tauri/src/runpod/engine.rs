@@ -3,7 +3,7 @@
 //! The window can only leave wishes in the store; this code checks every limit itself.
 use super::api::{ApiError, Compute, Created, ExecOut, NewPod, PodView, QueuedView, VolumeView};
 use super::pod;
-use super::rules::{self, Metrics};
+use super::rules::{self, Metrics, Prices};
 use super::store::{self, OwnVolume, Store};
 use super::types::*;
 use std::path::PathBuf;
@@ -15,6 +15,10 @@ const STALL_TIMEOUT: i64 = 15 * 60;
 /// How long a create call without an answer may still turn into a pod.
 const SETTLE: i64 = 90;
 const MAX_DOWNLOAD_PODS: usize = 3;
+/// A GPU is not worth renting for less than this before the limit.
+const MIN_LEFT: i64 = 10 * 60;
+/// What a pod from the queue gives itself when no one else is there yet.
+const QUEUE_GUARD_MINUTES: i64 = 20;
 pub const QUEUE_WAIT: i64 = 12 * 3600;
 
 /// Everything outside this file, so tests can play Runpod, the pod and the clock.
@@ -26,12 +30,12 @@ pub trait World: Send {
     fn set_stop_at(&self, id: &str, at: i64) -> Result<(), ApiError>;
     fn delete_pod(&self, id: &str) -> Result<(), ApiError>;
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError>;
-    fn find_queued(&self, name: &str) -> Result<Option<QueuedView>, ApiError>;
+    fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError>;
     fn queued(&self, id: &str) -> Result<QueuedView, ApiError>;
     fn cancel_queued(&self, id: &str) -> Result<(), ApiError>;
     fn volumes(&self) -> Result<Vec<VolumeView>, ApiError>;
     fn create_volume(&self, name: &str, gb: u32, place: &str) -> Result<VolumeView, ApiError>;
-    fn cpu_for(&self, place: &str) -> Result<Option<(String, f64)>, ApiError>;
+    fn prices(&self, quote: &Quote) -> Result<Prices, ApiError>;
     fn public_key(&self, run: &str) -> Result<String, String>;
     fn model_secret(&self) -> Result<String, String>;
     fn open_link(
@@ -122,6 +126,12 @@ type Step<T = ()> = Result<T, Halt>;
 
 fn save(error: String) -> Halt {
     Halt::Later(error)
+}
+
+fn went_up(what: &str, said: f64, now: f64, per: &str) -> Halt {
+    Halt::Fail(format!(
+        "{what} went up from ${said:.2} to ${now:.2} {per}, so it was not started. Make a new cost card."
+    ))
 }
 
 fn gone(status: &str) -> bool {
@@ -247,6 +257,11 @@ impl<W: World> Engine<W> {
                     limit,
                     now,
                 )
+                .map(|reason| match (run.off_at, run.off_why) {
+                    // Away for longer than that: Runpod turned it off back then, for this reason.
+                    (Some(at), Some(why)) if at + SETTLE < now => why,
+                    _ => reason,
+                })
             });
             if let Some(reason) = reason {
                 self.world.close_link();
@@ -281,30 +296,50 @@ impl<W: World> Engine<W> {
         let store = self.shared.get();
         let name = format!("clupiler-{}-{}", store.install, run.id);
         let known = store.volumes.iter().find(|v| v.name == name).cloned();
-        if known.is_none() {
-            // Saved first: a crash during the call must not lose storage that costs money.
-            let gb_month = run.quote.storage_month / f64::from(run.quote.setup.volume_gb.max(1));
-            self.shared
-                .change(|store| {
-                    store.volumes.push(OwnVolume {
-                        id: None,
-                        name: name.clone(),
-                        size_gb: run.quote.setup.volume_gb,
-                        data_center: run.quote.data_center.clone(),
-                        gb_month,
-                        models: vec![],
-                    });
-                    Ok(())
-                })
-                .map_err(save)?;
-        }
-        let found = match known.and_then(|v| v.id) {
+        let found = match known.as_ref().and_then(|v| v.id.clone()) {
             Some(id) => id,
             None => {
-                let there = self.world.volumes()?.into_iter().find(|v| v.name == name);
+                let asked = known.as_ref().map(|v| v.asked_at);
+                let there = match asked {
+                    Some(_) => self.find_volume(&name)?,
+                    None => None,
+                };
                 match there {
-                    Some(volume) => volume.id,
+                    Some(id) => id,
+                    // The earlier call may still be making it, and a second one would cost twice.
+                    None if asked.is_some_and(|at| self.world.now() - at < SETTLE) => {
+                        return Err(save("Waiting for Runpod's answer about the storage".into()))
+                    }
                     None => {
+                        let gb_month =
+                            run.quote.storage_month / f64::from(run.quote.setup.volume_gb.max(1));
+                        let now_asks = self.world.prices(&run.quote)?.volume_gb_month;
+                        if rules::dearer(gb_month, now_asks) {
+                            return Err(went_up(
+                                "The storage",
+                                gb_month,
+                                now_asks,
+                                "a GB each month",
+                            ));
+                        }
+                        // Saved first: a crash during the call must not lose storage that costs money.
+                        let asked_at = self.world.now();
+                        self.shared
+                            .change(|store| {
+                                store.volumes.retain(|v| v.name != name);
+                                store.volumes.push(OwnVolume {
+                                    id: None,
+                                    name: name.clone(),
+                                    size_gb: run.quote.setup.volume_gb,
+                                    data_center: run.quote.data_center.clone(),
+                                    gb_month,
+                                    models: vec![],
+                                    account: store.account.clone(),
+                                    asked_at,
+                                });
+                                Ok(())
+                            })
+                            .map_err(save)?;
                         let made = self.world.create_volume(
                             &name,
                             run.quote.setup.volume_gb,
@@ -346,6 +381,31 @@ impl<W: World> Engine<W> {
         self.enter(run, next, None)
     }
 
+    /// Our volume by its name. Should Runpod have made it twice, both are kept in the list.
+    fn find_volume(&self, name: &str) -> Step<Option<String>> {
+        let mut there = self.world.volumes()?.into_iter().filter(|v| v.name == name);
+        let first = there.next().map(|v| v.id);
+        let more: Vec<String> = there.map(|v| v.id).collect();
+        if !more.is_empty() {
+            self.shared
+                .change(|store| {
+                    for id in more {
+                        let known = store.volumes.iter().any(|v| v.id.as_ref() == Some(&id));
+                        let like = store.volumes.iter().find(|v| v.name == name).cloned();
+                        if let (false, Some(like)) = (known, like) {
+                            store.volumes.push(OwnVolume {
+                                id: Some(id),
+                                ..like
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(save)?;
+        }
+        Ok(first)
+    }
+
     // Pods
 
     fn lease_for(&self, run: &Run) -> i64 {
@@ -384,11 +444,21 @@ impl<W: World> Engine<W> {
             run_once: true,
             queue_until: None,
         };
+        // The card may be hours old by now: after a download, a wait or a retry.
+        let prices = self.world.prices(&run.quote)?;
         Ok(match kind {
             PodKind::Download => {
-                let (id, _) = self.world.cpu_for(&run.quote.data_center)?.ok_or_else(|| {
+                let (id, hour) = prices.download.ok_or_else(|| {
                     Halt::Fail("Runpod has no small machine for the download there now".into())
                 })?;
+                if rules::dearer(run.quote.download_hour, hour) {
+                    return Err(went_up(
+                        "The download machine",
+                        run.quote.download_hour,
+                        hour,
+                        "an hour",
+                    ));
+                }
                 NewPod {
                     image: pod::DOWNLOAD_IMAGE.into(),
                     args: pod::download_command(),
@@ -403,6 +473,22 @@ impl<W: World> Engine<W> {
             }
             PodKind::Gpu => {
                 let gpu = &setup.gpus[run.quote.gpu_index];
+                let hour = prices
+                    .gpu_hour
+                    .ok_or_else(|| Halt::Fail("Runpod no longer sells that GPU".into()))?
+                    + prices.disk_hour;
+                let said = self.rate(run, kind);
+                if rules::dearer(said, hour) {
+                    return Err(went_up("The GPU", said, hour, "an hour"));
+                }
+                let guard = (run.phase == Phase::Queued).then(|| {
+                    let left =
+                        rules::seconds_left(&run.pods, run.limit_usd, said, self.world.now());
+                    // It pulls its image before it can count.
+                    (left / 60 - 5)
+                        .min(i64::from(setup.max_minutes))
+                        .clamp(1, QUEUE_GUARD_MINUTES)
+                });
                 NewPod {
                     image: pod::SERVE_IMAGE.into(),
                     args: pod::serve_command(),
@@ -411,7 +497,7 @@ impl<W: World> Engine<W> {
                         gpu,
                         &self.world.public_key(&run.id).map_err(Halt::Fail)?,
                         &self.world.model_secret().map_err(Halt::Fail)?,
-                        run.phase == Phase::Queued,
+                        guard,
                     ),
                     disk_gb: pod::SERVE_DISK_GB,
                     ports: vec!["22/tcp".into()],
@@ -444,6 +530,7 @@ impl<W: World> Engine<W> {
         let record = match current {
             Some(record) => record,
             None => {
+                self.clear_late(run)?;
                 let attempt = run.pods.iter().filter(|p| p.kind == kind).count() as u32 + 1;
                 let install = self.shared.get().install;
                 let record = PodRecord {
@@ -451,20 +538,21 @@ impl<W: World> Engine<W> {
                     id: None,
                     kind,
                     asked_at: now,
+                    tried_at: now,
                     ended_at: None,
                     rate: self.rate(run, kind),
                     stop_at: None,
                 };
                 // Saved before asking: this is how a crash finds the pod again.
                 self.edit(&run.id, |run| run.pods.push(record.clone()))?;
-                return self.ask_for_pod(run, &record);
+                return self.ask_for_pod(&record);
             }
         };
         match &record.id {
             Some(id) => match self.world.pod(id) {
                 Ok(view) => Ok(Some(view)),
                 Err(ApiError::NotFound) => {
-                    self.mark_ended(run, &record.name)?;
+                    self.mark_gone(run, &record.name)?;
                     Ok(None)
                 }
                 Err(error) => Err(error.into()),
@@ -478,27 +566,64 @@ impl<W: World> Engine<W> {
                 match there {
                     Some(view) => {
                         self.adopt(run, &record.name, &view)?;
+                        self.check_cost(run, record.kind, &view)?;
                         Ok(Some(view))
                     }
-                    None if now - record.asked_at < SETTLE => Ok(None),
-                    // Same name, so the same idempotency key: it can't make a second pod.
-                    None => self.ask_for_pod(run, &record),
+                    None if now - record.tried_at.max(record.asked_at) < SETTLE => Ok(None),
+                    // Same name and same body, so Runpod gives the first pod again.
+                    None => self.ask_for_pod(&record),
                 }
             }
         }
     }
 
-    fn ask_for_pod(&mut self, run: &Run, record: &PodRecord) -> Step<Option<PodView>> {
-        let plan = match self.plan_pod(run, record.kind, &record.name) {
+    /// Removes a pod from a call that was given up on, should it have come after all.
+    fn clear_late(&self, run: &Run) -> Step<bool> {
+        let given_up: Vec<&str> = run
+            .pods
+            .iter()
+            .filter(|p| p.id.is_none() && p.ended_at.is_some())
+            .map(|p| p.name.as_str())
+            .collect();
+        if given_up.is_empty() {
+            return Ok(false);
+        }
+        let mut found = false;
+        for pod in self.world.pods()? {
+            if given_up.contains(&pod.name.as_str()) && pod.status != "TERMINATED" {
+                self.world.delete_pod(&pod.id)?;
+                found = true;
+            }
+        }
+        Ok(found)
+    }
+
+    fn ask_for_pod(&mut self, record: &PodRecord) -> Step<Option<PodView>> {
+        // Read again: the new pod's own rate counts for its first stop time.
+        let run = &self.run().ok_or_else(|| save("The run ended".into()))?;
+        let mut plan = match self.plan_pod(run, record.kind, &record.name) {
             Ok(plan) => plan,
-            Err(halt) => {
+            // Nothing was asked yet, so there is nothing to look for.
+            Err(halt) if record.stop_at.is_none() => {
                 self.drop_record(run, &record.name)?;
                 return Err(halt);
             }
+            Err(halt) => return Err(halt),
         };
+        // A repeat must be the same request word for word, or Runpod takes it for another one.
+        let first = record.stop_at.filter(|at| *at > self.world.now() + 120);
+        plan.stop_at = first.or(plan.stop_at);
+        let now = self.world.now();
+        self.edit(&run.id, |run| {
+            if let Some(record) = run.pods.iter_mut().find(|p| p.name == record.name) {
+                record.stop_at = plan.stop_at;
+                record.tried_at = now;
+            }
+        })?;
         match self.world.create_pod(&plan) {
             Ok(Created::Pod(view)) => {
                 self.adopt(run, &record.name, &view)?;
+                self.check_cost(run, record.kind, &view)?;
                 Ok(Some(view))
             }
             // Only a queue request can be queued.
@@ -511,8 +636,13 @@ impl<W: World> Engine<W> {
                 Ok(None)
             }
             Err(error) => {
-                // A clear no: nothing was made.
-                self.drop_record(run, &record.name)?;
+                if record.stop_at.is_none() {
+                    // A clear no to the first call: nothing was made.
+                    self.drop_record(run, &record.name)?;
+                } else {
+                    // An earlier call got no answer, so its pod may still turn up.
+                    self.mark_ended(run, &record.name)?;
+                }
                 match error {
                     ApiError::NoCapacity(_) if record.kind == PodKind::Gpu => {
                         self.enter(run, Phase::NoStock, None)?;
@@ -540,12 +670,35 @@ impl<W: World> Engine<W> {
         })
     }
 
+    /// The pod is ours to pay for, so a surprise in its price ends the run.
+    fn check_cost(&self, run: &Run, kind: PodKind, view: &PodView) -> Step {
+        let said = self.rate(run, kind);
+        if view.cost_hour > said * 1.02 + 0.01 {
+            return Err(Halt::Fail(format!(
+                "Runpod charges ${:.2} an hour for this pod, and the card said ${said:.2}. It was turned off.",
+                view.cost_hour
+            )));
+        }
+        Ok(())
+    }
+
     fn drop_record(&self, run: &Run, name: &str) -> Step {
         self.edit(&run.id, |run| run.pods.retain(|p| p.name != name))
     }
 
     fn mark_ended(&self, run: &Run, name: &str) -> Step {
+        self.mark_ended_at(run, name, self.world.now())
+    }
+
+    /// Gone without us: Runpod stopped it at its stop time, however late we look.
+    fn mark_gone(&self, run: &Run, name: &str) -> Step {
         let now = self.world.now();
+        let stop_at = run.pods.iter().find(|p| p.name == name);
+        let stop_at = stop_at.and_then(|p| p.stop_at);
+        self.mark_ended_at(run, name, stop_at.map_or(now, |at| now.min(at + SETTLE)))
+    }
+
+    fn mark_ended_at(&self, run: &Run, name: &str, now: i64) -> Step {
         self.edit(&run.id, |run| {
             if let Some(record) = run.pods.iter_mut().find(|p| p.name == name) {
                 record.ended_at.get_or_insert(now);
@@ -555,6 +708,14 @@ impl<W: World> Engine<W> {
 
     /// Removes a pod and says whether Runpod confirmed it.
     fn end_pod(&self, run: &Run, name: &str, id: &str) -> Step<bool> {
+        match self.world.pod(id) {
+            Err(ApiError::NotFound) => {
+                self.mark_gone(run, name)?;
+                return Ok(true);
+            }
+            Ok(view) if gone(&view.status) => self.mark_gone(run, name)?,
+            _ => {}
+        }
         self.world.delete_pod(id)?;
         let ended = match self.world.pod(id) {
             Err(ApiError::NotFound) => true,
@@ -569,8 +730,17 @@ impl<W: World> Engine<W> {
 
     /// Moves Runpod's own stop time. Runpod's answer is the truth, not our record of it.
     fn keep_lease(&self, run: &Run, view: &PodView) -> Step {
+        // A price that changes while it runs counts for the limit.
+        let dearer = run
+            .pods
+            .iter()
+            .any(|p| p.id.as_deref() == Some(view.id.as_str()) && view.cost_hour > p.rate + 0.005);
+        if dearer {
+            self.adopt(run, &view.name, view)?;
+        }
         let run = self.run().unwrap_or_else(|| run.clone());
         let wanted = self.lease_for(&run);
+        let limit = rules::limit_time(&run.pods, run.limit_usd, self.world.now());
         let mut stop_at = view.stop_at;
         if rules::should_move(view.stop_at, wanted) {
             match self.world.set_stop_at(&view.id, wanted) {
@@ -580,8 +750,12 @@ impl<W: World> Engine<W> {
                 Err(error) => return Err(Halt::Later(error.to_string())),
             }
         }
+        let why = stop_at
+            .filter(|_| run.phase == Phase::Ready)
+            .map(|at| rules::off_why(at, run.end_by, limit));
         self.edit(&run.id, |run| {
             run.off_at = stop_at;
+            run.off_why = why;
             if let Some(record) = run
                 .pods
                 .iter_mut()
@@ -598,6 +772,8 @@ impl<W: World> Engine<W> {
             Ok(_) => Ok(None),
             // The container is still being made.
             Err(ApiError::Conflict(_) | ApiError::NotFound | ApiError::Rejected { .. }) => Ok(None),
+            // Without an answer the time limits must still be looked at, so this is "nothing yet".
+            Err(ApiError::Unclear(_) | ApiError::Offline(_) | ApiError::Busy { .. }) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -652,6 +828,8 @@ impl<W: World> Engine<W> {
             return Ok(());
         }
         let now = self.world.now();
+        self.shared.note_live(&run.id, |run| run.last_active = now);
+        self.keep_lease(run, &view)?;
         let status = self.ask_status(&view.id)?;
         let done = status["done"].as_u64().unwrap_or(0);
         match status["state"].as_str() {
@@ -696,19 +874,30 @@ impl<W: World> Engine<W> {
         }
         let total = status["total"].as_u64().unwrap_or(0);
         self.shared.note_live(&run.id, |run| {
-            run.last_active = now;
             run.progress = (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0));
         });
-        self.keep_lease(run, &view)
+        Ok(())
     }
 
     // GPU
 
     fn waiting_gpu(&mut self, run: &Run) -> Step {
+        let asked = run
+            .pods
+            .iter()
+            .any(|p| p.kind == PodKind::Gpu && p.ended_at.is_none());
+        if !asked && self.too_little_left(run) {
+            return self.stop_for(run, StopReason::Limit);
+        }
         if self.ensure_pod(run, PodKind::Gpu)?.is_some() {
             self.enter(run, Phase::Starting, None)?;
         }
         Ok(())
+    }
+
+    fn too_little_left(&self, run: &Run) -> bool {
+        let rate = self.rate(run, PodKind::Gpu);
+        rules::seconds_left(&run.pods, run.limit_usd, rate, self.world.now()) < MIN_LEFT
     }
 
     fn queued(&mut self, run: &Run) -> Step {
@@ -716,21 +905,32 @@ impl<W: World> Engine<W> {
             .queued_name
             .clone()
             .ok_or_else(|| Halt::Fail("The place in the queue is missing".into()))?;
+        // First the pod itself: a place that was asked for twice gives it under either id.
+        let pods = self.world.pods()?;
+        if let Some(pod) = pods.iter().find(|p| p.name == name && !gone(&p.status)) {
+            return self.take_queued(run, &name, pod);
+        }
         let view = match &run.queued_id {
             Some(id) => self.world.queued(id)?,
-            None => match self.world.find_queued(&name)? {
+            None => match self.world.find_queued(&name)?.into_iter().next() {
                 Some(view) => {
                     self.edit(&run.id, |run| run.queued_id = Some(view.id.clone()))?;
                     view
                 }
                 None => {
-                    if let Some(pod) = self.world.pods()?.into_iter().find(|p| p.name == name) {
-                        return self.take_queued(run, &name, &pod);
+                    let now = self.world.now();
+                    // The queue takes no idempotency key: an unanswered call may still get its place.
+                    if run.queue_asked.is_some_and(|at| now - at < SETTLE) {
+                        return Ok(());
+                    }
+                    if self.too_little_left(run) {
+                        return self.stop_for(run, StopReason::Limit);
                     }
                     let mut plan = self.plan_pod(run, PodKind::Gpu, &name)?;
                     plan.stop_at = None;
                     plan.run_once = false;
                     plan.queue_until = Some(run.end_by);
+                    self.edit(&run.id, |run| run.queue_asked = Some(now))?;
                     return match self.world.create_pod(&plan) {
                         Ok(Created::Queued(id)) => {
                             self.edit(&run.id, |run| run.queued_id = Some(id))
@@ -769,6 +969,7 @@ impl<W: World> Engine<W> {
         self.edit(&run.id, |run| {
             run.queued_id = None;
             run.queued_name = None;
+            run.queue_asked = None;
             run.end_by = now + i64::from(run.quote.setup.max_minutes) * 60;
         })?;
         self.enter(run, Phase::NoStock, Some(note))
@@ -787,17 +988,36 @@ impl<W: World> Engine<W> {
                     id: Some(pod.id.clone()),
                     kind: PodKind::Gpu,
                     asked_at: pod.started_at.unwrap_or(now).min(now),
+                    tried_at: now,
                     ended_at: None,
                     rate,
                     stop_at: pod.stop_at,
                 });
             }
-            run.queued_id = None;
-            run.queued_name = None;
             run.end_by = now + i64::from(run.quote.setup.max_minutes) * 60;
         })?;
+        self.keep_lease(run, pod)?;
+        // A call that was sent twice may hold a second place.
+        self.leave_places(name)?;
+        self.edit(&run.id, |run| {
+            run.queued_id = None;
+            run.queued_name = None;
+            run.queue_asked = None;
+        })?;
         self.enter(run, Phase::Starting, None)?;
-        self.keep_lease(run, pod)
+        self.check_cost(run, PodKind::Gpu, pod)
+    }
+
+    /// Gives up every place in the queue with this name. Says whether there was one.
+    fn leave_places(&self, name: &str) -> Step<bool> {
+        let mut found = false;
+        for place in self.world.find_queued(name)? {
+            if place.status == "QUEUED" {
+                self.world.cancel_queued(&place.id)?;
+                found = true;
+            }
+        }
+        Ok(found)
     }
 
     /// The GPU pod now, or an error when it is no longer on.
@@ -827,7 +1047,7 @@ impl<W: World> Engine<W> {
                 Ok(view)
             }
             Err(ApiError::NotFound) => {
-                self.mark_ended(run, &record.name)?;
+                self.mark_gone(run, &record.name)?;
                 Ok(PodView {
                     id,
                     name: record.name.clone(),
@@ -996,21 +1216,37 @@ impl<W: World> Engine<W> {
         self.world.close_link();
         let now = self.world.now();
         if let Some(name) = &run.queued_name {
-            let place = match &run.queued_id {
-                Some(id) => Some(id.clone()),
-                None => self.world.find_queued(name)?.map(|view| view.id),
-            };
-            if let Some(id) = place {
-                self.world.cancel_queued(&id)?;
+            if let Some(id) = &run.queued_id {
+                self.world.cancel_queued(id)?;
             }
-            // It may have come just before the cancel.
-            if let Some(pod) = self.world.pods()?.into_iter().find(|p| &p.name == name) {
-                self.world.delete_pod(&pod.id)?;
+            if self.leave_places(name)? {
+                return Err(save("Leaving Runpod's queue".into()));
+            }
+            // It may have come just before the cancel: in the list, or only known to the queue yet.
+            let listed = self.world.pods()?.into_iter().find(|p| &p.name == name);
+            let mut came = listed.filter(|p| p.status != "TERMINATED").map(|p| p.id);
+            if let (None, Some(id)) = (&came, &run.queued_id) {
+                let place = match self.world.queued(id) {
+                    Ok(view) => view.pod_id,
+                    Err(ApiError::NotFound) => None,
+                    Err(error) => return Err(error.into()),
+                };
+                if let Some(pod) = place {
+                    came = match self.world.pod(&pod) {
+                        Ok(view) if view.status != "TERMINATED" => Some(pod),
+                        Ok(_) | Err(ApiError::NotFound) => None,
+                        Err(error) => return Err(error.into()),
+                    };
+                }
+            }
+            if let Some(pod) = came {
+                self.world.delete_pod(&pod)?;
                 return Err(save(
                     "Removing the pod that just came from the queue".into(),
                 ));
             }
-            if run.queued_id.is_none() && now - run.since < SETTLE {
+            let asked = run.queue_asked.unwrap_or(run.since);
+            if run.queued_id.is_none() && now - asked < SETTLE {
                 return Err(save("Making sure nothing is left in the queue".into()));
             }
             self.edit(&run.id, |run| {
@@ -1018,7 +1254,7 @@ impl<W: World> Engine<W> {
                 run.queued_id = None;
             })?;
         }
-        let mut open = false;
+        let mut open = self.clear_late(run)?;
         for record in run.pods.iter().filter(|p| p.ended_at.is_none()) {
             match &record.id {
                 Some(id) => match self.end_pod(run, &record.name, id) {
@@ -1039,7 +1275,9 @@ impl<W: World> Engine<W> {
                             self.adopt(run, &record.name, &view)?;
                             open = true;
                         }
-                        None if now - record.asked_at < SETTLE => open = true,
+                        None if now - record.tried_at.max(record.asked_at) < SETTLE => {
+                            open = true;
+                        }
                         // Kept by name, so a pod that still turns up is known as ours and removed.
                         None => self.mark_ended(run, &record.name)?,
                     }
@@ -1049,6 +1287,9 @@ impl<W: World> Engine<W> {
         if open {
             return Ok(());
         }
+        self.settle_volume(run)?;
+        // Before the run counts as over: the next Start puts its own key in the same place.
+        self.world.forget_run(&run.id);
         self.edit(&run.id, |run| {
             run.spent_usd = rules::spent(&run.pods, now);
             run.phase = if run.stop_reason == Some(StopReason::Failed) {
@@ -1060,13 +1301,44 @@ impl<W: World> Engine<W> {
             run.ended_at = Some(now);
             run.stop_wanted = None;
             run.off_at = None;
+            run.off_why = None;
             run.live = Live::default();
             run.progress = None;
         })?;
         self.metrics = None;
         self.view = None;
-        self.world.forget_run(&run.id);
+        self.download = None;
         Ok(())
+    }
+
+    /// Storage that was asked for without an answer costs money too: find it, or know it is not there.
+    fn settle_volume(&self, run: &Run) -> Step {
+        let store = self.shared.get();
+        let name = format!("clupiler-{}-{}", store.install, run.id);
+        let Some(open) = store
+            .volumes
+            .iter()
+            .find(|v| v.name == name && v.id.is_none())
+        else {
+            return Ok(());
+        };
+        let found = self.find_volume(&name)?;
+        if found.is_none() && self.world.now() - open.asked_at < SETTLE {
+            return Err(save("Making sure no storage was left behind".into()));
+        }
+        self.shared
+            .change(|store| {
+                match found {
+                    Some(id) => {
+                        for volume in store.volumes.iter_mut().filter(|v| v.name == name) {
+                            volume.id.get_or_insert(id.clone());
+                        }
+                    }
+                    None => store.volumes.retain(|v| v.name != name),
+                }
+                Ok(())
+            })
+            .map_err(save)
     }
 
     /// Pods on the account that are not ours. A pod of ours from a finished run is removed.

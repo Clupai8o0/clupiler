@@ -12,11 +12,13 @@ pub mod types;
 use api::{ApiError, Created, ExecOut, NewPod, PodView, QueuedView, Runpod, VolumeView};
 use engine::{Engine, Shared, World, QUEUE_WAIT};
 use link::{Keys, Link};
+use rules::Prices;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use store::{Secrets, ACCOUNT_KEY, MODEL_KEY, PAST_RUNS};
+use store::{Secrets, Store, ACCOUNT_KEY, MODEL_KEY, PAST_RUNS};
 use tauri::{AppHandle, Emitter, Manager};
 use types::*;
 
@@ -40,7 +42,9 @@ struct Seen {
     unknown: Vec<UnknownPod>,
     balance: Option<f64>,
     checked_at: i64,
-    watched: bool,
+    /// Windows with the page open.
+    watchers: HashSet<String>,
+    rev: u64,
     wake: bool,
     refresh: bool,
     /// The window that puts the model in OpenCode for a run.
@@ -78,14 +82,17 @@ impl Service {
     }
 
     fn snapshot(&self) -> Snapshot {
+        // The number and what it stands for are read under one lock, so they keep the same order.
+        let mut seen = guard(&self.seen);
+        seen.rev += 1;
         let store = self.shared.get();
-        let seen = guard(&self.seen);
         let mut run = store.run;
         if let Some(run) = run.as_mut().filter(|run| !run.phase.over()) {
             run.spent_usd = rules::spent(&run.pods, unix_now());
         }
         let on = run.as_ref().is_some_and(|run| run.phase == Phase::Ready);
         Snapshot {
+            rev: seen.rev,
             has_key: store.has_key,
             balance_usd: seen.balance,
             quote: store.quote,
@@ -103,6 +110,7 @@ impl Service {
                         data_center: v.data_center,
                         month_usd: v.gb_month * f64::from(v.size_gb),
                         models: v.models,
+                        elsewhere: v.account != store.account,
                     })
                 })
                 .collect(),
@@ -114,6 +122,14 @@ impl Service {
         }
     }
 
+    /// The connection keys of a run that is over.
+    fn forget_keys(&self, run: &str) {
+        let plain = !run.is_empty() && run.bytes().all(|b| b.is_ascii_alphanumeric());
+        if plain {
+            let _ = std::fs::remove_dir_all(self.dir.join("runs").join(run));
+        }
+    }
+
     fn publish(&self, app: &AppHandle) {
         let _ = app.emit(CHANGED, self.snapshot());
     }
@@ -121,6 +137,42 @@ impl Service {
 
 fn local_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/v1")
+}
+
+/// What the parts of a card cost right now. Asked at Start and again before every pod.
+fn live_prices(cloud: &Runpod, quote: &Quote) -> Result<Prices, ApiError> {
+    let choice = &quote.setup.gpus[quote.gpu_index];
+    let (gpus, places, cpus) = std::thread::scope(|scope| {
+        let gpus = scope.spawn(|| cloud.gpus(choice.count));
+        let places = scope.spawn(|| cloud.places());
+        let cpus = cloud.cpus();
+        (gpus.join(), places.join(), cpus)
+    });
+    let broken = |_| ApiError::Offline("the price check stopped".into());
+    let (gpus, places, cpus) = (gpus.map_err(broken)??, places.map_err(broken)??, cpus?);
+    let place = places
+        .iter()
+        .find(|place| place.id == quote.data_center)
+        .ok_or(ApiError::Rejected {
+            status: 0,
+            detail: "that data center is gone".into(),
+        })?;
+    Ok(Prices {
+        gpu_hour: gpus
+            .iter()
+            .find(|gpu| gpu.id == choice.id)
+            .map(|gpu| gpu.price_hour * f64::from(choice.count)),
+        disk_hour: disk_hour(place),
+        download: rules::pick_cpu(place, &cpus).map(|cpu| {
+            let hour = cpu.price_vcpu_hour * f64::from(pod::DOWNLOAD_VCPUS);
+            (cpu.id, hour)
+        }),
+        volume_gb_month: place.volume_gb_month,
+    })
+}
+
+fn disk_hour(place: &Place) -> f64 {
+    place.disk_gb_month * f64::from(pod::SERVE_DISK_GB) / 730.0
 }
 
 /// The real world behind the supervisor.
@@ -172,7 +224,7 @@ impl World for Real {
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError> {
         self.cloud()?.exec(id, command, 15)
     }
-    fn find_queued(&self, name: &str) -> Result<Option<QueuedView>, ApiError> {
+    fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
         self.cloud()?.find_queued(name)
     }
     fn queued(&self, id: &str) -> Result<QueuedView, ApiError> {
@@ -187,15 +239,8 @@ impl World for Real {
     fn create_volume(&self, name: &str, gb: u32, place: &str) -> Result<VolumeView, ApiError> {
         self.cloud()?.create_volume(name, gb, place)
     }
-    fn cpu_for(&self, place: &str) -> Result<Option<(String, f64)>, ApiError> {
-        let cloud = self.cloud()?;
-        let places = cloud.places()?;
-        let cpus = cloud.cpus()?;
-        Ok(places
-            .iter()
-            .find(|p| p.id == place)
-            .and_then(|p| rules::pick_cpu(p, &cpus))
-            .map(|cpu| (cpu.id, cpu.price_vcpu_hour)))
+    fn prices(&self, quote: &Quote) -> Result<Prices, ApiError> {
+        live_prices(&self.cloud()?, quote)
     }
     fn public_key(&self, run: &str) -> Result<String, String> {
         self.keys(run).public()
@@ -237,10 +282,7 @@ impl World for Real {
         self.local("/metrics")
     }
     fn forget_run(&self, run: &str) {
-        let plain = !run.is_empty() && run.bytes().all(|b| b.is_ascii_alphanumeric());
-        if plain {
-            let _ = std::fs::remove_dir_all(self.keys(run).dir);
-        }
+        self.service.forget_keys(run);
         let _ = self.service.secrets.remove(MODEL_KEY);
     }
 }
@@ -293,16 +335,22 @@ fn supervise(service: &Arc<Service>, app: &AppHandle) {
             .build(),
     };
     let mut engine = Engine::new(world, service.shared.clone());
+    // After a crash, and after each run: a pod that came late is found and removed.
+    guard(&service.seen).refresh = recent_run(&service.shared.get());
     loop {
         let (watched, refresh) = {
+            let open = app.webview_windows();
             let mut seen = guard(&service.seen);
             seen.wake = false;
-            (seen.watched, std::mem::take(&mut seen.refresh))
+            seen.watchers.retain(|label| open.contains_key(label));
+            (!seen.watchers.is_empty(), std::mem::take(&mut seen.refresh))
         };
+        let was_on = on(&service.shared.get());
         engine.watched = watched;
         // One bad round must not end the only thread that turns pods off.
         let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.step()))
             .unwrap_or(Some(10));
+        let refresh = refresh || (was_on && !on(&service.shared.get()));
         let old = watched && unix_now() - guard(&service.seen).checked_at > 60;
         if (refresh || old) && service.shared.get().has_key {
             look_around(service, &engine);
@@ -337,6 +385,18 @@ fn supervise(service: &Arc<Service>, app: &AppHandle) {
             }
         }
     }
+}
+
+fn on(store: &Store) -> bool {
+    store.run.as_ref().is_some_and(|run| !run.phase.over())
+}
+
+fn recent_run(store: &Store) -> bool {
+    let day_ago = unix_now() - 86_400;
+    store
+        .run
+        .as_ref()
+        .is_some_and(|run| run.ended_at.is_none_or(|at| at > day_ago))
 }
 
 /// Balance and pods that are not ours. Only while someone looks, or when asked.
@@ -469,13 +529,20 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         .ok_or("That GPU is not in the setup")?;
     rules::gpu_matches_args(choice.count, &setup.args, &choice.args)?;
     let cloud = service.cloud()?;
-    let facts = cloud.model_facts(&setup.model).map_err(text)?;
+    let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
+    let newer = !setup.revision.is_empty() && setup.revision != newest.revision;
+    let mut warnings = Vec::new();
     // A saved setup keeps its exact model version until the user makes a new one.
+    let facts = if !newer {
+        newest
+    } else {
+        cloud
+            .model_facts(&setup.model, &setup.revision)
+            .map_err(text)?
+    };
     if setup.revision.is_empty() {
         setup.revision = facts.revision.clone();
-    }
-    let mut warnings = Vec::new();
-    if setup.revision != facts.revision {
+    } else if newer {
         warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".to_string());
     }
     let needed_gb = (facts.bytes as f64 / 1e9 * 1.05).ceil() as u32;
@@ -503,7 +570,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
     let own = store
         .volumes
         .iter()
-        .find(|v| v.id.is_some() && v.models.contains(&model));
+        .find(|v| v.id.is_some() && v.account == store.account && v.models.contains(&model));
     let place_id = rules::pick_place(
         &places,
         &cpus,
@@ -529,7 +596,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         0.0
     };
     let gpu_hour = offer.price_hour * f64::from(choice.count);
-    let disk_hour = place.disk_gb_month * f64::from(pod::SERVE_DISK_GB) / 730.0;
+    let disk_hour = disk_hour(place);
     let estimate_usd = rules::estimate(
         gpu_hour,
         disk_hour,
@@ -673,13 +740,27 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             return Err("That does not look like a Runpod key. It starts with rpa_.".into());
         }
         no_run(service, "Turn the model off before changing the key.")?;
-        let balance = Runpod::for_key(&key).balance().map_err(text)?;
+        let cloud = Runpod::for_key(&key);
+        let balance = cloud.balance().map_err(text)?;
+        let account = cloud.account().map_err(|error| match error {
+            ApiError::Unauthorized(_) => {
+                "This key can't read which account it is for. Make one with full access.".into()
+            }
+            error => text(error),
+        })?;
         service.secrets.set(ACCOUNT_KEY, &key)?;
         *guard(&service.key) = Some(key);
         service.shared.change(|store| {
             store.has_key = true;
+            if store.account != account {
+                // Learned on the other account. Its storage stays in the list, marked as elsewhere.
+                store.self_stop_proven = false;
+                store.quote = None;
+                store.account = account;
+            }
             Ok(())
         })?;
+        guard(&service.seen).unknown.clear();
         guard(&service.seen).balance = Some(balance);
         service.wake(true);
         Ok(())
@@ -737,20 +818,26 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
             }
         }
         let cloud = service.cloud()?;
-        let choice = &quote.setup.gpus[quote.gpu_index];
-        let price = cloud
-            .gpus(choice.count)
-            .map_err(text)?
-            .into_iter()
-            .find(|gpu| gpu.id == choice.id)
-            .map(|gpu| gpu.price_hour * f64::from(choice.count))
-            .ok_or("Runpod no longer sells that GPU. Make a new card.")?;
-        if price > quote.gpu_hour + 0.005 {
-            return Err(format!(
-                "The price went up to ${price:.2} an hour. Refresh the card to see the new total."
-            ));
+        let (prices, balance, volumes) = std::thread::scope(|scope| {
+            let prices = scope.spawn(|| live_prices(&cloud, &quote));
+            let balance = scope.spawn(|| cloud.balance());
+            let volumes = quote.volume_id.as_ref().map(|_| cloud.volumes());
+            (prices.join(), balance.join(), volumes.transpose())
+        });
+        let broken = |_| "The price check stopped. Try again.".to_string();
+        let prices = prices.map_err(broken)?.map_err(text)?;
+        let balance = balance.map_err(broken)?.map_err(text)?;
+        if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
+            if !there.iter().any(|volume| &volume.id == id) {
+                service.shared.change(|store| {
+                    store.volumes.retain(|v| v.id.as_ref() != Some(id));
+                    store.quote = None;
+                    Ok(())
+                })?;
+                return Err("The storage with this model is gone from Runpod. Make a new card to download it again.".into());
+            }
         }
-        let balance = cloud.balance().map_err(text)?;
+        rules::still_the_price(&quote, &prices)?;
         if balance < quote.gpu_hour {
             return Err(format!(
                 "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
@@ -784,8 +871,11 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
             live: Live::default(),
             spent_usd: 0.0,
             off_at: None,
+            off_why: None,
+            queue_asked: None,
             quote,
         };
+        let mut replaced = None;
         service.shared.change(|store| {
             // Looked at again inside the lock: the supervisor may have moved it.
             if let Some(mut old) = store.run.take() {
@@ -798,6 +888,7 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
                     old.stop_reason = Some(StopReason::User);
                     old.ended_at = Some(now);
                 }
+                replaced = Some(old.id.clone());
                 store.past.insert(0, old);
                 store.past.truncate(PAST_RUNS);
             }
@@ -806,6 +897,9 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
             store.run = Some(run);
             Ok(())
         })?;
+        if let Some(old) = replaced {
+            service.forget_keys(&old);
+        }
         service.wake(false);
         Ok(())
     })
@@ -851,6 +945,7 @@ pub async fn runpod_queue(app: AppHandle, run_id: String) -> Result<(), String> 
                 now % 100_000
             ));
             run.queued_id = None;
+            run.queue_asked = None;
             run.phase = Phase::Queued;
             run.since = now;
             run.note = None;
@@ -975,12 +1070,21 @@ pub async fn runpod_delete_volume(
         if typed_name.trim() != volume.name {
             return Err("The name does not match".into());
         }
+        if volume.account != store.account {
+            return Err(
+                "That storage is on another Runpod account. Save that account's key first.".into(),
+            );
+        }
         no_run(service, "Turn the model off before deleting storage.")?;
         service.cloud()?.delete_volume(&volume_id).map_err(text)?;
         service.shared.change(|store| {
             store
                 .volumes
                 .retain(|v| v.id.as_deref() != Some(volume_id.as_str()));
+            let used = |quote: &Quote| quote.volume_id.as_deref() == Some(volume_id.as_str());
+            if store.quote.as_ref().is_some_and(used) {
+                store.quote = None;
+            }
             Ok(())
         })
     })
@@ -994,9 +1098,16 @@ pub async fn runpod_refresh(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn runpod_watch(app: AppHandle, on: bool) -> Result<(), String> {
+pub async fn runpod_watch(app: AppHandle, window: tauri::Window, on: bool) -> Result<(), String> {
     let service = service(&app)?;
-    guard(&service.seen).watched = on;
+    let label = window.label().to_string();
+    let mut seen = guard(&service.seen);
+    if on {
+        seen.watchers.insert(label);
+    } else {
+        seen.watchers.remove(&label);
+    }
+    drop(seen);
     if on {
         service.wake(false);
     }

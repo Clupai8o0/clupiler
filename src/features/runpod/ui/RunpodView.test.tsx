@@ -53,7 +53,7 @@ const quote: api.RunpodQuote = {
 const run: api.RunpodRun = {
   id: "run1", quote, phase: "ready", since: 1000, startedAt: 480, readyAt: 1000, endedAt: null,
   endBy: 5200, limitUsd: 15, lastActive: 2880, queuedId: null, progress: null,
-  stopReason: null, note: null, log: null, spentUsd: 1.24, offAt: 4080,
+  stopReason: null, note: null, log: null, spentUsd: 1.24, offAt: 4080, offWhy: "quiet", queueAsked: null,
   pods: [{ id: "pod", name: "one", kind: "gpu", askedAt: 500, endedAt: null, rate: 3.6, stopAt: 4080 }],
   live: {
     at: 3000, running: 2, waiting: 1, tokensPerSecond: 42, gpuUse: [70, 90], gpuMemory: [80, 60],
@@ -61,7 +61,7 @@ const run: api.RunpodRun = {
   },
 };
 const idle: api.RunpodSnapshot = {
-  hasKey: true, balanceUsd: 50, quote: null, run: null, past: [], setups: [setup], volumes: [],
+  rev: 1, hasKey: true, balanceUsd: 50, quote: null, run: null, past: [], setups: [setup], volumes: [],
   unknown: [], selfStopProven: false, problem: null, localUrl: null, now: 3000,
 };
 
@@ -372,7 +372,7 @@ it("keeps failure logs collapsed and offers to check the cost again", async () =
 });
 
 it("requires the exact storage name and a separate click to delete", async () => {
-  render({ volumes: [{ id: "v", name: "model-files", sizeGb: 250, monthUsd: 22.5, models: ["a/b"], dataCenter: "US" }] });
+  render({ volumes: [{ id: "v", name: "model-files", sizeGb: 250, monthUsd: 22.5, models: ["a/b"], dataCenter: "US", elsewhere: false }] });
   await click("Storage");
   await click("Delete storage");
   input("input", "model");
@@ -382,6 +382,22 @@ it("requires the exact storage name and a separate click to delete", async () =>
   expect(api.runpodDeleteVolume).not.toHaveBeenCalled();
   await click("Delete storage");
   expect(api.runpodDeleteVolume).toHaveBeenCalledExactlyOnceWith("v", "model-files");
+});
+
+it("offers no delete for storage of another Runpod account", async () => {
+  render({ volumes: [{ id: "v", name: "files", sizeGb: 250, monthUsd: 22.5, models: [], dataCenter: "US", elsewhere: true }] });
+  await click("Storage");
+  expect(container.textContent).toContain("another Runpod account");
+  expect(container.textContent).not.toContain("Delete storage");
+});
+
+it("shows no running time while no GPU is on", () => {
+  for (const phase of ["noStock", "queued"] as const) {
+    render({ run: { ...run, phase, offAt: null, offWhy: null } });
+    expect(container.textContent).toContain("No GPU is on");
+    expect(container.textContent).not.toContain("On for");
+    expect(container.textContent).not.toContain("Turns off");
+  }
 });
 
 it("shows other running pods without controls and compares a past run with its bill", async () => {
@@ -400,6 +416,8 @@ it("shows other running pods without controls and compares a past run with its b
   expect(container.textContent).toContain(bill.note);
   await click("Compare with the bill");
   expect(container.textContent).toContain("Estimate $1.24, Runpod billed $1.19");
+  // A part of the bill keeps its note, so it is not read as the whole.
+  expect(container.textContent).toContain(bill.note);
 });
 
 it("requires two clicks to forget the key and shows refusals", async () => {

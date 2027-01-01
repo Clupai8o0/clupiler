@@ -114,6 +114,10 @@ export type RunpodRun = {
   live: RunpodLive;
   spentUsd: number;
   offAt: number | null;
+  /** What `offAt` comes from: no use, the time or the limit. Known once the model is ready. */
+  offWhy: RunpodStopReason | null;
+  /** When the queue was last asked for a place. */
+  queueAsked: number | null;
 };
 
 export type RunpodVolume = {
@@ -123,11 +127,15 @@ export type RunpodVolume = {
   dataCenter: string;
   monthUsd: number;
   models: string[];
+  /** Made with a key of another Runpod account, so it can't be used or deleted with this one. */
+  elsewhere: boolean;
 };
 
 export type RunpodUnknownPod = { id: string; name: string; status: string; costHour: number };
 
 export type RunpodSnapshot = {
+  /** Goes up with every snapshot, so a late one is never shown over a newer one. */
+  rev: number;
   hasKey: boolean;
   balanceUsd: number | null;
   quote: RunpodQuote | null;

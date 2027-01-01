@@ -67,7 +67,7 @@ pub fn serve_env(
     gpu: &GpuChoice,
     public_key: &str,
     model_secret: &str,
-    queued: bool,
+    guard_minutes: Option<i64>,
 ) -> Vec<(String, String)> {
     let args: Vec<&String> = setup.args.iter().chain(&gpu.args).collect();
     let mut env = vec![
@@ -81,8 +81,9 @@ pub fn serve_env(
         ("PUBLIC_KEY".into(), public_key.trim().into()),
         ("VLLM_API_KEY".into(), model_secret.into()),
     ];
-    if queued {
-        env.push(("CL_QUEUED".into(), "1".into()));
+    // A pod from the queue has no stop time yet. It gives itself this many minutes at most.
+    if let Some(minutes) = guard_minutes {
+        env.push(("CL_GUARD".into(), minutes.to_string()));
     }
     env
 }

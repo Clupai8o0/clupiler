@@ -90,13 +90,19 @@ export function stopText(run: RunpodRun) {
   }
 }
 
+/** Until the model is ready, `offAt` is only the short lease that is pushed back while it loads. */
 export function timeLeft(run: RunpodRun, now: number) {
-  return minutes(Math.ceil(((run.offAt ?? run.endBy) - now) / 60));
+  const at = run.phase === "ready" ? run.offAt ?? run.endBy : run.endBy;
+  return minutes(Math.ceil((at - now) / 60));
 }
 
 export function offText(run: RunpodRun, now: number) {
-  const quiet = run.offAt !== null && run.offAt < run.endBy - 60;
-  return `Turns off in ${timeLeft(run, now)}${quiet ? " if unused" : ""}`;
+  const left = timeLeft(run, now);
+  if (run.phase !== "ready") {
+    return `Turns off in at most ${left}`;
+  }
+  const why = run.offWhy === "quiet" ? " if unused" : run.offWhy === "limit" ? ", at the limit" : "";
+  return `Turns off in ${left}${why}`;
 }
 
 type Reading = Pick<RunpodRun, "id" | "spentUsd">;

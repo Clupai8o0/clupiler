@@ -215,6 +215,35 @@ fn route(
             vec![],
         );
     }
+    if method == "GET" && path == "/v2/account" {
+        return (
+            "200 OK",
+            r#"{"id":"user_1","email":"someone@example.com"}"#.into(),
+            vec![],
+        );
+    }
+    if method == "GET" && path.starts_with("/v2/catalog/datacenters") {
+        return (
+            "200 OK",
+            r#"{"dataCenters":[{"id":"NO-PRICE","name":"A","networkVolumes":{"supported":true,"types":["STANDARD"]}}]}"#.into(),
+            vec![],
+        );
+    }
+    if method == "POST" && path == "/v2/network-volumes" {
+        return (
+            "201 Created",
+            r#"{"id":"vol9","name":"n","size":250,"dataCenter":"US-TX-3","type":"STANDARD"}"#
+                .into(),
+            vec![],
+        );
+    }
+    if method == "GET" && path == "/v2/error/account-limit" {
+        return (
+            "409 Conflict",
+            r#"{"detail":"too many GPUs","code":"GPU_CONCURRENCY_EXCEEDED"}"#.into(),
+            vec![],
+        );
+    }
     if method == "GET" && path.starts_with("/v2/pods") && path.contains("cursor=page2") {
         return (
             "200 OK",
@@ -536,7 +565,15 @@ fn hub_fake() -> (
                     if content_length > 0 {
                         let _ = std::io::Read::read_exact(&mut reader, &mut skip);
                     }
-                    let (status, body) = if path.contains("/gated?") {
+                    let (status, body) = if path
+                        == "/api/models/owner/exact/revision/0123abcd?blobs=true"
+                    {
+                        (
+                            "200 OK",
+                            r#"{"sha":"0123abcd","siblings":[{"rfilename":"a.bin","size":7}]}"#
+                                .to_string(),
+                        )
+                    } else if path.contains("/gated?") {
                         ("403 Forbidden", r#"{"error":"gated"}"#.to_string())
                     } else if path.contains("/private?") {
                         (
@@ -577,14 +614,18 @@ fn hub_fake() -> (
 fn hub_model_facts_cases() {
     let (hub, stop, handle) = hub_fake();
     let client = Runpod::new(NO_RUNPOD_API, &hub, "k");
-    let facts = client.model_facts("owner/model").unwrap();
+    let facts = client.model_facts("owner/model", "").unwrap();
     assert_eq!(facts.bytes, 15);
     assert_eq!(facts.files, 2);
-    assert!(client.model_facts("owner/gated").is_err());
-    assert!(client.model_facts("owner/private").is_err());
-    assert!(client.model_facts("owner/missing").is_err());
-    assert!(client.model_facts("owner/nosize").is_err());
-    assert!(client.model_facts("bad/../name").is_err());
+    assert!(client.model_facts("owner/gated", "").is_err());
+    assert!(client.model_facts("owner/private", "").is_err());
+    assert!(client.model_facts("owner/missing", "").is_err());
+    assert!(client.model_facts("owner/nosize", "").is_err());
+    assert!(client.model_facts("bad/../name", "").is_err());
+    // The exact version the setup names, not the newest one.
+    let exact = client.model_facts("owner/exact", "0123abcd").unwrap();
+    assert_eq!((exact.revision.as_str(), exact.bytes), ("0123abcd", 7));
+    assert!(client.model_facts("owner/exact", "../other").is_err());
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = handle.join();
 }
@@ -596,4 +637,23 @@ fn pod_bill_none_when_empty() {
     let client = Runpod::new(&fake.base(), &hub, "k");
     let none = client.pod_bill("empty", 0, 86_400).unwrap();
     assert_eq!(none, None);
+}
+
+#[test]
+fn account_storage_kind_and_account_limits() {
+    let fake = Fake::start();
+    let hub = fake.base().replace("/v2", "");
+    let client = Runpod::new(&fake.base(), &hub, "k");
+    assert_eq!(client.account().unwrap(), "user_1");
+    client.create_volume("n", 250, "US-TX-3").unwrap();
+    let made = fake.entries();
+    let made = made.iter().find(|e| e.method == "POST").unwrap();
+    let body: serde_json::Value = serde_json::from_str(&made.body).unwrap();
+    assert_eq!(body["type"], "STANDARD");
+    let error = client
+        .runpod_json("GET", "/error/account-limit", None, None)
+        .unwrap_err();
+    assert!(matches!(error, ApiError::Rejected { status: 409, .. }));
+    // A place that names no price can't go on a cost card.
+    assert!(client.places().unwrap().is_empty());
 }

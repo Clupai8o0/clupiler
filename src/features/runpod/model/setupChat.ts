@@ -11,7 +11,8 @@ export const RUNPOD_CHAT_TITLE = "Set up a Runpod model";
 /** `questionCards`: the agent can show question cards in the app. */
 export function setupPrompt(questionCards: boolean): string {
   return [
-    "Help me rent a GPU on Runpod and run my own model on it.",
+    // Opens the app's own actions to this chat, also where chats don't get them by themselves.
+    "/operator Help me rent a GPU on Runpod and run my own model on it.",
     "First run `monocode app runpod.guide` and follow it, then `monocode app runpod.status` and `monocode app runpod.gpus`.",
     questionCards
       ? "Ask me with your question tool, so I get cards to click. At most four questions, all at once."

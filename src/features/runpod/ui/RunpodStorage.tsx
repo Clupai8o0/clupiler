@@ -32,7 +32,9 @@ function Volume({ volume }: { volume: RunpodVolume }) {
           <p className="runpod-muted" key={model}>{model.split("@")[0]}</p>
         ))}
       </div>
-      {typed === undefined ? (
+      {volume.elsewhere ? (
+        <p className="runpod-muted">Made with another Runpod account. Use that account's key to delete it.</p>
+      ) : typed === undefined ? (
         <button className="runpod-link" onClick={() => setTyped("")}>Delete storage</button>
       ) : (
         <>
@@ -69,8 +71,12 @@ function PastRun({ run }: { run: RunpodRun }) {
         </p>
       </div>
       {bill && (
-        <p>{bill.billedUsd === null ? bill.note
-          : `Estimate ${money(bill.estimateUsd)}, Runpod billed ${money(bill.billedUsd)}`}</p>
+        <div>
+          {bill.billedUsd !== null && (
+            <p>Estimate {money(bill.estimateUsd)}, Runpod billed {money(bill.billedUsd)}</p>
+          )}
+          {bill.note && <p className="runpod-muted">{bill.note}</p>}
+        </div>
       )}
       <button className="runpod-link" disabled={pending} onClick={() => perform(async () => {
         setBill(await runpodBill(run.id));

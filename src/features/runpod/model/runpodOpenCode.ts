@@ -60,6 +60,14 @@ function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
   };
 }
 
+/** Left behind by this app, for example when its saved mark was lost. */
+function isOurs(endpoint: OwnEndpoint): boolean {
+  return endpoint.url.startsWith("http://127.0.0.1:");
+}
+
+/** `later`: another window does it. Ask again soon, in case that window closes first. */
+export type RunpodSyncResult = { problem: string } | { later: true } | undefined;
+
 function problemText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -68,7 +76,7 @@ function problemText(cause: unknown): string {
 async function sync(
   readyRun: string | null,
   deps: RunpodOpenCodeDeps,
-): Promise<{ problem: string } | undefined> {
+): Promise<RunpodSyncResult> {
   try {
     const added = deps.added.get();
     // The common case, so an ordinary app start never launches OpenCode for this.
@@ -78,12 +86,15 @@ async function sync(
     if (readyRun) {
       const info = await deps.endpoint();
       if (!info?.mine) {
-        return;
+        return { later: true };
       }
       const api = await deps.open();
       try {
-        deps.added.set(`adding:${readyRun}`);
         const before = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
+        if (before && added === null && !isOurs(before)) {
+          return { problem: `OpenCode already has a provider called ${ENDPOINT_ID} that Clupiler didn't add. Rename or remove it first.` };
+        }
+        deps.added.set(`adding:${readyRun}`);
         // Every run has a new key, so this is saved even when the address is the same.
         await api.saveEndpoint(wantedEndpoint(info), info.key, before);
         deps.added.set(readyRun);
@@ -112,7 +123,7 @@ let queue: Promise<unknown> = Promise.resolve();
 export function syncRunpodModel(
   readyRun: string | null,
   deps: RunpodOpenCodeDeps = appRunpodOpenCodeDeps,
-): Promise<{ problem: string } | undefined> {
+): Promise<RunpodSyncResult> {
   const result = queue.then(() => sync(readyRun, deps));
   queue = result;
   return result;

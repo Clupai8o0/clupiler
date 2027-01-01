@@ -204,6 +204,16 @@ impl Runpod {
             .ok_or_else(|| self.unclear_read("balance response was missing balanceAmount"))
     }
 
+    /// Which account the key is for. The answer holds an email too; that is not read.
+    pub fn account(&self) -> Result<String, ApiError> {
+        let value = self.runpod_json("GET", "/account", None, None)?;
+        value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| self.unclear_read("account response was missing id"))
+    }
+
     pub fn gpus(&self, count: u32) -> Result<Vec<GpuOffer>, ApiError> {
         let path =
             format!("/catalog/gpus?include=AVAILABILITY&product=POD&count={count}&cloud=SECURE");
@@ -298,16 +308,14 @@ impl Runpod {
                         .any(|t| t == "STANDARD")
                 })
                 .unwrap_or(false);
-            let volume_gb_month = item
-                .get("networkVolumePrice")
-                .and_then(|p| p.get("standardPerGbMonth"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let disk_gb_month = item
-                .get("podDiskPrice")
-                .and_then(|p| p.get("containerDiskPerGbMonth"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
+            let price = |group: &str, name: &str| item.get(group)?.get(name)?.as_f64();
+            // Without a price it can't be on a cost card.
+            let (Some(volume_gb_month), Some(disk_gb_month)) = (
+                price("networkVolumePrice", "standardPerGbMonth"),
+                price("podDiskPrice", "containerDiskPerGbMonth"),
+            ) else {
+                continue;
+            };
             let mut gpus = Vec::new();
             if let Some(list) = item.get("gpuAvailability").and_then(Value::as_array) {
                 for entry in list {
@@ -350,11 +358,10 @@ impl Runpod {
                 .and_then(Value::as_str)
                 .unwrap_or(&id)
                 .to_string();
-            let price_vcpu_hour = item
-                .get("price")
-                .and_then(|p| p.get("securePerVcpu"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
+            let price = item.get("price").and_then(|p| p.get("securePerVcpu"));
+            let Some(price_vcpu_hour) = price.and_then(Value::as_f64) else {
+                continue;
+            };
             let max_disk_gb_per_vcpu = item
                 .get("maxContainerDiskGbPerVcpu")
                 .and_then(Value::as_u64)
@@ -453,10 +460,11 @@ impl Runpod {
         })
     }
 
-    /// A queued pod by its exact name, for when the answer to "queue it" never came.
-    pub fn find_queued(&self, name: &str) -> Result<Option<QueuedView>, ApiError> {
-        let all = self.pages("/queued-pods", "queuedPods", parse_queued)?;
-        Ok(all.into_iter().find(|queued| queued.name == name))
+    /// Every place in the queue with this exact name, for when the answer to "queue it" never came.
+    pub fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
+        let mut all = self.pages("/queued-pods", "queuedPods", parse_queued)?;
+        all.retain(|queued| queued.name == name);
+        Ok(all)
     }
 
     pub fn queued(&self, id: &str) -> Result<QueuedView, ApiError> {
@@ -487,6 +495,8 @@ impl Runpod {
             "name": name,
             "size": size_gb,
             "dataCenter": data_center,
+            // The card shows the standard price; left out, some places pick the dearer kind.
+            "type": "STANDARD",
         });
         parse_volume(&self.runpod_json("POST", "/network-volumes", Some(&body), None)?)
     }
@@ -533,12 +543,18 @@ impl Runpod {
         Ok(Some(sum))
     }
 
-    pub fn model_facts(&self, repo: &str) -> Result<ModelFacts, ApiError> {
+    /// Size and version of a model: its newest version, or exactly `revision`.
+    pub fn model_facts(&self, repo: &str, revision: &str) -> Result<ModelFacts, ApiError> {
         validate_hf_repo(repo).map_err(|msg| ApiError::Rejected {
             status: 0,
             detail: msg,
         })?;
-        let url = format!("{}/api/models/{}?blobs=true", self.hub, repo);
+        let exact = if revision.is_empty() {
+            String::new()
+        } else {
+            format!("/revision/{}", validate_id(revision)?)
+        };
+        let url = format!("{}/api/models/{repo}{exact}?blobs=true", self.hub);
         let value = self.hub_json(&url)?;
         let revision = value
             .get("sha")
@@ -1040,6 +1056,8 @@ fn classify_error(
     match status {
         401 | 403 => ApiError::Unauthorized(detail),
         404 => ApiError::NotFound,
+        // At the account's own limit: asking again changes nothing.
+        409 if at_account_limit(body) => ApiError::Rejected { status, detail },
         409 => ApiError::Conflict(detail),
         429 => ApiError::Busy {
             retry_after: retry_after.unwrap_or(10).min(120),
@@ -1053,6 +1071,12 @@ fn classify_error(
         _ if write => ApiError::Unclear(detail),
         _ => ApiError::Offline(detail),
     }
+}
+
+fn at_account_limit(body: &str) -> bool {
+    let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let code = value.get("code").and_then(Value::as_str).unwrap_or("");
+    code.contains("EXCEEDED") || code.contains("LIMIT")
 }
 
 fn hub_error(status: u16, body: &str) -> ApiError {

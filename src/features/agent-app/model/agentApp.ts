@@ -1672,7 +1672,7 @@ export async function handleAgentApp(
     return handleLearnAction(action, input, appLearnDeps);
   }
   if (action.startsWith("runpod.")) {
-    if (await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
+    if (host.clientOnlyReason || await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
       throw new Error("Runpod is unavailable in a client project.");
     const { handleRunpodAction, appRunpodDeps } = await import("../../runpod/model/runpodAgent");
     return handleRunpodAction(action, input, appRunpodDeps);

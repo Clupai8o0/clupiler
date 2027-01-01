@@ -75,10 +75,13 @@ if sys.argv[1] == "prove":
 if sys.argv[1] == "guard":
     if guard(int(sys.argv[2])):
         sys.exit(0)
+    # No stop time could be set, so the pod must go now. It has done no work yet and the
+    # model is on the storage, so removing it loses nothing.
     while True:
-        try:
-            call("POST", "/action", {"action": "stop"})
-        except Exception as error:
-            print("stop:", type(error).__name__, getattr(error, "code", ""))
-        time.sleep(30)
+        for method, path, body in (("POST", "/action", {"action": "stop"}), ("DELETE", "", None)):
+            try:
+                call(method, path, body)
+            except Exception as error:
+                print("stop:", method, type(error).__name__, getattr(error, "code", ""))
+            time.sleep(15)
 PY

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EMPTY_OPERATOR_POLICY } from "../../agent-app/model/operatorPolicy";
+import { EMPTY_OPERATOR_POLICY, withProjectRule } from "../../agent-app/model/operatorPolicy";
 import { supportsProviderAccounts } from "../../providers/model/providerAccounts";
 import { chooseRunpodSetupAgent, type RunpodSetupAgentDeps } from "./setupAgent";
 
@@ -74,6 +74,12 @@ describe("Runpod setup agent", () => {
     expect(vi.mocked(d.windowProjectClient).mock.calls.map(([, path]) => path))
       .toEqual(["/current", "/first", "/second"]);
     expect(d.windowPickForRole).toHaveBeenCalledWith(EMPTY_OPERATOR_POLICY, "/second", false, "lead");
+  });
+
+  it("skips projects where the Operator is off, since the chat could do nothing there", async () => {
+    const policy = withProjectRule(EMPTY_OPERATOR_POLICY, "/current", { operator: false });
+    const d = deps({ loadOperatorPolicy: vi.fn(async () => policy) });
+    expect(await chooseRunpodSetupAgent(request, d)).toMatchObject({ cwd: "/first" });
   });
 
   it("treats a failed privacy check as client", async () => {

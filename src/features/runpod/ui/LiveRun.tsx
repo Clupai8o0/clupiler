@@ -157,10 +157,14 @@ export function LiveRun({ run, now, spent, selfStopProven, menuProblem }: Props)
       <div className="space-y-2">
         <p>Spent <strong>{money(spent)}</strong> of {money(run.limitUsd)}</p>
         <Bar fraction={spent / run.limitUsd} />
-        <div className="runpod-stats">
-          <span>On for {minutes((now - run.startedAt) / 60)}</span>
-          {!stopping && <span>{offText(run, now)}</span>}
-        </div>
+        {phase === "noStock" || phase === "queued" ? (
+          <p className="runpod-muted">No GPU is on, so none is being paid for.</p>
+        ) : (
+          <div className="runpod-stats">
+            <span>On for {minutes((now - run.startedAt) / 60)}</span>
+            {!stopping && <span>{offText(run, now)}</span>}
+          </div>
+        )}
       </div>
 
       {phase === "ready" && <Readings run={run} menuProblem={menuProblem} />}

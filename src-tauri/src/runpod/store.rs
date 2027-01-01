@@ -19,6 +19,12 @@ pub struct OwnVolume {
     pub gb_month: f64,
     #[serde(default)]
     pub models: Vec<String>,
+    /// The Runpod account it is on.
+    #[serde(default)]
+    pub account: String,
+    /// When Runpod was last asked to make it.
+    #[serde(default)]
+    pub asked_at: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -26,6 +32,8 @@ pub struct OwnVolume {
 pub struct Store {
     pub install: String,
     pub has_key: bool,
+    /// The Runpod account of the saved key. What was learned and made belongs to it.
+    pub account: String,
     pub setups: Vec<Setup>,
     /// Written once: a removed first setup stays removed.
     pub seeded: bool,

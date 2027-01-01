@@ -329,6 +329,9 @@ function realOpenCodePath(script) {
 function agentDirWithOpenCode(fakeBin, openCode) {
   const dir = mkdtempSync(join(tmpdir(), "monocode-smoke-agents-"));
   for (const name of readdirSync(fakeBin)) {
+    if (name === "opencode") {
+      continue;
+    }
     // The fakes find their scripts next to themselves, so no links.
     writeFileSync(join(dir, name), `#!/bin/sh\nexec "${join(fakeBin, name)}" "$@"\n`, { mode: 0o755 });
   }

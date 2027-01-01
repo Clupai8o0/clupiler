@@ -49,6 +49,7 @@ fn pod(
         id: id.map(str::to_string),
         kind,
         asked_at,
+        tried_at: 0,
         ended_at,
         rate,
         stop_at: None,
@@ -136,6 +137,8 @@ fn run_with_phase(phase: Phase) -> Run {
         live: Live::default(),
         spent_usd: 0.0,
         off_at: None,
+        off_why: None,
+        queue_asked: None,
     }
 }
 
@@ -1220,4 +1223,98 @@ fn apply_extend_caps_at_twenty_four_hours_from_now() {
     run.end_by = i64::MAX;
     let now = i64::MAX;
     assert_eq!(apply_extend(&run, 1, 10.0, now), Ok((i64::MAX, 10.0)));
+}
+
+#[test]
+fn start_only_goes_on_at_the_prices_on_the_card() {
+    let mut quote = run_with_phase(Phase::Storage).quote;
+    quote.setup.volume_gb = 10;
+    let same = || Prices {
+        gpu_hour: Some(1.0),
+        disk_hour: 0.1,
+        download: Some(("cpu".into(), 0.2)),
+        volume_gb_month: 0.1,
+    };
+    assert_eq!(still_the_price(&quote, &same()), Ok(()));
+    let cheaper = Prices {
+        gpu_hour: Some(0.5),
+        ..same()
+    };
+    assert_eq!(still_the_price(&quote, &cheaper), Ok(()));
+    let rises = [
+        (
+            Prices {
+                gpu_hour: Some(1.2),
+                ..same()
+            },
+            "The GPU",
+        ),
+        (
+            Prices {
+                disk_hour: 0.3,
+                ..same()
+            },
+            "The disk",
+        ),
+        (
+            Prices {
+                download: Some(("cpu".into(), 0.4)),
+                ..same()
+            },
+            "The download machine",
+        ),
+        (
+            Prices {
+                volume_gb_month: 0.2,
+                ..same()
+            },
+            "The storage",
+        ),
+    ];
+    for (now, what) in rises {
+        assert!(still_the_price(&quote, &now).unwrap_err().starts_with(what));
+    }
+    let gone = Prices {
+        gpu_hour: None,
+        ..same()
+    };
+    assert!(still_the_price(&quote, &gone).is_err());
+    let no_machine = Prices {
+        download: None,
+        ..same()
+    };
+    assert!(still_the_price(&quote, &no_machine).is_err());
+    // With the model already on paid storage neither of those two matters.
+    quote.needs_download = false;
+    quote.volume_id = Some("vol".into());
+    let dearer_storage = Prices {
+        download: None,
+        volume_gb_month: 9.0,
+        ..same()
+    };
+    assert_eq!(still_the_price(&quote, &dearer_storage), Ok(()));
+}
+
+#[test]
+fn dearer_ignores_rounding_and_refuses_nonsense() {
+    assert!(!dearer(3.5, 3.504));
+    assert!(dearer(3.5, 3.51));
+    assert!(dearer(3.5, f64::NAN));
+}
+
+#[test]
+fn seconds_left_counts_what_is_spent_and_the_slack() {
+    let used = [pod("one", Some("a"), PodKind::Gpu, 0, Some(3600), 4.0)];
+    assert_eq!(seconds_left(&used, 10.0, 6.0, 3600), 3600 - 180);
+    assert!(seconds_left(&used, 4.0, 6.0, 3600) <= 0);
+    assert_eq!(seconds_left(&used, 10.0, 0.0, 3600), 0);
+    assert_eq!(seconds_left(&used, 10.0, f64::NAN, 3600), 0);
+}
+
+#[test]
+fn off_why_names_the_end_that_comes_first() {
+    assert_eq!(off_why(100, 500, Some(900)), StopReason::Quiet);
+    assert_eq!(off_why(500, 500, Some(900)), StopReason::Time);
+    assert_eq!(off_why(400, 500, Some(400)), StopReason::Limit);
+    assert_eq!(off_why(500, 500, None), StopReason::Time);
 }

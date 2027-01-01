@@ -1,4 +1,5 @@
 import type { loadOperatorPolicy } from "../../agent-app/data/operatorPolicyStore";
+import { operatorProject } from "../../agent-app/model/operatorPolicy";
 import type { loadRoleCatalogs, windowPickForRole, windowProjectClient } from "../../orchestration/model/modelAvailability";
 import type { autoAccountPick } from "../../providers/model/autoAccount";
 import type { selectedProviderAccountId, supportsProviderAccounts } from "../../providers/model/providerAccounts";
@@ -26,6 +27,9 @@ export async function chooseRunpodSetupAgent(
   const policy = await deps.loadOperatorPolicy({ fresh: true });
   let cwd: string | undefined;
   for (const path of new Set([request.projectCwd, ...request.projects])) {
+    if (!operatorProject(policy, path).operator) {
+      continue;
+    }
     const client = await deps.windowProjectClient(policy, path).catch(() => true);
     if (!client) {
       cwd = path;

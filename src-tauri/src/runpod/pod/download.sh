@@ -16,7 +16,7 @@ proven = os.environ["CL_SELF_STOP"] == "true"
 SKIP = ("*.py", "*.pt", "*.pth", "*.bin", "*.pkl", "*.ckpt", "*.gguf", "*.onnx")
 
 def tell(**state):
-    temporary = "/clupiler/status.download"
+    temporary = f"/clupiler/status.{threading.get_ident()}"
     with open(temporary, "w") as file:
         json.dump({"selfStop": proven, **state}, file)
     os.replace(temporary, "/clupiler/status.json")
@@ -46,7 +46,8 @@ try:
         while not finished.wait(4):
             tell(state="downloading", done=min(on_disk(), total), total=total)
     tell(state="downloading", done=0, total=total)
-    threading.Thread(target=watch, daemon=True).start()
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
     for attempt in range(5):
         try:
             snapshot_download(repo, revision=revision, local_dir=target, ignore_patterns=list(SKIP),
@@ -58,6 +59,8 @@ try:
                 raise
             time.sleep(15 * (attempt + 1))
     finished.set()
+    # Its last word must not land after the result.
+    watcher.join()
     wrong = [n for n, size in files.items()
              if not os.path.isfile(os.path.join(target, n)) or os.path.getsize(os.path.join(target, n)) != size]
     if wrong:
