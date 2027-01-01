@@ -9,6 +9,7 @@ import {
   setChatOwnerHost,
   subscribeAdopted,
   subscribeChatOwnership,
+  subscribeHeldChats,
   syncOpenChats,
   viewsChat,
   watchesChat,
@@ -22,6 +23,9 @@ const URGENT = new Set(["onStop", "onStopJob", "onApproval", "onQuestionReply"])
 /** The closing owner's last save may still be landing when its chat is handed
  * to this window, so the saved chat is read a moment later. */
 export const ADOPT_READ_DELAY_MS = 250;
+
+/** How long a chat's last save is waited for before it is let go anyway. */
+export const RELEASE_SAVE_WAIT_MS = 5000;
 
 export type ChatOwnershipHost = {
   /** The handlers this window's own panes use, by name. */
@@ -39,8 +43,10 @@ export type ChatOwnershipHost = {
   watchRunning?(listener: () => void): () => void;
   /** This window no longer holds the chat: it is closed here and nothing of
    * it works here. Another window may run it next, so what this window still
-   * has of it in memory is out of date from now on. */
-  released?(chatId: string): void;
+   * has of it in memory is out of date from now on. The chat is let go once
+   * this settles: return the chat's last save, so the next window to run it
+   * reads that and this window's late save is not refused. */
+  released?(chatId: string): void | Promise<void>;
 };
 
 /**
@@ -110,6 +116,16 @@ export function useChatOwnership(
 
   const openKey = sessions.map((session) => session.id).join("\n");
   const held = useRef(new Set<string>());
+  // Chats closed here whose last save is still landing: still this window's.
+  const leaving = useRef(new Map<string, Promise<void>>());
+  const latestSync = useRef(() => {});
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   useEffect(() => {
     const sync = () => {
       const ids = new Set(openKey ? openKey.split("\n") : []);
@@ -117,11 +133,35 @@ export function useChatOwnership(
       const gone = [...held.current].filter((id) => !ids.has(id));
       // Set first: letting a chat go can change the list and come back here.
       held.current = ids;
-      for (const id of gone) current.current.host.released?.(id);
-      syncOpenChats([...ids]);
+      for (const id of gone) {
+        if (leaving.current.has(id)) continue;
+        let saved: void | Promise<void> = undefined;
+        try {
+          saved = current.current.host.released?.(id);
+        } catch (error) {
+          console.error(error);
+        }
+        if (!saved) continue;
+        const settled = Promise.race([
+          Promise.resolve(saved).catch(console.error),
+          new Promise<void>((done) => setTimeout(done, RELEASE_SAVE_WAIT_MS)),
+        ]).then(() => {
+          if (leaving.current.get(id) !== settled) return;
+          leaving.current.delete(id);
+          if (mounted.current) latestSync.current();
+        });
+        leaving.current.set(id, settled);
+      }
+      syncOpenChats([...ids, ...leaving.current.keys()]);
     };
+    latestSync.current = sync;
     sync();
-    return current.current.host.watchRunning?.(sync);
+    const stopRunning = current.current.host.watchRunning?.(sync);
+    const stopHeld = subscribeHeldChats(sync);
+    return () => {
+      stopRunning?.();
+      stopHeld();
+    };
   }, [openKey]);
 
   // Streamed text changes a chat without a React render of the chat list, so

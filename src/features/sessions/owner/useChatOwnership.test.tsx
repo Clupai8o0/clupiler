@@ -7,6 +7,7 @@ import { SessionStateStore } from "../model/sessionStateStore";
 import { floatingMonoSession } from "../../monos/model/floatingMono";
 import {
   CHAT_PUBLISH_DELAY_MS,
+  heldChatsChanged,
   resetChatOwnership,
   setChatOwnerBackend,
   type ChatOwnerBackend,
@@ -88,15 +89,18 @@ let store: SessionStateStore | undefined;
 
 // The window's chats live in a store; the first render makes it and a later
 // one changes it, the way the app does.
+// One component for every render, so a later render changes the hook's
+// chats instead of mounting it again.
+function Tree(props: { sessions: Session[]; held: SessionStateStore; host: ChatOwnershipHost }) {
+  useChatOwnership(props.sessions, props.held, props.host);
+  return null;
+}
+
 function renderOwnership(sessions: Session[], host: ChatOwnershipHost) {
   const held = (store ??= new SessionStateStore(sessions));
-  function Tree() {
-    useChatOwnership(sessions, held, host);
-    return null;
-  }
   act(() => {
     held.setState(sessions);
-    root.render(<Tree />);
+    root.render(<Tree sessions={sessions} held={held} host={host} />);
   });
 }
 
@@ -181,6 +185,80 @@ describe("useChatOwnership", () => {
     expect(core.backend.release).toHaveBeenCalledWith(["b"]);
     expect(released).toHaveBeenCalledTimes(1);
     expect(released).toHaveBeenCalledWith("b");
+  });
+
+  it("lets a closed chat go only once its last save is in", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let saved: () => void = () => {};
+    const released = vi.fn(() => new Promise<void>((done) => (saved = done)));
+    const host: ChatOwnershipHost = {
+      handlers: {},
+      update: vi.fn(),
+      adopt: vi.fn(),
+      released,
+    };
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    core.backend.release.mockClear();
+    renderOwnership([session("a")], host);
+    await settle();
+    expect(released).toHaveBeenCalledWith("b");
+    // Still this window's: another window that took it now would read the
+    // chat before this save, and the save would then be refused.
+    expect(core.backend.release).not.toHaveBeenCalled();
+    // Another change to the list does not let it go early either.
+    renderOwnership([session("a"), session("c")], host);
+    await settle();
+    expect(core.backend.release).not.toHaveBeenCalled();
+    expect(released).toHaveBeenCalledTimes(1);
+
+    saved();
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledWith(["b"]);
+  });
+
+  it("keeps a chat opened again while its last save was landing", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let saved: () => void = () => {};
+    const host: ChatOwnershipHost = {
+      handlers: {},
+      update: vi.fn(),
+      adopt: vi.fn(),
+      released: () => new Promise<void>((done) => (saved = done)),
+    };
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    renderOwnership([session("a")], host);
+    await settle();
+    renderOwnership([session("a"), session("b")], host);
+    await settle();
+    core.backend.release.mockClear();
+    saved();
+    await settle();
+    expect(core.backend.release).not.toHaveBeenCalled();
+  });
+
+  it("lets go of a chat whose opening failed", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const opening = new Set(["b"]);
+    const host: ChatOwnershipHost = {
+      handlers: {},
+      update: vi.fn(),
+      adopt: vi.fn(),
+      running: () => opening,
+    };
+    renderOwnership([session("a")], host);
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledWith(["a", "b"]);
+    core.backend.release.mockClear();
+    // The read found nothing: the mark is taken off and the hook is told.
+    opening.clear();
+    heldChatsChanged();
+    await settle();
+    expect(core.backend.release).toHaveBeenCalledWith(["b"]);
   });
 
   it("turns a chat another window runs into a shell after claim", async () => {

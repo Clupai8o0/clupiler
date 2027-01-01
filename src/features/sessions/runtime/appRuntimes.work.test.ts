@@ -6,6 +6,7 @@ import {
   disposeRuntime,
   ensureRuntime,
   resetRuntimes,
+  runtimeWorks,
   subscribeRuntimeWork,
   workingRuntimeIds,
   type AppTurnHooks,
@@ -69,6 +70,13 @@ describe("which runtimes still work", () => {
     expect(workingRuntimeIds()).toEqual([]);
     expect(changed).toHaveBeenCalled();
     stop();
+  });
+
+  it("counts a Stop the agent has not confirmed: its process may still go", () => {
+    const runtime = ensureRuntime(codexSession(), () => hooks().value);
+    const idle = runtime.snapshot();
+    expect(runtimeWorks(idle)).toBe(false);
+    expect(runtimeWorks({ ...idle, stopUnconfirmed: true })).toBe(true);
   });
 
   it("tells when a runtime is dropped", async () => {

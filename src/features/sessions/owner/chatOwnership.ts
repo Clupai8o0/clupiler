@@ -1,6 +1,13 @@
 export const CHAT_PUBLISH_DELAY_MS = 100;
 
-export type ChatOwnerClaim = { chatId: string; owner: string; mine: boolean; state?: unknown };
+export type ChatOwnerClaim = {
+  chatId: string;
+  owner: string;
+  mine: boolean;
+  state?: unknown;
+  /** Another window ran the chat since this one last did. */
+  moved?: boolean;
+};
 export type ChatOwnerRequest = { id: number; chatId: string; action: unknown; from: string };
 export type ChatOwnerEvent =
   | "chat_owner_changed"
@@ -48,6 +55,13 @@ const viewedListeners = new Map<string, Set<() => void>>();
 /** Chats this window has just been given and has not read again yet. They
  * still count as another window's, so nothing here runs them on old state. */
 const adopting = new Set<string>();
+/** Chats another window ran since this one last did: what this window kept
+ * of them in memory is old, until whoever reads them next asks here. */
+const movedHere = new Set<string>();
+/** Claims on their way, by chat, and the chats whose owner let go meanwhile. */
+const claimsOut = new Map<string, number>();
+const letGo = new Set<string>();
+const heldListeners = new Set<() => void>();
 const watched = new Set<string>();
 const ownershipListeners = new Set<() => void>();
 const adoptedListeners = new Set<(chatId: string) => void>();
@@ -133,11 +147,35 @@ function notifyViewed(chatId: string): void {
   for (const listener of [...listeners]) listener();
 }
 
+function claimSent(ids: string[]): void {
+  for (const id of ids) claimsOut.set(id, (claimsOut.get(id) ?? 0) + 1);
+}
+
+/**
+ * Word that an owner let a chat go can reach this window before the answer to
+ * its own claim does. The answer then still names that owner, and nothing
+ * more would come: the chat would be shown as run by a window that no longer
+ * runs it. So it is asked for again once the answer is in.
+ */
+function claimAnswered(ids: string[]): void {
+  for (const id of ids) {
+    const left = (claimsOut.get(id) ?? 1) - 1;
+    if (left > 0) claimsOut.set(id, left);
+    else claimsOut.delete(id);
+    if (!letGo.has(id)) continue;
+    if (left <= 0) letGo.delete(id);
+    if (known.has(id) && viewed.has(id) && !adopting.has(id)) {
+      void handleOwnerReleased(id);
+    }
+  }
+}
+
 function applyClaims(claims: ChatOwnerClaim[], before: Set<string>): void {
   let mine = false;
   for (const claim of claims) {
     if (claim.mine) {
       mine = true;
+      if (claim.moved) movedHere.add(claim.chatId);
       // A chat being taken over stays shown until its fresh copy is in.
       if (adopting.has(claim.chatId)) continue;
       viewed.delete(claim.chatId);
@@ -205,6 +243,7 @@ function claimInBackground(ids: string[]): void {
     return;
   }
   const myEpoch = epoch;
+  claimSent(ids);
   void (async () => {
     try {
       let claims: ChatOwnerClaim[];
@@ -224,6 +263,7 @@ function claimInBackground(ids: string[]): void {
     } finally {
       if (myEpoch === epoch) {
         for (const id of ids) claiming.delete(id);
+        claimAnswered(ids);
       }
     }
   })();
@@ -414,6 +454,7 @@ function handleEvent(event: ChatOwnerEvent, payload: unknown): void {
     }
     case "chat_owner_changed": {
       const { chatId } = payload as { chatId: string };
+      if (claimsOut.has(chatId)) letGo.add(chatId);
       if (!known.has(chatId) || !viewed.has(chatId) || adopting.has(chatId)) return;
       void handleOwnerReleased(chatId);
       return;
@@ -478,17 +519,20 @@ export async function claimChats(ids: string[], fresh = false): Promise<Set<stri
   const myEpoch = epoch;
   for (const id of ids) known.add(id);
   let claims: ChatOwnerClaim[];
+  claimSent(ids);
   try {
     claims = fresh ? await b.claim(ids, true) : await b.claim(ids);
   } catch {
     if (myEpoch !== epoch) return new Set<string>();
     const before = new Set(viewed.keys());
     clearViews(ids, before);
+    claimAnswered(ids);
     return new Set<string>();
   }
   if (myEpoch !== epoch) return new Set<string>();
   const before = new Set(viewed.keys());
   applyClaims(claims, before);
+  claimAnswered(ids);
   return new Set(ids.filter((id) => viewed.has(id)));
 }
 
@@ -506,6 +550,8 @@ export function syncOpenChats(ids: string[]): void {
       viewed.delete(id);
       viewedStates.delete(id);
       adopting.delete(id);
+      // What this window keeps of it from here on is as new as its last save.
+      movedHere.delete(id);
       watched.delete(id);
       const timer = publishTimers.get(id);
       if (timer !== undefined) {
@@ -535,6 +581,29 @@ export function syncOpenChats(ids: string[]): void {
 
 export function viewsChat(chatId: string): boolean {
   return viewed.has(chatId);
+}
+
+/**
+ * Whether another window ran this chat since this one last did. Asked by
+ * whoever is about to read the chat here, after claiming it: a yes means the
+ * copy this window kept in memory is old and the saved one must be read. It
+ * is answered yes once.
+ */
+export function takeMovedChat(chatId: string): boolean {
+  return movedHere.delete(chatId);
+}
+
+/** A chat this window held without having it open is no longer held (an open
+ * that failed): the list of held chats is worked out again. */
+export function heldChatsChanged(): void {
+  for (const listener of [...heldListeners]) listener();
+}
+
+export function subscribeHeldChats(listener: () => void): () => void {
+  heldListeners.add(listener);
+  return () => {
+    heldListeners.delete(listener);
+  };
 }
 
 export function chatOwnershipVersion(): number {
@@ -586,6 +655,8 @@ export function adoptsChat(chatId: string): boolean {
  */
 export function finishAdoption(chatId: string): void {
   if (!adopting.delete(chatId)) return;
+  // Taking a chat over reads the saved copy already.
+  movedHere.delete(chatId);
   const before = new Set(viewed.keys());
   viewed.delete(chatId);
   viewedStates.delete(chatId);
@@ -630,6 +701,10 @@ export function resetChatOwnership(): void {
   viewedStates.clear();
   viewedListeners.clear();
   adopting.clear();
+  movedHere.clear();
+  claimsOut.clear();
+  letGo.clear();
+  heldListeners.clear();
   chains.clear();
   readingWatched = false;
   readWatchedAgain = false;

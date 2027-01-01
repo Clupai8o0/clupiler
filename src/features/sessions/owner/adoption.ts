@@ -1,6 +1,5 @@
 import type { Session } from "../model/session";
 import { adoptsChat, finishAdoption, viewedChatState } from "./chatOwnership";
-import { viewerShell } from "./viewedChat";
 
 /** The closing owner's last save can still be landing, or the read can fail. */
 export const ADOPT_READ_TRIES = 3;
@@ -53,9 +52,17 @@ export async function adoptChat(chatId: string, host: AdoptionHost): Promise<voi
     host.place(chatId, loaded, true);
   } else {
     // Nothing saved could be read. The last copy the old owner sent is newer
-    // than the shell kept here, so the chat goes on from that.
+    // than the shell kept here, so the chat goes on from that. Its agent went
+    // with the old window; its queue, its limit and the rest still hold, and
+    // this copy may be saved over the row that could not be read.
     const last = viewedChatState(chatId) as Session | undefined;
-    if (last?.id === chatId) host.place(chatId, viewerShell(last), false);
+    if (last?.id === chatId) {
+      host.place(
+        chatId,
+        { ...last, busy: false, jobs: undefined, pendingQuestion: undefined },
+        false,
+      );
+    }
   }
   finishAdoption(chatId);
 }

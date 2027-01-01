@@ -856,10 +856,15 @@ import {
   nextArmedCheck,
 } from "../features/sessions/model/usageLimitResume";
 import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
-import { refreshSavedChatState } from "../features/sessions/data/chatStateStore";
+import { flushChatState, refreshSavedChatState } from "../features/sessions/data/chatStateStore";
 import { adoptChat } from "../features/sessions/owner/adoption";
-import { viewsChat } from "../features/sessions/owner/chatOwnership";
 import {
+  heldChatsChanged,
+  takeMovedChat,
+  viewsChat,
+} from "../features/sessions/owner/chatOwnership";
+import {
+  anyRunsInAnotherWindow,
   claimOpenChats,
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
@@ -6060,12 +6065,22 @@ function Workspace({
       const viewed = (
         await claimOpenChats([sessionId]).catch(() => new Set<string>())
       ).has(sessionId);
+      // Dropping what is in memory also drops the mark set above; the chat
+      // is still being opened here, so the mark goes back in the same step.
+      const forgetLoaded = (id: string) => {
+        invalidateLoadedSession(id);
+        openingSessionIds.current.add(id);
+      };
+      // Another window ran the chat since this one last had it: the copy
+      // kept here on closing it, or read on a hover, is older than what that
+      // window saved.
+      if (!viewed && takeMovedChat(sessionId)) forgetLoaded(sessionId);
       if (!viewed) {
         try {
-          await restoreTidyFolder(sessionId, invalidateLoadedSession);
+          await restoreTidyFolder(sessionId, forgetLoaded);
         } catch (error) {
           // Keep the saved transcript accessible with the working copy picker.
-          invalidateLoadedSession(sessionId);
+          forgetLoaded(sessionId);
           void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
         }
       }
@@ -6077,6 +6092,8 @@ function Workspace({
       ]);
       if (!loaded || removingSessionIds.current.has(sessionId)) {
         openingSessionIds.current.delete(sessionId);
+        // Not opened after all: the chat is free for another window.
+        heldChatsChanged();
         void refreshHistory(sidebarCwd);
         return null;
       }
@@ -7439,7 +7456,10 @@ function Workspace({
         if (mode && !mode.quiet) {
           if (!(await ensureOpenSession(sessionId))) return false;
           return onRemoveHistorySession(sessionId, "archive", false, "ui", mode)
-            .finally(() => openingSessionIds.current.delete(sessionId));
+            .finally(() => {
+              openingSessionIds.current.delete(sessionId);
+              heldChatsChanged();
+            });
         }
         return onRemoveHistorySession(sessionId, "archive", false, "ui", mode);
       }
@@ -8362,6 +8382,19 @@ function Workspace({
             : "Archive this project with unsaved files?",
         ))
       ) {
+        return;
+      }
+      // Its saved chats go with it, and one of them may run in another window.
+      if (
+        options.purgeData &&
+        (await anyRunsInAnotherWindow(async () =>
+          (await listSessionsByProject(normalizeProjectPath(path))).map((row) => row.id),
+        ))
+      ) {
+        void message(
+          "Another window runs a chat in this project. Close it there first.",
+          { kind: "error" },
+        );
         return;
       }
       onRemoveProject(path, options);
@@ -18203,12 +18236,18 @@ options?.monoBubble;
     // here; an idle one is free for another window to run.
     running: () => [...workingRuntimeIds(), ...openingSessionIds.current],
     watchRunning: subscribeRuntimeWork,
-    released: (chatId) => {
+    released: async (chatId) => {
       // Another window may run it next: what is in memory here is then old,
       // so the chat's runtime is made again from what is saved.
       if (sessionsRef.current.some((session) => session.id === chatId)) return;
       runtimeRestoreChecked.current.delete(chatId);
-      void disposeRuntime(chatId, false);
+      // The chat stays this window's until its last save is in: the next
+      // window reads that save, and one that lands later would be refused.
+      await disposeRuntime(chatId, false).catch(() => undefined);
+      await Promise.all([
+        flushSessionWrites(chatId),
+        flushChatState().catch(() => undefined),
+      ]);
     },
     adopt: (chatId) =>
       adoptChat(chatId, {

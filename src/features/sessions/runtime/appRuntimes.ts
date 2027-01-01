@@ -295,6 +295,8 @@ export function runtimeWorks(snapshot: RuntimeSnapshot): boolean {
   return (
     BUSY_PHASES.has(snapshot.phase) ||
     snapshot.compacting ||
+    // A Stop the agent has not confirmed: its process may still be going.
+    !!snapshot.stopUnconfirmed ||
     snapshot.jobs.length > 0 ||
     snapshot.pendingSteers.length > 0 ||
     snapshot.steeringIds.length > 0 ||

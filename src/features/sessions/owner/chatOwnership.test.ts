@@ -15,6 +15,7 @@ import {
   subscribeChatOwnership,
   subscribeViewedChat,
   syncOpenChats,
+  takeMovedChat,
   viewedChatState,
   viewsChat,
   watchesChat,
@@ -150,6 +151,73 @@ describe("claiming chats", () => {
     expect(core.listeners("chat_owner_viewers")).toBe(1);
     expect(core.listeners("chat_owner_view")).toBe(1);
     expect(core.listeners("chat_owner_request")).toBe(1);
+  });
+});
+
+describe("a chat another window ran in between", () => {
+  it("says so once to whoever reads the chat next", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    core.backend.claim.mockResolvedValueOnce([
+      { chatId: "a", owner: "me", mine: true, moved: true },
+      { chatId: "b", owner: "me", mine: true },
+    ]);
+    await claimChats(["a", "b"]);
+    expect(takeMovedChat("b")).toBe(false);
+    expect(takeMovedChat("a")).toBe(true);
+    expect(takeMovedChat("a")).toBe(false);
+  });
+
+  it("forgets it when the chat is closed here: what is kept then is new", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    core.backend.claim.mockResolvedValueOnce([
+      { chatId: "a", owner: "me", mine: true, moved: true },
+    ]);
+    syncOpenChats(["a"]);
+    await settle();
+    syncOpenChats([]);
+    expect(takeMovedChat("a")).toBe(false);
+  });
+
+  it("claims again when the owner let go before the answer to the claim came", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const adopted = vi.fn();
+    subscribeAdopted(adopted);
+    let answer: (claims: ChatOwnerClaim[]) => void = () => {};
+    core.backend.claim.mockImplementationOnce(
+      () => new Promise<ChatOwnerClaim[]>((resolve) => (answer = resolve)),
+    );
+    const claimed = claimChats(["b"]);
+    await settle();
+    // The owner lets go, and word of it overtakes the answer.
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledTimes(1);
+    answer([{ chatId: "b", owner: "window-2", mine: false }]);
+    expect(await claimed).toEqual(new Set(["b"]));
+    await settle();
+    // Nobody runs it now, so this window asks again and takes it over.
+    expect(core.backend.claim).toHaveBeenCalledTimes(2);
+    expect(adopted).toHaveBeenCalledWith("b");
+    expect(adoptsChat("b")).toBe(true);
+  });
+
+  it("does the same for a claim made in the background", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    let answer: (claims: ChatOwnerClaim[]) => void = () => {};
+    core.backend.claim.mockImplementationOnce(
+      () => new Promise<ChatOwnerClaim[]>((resolve) => (answer = resolve)),
+    );
+    syncOpenChats(["b"]);
+    await settle();
+    core.emit("chat_owner_changed", { chatId: "b", owner: null });
+    answer([{ chatId: "b", owner: "window-2", mine: false }]);
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledTimes(2);
+    expect(adoptsChat("b")).toBe(true);
   });
 });
 

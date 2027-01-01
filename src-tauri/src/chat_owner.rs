@@ -28,6 +28,10 @@ pub struct Claim {
     pub mine: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<Value>,
+    /// Another window ran this chat since this one last did, so what this
+    /// window still has of it in memory is out of date.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -52,6 +56,8 @@ struct Pending {
 #[derive(Default)]
 struct Inner {
     owners: HashMap<String, String>,
+    /// The window that last ran each chat, kept after it lets go.
+    last_owner: HashMap<String, String>,
     viewers: HashMap<String, BTreeSet<String>>,
     last: HashMap<String, Value>,
     pending: VecDeque<Pending>,
@@ -127,6 +133,7 @@ impl Inner {
                         owner: owner.clone(),
                         mine: true,
                         state: None,
+                        moved: false,
                     });
                 } else {
                     self.viewers
@@ -142,6 +149,7 @@ impl Inner {
                         owner,
                         mine: false,
                         state: self.last.get(chat_id).cloned(),
+                        moved: false,
                     });
                 }
             } else {
@@ -150,6 +158,10 @@ impl Inner {
                 }
                 self.owners
                     .insert(chat_id.clone(), label.to_owned());
+                let moved = self
+                    .last_owner
+                    .insert(chat_id.clone(), label.to_owned())
+                    .is_some_and(|before| before != label);
                 if let Some(set) = self.viewers.get_mut(chat_id) {
                     set.remove(label);
                 }
@@ -163,6 +175,7 @@ impl Inner {
                     owner: label.to_owned(),
                     mine: true,
                     state: None,
+                    moved,
                 });
             }
         }
@@ -570,6 +583,13 @@ pub fn chat_owner_elsewhere(app: AppHandle, window: WebviewWindow, chat_id: Stri
     runs_elsewhere(&app, window.label(), &chat_id)
 }
 
+/// The chats other open windows run, for actions on many chats at once
+/// (removing a project with its saved chats).
+#[tauri::command]
+pub fn chat_owner_all_elsewhere(app: AppHandle, window: WebviewWindow) -> Vec<String> {
+    owned_elsewhere(&app, window.label()).into_iter().collect()
+}
+
 #[tauri::command]
 pub fn chat_owner_take(app: AppHandle, window: WebviewWindow) -> Result<Vec<Request>, String> {
     workspace(&window)?;
@@ -657,6 +677,36 @@ mod tests {
         assert!(!claims[0].mine);
         assert_eq!(claims[0].owner, "main");
         assert_eq!(claims[0].state, Some(json!({"n": 1})));
+    }
+
+    #[test]
+    fn chat_owner_claim_says_when_another_window_ran_the_chat_in_between() {
+        let mut inner = Inner::default();
+        let ids = ["c1".to_string()];
+        let (claims, _) = inner.claim("main", &ids, &always_alive);
+        assert!(!claims[0].moved, "nobody ran it before");
+        inner.release("main", &ids);
+        let (claims, _) = inner.claim("main", &ids, &always_alive);
+        assert!(!claims[0].moved, "only this window ran it");
+        inner.release("main", &ids);
+        let (claims, _) = inner.claim("w2", &ids, &always_alive);
+        assert!(claims[0].moved, "the first window ran it before the second");
+        let (claims, _) = inner.claim("w2", &ids, &always_alive);
+        assert!(!claims[0].moved, "told once: it still runs here");
+        let (claims, _) = inner.claim("main", &ids, &always_alive);
+        assert!(!claims[0].mine && !claims[0].moved);
+        inner.release("w2", &ids);
+        let (claims, _) = inner.claim("main", &ids, &always_alive);
+        assert!(claims[0].mine && claims[0].moved, "the second window ran it since");
+    }
+
+    #[test]
+    fn chat_owner_claim_from_a_closed_window_counts_as_moved() {
+        let mut inner = Inner::default();
+        let ids = ["c1".to_string()];
+        inner.claim("gone", &ids, &always_alive);
+        let (claims, _) = inner.claim("main", &ids, &never_alive);
+        assert!(claims[0].mine && claims[0].moved);
     }
 
     #[test]

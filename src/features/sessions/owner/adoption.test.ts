@@ -113,7 +113,8 @@ describe("taking a chat over", () => {
   });
 
   it("goes on from the last copy the old owner sent when nothing saved can be read", async () => {
-    await given(chat("b", { title: "last sent", busy: true }));
+    const queued = [{ id: "q1", text: "next", attachments: [] }];
+    await given(chat("b", { title: "last sent", busy: true, queuedMessages: queued }));
     const read = vi.fn<AdoptionHost["read"]>().mockResolvedValue(null);
     const h = host({ read });
     await adoptChat("b", h);
@@ -121,7 +122,8 @@ describe("taking a chat over", () => {
     // Not busy here: the turn belonged to the window that is gone.
     expect(h.place).toHaveBeenCalledWith(
       "b",
-      expect.objectContaining({ title: "last sent", busy: false }),
+      // Its queue is kept: this copy may be saved over the unread row.
+      expect.objectContaining({ title: "last sent", busy: false, queuedMessages: queued }),
       false,
     );
     expect(viewsChat("b")).toBe(false);

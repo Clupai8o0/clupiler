@@ -58,5 +58,17 @@ export async function runsInAnotherWindow(chatId: string): Promise<boolean> {
   return invoke<boolean>("chat_owner_elsewhere", { chatId }).catch(() => false);
 }
 
+/** Whether another window runs any of these chats. The ids are only read
+ * when some other window runs anything at all. */
+export async function anyRunsInAnotherWindow(
+  ids: () => Promise<string[]>,
+): Promise<boolean> {
+  if (!isTauri()) return false;
+  const elsewhere = await invoke<string[]>("chat_owner_all_elsewhere").catch(() => []);
+  if (elsewhere.length === 0) return false;
+  const theirs = new Set(elsewhere);
+  return (await ids().catch(() => [])).some((id) => theirs.has(id));
+}
+
 export const RUNS_IN_ANOTHER_WINDOW =
   "Another window runs this chat. Do this there, or close the chat there first.";
