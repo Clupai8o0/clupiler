@@ -13,9 +13,7 @@ import { isChatAction, type ChatSummary } from "../features/agent-app/model/agen
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
-import { windowQueueError } from "../features/phoneHub/model/phoneHub";
 import { archiveFromPhone, runningOnMac } from "../features/phoneHub/model/projectArchive";
-import type { QueueCommand } from "../features/phoneHub/model/publisher";
 import { usePhoneMachines } from "../features/phones/model/usePhoneMachines";
 import { useMachineUpkeep } from "../features/connections/model/machineUpkeep";
 import { hasMobileAttachments, mobileAttachments } from "../features/mobile/model/mobileAttachments";
@@ -473,7 +471,6 @@ import {
   appendUser,
   appendSteerUser,
   bindHarnessSession,
-  transferHarnessSessionAccount,
   cancelHarnessTurn,
   canCompactHarnessContext,
   canRewindHarnessLastTurn,
@@ -556,7 +553,6 @@ import {
 import { pickAccount, planShortName } from "../features/providers/model/accountPick";
 import { getCursorUsage } from "../features/providers/model/cursorUsage";
 import { startQuotaSnapshotSync, watchClientSeatConfig } from "../features/providers/model/harnessQuotaWriter";
-import { recordHarnessLimit } from "../features/providers/model/harnessUsage";
 import {
   continueElsewhereAuto,
   continueElsewhereTarget,
@@ -600,7 +596,6 @@ import {
 } from "../features/sessions/model/continueTurn";
 import {
   KEPT_QUIT_HOLD,
-  reduceHolds,
   userPaused as userPausedHolds,
 } from "../features/sessions/model/queueHolds";
 import type { FreshHandoffControls } from "../features/sessions/ui/freshHandoffControls";
@@ -793,17 +788,13 @@ import {
   type MonoSpawnedSession,
   type PendingRewindNote,
   type Session,
-  type UsageLimit,
   type WorkspaceMode,
 } from "../features/sessions/model/session";
 import { isAddedHarness, OPEN_ADDED_AGENTS_EVENT } from "../features/sessions/model/addedAgents";
 import { sendRefusal } from "../features/sessions/model/sendRefusal";
 
 import {
-  canDispatchQueuedHead,
   needsOwnTurn,
-  pausedForRowErrors,
-  queuedHead,
 } from "../features/sessions/model/messageQueue";
 import {
   disposeRuntime,
@@ -839,21 +830,12 @@ import {
   type TurnSink,
 } from "../features/sessions/runtime/runtimeTypes";
 import {
-  USAGE_LIMIT_RESUME_GRACE_MS,
   leaveLimitForPickedAgent,
   resumeUsageLimitedSession,
-  usageLimitResumeDue,
-  withUsageLimitAccount,
 } from "../features/sessions/model/usageLimit";
 import {
-  ARMED_RESUMES_KEY,
-  ARMED_RESUME_HEAD_START_MS,
-  ARMED_RESUME_RETRY_MS,
   armedChatGone,
-  dueArmedResumes,
-  nextArmedCheck,
 } from "../features/sessions/model/usageLimitResume";
-import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
 import {
   dropUnsavedChatState,
   flushChatState,
@@ -883,16 +865,20 @@ import {
 } from "../features/sessions/owner/chatOwnershipTauri";
 import { useChatOwnership } from "../features/sessions/owner/useChatOwnership";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
+import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
+import {
+  useStopLimitedTurn,
+  useUsageLimit,
+  useUsageLimitEffects,
+  useUsageLimitNotice,
+  useUsageLimitQueue,
+  useUsageLimitState,
+} from "../features/sessions/hooks/useUsageLimit";
 import {
   relayToOwner,
   viewerShell,
   ownersCopy,
 } from "../features/sessions/owner/viewedChat";
-import {
-  fetchClaudeRateLimits,
-  fetchCodexRateLimits,
-} from "../features/providers/model/rateLimitsFetch";
-import { exhaustedWindowResetAt } from "../features/providers/model/rateLimits";
 import { dropContextWindow } from "../features/sessions/model/contextUsage";
 import {
   discardDraftSessionRecord,
@@ -2117,20 +2103,12 @@ function Workspace({
   // Chats whose worktree is being merged back: no queued follow-up may start
   // a turn in a folder that is about to go.
   const mergingBack = useRef(new Set<string>());
-  const repairedIdleQueues = useRef(new Set<string>());
   // Chats whose Continue after a quit was refused: their follow-ups stop
   // waiting for it.
   const continueRefused = useRef(new Set<string>());
   // Chats taken over from a closed window with a turn its user stopped.
   const adoptedCutOff = useRef(new Set<string>());
   const [queueDispatchVersion, setQueueDispatchVersion] = useState(0);
-  const mobileUsageActions = useRef<{ resume: (id: string) => Promise<boolean>; automatic: (id: string, enabled: boolean) => void } | null>(null);
-  const mobileUsagePending = useRef(new Set<string>());
-  const usageResumingRef = useRef(new Set<string>());
-  const loadingResumes = useRef(new Set<string>());
-  const recoveredLimits = useRef(new WeakSet<UsageLimit>());
-  const [armedResumes] = useState(createArmedResumeStore);
-  const usageResetLookups = useRef(new WeakSet<UsageLimit>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const dirtyFilesRef = useRef(dirtyFiles);
@@ -2159,21 +2137,15 @@ function Workspace({
   // Slot 11c: the engine's role picks read who is out from this snapshot.
   useEffect(() => watchClientSeatConfig(clientSeatPath), [clientSeatPath]);
   useEffect(() => startQuotaSnapshotSync(), []);
-  // Slot 11c: remember when each harness last hit a usage limit, for meters
-  // that have no usage source ("last limit 5m ago").
-  const previouslyUnlimited = useRef(new Set<string>());
-  useEffect(() => {
-    // Restoring a saved notice is not another encounter with the limit.
-    const unlimited = new Set<string>();
-    for (const session of sessions) {
-      if (!session.usageLimit) {
-        unlimited.add(session.id);
-      } else if (previouslyUnlimited.current.has(session.id)) {
-        recordHarnessLimit(session.harness);
-      }
-    }
-    previouslyUnlimited.current = unlimited;
-  }, [sessions]);
+  const {
+    mobileUsageActions,
+    mobileUsagePending,
+    usageResumingRef,
+    loadingResumes,
+    recoveredLimits,
+    armedResumes,
+    usageResetLookups,
+  } = useUsageLimitState({ sessions });
 
   useLayoutEffect(() => {
     const migration = detachMonoTabs(
@@ -3925,23 +3897,7 @@ function Workspace({
   const moveHolds = useRef(new Set<string>());
   /** The stop under way is the app's own, for a move; any other cancels it. */
   const stoppingToMove = useRef(false);
-  const queuePausedByUser = useCallback((session: Session) => {
-    if (moveHolds.current.has(session.id)) return false;
-    const runtime = runtimeFor(session.id);
-    // The window's queue: a usage limit's pause is not the user's.
-    if (!runtime) return userPausedWindowQueue(session);
-    // A refused steer has a hold of its own, which no move lets go.
-    return runtime
-      .snapshot()
-      .holds.some(
-        (hold) =>
-          (hold.owner === "stop" || hold.owner === "user") &&
-          !hold.key.startsWith("refused:"),
-      );
-  }, []);
-  const usageLimitAccountChangeRef = useRef<
-    ((sessionId: string, accountId: string) => Promise<void>) | null
-  >(null);
+  const { queuePausedByUser, usageLimitAccountChangeRef } = useUsageLimitQueue({ moveHolds });
   const onSelectProviderAccount = useCallback(
     (provider: ProviderAccountProvider, accountId: string) => {
       const current = sessionsRef.current.find(
@@ -11888,184 +11844,27 @@ options?.monoBubble;
     [onSubmit],
   );
 
-  useEffect(() => {
-    const timers: number[] = [];
-    for (const session of sessions) {
-      const next = queuedHead(session);
-      // Repairing a refused message from the phone isn't a request to start a turn.
-      if (session.busy || !next || session.sendingQueuedMessageId || session.queueStatus !== "active") {
-        repairedIdleQueues.current.delete(session.id);
-      } else if (repairedIdleQueues.current.has(session.id)) {
-        continue;
-      }
-      if (!session.queuedMessages?.length || session.sendingQueuedMessageId) continue;
-      // The session's runtime sends its own queue, and so does the host of a
-      // chat it runs: sending here as well would run the message twice.
-      if (chatRuntime(session.id, session) || isRemoteProjectPath(session.cwd) || viewsChat(session.id)) continue;
-      // A chat cut off by a quit picks its turn up first (auto-continue
-      // below); its follow-ups go after that.
-      if (
-        canAutoContinue(session) &&
-        isLiveHarness(session.harness) &&
-        !continueRefused.current.has(session.id)
-      ) {
-        continue;
-      }
-
-      if (!session.busy && session.queueStatus === "resuming") {
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === session.id
-              ? { ...entry, queueStatus: queuedHead(entry) ? "active" : "paused" }
-              : entry,
-          ),
-        );
-        continue;
-      }
-      // A queue the window kept (taken from the runtime of an agent the chat
-      // left) goes to the chat's own runtime, which sends it.
-      // Nothing starts by itself in a folder that is being merged back.
-      if (mergingBack.current.has(session.id)) continue;
-      if (
-        runtimeEligible(session) &&
-        !runtimeFor(session.id) &&
-        canDispatchQueuedHead(session)
-      ) {
-        const id = session.id;
-        // After this commit's later effects: a turn that stopped to ask for
-        // more effort is sent on first, and the follow-ups go behind it.
-        timers.push(
-          window.setTimeout(() => {
-            const latest = sessionsRef.current.find((entry) => entry.id === id);
-            if (
-              latest &&
-              runtimeEligible(latest) &&
-              !runtimeFor(id) &&
-              !mergingBack.current.has(id) &&
-              canDispatchQueuedHead(latest)
-            ) {
-              adoptWindowQueue(latest, runtimeHooks);
-            }
-          }, 0),
-        );
-      }
-    }
-    return () => {
-      for (const timer of timers) window.clearTimeout(timer);
-    };
-  }, [sessions, queueDispatchVersion]);
-
-  const queueRuntime = useCallback(
-    (sessionId: string) => {
-      const session = sessionsRef.current.find((s) => s.id === sessionId);
-      const existing = chatRuntime(sessionId, session);
-      if (existing) return existing;
-      // None only until the runtime of an agent the chat left is released.
-      if (!session || !runtimeEligible(session)) return undefined;
-      // During a merge back the queue's buttons still work on the real
-      // queue; it is released once the merge is over.
-      return adoptWindowQueue(session, runtimeHooks, !mergingBack.current.has(sessionId));
-    },
-    [runtimeHooks],
-  );
-
-  const onMoveQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, index: number | "up") => {
-      const runtime = queueRuntime(sessionId);
-      runtime?.dispatch({ type: "queue.move", id: messageId, index });
-    },
-    [queueRuntime],
-  );
-
-  const onRuntimeQueueRemoved = useCallback((messageId: string) => {
-    const options = runtimeSubmitOptions.current.get(messageId);
-    runtimeSubmitOptions.current.delete(messageId);
-    options?.onSettled?.({ status: "cancelled", text: "" });
-  }, []);
-
-  const onDeleteQueuedMessage = useCallback(
-    (sessionId: string, messageId: string) => {
-      const runtime = queueRuntime(sessionId);
-      const receipt = runtime?.dispatch({
-        type: "queue.remove",
-        id: messageId,
-      });
-      if (receipt?.accepted) onRuntimeQueueRemoved(messageId);
-    },
-    [queueRuntime, onRuntimeQueueRemoved],
-  );
-
-  const onQueuedMessageEditingChange = useCallback(
-    (sessionId: string, messageId?: string) => {
-      const runtime = queueRuntime(sessionId);
-      runtime?.dispatch({ type: "queue.editing", id: messageId });
-    },
-    [queueRuntime],
-  );
-
-  const onEditQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, text: string): Promise<boolean> => {
-      const runtime = queueRuntime(sessionId);
-      if (!runtime) return Promise.resolve(false);
-      // The message may have been sent meanwhile. Whoever edited it is told,
-      // so the edited text is handed back instead of being dropped.
-      const taken = !!runtime.dispatch({ type: "queue.edit", id: messageId, text }).accepted;
-      if (runtime.snapshot().editingId === messageId) {
-        runtime.dispatch({ type: "queue.editing", id: undefined });
-      }
-      return Promise.resolve(taken);
-    },
-    [queueRuntime],
-  );
-
-  const onSteerQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, wait = false): boolean => {
-      const runtime = queueRuntime(sessionId);
-      return !!runtime?.dispatch({ type: "queue.sendNow", id: messageId, wait }).accepted;
-    },
-    [queueRuntime],
-  );
-
-  const dispatchWindowQueue = useCallback(
-    async (session: Session, command: QueueCommand) => {
-      if (isMonoSession(session.id) || sessionState.session(session.id) !== session)
-        return { accepted: false, error: "Open it on the Mac to answer this chat" };
-      if (command.type === "send") {
-        const { id, text, attachments, intent } = command.message;
-        if (session.blocks.some(block => block.appRequestId === id) || session.queuedMessages?.some(row => row.id === id))
-          return { accepted: true };
-        // Without a runtime a steer reports success before the agent has it. Queue
-        // it instead: the phone clears its draft on this answer.
-        const followUpBehavior = queueRuntime(session.id) ? undefined : "queue" as const;
-        return await submitUserMessage(session.id, text, attachments, { appRequestId: id, followsUp: true, intent, followUpBehavior })
-          ? { accepted: true }
-          : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
-      }
-      if (command.type === "queue.edit" || command.type === "queue.remove") {
-        const error = windowQueueError(command, session.queuedMessages, session.editingQueuedMessageId,
-          session.sendingQueuedMessageId === command.id);
-        if (error) return { accepted: false, error };
-        if (command.type === "queue.remove") {
-          onDeleteQueuedMessage(session.id, command.id);
-        } else {
-          if (!session.busy && pausedForRowErrors(session)) repairedIdleQueues.current.add(session.id);
-          void onEditQueuedMessage(session.id, command.id, command.text);
-        }
-        return { accepted: true };
-      }
-      if (!session.queuedMessages?.some(row => row.id === command.id))
-        return { accepted: false, error: "This message was already sent or removed" };
-      if (session.sendingQueuedMessageId === command.id)
-        return { accepted: false, error: "This message is already being sent" };
-      if (command.type === "queue.move") {
-        onMoveQueuedMessage(session.id, command.id, command.index);
-      } else if (!(await onSteerQueuedMessage(session.id, command.id, command.wait))) {
-        return { accepted: false, error: "The Mac could not send this message. Try again when the chat is ready." };
-      }
-      return { accepted: true };
-    },
-    [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, onDeleteQueuedMessage, onEditQueuedMessage, queueRuntime, submitUserMessage],
-  );
+  const {
+    queueRuntime,
+    onMoveQueuedMessage,
+    onRuntimeQueueRemoved,
+    onDeleteQueuedMessage,
+    onQueuedMessageEditingChange,
+    onEditQueuedMessage,
+    onSteerQueuedMessage,
+    dispatchWindowQueue,
+  } = useChatQueue({
+    sessions,
+    sessionsRef,
+    setSessions,
+    sessionState,
+    queueDispatchVersion,
+    continueRefused,
+    mergingBack,
+    runtimeHooks,
+    runtimeSubmitOptions,
+    submitUserMessage,
+  });
   const archivePhoneProject = useCallback(
     (path: string) => {
       const files = filesInWorkspaceTabs(filterTabsForProject(tabsRef.current, sessionsRef.current, path));
@@ -12110,144 +11909,37 @@ options?.monoBubble;
   usePhoneHub(sessionState, history, phoneRail, loadedProjects, !windowTransfer, dispatchWindowQueue, archivePhoneProject,
     updatePhoneSession, onRuntimeQueueRemoved, reportedSessions, runSourceRemoved);
 
-  const onResumeQueue = useCallback(
-    (sessionId: string) => {
-      const runtime = queueRuntime(sessionId);
-      runtime?.dispatch({ type: "queue.resume" });
-    },
-    [queueRuntime],
-  );
+  const { onResumeQueue } = useResumeQueue({ queueRuntime });
 
-  const onUsageLimitDismiss = useCallback((sessionId: string) => {
-    updateSessionState(sessionsRef, setSessions, (prev) =>
-      prev.map((session) =>
-        session.id === sessionId && session.usageLimit
-          ? { ...session, usageLimit: undefined }
-          : session,
-      ),
-    );
-  }, []);
-
-  const onUsageLimitResumeAtReset = useCallback(
-    (sessionId: string, enabled: boolean) => {
-      updateSessionState(sessionsRef, setSessions, (prev) =>
-        prev.map((session) =>
-          session.id === sessionId && session.usageLimit
-            ? {
-                ...session,
-                usageLimit: { ...session.usageLimit, resumeAtReset: enabled },
-              }
-            : session,
-        ),
-      );
-    },
-    [],
-  );
+  const { onUsageLimitDismiss, onUsageLimitResumeAtReset } = useUsageLimitNotice({ sessionsRef, setSessions });
 
   const handoffStarting = useRef(new Map<string, Promise<void>>());
-  const onUsageLimitResume = useCallback(
-    async (sessionId: string): Promise<boolean> => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      if (!session?.usageLimit || session.busy) return false;
-      const mono = isMonoSession(sessionId);
-      const stillLimited = () => {
-        const latest = sessionsRef.current.find((entry) => entry.id === sessionId);
-        return !latest?.busy && latest?.usageLimit === session.usageLimit;
-      };
-      try {
-        // During a handoff or pending steer submitSession only confirms
-        // enqueueing. Wait before claiming the reset so we see a rejection.
-        const handoff = handoffStarting.current.get(sessionId);
-        if (handoff) {
-          await handoff;
-          if (!stillLimited()) return false;
-        }
-        const runtime = chatRuntime(sessionId, session);
-        if (runtime?.snapshot().steeringIds.length) {
-          await runtime.stopped();
-          if (!stillLimited()) return false;
-        }
-        // A manual Resume and another window's timer can race for the same reset.
-        const { resumeAtReset, resetsAt } = session.usageLimit;
-        if (resumeAtReset && resetsAt != null) {
-          const taken = await armedResumes.take(sessionId, resetsAt, stillLimited);
-          const recovered = recoveredLimits.current.delete(session.usageLimit);
-          if (!taken) {
-            // Another window continued this chat. Don't save our stale copy at quit.
-            if (recovered && stillLimited() && !openSessionIds(tabsRef.current).has(sessionId)) {
-              armedResumes.forget(sessionId);
-              updateSessionState(sessionsRef, setSessions, (prev) => prev.filter((s) => s.id !== sessionId));
-            }
-            // An open copy is left exactly as it is. Changing it would save
-            // this stale copy over the continued chat.
-            return false;
-          }
-        }
-        // A queue the window kept is taken over while the limit still
-        // shows, so its pause is the limit's and goes when the turn starts.
-        queueRuntime(sessionId);
-        onUsageLimitDismiss(sessionId);
-        if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
-          continuation: true,
-          resumeFromLimit: true,
-          intent: freshHandoffIntent(session),
-        })) return true;
-      } catch { /* The submission path reports its desktop error. */ }
-      // A rejected continuation previously cleared the limit entirely. Keep
-      // that one-attempt scheduler behavior, but retain a manual retry notice.
-      if (!mono && session.usageLimit.resumeAtReset && continueElsewhereAuto()) {
-        autoHandoffTried.current.add(sessionId);
-        saveAutoHandoffTried(autoHandoffTried.current);
-      }
-      updateSessionState(sessionsRef, setSessions, (prev) => prev.map((entry) =>
-        entry.id === sessionId && !entry.busy && (!entry.usageLimit || entry.usageLimit === session.usageLimit)
-          ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
-      return false;
-    },
-    [armedResumes, submitSession, onUsageLimitDismiss, queueRuntime],
-  );
-
-  mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
-
-  const usageLimitSwitching = useRef(new Set<string>());
+  const { onUsageLimitResume, usageLimitSwitching } = useUsageLimit({
+    sessionsRef,
+    setSessions,
+    tabsRef,
+    openSessionIds,
+    handoffStarting,
+    armedResumes,
+    recoveredLimits,
+    queueRuntime,
+    onUsageLimitDismiss,
+    onUsageLimitResumeAtReset,
+    submitSession,
+    mobileUsageActions,
+    late: () => ({ autoHandoffTried }),
+  });
   const onStopRef = useRef<
     ((sessionId: string, managed?: boolean) => unknown) | null
   >(null);
-  /**
-   * End the turn a background job woke in a chat at its limit, so the chat can
-   * move. Managed: a lead's workers keep running, as when the chat is idle.
-   */
-  const stopLimitedTurn = useCallback(async (sessionId: string): Promise<Session | null> => {
-    const find = () => sessionsRef.current.find((entry) => entry.id === sessionId);
-    const pausedByUser = queuePausedByUser(find()!);
-    movingChats.current.add(sessionId);
-    try {
-      stoppingToMove.current = true;
-      let stopping: unknown;
-      try {
-        stopping = onStopRef.current?.(sessionId, true);
-      } finally {
-        stoppingToMove.current = false;
-      }
-      // Kept if the move fails after this, so the next try knows whose pause it is.
-      if (!pausedByUser) moveHolds.current.add(sessionId);
-      await stopping;
-      await waitUntilIdle(
-        () => {
-          const session = find();
-          return session && !!(session.busy || session.runtimeBusy);
-        },
-        {
-          intervalMs: 50,
-          timeoutMs: 20_000,
-          timeoutError: "The turn did not stop. Stop it, then try again.",
-        },
-      );
-      return movingChats.current.has(sessionId) ? find()! : null;
-    } finally {
-      movingChats.current.delete(sessionId);
-    }
-  }, [queuePausedByUser]);
+  const { stopLimitedTurn } = useStopLimitedTurn({
+    sessionsRef,
+    queuePausedByUser,
+    movingChats,
+    stoppingToMove,
+    onStopRef,
+    moveHolds,
+  });
   // Slot 6: hand a chat's work to a fresh session (no compaction). The old
   // chat keeps its thread and says where the work went.
   const [handoffPreparingId, setHandoffPreparingId] = useState<string | null>(
@@ -12344,74 +12036,7 @@ options?.monoBubble;
   // The hold key of each waiting continuation, kept across re-picks and
   // released only by the continuation that took it.
   const continueKeys = useRef(new Map<string, string>());
-  // App holds on a follow-up queue (spec continue-in-harness, "Queue
-  // holds"). A runtime keeps them itself; a queue the app drains keeps them
-  // on the session. Only the owner's own key releases a hold.
-  const holdQueue = useCallback(
-    (sessionId: string, owner: "handoff" | "continue", key: string) => {
-      const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        if (
-          !runtime
-            .snapshot()
-            .holds.some((h) => h.owner === owner && h.key === key)
-        ) {
-          runtime.dispatch({ type: "queue.hold", owner, key });
-        }
-        return;
-      }
-      // The same list back when the hold is already there: this runs on
-      // every sessions change while a continuation waits.
-      const apply = (list: Session[]) => {
-        const s = list.find((item) => item.id === sessionId);
-        if (!s || s.queueHolds?.some((h) => h.owner === owner && h.key === key))
-          return list;
-        const held: Session = {
-          ...s,
-          queueHolds: reduceHolds(s.queueHolds ?? [], {
-            type: "hold",
-            owner,
-            key,
-            ids: (s.queuedMessages ?? []).map((m) => m.id),
-          }),
-        };
-        return list.map((item) => (item === s ? held : item));
-      };
-      sessionsRef.current = apply(sessionsRef.current);
-      setSessions(apply);
-    },
-    [queueRuntime],
-  );
-  const releaseQueue = useCallback(
-    (sessionId: string, owner: "handoff" | "continue", key: string) => {
-      const runtime = queueRuntime(sessionId);
-      if (runtime) {
-        if (
-          runtime
-            .snapshot()
-            .holds.some((h) => h.owner === owner && h.key === key)
-        ) {
-          runtime.dispatch({ type: "queue.release", owner, key });
-        }
-      }
-      const apply = (list: Session[]) => {
-        const s = list.find((item) => item.id === sessionId);
-        if (!s?.queueHolds?.some((h) => h.owner === owner && h.key === key))
-          return list;
-        const queueHolds = reduceHolds(s.queueHolds, {
-          type: "release",
-          owner,
-          key,
-        });
-        const next: Session = { ...s, queueHolds };
-        if (!queueHolds.length) delete next.queueHolds;
-        return list.map((item) => (item === s ? next : item));
-      };
-      sessionsRef.current = apply(sessionsRef.current);
-      setSessions(apply);
-    },
-    [queueRuntime],
-  );
+  const { holdQueue, releaseQueue } = useQueueHolds({ queueRuntime, sessionsRef, setSessions });
   const onFreshHandoff = useCallback(
     async (
       sessionId: string,
@@ -12706,240 +12331,27 @@ options?.monoBubble;
     ],
   );
 
-  const onUsageLimitAccountChange = useCallback(
-    async (sessionId: string, accountId: string) => {
-      let session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      if (
-        !session?.usageLimit ||
-        (session.busy && !limitHoldsTurn(session)) ||
-        !supportsProviderAccounts(session.harness) ||
-        sameProviderAccountId(session.providerAccountId, accountId) ||
-        usageLimitSwitching.current.has(sessionId)
-      )
-        return;
-      // Check before copying the native transcript, even if resume would refuse it.
-      const accountError = accountStartError(session.harness, accountId, session.cwd);
-      if (accountError) {
-        enqueueHarnessEvent(sessionId, { type: "status", text: accountError });
-        flushHarnessEvents();
-        return;
-      }
-      // Moving the chat restarts its process, which would end its background
-      // jobs. Never do that silently: the user stops them first or waits.
-      const refusedForJobs = ({ jobs: { length: jobs } = [] }: Session) => {
-        if (jobs === 0) return false;
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text: `Switching accounts would stop ${jobs === 1 ? "the background job" : `${jobs} background jobs`}. Stop ${jobs === 1 ? "it" : "them"} first, or switch once ${jobs === 1 ? "it ends" : "they end"}.`,
-        });
-        flushHarnessEvents();
-        return true;
-      };
-      if (refusedForJobs(session)) return;
-      // A pause the user chose stays. The limit's own, or this move's stop,
-      // ends with the continue.
-      const pausedByUser = queuePausedByUser(session);
-      if (limitHoldsTurn(session)) {
-        usageLimitSwitching.current.add(sessionId);
-        try {
-          const stopped = await stopLimitedTurn(sessionId);
-          // The user pressed Stop meanwhile: the chat stays where it is.
-          if (!stopped) return;
-          session = stopped;
-        } catch (error) {
-          enqueueHarnessEvent(sessionId, {
-            type: "status",
-            text: `Could not switch accounts: ${error instanceof Error ? error.message : String(error)}`,
-          });
-          flushHarnessEvents();
-          return;
-        } finally {
-          usageLimitSwitching.current.delete(sessionId);
-        }
-        // The user moved on, or the turn started a job while it was stopping.
-        if (!session.usageLimit || refusedForJobs(session)) return;
-      }
-      const mono = isMonoSession(sessionId);
-      // Copy the native transcript so the other account resumes the very same
-      // provider session. Mono Codex threads live in a private store instead.
-      let carried = false;
-      if (
-        session.providerSessionId &&
-        (session.harness === "claude" ||
-          (session.harness === "codex" && !mono))
-      ) {
-        usageLimitSwitching.current.add(sessionId);
-        try {
-          await transferHarnessSessionAccount({
-            harness: session.harness,
-            threadId: sessionId,
-            providerSessionId: session.providerSessionId,
-            cwd: sessionWorkCwd(session),
-            fromAccountId: session.providerAccountId,
-            toAccountId: accountId,
-            blocks: session.blocks,
-          });
-          carried = true;
-        } catch (error) {
-          console.warn(
-            "Could not carry the conversation to the other account; continuing from a handoff",
-            error,
-          );
-        } finally {
-          usageLimitSwitching.current.delete(sessionId);
-        }
-        const latest = sessionsRef.current.find(
-          (entry) => entry.id === sessionId,
-        );
-        // The user moved on while the transcript was copied.
-        if (
-          !latest?.usageLimit ||
-          latest.busy ||
-          latest.providerSessionId !== session.providerSessionId ||
-          !sameProviderAccountId(
-            latest.providerAccountId,
-            session.providerAccountId,
-          )
-        )
-          return;
-      }
-      updateSessionState(sessionsRef, setSessions, (sessions) =>
-        sessions.map((entry) =>
-          entry.id === sessionId
-            ? withUsageLimitAccount(entry, accountId, carried)
-            : entry,
-        ),
-      );
-      if (!pausedByUser) moveHolds.current.add(sessionId);
-      onUsageLimitResume(sessionId);
-    },
-    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume, queuePausedByUser, stopLimitedTurn],
-  );
-  usageLimitAccountChangeRef.current = onUsageLimitAccountChange;
-
-  const [usageLimitTick, setUsageLimitTick] = useState(0);
-  useEffect(() => {
-    const refresh = (event: StorageEvent) => {
-      if (event.key !== ARMED_RESUMES_KEY) return;
-      // A chat another window runs is that window's to arm: the shell kept
-      // here has no limit, and would read as "not waiting any more".
-      armedResumes.refresh(
-        sessionsRef.current.filter((session) => !viewsChat(session.id)),
-        loadingResumes.current,
-      );
-      setUsageLimitTick((tick) => tick + 1);
-    };
-    window.addEventListener("storage", refresh);
-    return () => window.removeEventListener("storage", refresh);
-  }, [armedResumes]);
-  useEffect(() => {
-    const now = Date.now();
-    const timers: number[] = [];
-    const scheduled = new Set<string>();
-    let nextCheck = Number.POSITIVE_INFINITY;
-    const armed = armedResumes.sync(
-      sessions.filter((session) => !viewsChat(session.id)),
-    );
-    // Only the main window recovers chats outside its workspace. Loading
-    // adds no tab, and the chat's own saved limit decides whether to send.
-    if (Object.keys(armed).length && getCurrentWindow().label === "main") {
-      const loaded = new Set(sessions.map((session) => session.id));
-      for (const id of loadingResumes.current) loaded.add(id);
-      // A window that has the chat loaded continues it there, in view. Its
-      // head start keeps this one from loading the chat unseen at the same moment.
-      const recoverAt = now - ARMED_RESUME_HEAD_START_MS;
-      for (const id of dueArmedResumes(armed, loaded, recoverAt)) {
-        loaded.add(id);
-        loadingResumes.current.add(id);
-        // A different window may have armed the chat after we cached it.
-        loadedSessionCache.current.delete(id);
-        void ensureOpenSession(id).catch(() => null).then(async (chat) => {
-          openingSessionIds.current.delete(id);
-          if (!chat && !(await armedChatGone(() => peekSession(id)))) {
-            // The read failed but the chat is still saved. It stays counted
-            // as loading, so it is not retried on every change, until then.
-            window.setTimeout(() => {
-              loadingResumes.current.delete(id);
-              setUsageLimitTick((tick) => tick + 1);
-            }, ARMED_RESUME_RETRY_MS);
-            return;
-          }
-          loadingResumes.current.delete(id);
-          if (!chat) armedResumes.forget(id);
-          else if (chat.usageLimit?.resumeAtReset) recoveredLimits.current.add(chat.usageLimit);
-        });
-      }
-      nextCheck = nextArmedCheck(armed, loaded, recoverAt) ?? nextCheck;
-    }
-    for (const session of sessions) {
-      const limit = session.usageLimit;
-      if (!limit?.resumeAtReset || limit.resetsAt == null) continue;
-      if (!usageLimitResumeDue(session, now)) {
-        nextCheck = Math.min(
-          nextCheck,
-          limit.resetsAt + USAGE_LIMIT_RESUME_GRACE_MS - now,
-        );
-        continue;
-      }
-      if (usageResumingRef.current.has(session.id)) continue;
-      usageResumingRef.current.add(session.id);
-      scheduled.add(session.id);
-      timers.push(
-        window.setTimeout(() => {
-          usageResumingRef.current.delete(session.id);
-          const latest = sessionsRef.current.find(
-            (entry) => entry.id === session.id,
-          );
-          if (latest && usageLimitResumeDue(latest, Date.now())) {
-            void onUsageLimitResume(session.id);
-          }
-        }, 0),
-      );
-    }
-    if (Number.isFinite(nextCheck)) {
-      // Re-check every minute at most: timers drift while the machine sleeps.
-      timers.push(
-        window.setTimeout(
-          () => setUsageLimitTick((tick) => tick + 1),
-          Math.max(1_000, Math.min(nextCheck, 60_000)),
-        ),
-      );
-    }
-    return () => {
-      for (const timer of timers) window.clearTimeout(timer);
-      for (const id of scheduled) usageResumingRef.current.delete(id);
-    };
-  }, [armedResumes, ensureOpenSession, onUsageLimitResume, sessions, usageLimitTick]);
-
-  // The stream does not always say when the limit resets; ask the provider.
-  useEffect(() => {
-    for (const session of sessions) {
-      const limit = session.usageLimit;
-      if (!limit || limit.resetsAt != null) continue;
-      if (usageResetLookups.current.has(limit)) continue;
-      const fetchLimits =
-        session.harness === "claude"
-          ? fetchClaudeRateLimits
-          : session.harness === "codex"
-            ? fetchCodexRateLimits
-            : undefined;
-      if (!fetchLimits) continue;
-      usageResetLookups.current.add(limit);
-      void fetchLimits(session.providerAccountId).then((limits) => {
-        const resetsAt = exhaustedWindowResetAt(limits);
-        if (resetsAt == null) return;
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === session.id && entry.usageLimit === limit
-              ? { ...entry, usageLimit: { ...limit, resetsAt } }
-              : entry,
-          ),
-        );
-      });
-    }
-  }, [sessions]);
+  const { onUsageLimitAccountChange } = useUsageLimitEffects({
+    sessions,
+    sessionsRef,
+    setSessions,
+    usageLimitSwitching,
+    enqueueHarnessEvent,
+    flushHarnessEvents,
+    queuePausedByUser,
+    stopLimitedTurn,
+    moveHolds,
+    onUsageLimitResume,
+    usageLimitAccountChangeRef,
+    armedResumes,
+    loadingResumes,
+    loadedSessionCache,
+    ensureOpenSession,
+    openingSessionIds,
+    recoveredLimits,
+    usageResumingRef,
+    usageResetLookups,
+  });
 
   const openSessionBeside = useCallback(
     (

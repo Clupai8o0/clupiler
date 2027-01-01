@@ -51,10 +51,10 @@ const PIECES: Record<string, { defined: string[]; imported?: string[] }> = {
 };
 
 // Pieces whose code has left App.tsx.
-const LANDED = ["helpers", "handbacks"];
+const LANDED = ["helpers", "handbacks", "queueAndLimit"];
 
 // App.tsx only loses code: lower this with every piece, never raise it.
-const MAX_LINES = 20_220;
+const MAX_LINES = 19_632;
 
 function defines(name: string): boolean {
   return new RegExp(
