@@ -18,6 +18,9 @@ export type RemoteActions = {
   compact: () => boolean;
   approve: (requestId: number, decision: ApprovalDecision) => void;
   answer: (requestId: number, reply: UserQuestionReply) => void;
+  /** The pane only watches a chat another window runs: it says yes at once,
+   *  before that window has answered. */
+  watching?: true;
 };
 
 const actions = new Map<string, RemoteActions>();

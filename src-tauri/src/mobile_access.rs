@@ -619,7 +619,16 @@ fn pick_owner(catalogs: &HashMap<String, Value>, method: &str, entity: &str) -> 
                 .iter()
                 .find(|item| item["id"] == id)
                 .map(|item| {
-                    let rank = if item["busy"] == true {
+                    // A window that only watches the chat shows the owner's
+                    // busy state, so it comes after the window that runs it.
+                    let chat = if field == "monos" { &item["sessionId"] } else { &item["id"] };
+                    let watched = field != "projects"
+                        && catalog["watched"]
+                            .as_array()
+                            .is_some_and(|ids| ids.contains(chat));
+                    let rank = if watched {
+                        0
+                    } else if item["busy"] == true {
                         3
                     } else if item["live"] == true {
                         2
@@ -884,6 +893,41 @@ mod tests {
             Some("main")
         );
         assert!(pick_owner(&catalogs, "conversation.read", "missing").is_none());
+    }
+    #[test]
+    fn commands_go_to_the_window_that_runs_a_chat_before_one_that_watches_it() {
+        let watcher = json!({
+            "sessions":[{"id":"s","live":true,"busy":true}],
+            "monos":[{"id":"m","sessionId":"ms","live":true,"busy":true}],
+            "projects":[{"id":"p"}],
+            "watched":["s","ms"],
+        });
+        let owner = json!({
+            "sessions":[{"id":"s","live":true}],
+            "monos":[{"id":"m","sessionId":"ms","live":true}],
+            "projects":[{"id":"p"}],
+        });
+        let catalogs = HashMap::from([
+            ("main".into(), watcher.clone()),
+            ("workspace-1".into(), owner),
+        ]);
+        for entity in ["s", "mono:m"] {
+            assert_eq!(
+                pick_owner(&catalogs, "session.rename", entity).as_deref(),
+                Some("workspace-1")
+            );
+        }
+        // Watching says nothing about who opens a project's new chats.
+        assert_eq!(
+            pick_owner(&catalogs, "session.start", "p").as_deref(),
+            Some("main")
+        );
+        // With no owner publishing the chat, the watcher passes the command on.
+        let alone = HashMap::from([("main".into(), watcher)]);
+        assert_eq!(
+            pick_owner(&alone, "conversation.send", "s").as_deref(),
+            Some("main")
+        );
     }
     #[test]
     fn the_poll_carries_recent_sessions_and_pages_serve_the_rest() {

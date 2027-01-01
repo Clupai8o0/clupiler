@@ -14,7 +14,6 @@ import { formatSessionTitle, newSession, type Session } from "../features/sessio
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
 import { commitRequest } from "../features/sessions/model/rewindBlocked";
-import { resetChatOwnership } from "../features/sessions/owner/chatOwnership";
 import { watchChat } from "../features/sessions/owner/testing/watchChat";
 import { buildPlanPrompt } from "../features/sessions/model/plan";
 import { rewindNote, undoRewindNote } from "../features/sessions/model/turnHistory";

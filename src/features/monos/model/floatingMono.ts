@@ -105,7 +105,7 @@ export type FloatingMonoHost = {
     sessionId: string,
     text: string,
     attachments: Attachment[],
-  ): boolean | void;
+  ): boolean | void | Promise<boolean>;
   stop(sessionId: string): void;
   approval(
     sessionId: string,
@@ -140,7 +140,8 @@ export async function deliverFloatingMonoRequest(
     case "open":
       break;
     case "submit":
-      if (host.submit(session.id, action.text, action.attachments) === false)
+      // A chat another window runs answers later; wait for its yes or no.
+      if ((await host.submit(session.id, action.text, action.attachments)) === false)
         throw new Error(
           "The message could not be sent. Try again in a moment.",
         );

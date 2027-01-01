@@ -473,6 +473,21 @@ it("offers the owner's model, question and usage token to the phone", async () =
   );
 });
 
+it("tells the phone when the window refuses a rename", async () => {
+  const chat = renderCommands();
+  chat.onRenameHistorySession.mockResolvedValue(false);
+  await expect(chat.command("session.rename", { ...params, title: "Title" }, "c"))
+    .rejects.toThrow("could not be renamed");
+});
+
+it("lists the chats this window only watches, for the phone's routing", async () => {
+  const { session } = renderCommands();
+  vi.spyOn(store, "listSessionsByProject").mockResolvedValue([]);
+  expect((await mobileCatalog([session])).watched).toEqual([]);
+  await watchChat(id, { ...session, busy: true });
+  expect((await mobileCatalog([session])).watched).toEqual([id]);
+});
+
 it("keeps the original Mono launch card when the owner moves outside the phone's projects", async () => {
   const { session } = renderCommands();
   const mono = createMono();

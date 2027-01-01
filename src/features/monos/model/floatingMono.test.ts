@@ -6,6 +6,7 @@ import {
   deliverFloatingMonoRequest,
   floatingMonoSession,
   type FloatingMonoHost,
+  type FloatingMonoRequest,
 } from "./floatingMono";
 
 const session = newSession("codex", "/tmp", "default", "auto");
@@ -38,6 +39,19 @@ describe("floating Mono delivery", () => {
       .rejects.toThrow("could not resume");
     expect(action).toHaveBeenCalledWith(session.id, { name: "onUsageLimitResume", args: [] });
     expect(runtime.resume).not.toHaveBeenCalled();
+  });
+
+  it("waits for the owning window's answer to a message and reports its refusal", async () => {
+    const runtime = host();
+    const request: FloatingMonoRequest = {
+      id: 1, monoId: "mono", action: { kind: "submit", text: "hi", attachments: [] },
+    };
+    runtime.submit = vi.fn(async () => false);
+    await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
+      .rejects.toThrow("could not be sent");
+    runtime.submit = vi.fn(async () => true);
+    await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
+      .resolves.toBe(session);
   });
 
   it("asks the workspace to add a Mono for the chat that requested it", async () => {

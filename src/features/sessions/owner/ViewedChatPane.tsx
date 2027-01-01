@@ -249,11 +249,12 @@ export function ViewedChat({
     };
   }, [chatId]);
 
-  // Shortcuts and the phone reach the chat without its pane: they are passed
-  // on the same way.
+  // This pane's own shortcuts and typed text. A writer from outside the
+  // pane (the phone, an agent) asks the window that runs the chat itself.
   useEffect(
     () =>
       registerRemoteSessionActions(chatId, {
+        watching: true,
         buildPlan: (blockId, target) => void relayToOwner(chatId, "onBuildPlan", [blockId, target]),
         submit: (text, attachments, options) =>
           overrides.onSubmit?.(chatId, text, attachments, options),

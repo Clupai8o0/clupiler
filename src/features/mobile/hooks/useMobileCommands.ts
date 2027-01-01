@@ -165,7 +165,9 @@ export function useMobileCommands(args: UseMobileCommandsArgs) {
       const title = typeof params.title === "string" ? params.title.trim() : "";
       if (!title || title.length > 200) throw new Error("Enter a title under 200 characters");
       if (mono) throw new Error("A Mono's conversation can't be renamed");
-      await onRenameHistorySession(conversationId, title);
+      // The phone is told the truth: a refused rename is not a success.
+      if ((await onRenameHistorySession(conversationId, title)) === false)
+        throw new Error("Session could not be renamed; try again in a moment");
       return { sessionId: conversationId };
     }
     if (method === "session.delete" || method === "session.archive") {

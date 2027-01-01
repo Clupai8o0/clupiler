@@ -15684,7 +15684,7 @@ options?.monoBubble;
           setSessions(sessionsRef.current);
         },
       }),
-    submit: onSubmit,
+    submit: (...args) => (viewsChat(args[0]) ? submitUserMessage(...args) : onSubmit(...args)),
     stop: onStop,
     approval: onApproval,
     question: onQuestionReply,

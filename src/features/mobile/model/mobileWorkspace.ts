@@ -221,6 +221,9 @@ export async function mobileCatalog(
     projects,
     monos,
     sessions: [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt),
+    // For the phone's routing only: the chats this window shows but another
+    // window runs, so a command goes to the window that can carry it out.
+    watched: live.filter((chat) => viewsChat(chat.id)).map((chat) => chat.id),
   };
 }
 /** The worktree a session works in, so the phone shows its changes and files

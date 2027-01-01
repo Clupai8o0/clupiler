@@ -75,6 +75,8 @@ const OWNERS_OWN: (keyof SubmitOptions)[] = [
   "monoSessionCompletion",
   "orchestrationRetry",
   "resumeFromLimit",
+  "runtimeTurn",
+  "projectLocationReady",
 ];
 
 /**
@@ -116,12 +118,19 @@ export function acceptance(answer: SubmissionAcceptance | void): SubmissionAccep
 }
 
 /**
- * How to act on a chat something else runs: through its open pane when it has
- * one, else straight to the window that runs it. Nothing for a chat on a
- * remote engine with no pane open, and for a chat this window runs itself.
+ * How to act on a chat something else runs: through its open pane when that
+ * pane reaches a remote engine, else straight to the window that runs it. A
+ * pane that only watches says yes before the owner has answered, so it is
+ * passed by: the owner's own answer is the one a writer is told. Nothing for
+ * a chat on a remote engine with no pane open, and for a chat this window
+ * runs itself.
  */
 export function elsewhereActions(chatId: string, draftProject?: string): RemoteActions | undefined {
-  return remoteSessionActions(chatId) ?? (viewsChat(chatId) ? ownerActions(chatId, draftProject) : undefined);
+  const pane = remoteSessionActions(chatId);
+  if (pane && !pane.watching) {
+    return pane;
+  }
+  return viewsChat(chatId) ? ownerActions(chatId, draftProject) : pane;
 }
 
 /**

@@ -65,6 +65,29 @@ describe("elsewhereActions", () => {
     }
   });
 
+  it("passes by a pane that only watches, so the owner's answer is the one told", async () => {
+    const action = vi.fn<ChatOwnerBackend["action"]>(async () => false);
+    await watch(action);
+    const pane = {
+      watching: true as const,
+      buildPlan: vi.fn(),
+      submit: vi.fn(() => true),
+      saveDraft: vi.fn(() => true),
+      stop: vi.fn(),
+      compact: vi.fn(() => true),
+      approve: vi.fn(),
+      answer: vi.fn(),
+    };
+    const unregister = registerRemoteSessionActions("c1", pane);
+    try {
+      await expect(elsewhereActions("c1")!.submit("hello", [], { appRequestId: "r1" })).resolves.toBe(false);
+      expect(pane.submit).not.toHaveBeenCalled();
+      expect(action).toHaveBeenCalledWith("c1", { name: "onSend", args: ["hello", [], { appRequestId: "r1" }] });
+    } finally {
+      unregister();
+    }
+  });
+
   it("sends a message to the owner without a pane and answers what the owner answered", async () => {
     const action = vi.fn<ChatOwnerBackend["action"]>(async () => true);
     await watch(action);
@@ -138,7 +161,7 @@ describe("sentFromOutside", () => {
     expect(sentFromOutside("hello", [], [])).toBeUndefined();
   });
 
-  it.each(["resendEdited", "managed", "continuation", "awaited", "resumeFromLimit"])(
+  it.each(["resendEdited", "managed", "continuation", "awaited", "resumeFromLimit", "runtimeTurn", "projectLocationReady"])(
     "refuses %s, which only the window running the chat may set",
     (key) => {
       expect(sentFromOutside("hello", [], { [key]: true })).toBeUndefined();
