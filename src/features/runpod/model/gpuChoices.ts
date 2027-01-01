@@ -121,3 +121,18 @@ export function withGpu(setup: RunpodSetup, gpu: { id: string; count: number }):
   }
   return { ...setup, args: shared.other, gpus };
 }
+
+/** The flags only this GPU gets. */
+export function gpuArgs(setup: RunpodSetup, gpu: RunpodGpuChoice): string[] {
+  return withGpu(setup, gpu).gpus[0].args ?? [];
+}
+
+/** Puts the GPU first with exactly these flags. What doesn't fit is refused, never quietly replaced. */
+export function withGpuArgs(setup: RunpodSetup, gpu: RunpodGpuChoice, args: string[]): RunpodSetup {
+  const [flag] = splitArgs(setup.args).parallel;
+  if (flag) {
+    throw new Error(`${flag.split("=")[0]} depends on the GPU. Write it in the box for that GPU.`);
+  }
+  const others = setup.gpus.filter((choice) => !sameGpu(choice, gpu));
+  return { ...setup, gpus: [{ id: gpu.id, count: gpu.count, args }, ...others].slice(0, 4) };
+}

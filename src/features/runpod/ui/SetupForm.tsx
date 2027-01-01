@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { gpuOptions, withGpu, type GpuOption } from "../model/gpuChoices";
+import { gpuArgs, gpuOptions, withGpu, withGpuArgs, type GpuOption } from "../model/gpuChoices";
 import {
   runpodGpus, runpodModel, runpodQuote, runpodSaveSetup,
   type RunpodGpuOffer, type RunpodModelFacts, type RunpodSetup, type RunpodStock,
@@ -35,9 +35,9 @@ function readFlags(text: string) {
   });
 }
 
-/** The same rule as the app's own pick: the model, some room, rounded up. */
+/** The same whole-number rule as the app's own pick, so both ask for the same size. */
 function roomFor(bytes: number) {
-  return Math.max(20, Math.ceil((bytes / 1e9 * 1.1 + 20) / 10) * 10);
+  return Math.ceil(bytes * 11 / 1e11) * 10 + 20;
 }
 
 function shortName(model: string) {
@@ -90,10 +90,12 @@ function useFacts(model: string, revision: string) {
 type Props = {
   setup: RunpodSetup;
   gpuIndex?: number;
+  /** Off on a cost card: its next card saves, and the old one must not stay startable after a save. */
+  canSave?: boolean;
   close: () => void;
 };
 
-export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
+export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props) {
   const first = setup.gpus[gpuIndex] as RunpodSetup["gpus"][number] | undefined;
   // Gives each GPU its own split flags, so the common ones below fit every GPU.
   const [start] = useState(() => first ? withGpu(setup, first) : setup);
@@ -108,6 +110,7 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
   const [context, setContext] = useState(String(setup.contextTokens));
   const [storage, setStorage] = useState(setup.volumeGb ? String(setup.volumeGb) : "");
   const [flags, setFlags] = useState(() => flagLines(start.args));
+  const [gpuFlags, setGpuFlags] = useState(() => first ? flagLines(gpuArgs(start, first)) : "");
   const [count, setCount] = useState<number | null>(first?.count ?? null);
   const [all, setAll] = useState(false);
 
@@ -122,6 +125,8 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
   const shown = all ? options : options.slice(0, SHORT_LIST);
   const picked = pick && gpuOptions(prices.offers, bytes, pick.count)
     .find((option) => option.id === pick.id);
+  // The other model's flags and GPUs don't carry over.
+  const base = sameModel ? start : { ...start, args: [], gpus: [] };
   const total = Number(hours) * 60;
   const canRun = picked && Number(limit) > 0 ? Number(limit) / picked.hour * 60 : Infinity;
 
@@ -133,10 +138,19 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
     }
     // The flags, size and name belonged to the other model.
     setModel(next);
-    setFlags(next === setup.model ? flagLines(start.args) : "");
+    const from = next === setup.model ? start : { ...start, args: [], gpus: [] };
+    setFlags(flagLines(from.args));
+    setGpuFlags(pick ? flagLines(gpuArgs(from, pick)) : "");
     setStorage("");
     if (!name || name === setup.name || name === shortName(model)) {
       setName(shortName(next));
+    }
+  }
+
+  function choose({ id, count }: GpuOption) {
+    if (id !== pick?.id || count !== pick.count) {
+      setPick({ id, count });
+      setGpuFlags(flagLines(gpuArgs(base, { id, count })));
     }
   }
 
@@ -154,27 +168,27 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
     if (!validLimit(limitUsd, 0.5)) {
       throw new Error("Enter an amount from $0.50 to $500.00 in dollars and cents.");
     }
-    return withGpu({
-      ...start,
+    return withGpuArgs({
+      ...base,
       name: name.trim() || shortName(model),
       model,
-      revision: sameModel ? setup.revision : known?.facts?.revision ?? "",
+      revision: (sameModel && setup.revision) || (known?.facts?.revision ?? ""),
       contextTokens: Number(context),
       args: readFlags(flags),
-      gpus: sameModel ? start.gpus : [],
       volumeGb: Number(storage) || (bytes ? roomFor(bytes) : 0),
       temporary,
       maxMinutes: Math.round(total),
       quietMinutes: Number(quiet),
       limitUsd,
-    }, pick);
+    }, pick, readFlags(gpuFlags));
   }
 
   function save(id: string) {
     if (form.current?.reportValidity()) {
       void perform(async () => {
         const next = build();
-        if (!next.volumeGb) {
+        // Without its version, a saved setup would follow whatever the model's owner uploads next.
+        if (!next.revision || !next.volumeGb) {
           throw new Error(known?.error || "Still reading the model's size. Try again in a moment.");
         }
         await runpodSaveSetup({ ...next, id });
@@ -222,7 +236,7 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
           {shown.map((option) => (
             <GpuRow key={`${option.id} ${option.count}`} option={option} temporary={temporary}
               chosen={option.id === pick?.id && option.count === pick.count}
-              choose={() => setPick({ id: option.id, count: option.count })} />
+              choose={() => choose(option)} />
           ))}
         </div>
         {options.length > SHORT_LIST && (
@@ -282,8 +296,14 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
           <textarea name="flags" rows={4} spellCheck={false} value={flags}
             onChange={(event) => setFlags(event.target.value)} />
         </label>
+        {pick && (
+          <label className="block">Only on {gpuLabel(pick, picked?.name)}
+            <textarea name="gpu-flags" rows={2} spellCheck={false} value={gpuFlags}
+              onChange={(event) => setGpuFlags(event.target.value)} />
+          </label>
+        )}
       </Disclosure>
-      {!/--tool[-_]call[-_]parser/.test(flags) && model && (
+      {!/--tool[-_]call[-_]parser/.test(`${flags}\n${gpuFlags}`) && model && (
         <p className="runpod-muted">
           No tool call parser is set, so agents can't edit files with this model. The setup chat can find the right one.
         </p>
@@ -293,10 +313,14 @@ export function SetupForm({ setup, gpuIndex = 0, close }: Props) {
         <button type="submit" className="runpod-primary" data-runpod-quote="" disabled={pending}>
           {pending ? "Checking…" : "See cost"}
         </button>
-        {setup.id && <button type="button" disabled={pending} onClick={() => save(setup.id)}>Save changes</button>}
-        <button type="button" disabled={pending} onClick={() => save("")}>
-          {setup.id ? "Save as new" : "Save setup"}
-        </button>
+        {canSave && setup.id && (
+          <button type="button" disabled={pending} onClick={() => save(setup.id)}>Save changes</button>
+        )}
+        {canSave && (
+          <button type="button" disabled={pending} onClick={() => save("")}>
+            {setup.id ? "Save as new" : "Save setup"}
+          </button>
+        )}
         <button type="button" disabled={pending} onClick={close}>Cancel</button>
       </div>
       {error && <p className="runpod-error">{error}</p>}

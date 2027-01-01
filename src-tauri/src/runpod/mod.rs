@@ -614,6 +614,8 @@ fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote
         .get(gpu_index)
         .ok_or("That GPU is not in the setup")?;
     rules::gpu_matches_args(choice.count, &setup.args, &choice.args)?;
+    // vLLM quietly takes the last of two, so a repeat would hide what the card promised.
+    rules::check_args(&[&setup.args[..], &choice.args[..]].concat())?;
     let cloud = service.cloud()?;
     let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
     let newer = !setup.revision.is_empty() && setup.revision != newest.revision;

@@ -94,7 +94,13 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
           aria-label={`More options for ${setup.name}`} disabled={pending}
           onClick={() => setMode(mode ? undefined : "more")}>…</button>
       </div>
-      {mode === "edit" ? <SetupForm setup={setup} gpuIndex={index} close={() => setMode(undefined)} /> : (
+      {mode === "edit" ? (
+        <SetupForm setup={setup} gpuIndex={index} close={() => {
+          // Saving puts the picked GPU first.
+          setIndex(0);
+          setMode(undefined);
+        }} />
+      ) : (
         <div className="runpod-actions">
           {mode === "remove" ? (
             <>

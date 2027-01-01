@@ -181,6 +181,13 @@ fn end_of(run: &Run) -> i64 {
     run.end_by - rules::STOP_DELAY
 }
 
+/// When the pod says loading began, so time the app was away still counts towards its longest load.
+fn load_began(status: &serde_json::Value, earliest: i64, now: i64) -> i64 {
+    status["at"]
+        .as_i64()
+        .map_or(now, |at| at.max(earliest).min(now))
+}
+
 fn gone(status: &str) -> bool {
     matches!(status, "EXITED" | "ERROR" | "TERMINATED")
 }
@@ -1612,6 +1619,8 @@ impl<W: World> Engine<W> {
         }
         if self.connect(run, &view)? {
             self.enter(run, Phase::Loading, None)?;
+            let began = load_began(&status, run.since, now);
+            self.edit(&run.id, |run| run.since = began)?;
         }
         Ok(())
     }
@@ -1649,8 +1658,9 @@ impl<W: World> Engine<W> {
                 return self.download_progress(run, &view.id, &status);
             }
             self.download = None;
+            let began = load_began(&status, run.since, now);
             self.edit(&run.id, |run| {
-                run.since = now;
+                run.since = began;
                 run.progress = None;
             })?;
         } else if now - run.since > LOAD_TIMEOUT {

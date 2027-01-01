@@ -44,7 +44,7 @@ export function CostCard({ quote, saved, changed, offset }: Props) {
     return (
       <section className="space-y-4" aria-label="Change the setup">
         <h2 className="runpod-title">Change the setup</h2>
-        <SetupForm setup={setup} gpuIndex={gpuIndex} close={() => setChanging(false)} />
+        <SetupForm setup={setup} gpuIndex={gpuIndex} canSave={false} close={() => setChanging(false)} />
       </section>
     );
   }

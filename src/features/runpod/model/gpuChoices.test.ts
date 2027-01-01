@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gpuOptions, withGpu } from "./gpuChoices";
+import { gpuArgs, gpuOptions, withGpu, withGpuArgs } from "./gpuChoices";
 import type { RunpodGpuOffer, RunpodSetup } from "./runpodApi";
 
 function offer(id: string, changes: Partial<RunpodGpuOffer> = {}): RunpodGpuOffer {
@@ -152,6 +152,17 @@ describe("picking a GPU", () => {
       { id: "A", count: 1, args: ["--kv-cache-dtype", "fp8"] },
       { id: "A", count: 4, args: ["--kv-cache-dtype", "fp8", "--tensor-parallel-size", "4"] },
     ]);
+  });
+
+  it("takes the flags written for a GPU as they are and refuses a split in the shared ones", () => {
+    const shared = { ...setup, args: ["--dtype", "auto"] };
+    const own = ["--tensor-parallel-size", "1", "--pipeline-parallel-size", "2"];
+    const result = withGpuArgs(shared, { id: "A", count: 2 }, own);
+    expect(result.gpus).toEqual([{ id: "A", count: 2, args: own }, setup.gpus[1], setup.gpus[2]]);
+    expect(result.args).toEqual(shared.args);
+    expect(withGpuArgs(shared, { id: "D", count: 1 }, []).gpus.map(({ id }) => id)).toEqual(["D", "A", "B", "C"]);
+    expect(() => withGpuArgs(setup, { id: "A", count: 2 }, own)).toThrow("--tensor_parallel_size depends on the GPU");
+    expect(gpuArgs(shared, { id: "E", count: 4 })).toEqual(["--tensor-parallel-size", "4"]);
   });
 
   it("handles split and attached flags of all three kinds and repairs stale alternatives", () => {

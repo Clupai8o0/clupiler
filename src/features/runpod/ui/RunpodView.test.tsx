@@ -245,6 +245,43 @@ it("sets up another model by hand, without the first model's version and flags",
   }));
 });
 
+it("shows the flags only one GPU gets, keeps them as written and doesn't send the form on More settings", async () => {
+  render();
+  input("[data-runpod-setup] select", "1");
+  await click("Change");
+  await click("More settings");
+  expect(api.runpodQuote).not.toHaveBeenCalled();
+  input('[name="gpu-flags"]', "--tensor-parallel-size 1\n--pipeline-parallel-size 2");
+  await click("Save changes");
+  expect(vi.mocked(api.runpodSaveSetup).mock.calls[0][0].gpus[0]).toEqual({
+    id: "NVIDIA H200", count: 2, args: ["--tensor-parallel-size", "1", "--pipeline-parallel-size", "2"],
+  });
+  // The saved setup has that GPU first now.
+  await click("See cost");
+  expect(api.runpodQuote).toHaveBeenLastCalledWith(setup, 0);
+  await click("Change");
+  await click("More settings");
+  input('[name="flags"]', "--tensor-parallel-size 2");
+  await click("Save changes");
+  expect(container.textContent).toContain("Write it in the box for that GPU.");
+  expect(api.runpodSaveSetup).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't save a new model before its version is known", async () => {
+  vi.mocked(api.runpodModel).mockRejectedValueOnce(new Error("Hugging Face is down"));
+  render();
+  await click("Set it up yourself");
+  input('[name="model"]', "other/small");
+  await act(async () => container.querySelector('[name="model"]')!
+    .dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  await act(async () => gpu("NVIDIA H200", 1).click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-runpod-form] [data-runpod-keep="storage"]')!.click());
+  await click("More settings");
+  input('[name="storage"]', "200");
+  await click("Save setup");
+  expect(api.runpodSaveSetup).not.toHaveBeenCalled();
+});
+
 it("removes a setup only after confirmation", async () => {
   render();
   await click("More options for My model");
@@ -263,6 +300,8 @@ it("shows a temporary card without storage costs and lets it be changed", async 
   expect(text).not.toContain("a month");
   await click("Change");
   expect(container.querySelector("[data-runpod-form]")).not.toBeNull();
+  // Saving here would leave the old card, with the old terms, ready to start.
+  expect(container.querySelector("[data-runpod-form]")!.textContent).not.toContain("Save");
   await click("Cancel");
   expect(container.querySelector("[data-runpod-card]")).not.toBeNull();
 });

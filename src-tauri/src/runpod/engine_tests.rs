@@ -602,6 +602,37 @@ fn a_fifty_minute_download_leaves_the_whole_load_time_even_after_a_restart() {
 }
 
 #[test]
+fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
+    // Away with the download running, or with the pod still starting.
+    for downloading in [true, false] {
+        let mut stage = Stage::new(temporary_run());
+        if downloading {
+            stage.until(Phase::Loading);
+            stage.fake.play().status =
+                serde_json::json!({"state":"downloading","done":1,"total":2});
+            stage.step();
+        } else {
+            stage.until(Phase::Starting);
+        }
+        stage.fake.pass(2 * 60);
+        let began = stage.fake.now();
+        stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
+        stage.fake.pass(6 * 60);
+        stage.relaunch();
+        stage.until(Phase::Loading);
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+        assert_eq!(stage.run().since, began);
+        assert_eq!(stage.run().progress, None);
+    }
+    // A pod whose clock is off can't stretch or cut the time.
+    for (at, since) in [(50, 100), (150, 150), (900, 200)] {
+        let status = serde_json::json!({"state":"loading","at":at});
+        assert_eq!(load_began(&status, 100, 200), since);
+    }
+}
+
+#[test]
 fn a_healthy_model_answers_even_if_the_last_download_status_is_lost() {
     let mut stage = Stage::new(temporary_run());
     stage.fake.play().status = serde_json::json!({"state":"downloading","done":0,"total":0});

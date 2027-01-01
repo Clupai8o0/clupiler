@@ -60,6 +60,6 @@ command = ["vllm", "serve", os.environ["CL_DIR"], "--served-model-name", os.envi
 print("starting:", " ".join(command))
 os.execvpe(command[0], command, environment)
 PY
-status "{\"state\":\"loading\",\"selfStop\":${CL_SELF_STOP:-false}}"
+status "{\"state\":\"loading\",\"selfStop\":${CL_SELF_STOP:-false},\"at\":$(date +%s)}"
 python3 /clupiler/serve.py
 fail "The model program stopped"
