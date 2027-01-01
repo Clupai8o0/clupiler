@@ -561,7 +561,7 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
     } else if newer {
         warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".to_string());
     }
-    let needed_gb = (facts.bytes as f64 / 1e9 * 1.05).ceil() as u32;
+    let needed_gb = room_for(facts.bytes);
     if setup.volume_gb < needed_gb {
         return Err(format!(
             "The model needs at least {needed_gb} GB of storage"
@@ -817,6 +817,11 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
     .await
 }
 
+/// The model and a little room, in GB.
+fn room_for(bytes: u64) -> u32 {
+    (bytes as f64 / 1e9 * 1.05).ceil() as u32
+}
+
 /// Asking again too soon could make a second one, and both cost every month.
 fn no_storage_pending(store: &Store, model: &str) -> Result<(), String> {
     let now = unix_now();
@@ -946,7 +951,12 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
             ));
         }
         if quote.volume_id.is_none() {
-            no_storage_pending(&store, &pod::model_key(&quote.setup))?;
+            let model = pod::model_key(&quote.setup);
+            no_storage_pending(&store, &model)?;
+            // Made by a run that was on when this card was written.
+            if store.storage_for(&model, room_for(quote.model_bytes)).is_some() {
+                return Err("There is storage for this model by now. Refresh the price to use it.".into());
+            }
         }
         let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
         service.secrets.set(MODEL_KEY, &secret)?;
