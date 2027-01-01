@@ -9,7 +9,7 @@ export async function recoverMobileUsage(options: {
   enabled: unknown;
   pending: Set<string>;
   resume: (id: string) => Promise<boolean>;
-  setAutomatic: (id: string, enabled: boolean) => void;
+  setAutomatic: (id: string, enabled: boolean) => void | Promise<void>;
 }): Promise<void> {
   const { session, automatic, pending } = options;
   if (!session || session.worktreeRemoved)
@@ -23,11 +23,16 @@ export async function recoverMobileUsage(options: {
     );
   pending.add(session.id);
   try {
-    if (automatic) options.setAutomatic(session.id, options.enabled as boolean);
-    else if (!(await options.resume(session.id)))
+    if (automatic) {
+      const saving = options.setAutomatic(session.id, options.enabled as boolean);
+      if (saving) {
+        await saving;
+      }
+    } else if (!(await options.resume(session.id))) {
       throw new Error(
         "Desktop could not continue this session. Check it on desktop and try again.",
       );
+    }
   } finally {
     pending.delete(session.id);
   }

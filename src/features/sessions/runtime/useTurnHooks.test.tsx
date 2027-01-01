@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptance";
 import * as harness from "../../../integrations/harness";
+import { pendingPhoneSend } from "../../mobile/model/phoneRequest";
 import * as mono from "../../monos/model/mono";
 import { newSession } from "../model/session";
 import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "./appRuntimes";
@@ -74,6 +75,48 @@ describe("useTurnHooks", () => {
     app.submitSession.mockReturnValue(false);
     await app.hooks.startTurn(app.session.id, { ...request, appTarget }, sink);
     expect(app.submitSession.mock.calls[0][3]).toMatchObject({ appTarget, appRequestId: request.id });
+  });
+
+  it("shares the actual acceptance while a phone submission waits for its project", async () => {
+    const app = mount();
+    const id = app.session.id;
+    app.runtimeSubmitOptions.current.set(request.id, { appRequestId: request.id });
+    app.submitSession.mockReturnValue(Promise.resolve(false));
+    const started = app.hooks.startTurn(id, request, sink);
+    await expect(pendingPhoneSend(id, request.id)).resolves.toBe(false);
+    await started;
+    expect(pendingPhoneSend(id, request.id)).toBeUndefined();
+  });
+
+  it("recovers a phone receipt from a restored queue row on a turn start or a steer", async () => {
+    const app = mount();
+    const row = { ...request, id: "mobile-643a31" };
+    const result = app.hooks.startTurn(app.session.id, row, sink);
+    const options = app.submitSession.mock.calls[0][3]!;
+    options.onSettled!({ status: "completed", text: "" });
+    await result;
+    expect(options.appRequestId).toBe(row.id);
+    vi.spyOn(harness, "canSteerHarness").mockReturnValue(true);
+    vi.spyOn(harness, "steerHarnessTurn").mockResolvedValue(undefined);
+    await app.hooks.steerTurn(app.session.id, row, {
+      preparing: vi.fn(), beginDelivery: () => true, waiting: () => true,
+    });
+    expect(app.sessionsRef.current[0].blocks).toMatchObject([{ appRequestId: row.id }]);
+  });
+
+  it.each([false, true])("keeps a phone request id after a steer, with a Mono bubble %s", async (bubble) => {
+    const app = mount();
+    vi.spyOn(harness, "canSteerHarness").mockReturnValue(true);
+    vi.spyOn(harness, "steerHarnessTurn").mockResolvedValue(undefined);
+    vi.spyOn(mono, "isMonoSession").mockReturnValue(bubble);
+    if (bubble) {
+      app.session.blocks.push({ id: request.id, role: "user", text: request.text });
+    }
+    app.runtimeSubmitOptions.current.set(request.id, { appRequestId: request.id, followsUp: true });
+    await app.hooks.steerTurn(app.session.id, request, {
+      preparing: vi.fn(), beginDelivery: () => true, waiting: () => true,
+    });
+    expect(app.sessionsRef.current[0].blocks).toMatchObject([{ appRequestId: request.id, text: request.text }]);
   });
 
   it("publishes callbacks during render and answers through the current harness", async () => {

@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newSession, type Session } from "../model/session";
 import { SessionStateStore } from "../model/sessionStateStore";
+import { resetChatOwnership } from "../owner/chatOwnership";
+import { watchChat } from "../owner/testing/watchChat";
 import { resetRuntimes, runtimeFor, type AppTurnHooks } from "../runtime/appRuntimes";
 import type { Submit, SubmitOptions } from "../runtime/chatTurns";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "./useChatQueue";
@@ -19,6 +21,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   resetRuntimes();
+  resetChatOwnership();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -121,6 +124,90 @@ describe("useChatQueue", () => {
     expect(await chat.dispatchWindowQueue({ ...chat.session }, command)).toMatchObject({ accepted: false });
     expect(await chat.dispatchWindowQueue(chat.session, command)).toEqual({ accepted: true });
     expect(chat.submitUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ type: "queue.remove", id: "q" }, "onDeleteQueuedMessage", ["q"]],
+    [{ type: "queue.edit", id: "q", text: "fixed" }, "onEditQueuedMessage", ["q", "fixed"]],
+    [{ type: "queue.sendNow", id: "q", wait: true }, "onSteerQueuedMessage", ["q", true]],
+    [{ type: "queue.move", id: "q", index: "up" }, "onMoveQueuedMessage", ["q", "up"]],
+  ] as const)("passes the phone's %s to the window with the queue", async (command, name, args) => {
+    const chat = renderQueue({ queuedMessages: undefined });
+    const action = await watchChat(chat.id, {
+      ...chat.session, busy: true, queuedMessages: [{ id: "q", text: "waiting", attachments: [] }],
+    });
+    const dispatch = () => chat.dispatchWindowQueue(chat.session, command);
+    await expect(dispatch()).resolves.toEqual({ accepted: true });
+    expect(action).toHaveBeenCalledExactlyOnceWith(chat.id, { name, args, expectedPaths: { cwd: chat.session.cwd } });
+    expect(runtimeFor(chat.id)).toBeUndefined();
+    action.mockResolvedValueOnce(false);
+    await expect(dispatch()).resolves.toMatchObject({ accepted: false });
+    action.mockRejectedValueOnce("That chat moved.");
+    await expect(dispatch()).resolves.toEqual({ accepted: false, error: "That chat moved." });
+  });
+
+  it("checks the owner's edit lock and already queued phone messages", async () => {
+    const chat = renderQueue({ queuedMessages: undefined });
+    const message = { id: "q", text: "waiting", attachments: [] };
+    const action = await watchChat(chat.id, {
+      ...chat.session, editingQueuedMessageId: "q", queuedMessages: [message],
+    });
+    const receipt = await chat.dispatchWindowQueue(chat.session, { type: "queue.remove", id: "q" });
+    expect(receipt).toEqual({ accepted: false, error: "This message is being edited on the Mac" });
+    await expect(chat.dispatchWindowQueue(chat.session, { type: "send", message })).resolves.toEqual({ accepted: true });
+    expect(chat.submitUserMessage).not.toHaveBeenCalled();
+    expect(action).not.toHaveBeenCalled();
+    await chat.dispatchWindowQueue(chat.session, { type: "send", message: { ...message, id: "new" } });
+    expect(action).toHaveBeenCalledExactlyOnceWith(chat.id, {
+      name: "onSend", args: ["waiting", [], expect.objectContaining({ appRequestId: "new", followsUp: true, followUpBehavior: "queue" })],
+      expectedPaths: { cwd: chat.session.cwd },
+    });
+    expect(chat.submitUserMessage).not.toHaveBeenCalled();
+    expect(runtimeFor(chat.id)).toBeUndefined();
+  });
+
+  it("does not trust a stale queue or start a runtime without an owner's copy", async () => {
+    const chat = renderQueue();
+    const action = await watchChat(chat.id);
+    const result = chat.dispatchWindowQueue(chat.session, { type: "queue.remove", id: "one" });
+    await vi.advanceTimersByTimeAsync(2100);
+    await expect(result).resolves.toMatchObject({ accepted: false, error: expect.stringContaining("has not answered yet") });
+    expect(action).not.toHaveBeenCalled();
+    expect(runtimeFor(chat.id)).toBeUndefined();
+  });
+
+  it("does not move a message when the owner lost its worktree", async () => {
+    const chat = renderQueue();
+    const action = await watchChat(chat.id, { ...chat.session, worktreeRemoved: true });
+    const result = await chat.dispatchWindowQueue(chat.session, { type: "queue.move", id: "one", index: "up" });
+    expect(result.accepted).toBe(false);
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("passes the hub's verified folder to the owner for a send even without a copy", async () => {
+    const chat = renderQueue();
+    const action = await watchChat(chat.id);
+    const paths = { cwd: chat.session.cwd, worktreeCwd: "/work/changed" };
+    const message = { id: "new", text: "Hello", attachments: [] };
+    const result = chat.dispatchWindowQueue(chat.session, { type: "send", message }, paths);
+    await vi.advanceTimersByTimeAsync(2100);
+    await expect(result).resolves.toEqual({ accepted: true });
+    expect(action).toHaveBeenCalledWith(chat.id, expect.objectContaining({ name: "onSend", expectedPaths: paths }));
+    action.publish({ ...chat.session, ...paths, queuedMessages: [message] });
+    await chat.dispatchWindowQueue(chat.session, { type: "queue.remove", id: "new" }, paths);
+    expect(action).toHaveBeenLastCalledWith(chat.id, { name: "onDeleteQueuedMessage", args: ["new"], expectedPaths: paths });
+  });
+
+  it("does not relay a pending send after the phone hub shuts down", async () => {
+    const chat = renderQueue();
+    const action = await watchChat(chat.id);
+    const controller = new AbortController();
+    const message = { id: "new", text: "Hello", attachments: [] };
+    const result = chat.dispatchWindowQueue(chat.session, { type: "send", message }, { cwd: chat.session.cwd }, controller.signal);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(2100);
+    await expect(result).resolves.toMatchObject({ accepted: false });
+    expect(action).not.toHaveBeenCalled();
   });
 });
 

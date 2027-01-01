@@ -23,6 +23,7 @@ import {
 import type { RuntimeMode, Session } from "../../sessions/model/session";
 import { mobileAccountUsage } from "../model/mobileAccountUsage";
 import { powerInterval } from "../../power/model/powerMode";
+import { usePhoneChatUpdates } from "./usePhoneChatUpdates";
 
 type Request = {
   id: string;
@@ -64,6 +65,7 @@ export function useMobileWorkspace(options: Options) {
   const current = useRef(options);
   current.current = options;
   const wake = useRef<(() => void) | null>(null);
+  usePhoneChatUpdates(options.sessions, () => wake.current?.());
   /** The sessions a watch on a conversation has read from disk, if one is open. */
   const savedFor = useRef<
     (conversationId: string) => Map<string, Session> | undefined

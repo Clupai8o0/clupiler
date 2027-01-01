@@ -100,7 +100,7 @@ export function useChatOwnership(
         // Its last save has started: what is done now would not be in it.
         if (current.current.host.closing?.()) throw new Error(CLOSING);
         if (!viewsChat(chatId) && !current.current.store.session(chatId)) await load(chatId);
-        return runRelayedAction(chatId, action, held(chatId), current.current.host.handlers);
+        return runRelayedAction(chatId, action, held(chatId), current.current.host.handlers, current.current.store.session(chatId));
       },
       state: (chatId) => {
         if (viewsChat(chatId)) return undefined;

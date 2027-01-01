@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { isLiveHarness } from "../../../integrations/harness";
+import { NO_OWNER_COPY, sendPhoneMessageToOwner } from "../../mobile/model/phoneChat";
 import { isMonoSession } from "../../monos/model/mono";
 import { windowQueueError } from "../../phoneHub/model/phoneHub";
 import type { QueueCommand } from "../../phoneHub/model/publisher";
@@ -10,6 +11,8 @@ import { reduceHolds } from "../model/queueHolds";
 import type { Session } from "../model/session";
 import type { SessionStateStore } from "../model/sessionStateStore";
 import { viewsChat } from "../owner/chatOwnership";
+import { chatAsRun, chatWrite, tookRequest } from "../owner/chatWrite";
+import type { RelayedHandler } from "../owner/viewedChat";
 import { adoptWindowQueue, runtimeFor, type AppTurnHooks } from "../runtime/appRuntimes";
 import { chatRuntime, runtimeEligible, type Submit, type SubmitOptions } from "../runtime/chatTurns";
 import type { SessionRuntime } from "../runtime/runtimeTypes";
@@ -127,7 +130,7 @@ export function useChatQueue(args: UseChatQueueArgs) {
   const onMoveQueuedMessage = useCallback(
     (sessionId: string, messageId: string, index: number | "up") => {
       const runtime = queueRuntime(sessionId);
-      runtime?.dispatch({ type: "queue.move", id: messageId, index });
+      return !!runtime?.dispatch({ type: "queue.move", id: messageId, index }).accepted;
     },
     [queueRuntime],
   );
@@ -146,6 +149,7 @@ export function useChatQueue(args: UseChatQueueArgs) {
         id: messageId,
       });
       if (receipt?.accepted) onRuntimeQueueRemoved(messageId);
+      return !!receipt?.accepted;
     },
     [queueRuntime, onRuntimeQueueRemoved],
   );
@@ -182,42 +186,83 @@ export function useChatQueue(args: UseChatQueueArgs) {
   );
 
   const dispatchWindowQueue = useCallback(
-    async (session: Session, command: QueueCommand) => {
-      if (isMonoSession(session.id) || sessionState.session(session.id) !== session)
-        return { accepted: false, error: "Open it on the Mac to answer this chat" };
+    async (open: Session, command: QueueCommand, paths?: Pick<Session, "cwd" | "worktreeCwd">, signal?: AbortSignal) => {
+      const unavailable = { accepted: false, error: "Open it on the Mac to answer this chat" };
+      if (isMonoSession(open.id) || sessionState.session(open.id) !== open) {
+        return unavailable;
+      }
+      const watching = viewsChat(open.id);
+      if (paths && !watching) {
+        return unavailable;
+      }
+      const target = paths ?? open;
+      const session = watching ? await chatAsRun(open.id, open) : open;
+      if (signal?.aborted || (watching && (!viewsChat(open.id) || sessionState.session(open.id) !== open))) {
+        return unavailable;
+      }
+      if (watching && session && (session.cwd !== target.cwd || session.worktreeCwd !== target.worktreeCwd ||
+        session.ephemeral || session.inboxAsk || session.pendingSwitch || session.worktreeRemoved)) {
+        return unavailable;
+      }
       if (command.type === "send") {
         const { id, text, attachments, intent } = command.message;
-        if (session.blocks.some(block => block.appRequestId === id) || session.queuedMessages?.some(row => row.id === id))
+        if (session && tookRequest(session, id)) {
           return { accepted: true };
+        }
         // Without a runtime a steer reports success before the agent has it. Queue
         // it instead: the phone clears its draft on this answer.
-        const followUpBehavior = queueRuntime(session.id) ? undefined : "queue" as const;
-        return await submitUserMessage(session.id, text, attachments, { appRequestId: id, followsUp: true, intent, followUpBehavior })
+        const followUpBehavior = !watching && queueRuntime(open.id) ? undefined : "queue" as const;
+        const options = { appRequestId: id, followsUp: true, intent, followUpBehavior };
+        const taken = watching
+          ? await sendPhoneMessageToOwner(open.id, text, attachments, options, target)
+          : await submitUserMessage(open.id, text, attachments, options);
+        return taken
           ? { accepted: true }
           : { accepted: false, error: "The Mac couldn't send this message. Try again when the chat is ready." };
       }
+      if (!session) {
+        return { accepted: false, error: NO_OWNER_COPY };
+      }
+      const write = async (name: RelayedHandler, args: unknown[], here: () => unknown) => {
+        try {
+          const taken = await chatWrite(session.id, name, args, here, watching ? target : undefined);
+          if (taken === false) {
+            return { accepted: false, error: command.type === "queue.sendNow"
+              ? "The Mac could not send this message. Try again when the chat is ready."
+              : "This message was already sent or removed" };
+          }
+          return { accepted: true };
+        } catch (error) {
+          return { accepted: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      };
       if (command.type === "queue.edit" || command.type === "queue.remove") {
         const error = windowQueueError(command, session.queuedMessages, session.editingQueuedMessageId,
           session.sendingQueuedMessageId === command.id);
         if (error) return { accepted: false, error };
         if (command.type === "queue.remove") {
-          onDeleteQueuedMessage(session.id, command.id);
-        } else {
-          if (!session.busy && pausedForRowErrors(session)) repairedIdleQueues.current.add(session.id);
-          void onEditQueuedMessage(session.id, command.id, command.text);
+          return write("onDeleteQueuedMessage", [command.id], () => {
+            onDeleteQueuedMessage(session.id, command.id);
+          });
         }
-        return { accepted: true };
+        return write("onEditQueuedMessage", [command.id, command.text], () => {
+          if (!session.busy && pausedForRowErrors(session)) {
+            repairedIdleQueues.current.add(session.id);
+          }
+          void onEditQueuedMessage(session.id, command.id, command.text);
+        });
       }
       if (!session.queuedMessages?.some(row => row.id === command.id))
         return { accepted: false, error: "This message was already sent or removed" };
       if (session.sendingQueuedMessageId === command.id)
         return { accepted: false, error: "This message is already being sent" };
       if (command.type === "queue.move") {
-        onMoveQueuedMessage(session.id, command.id, command.index);
-      } else if (!(await onSteerQueuedMessage(session.id, command.id, command.wait))) {
-        return { accepted: false, error: "The Mac could not send this message. Try again when the chat is ready." };
+        return write("onMoveQueuedMessage", [command.id, command.index], () => {
+          onMoveQueuedMessage(session.id, command.id, command.index);
+        });
       }
-      return { accepted: true };
+      return write("onSteerQueuedMessage", [command.id, command.wait],
+        () => onSteerQueuedMessage(session.id, command.id, command.wait));
     },
     [sessionState, onMoveQueuedMessage, onSteerQueuedMessage, onDeleteQueuedMessage, onEditQueuedMessage, queueRuntime, submitUserMessage],
   );
