@@ -1380,6 +1380,10 @@ fn shared_and_gpu_settings_must_work_together() {
         ..setup()
     };
     assert_eq!(check_choice(&setup, 0).unwrap().id, "A");
+    assert!(check_choices(&setup).is_ok());
+    assert!(check_choices(&crate::runpod::first_setup()).is_ok());
+    setup.gpus.push(gpu_choice("B", 4));
+    assert!(check_choices(&setup).unwrap_err().starts_with("For 4x B:"));
     assert!(check_choice(&setup, 1).is_err());
     setup.gpus[0].args = vec![];
     assert!(check_choice(&setup, 0).is_err());

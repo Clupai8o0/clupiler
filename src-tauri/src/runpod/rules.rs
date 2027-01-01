@@ -303,6 +303,14 @@ pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
     Ok(choice)
 }
 
+pub fn check_choices(setup: &Setup) -> Result<(), String> {
+    for (index, gpu) in setup.gpus.iter().enumerate() {
+        check_choice(setup, index)
+            .map_err(|reason| format!("For {}x {}: {reason}", gpu.count, gpu.id))?;
+    }
+    Ok(())
+}
+
 pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Result<(), String> {
     let mut tensor: Option<u128> = None;
     let mut pipeline: Option<u128> = None;

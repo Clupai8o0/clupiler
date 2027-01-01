@@ -178,7 +178,8 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
       revision: (sameModel && setup.revision) || (known?.facts?.revision ?? ""),
       contextTokens: Number(context),
       args: readFlags(flags),
-      volumeGb: Number(storage) || (bytes ? roomFor(bytes) : 0),
+      // The storage field is hidden on a temporary run, so what it holds doesn't count.
+      volumeGb: (temporary ? sameModel && setup.volumeGb : Number(storage)) || (bytes ? roomFor(bytes) : 0),
       temporary,
       maxMinutes: Math.round(total),
       quietMinutes: Number(quiet),
@@ -191,10 +192,10 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
       void perform(async () => {
         const next = build();
         // Without its version, a saved setup would follow whatever the model's owner uploads next.
-        if (!next.revision || !next.volumeGb) {
+        if (!next.revision || !bytes) {
           throw new Error(known?.error || "Still reading the model's size. Try again in a moment.");
         }
-        if (!temporary && bytes && next.volumeGb < Math.ceil(bytes / 1e9 * 1.05)) {
+        if (!temporary && next.volumeGb < Math.ceil(bytes / 1e9 * 1.05)) {
           throw new Error(`The model needs at least ${Math.ceil(bytes / 1e9 * 1.05)} GB of storage.`);
         }
         await runpodSaveSetup({ ...next, id });

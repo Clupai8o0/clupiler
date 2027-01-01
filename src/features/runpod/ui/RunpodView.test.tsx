@@ -292,6 +292,20 @@ it("doesn't save a new model before its version is known", async () => {
   expect(api.runpodSaveSetup).not.toHaveBeenCalled();
 });
 
+it("doesn't shrink saved storage while the size is unknown, and ignores the storage box on a temporary run", async () => {
+  vi.mocked(api.runpodModel).mockRejectedValueOnce(new Error("Hugging Face is down"));
+  render();
+  await click("Change");
+  await click("More settings");
+  input('[name="storage"]', "10");
+  await click("Save changes");
+  expect(api.runpodSaveSetup).not.toHaveBeenCalled();
+  input('[name="storage"]', "5000");
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-runpod-form] [data-runpod-keep="temporary"]')!.click());
+  await submitForm();
+  expect(api.runpodQuote).toHaveBeenCalledWith(expect.objectContaining({ temporary: true, volumeGb: setup.volumeGb }), 0);
+});
+
 it("removes a setup only after confirmation", async () => {
   render();
   await click("More options for My model");

@@ -1245,7 +1245,7 @@ pub async fn runpod_drop_quote(app: AppHandle) -> Result<(), String> {
 pub async fn runpod_save_setup(app: AppHandle, setup: Setup) -> Result<Setup, String> {
     blocking(app, move |service| {
         rules::check_setup(&setup)?;
-        rules::check_choice(&setup, 0)?;
+        rules::check_choices(&setup)?;
         let mut setup = setup;
         if setup.id.is_empty() {
             setup.id = short_id();
