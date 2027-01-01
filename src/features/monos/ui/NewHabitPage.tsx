@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { isImeComposition } from "../../../shared/lib/keyboard";
 import { SearchableSelect } from "../../../shared/ui/SearchableSelect";
 import { AUTOMATION_WEEKDAYS } from "../../automations/model/automations";
+import { savePrecheck } from "../model/habitPrecheck";
 import {
   addHabit,
   nextHabitRunAt,
   type HabitSchedule,
 } from "../model/monoHabits";
 import { when } from "./HabitPage";
+import { PrecheckField } from "./HabitPrecheck";
 import { AutoTextarea, PageHeader, Property, Section } from "./monoPanelParts";
 
 const KINDS = [
@@ -42,6 +44,7 @@ export function NewHabitPage({
 }) {
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [precheck, setPrecheck] = useState("");
   const [schedule, setSchedule] = useState<HabitSchedule>({
     scheduleKind: "daily",
     time: "09:00",
@@ -63,9 +66,18 @@ export function NewHabitPage({
     addHabit(monoId, {
       name: name.trim().slice(0, 80),
       instructions: instructions.trim().slice(0, 4_000),
+      ...(precheck.trim() ? { precheck } : {}),
       schedule,
     })
-      .then(onCreated)
+      .then(async (created) => {
+        try {
+          if (created.precheck) await savePrecheck(monoId, created, created.precheck);
+        } catch {
+          setError("Habit saved. Open it to approve the check.");
+          return;
+        }
+        onCreated();
+      })
       .catch((reason: unknown) => {
         setSaving(false);
         setError(
@@ -124,6 +136,7 @@ export function NewHabitPage({
             onChange={setInstructions}
             onSubmit={create}
           />
+          <PrecheckField value={precheck} disabled={saving} onChange={setPrecheck} />
           {error ? (
             <p className="px-2 pt-2 text-[12px] text-red-500/80">{error}</p>
           ) : null}
