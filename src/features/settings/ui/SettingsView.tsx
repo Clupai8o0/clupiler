@@ -328,6 +328,7 @@ import {
   usePowerState,
   type PowerMode,
 } from "../../power/model/powerMode";
+import { KeepAwakeRow } from "./KeepAwakeRow";
 import {
   filterKeybindings,
   currentKeybindings,
@@ -1138,6 +1139,7 @@ function GeneralPage({
           <SecondaryButton onClick={onShowSetup}>Show again</SecondaryButton>
         </Row>
         <PowerSavingRow />
+        {IS_MAC && <KeepAwakeRow />}
         <Row
           id="tab-animations"
           label="Tab animations"

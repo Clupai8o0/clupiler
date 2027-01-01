@@ -1,0 +1,39 @@
+{
+  "name": "keep-awake",
+  "timeoutMs": 90000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.powerMode": "follow",
+      "monocode.keepAwake.v1": "notSaving"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "lowPower", "on": false },
+    { "do": "expectNot", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "expect", "text": "Fake Codex" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:long secs=8]] x" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Streaming step", "timeout": 15000 },
+    { "do": "node", "name": "held", "script": "tests/smoke/keep-awake.mjs", "expect": "Clupiler: agents are working", "until": 3000 },
+    { "do": "expect", "selector": "button[aria-label=\"Stop\"]" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Long stream completed", "timeout": 15000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]" },
+    { "do": "wait", "ms": 5000 },
+    { "do": "node", "name": "released", "script": "tests/smoke/keep-awake.mjs", "expect": "released", "until": 3000 },
+    { "do": "lowPower", "on": true },
+    { "do": "expect", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:long secs=8]] y" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "wait", "ms": 1000 },
+    { "do": "node", "name": "saving", "script": "tests/smoke/keep-awake.mjs", "expect": "released" },
+    { "do": "expect", "selector": "button[aria-label=\"Stop\"]" },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 15000 },
+    { "do": "quit" }
+  ]
+}
