@@ -347,6 +347,43 @@ describe("ViewedChat", () => {
     expect(alert).toContain("second words");
   });
 
+  it("keeps every message the other window has not answered yet", async () => {
+    const action = vi.fn(async () => {
+      throw "The other window is still working on this. It may still go through.";
+    });
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(owner) => (
+            <div>
+              <button type="button" onClick={() => owner.onSubmit?.("c1", "first words", [])}>
+                One
+              </button>
+              <button type="button" onClick={() => owner.onSubmit?.("c1", "second words", [])}>
+                Two
+              </button>
+            </div>
+          )}
+        />,
+      );
+    });
+    for (const label of ["One", "Two"]) {
+      await act(async () => {
+        [...container.querySelectorAll("button")]
+          .find((button) => button.textContent === label)
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await settle();
+      });
+    }
+    const alert = container.querySelector('[role="alert"]')?.textContent;
+    expect(alert).toContain("has not answered yet");
+    expect(alert).toContain("first words");
+    expect(alert).toContain("second words");
+  });
+
   it("says nothing more about a refusal when its tab is just closed", async () => {
     const action = vi.fn(async (_chatId: string, payload: unknown) => {
       if ((payload as { name: string }).name === "onSubmit") throw new Error("no");

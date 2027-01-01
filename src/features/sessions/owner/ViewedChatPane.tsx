@@ -104,7 +104,9 @@ export function ViewedChat({
         },
         (error: unknown) => {
           // The owner took the request and has not answered yet: it was not
-          // refused, so saying "not taken" would invite a second send.
+          // refused, so saying "not taken" would invite a second send. With
+          // words in it the notice is kept like a refusal, so a second slow
+          // message does not take the first one's words off the screen.
           const slow = reason(error).includes(STILL_WORKING);
           say(
             slow
@@ -112,7 +114,7 @@ export function ViewedChat({
               : lost
                 ? `${lost} ${reason(error)}`
                 : reason(error),
-            !slow && !!lost,
+            slow ? !!what : !!lost,
           );
           return false;
         },
