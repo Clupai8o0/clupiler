@@ -163,13 +163,35 @@ export function ViewedChat({
         return true;
       },
       onApproval: done("onApproval"),
-      onQuestionReply: done("onQuestionReply"),
+      onQuestionReply: (_, requestId, reply) => {
+        // Words typed as an answer are kept when the owner does not take
+        // them (the question was answered there first, say). A picked option
+        // is one click to pick again.
+        const typed =
+          reply.kind === "answered"
+            ? Object.values(reply.custom ?? {}).filter((text) => text.trim())
+            : [];
+        const words = typed.map((text) => `“${text}”`).join(", ");
+        void pass(
+          "onQuestionReply",
+          [requestId, reply],
+          words ? `The other window did not take this answer: ${words}.` : undefined,
+          words || undefined,
+        );
+      },
       onQuestionInteraction: done("onQuestionInteraction"),
       onDeleteQueuedMessage: done("onDeleteQueuedMessage"),
       // A no comes back when the message was sent meanwhile: the list then
       // hands the edited text back to the box.
       onEditQueuedMessage: (_, messageId, text) =>
-        pass("onEditQueuedMessage", [messageId, text]),
+        pass("onEditQueuedMessage", [messageId, text]).then((taken) => {
+          if (taken || shown.current) return taken;
+          // This pane went before the no came back, and its box with it:
+          // handed back now, the words would be saved as typed text of a
+          // chat this window may no longer have. They are shown instead.
+          say(`An edit of a waiting message was not saved: “${text}”.`, true);
+          return true;
+        }),
       // The owner does not hold a message while it is edited here.
       onQueuedMessageEditingChange: noop,
       onSteerQueuedMessage: done("onSteerQueuedMessage"),

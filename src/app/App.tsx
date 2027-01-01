@@ -861,7 +861,7 @@ import {
   flushChatState,
   refreshSavedChatState,
 } from "../features/sessions/data/chatStateStore";
-import { adoptChat, chatWasSaved } from "../features/sessions/owner/adoption";
+import { adoptChat, chatWasSaved, movedChatUnread } from "../features/sessions/owner/adoption";
 import {
   adoptsChat,
   heldChatsChanged,
@@ -6133,8 +6133,9 @@ function Workspace({
         viewed ? undefined : refreshSavedChatState(sessionId),
       ]);
       // Without what the other window saved, its queue could be sent again
-      // from an old copy: the chat is not opened on a guess.
-      const unread = moved && !!loaded && !state?.ok;
+      // from an old copy: the chat is not opened on a guess. Nor is a chat
+      // with nothing sent yet taken for a missing one, and made anew.
+      const unread = movedChatUnread(moved, state);
       // A chat with nothing sent yet is not saved (a fresh Mono, say): the
       // window that runs it has the only copy, and sends it here.
       const source = loaded ?? (viewed ? await ownersCopy(sessionId) : undefined);
@@ -11230,6 +11231,11 @@ options?.monoBubble;
             // to the open chat, or finds it there.
             if (openLead() || openingSessionIds.current.has(leadId)) {
               window.setTimeout(retry, 1_000);
+            } else {
+              // A copy read on a hover while the card was written is the one
+              // from before it, and so is a read still on its way: the next
+              // open reads the chat again.
+              invalidateLoadedSession(leadId);
             }
             return;
           }
@@ -14668,8 +14674,9 @@ options?.monoBubble;
       }
       const runtime = chatRuntime(sessionId, session);
       if (runtime) {
-        runtime.dispatch({ type: "answer", requestId, reply });
-        return;
+        // A no goes back to a window that passed the answer on: the question
+        // was answered or cancelled meanwhile, and words typed there are kept.
+        return runtime.dispatch({ type: "answer", requestId, reply }).accepted;
       }
       respondHarnessQuestion(session.harness, sessionId, requestId, reply);
     },

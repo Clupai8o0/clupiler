@@ -424,6 +424,109 @@ describe("ViewedChat", () => {
     stop();
   });
 
+  it("keeps a typed answer the owner did not take", async () => {
+    setChatOwnerBackend(fakeBackend(vi.fn(async () => false)));
+    await claimChats(["c1"]);
+    let owner: OwnerProbe = {};
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(overrides) => {
+            owner = overrides;
+            return <Probe owner={overrides} />;
+          }}
+        />,
+      );
+    });
+    await act(async () => {
+      owner.onQuestionReply?.("c1", 7, {
+        kind: "answered",
+        answers: { q: ["__custom__"] },
+        custom: { q: "my own words" },
+      });
+      await settle();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("my own words");
+  });
+
+  it("says nothing about a picked answer the owner did not take", async () => {
+    setChatOwnerBackend(fakeBackend(vi.fn(async () => false)));
+    await claimChats(["c1"]);
+    let owner: OwnerProbe = {};
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(overrides) => {
+            owner = overrides;
+            return <Probe owner={overrides} />;
+          }}
+        />,
+      );
+    });
+    await act(async () => {
+      owner.onQuestionReply?.("c1", 7, { kind: "answered", answers: { q: ["a"] } });
+      await settle();
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("hands a refused edit back to the box while the pane is there", async () => {
+    setChatOwnerBackend(fakeBackend(vi.fn(async () => false)));
+    await claimChats(["c1"]);
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    let owner: OwnerProbe = {};
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(overrides) => {
+            owner = overrides;
+            return <Probe owner={overrides} />;
+          }}
+        />,
+      );
+    });
+    let taken: boolean | void = true;
+    await act(async () => {
+      taken = await owner.onEditQueuedMessage?.("c1", "m1", "edited words");
+    });
+    expect(taken).toBe(false);
+    expect(late).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("shows a refused edit when its pane went before the answer", async () => {
+    let answer: (taken: boolean) => void = () => undefined;
+    const action = vi.fn(() => new Promise<unknown>((resolve) => (answer = resolve)));
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    let owner: OwnerProbe = {};
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(overrides) => {
+            owner = overrides;
+            return <Probe owner={overrides} />;
+          }}
+        />,
+      );
+    });
+    const saved = owner.onEditQueuedMessage?.("c1", "m1", "edited words");
+    await settle();
+    act(() => root.render(<div />));
+    answer(false);
+    // Taken care of here: the list must not put the words in a box that is gone.
+    expect(await saved).toBe(true);
+    expect(late).toHaveBeenCalledWith(expect.stringContaining("edited words"));
+    stop();
+  });
+
   it("useViewsChat is false before claim and true after", async () => {
     const action = vi.fn(async () => true);
     setChatOwnerBackend(fakeBackend(action));

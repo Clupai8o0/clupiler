@@ -49,6 +49,17 @@ export function chatWasSaved(
   return !!last && saves(last);
 }
 
+/**
+ * Whether a chat another window ran since this one last had it must stay
+ * closed here for now: what that window saved beside it (its queue and its
+ * typed text) was not read. This holds with no saved chat too. A chat with
+ * nothing sent yet is never saved, yet its typed text is, and opening it on
+ * a guess would hand that text to a new conversation, or drop it.
+ */
+export function movedChatUnread(moved: boolean, state: { ok: boolean } | undefined): boolean {
+  return moved && !state?.ok;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
 }

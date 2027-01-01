@@ -5,6 +5,7 @@ import {
   ADOPT_READ_TRIES,
   adoptChat,
   chatWasSaved,
+  movedChatUnread,
   type AdoptionHost,
 } from "./adoption";
 import {
@@ -273,5 +274,18 @@ describe("taking a chat over", () => {
     const h = host({ isOpen: () => false });
     await adoptChat("b", h);
     expect(h.place).not.toHaveBeenCalled();
+  });
+});
+
+describe("movedChatUnread", () => {
+  it("keeps a chat another window ran closed until what that window saved is read", () => {
+    expect(movedChatUnread(true, undefined)).toBe(true);
+    expect(movedChatUnread(true, { ok: false })).toBe(true);
+    expect(movedChatUnread(true, { ok: true })).toBe(false);
+  });
+
+  it("does not ask for the read of a chat nobody else ran", () => {
+    expect(movedChatUnread(false, undefined)).toBe(false);
+    expect(movedChatUnread(false, { ok: false })).toBe(false);
   });
 });
