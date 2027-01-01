@@ -1,0 +1,194 @@
+{
+  "name": "two-windows-outside-send",
+  "timeoutMs": 240000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] peer-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: peer-one",
+      "timeout": 20000
+    },
+    {
+      "do": "openWindow",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "window": "second",
+      "text": "This chat runs in another window.",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "window": "second",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app to=peer-one prompt=<<fake:recall>>once-mark]] two",
+      "window": "second"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter",
+      "window": "second"
+    },
+    {
+      "do": "waitFor",
+      "window": "second",
+      "in": "[data-transcript-content]",
+      "text": "App CLI sessions.send exit 0",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "peer-one; model=",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "once-mark; model=",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "text": "This chat runs in another window.",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-watched-chat-got-one-message"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] peer-three"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: peer-three",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app to=peer-three prompt=<<fake:recall>>twice-mark]] again",
+      "window": "second"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter",
+      "window": "second"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "peer-three; model=",
+      "timeout": 30000
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "twice-mark; model=",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "text": "This chat runs in another window.",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-unopened-chat-got-one-message"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] still-mine"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: still-mine",
+      "timeout": 20000
+    },
+    {
+      "do": "closeWindow"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
