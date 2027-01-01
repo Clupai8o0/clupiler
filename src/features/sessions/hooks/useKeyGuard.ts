@@ -21,9 +21,13 @@ function pasteHits(next: string, start: number, added: string, hits = findKeys(a
   const standalone = hits.map((hit) => ({
     ...hit, start: hit.start + start, end: hit.end + start,
   }));
-  return findKeys(next, standalone).filter(
-    (hit) => hit.start < start + added.length && hit.end > start,
-  );
+  // A whole key from the clipboard keeps its own end: the word it was pasted
+  // against is not part of it, and must not leave with it on Undo.
+  const stop = start + added.length;
+  const whole = standalone.some((hit) => hit.end === stop);
+  return findKeys(next, standalone)
+    .filter((hit) => hit.start < stop && hit.end > start)
+    .map((hit) => (whole && hit.end > stop ? { ...hit, end: stop } : hit));
 }
 
 function inlinePaste(input: HTMLTextAreaElement, original: string, hits: KeyHit[]): Paste {

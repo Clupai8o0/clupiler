@@ -15,7 +15,7 @@ import {
 import type { Attachment } from "./session";
 import type { McpTag } from "./mcpPicker";
 import { appendDraftLine } from "./quoteDraft";
-import { hideKeys } from "../../../shared/lib/pastedKeys";
+import { hideGluedKeys } from "../../../shared/lib/pastedKeys";
 
 /** Only a task that inserted a line can remove it. Identical picks share it. */
 export class ComposerDraft {
@@ -85,7 +85,7 @@ export function getStashedMcpTags(sessionId: string): McpTag[] {
 
 export function setComposerStash(sessionId: string, stash: string | undefined, tags?: McpTag[]): void {
   // The stash is saved to disk, so a key in it is saved as its marker.
-  if (stash) stash = hideKeys(stash).text;
+  if (stash) stash = hideGluedKeys(stash);
   if (stash && tags?.length) stashedMcpTags.set(sessionId, tags);
   else stashedMcpTags.delete(sessionId);
   const draft = savedDraft(sessionId);

@@ -327,6 +327,18 @@ it("stashes an undone key as its marker when it has lost its word boundary", asy
   expect(field.value).toBe("Bearer" + marker);
 });
 
+it("keeps a pasted key apart from the word it was pasted against", async () => {
+  await render("main");
+  type("Please explain this");
+  act(() => field.setSelectionRange(0, 0));
+  paste(key);
+  expect(field.value).toBe(marker + "Please explain this");
+  await click("Undo");
+  expect(field.value).toBe(key + "Please explain this");
+  type(key + " Please explain this");
+  expect(onDraftChange).not.toHaveBeenCalledWith(expect.stringContaining(key));
+});
+
 it("keeps the text after an unfinished key block pasted in front of it", async () => {
   await render("main");
   type("\n\nMy notes stay here.");

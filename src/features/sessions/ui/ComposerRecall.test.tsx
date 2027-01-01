@@ -198,7 +198,10 @@ it.each(["chat", "mono"])("recalls a key sent on purpose as its marker in %s", a
   const field = await openChat(id, { blocks: [
     { id: "a", role: "user", text: "first" },
     { id: "b", role: "user", text: "use " + sent },
+    { id: "c", role: "user", text: "Bearer" + sent },
   ] });
+  await key(field, "ArrowUp");
+  expect(field.value).toBe("Bearer[key hidden ····Ab9d]");
   await key(field, "ArrowUp");
   expect(field.value).toBe("use [key hidden ····Ab9d]");
   await key(field, "ArrowUp");

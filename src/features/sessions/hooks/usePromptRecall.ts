@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type KeyboardEvent } from "react";
-import { hideKeys } from "../../../shared/lib/pastedKeys";
+import { hideGluedKeys } from "../../../shared/lib/pastedKeys";
 import { recallStep } from "../model/promptRecall";
 
 export function usePromptRecall(draft: string, getPrompts?: () => string[]) {
@@ -28,7 +28,7 @@ export function usePromptRecall(draft: string, getPrompts?: () => string[]) {
     const at = recallStep(prompts, entry?.at ?? null, older ? "older" : "newer");
     // The draft is saved to disk, so a key that was sent on purpose comes
     // back as its marker. Only the prompt shown is scanned.
-    if (at !== null) prompts[at] = hideKeys(prompts[at]).text;
+    if (at !== null) prompts[at] = hideGluedKeys(prompts[at]);
     if (at === null && !entry) return false;
     event.preventDefault();
     current.current = at === null ? null : { prompts, at };
