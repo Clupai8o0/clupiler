@@ -1655,11 +1655,50 @@ fn a_new_pod_that_can_not_be_read_at_the_stop_is_removed_once_it_shows() {
     }
     let pod = stage.fake.play().pods.pop().unwrap();
     want_stop(&stage);
-    stage.until(Phase::Stopped);
+    for _ in 0..3 {
+        stage.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Stopping);
     stage.fake.play().pods.push(pod);
-    stage.fake.pass(61);
-    stage.engine.step();
+    stage.until(Phase::Stopped);
     assert_eq!(stage.fake.play().running(), 0);
+}
+
+#[test]
+fn a_new_place_that_is_not_shown_yet_is_not_called_off() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    let places = std::mem::take(&mut stage.fake.play().queue);
+    want_stop(&stage);
+    for _ in 0..3 {
+        stage.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Stopping);
+    stage.fake.play().queue = places;
+    deliver(&stage);
+    stage.engine.step();
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.fake.play().running(), 0);
+}
+
+#[test]
+fn a_second_download_machine_gets_its_own_time_to_start() {
+    let mut stage = Stage::new(a_run(true));
+    stage.fake.play().status = serde_json::json!({"state": "downloading", "done": 5, "total": 10});
+    while stage.fake.play().pods.is_empty() {
+        stage.step();
+    }
+    stage.step();
+    // The Mac sleeps past the stop time.
+    stage.fake.pass(20 * 60);
+    assert_eq!(stage.fake.play().running(), 0);
+    stage.fake.play().status = serde_json::json!({"state": "starting"});
+    for _ in 0..4 {
+        stage.step();
+        stage.fake.pass(5);
+    }
+    assert_eq!(stage.run().phase, Phase::Downloading);
+    assert_eq!(stage.fake.play().running(), 1);
 }
 
 #[test]

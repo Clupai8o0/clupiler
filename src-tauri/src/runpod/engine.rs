@@ -121,7 +121,8 @@ pub struct Engine<W: World> {
     /// Readings come faster while someone looks at the page.
     pub watched: bool,
     metrics: Option<(Metrics, i64)>,
-    download: Option<(u64, i64)>,
+    /// The download machine, the most it had, and since when.
+    download: Option<(String, u64, i64)>,
     view: Option<(PodView, i64)>,
     /// When loose ends were last looked for.
     tidied: i64,
@@ -964,9 +965,9 @@ impl<W: World> Engine<W> {
                     .iter()
                     .any(|p| p.name == name && self.just_asked(p))
                 {
-                    // Maybe only not shown yet: removed once it is.
-                    self.watch_for(run, name, self.world.now() + UNANSWERED)?;
+                    // Maybe only not shown yet, so it is not off yet either.
                     self.world.delete_pod(id)?;
+                    return Ok(false);
                 }
                 self.mark_gone(run, name)?;
                 return Ok(true);
@@ -1032,15 +1033,16 @@ impl<W: World> Engine<W> {
                 Ok(()) => stop_at = Some(wanted),
                 // Stopped or busy just now: the next reading tells.
                 Err(ApiError::Conflict(_)) => {}
-                Err(error @ (ApiError::Busy { .. } | ApiError::Unauthorized(_))) => {
-                    return Err(error.into())
-                }
+                Err(error @ ApiError::Busy { .. }) => return Err(error.into()),
                 // A limit that can't be set on Runpod's side would not hold without this Mac.
-                Err(ApiError::Rejected { .. }) if view.stop_at.is_none_or(|at| at > wanted) => {
+                Err(ApiError::Rejected { .. } | ApiError::Unauthorized(_))
+                    if view.stop_at.is_none_or(|at| at > wanted) =>
+                {
                     return Err(Halt::Fail(
                         "Runpod refused the shut-off time, so the pod was turned off".into(),
                     ))
                 }
+                Err(error @ ApiError::Unauthorized(_)) => return Err(error.into()),
                 Err(error) => return Err(Halt::Later(error.to_string())),
             }
         }
@@ -1163,9 +1165,11 @@ impl<W: World> Engine<W> {
             }
             _ => {}
         }
-        let (best, since) = self.download.unwrap_or((0, run.since));
+        // A new machine, and the first look after a while away, start the clock again.
+        let last = self.download.take().filter(|(id, ..)| *id == view.id);
+        let (_, best, since) = last.unwrap_or((view.id.clone(), 0, now));
         if done > best {
-            self.download = Some((done, now));
+            self.download = Some((view.id.clone(), done, now));
         } else if now - since > STALL_TIMEOUT {
             return self.fail_with_log(
                 run,
@@ -1173,7 +1177,7 @@ impl<W: World> Engine<W> {
                 "The download made no progress for 15 minutes",
             );
         } else {
-            self.download = Some((best, since));
+            self.download = Some((view.id.clone(), best, since));
         }
         let total = status["total"].as_u64().unwrap_or(0);
         self.shared.note_live(&run.id, |run| {
@@ -1728,8 +1732,15 @@ impl<W: World> Engine<W> {
                 Ok(()) | Err(ApiError::NotFound | ApiError::Conflict(_)) => {}
                 Err(error) => return Err(error.into()),
             }
-            if run.queued_id.is_none() && now - asked < SETTLE {
-                return Ok(true);
+            if now - asked < SETTLE {
+                // Runpod may not know its own place yet, so only its word that it is over counts.
+                let over = match &run.queued_id {
+                    Some(id) => self.world.queued(id).is_ok_and(|p| p.status == "CANCELLED"),
+                    None => false,
+                };
+                if !over {
+                    return Ok(true);
+                }
             }
         }
         if run.queue_asked.is_some() {

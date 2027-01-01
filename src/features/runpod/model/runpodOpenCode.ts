@@ -1,5 +1,6 @@
 import type { OwnEndpoint } from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
 import { OpenCodeProviders } from "../../../integrations/harness/providers/opencode/opencodeProviders";
+import { modelsFor } from "../../sessions/model/models";
 import {
   dropModels,
   showNewModels,
@@ -36,7 +37,13 @@ const ADDED_KEY = "monocode.runpod.opencode";
 export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
   endpoint: runpodEndpoint,
   open: () => OpenCodeProviders.open(),
-  showNewModels,
+  showNewModels: async () => {
+    await showNewModels();
+    // A failed look leaves the old list without a word, while the GPU is being paid for.
+    if (!modelsFor("opencode").some((model) => model.provider?.id === ENDPOINT_ID)) {
+      throw new Error("OpenCode doesn't list the model yet. Clupiler tries again in a minute.");
+    }
+  },
   dropModels,
   added: {
     get: () => localStorage.getItem(ADDED_KEY),
@@ -97,11 +104,11 @@ async function sync(
         deps.added.set(`adding:${readyRun}`);
         // Every run has a new key, so this is saved even when the address is the same.
         await api.saveEndpoint(wantedEndpoint(info), info.key, before);
-        deps.added.set(readyRun);
       } finally {
         await api.close();
       }
       await deps.showNewModels();
+      deps.added.set(readyRun);
       return;
     }
     const api = await deps.open();

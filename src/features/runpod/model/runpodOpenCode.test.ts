@@ -48,6 +48,15 @@ describe("the rented model in OpenCode", () => {
     expect(f.deps.open).toHaveBeenCalledTimes(1);
   });
 
+  it("is tried again when the menu did not get it", async () => {
+    const f = fixture();
+    vi.mocked(f.deps.showNewModels).mockRejectedValueOnce(new Error("not listed"));
+    expect(await syncRunpodModel("run1", f.deps)).toEqual({ problem: "not listed" });
+    expect(f.added()).toBe("adding:run1");
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.added()).toBe("run1");
+  });
+
   it("gets the new key on a new run, though the address is the same", async () => {
     const f = fixture("run1", [wanted]);
     await syncRunpodModel("run2", f.deps);
