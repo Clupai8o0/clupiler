@@ -495,6 +495,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
           label: "Quick composer",
           keywords: "spotlight global shortcut hotkey floating prompt anywhere",
         },
+        {
+          id: "keep-awake",
+          section: "general" as const,
+          label: "Keep the Mac awake while agents work",
+          keywords: "sleep idle power saving prevent display",
+        },
       ]
     : []),
   {
