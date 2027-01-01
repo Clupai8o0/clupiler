@@ -372,8 +372,10 @@ export const SessionPane = memo(function SessionPane(input: SessionPaneProps) {
   const props = session === input.session ? input : { ...input, session };
   const viewed = useViewsChat(props.session.id);
   // A chat another window runs renders this same pane too, backed by that
-  // window: it shows what the owner sends and passes its buttons there.
-  if (viewed)
+  // window: it shows what the owner sends and passes its buttons there. One
+  // on another machine is run by that machine, and every window shows the
+  // host's copy: the window that has it open first holds no transcript of it.
+  if (viewed && !isRemoteProjectPath(props.session.cwd))
     return (
       <ViewedChat
         shell={props.session}

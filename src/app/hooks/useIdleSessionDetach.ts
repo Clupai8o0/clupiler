@@ -48,6 +48,11 @@ export function attachedSessionIds(
       visibleIds.add(session.id);
     }
   }
+  // A lead stays loaded while its run goes on. Let go, another window could
+  // open it as its own and take the run's working agents for lost ones.
+  for (const run of orchestrationRuns) {
+    if (["active", "paused"].includes(run.status)) visibleIds.add(run.leadId);
+  }
   // Internal workers stay attached to the lead, even while idle between
   // turns. They must not be discarded merely because they have no tab.
   for (const session of sessions) {

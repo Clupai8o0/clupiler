@@ -15812,6 +15812,7 @@ options?.monoBubble;
           respondHarnessQuestion(session.harness, id, requestId, reply),
         );
       },
+      elsewhere: runsInAnotherWindow,
       stop: async (id) => {
         const session = sessionsRef.current.find((entry) => entry.id === id);
         const stopped = onStop(id, true);
@@ -18660,6 +18661,14 @@ options?.monoBubble;
         flushSessionWrites(chatId),
         flushChatState().catch(() => undefined),
       ]);
+      // The list of running turns is written without this chat before it is
+      // let go. A window starting up just then would else find the chat free
+      // and still listed, and take its finished turn for one cut off.
+      if (sawInFlight.current && !isQuitSaving()) {
+        const refs = inFlightRefs(sessionsRef.current, tabsRef.current);
+        inFlightSyncKey.current = inFlightSnapshotKey(refs);
+        await replaceInFlightSessions(refs).catch(() => undefined);
+      }
     },
     // A chat whose tab is closed here while its agent still works is held
     // without being loaded: another window that shows it needs it loaded.

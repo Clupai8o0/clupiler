@@ -103,6 +103,8 @@ export type OrchestrationHost = {
     done: (outcome: ControlOutcome) => void,
   ): void;
   stop(id: string): Promise<void>;
+  /** Another window runs this lead: its run is that window's to restore. */
+  elsewhere?(id: string): boolean | Promise<boolean>;
   /** Redirect a worker mid-turn, without discarding what it has already done. */
   steer(id: string, text: string): Promise<void>;
   /** Answer on a worker's behalf; the lead, not the user, decides. */
@@ -561,6 +563,12 @@ export class Orchestrator {
     }
   }
   async hydrate(id: string) {
+    if (this.loaded.has(id) || this.run(id)) return;
+    // A run whose lead another window runs is going on there. Read here, its
+    // working agents would be taken for ones the app lost, and stopped. It is
+    // read when the lead is this window's.
+    const elsewhere = this.host?.elsewhere;
+    if (elsewhere && (await elsewhere(id))) return;
     if (this.loaded.has(id) || this.run(id)) return;
     this.loaded.add(id);
     try {

@@ -349,6 +349,13 @@ describe("orchestration worker detachment", () => {
     expect(attachedSessionIds(sessions, [], [run("finished")])).not.toContain("worker");
   });
 
+  it("keeps a lead loaded while its run goes on, though its tab is closed", () => {
+    const sessions = [chat("lead")];
+    expect(attachedSessionIds(sessions, [], [run("active")])).toContain("lead");
+    expect(attachedSessionIds(sessions, [], [run("paused")])).toContain("lead");
+    expect(attachedSessionIds(sessions, [], [run("finished")])).not.toContain("lead");
+  });
+
   it("retains finished workers until their lead closes, then persists and forgets them", async () => {
     const workspace = mountWorkspace();
     await advance();

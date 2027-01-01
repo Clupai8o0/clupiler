@@ -397,6 +397,30 @@ describe("local orchestration", () => {
     expect(reloaded.run("lead")!.dispatches![0].state).toBe("interrupted");
   });
 
+  it("leaves a run alone whose lead another window runs, and reads it once the lead is this window's", async () => {
+    const f = setup();
+    await f.start();
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("running"));
+    const worker = f.tasks()[0].sessionId;
+    const other = new Orchestrator(f.store);
+    let elsewhere = true;
+    const stop = vi.fn(async () => {});
+    other.bind({ ...f.host, stop, elsewhere: async () => elsewhere });
+    f.store.save.mockClear();
+    await other.hydrate("lead");
+    expect(other.run("lead")).toBeUndefined();
+    expect(stop).not.toHaveBeenCalled();
+    expect(f.store.save).not.toHaveBeenCalled();
+    expect(f.saved.get("lead")!.status).toBe("active");
+    expect(f.saved.get("lead")!.tasks[0].status).toBe("running");
+    // The other window is gone and this one took the lead over.
+    elsewhere = false;
+    await other.hydrate("lead");
+    expect(other.run("lead")!.status).toBe("paused");
+    expect(stop).toHaveBeenCalledWith(worker);
+  });
+
   it("stops and forgets a deleted lead without persisting it again", async () => {
     const f = setup();
     await f.start();
