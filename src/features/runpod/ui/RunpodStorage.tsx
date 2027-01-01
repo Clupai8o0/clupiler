@@ -12,7 +12,7 @@ export function Disclosure({ title, initial = false, children }: {
   const [open, setOpen] = useState(initial);
   return (
     <section className="runpod-disclosure">
-      <button className="runpod-link" aria-expanded={open} onClick={() => setOpen(!open)}>{title}</button>
+      <button type="button" className="runpod-link" aria-expanded={open} onClick={() => setOpen(!open)}>{title}</button>
       {open && <div className="space-y-3 pt-2 pb-4">{children}</div>}
     </section>
   );

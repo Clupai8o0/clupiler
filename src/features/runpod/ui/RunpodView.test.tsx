@@ -14,6 +14,7 @@ vi.mock("../model/runpodApi", () => ({
   runpodStart: vi.fn(), runpodStop: vi.fn(), runpodQuote: vi.fn(), runpodDropQuote: vi.fn(),
   runpodSaveSetup: vi.fn(), runpodRemoveSetup: vi.fn(), runpodQueue: vi.fn(), runpodRetryGpu: vi.fn(),
   runpodExtend: vi.fn(), runpodDeleteVolume: vi.fn(), runpodBill: vi.fn(),
+  runpodGpus: vi.fn(), runpodModel: vi.fn(),
 }));
 vi.mock("../model/runpodStore", () => ({
   runpodView: vi.fn(), startRunpod: vi.fn(), refreshRunpod: vi.fn(), subscribeRunpod: vi.fn(),
@@ -34,7 +35,19 @@ vi.mock("../../onboarding/ui/useSetupAgents", () => ({
     ],
   }),
 }));
-vi.mock("../../sessions/model/session", () => ({ harnessTitle: () => "Codex" }));
+vi.mock("../../sessions/model/models", () => ({
+  defaultSessionChoice: () => ({ harness: "claude", model: "opus" }),
+  preferredModelId: (harness: string) => `${harness}-best`,
+}));
+vi.mock("../../sessions/ui/ModelPicker", () => ({
+  ModelPicker: ({ harness, model, allowedHarnesses, onChange }: {
+    harness: string; model: string; allowedHarnesses?: string[]; onChange: (harness: string, model: string) => void;
+  }) => (
+    <button onClick={() => onChange("codex", "codex-other")}>
+      {`Picker ${harness} ${model} of ${allowedHarnesses?.join()}`}
+    </button>
+  ),
+}));
 vi.mock("../../../app/shell/UsageProviderChip", () => ({
   USAGE_CHIP_CLASSES: { footer: "footer", inset: "inset", composer: "composer" },
 }));
@@ -65,6 +78,11 @@ const idle: api.RunpodSnapshot = {
   unknown: [], selfStopProven: false, problem: null, localUrl: null, now: 3000,
 };
 
+const offer = (id: string, memoryGb: number, priceHour: number, dataCenters = ["US"]): api.RunpodGpuOffer => ({
+  id, name: id.replace("NVIDIA ", ""), memoryGb, priceHour, maxCount: 8, stock: "high",
+  dataCenters: dataCenters.map((place) => ({ id: place, stock: "high" })),
+});
+
 let root: Root;
 let container: HTMLDivElement;
 let publish: () => void;
@@ -76,6 +94,10 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  vi.mocked(api.runpodGpus).mockResolvedValue([
+    offer("NVIDIA RTX PRO 6000", 96, 2.69), offer("NVIDIA H200", 141, 5.29), offer("NVIDIA H100 NVL", 94, 3.19, []),
+  ]);
+  vi.mocked(api.runpodModel).mockResolvedValue({ repo: "", revision: "new", bytes: 100e9, files: 1, license: null });
   vi.mocked(subscribeRunpod).mockImplementation((listener) => {
     publish = listener;
     return () => {};
@@ -120,11 +142,20 @@ async function click(label: string) {
   await act(async () => button(label).click());
 }
 
+function gpu(id: string, count: number) {
+  return container.querySelector<HTMLButtonElement>(`[data-runpod-gpu="${id}"][data-runpod-count="${count}"]`)!;
+}
+
+async function submitForm() {
+  await act(async () => container.querySelector("[data-runpod-form]")!
+    .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+}
+
 function input(selector: string, value: string) {
-  const el = container.querySelector<HTMLInputElement | HTMLSelectElement>(selector)!;
+  const el = container.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(selector)!;
   const select = el instanceof HTMLSelectElement;
   act(() => {
-    const prototype = select ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const prototype = Object.getPrototypeOf(el);
     Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(el, value);
     el.dispatchEvent(new Event(select ? "change" : "input", { bubbles: true }));
   });
@@ -144,35 +175,159 @@ it("shows only the first key form and client note, and prints a refusal below th
   expect(container.textContent).toContain("Check this key.");
 });
 
-it("offers Auto and only signed in agents, including from a client project", async () => {
+it("sends the need, the storage choice and the chosen agent and model to the setup chat", async () => {
   render({}, page(true, true));
-  expect(container.textContent).toContain("Set up with an agent");
-  expect(Array.from(container.querySelectorAll('[aria-label="Setup agent"] option'))
-    .map((option) => option.textContent)).toEqual(["Auto (by usage left)", "Codex"]);
   await click("Start setup chat");
   expect(requestRunpodChat).toHaveBeenCalledWith({});
-  input('[aria-label="Setup agent"]', "codex");
+  input('[name="need"]', "  Sort my notes  ");
+  await click("Temporary run");
+  // The usual agent is signed out, so the picker starts on one that works.
+  await click("Choose agent and model");
+  await click("Picker codex codex-best of codex");
   await click("Start setup chat");
-  expect(requestRunpodChat).toHaveBeenLastCalledWith({ harness: "codex" });
+  expect(requestRunpodChat).toHaveBeenLastCalledWith({
+    harness: "codex", model: "codex-other", modelSettings: {}, need: "Sort my notes", temporary: true,
+  });
+  await click("Temporary run");
+  await click("Auto (by usage left)");
+  await click("Start setup chat");
+  expect(requestRunpodChat).toHaveBeenLastCalledWith({ need: "Sort my notes" });
   input("[data-runpod-setup] select", "1");
   await click("See cost");
   expect(api.runpodQuote).toHaveBeenCalledWith(setup, 1);
 });
 
-it("saves inline limits in minutes and removes a setup only after confirmation", async () => {
+it("changes limits, GPU and storage of a saved setup without starting anything", async () => {
   render();
-  await click("More options for My model");
-  await click("Edit limits");
+  await click("Change");
+  expect(api.runpodModel).toHaveBeenCalledWith("owner/model", "abc");
+  expect(vi.mocked(api.runpodGpus).mock.calls.map(([count]) => count)).toEqual([1, 2, 4, 8]);
   input('[name="hours"]', "1.5");
   input('[name="quiet"]', "10");
   input('[name="limit"]', "9.50");
-  await click("Save limits");
-  expect(api.runpodSaveSetup).toHaveBeenCalledWith({ ...setup, maxMinutes: 90, quietMinutes: 10, limitUsd: 9.5 });
+  await click("Save changes");
+  expect(api.runpodSaveSetup).toHaveBeenCalledWith({
+    ...setup, temporary: false, maxMinutes: 90, quietMinutes: 10, limitUsd: 9.5,
+    gpus: [
+      expect.objectContaining({ id: "NVIDIA RTX PRO 6000", count: 2 }),
+      expect.objectContaining({ id: "NVIDIA H200", count: 2 }),
+    ],
+  });
+  await click("Change");
+  // Few places have it, so storage can't sit next to it.
+  expect(gpu("NVIDIA H100 NVL", 2).disabled).toBe(true);
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-runpod-form] [data-runpod-keep="temporary"]')!.click());
+  await act(async () => gpu("NVIDIA H100 NVL", 2).click());
+  expect(container.querySelector("[data-runpod-form]")!.textContent).toContain("$6.38 an hour, $19.14 for 3 h");
+  expect(container.textContent).toContain("Your limit turns it off after about 2 h 21 min.");
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-runpod-form] [data-runpod-quote]")!.click());
+  expect(api.runpodQuote).toHaveBeenCalledWith(expect.objectContaining({
+    temporary: true,
+    gpus: expect.arrayContaining([expect.objectContaining({ id: "NVIDIA H100 NVL", count: 2 })]),
+  }), 0);
+});
+
+it("sets up another model by hand, without the first model's version and flags", async () => {
+  render();
+  await click("Set it up yourself");
+  await submitForm();
+  expect(api.runpodQuote).not.toHaveBeenCalled();
+  input('[name="model"]', "https://huggingface.co/other/small");
+  await act(async () => container.querySelector('[name="model"]')!
+    .dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(api.runpodModel).toHaveBeenLastCalledWith("other/small", "");
+  await submitForm();
+  expect(container.textContent).toContain("Pick a GPU first.");
+  await act(async () => gpu("NVIDIA H200", 1).click());
+  await click("Save setup");
+  expect(api.runpodSaveSetup).toHaveBeenCalledWith(expect.objectContaining({
+    id: "", name: "small", model: "other/small", revision: "new", args: [], temporary: true, volumeGb: 130,
+  }));
+});
+
+it("shows the flags only one GPU gets, keeps them as written and doesn't send the form on More settings", async () => {
+  render();
+  input("[data-runpod-setup] select", "1");
+  await click("Change");
+  await click("More settings");
+  expect(api.runpodQuote).not.toHaveBeenCalled();
+  input('[name="gpu-flags"]', "--tensor-parallel-size 1\n--pipeline-parallel-size 2");
+  input('[name="flags"]', '--speculative-config={"method": "mtp"}');
+  // Looking at another GPU doesn't lose what was typed.
+  await act(async () => gpu("NVIDIA RTX PRO 6000", 2).click());
+  expect(container.querySelector<HTMLTextAreaElement>('[name="gpu-flags"]')!.value).not.toContain("pipeline");
+  await act(async () => gpu("NVIDIA H200", 2).click());
+  await click("Save changes");
+  expect(vi.mocked(api.runpodSaveSetup).mock.calls[0][0].gpus[0]).toEqual({
+    id: "NVIDIA H200", count: 2, args: ["--tensor-parallel-size", "1", "--pipeline-parallel-size", "2"],
+  });
+  expect(vi.mocked(api.runpodSaveSetup).mock.calls[0][0].args).toEqual(['--speculative-config={"method": "mtp"}']);
+  // The saved setup has that GPU first now.
+  await click("See cost");
+  expect(api.runpodQuote).toHaveBeenLastCalledWith(setup, 0);
+  await click("Change");
+  await click("More settings");
+  input('[name="storage"]', "10");
+  await click("Save changes");
+  expect(container.textContent).toContain("GB of storage.");
+  input('[name="storage"]', "");
+  input('[name="flags"]', "--tensor-parallel-size 2");
+  await click("Save changes");
+  expect(container.textContent).toContain("Write it in the box for that GPU.");
+  expect(api.runpodSaveSetup).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't save a new model before its version is known", async () => {
+  vi.mocked(api.runpodModel).mockRejectedValueOnce(new Error("Hugging Face is down"));
+  render();
+  await click("Set it up yourself");
+  input('[name="model"]', "other/small");
+  await act(async () => container.querySelector('[name="model"]')!
+    .dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  await act(async () => gpu("NVIDIA H200", 1).click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-runpod-form] [data-runpod-keep="storage"]')!.click());
+  await click("More settings");
+  input('[name="storage"]', "200");
+  await click("Save setup");
+  expect(api.runpodSaveSetup).not.toHaveBeenCalled();
+});
+
+it("doesn't shrink saved storage while the size is unknown, and ignores the storage box on a temporary run", async () => {
+  vi.mocked(api.runpodModel).mockRejectedValueOnce(new Error("Hugging Face is down"));
+  render();
+  await click("Change");
+  await click("More settings");
+  input('[name="storage"]', "10");
+  await click("Save changes");
+  expect(api.runpodSaveSetup).not.toHaveBeenCalled();
+  input('[name="storage"]', "5000");
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-runpod-form] [data-runpod-keep="temporary"]')!.click());
+  await submitForm();
+  expect(api.runpodQuote).toHaveBeenCalledWith(expect.objectContaining({ temporary: true, volumeGb: setup.volumeGb }), 0);
+});
+
+it("removes a setup only after confirmation", async () => {
+  render();
   await click("More options for My model");
   await click("Remove");
   expect(api.runpodRemoveSetup).not.toHaveBeenCalled();
   await click("Remove setup");
   expect(api.runpodRemoveSetup).toHaveBeenCalledWith(setup.id);
+});
+
+it("shows a temporary card without storage costs and lets it be changed", async () => {
+  render({ quote: { ...quote, setup: { ...setup, temporary: true }, dataCenter: "", storageMonth: 0, downloadHour: 0 } });
+  const text = container.querySelector("[data-runpod-card]")!.textContent;
+  expect(text).toContain("Nothing kept, nothing to pay afterwards");
+  expect(text).toContain("On the GPU itself, inside the price above");
+  expect(text).toContain("Wherever Runpod has the GPU");
+  expect(text).not.toContain("a month");
+  await click("Change");
+  expect(container.querySelector("[data-runpod-form]")).not.toBeNull();
+  // Saving here would leave the old card, with the old terms, ready to start.
+  expect(container.querySelector("[data-runpod-form]")!.textContent).not.toContain("Save");
+  await click("Cancel");
+  expect(container.querySelector("[data-runpod-card]")).not.toBeNull();
 });
 
 it("shows the full cost, supersedes the last run and starts only once on a double click", async () => {
@@ -283,11 +438,25 @@ it.each([
   ["waitingGpu", "Waiting for a GPU"], ["queued", "In Runpod's queue"], ["starting", "Starting"],
   ["loading", "Loading the model"], ["ready", "Ready"], ["stopping", "Turning off"],
 ] as const)("shows the %s stage instead of a proposal", (phase, line) => {
-  render({ quote, run: { ...run, phase, progress: 0.5 } });
+  render({ quote, run: { ...run, phase, progress: phase === "downloading" ? 0.5 : null } });
   expect(container.querySelector("[data-runpod-card]")).toBeNull();
   expect(container.querySelectorAll("[aria-live]")).toHaveLength(1);
   expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe(line);
   expect(container.querySelector("[data-runpod-stop]")).toBeTruthy();
+});
+
+it("shows the download of a temporary run on the GPU itself", () => {
+  const temporary = { ...run, phase: "loading" as const, quote: { ...quote, setup: { ...setup, temporary: true } } };
+  render({ run: { ...temporary, progress: 0.34 } });
+  expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("Downloading the model 34%");
+  expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("Downloading");
+  update({ run: { ...temporary, progress: null } });
+  expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("Loading");
+});
+
+it("offers to save a changed setup over the saved one", () => {
+  render({ quote: { ...quote, setup: { ...setup, maxMinutes: 60 } } });
+  expect(button("Save changes")).toBeTruthy();
 });
 
 it("shows live readings and connection problems in plain words", () => {

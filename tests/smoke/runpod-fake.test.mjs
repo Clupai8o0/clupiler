@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const fake = fileURLToPath(new URL("./runpod-fake.mjs", import.meta.url));
+const controlScript = fileURLToPath(new URL("./runpod-control.mjs", import.meta.url));
 const ssh = fileURLToPath(new URL("./runpod-fake-ssh.mjs", import.meta.url));
 const key = "rpa_smoke_key";
 const modelKey = "local-model-secret";
@@ -165,6 +166,11 @@ async function fixture(t, detached = false) {
     ...extra,
   });
   const cpu = (extra = {}) => pod({ gpu: undefined, cpu: { id: "cpu5c", vcpuCount: 4 }, ...extra });
+  const temporary = (extra = {}) => pod({
+    gpu: { id: "NVIDIA H100 NVL", count: 2 }, dataCenterIds: undefined, disk: 207,
+    env: { ...pod().env, CL_FETCH: "1", CL_MODEL: model, CL_REVISION: "457210de3a9d27d8142407cd0dac7b6ed6ad9325" },
+    ...extra,
+  });
   const exec = async (id, word = "clupiler-status") => call(`/pods/${id}/exec`, "POST", { command: ["bash", "/clupiler/ask.sh", word], timeoutSeconds: 10 });
   const running = (id) => eventually(() => call(`/pods/${id}`), (value) => value.status === "RUNNING");
   const volume = () => call("/network-volumes", "POST", { name: "keep-model", size: 250, dataCenter: "EUR-FAKE-1" });
@@ -178,7 +184,7 @@ async function fixture(t, detached = false) {
     await call(`/pods/${download.id}`, "DELETE");
     return storage;
   };
-  return { port, logfile, directory, call, control, pod, cpu, exec, running, volume, mounts, prepared };
+  return { port, logfile, directory, call, control, pod, cpu, temporary, exec, running, volume, mounts, prepared };
 }
 
 test("all Runpod routes require the key; the log stores only an auth boolean", async (t) => {
@@ -204,11 +210,29 @@ test("all Runpod routes require the key; the log stores only an auth boolean", a
 test("catalogs expose the exact Rust fields, stock, prices and supported locations", async (t) => {
   const f = await fixture(t);
   const offers = (await f.call("/catalog/gpus?include=AVAILABILITY&count=2&cloud=SECURE")).gpus;
-  assert.deepEqual(offers.map((gpu) => [gpu.memory, gpu.price.secure]), [[96, 1.8], [141, 3.4]]);
+  assert.deepEqual(offers.map((gpu) => [gpu.id, gpu.manufacturer, gpu.memory, gpu.price.secure, gpu.availability]), [
+    [gpuId, "NVIDIA", 96, 1.8, "HIGH"],
+    ["NVIDIA H200", "NVIDIA", 141, 3.4, "HIGH"],
+    ["NVIDIA H100 NVL", "NVIDIA", 94, 3.19, "LOW"],
+    ["AMD Instinct MI350 OAM", "AMD", 294, 5.49, "LOW"],
+    ["NVIDIA B300 SXM6 AC", "NVIDIA", 288, 9.29, "LOW"],
+  ]);
   const places = (await f.call("/catalog/datacenters")).dataCenters;
   assert.deepEqual(places.map((dc) => [dc.id, dc.networkVolumeTypes.length > 0, dc.gpuAvailability.length, dc.cpuAvailability.length]), [
-    ["EUR-FAKE-1", true, 2, 1], ["US-FAKE-2", false, 1, 0],
+    ["EUR-FAKE-1", true, 2, 1], ["US-FAKE-2", false, 3, 0],
   ]);
+  for (const gpu of offers) {
+    assert.deepEqual(Object.keys(gpu).sort(), Object.keys(offers[0]).sort());
+    assert.deepEqual(gpu.maxCount, { secure: 8, community: 0 });
+    for (const dc of gpu.dataCenters) {
+      const place = places.find((item) => item.id === dc.id);
+      assert.equal(dc.availability, gpu.availability);
+      assert.equal(place.gpuAvailability.find((item) => item.id === gpu.id).availability, gpu.availability);
+      if (gpu.id === "NVIDIA H100 NVL") {
+        assert.deepEqual(place.networkVolumeTypes, []);
+      }
+    }
+  }
   assert.equal((await f.call("/catalog/cpus")).cpus[0].price.securePerVcpu, 0.03);
   assert.ok((await f.call("/account/limits")).spendRate.limit > 0);
   await f.control({ gpuStock: "none", priceFactor: 2 });
@@ -247,6 +271,7 @@ test("creation validates compute, queue safety, timestamps, env and placement", 
     [f.pod({ gpu: { id: gpuId, count: 0 } }), 400],
     [f.cpu({ cpu: { id: "missing", vcpuCount: 4 } }), 400],
     [f.pod({ dataCenterIds: ["US-FAKE-2"] }), 400],
+    [f.temporary({ dataCenterIds: ["EUR-FAKE-1"] }), 400],
     [f.cpu({ dataCenterIds: ["US-FAKE-2"] }), 400],
     [f.pod({ mounts: f.mounts("missing") }), 400],
   ];
@@ -318,6 +343,96 @@ test("CPU download progress belongs to its volume and survives CPU and GPU repla
   const gpu = await f.call("/pods", "POST", f.pod({ mounts: f.mounts(other.id) }));
   await f.running(gpu.id);
   assert.equal(JSON.parse((await f.exec(gpu.id)).stdout).state, "failed");
+});
+
+test("a temporary GPU downloads to its disk, then loads before vLLM serves the model", async (t) => {
+  const f = await fixture(t);
+  // Give each phase 10 seconds to be observed, then shorten it to 200 ms of real time.
+  await f.control({ stepMs: 100, bootMs: 1000, downloadMs: 100000, loadMs: 100000 });
+  const gpu = await f.call("/pods", "POST", f.temporary());
+  matchesRequired("Pod", gpu);
+  assert.equal(gpu.dataCenterId, "US-FAKE-2");
+  assert.deepEqual(gpu.mounts, {});
+  assert.equal(gpu.cost, 6.38);
+  const started = Date.parse((await f.running(gpu.id)).startedAt);
+  const status = async () => JSON.parse((await f.exec(gpu.id)).stdout);
+  const progress = await status();
+  assert.equal(progress.state, "downloading");
+  assert.equal(progress.total, 166900000000);
+  assert.ok(progress.done >= 0 && progress.done < progress.total);
+  assert.equal(progress.selfStop, true);
+  assert.equal((await http(f.port + 1, "/health")).status, 503);
+  await eventually(status, (value) => value.done > progress.done);
+  await f.control({ downloadMs: 2000 });
+  assert.deepEqual(await eventually(status, (value) => value.state === "loading"), { state: "loading" });
+  assert.ok(Date.now() - started >= 200);
+  assert.equal((await http(f.port + 1, "/health")).status, 503);
+  await f.control({ loadMs: 2000 });
+  await eventually(() => http(f.port + 1, "/health"), (value) => value.status === 200);
+  assert.ok(Date.now() - started >= 400);
+  assert.equal((await http(f.port + 1, "/v1/models", { token: modelKey })).data.data[0].id, "smoke-model");
+  await f.call(`/pods/${gpu.id}`, "DELETE");
+  const state = await f.control();
+  assert.equal(state.podsMade, 1);
+  assert.deepEqual(state.violations, []);
+  assert.deepEqual(state.volumes, []);
+});
+
+test("temporary fetch and load failures keep vLLM unavailable, including for an unlisted location", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 0, loadMs: 0, failFetch: true });
+  const gpu = await f.call("/pods", "POST", f.temporary({ gpu: { id: "NVIDIA B300 SXM6 AC", count: 1 } }));
+  assert.equal(gpu.dataCenterId, "US-FAKE-9");
+  await f.running(gpu.id);
+  assert.deepEqual(JSON.parse((await f.exec(gpu.id)).stdout), { state: "failed", reason: "No space left on device" });
+  assert.equal((await http(f.port + 1, "/health")).status, 503);
+  await f.control({ failFetch: false, failLoad: true });
+  assert.deepEqual(JSON.parse((await f.exec(gpu.id)).stdout), { state: "failed" });
+  assert.equal((await http(f.port + 1, "/health")).status, 503);
+  await f.control({ failLoad: false });
+  assert.equal((await http(f.port + 1, "/health")).status, 200);
+  await f.call(`/pods/${gpu.id}`, "DELETE");
+  const bare = await f.call("/pods", "POST", f.pod({ dataCenterIds: undefined, disk: 207 }));
+  await f.running(bare.id);
+  assert.deepEqual(JSON.parse((await f.exec(bare.id)).stdout), { state: "failed", reason: "The model is not on the storage" });
+  assert.equal((await http(f.port + 1, "/health")).status, 503);
+});
+
+test("a temporary GPU needs enough disk and must not mount a network volume", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 10000 });
+  const small = await f.call("/pods", "POST", f.temporary({ disk: 206 }));
+  await f.running(small.id);
+  await f.call(`/pods/${small.id}`, "PATCH", { stopAt: null });
+  assert.equal(JSON.parse((await f.exec(small.id)).stdout).selfStop, false);
+  const storage = await f.volume();
+  const mounted = await f.call("/pods", "POST", f.temporary({ gpu: { id: gpuId }, mounts: f.mounts(storage.id) }));
+  assert.deepEqual((await f.control()).violations.map((v) => [v.podId, v.kind]), [
+    [small.id, "temporary-disk-too-small"], [mounted.id, "temporary-network-mount"],
+  ]);
+});
+
+test("the GPU check verifies the running pod's card type and count", async (t) => {
+  const f = await fixture(t);
+  const check = (id, count) => command(controlScript, [String(f.port), "gpu", id, String(count)]);
+  await f.control({ bootMs: 0 });
+  const gpu = await f.call("/pods", "POST", f.temporary());
+  await f.running(gpu.id);
+  assert.equal((await check("NVIDIA H100 NVL", 2)).code, 0);
+  assert.equal((await check("NVIDIA H100 NVL", 1)).code, 1);
+  assert.equal((await check("NVIDIA H200", 2)).code, 1);
+  await f.call(`/pods/${gpu.id}`, "DELETE");
+  assert.equal((await check("NVIDIA H200", 1)).code, 1);
+});
+
+test("no-volumes rejects both kept and deleted network volumes", async (t) => {
+  const f = await fixture(t);
+  const check = () => command(controlScript, [String(f.port), "no-volumes"]);
+  assert.equal((await check()).code, 0);
+  const storage = await f.volume();
+  assert.equal((await check()).code, 1);
+  await f.call(`/network-volumes/${storage.id}`, "DELETE");
+  assert.equal((await check()).code, 1);
 });
 
 test("deleting an unfinished downloader never marks storage complete", async (t) => {
@@ -520,7 +635,7 @@ test("pod and volume lists paginate and invalid control changes apply nothing", 
     assert.equal(second.pagination.hasNextPage, false);
     assert.equal((await http(f.port, `/v2${path}?cursor=garbage`, { token: key })).status, 400);
   }
-  for (const body of [{ stepMs: 0 }, { bootMs: -1 }, { priceFactor: -1 }, { idle: "yes" }, { gpuStock: "low" }, { reset: "yes" }, { kill: "all" }]) {
+  for (const body of [{ stepMs: 0 }, { bootMs: -1 }, { priceFactor: -1 }, { idle: "yes" }, { failFetch: 1 }, { gpuStock: "low" }, { reset: "yes" }, { kill: "all" }]) {
     const response = await http(f.port, "/control", { method: "POST", body: { gpuStock: "none", ...body } });
     assert.equal(response.status, 400);
     assert.equal((await f.control()).gpuStock, "high");

@@ -405,6 +405,8 @@ it("groups Classic actions into one icon row until Comfortable is selected", asy
     })));
     const actions = [...container.querySelectorAll<HTMLButtonElement>("[data-rail-tip]")];
     const [inbox, , , learn, play] = actions;
+    // Six icons are wider than the narrowest rail, so they have to be able to shrink.
+    expect(actions.some((item) => item.className.includes("shrink-0"))).toBe(false);
     expect(actions.map((item) => item.getAttribute("aria-label"))).toEqual([
       "Inbox, new items", "Notes", "Automations", "Learn", "Play",
     ]);

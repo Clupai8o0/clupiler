@@ -16,7 +16,7 @@ type Props = {
 export function RailIconRow({ items }: { items: Props[] }) {
   const { handlers, tooltip } = useRailTooltip("bottom");
   return (
-    <div className="flex gap-1" {...handlers}>
+    <div className="flex gap-0.5" {...handlers}>
       {items.map((item) => (
         <RailAction key={item.label} {...item} iconOnly />
       ))}
@@ -74,7 +74,7 @@ export function RailAction({
       data-rail-tip-detail={iconOnly ? shortcut : undefined}
       className={`relative rounded-md ${
         iconOnly
-          ? "grid size-7 shrink-0 place-items-center"
+          ? "grid h-7 w-7 min-w-5 place-items-center"
           : "flex w-full items-center gap-2 px-2 h-8 text-left"
       } ${
         active

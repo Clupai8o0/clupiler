@@ -70,6 +70,30 @@
   background: color-mix(in srgb, var(--color-content) 3.5%, transparent);
 }
 
+.runpod-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.runpod-view legend { margin-bottom: 6px; font-weight: 600; }
+
+.runpod-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.runpod-view .runpod-options button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 72px 148px;
+  gap: 2px 12px;
+  text-align: left;
+  background-color: color-mix(in srgb, var(--color-content) 5%, transparent);
+}
+
+.runpod-view .runpod-options button[aria-pressed="true"] { background-color: var(--color-content); }
+
 .runpod-prices {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -113,7 +137,7 @@
   color: var(--runpod-muted);
 }
 
-.runpod-view :is(button, input, select) {
+.runpod-view :is(button, input, select, textarea) {
   min-height: 34px;
   max-width: 100%;
   padding: 6px 12px;
@@ -125,14 +149,17 @@
   background-color: var(--color-selection-strong);
 }
 
-.runpod-view input {
+.runpod-view :is(input, textarea) {
   display: block;
   width: 100%;
   min-width: 0;
   user-select: text;
 }
 
-.runpod-view label:not(.runpod-amount) input { margin-top: 4px; }
+.runpod-view textarea { resize: vertical; }
+.runpod-view textarea::placeholder { color: color-mix(in srgb, var(--color-content) 45%, transparent); }
+.runpod-view textarea[name="flags"] { font-family: var(--font-mono); font-size: 12px; }
+.runpod-view label:not(.runpod-amount) :is(input, textarea) { margin-top: 4px; }
 .runpod-select { position: relative; min-width: 0; }
 .runpod-select select { appearance: none; padding-right: 32px; }
 .runpod-select::after {
@@ -177,7 +204,7 @@
   font-weight: 600;
 }
 
-.runpod-view :is(button, input, select, summary):focus-visible, .runpod-chip:focus-visible {
+.runpod-view :is(button, input, select, textarea, summary):focus-visible, .runpod-chip:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -206,6 +233,7 @@
 }
 
 @container runpod (width < 480px) {
+  .runpod-view .runpod-options button { grid-template-columns: minmax(0, 1fr) auto; }
   .runpod-card { padding: 16px; gap: 16px; }
   .runpod-card .runpod-title { font-size: 22px; }
   .runpod-prices { gap: 8px 12px; }

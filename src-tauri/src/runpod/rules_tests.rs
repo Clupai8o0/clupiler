@@ -26,6 +26,7 @@ fn setup() -> Setup {
         args: Vec::new(),
         gpus: vec![gpu_choice("gpu-1", 2)],
         volume_gb: 250,
+        temporary: false,
         max_minutes: 120,
         quiet_minutes: 15,
         limit_usd: 10.0,
@@ -160,6 +161,23 @@ fn metrics(running: f64, waiting: f64, generated: f64, prompted: f64) -> Metrics
         cache: None,
         known: true,
     }
+}
+
+#[test]
+fn old_saved_setups_and_runs_still_use_storage() {
+    let run = run_with_phase(Phase::Storage);
+    let mut saved = serde_json::json!({"setups": [run.quote.setup], "run": run});
+    for setup in ["/setups/0", "/run/quote/setup"] {
+        saved
+            .pointer_mut(setup)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("temporary");
+    }
+    let store: crate::runpod::store::Store = serde_json::from_value(saved).unwrap();
+    assert!(!store.setups[0].temporary);
+    assert!(!store.run.unwrap().quote.setup.temporary);
 }
 
 #[test]
@@ -1300,6 +1318,33 @@ fn start_only_goes_on_at_the_prices_on_the_card() {
 }
 
 #[test]
+fn temporary_runs_only_check_gpu_and_disk_prices() {
+    let mut quote = run_with_phase(Phase::Storage).quote;
+    quote.setup.temporary = true;
+    quote.data_center.clear();
+    quote.download_hour = 0.0;
+    quote.storage_month = 0.0;
+    let mut now = Prices {
+        gpu_hour: Some(quote.gpu_hour),
+        disk_hour: quote.disk_hour,
+        download: None,
+        volume_gb_month: 9.0,
+    };
+    assert_eq!(still_the_price(&quote, &now), Ok(()));
+    now.download = Some(("cpu".into(), 2.0));
+    assert_eq!(still_the_price(&quote, &now), Ok(()));
+    now.disk_hour += 0.1;
+    assert!(still_the_price(&quote, &now)
+        .unwrap_err()
+        .starts_with("The disk"));
+    now.disk_hour = quote.disk_hour;
+    now.gpu_hour = Some(quote.gpu_hour + 0.1);
+    assert!(still_the_price(&quote, &now)
+        .unwrap_err()
+        .starts_with("The GPU"));
+}
+
+#[test]
 fn dearer_ignores_rounding_and_refuses_nonsense() {
     assert!(!dearer(3.5, 3.504));
     assert!(dearer(3.5, 3.51));
@@ -1321,4 +1366,29 @@ fn off_why_names_the_end_that_comes_first() {
     assert_eq!(off_why(500, 500, Some(900)), StopReason::Time);
     assert_eq!(off_why(400, 500, Some(400)), StopReason::Limit);
     assert_eq!(off_why(500, 500, None), StopReason::Time);
+}
+
+#[test]
+fn shared_and_gpu_settings_must_work_together() {
+    let mut setup = Setup {
+        args: strings(&["--dtype", "auto"]),
+        gpus: vec![GpuChoice {
+            id: "A".into(),
+            count: 2,
+            args: strings(&["--tensor-parallel-size", "2"]),
+        }],
+        ..setup()
+    };
+    assert_eq!(check_choice(&setup, 0).unwrap().id, "A");
+    assert!(check_choices(&setup).is_ok());
+    assert!(check_choices(&crate::runpod::first_setup()).is_ok());
+    setup.gpus.push(gpu_choice("B", 4));
+    assert!(check_choices(&setup).unwrap_err().starts_with("For 4x B:"));
+    assert!(check_choice(&setup, 1).is_err());
+    setup.gpus[0].args = vec![];
+    assert!(check_choice(&setup, 0).is_err());
+    setup.gpus[0].args = strings(&["--tensor-parallel-size", "2", "--dtype=bfloat16"]);
+    assert!(check_choice(&setup, 0)
+        .unwrap_err()
+        .contains("more than once"));
 }

@@ -30,8 +30,11 @@ pub struct Setup {
     #[serde(default)]
     pub args: Vec<String>,
     pub gpus: Vec<GpuChoice>,
-    /// GB of network volume for the model.
+    /// GB of network volume for the model. 0 in a proposal: the quote picks a size that fits.
     pub volume_gb: u32,
+    /// Nothing is kept: the GPU pod downloads the model to its own disk, which goes away with it.
+    #[serde(default)]
+    pub temporary: bool,
     /// Longest time on, in minutes.
     pub max_minutes: u32,
     /// Turn off after this many minutes without use.
@@ -126,6 +129,7 @@ pub struct Quote {
     pub gpu_name: String,
     pub gpu_memory_gb: u32,
     pub stock: Stock,
+    /// Empty for a temporary run: nothing ties it to a place, so Runpod picks one.
     pub data_center: String,
     pub model_bytes: u64,
     /// Our volume that already holds this model, when there is one.

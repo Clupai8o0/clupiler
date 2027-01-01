@@ -16,13 +16,31 @@ pub const REMOTE_PORT: u16 = 8000;
 
 const DOWNLOAD: &str = concat!(
     include_str!("pod/common.sh"),
+    include_str!("pod/fetch.sh"),
     include_str!("pod/download.sh")
 );
-const SERVE: &str = concat!(include_str!("pod/common.sh"), include_str!("pod/serve.sh"));
+const SERVE: &str = concat!(
+    include_str!("pod/common.sh"),
+    include_str!("pod/fetch.sh"),
+    include_str!("pod/serve.sh")
+);
 
 pub const ASK_STATUS: &[&str] = &["bash", "/clupiler/ask.sh", "clupiler-status"];
 pub const ASK_HOST_KEY: &[&str] = &["bash", "/clupiler/ask.sh", "clupiler-host-key"];
 pub const ASK_LOG: &[&str] = &["bash", "/clupiler/ask.sh", "clupiler-log"];
+
+/// The model and a little room, in GB.
+pub fn room_for(bytes: u64) -> u32 {
+    (bytes as f64 / 1e9 * 1.05).ceil() as u32
+}
+
+pub fn serve_disk_gb(setup: &Setup, model_bytes: u64) -> u32 {
+    if setup.temporary {
+        SERVE_DISK_GB.saturating_add(room_for(model_bytes))
+    } else {
+        SERVE_DISK_GB
+    }
+}
 
 /// The name chats use for the model: the repo's own name.
 pub fn served_name(setup: &Setup) -> String {
@@ -90,6 +108,11 @@ pub fn serve_env(
         ("PUBLIC_KEY".into(), public_key.trim().into()),
         ("VLLM_API_KEY".into(), model_secret.into()),
     ];
+    if setup.temporary {
+        env.push(("CL_FETCH".into(), "1".into()));
+        env.push(("CL_MODEL".into(), setup.model.clone()));
+        env.push(("CL_REVISION".into(), setup.revision.clone()));
+    }
     if let Some(guard) = guard {
         env.push(("CL_GUARD".into(), guard.minutes.to_string()));
         env.push(("CL_GUARD_MOST".into(), guard.most.to_string()));

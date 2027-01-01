@@ -40,7 +40,7 @@ export async function chooseRunpodSetupAgent(
 
   let choice;
   if (request.harness) {
-    choice = { harness: request.harness, model: deps.preferredModelId(request.harness) };
+    choice = { harness: request.harness, model: request.model ?? deps.preferredModelId(request.harness) };
   } else {
     await deps.loadRoleCatalogs(policy, cwd);
     choice = deps.windowPickForRole(policy, cwd, false, "lead").pick

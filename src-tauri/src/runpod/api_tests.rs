@@ -225,7 +225,7 @@ fn route(
     if method == "GET" && path.starts_with("/v2/catalog/datacenters") {
         return (
             "200 OK",
-            r#"{"dataCenters":[{"id":"NO-PRICE","name":"A","networkVolumes":{"supported":true,"types":["STANDARD"]}}]}"#.into(),
+            r#"{"dataCenters":[{"id":"NO-PRICE","name":"A","networkVolumes":{"supported":true,"types":["STANDARD"]}},{"id":"DISK-ONLY","podDiskPrice":{"containerDiskPerGbMonth":0.2}}]}"#.into(),
             vec![],
         );
     }
@@ -636,7 +636,7 @@ fn hub_model_facts_cases() {
     let facts = client.model_facts("owner/model", "").unwrap();
     // The .bin beside it is never downloaded.
     assert_eq!((facts.bytes, facts.files), (10, 1));
-    let script = include_str!("pod/download.sh");
+    let script = include_str!("pod/fetch.sh");
     let skip = script.lines().find(|l| l.starts_with("SKIP = ")).unwrap();
     assert_eq!(skip.matches("\"*.").count(), NOT_FETCHED.len());
     assert!(NOT_FETCHED
@@ -657,6 +657,37 @@ fn hub_model_facts_cases() {
     assert!(client.model_facts("owner/exact", "../other").is_err());
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = handle.join();
+}
+
+#[test]
+fn a_temporary_card_checks_the_disk_without_asking_for_cpus_or_storage() {
+    use crate::runpod::{catalog, cost_card, first_setup, live_prices, Store};
+
+    let fake = Fake::start();
+    let client = Runpod::new(&fake.base(), &fake.base(), "k");
+    let mut setup = first_setup();
+    setup.gpus[0].id = "g1".into();
+    setup.temporary = true;
+    setup.volume_gb = 0;
+    let facts = ModelFacts {
+        repo: setup.model.clone(),
+        revision: setup.revision.clone(),
+        bytes: 40_000_000_000,
+        files: 3,
+        license: None,
+    };
+    let catalog = catalog(&client, &setup.gpus[0], setup.temporary).unwrap();
+    let card = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap();
+    let now = live_prices(&client, &card).unwrap();
+    assert_eq!(now.gpu_hour, Some(1.0));
+    assert_eq!(now.disk_hour, 82.0 * 0.2 / 730.0);
+    assert_eq!(now.volume_gb_month, 0.0);
+    assert_eq!(now.download, None);
+    assert!(fake
+        .entries()
+        .iter()
+        .all(|entry| entry.path.starts_with("/v2/catalog/gpus?")
+            || entry.path.starts_with("/v2/catalog/datacenters?")));
 }
 
 #[test]
@@ -684,5 +715,8 @@ fn account_storage_kind_and_account_limits() {
         .unwrap_err();
     assert!(matches!(error, ApiError::Rejected { status: 409, .. }));
     // A place that names no price can't go on a cost card.
-    assert!(client.places().unwrap().is_empty());
+    assert!(client.places(false).unwrap().is_empty());
+    let places = client.places(true).unwrap();
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].disk_gb_month, 0.2);
 }

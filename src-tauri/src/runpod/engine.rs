@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 const START_TIMEOUT: i64 = 25 * 60;
 const LOAD_TIMEOUT: i64 = 45 * 60;
+const LINK_GRACE: i64 = 2 * 60;
 const STALL_TIMEOUT: i64 = 15 * 60;
 /// How long a create call without an answer may still turn into a pod.
 const SETTLE: i64 = 90;
@@ -123,8 +124,10 @@ pub struct Engine<W: World> {
     /// Readings come faster while someone looks at the page.
     pub watched: bool,
     metrics: Option<(Metrics, i64)>,
-    /// The download machine, the most it had, and since when.
+    /// The pod downloading the model, the most it had, and since when.
     download: Option<(String, u64, i64)>,
+    /// When the load time was first seen to be over with no way to ask the model.
+    overdue: Option<i64>,
     view: Option<(PodView, i64)>,
     /// When loose ends were last looked for.
     tidied: i64,
@@ -181,6 +184,11 @@ fn end_of(run: &Run) -> i64 {
     run.end_by - rules::STOP_DELAY
 }
 
+/// When the pod says loading began, so time the app was away still counts towards its longest load.
+fn load_began(status: &serde_json::Value, earliest: i64, now: i64) -> Option<i64> {
+    Some(status["at"].as_i64()?.max(earliest).min(now))
+}
+
 fn gone(status: &str) -> bool {
     matches!(status, "EXITED" | "ERROR" | "TERMINATED")
 }
@@ -194,6 +202,7 @@ impl<W: World> Engine<W> {
             watched: false,
             metrics: None,
             download: None,
+            overdue: None,
             view: None,
             tidied: 0,
             priced: None,
@@ -321,7 +330,11 @@ impl<W: World> Engine<W> {
     /// Paid things from calls that never got an answer, apart from the current run's own storage.
     fn open_ends(&self) -> (Vec<Loose>, Vec<OwnVolume>) {
         let store = self.shared.get();
-        let busy = self.run().map(|run| volume_name(&store.install, &run.id));
+        let busy = store
+            .run
+            .as_ref()
+            .filter(|run| !run.phase.over() && !run.quote.setup.temporary)
+            .map(|run| volume_name(&store.install, &run.id));
         let account = store.account;
         let mut volumes = store.volumes;
         volumes
@@ -468,6 +481,9 @@ impl<W: World> Engine<W> {
     // Storage
 
     fn storage(&mut self, run: &Run) -> Step {
+        if run.quote.setup.temporary {
+            return self.enter(run, Phase::WaitingGpu, None);
+        }
         let next = if run.quote.needs_download {
             Phase::Downloading
         } else {
@@ -632,11 +648,16 @@ impl<W: World> Engine<W> {
 
     fn plan_pod(&self, run: &Run, kind: PodKind, name: &str) -> Step<NewPod> {
         let setup = &run.quote.setup;
-        let volume = run
-            .quote
-            .volume_id
-            .clone()
-            .ok_or_else(|| Halt::Fail("The storage is missing".into()))?;
+        let volume = if setup.temporary {
+            None
+        } else {
+            let id = run
+                .quote
+                .volume_id
+                .clone()
+                .ok_or_else(|| Halt::Fail("The storage is missing".into()))?;
+            Some((id, pod::VOLUME_PATH.into()))
+        };
         let base = NewPod {
             name: name.into(),
             image: String::new(),
@@ -644,7 +665,7 @@ impl<W: World> Engine<W> {
             env: vec![],
             disk_gb: 0,
             ports: vec![],
-            volume: Some((volume, pod::VOLUME_PATH.into())),
+            volume,
             data_center: run.quote.data_center.clone(),
             compute: Compute::Cpu {
                 id: String::new(),
@@ -712,7 +733,7 @@ impl<W: World> Engine<W> {
                         &self.world.model_secret().map_err(Halt::Fail)?,
                         guard,
                     ),
-                    disk_gb: pod::SERVE_DISK_GB,
+                    disk_gb: pod::serve_disk_gb(setup, run.quote.model_bytes),
                     ports: vec!["22/tcp".into()],
                     compute: Compute::Gpu {
                         id: gpu.id.clone(),
@@ -1083,10 +1104,19 @@ impl<W: World> Engine<W> {
     }
 
     fn ask_status(&self, id: &str) -> Step<serde_json::Value> {
-        Ok(self
+        let status = self
             .ask(id, pod::ASK_STATUS)?
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(serde_json::Value::Null))
+            .unwrap_or(serde_json::Value::Null);
+        if status["selfStop"] == true {
+            self.shared
+                .hold(|store| {
+                    store.self_stop_proven = true;
+                    Ok(())
+                })
+                .map_err(save)?;
+        }
+        Ok(status)
     }
 
     fn fail_with_log(&mut self, run: &Run, id: &str, reason: &str) -> Step {
@@ -1111,6 +1141,9 @@ impl<W: World> Engine<W> {
     // Download
 
     fn downloading(&mut self, run: &Run) -> Step {
+        if run.quote.setup.temporary {
+            return self.enter(run, Phase::WaitingGpu, None);
+        }
         let key = pod::model_key(&run.quote.setup);
         let volumes = self.shared.get().volumes;
         // Done, but the answer to the delete was lost: never a second machine for the same files.
@@ -1149,13 +1182,11 @@ impl<W: World> Engine<W> {
         self.shared.note_live(&run.id, |run| run.last_active = now);
         self.keep_lease(run, &view)?;
         let status = self.ask_status(&view.id)?;
-        let done = status["done"].as_u64().unwrap_or(0);
         match status["state"].as_str() {
             Some("done") => {
                 let volume = run.quote.volume_id.clone();
                 self.shared
                     .change(|store| {
-                        store.self_stop_proven |= status["selfStop"] == true;
                         if let Some(own) = store.volumes.iter_mut().find(|v| v.id == volume) {
                             if !own.models.contains(&key) {
                                 own.models.push(key);
@@ -1164,33 +1195,48 @@ impl<W: World> Engine<W> {
                         Ok(())
                     })
                     .map_err(save)?;
-                return self.downloaded();
+                self.downloaded()
             }
             Some("failed") => {
                 let why = status["reason"].as_str().unwrap_or("no reason given");
                 let why = format!("The download failed: {why}");
-                return self.fail_with_log(run, &view.id, &why);
+                self.fail_with_log(run, &view.id, &why)
             }
-            _ => {}
+            _ => self.download_progress(run, &view.id, &status),
         }
+    }
+
+    fn download_progress(&mut self, run: &Run, id: &str, status: &serde_json::Value) -> Step {
+        let now = self.world.now();
+        let done = status["done"].as_u64().unwrap_or(0);
         // A new machine, and the first look after a while away, start the clock again.
-        let last = self.download.take().filter(|(id, ..)| *id == view.id);
-        let (_, best, since) = last.unwrap_or((view.id.clone(), 0, now));
+        let last = self.download.take().filter(|(pod, ..)| pod == id);
+        let (pod, best, since) = last.unwrap_or_else(|| (id.into(), 0, now));
         if done > best {
-            self.download = Some((view.id.clone(), done, now));
+            self.download = Some((pod, done, now));
         } else if now - since > STALL_TIMEOUT {
-            return self.fail_with_log(
-                run,
-                &view.id,
-                "The download made no progress for 15 minutes",
-            );
+            return self.fail_with_log(run, id, "The download made no progress for 15 minutes");
         } else {
-            self.download = Some((view.id.clone(), best, since));
+            self.download = Some((pod, best, since));
         }
         let total = status["total"].as_u64().unwrap_or(0);
-        self.shared.note_live(&run.id, |run| {
-            run.progress = (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0));
-        });
+        let progress = (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0));
+        let update = |run: &mut Run| {
+            if run.quote.setup.temporary {
+                // A missed reading may hide that loading began, so it doesn't move the clock.
+                if status["state"] == "downloading" {
+                    run.since = now;
+                }
+                run.progress = progress.or(run.progress).or(Some(0.0));
+            } else {
+                run.progress = progress;
+            }
+        };
+        // Save the first reading so a restart knows the load clock has not started.
+        if run.quote.setup.temporary && run.progress.is_none() {
+            return self.edit(&run.id, update);
+        }
+        self.shared.note_live(&run.id, update);
         Ok(())
     }
 
@@ -1563,8 +1609,18 @@ impl<W: World> Engine<W> {
         if view.status != "RUNNING" {
             return Ok(());
         }
-        if self.ask_status(&view.id)?["state"] == "failed" {
-            return self.fail_with_log(run, &view.id, "The model program could not start");
+        let status = self.ask_status(&view.id)?;
+        if status["state"] == "failed" {
+            let why = status["reason"]
+                .as_str()
+                .unwrap_or("The model program could not start");
+            return self.fail_with_log(run, &view.id, why);
+        }
+        if status["state"] == "downloading" {
+            self.enter(run, Phase::Loading, None)?;
+            self.download_progress(run, &view.id, &status)?;
+            self.connect(run, &view)?;
+            return Ok(());
         }
         if self.connect(run, &view)? {
             self.enter(run, Phase::Loading, None)?;
@@ -1591,15 +1647,58 @@ impl<W: World> Engine<W> {
                 .unwrap_or("The model did not load");
             return self.fail_with_log(run, &view.id, why);
         }
-        if now - run.since > LOAD_TIMEOUT {
-            return self.fail_with_log(run, &view.id, "The model did not load within 45 minutes");
+        if status["state"] == "downloading" {
+            self.download_progress(run, &view.id, &status)?;
+            self.connect(run, &view)?;
+            return Ok(());
         }
-        if self.connect(run, &view)? && self.world.healthy() {
-            self.metrics = None;
-            self.enter(run, Phase::Ready, None)?;
-            self.edit(&run.id, |run| run.ready_at = Some(now))?;
+        let mut late = false;
+        if run.progress.is_some() {
+            // A lost status isn't proof the download ended. A healthy model is.
+            if status["state"].as_str().is_none() {
+                if self.world.link_alive() && self.world.healthy() {
+                    return self.loaded(run, now);
+                }
+                return self.download_progress(run, &view.id, &status);
+            }
+            self.download = None;
+            let began = load_began(&status, run.since, now).unwrap_or(now);
+            self.edit(&run.id, |run| {
+                run.since = began;
+                run.progress = None;
+            })?;
+        } else {
+            let open = run.pods.iter().filter(|pod| pod.ended_at.is_none());
+            let asked = open.map(|pod| pod.asked_at).max().unwrap_or(run.since);
+            // Later than we thought when a download was missed, earlier when loading was.
+            let began = load_began(&status, asked, now).unwrap_or(run.since);
+            if began != run.since {
+                self.edit(&run.id, |run| run.since = began)?;
+            }
+            late = now - began > LOAD_TIMEOUT;
         }
-        Ok(())
+        let linked = self.connect(run, &view);
+        if matches!(linked, Ok(true)) && self.world.healthy() {
+            return self.loaded(run, now);
+        }
+        if late {
+            // After a restart or sleep the link may be down or dead, and the model fine behind it.
+            self.world.close_link();
+            if now - *self.overdue.get_or_insert(now) > LINK_GRACE {
+                let why = "The model did not load within 45 minutes";
+                return self.fail_with_log(run, &view.id, why);
+            }
+        } else {
+            self.overdue = None;
+        }
+        linked.map(|_| ())
+    }
+
+    fn loaded(&mut self, run: &Run, now: i64) -> Step {
+        self.download = None;
+        self.metrics = None;
+        self.enter(run, Phase::Ready, None)?;
+        self.edit(&run.id, |run| run.ready_at = Some(now))
     }
 
     fn read_metrics(&mut self, run: &Run) -> Step {
@@ -1700,7 +1799,9 @@ impl<W: World> Engine<W> {
         if open {
             return Ok(());
         }
-        self.settle_volume(run)?;
+        if !run.quote.setup.temporary {
+            self.settle_volume(run)?;
+        }
         // Before the run counts as over: the next Start puts its own key in the same place.
         self.world.forget_run(&run.id);
         self.edit(&run.id, |run| {
