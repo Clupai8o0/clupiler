@@ -535,6 +535,79 @@ describe("ViewedChat", () => {
     stop();
   });
 
+  it("does not hand an edit back that the other window has not answered yet", async () => {
+    const action = vi.fn(async () => {
+      throw "The other window is still working on this. It may still go through.";
+    });
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    let owner: OwnerProbe = {};
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(overrides) => {
+            owner = overrides;
+            return <Probe owner={overrides} />;
+          }}
+        />,
+      );
+    });
+    let taken: boolean | void = false;
+    await act(async () => {
+      taken = await owner.onEditQueuedMessage?.("c1", "m1", "edited words");
+    });
+    // Handed back, the words would be sent a second time if the edit lands.
+    expect(taken).toBe(true);
+    const alert = container.querySelector('[role="alert"]')?.textContent;
+    expect(alert).toContain("has not answered yet");
+    expect(alert).toContain("edited words");
+  });
+
+  it("shows each kept notice in full and dismisses one at a time", async () => {
+    const action = vi.fn(async () => false);
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    const long = "long words ".repeat(200).trim();
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(owner) => (
+            <div>
+              <button type="button" onClick={() => owner.onSubmit?.("c1", long, [])}>
+                One
+              </button>
+              <button type="button" onClick={() => owner.onSaveDraft?.("c1", "second words", [])}>
+                Two
+              </button>
+            </div>
+          )}
+        />,
+      );
+    });
+    for (const label of ["One", "Two"]) {
+      await act(async () => {
+        [...container.querySelectorAll("button")]
+          .find((button) => button.textContent === label)
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await settle();
+      });
+    }
+    const notices = [...container.querySelectorAll('[role="alert"] [data-notice]')];
+    expect(notices).toHaveLength(2);
+    expect(notices[0]?.textContent).toContain(long);
+    expect(notices[0]?.className).not.toContain("truncate");
+    act(() => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Dismiss")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const left = container.querySelector('[role="alert"]')?.textContent;
+    expect(left).not.toContain("long words");
+    expect(left).toContain("second words");
+  });
+
   it("shows a refused edit when its pane went before the answer", async () => {
     let answer: (taken: boolean) => void = () => undefined;
     const action = vi.fn(() => new Promise<unknown>((resolve) => (answer = resolve)));

@@ -97,6 +97,16 @@ export function keepRefusal(chatId: string, text: string): void {
   handOverRefusals();
 }
 
+/** Takes one kept notice away and leaves the others. */
+export function dismissRefusal(chatId: string, text: string): void {
+  const before = refusals.get(chatId);
+  if (!before?.includes(text)) return;
+  const left = before.filter((kept) => kept !== text);
+  if (left.length) refusals.set(chatId, left);
+  else refusals.delete(chatId);
+  refusalsChanged();
+}
+
 export function dismissRefusals(chatId: string): void {
   if (refusals.delete(chatId)) refusalsChanged();
 }

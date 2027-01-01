@@ -18,7 +18,7 @@ import {
   viewsChat,
 } from "./chatOwnership";
 import {
-  dismissRefusals,
+  dismissRefusal,
   EDIT_IN_OWNER,
   keepRefusal,
   keptRefusals,
@@ -69,7 +69,6 @@ export function ViewedChat({
   // above the chat goes with the next button pressed.
   const kept = useSyncExternalStore(subscribeRefusals, () => keptRefusals(chatId));
   const [passing, setProblem] = useState<string>();
-  const problem = [...kept, ...(passing ? [passing] : [])].join(" ") || undefined;
   const shown = useRef(true);
   const noticed = useRef(passing);
   noticed.current = passing;
@@ -116,7 +115,9 @@ export function ViewedChat({
                 : reason(error),
             slow ? !!what : !!lost,
           );
-          return false;
+          // Not refused: whoever asked must not take the words back and
+          // send them again.
+          return slow;
         },
       );
     };
@@ -186,7 +187,7 @@ export function ViewedChat({
       // A no comes back when the message was sent meanwhile: the list then
       // hands the edited text back to the box.
       onEditQueuedMessage: (_, messageId, text) =>
-        pass("onEditQueuedMessage", [messageId, text]).then((taken) => {
+        pass("onEditQueuedMessage", [messageId, text], undefined, `“${text}”`).then((taken) => {
           if (taken || shown.current) return taken;
           // This pane went before the no came back, and its box with it:
           // handed back now, the words would be saved as typed text of a
@@ -266,27 +267,44 @@ export function ViewedChat({
   );
 
   const session = (sent as Session | undefined) ?? shell;
+  const notices = [
+    ...kept.map((text) => ({ text, kept: true })),
+    ...(passing && !kept.includes(passing) ? [{ text: passing, kept: false }] : []),
+  ];
   return (
     <div className="relative flex h-full min-h-0 flex-col">
+      {/* One notice a line, in full and selectable: a notice may hold the only
+          copy of words typed here. Each goes on its own. */}
       <div
-        role={problem ? "alert" : "status"}
-        className="flex shrink-0 items-center gap-3 px-4 py-1.5 text-[12px] text-content/65"
+        role={notices.length ? "alert" : "status"}
+        className="flex shrink-0 flex-col gap-1 px-4 py-1.5 text-[12px] text-content/65"
       >
-        <span className="min-w-0 flex-1 truncate" title={problem}>
-          {problem ?? "This chat runs in another window. What you do here is done there."}
-        </span>
-        {problem ? (
-          <button
-            type="button"
-            className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content"
-            onClick={() => {
-              dismissRefusals(chatId);
-              setProblem(undefined);
-            }}
-          >
-            Dismiss
-          </button>
-        ) : null}
+        {notices.length ? (
+          notices.map((notice) => (
+            <div key={notice.text} className="flex items-start gap-3">
+              <span
+                data-notice
+                className="max-h-24 min-w-0 flex-1 select-text overflow-y-auto whitespace-pre-wrap break-words"
+              >
+                {notice.text}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content"
+                onClick={() => {
+                  if (notice.kept) dismissRefusal(chatId, notice.text);
+                  else setProblem(undefined);
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          ))
+        ) : (
+          <span className="min-w-0 truncate">
+            This chat runs in another window. What you do here is done there.
+          </span>
+        )}
       </div>
       <div className="min-h-0 flex-1">{render({ ...overrides, session })}</div>
     </div>
