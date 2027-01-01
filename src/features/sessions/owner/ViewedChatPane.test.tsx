@@ -598,6 +598,10 @@ describe("ViewedChat", () => {
     expect(notices).toHaveLength(2);
     expect(notices[0]?.textContent).toContain(long);
     expect(notices[0]?.className).not.toContain("truncate");
+    // Many long notices must not push the chat and its box out of reach.
+    const all = container.querySelector('[role="alert"]')?.className ?? "";
+    expect(all).toContain("max-h-");
+    expect(all).toContain("overflow-y-auto");
     act(() => {
       [...container.querySelectorAll("button")]
         .find((button) => button.textContent === "Dismiss")

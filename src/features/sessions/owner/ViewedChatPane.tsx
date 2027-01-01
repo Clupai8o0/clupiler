@@ -274,10 +274,11 @@ export function ViewedChat({
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {/* One notice a line, in full and selectable: a notice may hold the only
-          copy of words typed here. Each goes on its own. */}
+          copy of words typed here. Each goes on its own. Together they stay
+          a fixed height at most, so the chat and its box stay in reach. */}
       <div
         role={notices.length ? "alert" : "status"}
-        className="flex shrink-0 flex-col gap-1 px-4 py-1.5 text-[12px] text-content/65"
+        className="flex max-h-40 shrink-0 flex-col gap-1 overflow-y-auto px-4 py-1.5 text-[12px] text-content/65"
       >
         {notices.length ? (
           notices.map((notice) => (
