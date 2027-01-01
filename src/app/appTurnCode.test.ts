@@ -69,8 +69,9 @@ describe("App.tsx holds no turn code", () => {
     expect(imported.filter((name) => new RegExp(`\\b${name}\\b`).test(source))).toEqual([]);
   });
 
-  it("names every piece it knows", () => {
-    expect(LANDED.filter((piece) => !PIECES[piece])).toEqual([]);
+  it("has landed every piece", () => {
+    // A piece taken off the list would skip its check without a word.
+    expect([...LANDED].sort()).toEqual(Object.keys(PIECES).sort());
   });
 
   it("does not grow", () => {

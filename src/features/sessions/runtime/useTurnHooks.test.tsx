@@ -59,7 +59,9 @@ function mount() {
   }
   const render = () => act(() => root.render(<Tree />));
   render();
-  return { ...args, hooks, session, render };
+  // What the hook had published by the end of the newest render, before
+  // any effect ran.
+  return { ...args, hooks, session, render, duringRender: () => hooks };
 }
 
 const request = { id: "request", text: "hello", attachments: [] };
@@ -73,7 +75,7 @@ describe("useTurnHooks", () => {
     const { id } = app.session;
     app.sessionsRef.current = [{ ...app.session, harness: "claude" }];
     app.render();
-    const next = app.runtimeHooksRef.current!;
+    const next = app.duringRender();
     expect(next).not.toBe(app.hooks);
     expect(next.compactTurn).toBe(app.compactTurn);
     next.respondApproval(id, 5, "deny");
