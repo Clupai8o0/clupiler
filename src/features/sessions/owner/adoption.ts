@@ -64,7 +64,8 @@ export function unsentChatTypedIn(
   if (!typed) return false;
   const sent = viewedChatState(chatId) as Session | undefined;
   const last = sent?.id === chatId ? sent : open;
-  return !!last && !last.blocks.some((block) => block.role !== "user" || !block.draft);
+  // A notice the app put in (a command it could not run) is not a message.
+  return !!last && !last.blocks.some((block) => block.role === "user" && !block.draft);
 }
 
 /**

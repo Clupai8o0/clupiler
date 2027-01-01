@@ -364,6 +364,16 @@ impl Inner {
             .collect()
     }
 
+    /// A window saved or deleted a chat it does not run (from its list of
+    /// chats, with no window running it). It counts as the last to have had
+    /// it, so a window that kept a copy from before is told the chat moved
+    /// and reads it again instead of saving that copy back.
+    pub fn wrote(&mut self, label: &str, chat_id: &str) {
+        if self.owners.get(chat_id).map(String::as_str) != Some(label) {
+            self.last_owner.insert(chat_id.to_owned(), label.to_owned());
+        }
+    }
+
     /// Whether another window that is still open owns this chat.
     pub fn runs_elsewhere(
         &self,
@@ -427,6 +437,12 @@ pub fn runs_elsewhere(app: &AppHandle, label: &str, chat_id: &str) -> bool {
     let inner = owners.0.lock().unwrap();
     let result = inner.runs_elsewhere(label, chat_id, &|l| live.contains(l));
     result
+}
+
+pub fn wrote(app: &AppHandle, label: &str, chat_id: &str) {
+    if let Some(owners) = app.try_state::<ChatOwners>() {
+        owners.0.lock().unwrap().wrote(label, chat_id);
+    }
 }
 
 pub fn state_is_anothers(app: &AppHandle, label: &str, chat_id: &str) -> bool {
@@ -985,6 +1001,25 @@ mod tests {
         let (_, picked) = inner.enqueue("v1", "c1", json!({}), Some(tx)).unwrap();
         inner.take("main");
         assert_eq!(timed_out(&mut inner, picked, &rx).unwrap_err(), STILL_WORKING);
+    }
+
+    #[test]
+    fn a_chat_written_by_a_window_that_does_not_run_it_reads_as_moved() {
+        let mut inner = Inner::default();
+        let ids = ["c1".to_string()];
+        inner.claim("main", &ids, &always_alive);
+        // Its own saves change nothing.
+        inner.wrote("main", "c1");
+        inner.release("main", &ids);
+        inner.wrote("main", "c1");
+        let (claims, _) = inner.claim("main", &ids, &always_alive);
+        assert!(!claims[0].moved);
+        inner.release("main", &ids);
+        // Another window renames or deletes it from its list of chats.
+        inner.wrote("v1", "c1");
+        assert!(inner.state_is_anothers("main", "c1", &always_alive));
+        let (claims, _) = inner.claim("main", &ids, &always_alive);
+        assert!(claims[0].mine && claims[0].moved);
     }
 
     #[test]

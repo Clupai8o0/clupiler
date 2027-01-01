@@ -268,6 +268,11 @@ describe("taking a chat over", () => {
     const sent = chat("b", { blocks: [{ id: "u", role: "user", text: "hi" }] });
     expect(unsentChatTypedIn("b", drafted, true)).toBe(true);
     expect(unsentChatTypedIn("b", chat("b", { blocks: [] }), true)).toBe(true);
+    // A notice the app put in is not a message that was sent.
+    const noticed = chat("b", {
+      blocks: [{ id: "n", role: "system", text: "not here" }, ...drafted.blocks],
+    });
+    expect(unsentChatTypedIn("b", noticed, true)).toBe(true);
     // Nothing typed here, a message that was sent, or no copy at all: a
     // chat with no saved record was deleted.
     expect(unsentChatTypedIn("b", drafted, false)).toBe(false);

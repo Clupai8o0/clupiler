@@ -262,6 +262,14 @@ pub(crate) fn saved_by_another_window(
         && crate::chat_owner::runs_elsewhere(app, window.label(), id)
 }
 
+/// Notes that a workspace window wrote a chat it does not run, so another
+/// window's older copy of it is read again before it is used.
+pub(crate) fn written_by_window(app: &AppHandle, window: &tauri::WebviewWindow, id: &str) {
+    if crate::window::is_workspace_window(window.label()) {
+        crate::chat_owner::wrote(app, window.label(), id);
+    }
+}
+
 #[tauri::command(async)]
 pub fn session_upsert(
     app: AppHandle,
@@ -307,6 +315,7 @@ pub fn session_upsert(
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
     let summary = upsert_session(&conn, &session).map_err(|e| e.to_string())?;
+    written_by_window(&app, &window, &session.id);
     Ok(summary)
 }
 
@@ -606,6 +615,7 @@ pub fn session_delete(
             .map_err(|e| e.to_string())?,
     );
     delete_session_record(&conn, &session_id, keep_typed).map_err(|e| e.to_string())?;
+    written_by_window(&app, &window, &session_id);
     drop(conn);
     let typed_keys = if keep_typed {
         Vec::new()

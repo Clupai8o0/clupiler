@@ -431,7 +431,7 @@ pub fn mono_session_upsert(
     if session_store::saved_by_another_window(&app, &window, &session.id) {
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
-    upsert_with_mode(
+    let summary = upsert_with_mode(
         &conn,
         &session,
         after_block_id.as_deref(),
@@ -439,7 +439,9 @@ pub fn mono_session_upsert(
         blocks_changed,
         append_only,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    session_store::written_by_window(&app, &window, &session.id);
+    Ok(summary)
 }
 
 #[cfg(test)]
