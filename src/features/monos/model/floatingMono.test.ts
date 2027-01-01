@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetChatOwnership } from "../../sessions/owner/chatOwnership";
+import { watchChats } from "../../sessions/owner/testing/watchChats";
 import { newSession } from "../../sessions/model/session";
 import {
   deliverFloatingMonoRequest,
@@ -22,6 +24,22 @@ function host(): FloatingMonoHost {
 }
 
 describe("floating Mono delivery", () => {
+  afterEach(resetChatOwnership);
+
+  it("awaits Resume in the owning window and reports its refusal", async () => {
+    const runtime = host();
+    const request = { id: 1, monoId: "mono", action: { kind: "resume" } } as const;
+    const action = await watchChats(session);
+    action.mockRejectedValueOnce(new Error("That window is closing."));
+    await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
+      .rejects.toThrow("That window is closing.");
+    action.mockResolvedValueOnce(false);
+    await expect(deliverFloatingMonoRequest(request, runtime, async () => true))
+      .rejects.toThrow("could not resume");
+    expect(action).toHaveBeenCalledWith(session.id, { name: "onUsageLimitResume", args: [] });
+    expect(runtime.resume).not.toHaveBeenCalled();
+  });
+
   it("asks the workspace to add a Mono for the chat that requested it", async () => {
     const runtime = host();
     runtime.create = vi.fn().mockResolvedValue(undefined);

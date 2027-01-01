@@ -21,7 +21,7 @@ import {
 } from "../model/sessionHandback";
 import { listSessionTurns } from "../model/turnHistory";
 import type { Submit } from "../runtime/chatTurns";
-import { heldChatsChanged, takeMovedChat } from "./chatOwnership";
+import { heldChatsChanged, takeMovedChat, viewsChat } from "./chatOwnership";
 import { claimOpenChats, runsInAnotherWindow } from "./chatOwnershipTauri";
 import { writeInOwner } from "./viewedChat";
 
@@ -203,6 +203,9 @@ export function useHandbacks(args: UseHandbacksArgs) {
   // wrote itself; a turn that ends past 150 lines gets one nudge, and the
   // lead's answer ("Reason: ...") goes in its summary.
   const updateLead = (leadId: string, change: (session: Session) => Session) => {
+    if (viewsChat(leadId)) {
+      return;
+    }
     const current = sessionsRef.current.find((s) => s.id === leadId);
     if (!current) return;
     const next = change(current);
@@ -219,6 +222,9 @@ export function useHandbacks(args: UseHandbacksArgs) {
       lead: leadAfterHandoff(session.lead, Date.now()),
     }));
   checkLeadNudgeRef.current = async (leadId: string) => {
+    if (viewsChat(leadId)) {
+      return;
+    }
     const lead = sessionsRef.current.find((s) => s.id === leadId);
     const state = lead?.lead;
     if (!lead || !state || lead.busy) return;
@@ -257,7 +263,9 @@ export function useHandbacks(args: UseHandbacksArgs) {
     await flushSessionCheckpoint(leadId).catch(() => undefined);
     const turns = await listSessionTurns(leadId).catch(() => []);
     const now = sessionsRef.current.find((s) => s.id === leadId);
-    if (!now?.lead || now.busy) return;
+    if (!now?.lead || now.busy || viewsChat(leadId)) {
+      return;
+    }
     const lines = selfWrittenLines(turns, now.lead);
     if (!shouldNudge(now.lead, lines)) return;
     updateLead(leadId, (session) => ({

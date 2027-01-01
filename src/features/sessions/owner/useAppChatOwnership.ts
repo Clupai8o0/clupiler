@@ -2,8 +2,13 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import { isQuitSaving } from "../../../app/model/appLifecycle";
 import { updateSessionState } from "../../../app/model/sessionState";
 import { bindHarnessSession, isLiveHarness } from "../../../integrations/harness";
+import { attachMonoLaunch, canStartAppMessage, checkAppMessage } from "../../agent-app/model/agentChat";
+import { attachArtifactCard, isArtifactCard } from "../../artifacts/postArtifactCard";
+import { checkRepairChat, isCiRepairRequest, startCiRepair } from "../../inbox/model/ciRepairChat";
 import { isMonoSession } from "../../monos/model/mono";
+import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
 import { orchestrator } from "../../orchestration/model/orchestration";
+import { sameProjectPath } from "../../projects/model/recents";
 import type { ArchiveMode } from "../../tidy/model/archiveRefusals";
 import { restoreTidyFolder } from "../../tidy/model/folderCleanup";
 import type { WorkspaceTab } from "../../workspace/model/layout";
@@ -23,6 +28,7 @@ import {
   shouldPersistSession,
 } from "../data/sessionStore";
 import { canAutoContinue, inFlightRefs, inFlightSnapshotKey } from "../model/inFlight";
+import { chatsToAsk, commitRequest } from "../model/rewindBlocked";
 import { sessionWorkCwd, type QueuedMessage, type Session } from "../model/session";
 import type { HandbackMeta } from "../model/sessionHandback";
 import type { SessionStateStore } from "../model/sessionStateStore";
@@ -118,7 +124,70 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
   useChatOwnership(sessions, sessionState, {
     handlers: {
       ...sessionPaneProps,
+      onSaveDraft: (chatId: string, ...args: unknown[]) => {
+        const save = sessionPaneProps.onSaveDraft;
+        const [text, , requestId, cwd] = args;
+        // A retry can arrive after this window sent the original message.
+        if (requestId != null) {
+          const chat = sessionsRef.current.find((session) => session.id === chatId);
+          if (!chat || typeof text !== "string" || typeof requestId !== "string") {
+            return false;
+          }
+          if (cwd !== undefined && (typeof cwd !== "string" || !sameProjectPath(chat.cwd, cwd))) {
+            return false;
+          }
+          try {
+            const previous = checkAppMessage(chat, text, requestId, true);
+            if (previous) {
+              return previous.draft;
+            }
+          } catch {
+            return false;
+          }
+        }
+        return typeof save === "function" && save(chatId, ...args.slice(0, 3));
+      },
       // What another window's own work writes into a chat this one runs.
+      onMonoLaunch: (chatId: string, turn: unknown, launch: unknown) => {
+        const [entry] = sanitizeMonoSpawnedSessions([launch]);
+        return typeof turn === "string" && !!entry && isMonoSession(chatId) &&
+          attachMonoLaunch(sessionState, chatId, turn, entry);
+      },
+      onCommitRequest: async (chatId: string, action: unknown) => {
+        // The last published copy can still look idle when a turn just began.
+        if ((action !== "merge" && action !== "rewind") ||
+            !chatsToAsk([chatId], sessionsRef.current).length) {
+          return false;
+        }
+        try {
+          return await submitUserMessage(chatId, commitRequest(action));
+        } catch {
+          return false;
+        }
+      },
+      onCiRepair: async (chatId: string, cwd: unknown, request: unknown) => {
+        if (typeof cwd !== "string" || !isCiRepairRequest(request)) {
+          return false;
+        }
+        try {
+          checkRepairChat(sessionsRef.current.find((session) => session.id === chatId), cwd, true);
+          await startCiRepair(chatId, cwd, request, submitUserMessage);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      onArtifactCard: async (chatId: string, card: unknown, turnId: unknown) => {
+        // An omitted turn id crosses the window boundary as null.
+        if (!isArtifactCard(card) || (turnId != null && typeof turnId !== "string")) {
+          return false;
+        }
+        try {
+          return await attachArtifactCard(sessionState, chatId, card, turnId ?? undefined);
+        } catch {
+          return false;
+        }
+      },
       onHandback: (leadId: string, workerCwd: unknown, meta: unknown) => {
         if (typeof workerCwd !== "string" || !meta || typeof meta !== "object")
           return false;
@@ -142,8 +211,21 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
         const asked = sentFromOutside(text, attachments, options);
         if (!asked) return false;
         const chat = sessionsRef.current.find((session) => session.id === chatId);
-        if (chat && tookRequest(chat, asked.options.appRequestId)) return true;
+        const { appRequestId, appTarget, followsUp } = asked.options;
         try {
+          if (appTarget && (!chat || !canStartAppMessage(chat, appTarget))) {
+            return false;
+          }
+          // sessions.send gives CLI and MCP requests the app- prefix. A draft
+          // with that id is still unsent, even if it just reached the owner.
+          if (chat && !followsUp && appRequestId?.startsWith("app-")) {
+            const previous = checkAppMessage(chat, asked.text, appRequestId, true);
+            if (previous) {
+              return !previous.draft;
+            }
+          } else if (chat && tookRequest(chat, appRequestId)) {
+            return true;
+          }
           return (await submitUserMessage(chatId, asked.text, asked.attachments, asked.options)) === true;
         } catch {
           return false;

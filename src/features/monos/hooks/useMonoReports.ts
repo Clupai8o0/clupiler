@@ -43,7 +43,9 @@ export function useMonoWrites(args: UseMonoWritesArgs) {
     attempt = 0,
   ) => {
     const mono = sessionsRef.current.find((session) => session.id === monoId);
-    if (!mono) return;
+    if (!mono || viewsChat(monoId)) {
+      return;
+    }
     if (mono.busy && attempt < 120) {
       window.setTimeout(
         () => appendToMono(monoId, block, then, attempt + 1),
@@ -64,6 +66,9 @@ export function useMonoWrites(args: UseMonoWritesArgs) {
     blockId: string,
     decided: "allow" | "deny" | "cancelled",
   ) => {
+    if (viewsChat(monoId)) {
+      return;
+    }
     const decide = (session: Session) =>
       session.id === monoId
         ? {

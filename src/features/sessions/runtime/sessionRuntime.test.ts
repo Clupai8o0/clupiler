@@ -839,6 +839,19 @@ describe("SessionRuntime", () => {
     h.runtime.dispatch({ type: "queue.editing" });
     expect(h.turns[1].request.id).toBe("b");
   });
+  it("Send now keeps a relayed app request in its own checked turn", async () => {
+    const h = setup();
+    h.send("active");
+    h.turns[0].sink.accepted();
+    const appTarget = { cwd: "/project", supervisedMcp: true };
+    h.runtime.dispatch({ type: "send", message: { ...message("app-agent-1"), appTarget } });
+    h.runtime.dispatch({ type: "queue.sendNow", id: "app-agent-1" });
+    expect(h.steers).toHaveLength(0);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[1].request).toMatchObject({ id: "app-agent-1", appTarget });
+  });
+
   it.each([false, true])("Send now runs the habit next (held: %s)", async (held) => {
     const h = setup();
     h.send("a");

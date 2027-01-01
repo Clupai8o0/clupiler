@@ -1,5 +1,6 @@
 import { enforcesDangerGuard } from "../../../integrations/harness/core/dangerGuard";
 import type { RuntimeMode } from "../../sessions/model/session";
+import { viewsChat } from "../../sessions/owner/chatOwnership";
 import { findMono, listMonos, monoForSession } from "../model/mono";
 import { readAgentFile, writeAgentFile } from "../model/monoFiles";
 import { parseHabits, serializeHabits, type Habit } from "../model/monoHabits";
@@ -63,6 +64,10 @@ export function monoChatsToLift(
   if (!record?.chats.length) return [];
   const lift: string[] = [];
   for (const session of sessions) {
+    // Only the owner can make the change and mark the move complete.
+    if (viewsChat(session.id)) {
+      continue;
+    }
     const monoId = monoForSession(session.id)?.id;
     if (!monoId || !record.chats.includes(monoId)) continue;
     settled("chats", monoId);

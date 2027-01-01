@@ -1,5 +1,6 @@
 import type { ApprovalDecision } from "../../../integrations/harness";
 import type { Attachment, Session } from "../../sessions/model/session";
+import { chatWrite } from "../../sessions/owner/chatWrite";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { displayAttachments } from "../../sessions/model/attachments";
 import { listMonos, monoLook, monoDisplayState, type MonoStatus } from "./mono";
@@ -166,9 +167,15 @@ export async function deliverFloatingMonoRequest(
       if (!host.openArtifact) throw new Error("Artifacts are unavailable.");
       await host.openArtifact(request.monoId, action.id);
       break;
-    case "resume":
-      host.resume(session.id);
+    case "resume": {
+      const resumed = await chatWrite(session.id, "onUsageLimitResume", [], () => {
+        host.resume(session.id);
+      });
+      if (resumed === false) {
+        throw new Error("The other window could not resume this chat. Try again in a moment.");
+      }
       break;
+    }
     case "create":
       if (!host.create) throw new Error("New Monos are unavailable here.");
       await host.create(request.monoId);

@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import * as tauri from "@tauri-apps/api/core";
+import { resetChatOwnership } from "../../sessions/owner/chatOwnership";
+import { watchChats } from "../../sessions/owner/testing/watchChats";
 import { createMono, saveMonoSessionId } from "../model/mono";
 import { parseHabits, serializeHabits, newHabit, habitSchedule } from "../model/monoHabits";
 import {
@@ -42,6 +44,20 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("leaves the one-time lift for the window that runs the chat", async () => {
+  const mono = createMono([]);
+  const chat = { id: "watched", runtimeMode: "auto", harness: "claude" } as const;
+  saveMonoSessionId(mono.id, chat.id);
+  beginMonoAccessLift();
+  await watchChats(chat.id);
+  try {
+    expect(monoChatsToLift([chat])).toEqual([]);
+  } finally {
+    resetChatOwnership();
+  }
+  expect(monoChatsToLift([chat])).toEqual([chat.id]);
+});
 
 it("moves each existing Mono chat to full access once, and keeps a later choice", () => {
   const mono = createMono([]);

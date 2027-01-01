@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newSession, type Block, type Session } from "../../sessions/model/session";
 import { SessionStateStore } from "../../sessions/model/sessionStateStore";
 import { writeInOwner } from "../../sessions/owner/viewedChat";
+import { resetChatOwnership } from "../../sessions/owner/chatOwnership";
+import { watchChats } from "../../sessions/owner/testing/watchChats";
 import type { AppTurnHooks } from "../../sessions/runtime/appRuntimes";
 import { useMonoReports, useMonoWrites } from "./useMonoReports";
 
@@ -30,6 +32,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetChatOwnership();
   act(() => root.unmount());
   vi.useRealTimers();
   vi.resetAllMocks();
@@ -66,6 +69,18 @@ function renderMono(extra: Partial<Session> = {}) {
 }
 
 describe("useMonoWrites", () => {
+  it("skips habit reports and approval changes in a watched Mono", async () => {
+    const approval: Block = { id: "a", role: "approval", text: "Run?", approval: { requestId: 1 } };
+    const { appendToMono, decideMonoBlock, mono, store, writes } = renderMono({ blocks: [approval] });
+    await watchChats(mono);
+    const then = vi.fn();
+    appendToMono(mono.id, { id: "r", role: "assistant", text: "Done" }, then);
+    decideMonoBlock(mono.id, approval.id, "cancelled");
+    expect(store.session(mono.id)).toBe(mono);
+    expect(writes.persistSession).not.toHaveBeenCalled();
+    expect(then).not.toHaveBeenCalled();
+  });
+
   it("appends to the latest chat after streaming ends and calls back with the saved chat", async () => {
     vi.useFakeTimers();
     const { appendToMono, mono, store, writes } = renderMono({ busy: true });

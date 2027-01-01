@@ -3,7 +3,13 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetChatOwnership } from "../features/sessions/owner/chatOwnership";
+import { RUNS_IN_ANOTHER_WINDOW } from "../features/sessions/owner/chatOwnershipTauri";
+import { watchChats } from "../features/sessions/owner/testing/watchChats";
+import { registerRemoteSessionActions } from "../features/connections/model/remoteSessionActions";
+import { newAutomationDraft } from "../features/automations/model/automations";
+import type { InboxItem } from "../features/inbox/model/githubTasks";
 import { formatSessionTitle, newSession, type Session } from "../features/sessions/model/session";
 import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT, type ResumedWorkspace } from "../features/sessions/model/inFlight";
@@ -18,13 +24,21 @@ import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminal
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
 import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt } from "../features/runpod/model/setupChat";
 import { getHarness } from "../integrations/harness/core/registry";
-import { createMono, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
+import { createMono, monoLook, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
 import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
 import { forceAllFeaturesOn } from "../features/switches/model/featureSwitches";
 import { loadInsetLayout, saveInsetLayout } from "../features/settings/model/appearance";
 
 type SidebarProps = ComponentProps<typeof import("./shell/Sidebar").Sidebar>;
 type PaneProps = ComponentProps<typeof import("../features/workspace/ui/PaneTree").PaneTree>;
+type InboxProps = ComponentProps<typeof import("../features/inbox/ui/InboxView").InboxView>;
+type AutomationProps = ComponentProps<typeof import("../features/automations/ui/AutomationsView").AutomationsView>;
+type MonoProps = ComponentProps<typeof import("../features/monos/ui/MonoSettingsDialog").MonoSettingsDialog>;
+const { inbox, automations, monoSettings } = vi.hoisted(() => ({
+  inbox: vi.fn((_props: InboxProps) => null),
+  automations: vi.fn((_props: AutomationProps) => null),
+  monoSettings: vi.fn((_props: MonoProps) => null),
+}));
 const { sidebar, toasts, pane, runpod, runpodChip } = vi.hoisted(() => ({
   sidebar: vi.fn((_props: SidebarProps) => null),
   pane: vi.fn((_props: PaneProps) => null),
@@ -37,10 +51,11 @@ vi.mock("../features/sessions/ui/ApprovalToasts", () => ({ ApprovalToasts: toast
 vi.mock("../features/workspace/ui/PaneTree", () => ({ PaneTree: pane }));
 vi.mock("../features/terminal/ui/ProjectTerminalDock", () => ({ ProjectTerminalDock: () => null }));
 vi.mock("../features/settings/ui/SettingsView", () => ({ SettingsView: () => null }));
-vi.mock("../features/inbox/ui/InboxView", () => ({ InboxView: () => null }));
+vi.mock("../features/inbox/ui/InboxView", () => ({ InboxView: inbox }));
+vi.mock("../features/monos/ui/MonoSettingsDialog", () => ({ MonoSettingsDialog: monoSettings }));
 vi.mock("../features/search/ui/SearchView", () => ({ SearchView: () => null }));
 vi.mock("../features/notes/ui/NotesView", () => ({ NotesView: () => null }));
-vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: () => null }));
+vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: automations }));
 vi.mock("../features/learning/ui/LearnView", () => ({ LearnView: () => null }));
 vi.mock("../features/runpod/ui/RunpodView", () => ({ RunpodView: runpod }));
 vi.mock("../features/runpod/ui/RunpodChip", () => ({ RunpodChip: runpodChip }));
@@ -91,6 +106,505 @@ function sendReport(sessionId: string, action = "start", runId = "r") {
 async function reportRun(sessionId: string, action = "start") {
   await act(async () => sendReport(sessionId, action));
 }
+
+describe("writers outside a watched chat", () => {
+  afterEach(resetChatOwnership);
+  const props = () => pane.mock.lastCall![0];
+  const shell = () => newSession("codex", "/repo");
+
+  // Exercise the real host the app gives the CLI, without depending on the
+  // machine's Operator policy or waiting on the harness.
+  async function cli(source: Session) {
+    const handle = vi.spyOn(await import("../features/agent-app/model/agentApp"), "handleAgentApp")
+      .mockResolvedValue({});
+    try {
+      await act(async () => emit("monocode-control-request", {
+        id: crypto.randomUUID(), requestId: crypto.randomUUID(), sessionId: source.id,
+        namespace: "app", action: "sessions.list", input: {},
+      }));
+      return handle.mock.lastCall![4];
+    } finally {
+      handle.mockRestore();
+    }
+  }
+
+  it("reads the owner's conversation, even when given a shell directly", async () => {
+    const source = shell();
+    const other = shell();
+    const live: Session = { ...other, busy: true, blocks: [{ id: "u", role: "user", text: "Live" }] };
+    await watchChats(live);
+    await withWorkspace([source, other], async () => {
+      const host = await cli(source);
+      expect(await host.session(other.id)).toEqual(live);
+      expect(await host.readConversation!(other, {})).toMatchObject({
+        busy: true, turns: [{ user: { text: "Live" } }],
+      });
+    });
+  }, 30_000);
+
+  it("falls back to disk only for reads when the owner has not answered", async () => {
+    const source = shell();
+    const other = shell();
+    const saved = { ...other, title: "Saved" };
+    const action = await watchChats(other.id);
+    await withWorkspace([source, other], async () => {
+      const host = await cli(source);
+      const read = vi.spyOn(await import("../features/sessions/data/sessionStore"), "getSession")
+        .mockResolvedValue(saved);
+      const copy = vi.spyOn(await import("../features/sessions/owner/viewedChat"), "ownersCopy")
+        .mockResolvedValue(undefined);
+      try {
+        expect(await host.session(other.id)).toBe(saved);
+        expect((await host.readConversation!(other, {})).title).toBe("Saved");
+        await expect(host.send(other.id, "Go", "new")).rejects.toThrow("has not answered");
+        await expect(host.draft(other.id, "Go", "new")).rejects.toThrow("has not answered");
+        expect(action).not.toHaveBeenCalled();
+      } finally {
+        copy.mockRestore();
+        read.mockRestore();
+      }
+    });
+  }, 30_000);
+
+  it("checks send and draft retries, busy turns and existing drafts on the owner", async () => {
+    const source = shell();
+    const busy = shell();
+    const draft = shell();
+    const action = await watchChats(
+      { ...busy, busy: true, blocks: [{ id: "u", role: "user", text: "Go", appRequestId: "sent" }] },
+      { ...draft, blocks: [{ id: "d", role: "user", text: "Go", draft: true, appRequestId: "held" }] },
+    );
+    await withWorkspace([source, busy, draft], async () => {
+      const host = await cli(source);
+      expect(await host.send(busy.id, "Go", "sent")).toEqual({ alreadySubmitted: true });
+      expect(await host.draft(draft.id, "Go", "held")).toEqual({ alreadySaved: true, draft: true });
+      await expect(host.send(draft.id, "Go", "held")).rejects.toThrow("unsent draft");
+      for (const write of [host.send, host.draft]) {
+        await expect(write(busy.id, "Different", "sent")).rejects.toThrow("another prompt");
+        await expect(write(busy.id, "Go", "new")).rejects.toThrow("busy");
+        await expect(write(draft.id, "Go", "new")).rejects.toThrow("already has a draft");
+      }
+      expect(action).not.toHaveBeenCalled();
+    });
+  }, 30_000);
+
+  it("keeps the project authorized by the first lookup through send and draft", async () => {
+    const source = newSession("codex", "/mono");
+    const child = shell();
+    const mono = createMono([child.cwd, "/moved"]);
+    saveMonoSessionId(mono.id, source.id);
+    try {
+      await withWorkspace([child, source], async () => {
+        const host = await cli(source);
+        expect((await host.session(child.id))?.cwd).toBe(child.cwd);
+        // Opening a saved chat for the write can first reveal its owner.
+        const action = await watchChats({ ...child, cwd: "/moved" });
+        await expect(host.send(child.id, "Go", "new")).rejects.toThrow("project");
+        await expect(host.draft(child.id, "Go", "new")).rejects.toThrow("project");
+        expect(action).not.toHaveBeenCalled();
+      }, [], undefined, { tabs: [newTab(child.id)] });
+    } finally {
+      removeMono(mono.id);
+    }
+  }, 30_000);
+
+  it("waits for the source Mono's turn before launching a follow-up", async () => {
+    const source = newSession("codex", "/mono");
+    const child = shell();
+    child.blocks.push({ id: "sent", role: "user", text: "Go", appRequestId: "retry" });
+    const mono = createMono([child.cwd]);
+    saveMonoSessionId(mono.id, source.id);
+    await watchChats(source.id);
+    const copy = vi.spyOn(await import("../features/sessions/owner/viewedChat"), "ownersCopy")
+      .mockResolvedValue(undefined);
+    try {
+      await withWorkspace([child, source], async () => {
+        const host = await cli(source);
+        await expect(host.send(child.id, "Go", "retry")).rejects.toThrow("has not answered");
+      }, [], undefined, { tabs: [newTab(child.id)] });
+    } finally {
+      copy.mockRestore();
+      removeMono(mono.id);
+    }
+  }, 30_000);
+
+  it("refuses monitored follow-ups before asking the owner", async () => {
+    const source = shell();
+    const other = shell();
+    const action = await watchChats(other);
+    await withWorkspace([source, other], async () => {
+      const host = await cli(source);
+      await expect(host.send(other.id, "Go", "new", "mono")).rejects.toThrow(
+        "A monitored follow-up has to be sent from the window that runs this session.",
+      );
+      expect(action).not.toHaveBeenCalled();
+    });
+  }, 30_000);
+
+  it("remembers the owner's title and model on a retry of a queued follow-up", async () => {
+    const other = shell();
+    const source = newSession("codex", "/mono");
+    source.blocks.push({ id: "u", role: "user", text: "Delegate" });
+    const mono = createMono([other.cwd]);
+    saveMonoSessionId(mono.id, source.id);
+    const action = await watchChats({
+      ...other, busy: true, title: "Live", model: "current",
+      queuedMessages: [{ id: "queued", text: "Go", attachments: [] }],
+    });
+    try {
+      await withWorkspace([other, source], async () => {
+        const host = await cli(source);
+        await act(async () => {
+          expect(await host.send(other.id, "Go", "queued")).toEqual({ alreadySubmitted: true });
+        });
+        expect(action).not.toHaveBeenCalled();
+        const chat = props().sessions.find((s) => s.id === source.id);
+        expect(chat?.blocks[0].monoSpawnedSessions).toMatchObject([
+          { sessionId: other.id, title: "Live", model: "current" },
+        ]);
+      }, [], undefined, { tabs: [newTab(other.id)] });
+    } finally {
+      removeMono(mono.id);
+    }
+  }, 30_000);
+
+  it("sends drafts with their request id without a pane and awaits refusal", async () => {
+    const source = shell();
+    const other = shell();
+    const action = await watchChats(other);
+    await withWorkspace([source, other], async () => {
+      const host = await cli(source);
+      expect(await host.draft(other.id, "Go", "new")).toEqual({ alreadySaved: false, draft: true });
+      expect(action).toHaveBeenCalledWith(other.id, { name: "onSaveDraft", args: ["Go", [], "new", other.cwd] });
+      action.mockResolvedValueOnce(false);
+      await expect(host.draft(other.id, "Again", "next")).rejects.toThrow("could not accept a draft");
+    });
+  }, 30_000);
+
+  it("rechecks the MCP project and permission level in the owner", async ({ onTestFinished }) => {
+    const other = shell();
+    const owner = { ...shell(), runtimeMode: "full-access" as const };
+    const moved = { ...shell(), cwd: "/elsewhere", runtimeMode: "supervised" as const };
+    const action = await watchChats({ ...other, runtimeMode: "supervised" });
+    const ownership = vi.spyOn(await import("../features/sessions/owner/useChatOwnership"), "useChatOwnership");
+    onTestFinished(() => ownership.mockRestore());
+    await withWorkspace([owner, moved, other], async () => {
+      const handle = vi.spyOn(await import("../features/agent-app/model/agentApp"), "handleAgentApp")
+        .mockResolvedValue({});
+      try {
+        await act(async () => emit("monocode-control-request", {
+          id: crypto.randomUUID(), requestId: "new", namespace: "mcp", action: "sessions.send",
+          mcpCaller: { id: "cli", name: "CLI", level: "supervised", projects: ["/repo"] },
+          input: { project: "/repo", sessionId: other.id, prompt: "Go" },
+        }));
+        await handle.mock.lastCall![4].send(other.id, "Go", "app-mcp-cli-new");
+        const passed = action.mock.lastCall![1];
+        const { runRelayedAction } = await import("../features/sessions/owner/viewedChat");
+        await act(async () => {
+          expect(await runRelayedAction(owner.id, passed, true, ownership.mock.lastCall![2].handlers)).toBe(false);
+          expect(await runRelayedAction(moved.id, passed, true, ownership.mock.lastCall![2].handlers)).toBe(false);
+        });
+      } finally {
+        handle.mockRestore();
+      }
+    }, [], (command) => {
+      if (command === "operator_policy_load") {
+        return null;
+      }
+      if (command === "operator_path_canonical") {
+        return "/repo";
+      }
+      if (command === "resolve_project_location") {
+        return { path: moved.cwd, identity: "moved" };
+      }
+      return new Promise(() => {});
+    });
+  }, 30_000);
+
+  it("passes a plain send and stop to the owner without a pane", async () => {
+    const source = shell();
+    const other = shell();
+    const action = await watchChats(other);
+    await withWorkspace([source, other], async () => {
+      const host = await cli(source);
+      expect(await host.send(other.id, "Go", "new")).toEqual({ alreadySubmitted: false });
+      await host.stop(other.id);
+      expect(action.mock.calls).toEqual([
+        [other.id, { name: "onSend", args: ["Go", [], {
+          appRequestId: "new", appTarget: { cwd: other.cwd, supervisedMcp: false },
+        }] }],
+        [other.id, { name: "onStop", args: [] }],
+      ]);
+    });
+  }, 30_000);
+
+  it("posts an artifact to the owner without adding a card to the shell", async () => {
+    const other = shell();
+    const card = { id: "a", kind: "document", title: "Report" } as const;
+    const action = await watchChats(other);
+    await withWorkspace([other], async () => {
+      const host = await cli(other);
+      await host.postArtifact!(other.id, card);
+      expect(action).toHaveBeenCalledWith(other.id, { name: "onArtifactCard", args: [card, undefined] });
+      action.mockRejectedValueOnce(new Error("That window is closing."));
+      await expect(host.postArtifact!(other.id, card)).rejects.toThrow("That window is closing.");
+      expect(props().sessions[0].blocks).toEqual([]);
+    });
+  }, 30_000);
+
+  it("lets a watched Mono read its own transcript after a project move", async () => {
+    const mine = shell();
+    const other = newSession("codex", "/before");
+    const mono = createMono([mine.cwd]);
+    saveMonoSessionId(mono.id, other.id);
+    await watchChats({ ...other, cwd: "/after", blocks: [{ id: "now", role: "user", text: "New" }] });
+    try {
+      await withWorkspace([mine, other], async () => {
+        const host = await cli(other);
+        expect(await host.readConversation!(other, {})).toMatchObject({ turns: [{ user: { text: "New" } }] });
+        await expect((await cli(mine)).readConversation!(other, {})).rejects.toThrow("not found in this project");
+      }, [], undefined, { tabs: [newTab(mine.id)] });
+    } finally {
+      removeMono(mono.id);
+    }
+  }, 30_000);
+
+  it("passes a follow-up link to the watched Mono's live turn", async () => {
+    const child = shell();
+    child.blocks.push({ id: "sent", role: "user", text: "Go", appRequestId: "retry" });
+    const source = newSession("codex", "/mono");
+    const mono = createMono([child.cwd]);
+    saveMonoSessionId(mono.id, source.id);
+    const action = await watchChats({ ...source, blocks: [{ id: "now", role: "user", text: "Delegate" }] });
+    try {
+      await withWorkspace([child, source], async () => {
+        const host = await cli(source);
+        expect(await host.send(child.id, "Go", "retry")).toEqual({ alreadySubmitted: true });
+        expect(action).toHaveBeenCalledWith(source.id, {
+          name: "onMonoLaunch", args: ["now", expect.objectContaining({ sessionId: child.id })],
+        });
+        expect(props().sessions.find((s) => s.id === source.id)?.blocks).toEqual([]);
+      }, [], undefined, { tabs: [newTab(child.id)] });
+    } finally {
+      removeMono(mono.id);
+    }
+  }, 30_000);
+
+  it("anchors a watched Mono's artifact on its live turn, not a stale one", async () => {
+    const mine = shell();
+    const other = newSession("codex", "/mono");
+    other.blocks.push({ id: "old", role: "user", text: "Earlier" });
+    const mono = createMono([mine.cwd]);
+    saveMonoSessionId(mono.id, other.id);
+    const action = await watchChats({
+      ...other, blocks: [...other.blocks, { id: "now", role: "user", text: "Write the report" }],
+    });
+    const card = { id: "a", kind: "document", title: "Report" } as const;
+    try {
+      await withWorkspace([mine, other], async () => {
+        const host = await cli(other);
+        await host.postArtifact!(other.id, card);
+        expect(action).toHaveBeenCalledWith(other.id, { name: "onArtifactCard", args: [card, "now"] });
+      }, [], undefined, { tabs: [newTab(mine.id)] });
+    } finally {
+      removeMono(mono.id);
+    }
+  }, 30_000);
+
+  it("asks only idle owners to commit and counts only accepted sends", async () => {
+    const mine = shell();
+    const busy = shell();
+    const idle = shell();
+    const missing = shell();
+    const action = await watchChats({ ...busy, busy: true }, idle, missing.id);
+    await withWorkspace([mine, busy, idle, missing], async () => {
+      const ids = [busy.id, idle.id, missing.id];
+      expect(props().getChatsToAsk!(ids)).toEqual([idle.id]);
+      action.mockResolvedValueOnce(false);
+      expect(await props().onAskChatsToCommit!("merge", ids)).toBe(0);
+      expect(action).toHaveBeenCalledExactlyOnceWith(idle.id, {
+        name: "onCommitRequest", args: ["merge"],
+      });
+    });
+  }, 30_000);
+
+  it("waits for the actual commit request receipt even with an optimistic pane open", async () => {
+    const idle = shell();
+    const action = await watchChats(idle);
+    action.mockResolvedValueOnce(false);
+    const unregister = registerRemoteSessionActions(idle.id, {
+      submit: () => true, saveDraft: vi.fn(), stop: vi.fn(), buildPlan: vi.fn(),
+      compact: vi.fn(), approve: vi.fn(), answer: vi.fn(),
+    });
+    try {
+      await withWorkspace([shell(), idle], async () => {
+        expect(await props().onAskChatsToCommit!("rewind", [idle.id])).toBe(0);
+        expect(action).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      unregister();
+    }
+  }, 30_000);
+
+  it("starts an automation in a new chat instead of changing the watched one", async () => {
+    const other = shell();
+    const action = await watchChats(other);
+    const started = vi.fn();
+    await withWorkspace([shell(), other], async () => {
+      await act(async () => sidebar.mock.lastCall![0].onOpenAutomations!());
+      await act(async () => {
+        void automations.mock.lastCall![0].onLaunch({
+          ...newAutomationDraft(other.cwd, other.harness, "new-model"),
+          id: "auto", nextRunAt: 1, createdAt: 1, updatedAt: 1, workspaceMode: "current",
+          prompt: "Go", reuseSession: true, lastSessionId: other.id,
+        }, {
+          id: "run", automationId: "auto", trigger: "manual", status: "running",
+          scheduledFor: 1, createdAt: 1,
+        });
+      });
+      const fresh = props().sessions.find((s) => s.automationId === "auto");
+      expect(fresh?.id).not.toBe(other.id);
+      expect(fresh?.model).toBe("new-model");
+      expect(started).toHaveBeenCalledWith(expect.objectContaining({ sessionId: fresh!.id }));
+      expect(action).not.toHaveBeenCalled();
+    }, [], (cmd, args) => {
+      if (cmd === "automation_run_update") {
+        started(args);
+      }
+      return new Promise(() => {});
+    });
+  }, 30_000);
+
+  it("checks CI repair against the owner and sends an idle owner only the request", async () => {
+    const busy = shell();
+    const idle = shell();
+    const missing = shell();
+    const settling = shell();
+    const action = await watchChats({ ...busy, busy: true }, idle, missing.id, { ...settling, runtimeBusy: true });
+    const request = {
+      text: "Fix CI", prompt: "Fix tests",
+      target: { repo: "a/b", number: 1, headOid: "sha", checks: [{ name: "tests", workflow: "CI", url: null }] },
+    };
+    await withWorkspace([shell(), busy, idle, missing, settling], async () => {
+      await act(async () => sidebar.mock.lastCall![0].onOpenInbox!());
+      const repair = inbox.mock.lastCall![0].onRepairChecks!;
+      const item = { projectPath: busy.cwd } as InboxItem;
+      await act(async () => {
+        await expect(repair(item, request, busy.id)).rejects.toThrow("This chat is busy");
+        await expect(repair(item, request, settling.id)).rejects.toThrow("This chat is busy");
+        const copy = vi.spyOn(await import("../features/sessions/owner/viewedChat"), "ownersCopy")
+          .mockResolvedValueOnce(undefined);
+        try {
+          await expect(repair(item, request, missing.id)).rejects.toThrow("This chat is busy");
+        } finally {
+          copy.mockRestore();
+        }
+        expect(action).not.toHaveBeenCalled();
+        action.mockResolvedValueOnce(false);
+        await expect(repair(item, request, idle.id)).rejects.toThrow("Could not start this fix");
+      });
+      expect(action).toHaveBeenCalledExactlyOnceWith(idle.id, {
+        name: "onCiRepair", args: [idle.cwd, request],
+      });
+    });
+  }, 30_000);
+
+  it("refuses a GitHub link change and skips update cards on a watched chat", async () => {
+    const link = { repo: "a/b", kind: "pr", number: 1, url: "https://github.com/a/b/pull/1" } as const;
+    const other = {
+      ...shell(), linkedWorkItem: link,
+      linkedWorkItemUpdateCard: {
+        ...link, updatedAt: 1, since: 0, status: "ready" as const, state: "open", title: "PR",
+        counts: { comments: 0, reviews: 0, commits: 0 }, entries: [], truncated: false,
+      },
+    };
+    await watchChats(other);
+    const { message } = await import("@tauri-apps/plugin-dialog");
+    const save = vi.spyOn(await import("../features/sessions/data/sessionStore"), "setSessionLinkedWorkItem");
+    try {
+      await withWorkspace([shell(), other], async () => {
+        await act(async () => {
+          sidebar.mock.lastCall![0].onSetSessionLinkedWorkItem!(other.id, undefined);
+          props().onLinkedWorkItemUpdateCardDismiss!(other.id);
+        });
+        expect(message).toHaveBeenCalledWith(RUNS_IN_ANOTHER_WINDOW, { kind: "info" });
+        expect(save).not.toHaveBeenCalled();
+        expect(props().sessions.find((s) => s.id === other.id)).toMatchObject({
+          linkedWorkItem: link, linkedWorkItemUpdateCard: other.linkedWorkItemUpdateCard,
+        });
+      });
+    } finally {
+      save.mockRestore();
+    }
+  }, 30_000);
+
+  it("also refuses link changes for a chat open only in the other window", async () => {
+    const other = shell();
+    const elsewhere = vi.spyOn(await import("../features/sessions/owner/chatOwnershipTauri"), "runsInAnotherWindow")
+      .mockImplementation(async (id) => id === other.id);
+    const save = vi.spyOn(await import("../features/sessions/data/sessionStore"), "setSessionLinkedWorkItem");
+    try {
+      await withWorkspace([shell()], async () => {
+        await act(async () => sidebar.mock.lastCall![0].onSetSessionLinkedWorkItem!(other.id, undefined));
+        expect(elsewhere).toHaveBeenCalledWith(other.id);
+        expect(save).not.toHaveBeenCalled();
+      }, [{ ...other, createdAt: 1, updatedAt: 1 }]);
+    } finally {
+      elsewhere.mockRestore();
+      save.mockRestore();
+    }
+  }, 30_000);
+
+  it("refuses both reset and new chat before stopping a watched Mono", async () => {
+    const mine = shell();
+    const other = newSession("codex", "/mono");
+    const mono = createMono();
+    saveMonoSessionId(mono.id, other.id);
+    const action = await watchChats(other);
+    const reset = vi.spyOn(await import("../features/monos/model/monoWorkspace"), "resetMonoSession")
+      .mockRejectedValue(new Error("Unexpected reset"));
+    try {
+      await withWorkspace([mine, other], async () => {
+        await act(async () => { await props().onOpenMono!(mono.id); });
+        const label = monoLook(mono).name + " settings";
+        const settings = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+        await act(async () => settings.click());
+        const { onReset, onNewChat } = monoSettings.mock.lastCall![0];
+        await expect(onReset!()).rejects.toThrow(RUNS_IN_ANOTHER_WINDOW);
+        await expect(onNewChat!()).rejects.toThrow(RUNS_IN_ANOTHER_WINDOW);
+        expect(reset).not.toHaveBeenCalled();
+        expect(action).not.toHaveBeenCalled();
+      }, [], undefined, { tabs: [newTab(mine.id)] });
+    } finally {
+      reset.mockRestore();
+      removeMono(mono.id);
+    }
+  }, 10_000);
+
+  it("rebases the project on disk and moves only the locally run chat in memory", async () => {
+    const mine = shell();
+    const other = shell();
+    await watchChats(other);
+    const rebase = vi.fn();
+    const sync = vi.spyOn(await import("./model/submissionAcceptance"), "submitAfterProjectSync")
+      .mockResolvedValue(false);
+    try {
+      await withWorkspace([mine, other], async () => {
+        await act(async () => { props().onSubmit(mine.id, "Go", []); });
+        await act(async () => sync.mock.lastCall![0].applyLocationChange(mine.cwd, "/moved"));
+        expect(rebase).toHaveBeenCalledWith({ fromCwd: mine.cwd, toCwd: "/moved" });
+        expect(props().sessions.map((s) => s.cwd)).toEqual(["/moved", other.cwd]);
+      }, [], (cmd, args) => {
+        if (cmd === "session_rebase_project") {
+          return rebase(args);
+        }
+        return new Promise(() => {});
+      });
+    } finally {
+      sync.mockRestore();
+    }
+  }, 30_000);
+});
 
 it("only acknowledges phone changes after the sidebar saves them", async () => {
   const hub = vi.spyOn(await import("../features/phoneHub/model/usePhoneHub"), "usePhoneHub");

@@ -490,6 +490,11 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
       : [];
     const noteMeta = sanitizeNoteCard(message.noteCard);
     const habitTurn = restoreHabitDelegation(message.habitTurn);
+    const appTarget = message.appTarget;
+    if (appTarget !== undefined && (!appTarget || typeof appTarget.cwd !== "string" ||
+        !appTarget.cwd || typeof appTarget.supervisedMcp !== "boolean")) {
+      return [];
+    }
     const completion = sanitizeMonoSessionCompletion(
       message.monoSessionCompletion,
     );
@@ -524,6 +529,7 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
         ...(noteCard ? { noteCard } : {}),
         ...(handoffCard ? { handoffCard } : {}),
         ...(habitTurn ? { habitTurn } : {}),
+        ...(appTarget ? { appTarget: { cwd: appTarget.cwd, supervisedMcp: appTarget.supervisedMcp } } : {}),
         ...(completion ? { monoSessionCompletion: completion } : {}),
         ...(["default", "plan", "build", "orchestrate"].includes(
           message.intent ?? "",

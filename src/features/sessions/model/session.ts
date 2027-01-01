@@ -289,6 +289,8 @@ export type MonoSessionCompletion = {
 
 export type QueuedMessage = {
   id: string;
+  /** Keep a relayed app request in its authorized project and permission level after a restart. */
+  appTarget?: { cwd: string; supervisedMcp: boolean };
   /** A continuation can wait in the outbox past the turn it resumes. */
   habitTurn?: Session["habitTurn"];
   /** User bubble already shown optimistically in a Mono's conversation. */
