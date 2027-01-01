@@ -10,7 +10,7 @@ mod store;
 pub mod types;
 
 use api::{ApiError, Created, ExecOut, NewPod, PodView, QueuedView, Runpod, VolumeView};
-use engine::{Engine, Shared, World, QUEUE_WAIT};
+use engine::{Engine, Shared, World, MIN_LEFT, QUEUE_WAIT};
 use link::{Keys, Link};
 use rules::Prices;
 use serde::Serialize;
@@ -622,8 +622,13 @@ fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Q
         setup.max_minutes,
     );
     let ready_minutes = rules::ready_minutes(facts.bytes, needs_download);
-    if limit_minutes <= ready_minutes.1 {
-        return Err("The limit is too low: it would run out before the model is ready".into());
+    // The engine rents no GPU for less than its own minimum either.
+    if limit_minutes <= ready_minutes.1.max((MIN_LEFT / 60) as u32 + 1) {
+        return Err(if setup.max_minutes <= limit_minutes {
+            "The time is too short: it would be over before the model is ready".into()
+        } else {
+            "The limit is too low: it would run out before the model is ready".into()
+        });
     }
     let memory = u64::from(offer.memory_gb) * u64::from(choice.count) * 1_000_000_000;
     if facts.bytes > memory {
@@ -739,7 +744,6 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         if !plain {
             return Err("That does not look like a Runpod key. It starts with rpa_.".into());
         }
-        no_run(service, "Turn the model off before changing the key.")?;
         let cloud = Runpod::for_key(&key);
         let balance = cloud.balance().map_err(text)?;
         let account = cloud.account().map_err(|error| match error {
@@ -748,6 +752,13 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             }
             error => text(error),
         })?;
+        // A new key for the same account may be the only way left to turn the model off.
+        if service.shared.get().account != account {
+            no_run(
+                service,
+                "That key is for another Runpod account. Turn the model off first.",
+            )?;
+        }
         service.secrets.set(ACCOUNT_KEY, &key)?;
         *guard(&service.key) = Some(key);
         service.shared.change(|store| {
@@ -979,10 +990,19 @@ pub async fn runpod_retry_gpu(app: AppHandle, run_id: String) -> Result<(), Stri
 #[tauri::command]
 pub async fn runpod_stop(app: AppHandle, run_id: String) -> Result<(), String> {
     blocking(app, move |service| {
-        with_run(service, &run_id, |run, _| {
-            run.stop_wanted.get_or_insert(StopReason::User);
+        // Holds even when this Mac can't save it.
+        service.shared.hold(|store| {
+            store
+                .run
+                .as_mut()
+                .filter(|run| run.id == run_id && !run.phase.over())
+                .ok_or("That run is already over")?
+                .stop_wanted
+                .get_or_insert(StopReason::User);
             Ok(())
-        })
+        })?;
+        service.wake(false);
+        Ok(())
     })
     .await
 }

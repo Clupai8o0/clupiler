@@ -158,7 +158,10 @@ export function LiveRun({ run, now, spent, selfStopProven, menuProblem }: Props)
         <p>Spent <strong>{money(spent)}</strong> of {money(run.limitUsd)}</p>
         <Bar fraction={spent / run.limitUsd} />
         {phase === "noStock" || phase === "queued" ? (
-          <p className="runpod-muted">No GPU is on, so none is being paid for.</p>
+          // With a note, Runpod has not confirmed the place yet, so this is not certain.
+          !(phase === "queued" && run.note) && (
+            <p className="runpod-muted">No GPU is on, so none is being paid for.</p>
+          )
         ) : (
           <div className="runpod-stats">
             <span>On for {minutes((now - run.startedAt) / 60)}</span>

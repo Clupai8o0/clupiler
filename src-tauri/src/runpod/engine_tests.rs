@@ -27,6 +27,10 @@ struct Play {
     offline: bool,
     /// The next create makes the pod but its answer is lost.
     lose_answer: bool,
+    /// The next answer to a delete is lost, and it only then takes effect.
+    lose_delete: bool,
+    /// The lists fail, single pods still answer.
+    lists_down: bool,
     /// The next create is refused as a repeat.
     conflict: bool,
     delete_sticks: bool,
@@ -89,6 +93,9 @@ impl World for Fake {
     fn pods(&self) -> Result<Vec<PodView>, ApiError> {
         let play = self.play();
         play.net()?;
+        if play.lists_down {
+            return Err(ApiError::Busy { retry_after: 40 });
+        }
         let (now, slow) = (play.now, play.slow_list);
         Ok(play
             .pods
@@ -192,6 +199,9 @@ impl World for Fake {
         play.deleted.push(id.into());
         if !play.delete_sticks {
             play.pods.retain(|p| p.view.id != id);
+        }
+        if std::mem::take(&mut play.lose_delete) {
+            return Err(ApiError::Unclear("timed out".into()));
         }
         Ok(())
     }
@@ -432,7 +442,8 @@ impl Stage {
         for pod in &play.pods {
             if pod.view.status == "RUNNING" && !pod.view.name.starts_with("other") {
                 let at = pod.view.stop_at.expect("a pod of ours without a stop time");
-                assert!(at <= run.end_by.max(play.now + 60), "past the time");
+                let end = run.end_by - rules::STOP_DELAY;
+                assert!(at <= end.max(play.now + 5), "past the time");
                 let hours = (at - pod.made) as f64 / 3600.0;
                 let rate = if pod.gpu { 4.01 } else { 0.1 };
                 assert!(hours * rate <= run.limit_usd, "past the spending limit");
@@ -558,34 +569,102 @@ fn queue_up(stage: &mut Stage) -> String {
     stage.run().queued_id.expect("in the queue")
 }
 
-#[test]
-fn a_pod_from_the_queue_gets_a_stop_time_at_once() {
-    let mut stage = Stage::new(a_run(false));
-    let id = queue_up(&mut stage);
-    {
-        let mut play = stage.fake.play();
-        let made = play.now;
-        play.pods.push(FakePod {
-            view: PodView {
-                id: "late".into(),
-                name: "clupiler-mac1-run1-gpu-1-q1".into(),
-                status: "RUNNING".into(),
-                cost_hour: 4.0,
-                started_at: Some(made),
-                stop_at: None,
-                ssh: None,
-                gpu_use: vec![],
-                gpu_memory: vec![],
-                restarts: 0,
-                last_exit: None,
-            },
-            made,
-            gpu: true,
-        });
-        let place = play.queue.get_mut(&id).unwrap();
+/// The queue gives its GPU.
+fn deliver(stage: &Stage) {
+    let mut play = stage.fake.play();
+    let made = play.now;
+    play.pods.push(FakePod {
+        view: PodView {
+            id: "late".into(),
+            name: "clupiler-mac1-run1-gpu-1-q1".into(),
+            status: "RUNNING".into(),
+            cost_hour: 4.0,
+            started_at: Some(made),
+            stop_at: None,
+            ssh: None,
+            gpu_use: vec![],
+            gpu_memory: vec![],
+            restarts: 0,
+            last_exit: None,
+        },
+        made,
+        gpu: true,
+    });
+    for place in play.queue.values_mut() {
         place.status = "DEPLOYED".into();
         place.pod_id = Some("late".into());
     }
+}
+
+#[test]
+fn a_queued_pod_keeps_one_end_time_from_its_real_start() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    let made = stage.fake.now();
+    // Found late, and its first stop time can't be set yet.
+    stage.fake.pass(600);
+    stage.engine.step();
+    assert_eq!(stage.run().end_by, made + 120 * 60);
+    for _ in 0..10 {
+        stage.fake.pass(30);
+        stage.step();
+    }
+    assert_eq!(stage.run().end_by, made + 120 * 60);
+    assert_eq!(stage.run().pods[0].asked_at, made);
+}
+
+#[test]
+fn a_queue_call_without_an_answer_is_never_sent_again() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    forget_place(&stage);
+    stage.fake.play().queue.clear();
+    let asked = stage.fake.play().asked.len();
+    for _ in 0..40 {
+        stage.fake.pass(30);
+        stage.step();
+    }
+    assert_eq!(stage.fake.play().asked.len(), asked);
+    assert_eq!(stage.run().phase, Phase::Queued);
+    assert!(stage.run().note.unwrap().contains("has not said"));
+    // Turned off, and then the pod comes after all.
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    deliver(&stage);
+    stage.fake.pass(61);
+    assert_eq!(stage.engine.step(), Some(60));
+    assert_eq!(stage.fake.play().running(), 0);
+    let run = stage.run();
+    assert_eq!(run.pods.last().unwrap().id.as_deref(), Some("late"));
+    assert!(run.spent_usd > 0.0);
+    assert!(stage.engine.unknown().unwrap().is_empty());
+    // Nothing is looked for after the place has run out.
+    stage.fake.pass(QUEUE_WAIT + UNANSWERED);
+    stage.engine.step();
+    assert!(stage.engine.step().is_none());
+}
+
+#[test]
+fn a_pod_that_comes_while_stopping_still_counts_as_spent() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    stage.fake.pass(360);
+    want_stop(&stage);
+    stage.engine.step();
+    stage.until(Phase::Stopped);
+    let run = stage.run();
+    assert_eq!(stage.fake.play().running(), 0);
+    assert_eq!(run.pods.len(), 1);
+    assert!(run.spent_usd > 0.4, "{}", run.spent_usd);
+}
+
+#[test]
+fn a_pod_from_the_queue_gets_a_stop_time_at_once() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
     // The check in `step` fails if the pod is still without a stop time here.
     stage.step();
     assert_eq!(stage.run().phase, Phase::Starting);
@@ -618,11 +697,8 @@ fn a_lost_queue_answer_never_leaves_a_second_place() {
     assert!(stage.fake.play().queue.is_empty());
 }
 
-#[test]
-fn an_unclear_queue_call_waits_before_it_asks_again() {
-    let mut stage = Stage::new(a_run(false));
-    queue_up(&mut stage);
-    let asked = stage.fake.play().asked.len();
+/// As if the answer to the queue call was lost.
+fn forget_place(stage: &Stage) {
     stage
         .engine
         .shared
@@ -631,6 +707,14 @@ fn an_unclear_queue_call_waits_before_it_asks_again() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn a_place_without_an_answer_is_found_by_its_name() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    let asked = stage.fake.play().asked.len();
+    forget_place(&stage);
     let places = std::mem::take(&mut stage.fake.play().queue);
     stage.fake.pass(30);
     stage.step();
@@ -811,7 +895,33 @@ fn stop_right_after_a_lost_volume_answer_keeps_the_volume_in_the_list() {
 }
 
 #[test]
-fn a_volume_that_was_never_made_leaves_no_record() {
+fn storage_without_an_answer_is_asked_for_once_and_looked_for_a_day() {
+    let mut run = a_run(true);
+    run.quote.volume_id = None;
+    let mut stage = Stage::new(run);
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    let hidden = std::mem::take(&mut stage.fake.play().volumes);
+    for _ in 0..30 {
+        stage.fake.pass(30);
+        stage.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Failed);
+    assert!(stage.fake.play().volumes.is_empty());
+    assert!(stage.engine.shared.get().volumes[0].id.is_none());
+    // It turns up after all, so it is in the list.
+    stage.fake.play().volumes = hidden;
+    stage.fake.pass(61);
+    stage.engine.step();
+    assert_eq!(
+        stage.engine.shared.get().volumes[0].id.as_deref(),
+        Some("vol1")
+    );
+    assert!(stage.engine.step().is_none());
+}
+
+#[test]
+fn storage_that_never_turns_up_is_forgotten_after_a_day() {
     let mut run = a_run(true);
     run.quote.volume_id = None;
     let mut stage = Stage::new(run);
@@ -820,7 +930,89 @@ fn a_volume_that_was_never_made_leaves_no_record() {
     stage.fake.play().volumes.clear();
     want_stop(&stage);
     stage.until(Phase::Stopped);
+    assert_eq!(stage.engine.shared.get().volumes.len(), 1);
+    stage.fake.pass(DAY + 1);
+    stage.engine.step();
     assert!(stage.engine.shared.get().volumes.is_empty());
+}
+
+#[test]
+fn storage_is_compared_by_its_whole_monthly_price() {
+    let mut run = a_run(true);
+    run.quote.volume_id = None;
+    // The fake asks $0.07 a GB: $7.00 for these 100 GB.
+    run.quote.storage_month = 6.9;
+    let mut stage = Stage::new(run);
+    stage.until(Phase::Failed);
+    assert!(stage.fake.play().volumes.is_empty());
+    assert!(stage.run().note.unwrap().contains("$6.90 to $7.00"));
+}
+
+#[test]
+fn a_finished_download_never_starts_a_second_machine() {
+    let mut run = a_run(true);
+    run.quote.volume_id = None;
+    let mut stage = Stage::new(run);
+    stage.until(Phase::Downloading);
+    stage.step();
+    {
+        let mut play = stage.fake.play();
+        play.status = serde_json::json!({"state": "done", "done": 1, "total": 1});
+        play.lose_delete = true;
+    }
+    stage.step();
+    stage.until(Phase::WaitingGpu);
+    let downloads = |play: &Play| {
+        let cpu = |p: &&NewPod| matches!(p.compute, Compute::Cpu { .. });
+        play.asked.iter().filter(cpu).count()
+    };
+    assert_eq!(downloads(&stage.fake.play()), 1);
+}
+
+#[test]
+fn a_known_pod_is_turned_off_even_when_the_lists_fail() {
+    let mut stage = Stage::ready();
+    stage
+        .engine
+        .shared
+        .change(|store| {
+            let run = store.run.as_mut().unwrap();
+            let mut lost = run.pods[0].clone();
+            lost.name = "lost".into();
+            lost.id = None;
+            run.pods.insert(0, lost);
+            Ok(())
+        })
+        .unwrap();
+    stage.fake.play().lists_down = true;
+    want_stop(&stage);
+    stage.step();
+    // Runpod said to wait 40 seconds, so that is what it does.
+    assert_eq!(stage.engine.step(), Some(40));
+    assert_eq!(stage.fake.play().running(), 0);
+    assert_eq!(stage.run().phase, Phase::Stopping);
+    stage.fake.play().lists_down = false;
+    stage.fake.pass(SETTLE);
+    stage.until(Phase::Stopped);
+}
+
+#[test]
+fn a_stop_click_holds_when_the_disk_is_full() {
+    let mut stage = Stage::ready();
+    // No file can be written where a folder should be.
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    stage
+        .engine
+        .shared
+        .hold(|store| {
+            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            Ok(())
+        })
+        .unwrap();
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.fake.play().running(), 0);
+    std::fs::remove_file(&stage.dir).unwrap();
 }
 
 #[test]
@@ -856,17 +1048,25 @@ fn a_pod_that_costs_more_than_the_card_is_turned_off() {
     stage.fake.play().gpu_cost = 6.0;
     stage.until(Phase::Failed);
     assert_eq!(stage.fake.play().running(), 0);
-    assert!(stage.run().note.unwrap().contains("$6.00 an hour"));
+    assert!(stage.run().note.unwrap().contains("$6.01 an hour"));
 }
 
 #[test]
 fn a_price_that_rises_while_on_counts_for_the_limit() {
     let mut stage = Stage::ready();
+    for round in 1..60 {
+        stage.fake.play().metrics = metrics(1, round * 100);
+        stage.fake.pass(15);
+        stage.step();
+    }
+    let before = stage.run().spent_usd;
     stage.fake.play().pods[0].view.cost_hour = 12.0;
     stage.fake.pass(15);
     stage.step();
     assert!(stage.run().pods[0].rate > 12.0);
-    for round in 1..400 {
+    // What is past stays at the old price.
+    assert!(stage.run().spent_usd < before + 0.05);
+    for round in 60..460 {
         stage.fake.play().metrics = metrics(1, round * 100);
         stage.fake.pass(15);
         stage.step();
@@ -884,6 +1084,16 @@ fn no_gpu_is_rented_for_the_last_few_minutes() {
     stage.until(Phase::Stopped);
     assert!(stage.fake.play().asked.is_empty());
     assert_eq!(stage.run().stop_reason, Some(StopReason::Limit));
+}
+
+#[test]
+fn no_gpu_is_rented_for_the_last_few_minutes_of_the_time() {
+    let mut run = a_run(false);
+    run.end_by = T0 + 11 * 60;
+    let mut stage = Stage::new(run);
+    stage.until(Phase::Stopped);
+    assert!(stage.fake.play().asked.is_empty());
+    assert_eq!(stage.run().stop_reason, Some(StopReason::Time));
 }
 
 #[test]

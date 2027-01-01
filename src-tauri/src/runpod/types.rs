@@ -201,6 +201,11 @@ pub struct PodRecord {
     /// Dollars per hour, compute and container disk.
     pub rate: f64,
     pub stop_at: Option<i64>,
+    /// What it cost before `rate` last changed, and when that was.
+    #[serde(default)]
+    pub paid: f64,
+    #[serde(default)]
+    pub rate_from: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

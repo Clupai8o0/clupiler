@@ -53,6 +53,8 @@ fn pod(
         ended_at,
         rate,
         stop_at: None,
+        paid: 0.0,
+        rate_from: None,
     }
 }
 
@@ -639,15 +641,16 @@ fn lease_uses_fifteen_minutes_while_loading() {
 fn lease_uses_last_active_when_ready() {
     let now = 10_000;
     assert_eq!(lease(Phase::Ready, now - 300, 10, 100_000, now), now + 300);
-    assert_eq!(lease(Phase::Ready, now - 1000, 10, 100_000, now), now + 60);
+    assert_eq!(lease(Phase::Ready, now - 1000, 10, 100_000, now), now + 5);
 }
 
 #[test]
 fn lease_respects_hard_end_and_floor() {
     let now = 1000;
     assert_eq!(lease(Phase::Loading, 0, 15, now + 100, now), now + 100);
-    assert_eq!(lease(Phase::Loading, 0, 15, now - 100, now), now + 60);
-    assert_eq!(lease(Phase::Ready, 0, 5, now - 100, now), now + 60);
+    assert_eq!(lease(Phase::Loading, 0, 15, now + 20, now), now + 20);
+    assert_eq!(lease(Phase::Loading, 0, 15, now - 100, now), now + 5);
+    assert_eq!(lease(Phase::Ready, 0, 5, now - 100, now), now + 5);
 
     let huge_now = i64::MAX - 30;
     assert_eq!(lease(Phase::Loading, 0, 15, i64::MAX, huge_now), i64::MAX);

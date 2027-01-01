@@ -11,6 +11,8 @@ use crate::runpod::types::{
 
 /// Runpod can be up to 90 seconds late stopping a pod, so limits fire three minutes early.
 pub const SLACK_SECONDS: i64 = 180;
+/// Runpod may take this long to act on a stop time, so ours is that much earlier.
+pub const STOP_DELAY: i64 = 90;
 const SECONDS_PER_MINUTE: i64 = 60;
 const SECONDS_PER_HOUR: i64 = 3600;
 const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
@@ -340,14 +342,23 @@ pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Res
 pub fn spent(pods: &[PodRecord], now: i64) -> f64 {
     let mut total = 0.0;
     for pod in pods {
-        let end = pod.ended_at.unwrap_or(now);
-        let elapsed = end.saturating_sub(pod.asked_at).max(0);
-        if elapsed == 0 || (pod.rate.is_nan() || pod.rate <= 0.0) {
+        // Asked for, never came, given up on. Until then it counts, as it may be on.
+        if pod.id.is_none() && pod.ended_at.is_some() {
             continue;
         }
-        total += pod.rate * elapsed as f64 / SECONDS_PER_HOUR as f64;
+        total += cost(pod, pod.ended_at.unwrap_or(now));
     }
     total
+}
+
+/// What one pod cost up to `end`.
+pub fn cost(pod: &PodRecord, end: i64) -> f64 {
+    let from = pod.rate_from.unwrap_or(pod.asked_at);
+    let elapsed = end.saturating_sub(from).max(0);
+    if elapsed == 0 || pod.rate.is_nan() || pod.rate <= 0.0 {
+        return pod.paid;
+    }
+    pod.paid + pod.rate * elapsed as f64 / SECONDS_PER_HOUR as f64
 }
 
 pub fn limit_time(pods: &[PodRecord], limit_usd: f64, now: i64) -> Option<i64> {
@@ -460,9 +471,8 @@ pub fn lease(phase: Phase, last_active: i64, quiet_minutes: u32, hard_end: i64, 
             now.saturating_add(i64::from(quiet_minutes.max(15)).saturating_mul(SECONDS_PER_MINUTE))
         }
     };
-    wanted
-        .min(hard_end)
-        .max(now.saturating_add(SECONDS_PER_MINUTE))
+    // Runpod only takes a time in the future. Past the end, the caller turns it off at once.
+    wanted.min(hard_end).max(now.saturating_add(5))
 }
 
 pub fn should_move(current: Option<i64>, wanted: i64) -> bool {

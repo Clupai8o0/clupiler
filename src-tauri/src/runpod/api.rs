@@ -612,7 +612,12 @@ impl Runpod {
                 items.push(parse(item)?);
             }
             let page = value.get("pagination").ok_or_else(broken)?;
-            if page.get("hasNextPage").and_then(Value::as_bool) != Some(true) {
+            // A list cut short would look like "that pod is gone".
+            if !page
+                .get("hasNextPage")
+                .and_then(Value::as_bool)
+                .ok_or_else(broken)?
+            {
                 return Ok(items);
             }
             let cursor = page

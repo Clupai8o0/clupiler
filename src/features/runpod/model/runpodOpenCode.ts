@@ -62,7 +62,7 @@ function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
 
 /** Left behind by this app, for example when its saved mark was lost. */
 function isOurs(endpoint: OwnEndpoint): boolean {
-  return endpoint.url.startsWith("http://127.0.0.1:");
+  return endpoint.name === "Runpod" && endpoint.url.startsWith("http://127.0.0.1:");
 }
 
 /** `later`: another window does it. Ask again soon, in case that window closes first. */

@@ -50,6 +50,12 @@ export function CostCard({ quote, saved, offset }: Props) {
         <dd>{gpuLabel(gpu, quote.gpuName)}, {gpu.count * quote.gpuMemoryGb} GB</dd>
         <dt>Price</dt>
         <dd>{money(quote.gpuHour + quote.diskHour)} an hour</dd>
+        {quote.needsDownload && (
+          <>
+            <dt>Download</dt>
+            <dd>{money(quote.downloadHour)} an hour on a small machine, before the GPU</dd>
+          </>
+        )}
         <dt>Storage</dt>
         <dd>{quote.volumeId ? "Already there" : `${money(quote.storageMonth)} a month until you delete it`}</dd>
         <dt>Ready in</dt>

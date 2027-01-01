@@ -27,6 +27,16 @@ pub struct OwnVolume {
     pub asked_at: i64,
 }
 
+/// A request to the queue that may still bring a pod after its run is over.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Loose {
+    pub name: String,
+    pub run: String,
+    /// After this nothing can come from it any more.
+    pub until: i64,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Store {
@@ -41,6 +51,7 @@ pub struct Store {
     pub run: Option<Run>,
     pub past: Vec<Run>,
     pub volumes: Vec<OwnVolume>,
+    pub loose: Vec<Loose>,
     pub self_stop_proven: bool,
     pub local_port: Option<u16>,
 }

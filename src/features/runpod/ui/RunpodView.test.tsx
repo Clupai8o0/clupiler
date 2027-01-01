@@ -181,7 +181,7 @@ it("shows the full cost, supersedes the last run and starts only once on a doubl
   const text = container.querySelector("[data-runpod-card]")!.textContent;
   for (const phrase of [
     "About $11.00 for up to 3 h", "2x RTX PRO 6000, 192 GB", "$3.60 an hour",
-    "$22.50 a month until you delete it", "35 to 60 min, downloads the model first",
+    "$0.20 an hour on a small machine, before the GPU", "$22.50 a month until you delete it", "35 to 60 min, downloads the model first",
     "Tight fit.", "If this Mac goes offline, Runpod still turns it off on time.",
   ]) {
     expect(text).toContain(phrase);
@@ -398,6 +398,17 @@ it("shows no running time while no GPU is on", () => {
     expect(container.textContent).not.toContain("On for");
     expect(container.textContent).not.toContain("Turns off");
   }
+  render({ run: { ...run, phase: "queued", offAt: null, offWhy: null, note: "Runpod has not said whether you are in the queue." } });
+  expect(container.textContent).toContain("has not said");
+  expect(container.textContent).not.toContain("No GPU is on");
+});
+
+it("offers the bill of the newest run as soon as it is over", async () => {
+  render({ run });
+  expect(container.textContent).not.toContain("Past runs");
+  render({ run: { ...run, phase: "stopped", stopReason: "quiet" } });
+  await click("Past runs");
+  expect(button("Compare with the bill")).toBeTruthy();
 });
 
 it("shows other running pods without controls and compares a past run with its bill", async () => {
