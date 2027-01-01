@@ -99,7 +99,8 @@ function Account({ snapshot, active, projectCwd, menuProblem }: {
           unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
       )}
       {!on && quote && (
-        <CostCard key={quote.id} quote={quote} saved={setupSaved(quote.setup, setups)} offset={offset} />
+        <CostCard key={quote.id} quote={quote} saved={setupSaved(quote.setup, setups)}
+          changed={setups.some(({ id }) => id === quote.setup.id)} offset={offset} />
       )}
       {idle && <SetupChat projectCwd={projectCwd} secondary={run?.phase === "failed"} />}
       {snapshot.problem && <p className="runpod-warning">{snapshot.problem}</p>}

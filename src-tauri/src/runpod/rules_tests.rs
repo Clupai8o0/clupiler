@@ -26,6 +26,7 @@ fn setup() -> Setup {
         args: Vec::new(),
         gpus: vec![gpu_choice("gpu-1", 2)],
         volume_gb: 250,
+        temporary: false,
         max_minutes: 120,
         quiet_minutes: 15,
         limit_usd: 10.0,
@@ -160,6 +161,23 @@ fn metrics(running: f64, waiting: f64, generated: f64, prompted: f64) -> Metrics
         cache: None,
         known: true,
     }
+}
+
+#[test]
+fn old_saved_setups_and_runs_still_use_storage() {
+    let run = run_with_phase(Phase::Storage);
+    let mut saved = serde_json::json!({"setups": [run.quote.setup], "run": run});
+    for setup in ["/setups/0", "/run/quote/setup"] {
+        saved
+            .pointer_mut(setup)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("temporary");
+    }
+    let store: crate::runpod::store::Store = serde_json::from_value(saved).unwrap();
+    assert!(!store.setups[0].temporary);
+    assert!(!store.run.unwrap().quote.setup.temporary);
 }
 
 #[test]
@@ -1297,6 +1315,33 @@ fn start_only_goes_on_at_the_prices_on_the_card() {
         ..same()
     };
     assert_eq!(still_the_price(&quote, &dearer_storage), Ok(()));
+}
+
+#[test]
+fn temporary_runs_only_check_gpu_and_disk_prices() {
+    let mut quote = run_with_phase(Phase::Storage).quote;
+    quote.setup.temporary = true;
+    quote.data_center.clear();
+    quote.download_hour = 0.0;
+    quote.storage_month = 0.0;
+    let mut now = Prices {
+        gpu_hour: Some(quote.gpu_hour),
+        disk_hour: quote.disk_hour,
+        download: None,
+        volume_gb_month: 9.0,
+    };
+    assert_eq!(still_the_price(&quote, &now), Ok(()));
+    now.download = Some(("cpu".into(), 2.0));
+    assert_eq!(still_the_price(&quote, &now), Ok(()));
+    now.disk_hour += 0.1;
+    assert!(still_the_price(&quote, &now)
+        .unwrap_err()
+        .starts_with("The disk"));
+    now.disk_hour = quote.disk_hour;
+    now.gpu_hour = Some(quote.gpu_hour + 0.1);
+    assert!(still_the_price(&quote, &now)
+        .unwrap_err()
+        .starts_with("The GPU"));
 }
 
 #[test]

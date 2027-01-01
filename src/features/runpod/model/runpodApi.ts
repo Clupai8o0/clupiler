@@ -13,7 +13,10 @@ export type RunpodSetup = {
   contextTokens: number;
   args: string[];
   gpus: RunpodGpuChoice[];
+  /** 0 in a proposal: the quote picks a size that fits. */
   volumeGb: number;
+  /** Nothing is kept: the GPU pod downloads the model to its own disk, which goes away with it. */
+  temporary?: boolean;
   maxMinutes: number;
   quietMinutes: number;
   limitUsd: number;
@@ -34,6 +37,14 @@ export type RunpodGpuOffer = {
   dataCenters: { id: string; stock: RunpodStock }[];
 };
 
+export type RunpodModelFacts = {
+  repo: string;
+  revision: string;
+  bytes: number;
+  files: number;
+  license: string | null;
+};
+
 export type RunpodQuote = {
   id: string;
   madeAt: number;
@@ -43,6 +54,7 @@ export type RunpodQuote = {
   gpuName: string;
   gpuMemoryGb: number;
   stock: RunpodStock;
+  /** Empty for a temporary run: Runpod picks the place. */
   dataCenter: string;
   modelBytes: number;
   volumeId: string | null;
@@ -157,6 +169,9 @@ export const RUNPOD_CHANGED = "runpod-changed";
 // Reads and proposals: agents may reach these through `monocode app runpod.*`.
 export const runpodState = () => invoke<RunpodSnapshot>("runpod_state");
 export const runpodGpus = (count: number) => invoke<RunpodGpuOffer[]>("runpod_gpus", { count });
+/** Size and newest version of a public Hugging Face model. An empty revision means the newest. */
+export const runpodModel = (model: string, revision: string) =>
+  invoke<RunpodModelFacts>("runpod_model", { model, revision });
 export const runpodQuote = (setup: RunpodSetup, gpuIndex: number) =>
   invoke<RunpodQuote>("runpod_quote", { setup, gpuIndex });
 export const runpodBill = (runId: string) => invoke<RunpodBill>("runpod_bill", { runId });

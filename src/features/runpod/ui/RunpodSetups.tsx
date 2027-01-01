@@ -1,73 +1,75 @@
 import { useState } from "react";
 import { useSetupAgents } from "../../onboarding/ui/useSetupAgents";
-import { harnessTitle, type HarnessId } from "../../sessions/model/session";
-import { runpodQuote, runpodRemoveSetup, runpodSaveSetup, type RunpodSetup } from "../model/runpodApi";
-import { gpuLabel, money, useRunpodAction, validLimit } from "../model/runpodView";
+import { defaultSessionChoice, preferredModelId } from "../../sessions/model/models";
+import type { HarnessId } from "../../sessions/model/session";
+import { ModelPicker } from "../../sessions/ui/ModelPicker";
+import { runpodQuote, runpodRemoveSetup, type RunpodSetup } from "../model/runpodApi";
+import { gpuLabel, money, useRunpodAction } from "../model/runpodView";
 import { requestRunpodChat } from "../model/setupChat";
+import { BLANK_SETUP, KeepChoice, SetupForm } from "./SetupForm";
 
 export function SetupChat({ projectCwd, secondary }: { projectCwd: string; secondary: boolean }) {
-  const [agent, setAgent] = useState<HarnessId>();
-  const { installed } = useSetupAgents(projectCwd, "", agent ?? "codex");
-  const agents = installed.filter(({ signIn, blocked }) => signIn === "in" && !blocked);
-  const selected = agents.find(({ harness }) => harness === agent)?.harness;
+  const [need, setNeed] = useState("");
+  const [temporary, setTemporary] = useState<boolean>();
+  const [choice, setChoice] = useState<{ harness: HarnessId; model: string }>();
+  const [modelSettings, setModelSettings] = useState<Record<string, string>>({});
+  const [byHand, setByHand] = useState(false);
+  const { installed } = useSetupAgents(projectCwd, "", choice?.harness ?? "codex");
+  const agents = installed.filter(({ signIn, blocked }) => signIn === "in" && !blocked)
+    .map(({ harness }) => harness);
 
+  function choose() {
+    const usual = defaultSessionChoice(projectCwd);
+    const harness = agents.includes(usual.harness) ? usual.harness : agents[0];
+    setChoice(harness === usual.harness || !harness ? usual : { harness, model: preferredModelId(harness) });
+  }
+
+  if (byHand) {
+    return (
+      <section className="space-y-4">
+        <h2 className="runpod-title">Set it up yourself</h2>
+        <SetupForm setup={BLANK_SETUP} close={() => setByHand(false)} />
+      </section>
+    );
+  }
   return (
-    <section className="space-y-3">
+    <section className="runpod-form">
       <h2 className={secondary ? "font-semibold" : "runpod-title"}>Set up with an agent</h2>
+      <label>What do you need it for?
+        <textarea name="need" rows={3} maxLength={2000} value={need}
+          placeholder="Rewrite 200 product descriptions tonight. Cheap matters more than fast."
+          onChange={(event) => setNeed(event.target.value)} />
+      </label>
+      <KeepChoice value={temporary} onChange={setTemporary} />
+      <fieldset className="space-y-2">
+        <legend>Setup agent</legend>
+        <div className="runpod-actions">
+          <button type="button" aria-pressed={!choice} onClick={() => setChoice(undefined)}>Auto (by usage left)</button>
+          {choice ? (
+            <ModelPicker harness={choice.harness} model={choice.model} values={modelSettings} project={projectCwd}
+              allowedHarnesses={agents.length ? agents : undefined} side="bottom"
+              onChange={(harness, model) => {
+                setChoice({ harness, model });
+                setModelSettings({});
+              }}
+              onSettingsChange={setModelSettings} />
+          ) : (
+            <button type="button" data-runpod-choose-agent="" onClick={choose}>Choose agent and model</button>
+          )}
+        </div>
+      </fieldset>
       <div className="runpod-actions">
-        <span className="runpod-select">
-          <select aria-label="Setup agent" value={selected ?? ""}
-            onChange={(event) => setAgent(agents.find(({ harness }) => harness === event.target.value)?.harness)}>
-            <option value="">Auto (by usage left)</option>
-            {agents.map(({ harness }) => <option key={harness} value={harness}>{harnessTitle(harness)}</option>)}
-          </select>
-        </span>
-        <button className="runpod-primary" onClick={() => requestRunpodChat(selected ? { harness: selected } : {})}>
+        <button className="runpod-primary" onClick={() => requestRunpodChat({
+          ...choice,
+          ...(choice ? { modelSettings } : {}),
+          ...(need.trim() ? { need: need.trim() } : {}),
+          ...(temporary === undefined ? {} : { temporary }),
+        })}>
           Start setup chat
         </button>
+        <button type="button" onClick={() => setByHand(true)}>Set it up yourself</button>
       </div>
     </section>
-  );
-}
-
-function Limits({ setup, close }: { setup: RunpodSetup; close: () => void }) {
-  const { pending, error, perform } = useRunpodAction();
-  return (
-    <form className="space-y-3" onSubmit={(event) => {
-      event.preventDefault();
-      const data = new FormData(event.currentTarget);
-      void perform(async () => {
-        const limitUsd = Number(data.get("limit"));
-        if (!validLimit(limitUsd, 0.5)) {
-          throw new Error("Enter an amount from $0.50 to $500.00 in dollars and cents.");
-        }
-        await runpodSaveSetup({
-          ...setup,
-          maxMinutes: Math.round(Number(data.get("hours")) * 60),
-          quietMinutes: Number(data.get("quiet")),
-          limitUsd,
-        });
-        close();
-      });
-    }}>
-      <div className="runpod-fields">
-        <label>Hours
-          <input name="hours" type="number" required min="0.25" max="24" step="any"
-            defaultValue={Number((setup.maxMinutes / 60).toFixed(3))} />
-        </label>
-        <label>Quiet minutes
-          <input name="quiet" type="number" required min="5" max="120" defaultValue={setup.quietMinutes} />
-        </label>
-        <label>Limit ($)
-          <input name="limit" type="number" required min="0.5" max="500" step="any" defaultValue={setup.limitUsd} />
-        </label>
-      </div>
-      <div className="runpod-actions">
-        <button className="runpod-primary" disabled={pending} type="submit">Save limits</button>
-        <button type="button" disabled={pending} onClick={close}>Cancel</button>
-      </div>
-      {error && <p className="runpod-error">{error}</p>}
-    </form>
   );
 }
 
@@ -85,13 +87,14 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
           <p className="mt-1 flex flex-wrap gap-x-3">
             <span>{choices.join(" or ")}</span>
             <span>Limit {money(setup.limitUsd)}</span>
+            {setup.temporary && <span>Temporary</span>}
           </p>
         </div>
         <button type="button" className="runpod-more" aria-expanded={!!mode}
           aria-label={`More options for ${setup.name}`} disabled={pending}
           onClick={() => setMode(mode ? undefined : "more")}>…</button>
       </div>
-      {mode === "edit" ? <Limits setup={setup} close={() => setMode(undefined)} /> : (
+      {mode === "edit" ? <SetupForm setup={setup} gpuIndex={index} close={() => setMode(undefined)} /> : (
         <div className="runpod-actions">
           {mode === "remove" ? (
             <>
@@ -100,10 +103,7 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
               <button disabled={pending} onClick={() => setMode(undefined)}>Cancel</button>
             </>
           ) : mode === "more" ? (
-            <>
-              <button onClick={() => setMode("edit")}>Edit limits</button>
-              <button onClick={() => setMode("remove")}>Remove</button>
-            </>
+            <button onClick={() => setMode("remove")}>Remove</button>
           ) : (
             <>
               {choices.length > 1 && (
@@ -117,6 +117,7 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
               <button data-runpod-quote="" disabled={pending} onClick={() => perform(() => runpodQuote(setup, index))}>
                 {pending ? "Checking the price…" : "See cost"}
               </button>
+              <button data-runpod-change="" disabled={pending} onClick={() => setMode("edit")}>Change</button>
             </>
           )}
         </div>

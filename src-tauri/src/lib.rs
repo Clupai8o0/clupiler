@@ -433,6 +433,7 @@ pub fn run() {
             cloud_machines::remote_ssh_hosts,
             runpod::runpod_state,
             runpod::runpod_gpus,
+            runpod::runpod_model,
             runpod::runpod_quote,
             runpod::runpod_bill,
             runpod::runpod_save_key,

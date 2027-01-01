@@ -35,6 +35,7 @@ const PROPOSAL_FIELDS = [
   "contextTokens",
   "gpus",
   "volumeGb",
+  "temporary",
   "maxMinutes",
   "quietMinutes",
   "limitUsd",
@@ -116,6 +117,9 @@ function parseGpus(value: unknown): RunpodGpuChoice[] {
 function proposal(value: unknown): RunpodSetup {
   const raw = asObject(value, "setup");
   refuseUnknown(raw, PROPOSAL_FIELDS, "setup");
+  if (raw.temporary !== undefined && typeof raw.temporary !== "boolean") {
+    throw new Error("setup.temporary must be a boolean.");
+  }
   return {
     id: "",
     name: text(raw.name, "setup.name", 200),
@@ -124,7 +128,8 @@ function proposal(value: unknown): RunpodSetup {
     contextTokens: whole(raw.contextTokens, "setup.contextTokens", 1),
     args: raw.args === undefined ? [] : flags(raw.args, "setup.args"),
     gpus: parseGpus(raw.gpus),
-    volumeGb: whole(raw.volumeGb, "setup.volumeGb", 1),
+    volumeGb: raw.volumeGb === undefined ? 0 : whole(raw.volumeGb, "setup.volumeGb", 0),
+    ...(raw.temporary !== undefined ? { temporary: raw.temporary } : {}),
     maxMinutes: whole(raw.maxMinutes, "setup.maxMinutes", 1),
     quietMinutes: whole(raw.quietMinutes, "setup.quietMinutes", 1),
     limitUsd: positive(raw.limitUsd, "setup.limitUsd"),

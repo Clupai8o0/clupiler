@@ -863,7 +863,8 @@ it("starts and reveals a Runpod setup chat at once and ignores repeat events for
   let now = Date.now();
   const time = vi.spyOn(Date, "now").mockImplementation(() => now);
   const props = () => sidebar.mock.lastCall![0];
-  const send = () => window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: { harness: "codex" } }));
+  const request = { harness: "codex", modelSettings: { effort: "high" }, need: "Sort my notes", temporary: true };
+  const send = () => window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: request }));
   try {
     await withWorkspace([newSession("codex", "/client")], async () => {
       await act(async () => props().onOpenRunpod!());
@@ -871,16 +872,17 @@ it("starts and reveals a Runpod setup chat at once and ignores repeat events for
       expect(selector).toHaveBeenCalledTimes(1);
       expect(selector.mock.calls[0][0]).toMatchObject({ harness: "codex", projectCwd: "/client" });
       expect(launch).toHaveBeenCalledTimes(1);
-      const [request, id] = launch.mock.calls[0];
-      expect(request).toEqual({
-        cwd: "/personal", harness: "codex", model: "gpt-5.5", reveal: true,
-        prompt: setupPrompt(!!getHarness("codex")?.respondQuestion),
+      const [launched, id] = launch.mock.calls[0];
+      expect(launched).toEqual({
+        cwd: "/personal", harness: "codex", model: "gpt-5.5", reveal: true, runtimeMode: "full-access",
+        modelSettings: { effort: "high" },
+        prompt: setupPrompt(!!getHarness("codex")?.respondQuestion, request),
         sessionPatch: { title: RUNPOD_CHAT_TITLE, providerAccountId: "login", accountPick: { chip: "Auto", reason: "Usage left" } },
       });
-      expect(submit).toHaveBeenCalledWith(id, request.prompt, []);
+      expect(submit).toHaveBeenCalledWith(id, launched.prompt, []);
       expect(props()).toMatchObject({ cwd: "/personal", activeSessionId: id, runpodActive: false, tab: "sessions" });
       expect(pane.mock.lastCall![0].sessions.find((session) => session.id === id))
-        .toMatchObject({ title: RUNPOD_CHAT_TITLE, quickLaunchAccepted: true });
+        .toMatchObject({ title: RUNPOD_CHAT_TITLE, quickLaunchAccepted: true, runtimeMode: "full-access" });
       now += 1_999;
       await act(async () => { send(); });
       expect(launch).toHaveBeenCalledTimes(1);
