@@ -38,6 +38,8 @@
     {"do": "waitFor", "selector": "[data-runpod-gpu=\"NVIDIA H100 NVL\"][data-runpod-count=\"2\"]", "timeout": 5000},
     {"do": "click", "selector": "[data-runpod-gpu=\"NVIDIA H100 NVL\"][data-runpod-count=\"2\"]"},
     {"do": "snapshot", "name": "01-form"},
+    {"do": "scroll", "selector": "[data-runpod-form]", "to": "bottom"},
+    {"do": "snapshot", "name": "01-gpus"},
     {"do": "click", "selector": "[data-runpod-form] [data-runpod-quote]"},
     {"do": "waitFor", "selector": "[data-runpod-card]", "timeout": 5000},
     {"do": "snapshot", "name": "02-card"},
