@@ -968,6 +968,10 @@ impl<W: World> Engine<W> {
         let read = self.view.as_ref().filter(|(seen, _)| seen.id == view.id);
         self.priced = Some((view.id.clone(), read.map_or(now, |(_, at)| *at)));
         let run = self.run().unwrap_or_else(|| run.clone());
+        if run.stop_wanted.is_some() && view.stop_at.is_some() {
+            // Clicked while this round was busy: never longer after that.
+            return Ok(());
+        }
         let wanted = self.lease_for(&run);
         let limit = rules::limit_time(&run.pods, run.limit_usd, self.world.now());
         let mut stop_at = view.stop_at;
@@ -1175,7 +1179,10 @@ impl<W: World> Engine<W> {
         let Some(place) = place else {
             // Runpod no longer has the place, or never answered: the pod may be there already.
             let pods = self.world.pods()?;
-            if let Some(pod) = pods.iter().find(|p| p.name == name && !gone(&p.status)) {
+            if let Some(pod) = pods
+                .iter()
+                .find(|p| p.name == name && p.status != "TERMINATED")
+            {
                 return self.take_queued(run, &name, pod);
             }
             if run.queued_id.is_some() {

@@ -570,7 +570,7 @@ fn hub_fake() -> (
                     {
                         (
                             "200 OK",
-                            r#"{"sha":"0123abcd","siblings":[{"rfilename":"a.bin","size":7}]}"#
+                            r#"{"sha":"0123abcd","siblings":[{"rfilename":"a.safetensors","size":7}]}"#
                                 .to_string(),
                         )
                     } else if path.contains("/gated?") {
@@ -585,12 +585,13 @@ fn hub_fake() -> (
                     } else if path.contains("/nosize?") {
                         (
                             "200 OK",
-                            r#"{"sha":"abc","siblings":[{"rfilename":"a.bin"}]}"#.to_string(),
+                            r#"{"sha":"abc","siblings":[{"rfilename":"a.safetensors"}]}"#
+                                .to_string(),
                         )
                     } else {
                         (
                             "200 OK",
-                            r#"{"sha":"abc","siblings":[{"rfilename":"a.bin","size":10},{"rfilename":"b.bin","size":5}],"cardData":{"license":"mit"}}"#.to_string(),
+                            r#"{"sha":"abc","siblings":[{"rfilename":"a.safetensors","size":10},{"rfilename":"b.bin","size":5}],"cardData":{"license":"mit"}}"#.to_string(),
                         )
                     };
                     let header = format!(

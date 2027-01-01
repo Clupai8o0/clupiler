@@ -33,6 +33,8 @@ struct Play {
     lists_down: bool,
     /// Runpod asks to wait at the next create.
     busy: bool,
+    /// Stop is clicked while the next lookup of a pod is under way.
+    click_stop: Option<Shared>,
     /// The queue's own list fails.
     queue_down: bool,
     /// The next create is refused as a repeat.
@@ -111,8 +113,15 @@ impl World for Fake {
             .collect())
     }
     fn pod(&self, id: &str) -> Result<PodView, ApiError> {
-        let play = self.play();
+        let mut play = self.play();
         play.net()?;
+        if let Some(shared) = play.click_stop.take() {
+            let click = |store: &mut Store| {
+                store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+                Ok(())
+            };
+            shared.change(click).unwrap();
+        }
         play.pods
             .iter()
             .find(|p| p.view.id == id)
@@ -1443,6 +1452,39 @@ fn a_pod_that_was_never_seen_is_not_followed_by_another() {
     assert_eq!(stage.run().phase, Phase::Failed);
     let play = stage.fake.play();
     assert!(play.asked[asked..].iter().all(|p| *p == play.asked[0]));
+}
+
+#[test]
+fn a_stop_click_during_a_round_never_gets_a_longer_stop_time() {
+    let mut stage = Stage::ready();
+    stage.fake.play().metrics = metrics(1, 900);
+    stage.fake.pass(200);
+    let before = stage.fake.play().pods[0].view.stop_at;
+    let shared = stage.engine.shared.clone();
+    stage.fake.play().click_stop = Some(shared);
+    stage.step();
+    let after = stage.fake.play().pods.first().map(|p| p.view.stop_at);
+    assert!(after.is_none_or(|after| after == before));
+    stage.until(Phase::Stopped);
+}
+
+#[test]
+fn a_pod_from_the_queue_that_is_off_already_is_removed() {
+    let mut stage = Stage::new(a_run(false));
+    queue_up(&mut stage);
+    deliver(&stage);
+    forget_place(&stage);
+    {
+        let mut play = stage.fake.play();
+        play.queue.clear();
+        play.pods[0].view.status = "EXITED".into();
+    }
+    for _ in 0..8 {
+        stage.fake.pass(15);
+        stage.engine.step();
+    }
+    assert!(stage.run().phase.over());
+    assert!(stage.fake.play().pods.is_empty());
 }
 
 #[test]

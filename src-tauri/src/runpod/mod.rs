@@ -9,6 +9,7 @@ mod rules;
 mod store;
 pub mod types;
 
+use crate::file_lock::FileLock;
 use api::{ApiError, Created, ExecOut, NewPod, PodView, QueuedView, Runpod, VolumeView};
 use engine::{Engine, Shared, World, MIN_LEFT, QUEUE_WAIT};
 use link::{Keys, Link};
@@ -61,6 +62,8 @@ struct Service {
     bell: Condvar,
     /// Start, queue and key changes, one at a time.
     clicks: Mutex<()>,
+    /// Held while the app runs.
+    _one: FileLock,
 }
 
 impl Service {
@@ -308,6 +311,11 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("runpod");
+    // Two copies of the app would each rent and turn off for the same list.
+    let one = FileLock::acquire_within(&dir.join("app.lock"), Duration::from_secs(2));
+    let one = one.map_err(|_| {
+        "Another copy of Clupiler is open and looks after Runpod. Use the page there, or quit it and open this one again."
+    })?;
     let shared = Shared::open(dir.join("runpod.json"))?;
     let secrets = if testing() {
         Secrets::File(dir.join("test-secrets"))
@@ -322,6 +330,7 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         seen: Mutex::new(Seen::default()),
         bell: Condvar::new(),
         clicks: Mutex::new(()),
+        _one: one,
     }))
 }
 
@@ -752,7 +761,14 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             }
             error => text(error),
         })?;
-        // A new key for the same account may be the only way left to turn the model off.
+        let old = service.secrets.get(ACCOUNT_KEY)?;
+        // A new key may be the only way left to turn the model off, but never trade a key
+        // that works for one that may not be allowed to.
+        if let Some(old) = old.as_ref().filter(|old| **old != key) {
+            if on(&service.shared.get()) && Runpod::for_key(old).account().is_ok() {
+                return Err("Turn the model off first. The key it uses now still works.".into());
+            }
+        }
         if service.shared.get().account != account {
             no_run(
                 service,
@@ -762,7 +778,6 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         if service.shared.get().account != account {
             nothing_loose(service)?;
         }
-        let old = service.secrets.get(ACCOUNT_KEY)?;
         service.secrets.set(ACCOUNT_KEY, &key)?;
         let saved = service.shared.change(|store| {
             store.has_key = true;

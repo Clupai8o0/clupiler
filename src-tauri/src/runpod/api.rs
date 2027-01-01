@@ -572,6 +572,22 @@ impl Runpod {
                 "Hugging Face did not list any model files".into(),
             ));
         };
+        let name = |file: &Value| {
+            file.get("rfilename")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        if !siblings
+            .iter()
+            .filter_map(name)
+            .any(|name| name.ends_with(".safetensors"))
+        {
+            // Nothing else is downloaded, so it could never load.
+            return Err(ApiError::Rejected {
+                status: 0,
+                detail: "This model has no safetensors files, so it can't run here. Pick another version of it.".into(),
+            });
+        }
         let mut bytes = 0u64;
         let mut files = 0u32;
         for sibling in siblings {
