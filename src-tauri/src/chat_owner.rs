@@ -364,13 +364,26 @@ impl Inner {
             .collect()
     }
 
-    /// A window saved or deleted a chat it does not run (from its list of
-    /// chats, with no window running it). It counts as the last to have had
-    /// it, so a window that kept a copy from before is told the chat moved
-    /// and reads it again instead of saving that copy back.
-    pub fn wrote(&mut self, label: &str, chat_id: &str) {
-        if self.owners.get(chat_id).map(String::as_str) != Some(label) {
-            self.last_owner.insert(chat_id.to_owned(), label.to_owned());
+    /// A window is about to save or delete a chat: false when another open
+    /// window runs it. With no window running it (a chat renamed or deleted
+    /// from a list of chats) the writer counts as the last to have had it,
+    /// so a window that kept a copy from before is told the chat moved and
+    /// reads it again instead of saving that copy back. Asked and noted in
+    /// one step: a window that claims the chat right after is told so too.
+    pub fn begin_write(
+        &mut self,
+        label: &str,
+        chat_id: &str,
+        alive: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        match self.owners.get(chat_id) {
+            Some(owner) if owner.as_str() == label => true,
+            Some(owner) if alive(owner.as_str()) => false,
+            _ => {
+                self.last_owner
+                    .insert(chat_id.to_owned(), label.to_owned());
+                true
+            }
         }
     }
 
@@ -439,10 +452,14 @@ pub fn runs_elsewhere(app: &AppHandle, label: &str, chat_id: &str) -> bool {
     result
 }
 
-pub fn wrote(app: &AppHandle, label: &str, chat_id: &str) {
-    if let Some(owners) = app.try_state::<ChatOwners>() {
-        owners.0.lock().unwrap().wrote(label, chat_id);
-    }
+pub fn begin_write(app: &AppHandle, label: &str, chat_id: &str) -> bool {
+    let Some(owners) = app.try_state::<ChatOwners>() else {
+        return true;
+    };
+    let live: std::collections::HashSet<_> = app.webview_windows().keys().cloned().collect();
+    let mut inner = owners.0.lock().unwrap();
+    let result = inner.begin_write(label, chat_id, &|l| live.contains(l));
+    result
 }
 
 pub fn state_is_anothers(app: &AppHandle, label: &str, chat_id: &str) -> bool {
@@ -1008,18 +1025,27 @@ mod tests {
         let mut inner = Inner::default();
         let ids = ["c1".to_string()];
         inner.claim("main", &ids, &always_alive);
-        // Its own saves change nothing.
-        inner.wrote("main", "c1");
+        // Its own saves change nothing, and another window's are refused.
+        assert!(inner.begin_write("main", "c1", &always_alive));
+        assert!(!inner.begin_write("v1", "c1", &always_alive));
         inner.release("main", &ids);
-        inner.wrote("main", "c1");
+        assert!(inner.begin_write("main", "c1", &always_alive));
         let (claims, _) = inner.claim("main", &ids, &always_alive);
         assert!(!claims[0].moved);
         inner.release("main", &ids);
         // Another window renames or deletes it from its list of chats.
-        inner.wrote("v1", "c1");
+        assert!(inner.begin_write("v1", "c1", &always_alive));
         assert!(inner.state_is_anothers("main", "c1", &always_alive));
         let (claims, _) = inner.claim("main", &ids, &always_alive);
         assert!(claims[0].mine && claims[0].moved);
+        // The window that runs it now is not made the one that ran it
+        // before by a write that was let through just ahead of its claim.
+        assert!(!inner.begin_write("v1", "c1", &always_alive));
+        inner.release("main", &ids);
+        let (claims, _) = inner.claim("v1", &ids, &always_alive);
+        assert!(claims[0].moved, "the first window ran it since");
+        // A window that is gone does not hold a chat back.
+        assert!(inner.begin_write("main", "c1", &|l| l != "v1"));
     }
 
     #[test]

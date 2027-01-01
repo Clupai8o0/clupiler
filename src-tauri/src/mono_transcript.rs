@@ -428,7 +428,7 @@ pub fn mono_session_upsert(
     }
     let conn = store.lock_conn()?;
     // As for any chat: only the window that runs it saves it.
-    if session_store::saved_by_another_window(&app, &window, &session.id) {
+    if !session_store::may_write(&app, &window, &session.id) {
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
     let summary = upsert_with_mode(
@@ -440,7 +440,6 @@ pub fn mono_session_upsert(
         append_only,
     )
     .map_err(|e| e.to_string())?;
-    session_store::written_by_window(&app, &window, &session.id);
     Ok(summary)
 }
 

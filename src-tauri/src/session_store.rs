@@ -262,12 +262,13 @@ pub(crate) fn saved_by_another_window(
         && crate::chat_owner::runs_elsewhere(app, window.label(), id)
 }
 
-/// Notes that a workspace window wrote a chat it does not run, so another
-/// window's older copy of it is read again before it is used.
-pub(crate) fn written_by_window(app: &AppHandle, window: &tauri::WebviewWindow, id: &str) {
-    if crate::window::is_workspace_window(window.label()) {
-        crate::chat_owner::wrote(app, window.label(), id);
-    }
+/// Whether this window may save or delete the chat now: no other workspace
+/// window runs it. Asked with the store in hand, right before the write. A
+/// workspace window that writes a chat no window runs is noted as the last
+/// to have had it, so another window's older copy is read again before use.
+pub(crate) fn may_write(app: &AppHandle, window: &tauri::WebviewWindow, id: &str) -> bool {
+    !crate::window::is_workspace_window(window.label())
+        || crate::chat_owner::begin_write(app, window.label(), id)
 }
 
 #[tauri::command(async)]
@@ -311,11 +312,10 @@ pub fn session_upsert(
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     // Asked again with the store in hand: another window may have taken the
     // chat while this save waited its turn.
-    if saved_by_another_window(&app, &window, &session.id) {
+    if !may_write(&app, &window, &session.id) {
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
     let summary = upsert_session(&conn, &session).map_err(|e| e.to_string())?;
-    written_by_window(&app, &window, &session.id);
     Ok(summary)
 }
 
@@ -601,7 +601,7 @@ pub fn session_delete(
     let keep_typed = keep_typed.unwrap_or(false);
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     // Its agent would keep running in the other window and save it back.
-    if saved_by_another_window(&app, &window, &session_id) {
+    if !may_write(&app, &window, &session_id) {
         return Err(crate::chat_owner::RUNS_ELSEWHERE.into());
     }
     let persisted_paths = get_session(&conn, &session_id)
@@ -615,7 +615,6 @@ pub fn session_delete(
             .map_err(|e| e.to_string())?,
     );
     delete_session_record(&conn, &session_id, keep_typed).map_err(|e| e.to_string())?;
-    written_by_window(&app, &window, &session_id);
     drop(conn);
     let typed_keys = if keep_typed {
         Vec::new()
