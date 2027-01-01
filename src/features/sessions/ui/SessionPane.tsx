@@ -167,6 +167,8 @@ export type SessionPaneProps = {
   session: HostSession["session"];
   workspaceSwitchingSessionId?: string;
   reviewUndoLocked?: boolean;
+  /** The last message cannot be recalled and sent again from this pane. */
+  editLastTurnLocked?: boolean;
   visible: boolean;
   focused: boolean;
   addToChatTarget?: boolean;
@@ -404,6 +406,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   session,
   workspaceSwitchingSessionId,
   reviewUndoLocked = false,
+  editLastTurnLocked = false,
   visible,
   focused,
   addToChatTarget = focused,
@@ -511,7 +514,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
   const remote = remoteSession;
   // A Mono's chat is a running conversation; what was said stays said.
   const editLastTurnSupported =
-    !remote && !monoForSession(session.id) && canEditLastTurn(session);
+    !remote &&
+    !editLastTurnLocked &&
+    !monoForSession(session.id) &&
+    canEditLastTurn(session);
   const turnRecall = editLastTurnSupported ? lastTurnRecall(session) : null;
   const draftBlock = sessionDraftBlock(session);
   useSyncExternalStore(

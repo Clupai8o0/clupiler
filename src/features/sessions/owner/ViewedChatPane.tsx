@@ -17,7 +17,12 @@ import {
   viewedChatState,
   viewsChat,
 } from "./chatOwnership";
-import { relayToOwner, reportLateProblem, type RelayedHandler } from "./viewedChat";
+import {
+  EDIT_IN_OWNER,
+  relayToOwner,
+  reportLateProblem,
+  type RelayedHandler,
+} from "./viewedChat";
 
 export type ViewedChatOverrides = Partial<SessionPaneProps>;
 
@@ -56,12 +61,20 @@ export function ViewedChat({
   );
   const [problem, setProblem] = useState<string>();
   const shown = useRef(true);
+  const noticed = useRef(problem);
+  noticed.current = problem;
   useEffect(() => {
     shown.current = true;
     return () => {
       shown.current = false;
+      // The chat moved to this window with a refusal still showing: the
+      // notice goes with this pane, and the words in it were typed here.
+      const left = noticed.current;
+      if (left && left !== MOVING && left !== EDIT_IN_OWNER && !viewsChat(chatId)) {
+        reportLateProblem(left);
+      }
     };
-  }, []);
+  }, [chatId]);
 
   const overrides = useMemo<ViewedChatOverrides>(() => {
     // Once the chat has moved to this window this pane is gone, and the
@@ -107,6 +120,10 @@ export function ViewedChat({
     return {
       onSubmit: (_, text, attachments, options) => {
         if (moving()) return false;
+        if (options?.resendEdited) {
+          setProblem(EDIT_IN_OWNER);
+          return false;
+        }
         void pass(
           "onSubmit",
           [text, attachments, options],
@@ -181,6 +198,8 @@ export function ViewedChat({
       onLinkedWorkItemUpdateCardDismiss: undefined,
       onNoteCardDismiss: undefined,
       onHandoffCardDismiss: undefined,
+      // An edit of the last message rewinds the chat, as the owner sees it.
+      editLastTurnLocked: true,
       onBtwSubmit: undefined,
       onBtwRetry: undefined,
       onBtwDelete: undefined,

@@ -30,6 +30,8 @@ export function viewerShell(session: Session): Session {
   };
 }
 
+export const EDIT_IN_OWNER = "The last message is edited in the window that runs this chat.";
+
 const lateListeners = new Set<(problem: string) => void>();
 
 /**
@@ -122,6 +124,11 @@ export async function runRelayedAction(
 ): Promise<unknown> {
   if (!isRelayedAction(action)) throw new Error("Unknown chat action.");
   if (!held) throw new Error("That window no longer has this chat.");
+  // Editing the last message rewinds the chat to it. The other window may
+  // not have seen the newest turn yet, and would cut that one instead.
+  if (action.name === "onSubmit" && (action.args[2] as { resendEdited?: boolean } | undefined)?.resendEdited) {
+    throw new Error(EDIT_IN_OWNER);
+  }
   const handler = handlers[action.name];
   if (typeof handler !== "function") {
     throw new Error("That is not available for this chat.");

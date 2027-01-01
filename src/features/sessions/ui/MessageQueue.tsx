@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { viewsChat } from "../owner/chatOwnership";
+import { reportLateProblem } from "../owner/viewedChat";
 import {
   ChevronUp,
   Check,
@@ -85,14 +87,27 @@ export function MessageQueue({
   onEditingChangeRef.current = onEditingChange;
   const editingIdRef = useRef(editingId);
   editingIdRef.current = editingId;
-  useEffect(() => {
-    return () => {
-      if (editingIdRef.current) onEditingChangeRef.current?.();
-    };
-  }, []);
+  const editDraftRef = useRef(editDraft);
+  editDraftRef.current = editDraft;
+  // Another window ran this chat when the list was last drawn.
+  const watched = useRef(false);
+  watched.current = !!sessionId && viewsChat(sessionId);
   const editedFrom = useRef({ text: "", sessionId });
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
+  useEffect(() => {
+    return () => {
+      if (!editingIdRef.current) return;
+      onEditingChangeRef.current?.();
+      // The chat moved to this window mid-edit: the pane is drawn again as
+      // this window's own, and the box the words would go back to with it.
+      const text = editDraftRef.current;
+      const id = sessionIdRef.current;
+      if (watched.current && id && !viewsChat(id) && text.trim() && text !== editedFrom.current.text) {
+        reportLateProblem(`The edit of a waiting message was not saved: “${text}”.`);
+      }
+    };
+  }, []);
   const editGone = !!editingId && !messages.some((message) => message.id === editingId);
   useEffect(() => {
     if (!editGone) return;

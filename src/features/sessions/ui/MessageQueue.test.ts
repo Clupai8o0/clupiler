@@ -4,6 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { monoSessionCompletionMessage } from "../../monos/model/monoSessionCompletion";
+import {
+  claimChats,
+  resetChatOwnership,
+  setChatOwnerBackend,
+  type ChatOwnerBackend,
+} from "../owner/chatOwnership";
+import { subscribeLateProblems } from "../owner/viewedChat";
 import { MessageQueue } from "./MessageQueue";
 
 let container: HTMLDivElement;
@@ -125,4 +132,78 @@ it("labels a combined report without exposing the app prompt", () => {
   );
   expect(markup).toContain("3 sessions finished");
   expect(markup).not.toContain("Clupiler completion notification");
+});
+
+function watchedBy(owner: string | null): ChatOwnerBackend {
+  return {
+    claim: async (ids) =>
+      ids.map((chatId) => ({ chatId, owner: owner ?? "me", mine: !owner })),
+    release: async () => undefined,
+    publish: async () => 1,
+    action: async () => undefined,
+    take: async () => [],
+    reply: async () => undefined,
+    watched: async () => ({}),
+    listen: async () => () => undefined,
+  };
+}
+
+function editFirstMessage(text: string) {
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Edit queued message"]')!
+      .click(),
+  );
+  const box = container.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="Edit queued message"]',
+  )!;
+  const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    set.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("keeps the words of an edit that was open when the chat moved to this window", async () => {
+  resetChatOwnership();
+  setChatOwnerBackend(watchedBy("other"));
+  await claimChats(["c1"]);
+  const late = vi.fn();
+  const stop = subscribeLateProblems(late);
+  const queue = () =>
+    createElement(MessageQueue, {
+      messages: [{ id: "m1", text: "first words", attachments: [] }],
+      status: "paused",
+      sessionId: "c1",
+      onEdit: vi.fn(),
+      onDelete: vi.fn(),
+    });
+  act(() => root.render(queue()));
+  editFirstMessage("better words");
+  // The chat became this window's: the pane is drawn again as its own.
+  resetChatOwnership();
+  act(() => root.render(createElement("div")));
+  expect(late).toHaveBeenCalledWith(expect.stringContaining("better words"));
+  stop();
+});
+
+it("says nothing about an open edit when the list just goes away", async () => {
+  resetChatOwnership();
+  const late = vi.fn();
+  const stop = subscribeLateProblems(late);
+  act(() =>
+    root.render(
+      createElement(MessageQueue, {
+        messages: [{ id: "m1", text: "first words", attachments: [] }],
+        status: "paused",
+        sessionId: "c1",
+        onEdit: vi.fn(),
+        onDelete: vi.fn(),
+      }),
+    ),
+  );
+  editFirstMessage("better words");
+  act(() => root.render(createElement("div")));
+  expect(late).not.toHaveBeenCalled();
+  stop();
 });

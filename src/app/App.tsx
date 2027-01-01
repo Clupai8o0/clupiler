@@ -862,7 +862,7 @@ import {
   forgetViewerDraft,
   refreshSavedChatState,
 } from "../features/sessions/data/chatStateStore";
-import { adoptChat } from "../features/sessions/owner/adoption";
+import { adoptChat, chatWasSaved } from "../features/sessions/owner/adoption";
 import {
   adoptsChat,
   heldChatsChanged,
@@ -6060,6 +6060,17 @@ function Workspace({
     return loading;
   };
 
+  // Chats not opened because what another window saved could not be read.
+  const unreadOpens = useRef(new Set<string>());
+  // A Mono whose conversation is there and could not be read is not given a
+  // new one in its place: the open fails, and can be tried again.
+  const openMonoChat = useCallback(async (id: string) => {
+    const open = await ensureOpenSessionRef.current(id);
+    if (!open && unreadOpens.current.has(id)) {
+      throw new Error("Could not read what another window saved for this chat.");
+    }
+    return open;
+  }, []);
   const ensureOpenSession = useCallback(
     async (sessionId: string): Promise<Session | null> => {
       const open = sessionsRef.current.find(
@@ -6108,7 +6119,9 @@ function Workspace({
       // Without what the other window saved, its queue could be sent again
       // from an old copy: the chat is not opened on a guess.
       const unread = moved && !!loaded && !state?.ok;
+      unreadOpens.current.delete(sessionId);
       if (unread) {
+        unreadOpens.current.add(sessionId);
         // Letting the chat go forgets that it moved: the next try to open it
         // must read what was saved again all the same.
         keepMovedChat(sessionId);
@@ -6428,13 +6441,14 @@ function Workspace({
       lastMonoIdRef.current = monoId;
       const session = await ensureMonoSession(monoId, {
         home: homeDir,
-        load: ensureOpenSession,
+        load: openMonoChat,
         create: (path) => newDefaultSession(path),
         add: (created) => {
           sessionsRef.current = [...sessionsRef.current, created];
           setSessions(sessionsRef.current);
         },
-      });
+        // Its conversation could not be read: the open has said so.
+      }).catch(() => undefined);
       if (!session || request !== monoViewRequest.current) return false;
       if (prompt) draftMonoSuggestion(session.id, prompt);
       // What the last Mono had open over its overview is its own; another
@@ -11811,7 +11825,7 @@ options?.monoBubble;
       }
       const monoSession = mono ? await ensureMonoSession(mono.id, {
         home: homeDir,
-        load: ensureOpenSessionRef.current,
+        load: openMonoChat,
         create: (path) => newDefaultSession(path),
         add: (created) => updateSessionState(sessionsRef, setSessions, (current) => [...current, created]),
       }) : undefined;
@@ -18191,7 +18205,7 @@ options?.monoBubble;
     open: (monoId) =>
       ensureMonoSession(monoId, {
         home: homeDir,
-        load: ensureOpenSession,
+        load: openMonoChat,
         create: newDefaultSession,
         add: (created) => {
           sessionsRef.current = [...sessionsRef.current, created];
@@ -18287,11 +18301,18 @@ options?.monoBubble;
     onAddToTerminal,
   };
 
+  const everSaved = (id: string) =>
+    chatWasSaved(
+      id,
+      sessionsRef.current.find((session) => session.id === id),
+      shouldPersistSession,
+    );
   // One window runs each chat. Another window that has it open shows it and
   // passes its buttons here; when this window lets a chat go, that one takes
   // it over by reading it again, as if it had just been opened.
   useChatOwnership(sessions, sessionState, {
     handlers: sessionPaneProps,
+    closing: isQuitSaving,
     update: (change) => updateSessionState(sessionsRef, setSessions, change),
     // A closed chat stays this window's only while something of it works
     // here; an idle one is free for another window to run.
@@ -18340,12 +18361,22 @@ options?.monoBubble;
           if (!state.ok) throw new Error("What is saved beside the chat could not be read.");
           // A saved chat that came back empty was not read: only a chat that
           // is not saved at all (deleted, or never written) answers nothing.
-          if (!loaded && !isMonoSession(id) && !(await armedChatGone(() => peekSession(id)))) {
+          if (!loaded && !(await armedChatGone(() => peekSession(id)))) {
             throw new Error("The saved chat could not be read.");
           }
           return loaded;
         },
-        gone: async (id) => !isMonoSession(id) && (await armedChatGone(() => peekSession(id))),
+        gone: async (id) => {
+          // A Mono's conversation is not closed from under it, and a chat
+          // with nothing sent yet was never saved: no saved chat does not
+          // mean its owner deleted it. What was typed in it stays.
+          if (isMonoSession(id) || !everSaved(id)) return false;
+          return armedChatGone(() => peekSession(id));
+        },
+        blank: (id) => {
+          const open = sessionsRef.current.find((session) => session.id === id);
+          return open && !shouldPersistSession(open) ? open : undefined;
+        },
         close: async (id) => {
           // The delete is this window's to finish: it closes the chat's tabs
           // and clears what is left of it, as its own delete would. Until

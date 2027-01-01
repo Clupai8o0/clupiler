@@ -6,6 +6,7 @@ import type { Session } from "../model/session";
 import type { SessionPaneProps } from "../ui/SessionPane";
 import {
   claimChats,
+  finishAdoption,
   resetChatOwnership,
   setChatOwnerBackend,
   type ChatOwnerBackend,
@@ -236,6 +237,102 @@ describe("ViewedChat", () => {
     expect(sent).toBe(false);
     expect(action).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("moving to this window");
+  });
+
+  it("does not pass on an edit of the last message, and keeps it in the box", async () => {
+    const action = vi.fn(async () => true);
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    let sent: boolean | void = true;
+    let locked: boolean | undefined;
+    act(() => {
+      root.render(
+        <ViewedChat
+          shell={shellSession()}
+          render={(owner) => {
+            locked = owner.editLastTurnLocked;
+            return (
+              <button
+                type="button"
+                onClick={() => (sent = owner.onSubmit?.("c1", "again", [], { resendEdited: true }))}
+              >
+                Send
+              </button>
+            );
+          }}
+        />,
+      );
+    });
+    expect(locked).toBe(true);
+    await act(async () => {
+      container.querySelector("button")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    });
+    expect(sent).toBe(false);
+    expect(action).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("edited in the window");
+  });
+
+  it("keeps a refusal that was showing when the chat moved to this window", async () => {
+    const action = vi.fn(async (_chatId: string, payload: unknown) => {
+      if ((payload as { name: string }).name === "onSubmit") throw new Error("That window is closing.");
+      return true;
+    });
+    const handlers = new Set<(payload: unknown) => void>();
+    const backend = fakeBackend(action);
+    backend.listen.mockImplementation((async (event: string, handler: (payload: unknown) => void) => {
+      if (event === "chat_owner_changed") handlers.add(handler);
+      return () => undefined;
+    }) as never);
+    setChatOwnerBackend(backend);
+    await claimChats(["c1"]);
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    act(() => {
+      root.render(<ViewedChat shell={shellSession()} render={(owner) => <Probe owner={owner} />} />);
+    });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Send")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("hello");
+    expect(late).not.toHaveBeenCalled();
+    // The owner lets go and the chat is read in here: the pane is drawn
+    // again as this window's own, without the notice.
+    backend.claim.mockImplementation(async (ids: string[]) =>
+      ids.map((chatId) => ({ chatId, owner: "me", mine: true }) as ChatOwnerClaim),
+    );
+    for (const handler of handlers) handler({ chatId: "c1", owner: null });
+    await settle();
+    finishAdoption("c1");
+    act(() => root.render(<div />));
+    expect(late).toHaveBeenCalledWith(expect.stringContaining("hello"));
+    stop();
+  });
+
+  it("says nothing more about a refusal when its tab is just closed", async () => {
+    const action = vi.fn(async (_chatId: string, payload: unknown) => {
+      if ((payload as { name: string }).name === "onSubmit") throw new Error("no");
+      return true;
+    });
+    setChatOwnerBackend(fakeBackend(action));
+    await claimChats(["c1"]);
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    act(() => {
+      root.render(<ViewedChat shell={shellSession()} render={(owner) => <Probe owner={owner} />} />);
+    });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Send")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    });
+    act(() => root.render(<div />));
+    expect(late).not.toHaveBeenCalled();
+    stop();
   });
 
   it("still shows a refusal that comes after the pane is gone", async () => {

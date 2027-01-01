@@ -160,6 +160,20 @@ describe("runRelayedAction", () => {
     ).resolves.toBe(false);
   });
 
+  it("does not run an edit of the last message for another window", async () => {
+    // That window may not have seen the newest turn: the edit would cut it.
+    const onSubmit = vi.fn(() => true);
+    await expect(
+      runRelayedAction(
+        "c1",
+        { name: "onSubmit", args: ["again", [], { resendEdited: true }] },
+        true,
+        { onSubmit },
+      ),
+    ).rejects.toThrow("edited in the window that runs this chat");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('rejects with "Unknown chat action." for a name not on the list', async () => {
     const onStop = vi.fn();
     await expect(

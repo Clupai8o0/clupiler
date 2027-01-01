@@ -397,6 +397,30 @@ describe("useChatOwnership", () => {
     expect(core.backend.reply).toHaveBeenCalledWith(1, null, undefined);
   });
 
+  it("takes nothing more from another window once its last save has started", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const onSaveDraft = vi.fn(() => true);
+    let closing = false;
+    const host: ChatOwnershipHost = {
+      handlers: { onSaveDraft },
+      update: vi.fn(),
+      adopt: vi.fn(),
+      closing: () => closing,
+    };
+    renderOwnership([session("a")], host);
+    await settle();
+    closing = true;
+    core.backend.take.mockResolvedValueOnce([
+      { id: 1, chatId: "a", action: { name: "onSaveDraft", args: ["typed", []] }, from: "second" },
+    ]);
+    core.emit("chat_owner_request", {});
+    await settle();
+    // Saying yes would lose it: the save that is being written is without it.
+    expect(onSaveDraft).not.toHaveBeenCalled();
+    expect(core.backend.reply).toHaveBeenCalledWith(1, undefined, "That window is closing.");
+  });
+
   it("refuses an action for a chat this window does not have", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);

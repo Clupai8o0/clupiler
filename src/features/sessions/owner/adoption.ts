@@ -24,11 +24,30 @@ export type AdoptionHost = {
   gone?(chatId: string): Promise<boolean>;
   /** The chat was deleted: take it out of this window. */
   close?(chatId: string): void | Promise<void>;
+  /** This window's own copy of a chat that was never saved: there is nothing
+   * in it yet, so nothing in it can be old. */
+  blank?(chatId: string): Session | undefined;
   /** Put the chat in as one this window runs. `saved` is false when the read
    * found nothing and `session` is the last copy the old owner sent. */
   place(chatId: string, session: Session, saved: boolean): void;
   wait?(ms: number): Promise<void>;
 };
+
+/**
+ * Whether a chat another window ran had anything in it to save, going by the
+ * last copy that window sent, or else by the copy kept here. A chat with
+ * nothing sent yet is never saved, so finding no saved chat does not mean
+ * its owner deleted it.
+ */
+export function chatWasSaved(
+  chatId: string,
+  open: Session | undefined,
+  saves: (session: Session) => boolean,
+): boolean {
+  const sent = viewedChatState(chatId) as Session | undefined;
+  const last = sent?.id === chatId ? sent : open;
+  return !!last && saves(last);
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
@@ -94,7 +113,8 @@ export async function adoptChat(chatId: string, host: AdoptionHost): Promise<voi
     } else {
       // The chat was never saved (one with nothing in it yet). The last copy
       // the old owner sent is all there is, so the chat goes on from that.
-      const last = viewedChatState(chatId) as Session | undefined;
+      const sent = viewedChatState(chatId) as Session | undefined;
+      const last = sent?.id === chatId ? sent : host.blank?.(chatId);
       if (last?.id !== chatId) {
         // Nothing to go on from: the shell kept here must not be run.
         throw new Error("The chat could not be read after its window let it go.");

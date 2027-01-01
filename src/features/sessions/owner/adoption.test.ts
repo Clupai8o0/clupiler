@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../model/session";
-import { ADOPT_OPEN_WAIT_MS, ADOPT_READ_TRIES, adoptChat, type AdoptionHost } from "./adoption";
+import {
+  ADOPT_OPEN_WAIT_MS,
+  ADOPT_READ_TRIES,
+  adoptChat,
+  chatWasSaved,
+  type AdoptionHost,
+} from "./adoption";
 import {
   adoptsChat,
   claimChats,
@@ -226,6 +232,31 @@ describe("taking a chat over", () => {
     await newer;
     expect(second.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "saved" }), true);
     expect(adoptsChat("b")).toBe(false);
+  });
+
+  it("goes on from this window's own blank copy of a chat that was never saved nor sent", async () => {
+    // Typed into and never sent in the other window: no saved chat, and not
+    // deleted. What is saved beside it (the typed text) must stay.
+    await given();
+    const close = vi.fn();
+    const blank = chat("b", { title: "blank here" });
+    const h = host({ read: async () => null, gone: async () => false, close, blank: () => blank });
+    await adoptChat("b", h);
+    expect(close).not.toHaveBeenCalled();
+    expect(h.place).toHaveBeenCalledWith("b", expect.objectContaining({ title: "blank here" }), false);
+    expect(viewsChat("b")).toBe(false);
+  });
+
+  it("tells a chat that was never saved from one that was, by the last copy sent", async () => {
+    const saves = (session: Session) => session.blocks.length > 0;
+    const written = chat("b", { blocks: [{ id: "u", role: "user", text: "hi" }] });
+    // Nothing sent over yet: the copy kept here decides.
+    expect(chatWasSaved("b", undefined, saves)).toBe(false);
+    expect(chatWasSaved("b", chat("b", { blocks: [] }), saves)).toBe(false);
+    expect(chatWasSaved("b", written, saves)).toBe(true);
+    // The owner's last copy is newer than the copy kept here.
+    await given(chat("b", { blocks: [] }));
+    expect(chatWasSaved("b", written, saves)).toBe(false);
   });
 
   it("runs nothing when there is neither a saved chat nor a copy the owner sent", async () => {

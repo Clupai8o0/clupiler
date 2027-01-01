@@ -58,7 +58,11 @@ export type ChatOwnershipHost = {
    * (its tab is closed, its agent still works): load it, so that window sees
    * it and its buttons can be done here. */
   load?(chatId: string): void | Promise<unknown>;
+  /** This window is writing its last save before it goes. */
+  closing?(): boolean;
 };
+
+export const CLOSING = "That window is closing.";
 
 /**
  * Keeps this window's part in "one window runs each chat": it claims the
@@ -91,6 +95,8 @@ export function useChatOwnership(
     };
     setChatOwnerHost({
       deliver: async (chatId, action) => {
+        // Its last save has started: what is done now would not be in it.
+        if (current.current.host.closing?.()) throw new Error(CLOSING);
         if (!viewsChat(chatId) && !current.current.store.session(chatId)) await load(chatId);
         return runRelayedAction(chatId, action, held(chatId), current.current.host.handlers);
       },
