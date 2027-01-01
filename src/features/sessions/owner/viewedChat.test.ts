@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { REMOTE_PROJECT_PREFIX } from "../../projects/model/recents";
 import type { Session } from "../model/session";
 import {
   claimChats,
@@ -18,6 +19,7 @@ import {
   subscribeLateProblems,
   relayToOwner,
   runRelayedAction,
+  showsOwnersCopy,
   viewerShell,
   writeInOwner,
 } from "./viewedChat";
@@ -96,6 +98,17 @@ describe("viewerShell", () => {
     expect(shell.jobs).toBeUndefined();
     expect(shell.pendingQuestion).toBeUndefined();
     expect(shell.pendingSwitch).toBeUndefined();
+  });
+});
+
+describe("showsOwnersCopy", () => {
+  it("shows the other window's copy of a chat that window runs", () => {
+    expect(showsOwnersCopy(true, "/tmp/project")).toBe(true);
+    expect(showsOwnersCopy(false, "/tmp/project")).toBe(false);
+  });
+
+  it("shows a chat on another machine from its engine, in every window", () => {
+    expect(showsOwnersCopy(true, `${REMOTE_PROJECT_PREFIX}env-1/home/me/project`)).toBe(false);
   });
 });
 

@@ -1,3 +1,4 @@
+import { isRemoteProjectPath } from "../../projects/model/recents";
 import type { Session } from "../model/session";
 import {
   runsChat,
@@ -49,6 +50,16 @@ export function viewerShell(session: Session): Session {
     pendingQuestion: undefined,
     pendingSwitch: undefined,
   };
+}
+
+/**
+ * Whether the pane shows the copy another window sends. A chat in a project
+ * on another machine is run by that machine's engine, not by a window: every
+ * window that has it open shows what the engine sends and passes its buttons
+ * there. The other window's copy of it is only a tab's place, with nothing in it.
+ */
+export function showsOwnersCopy(viewed: boolean, cwd: string): boolean {
+  return viewed && !isRemoteProjectPath(cwd);
 }
 
 export const EDIT_IN_OWNER = "The last message is edited in the window that runs this chat.";

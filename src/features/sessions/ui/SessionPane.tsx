@@ -160,6 +160,7 @@ import type { SessionFolderTarget } from "../model/sessionFolders";
 import { markLinkedSessionUpdateSeen } from "../../inbox/model/linkedSessionSeen";
 import { RemoteSession } from "../../connections/ui/RemoteSession";
 import { useViewsChat, ViewedChat } from "../owner/ViewedChatPane";
+import { showsOwnersCopy } from "../owner/viewedChat";
 import { isRemoteProjectPath } from "../../projects/model/recents";
 import type { HostSession } from "../../connections/model/protocol";
 
@@ -370,7 +371,7 @@ type Props = SessionPaneProps & {
 export const SessionPane = memo(function SessionPane(input: SessionPaneProps) {
   const session = useSessionSnapshot(input.session, input.visible);
   const props = session === input.session ? input : { ...input, session };
-  const viewed = useViewsChat(props.session.id);
+  const viewed = showsOwnersCopy(useViewsChat(props.session.id), props.session.cwd);
   // A chat another window runs renders this same pane too, backed by that
   // window: it shows what the owner sends and passes its buttons there.
   if (viewed)
