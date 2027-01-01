@@ -32,6 +32,18 @@ export function hasScheduledResume(session: Session): boolean {
   return !!limit?.resumeAtReset && limit.resetsAt != null;
 }
 
+/** The lead and the agents of every run that goes on: they stay this
+ * window's, loaded, whatever is closed around them. */
+export function goingRunChatIds(runs: readonly OrchestrationRun[]): Set<string> {
+  const ids = new Set<string>();
+  for (const run of runs) {
+    if (run.status !== "active" && run.status !== "paused") continue;
+    ids.add(run.leadId);
+    for (const task of run.tasks) ids.add(task.sessionId);
+  }
+  return ids;
+}
+
 /** These chats already have a view or a run keeping them loaded. */
 export function attachedSessionIds(
   sessions: readonly Session[],

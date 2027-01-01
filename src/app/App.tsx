@@ -43,7 +43,7 @@ import {
 } from "../features/monos/model/monoSessionCompletion";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
-import { attachedSessionIds, hasScheduledResume, useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
+import { attachedSessionIds, goingRunChatIds, hasScheduledResume, useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
 import { useProgressClock } from "../features/progress/hooks/useProgressClock";
 import {
@@ -8364,6 +8364,9 @@ function Workspace({
           .filter((session) => isRemoteProjectPath(session.cwd))
           .map((session) => session.id),
       );
+      // A run that goes on keeps its lead and agents here, like a busy chat:
+      // let go, another window could open the lead and stop the run's agents.
+      const inGoingRun = goingRunChatIds(orchestrator.snapshot());
       const ownSessions = projectSessions.filter(
         (session) => !hostShells.has(session.id),
       );
@@ -8411,7 +8414,7 @@ function Workspace({
         void removeProjectData(normalized).finally(() => purgingProjects.current.delete(key));
       } else {
         for (const session of ownSessions) {
-          if (session.busy) continue;
+          if (session.busy || inGoingRun.has(session.id)) continue;
           // Another window's chat, or one still moving here: what this
           // window shows of it is a shell, never a copy to open it from.
           if (viewsChat(session.id)) continue;
@@ -8430,7 +8433,9 @@ function Workspace({
       let nextSessions = sessions.filter((session) => {
         if (!projectSessionIds.has(session.id)) return true;
         return (
-          !options.purgeData && session.busy && !hostShells.has(session.id)
+          !options.purgeData &&
+          (session.busy || inGoingRun.has(session.id)) &&
+          !hostShells.has(session.id)
         );
       });
       let nextActiveTabId = activeTabIdRef.current;
@@ -18654,6 +18659,8 @@ options?.monoBubble;
       // so the chat's runtime is made again from what is saved.
       if (sessionsRef.current.some((session) => session.id === chatId)) return;
       runtimeRestoreChecked.current.delete(chatId);
+      // Its run, if another window starts or changes one, is read again here.
+      await orchestrator.letGo(chatId).catch(() => undefined);
       // The chat stays this window's until its last save is in: the next
       // window reads that save, and one that lands later would be refused.
       await disposeRuntime(chatId, false).catch(() => undefined);

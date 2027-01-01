@@ -1033,8 +1033,10 @@ pub fn session_set_in_flight(
             return Err("cwd is required".into());
         }
     }
-    let keep = crate::chat_owner::owned_elsewhere(&app, window.label());
     let mut conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    // Read with the store locked: a chat another window claims and lists
+    // between the two would else lose its row to this write.
+    let keep = crate::chat_owner::owned_elsewhere(&app, window.label());
     replace_in_flight(&mut conn, &sessions, &keep).map_err(|e| e.to_string())
 }
 

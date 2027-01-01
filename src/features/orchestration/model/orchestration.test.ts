@@ -421,6 +421,25 @@ describe("local orchestration", () => {
     expect(stop).toHaveBeenCalledWith(worker);
   });
 
+  it("reads a lead's run again after this window let the lead go", async () => {
+    const f = setup();
+    await f.start();
+    const paused = { ...structuredClone(f.manager.run("lead")!), status: "paused" as const };
+    f.saved.delete("lead");
+    const here = new Orchestrator(f.store);
+    here.bind(f.host);
+    // Opened here before it had a run, then let go; another window left a paused run.
+    await here.hydrate("lead");
+    expect(here.run("lead")).toBeUndefined();
+    f.saved.set("lead", paused);
+    await here.letGo("lead");
+    await here.hydrate("lead");
+    expect(here.run("lead")?.status).toBe("paused");
+    // A run that goes on here is not dropped.
+    await here.letGo("lead");
+    expect(here.run("lead")?.status).toBe("paused");
+  });
+
   it("stops and forgets a deleted lead without persisting it again", async () => {
     const f = setup();
     await f.start();

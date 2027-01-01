@@ -637,6 +637,25 @@ export class Orchestrator {
       throw error;
     }
   }
+  /**
+   * This window let the lead go. Another window may run it next, and start
+   * or change its run, so what is held of it here is read again when the lead
+   * is opened here. A run that goes on stays: its lead is not let go.
+   */
+  async letGo(id: string) {
+    const going = () => {
+      const status = this.run(id)?.status;
+      return this.starting.has(id) || status === "active" || status === "paused";
+    };
+    if (going()) return;
+    await this.saves.catch(() => undefined);
+    if (going()) return;
+    this.loaded.delete(id);
+    this.persisted.delete(id);
+    if (!this.run(id)) return;
+    this.runs = this.runs.filter((entry) => entry.leadId !== id);
+    this.emit();
+  }
   /** Why this chat can't change to that agent: it leads a run the agent couldn't. */
   switchError(leadId: string, harness: HarnessId): string | null {
     const status = this.run(leadId)?.status;

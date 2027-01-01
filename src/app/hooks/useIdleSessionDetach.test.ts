@@ -26,7 +26,7 @@ import {
   newTab,
   type WorkspaceTab,
 } from "../../features/workspace/model/layout";
-import { attachedSessionIds, useIdleSessionDetach } from "./useIdleSessionDetach";
+import { attachedSessionIds, goingRunChatIds, useIdleSessionDetach } from "./useIdleSessionDetach";
 import {
   createMono,
   saveMonoSessionId,
@@ -347,6 +347,15 @@ describe("orchestration worker detachment", () => {
     expect(attachedSessionIds(sessions, [newTab("lead")], [])).toContain("worker");
     expect(attachedSessionIds(sessions, [], [run("active")])).toContain("worker");
     expect(attachedSessionIds(sessions, [], [run("finished")])).not.toContain("worker");
+  });
+
+  it("names the lead and the agents of a run that goes on", () => {
+    const going = { ...run("active"), tasks: [{ sessionId: "worker" }] } as OrchestrationRun;
+    expect([...goingRunChatIds([going, { ...going, leadId: "old", status: "finished", tasks: [] }])]).toEqual([
+      "lead",
+      "worker",
+    ]);
+    expect(goingRunChatIds([{ ...going, status: "paused" }]).has("lead")).toBe(true);
   });
 
   it("keeps a lead loaded while its run goes on, though its tab is closed", () => {
