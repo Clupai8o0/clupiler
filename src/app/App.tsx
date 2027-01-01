@@ -7437,7 +7437,11 @@ function Workspace({
                 ),
               );
               if (change.mode === "archive") {
-                if (change.session && shouldPersistSession(change.session)) {
+                if (
+                  change.session &&
+                  !viewsChat(change.session.id) &&
+                  shouldPersistSession(change.session)
+                ) {
                   rememberLoadedSession(
                     loadedSessionCache.current,
                     change.session,
@@ -8401,6 +8405,9 @@ function Workspace({
       } else {
         for (const session of ownSessions) {
           if (session.busy) continue;
+          // Another window's chat, or one still moving here: what this
+          // window shows of it is a shell, never a copy to open it from.
+          if (viewsChat(session.id)) continue;
           if (shouldPersistSession(session)) {
             rememberLoadedSession(loadedSessionCache.current, session);
           }
@@ -11683,31 +11690,35 @@ options?.monoBubble;
         return;
       // The window that runs the Mono's chat queues the report: here it
       // would wait in a copy that is never sent or saved.
+      const later = () => {
+        if (attempt >= 150) return;
+        window.setTimeout(
+          () =>
+            void queueMonoSessionCompletionRef.current(
+              monoId,
+              message,
+              current,
+              attempt + 1,
+            ),
+          2_000,
+        );
+      };
       const passOn = async () => {
         const latest = current();
         const where = latest
           ? await writeInOwner(monoId, "onMonoReport", [latest], runsInAnotherWindow)
           : "there";
-        if (where === "later" && attempt < 150) {
-          window.setTimeout(
-            () =>
-              void queueMonoSessionCompletionRef.current(
-                monoId,
-                message,
-                current,
-                attempt + 1,
-              ),
-            2_000,
-          );
-        }
+        if (where === "later") later();
         return where !== "here";
       };
       if (await passOn()) return;
-      if (
-        !(await ensureOpenSession(monoId)) ||
-        removingSessionIds.current.has(monoId)
-      )
+      if (!(await ensureOpenSession(monoId))) {
+        // Last run in another window and not read here just now: the chat
+        // is there, and the report waits for it.
+        if (unreadOpens.current.has(monoId) && !removingSessionIds.current.has(monoId)) later();
         return;
+      }
+      if (removingSessionIds.current.has(monoId)) return;
       // Another window opened it while it was read here.
       if (viewsChat(monoId) && (await passOn())) return;
       const mono = sessionsRef.current.find((session) => session.id === monoId);
@@ -12121,7 +12132,9 @@ options?.monoBubble;
           }
           const reply = mobileQuestionReply(params.reply, question);
           if (!reply) throw new Error("Choose an answer or skip the question");
-          await relayToOwner(live.id, "onQuestionReply", [question.requestId, reply]);
+          const taken = await relayToOwner(live.id, "onQuestionReply", [question.requestId, reply]);
+          // Answered in that window first: the phone keeps what was typed.
+          if (taken === false) throw new Error("This question was already answered");
           return { sessionId: live.id };
         }
         if (method === "session.keepQuestionOpen") {
