@@ -577,6 +577,10 @@ function forget(ids: string[]): void {
   const before = new Set(viewed.keys());
   for (const id of releases) {
     known.delete(id);
+    // Let go while another window's, or before a takeover read it: the app
+    // core may already count it as this window's and say "not moved" next
+    // time, yet what is kept here of it is old.
+    if (viewed.has(id) || adopting.has(id)) movedUnread.add(id);
     viewed.delete(id);
     viewedStates.delete(id);
     adopting.delete(id);

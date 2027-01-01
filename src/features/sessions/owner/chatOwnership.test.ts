@@ -191,6 +191,22 @@ describe("a chat another window ran in between", () => {
     expect(takeMovedChat("a")).toBe(false);
   });
 
+  it("reads a chat again that was let go while another window ran it", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    core.backend.claim.mockResolvedValueOnce([{ chatId: "a", owner: "other", mine: false }]);
+    syncOpenChats(["a"]);
+    await settle();
+    expect(viewsChat("a")).toBe(true);
+    // Closed here. The app core may count it as this window's by the next
+    // open and say "not moved": what is kept here is old all the same.
+    syncOpenChats([]);
+    core.backend.claim.mockResolvedValueOnce([{ chatId: "a", owner: "me", mine: true }]);
+    await claimChats(["a"]);
+    expect(takeMovedChat("a")).toBe(true);
+    expect(takeMovedChat("a")).toBe(false);
+  });
+
   it("forgets it when the chat is closed here: what is kept then is new", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);

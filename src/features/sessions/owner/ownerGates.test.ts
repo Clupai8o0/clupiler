@@ -260,6 +260,30 @@ describe("what is saved beside a chat this window let go", () => {
     }
   });
 
+  it("does not try a failed write again once another window has the chat", async () => {
+    vi.useFakeTimers();
+    try {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const backend = memoryChatBackend();
+      const setRuntime = vi
+        .spyOn(backend, "setRuntime")
+        .mockRejectedValueOnce("database is locked");
+      setChatStateBackend(backend);
+      saveRuntime(runtime("c1", "running"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setRuntime).toHaveBeenCalledTimes(1);
+      // Another window took the chat, and this one shows it (or is about to
+      // take it over): the app core may accept the old write by then.
+      setChatOwnerBackend(ownershipBackend());
+      await claimChats(["c1"]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(setRuntime).toHaveBeenCalledTimes(1);
+      errors.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("drops what it holds of a chat another window ran since", async () => {
     setChatStateBackend(memoryChatBackend());
     saveRuntime(runtime("c1", "running"));

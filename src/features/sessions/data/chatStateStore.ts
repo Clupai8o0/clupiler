@@ -221,6 +221,16 @@ async function run<T>(table: Table<T>, key: string): Promise<void> {
   try {
     while (chain.want && !chain.timer) {
       const write = chain.want;
+      if (chain.failures > 0 && viewsChat(key)) {
+        // A write that failed and was waiting, for a chat another window
+        // runs now, or ran until this window began to take it over: it is
+        // older than what that window saved, like one the app core refuses.
+        chain.want = undefined;
+        chain.failures = 0;
+        chain.refused = false;
+        chain.partial = undefined;
+        continue;
+      }
       let partial: string | undefined;
       try {
         if (write.value === undefined) {
@@ -719,6 +729,7 @@ export function dropUnsavedChatState(key: string): void {
     if (chain) {
       chain.refused = false;
       chain.partial = undefined;
+      chain.failures = 0;
     }
   }
   changed(runtimeTable, key);

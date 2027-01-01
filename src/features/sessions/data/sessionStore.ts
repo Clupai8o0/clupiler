@@ -1130,7 +1130,8 @@ export async function discardDraftSessionRecord(
   sessionId: string,
 ): Promise<void> {
   await enqueueSessionWrite(sessionId, () =>
-    invoke<void>("session_delete", { sessionId, imagePaths: [] }),
+    // The chat goes on, open: what is typed in it stays saved.
+    invoke<void>("session_delete", { sessionId, imagePaths: [], keepTyped: true }),
   );
   monoSavedBlocks.delete(sessionId);
 }

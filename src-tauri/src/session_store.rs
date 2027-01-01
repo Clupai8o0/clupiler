@@ -584,8 +584,12 @@ pub fn session_delete(
     store: State<'_, SessionStore>,
     session_id: String,
     mut image_paths: Vec<String>,
+    keep_typed: Option<bool>,
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
+    // A chat that goes on, open, without its saved record (its only block, a
+    // saved draft, was removed) keeps what is typed in it, and its files.
+    let keep_typed = keep_typed.unwrap_or(false);
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     // Its agent would keep running in the other window and save it back.
     if saved_by_another_window(&app, &window, &session_id) {
@@ -601,12 +605,17 @@ pub fn session_delete(
         crate::mono_transcript::generated_image_paths(&conn, &session_id)
             .map_err(|e| e.to_string())?,
     );
-    delete_session(&conn, &session_id).map_err(|e| e.to_string())?;
+    delete_session_record(&conn, &session_id, keep_typed).map_err(|e| e.to_string())?;
     drop(conn);
-    for key in [
-        session_id.clone(),
-        format!("{FLOATING_CHAT_KEY_PREFIX}{session_id}"),
-    ] {
+    let typed_keys = if keep_typed {
+        Vec::new()
+    } else {
+        vec![
+            session_id.clone(),
+            format!("{FLOATING_CHAT_KEY_PREFIX}{session_id}"),
+        ]
+    };
+    for key in typed_keys {
         if let Err(error) = crate::fs::remove_chat_attachments_dir(&app, &key) {
             eprintln!("Chat attachment cleanup will need a retry: {error}");
         }
@@ -2506,6 +2515,16 @@ fn optional_json(raw: Option<String>) -> Option<Value> {
 }
 
 fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    delete_session_record(conn, session_id, false)
+}
+
+/// Deletes a chat's saved record. With `keep_typed` the chat itself goes on:
+/// its queue and what is typed in it stay saved.
+fn delete_session_record(
+    conn: &Connection,
+    session_id: &str,
+    keep_typed: bool,
+) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     let parent = worker_parent(&tx, session_id)?;
     // Ownership is also carried in transcripts for older clients. Release
@@ -2612,15 +2631,17 @@ fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
         "DELETE FROM orchestration_workers WHERE session_id = ?1 OR lead_id = ?1",
         [session_id],
     )?;
-    tx.execute(
-        "DELETE FROM chat_runtime WHERE session_id = ?1",
-        [session_id],
-    )?;
-    // The chat's own text, and what was typed to it in the floating chat.
-    tx.execute(
-        "DELETE FROM chat_drafts WHERE key = ?1 OR key = ?2 || ?1",
-        params![session_id, FLOATING_CHAT_KEY_PREFIX],
-    )?;
+    if !keep_typed {
+        tx.execute(
+            "DELETE FROM chat_runtime WHERE session_id = ?1",
+            [session_id],
+        )?;
+        // The chat's own text, and what was typed to it in the floating chat.
+        tx.execute(
+            "DELETE FROM chat_drafts WHERE key = ?1 OR key = ?2 || ?1",
+            params![session_id, FLOATING_CHAT_KEY_PREFIX],
+        )?;
+    }
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
     tx.commit()
 }
@@ -3894,6 +3915,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stale, 0);
+    }
+
+    #[test]
+    fn a_chat_that_goes_on_without_its_record_keeps_what_is_typed() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
+        set_chat_runtime(&conn, "s1", "r1").unwrap();
+        set_chat_draft(&conn, "s1", "d1", "[]").unwrap();
+        set_chat_draft(&conn, "floating:s1", "f1", "[]").unwrap();
+
+        delete_session_record(&conn, "s1", true).unwrap();
+        assert!(get_session(&conn, "s1").unwrap().is_none());
+        let kept = chat_state_rows(&conn, "s1").unwrap();
+        assert_eq!(kept.runtime.as_deref(), Some("r1"));
+        assert_eq!(kept.draft.unwrap().text, "d1");
+        assert_eq!(
+            chat_state_rows(&conn, "floating:s1").unwrap().draft.unwrap().text,
+            "f1"
+        );
     }
 
     #[test]
