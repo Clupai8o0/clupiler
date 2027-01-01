@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 const START_TIMEOUT: i64 = 25 * 60;
 const LOAD_TIMEOUT: i64 = 45 * 60;
+const LINK_GRACE: i64 = 2 * 60;
 const STALL_TIMEOUT: i64 = 15 * 60;
 /// How long a create call without an answer may still turn into a pod.
 const SETTLE: i64 = 90;
@@ -125,6 +126,8 @@ pub struct Engine<W: World> {
     metrics: Option<(Metrics, i64)>,
     /// The pod downloading the model, the most it had, and since when.
     download: Option<(String, u64, i64)>,
+    /// When the load time was first seen to be over with no way to ask the model.
+    overdue: Option<i64>,
     view: Option<(PodView, i64)>,
     /// When loose ends were last looked for.
     tidied: i64,
@@ -199,6 +202,7 @@ impl<W: World> Engine<W> {
             watched: false,
             metrics: None,
             download: None,
+            overdue: None,
             view: None,
             tidied: 0,
             priced: None,
@@ -1648,6 +1652,7 @@ impl<W: World> Engine<W> {
             self.connect(run, &view)?;
             return Ok(());
         }
+        let mut late = false;
         if run.progress.is_some() {
             // A lost status isn't proof the download ended. A healthy model is.
             if status["state"].as_str().is_none() {
@@ -1670,16 +1675,22 @@ impl<W: World> Engine<W> {
             if began != run.since {
                 self.edit(&run.id, |run| run.since = began)?;
             }
-            let late = now - began > LOAD_TIMEOUT;
-            if late && !(self.world.link_alive() && self.world.healthy()) {
-                let why = "The model did not load within 45 minutes";
-                return self.fail_with_log(run, &view.id, why);
-            }
+            late = now - began > LOAD_TIMEOUT;
         }
-        if self.connect(run, &view)? && self.world.healthy() {
+        let linked = self.connect(run, &view);
+        let up = matches!(linked, Ok(true));
+        if up && self.world.healthy() {
             return self.loaded(run, now);
         }
-        Ok(())
+        if !late {
+            self.overdue = None;
+        }
+        // After a restart the link may need a few tries, and the model may be fine behind it.
+        if late && (up || now - *self.overdue.get_or_insert(now) > LINK_GRACE) {
+            let why = "The model did not load within 45 minutes";
+            return self.fail_with_log(run, &view.id, why);
+        }
+        linked.map(|_| ())
     }
 
     fn loaded(&mut self, run: &Run, now: i64) -> Step {

@@ -645,6 +645,35 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
 }
 
 #[test]
+fn a_restart_after_the_load_time_asks_the_model_before_giving_up() {
+    for answers in [true, false] {
+        let mut stage = Stage::new(temporary_run());
+        stage.until(Phase::Loading);
+        for _ in 0..9 {
+            stage.step();
+            stage.fake.pass(290);
+        }
+        stage.relaunch();
+        stage.fake.pass(4 * 60);
+        // The first try gets no answer from the pod at all.
+        stage.fake.play().exec_down = true;
+        stage.step();
+        assert_eq!(stage.run().phase, Phase::Loading);
+        stage.fake.pass(8);
+        if answers {
+            stage.fake.play().exec_down = false;
+            stage.fake.play().healthy = true;
+            stage.step();
+            assert_eq!(stage.run().phase, Phase::Ready);
+        } else {
+            stage.fake.pass(2 * 60);
+            stage.until(Phase::Failed);
+            assert_eq!(stage.fake.play().running(), 0);
+        }
+    }
+}
+
+#[test]
 fn a_healthy_model_answers_even_if_the_last_download_status_is_lost() {
     let mut stage = Stage::new(temporary_run());
     stage.fake.play().status = serde_json::json!({"state":"downloading","done":0,"total":0});
