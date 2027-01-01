@@ -1,0 +1,443 @@
+// @vitest-environment happy-dom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { powerTimer } from "../../power/model/powerTimers";
+import * as api from "../model/runpodApi";
+import { runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
+import { requestRunpodChat } from "../model/setupChat";
+import { RunpodView } from "./index";
+import { RunpodChip } from "./RunpodChip";
+
+vi.mock("../model/runpodApi", () => ({
+  runpodSaveKey: vi.fn(), runpodForgetKey: vi.fn(), runpodWatch: vi.fn(async () => {}),
+  runpodStart: vi.fn(), runpodStop: vi.fn(), runpodQuote: vi.fn(), runpodDropQuote: vi.fn(),
+  runpodSaveSetup: vi.fn(), runpodRemoveSetup: vi.fn(), runpodQueue: vi.fn(), runpodRetryGpu: vi.fn(),
+  runpodExtend: vi.fn(), runpodDeleteVolume: vi.fn(), runpodBill: vi.fn(),
+}));
+vi.mock("../model/runpodStore", () => ({
+  runpodView: vi.fn(), startRunpod: vi.fn(), refreshRunpod: vi.fn(), subscribeRunpod: vi.fn(),
+}));
+vi.mock("../model/setupChat", () => ({ requestRunpodChat: vi.fn() }));
+vi.mock("../../power/model/powerTimers", () => ({
+  powerTimer: vi.fn((tick: () => void, ms: number) => {
+    const id = setInterval(tick, ms);
+    return () => clearInterval(id);
+  }),
+}));
+vi.mock("../../onboarding/ui/useSetupAgents", () => ({
+  useSetupAgents: () => ({
+    installed: [
+      { harness: "codex", signIn: "in", blocked: false },
+      { harness: "claude", signIn: "out", blocked: false },
+      { harness: "grok", signIn: "in", blocked: true },
+    ],
+  }),
+}));
+vi.mock("../../sessions/model/session", () => ({ harnessTitle: () => "Codex" }));
+vi.mock("../../../app/shell/UsageProviderChip", () => ({
+  USAGE_CHIP_CLASSES: { footer: "footer", inset: "inset", composer: "composer" },
+}));
+
+const setup: api.RunpodSetup = {
+  id: "setup1", name: "My model", model: "owner/model", revision: "abc", contextTokens: 131072,
+  args: [], gpus: [{ id: "NVIDIA RTX PRO 6000", count: 2 }, { id: "NVIDIA H200", count: 2 }],
+  volumeGb: 250, maxMinutes: 180, quietMinutes: 20, limitUsd: 15,
+};
+const quote: api.RunpodQuote = {
+  id: "card1", setup, madeAt: 3000, expiresAt: 3600, gpuIndex: 0, gpuName: "RTX PRO 6000",
+  gpuMemoryGb: 96, stock: "medium", dataCenter: "US", modelBytes: 100, volumeId: null,
+  needsDownload: true, gpuHour: 3.5, diskHour: 0.1, downloadHour: 0.2, storageMonth: 22.5,
+  readyMinutes: [35, 60], estimateUsd: 11, limitUsd: 15, limitMinutes: 180, warnings: ["Tight fit."],
+};
+const run: api.RunpodRun = {
+  id: "run1", quote, phase: "ready", since: 1000, startedAt: 480, readyAt: 1000, endedAt: null,
+  endBy: 5200, limitUsd: 15, lastActive: 2880, queuedId: null, progress: null,
+  stopReason: null, note: null, log: null, spentUsd: 1.24, offAt: 4080,
+  pods: [{ id: "pod", name: "one", kind: "gpu", askedAt: 500, endedAt: null, rate: 3.6, stopAt: 4080 }],
+  live: {
+    at: 3000, running: 2, waiting: 1, tokensPerSecond: 42, gpuUse: [70, 90], gpuMemory: [80, 60],
+    cacheUse: 0.4, linked: true,
+  },
+};
+const idle: api.RunpodSnapshot = {
+  hasKey: true, balanceUsd: 50, quote: null, run: null, past: [], setups: [setup], volumes: [],
+  unknown: [], selfStopProven: false, problem: null, localUrl: null, now: 3000,
+};
+
+let root: Root;
+let container: HTMLDivElement;
+let publish: () => void;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  vi.mocked(subscribeRunpod).mockImplementation((listener) => {
+    publish = listener;
+    return () => {};
+  });
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function page(active = true, clientProject = false) {
+  return <RunpodView active={active} projectCwd="/demo" clientProject={clientProject} />;
+}
+
+function render(state: Partial<api.RunpodSnapshot> = {}, node: ReactNode = page()) {
+  vi.mocked(runpodView).mockReturnValue({ snapshot: { ...idle, ...state }, error: null, menuProblem: null });
+  act(() => root.render(node));
+  expect(api.runpodStart).not.toHaveBeenCalled();
+  expect(api.runpodExtend).not.toHaveBeenCalled();
+  expect(api.runpodDeleteVolume).not.toHaveBeenCalled();
+}
+
+function update(state: Partial<api.RunpodSnapshot>, menuProblem: string | null = null) {
+  vi.mocked(runpodView).mockReturnValue({ snapshot: { ...idle, ...state }, error: null, menuProblem });
+  act(() => publish());
+}
+
+function button(label: string) {
+  const match = Array.from(container.querySelectorAll("button")).find((el) =>
+    el.textContent === label || el.getAttribute("aria-label") === label);
+  if (!match) {
+    throw new Error(`Missing button: ${label}`);
+  }
+  return match;
+}
+
+async function click(label: string) {
+  await act(async () => button(label).click());
+}
+
+function input(selector: string, value: string) {
+  const el = container.querySelector<HTMLInputElement | HTMLSelectElement>(selector)!;
+  const select = el instanceof HTMLSelectElement;
+  act(() => {
+    const prototype = select ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event(select ? "change" : "input", { bubbles: true }));
+  });
+}
+
+it("shows only the first key form and client note, and prints a refusal below the field", async () => {
+  render({ hasKey: false, quote }, page(true, true));
+  expect(container.textContent).toContain("Client and private projects can't use rented models.");
+  expect(container.textContent).toContain("It turns itself off.");
+  expect(container.querySelector<HTMLInputElement>("[data-runpod-key-input]")?.type).toBe("password");
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  expect(button("Save").disabled).toBe(true);
+  vi.mocked(api.runpodSaveKey).mockRejectedValueOnce("Check this key.");
+  input("input", " test_key ");
+  await click("Save");
+  expect(api.runpodSaveKey).toHaveBeenCalledWith("test_key");
+  expect(container.textContent).toContain("Check this key.");
+});
+
+it("offers Auto and only signed in agents, including from a client project", async () => {
+  render({}, page(true, true));
+  expect(container.textContent).toContain("Set up with an agent");
+  expect(Array.from(container.querySelectorAll('[aria-label="Setup agent"] option'))
+    .map((option) => option.textContent)).toEqual(["Auto (by usage left)", "Codex"]);
+  await click("Start setup chat");
+  expect(requestRunpodChat).toHaveBeenCalledWith({});
+  input('[aria-label="Setup agent"]', "codex");
+  await click("Start setup chat");
+  expect(requestRunpodChat).toHaveBeenLastCalledWith({ harness: "codex" });
+  input("[data-runpod-setup] select", "1");
+  await click("See cost");
+  expect(api.runpodQuote).toHaveBeenCalledWith(setup, 1);
+});
+
+it("saves inline limits in minutes and removes a setup only after confirmation", async () => {
+  render();
+  await click("More options for My model");
+  await click("Edit limits");
+  input('[name="hours"]', "1.5");
+  input('[name="quiet"]', "10");
+  input('[name="limit"]', "9.50");
+  await click("Save limits");
+  expect(api.runpodSaveSetup).toHaveBeenCalledWith({ ...setup, maxMinutes: 90, quietMinutes: 10, limitUsd: 9.5 });
+  await click("More options for My model");
+  await click("Remove");
+  expect(api.runpodRemoveSetup).not.toHaveBeenCalled();
+  await click("Remove setup");
+  expect(api.runpodRemoveSetup).toHaveBeenCalledWith(setup.id);
+});
+
+it("shows the full cost, supersedes the last run and starts only once on a double click", async () => {
+  render({ quote, run: { ...run, phase: "stopped", stopReason: "user" } });
+  expect(container.querySelector("[data-runpod-phase]")).toBeNull();
+  const text = container.querySelector("[data-runpod-card]")!.textContent;
+  for (const phrase of [
+    "About $11.00 for up to 3 h", "2x RTX PRO 6000, 192 GB", "$3.60 an hour",
+    "$22.50 a month until you delete it", "35 to 60 min, downloads the model first",
+    "Tight fit.", "If this Mac goes offline, Runpod still turns it off on time.",
+  ]) {
+    expect(text).toContain(phrase);
+  }
+  expect(text).not.toContain("Save setup");
+  const start = button("Start for up to $15.00");
+  let finish!: () => void;
+  vi.mocked(api.runpodStart).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  act(() => { start.click(); start.click(); });
+  expect(start.disabled).toBe(true);
+  expect(api.runpodStart).toHaveBeenCalledWith(quote.id);
+  await act(async () => finish());
+  act(() => start.click());
+  expect(api.runpodStart).toHaveBeenCalledTimes(1);
+});
+
+it("expires without running a page clock and checks the same GPU again", async () => {
+  render({ quote: { ...quote, expiresAt: 3002, gpuIndex: 1 } });
+  expect(powerTimer).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(2000));
+  expect(container.textContent).toContain("This price is old");
+  const start = button("Start for up to $15.00");
+  expect(start.disabled).toBe(true);
+  act(() => start.click());
+  expect(api.runpodStart).not.toHaveBeenCalled();
+  await click("Check the price again");
+  expect(api.runpodQuote).toHaveBeenCalledWith(setup, 1);
+});
+
+it("checks expiry at the click even if the browser delayed the timer", async () => {
+  render({ quote });
+  vi.setSystemTime(Date.now() + 601_000);
+  await click("Start for up to $15.00");
+  expect(api.runpodStart).not.toHaveBeenCalled();
+});
+
+it("does not restart an old quote when switching from the chip to the page", () => {
+  render({ quote }, <RunpodChip onOpen={vi.fn()} />);
+  act(() => vi.advanceTimersByTime(600_000));
+  act(() => root.render(page()));
+  expect(button("Start for up to $15.00").disabled).toBe(true);
+  expect(container.textContent).toContain("This price is old");
+  expect(api.runpodStart).not.toHaveBeenCalled();
+});
+
+it("recognises a saved proposal after its id was assigned and skips an existing download", () => {
+  render({ quote: { ...quote, volumeId: "cache", needsDownload: false, setup: { ...setup, id: "" } } });
+  expect(container.textContent).toContain("Already there");
+  expect(container.textContent).not.toContain("downloads the model first");
+  expect(container.textContent).not.toContain("Save setup");
+});
+
+it("explains a refused start and allows another quote or dismissal", async () => {
+  render({ quote, setups: [] });
+  vi.mocked(api.runpodStart).mockRejectedValueOnce(new Error("The price went up."));
+  await click("Start for up to $15.00");
+  expect(container.textContent).toContain("The price went up.");
+  await click("Save setup");
+  expect(api.runpodSaveSetup).toHaveBeenCalledWith(setup);
+  await click("Try 2x H200 instead");
+  expect(api.runpodQuote).toHaveBeenCalledWith(setup, 1);
+  await click("Not now");
+  expect(api.runpodDropQuote).toHaveBeenCalledTimes(1);
+});
+
+it("watches only an active page and keeps time with a single clock relative to the snapshot", () => {
+  render({ run });
+  expect(startRunpod).toHaveBeenCalledTimes(1);
+  expect(api.runpodWatch).toHaveBeenCalledWith(true);
+  expect(powerTimer).toHaveBeenCalledWith(expect.any(Function), 1000, "clock");
+  expect(container.textContent).toContain("Spent $1.24 of $15.00");
+  expect(container.textContent).toContain("On for 42 min");
+  expect(container.textContent).toContain("Turns off in 18 min if unused");
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(container.textContent).toContain("On for 43 min");
+  expect(container.textContent).toContain("Turns off in 17 min if unused");
+  expect(container.textContent).toContain("Spent $1.30");
+  update({ run, now: 3058 });
+  expect(container.textContent).toContain("Spent $1.30");
+  expect(powerTimer).toHaveBeenCalledTimes(1);
+  act(() => root.render(page(false)));
+  expect(api.runpodWatch).toHaveBeenLastCalledWith(false);
+  expect(vi.getTimerCount()).toBe(0);
+  act(() => root.render(page()));
+  act(() => root.render(null));
+  expect(api.runpodWatch).toHaveBeenLastCalledWith(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not request fast readings or tick while mounted in the background", () => {
+  render({ run }, page(false));
+  expect(startRunpod).toHaveBeenCalledTimes(1);
+  expect(api.runpodWatch).toHaveBeenCalledExactlyOnceWith(false);
+  expect(powerTimer).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["storage", "Making storage"], ["downloading", "Downloading the model 50%"],
+  ["waitingGpu", "Waiting for a GPU"], ["queued", "In Runpod's queue"], ["starting", "Starting"],
+  ["loading", "Loading the model"], ["ready", "Ready"], ["stopping", "Turning off"],
+] as const)("shows the %s stage instead of a proposal", (phase, line) => {
+  render({ quote, run: { ...run, phase, progress: 0.5 } });
+  expect(container.querySelector("[data-runpod-card]")).toBeNull();
+  expect(container.querySelectorAll("[aria-live]")).toHaveLength(1);
+  expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe(line);
+  expect(container.querySelector("[data-runpod-stop]")).toBeTruthy();
+});
+
+it("shows live readings and connection problems in plain words", () => {
+  render({ run });
+  for (const phrase of ["Pick it in the model menu under OpenCode", "42 tokens per second", "2 running",
+    "1 waiting", "90% in use", "80% memory", "Conversation memory 40%"]) {
+    expect(container.textContent).toContain(phrase);
+  }
+  update({ run: { ...run, live: { ...run.live, linked: false } } }, "OpenCode is missing.");
+  expect(container.textContent).toContain("Reconnecting");
+  expect(container.textContent).toContain("OpenCode is missing.");
+});
+
+it("states the exact extension and spending limit before changing either", async () => {
+  render({ run });
+  await click("Add time");
+  expect(button("Add 1 h, limit stays $15.00")).toBeTruthy();
+  await click("+30 min");
+  expect(button("Add 30 min, limit stays $15.00")).toBeTruthy();
+  await click("+1 h");
+  input('input[type="number"]', "12");
+  expect(container.querySelector<HTMLButtonElement>("[data-runpod-extend]")?.disabled).toBe(true);
+  input('input[type="number"]', "20");
+  expect(api.runpodExtend).not.toHaveBeenCalled();
+  await click("Add 1 h and raise the limit to $20.00");
+  expect(api.runpodExtend).toHaveBeenCalledExactlyOnceWith(run.id, 60, 20);
+});
+
+it("shows Turning off immediately, including before the next reading", async () => {
+  render({ run });
+  let acknowledge!: () => void;
+  vi.mocked(api.runpodStop).mockReturnValueOnce(new Promise((resolve) => { acknowledge = resolve; }));
+  act(() => button("Stop now").click());
+  expect(api.runpodStop).toHaveBeenCalledExactlyOnceWith(run.id);
+  expect(container.querySelector("[aria-live]")?.textContent).toBe("Turning off");
+  await act(async () => acknowledge());
+  update({ run });
+  expect(button("Stop now").disabled).toBe(true);
+  update({ run: { ...run, phase: "stopped", stopReason: "quiet" } });
+  expect(container.textContent).toContain("Turned off after 20 min without use");
+  expect(container.querySelector("[data-runpod-stop]")).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("keeps Stop available after a refusal and does not quote a replacement", async () => {
+  render({ run: { ...run, phase: "noStock" } });
+  vi.mocked(api.runpodStop).mockRejectedValueOnce("Could not stop the run.");
+  await click("Try 2x H200 instead");
+  await click("Stop, then see the cost of 2x H200");
+  expect(container.textContent).toContain("Could not stop the run.");
+  expect(api.runpodQuote).not.toHaveBeenCalled();
+  expect(button("Stop now").disabled).toBe(false);
+});
+
+it("gates the queue and stops before quoting an alternative", async () => {
+  const soldOut = { ...run, phase: "noStock" } as const;
+  render({ run: soldOut });
+  expect(container.textContent).toContain("Sold out right now");
+  expect(container.querySelector("[data-runpod-queue]")).toBeNull();
+  expect(container.textContent).toContain("The queue is offered after the first download");
+  await click("Try again");
+  expect(api.runpodRetryGpu).toHaveBeenCalledWith(run.id);
+  update({ run: soldOut, selfStopProven: true });
+  await click("Wait in Runpod's queue");
+  expect(api.runpodQueue).toHaveBeenCalledWith(run.id);
+  await click("Try 2x H200 instead");
+  expect(api.runpodStop).not.toHaveBeenCalled();
+  await click("Stop, then see the cost of 2x H200");
+  expect(api.runpodStop).toHaveBeenCalledBefore(vi.mocked(api.runpodQuote));
+  expect(api.runpodQuote).toHaveBeenCalledWith(setup, 1);
+  expect(api.runpodStart).not.toHaveBeenCalled();
+});
+
+it("keeps failure logs collapsed and offers to check the cost again", async () => {
+  render({ run: { ...run, phase: "failed", note: "It ran out of memory.", log: "tail" } });
+  expect(container.textContent).toContain("It didn't work");
+  expect(container.textContent).toContain("It ran out of memory.");
+  expect(container.querySelector("details")?.open).toBe(false);
+  expect(container.querySelector("pre")?.textContent).toBe("tail");
+  await click("See cost again");
+  expect(api.runpodQuote).toHaveBeenCalledWith(setup, 0);
+});
+
+it("requires the exact storage name and a separate click to delete", async () => {
+  render({ volumes: [{ id: "v", name: "model-files", sizeGb: 250, monthUsd: 22.5, models: ["a/b"], dataCenter: "US" }] });
+  await click("Storage");
+  await click("Delete storage");
+  input("input", "model");
+  expect(button("Delete storage").disabled).toBe(true);
+  await click("Delete storage");
+  input("input", "model-files");
+  expect(api.runpodDeleteVolume).not.toHaveBeenCalled();
+  await click("Delete storage");
+  expect(api.runpodDeleteVolume).toHaveBeenCalledExactlyOnceWith("v", "model-files");
+});
+
+it("shows other running pods without controls and compares a past run with its bill", async () => {
+  render({
+    unknown: [{ id: "other", name: "Elsewhere", status: "RUNNING", costHour: 1.2 }],
+    past: [{ ...run, phase: "stopped", stopReason: "user" }],
+  });
+  expect(container.querySelector("[data-runpod-unknown]")?.textContent).toContain("Elsewhere");
+  expect(container.querySelector("[data-runpod-unknown] button")).toBeNull();
+  expect(container.textContent).not.toContain("Compare with the bill");
+  await click("Past runs");
+  const bill = { runId: run.id, estimateUsd: 1.24, billedUsd: null, note: "Check later." };
+  vi.mocked(api.runpodBill).mockResolvedValueOnce(bill).mockResolvedValueOnce({ ...bill, billedUsd: 1.19 });
+  await click("Compare with the bill");
+  expect(api.runpodBill).toHaveBeenCalledWith(run.id);
+  expect(container.textContent).toContain(bill.note);
+  await click("Compare with the bill");
+  expect(container.textContent).toContain("Estimate $1.24, Runpod billed $1.19");
+});
+
+it("requires two clicks to forget the key and shows refusals", async () => {
+  render();
+  await click("Key");
+  await click("Forget key");
+  expect(api.runpodForgetKey).not.toHaveBeenCalled();
+  vi.mocked(api.runpodForgetKey).mockRejectedValueOnce("Turn off the model first.");
+  await click("Forget key");
+  expect(container.textContent).toContain("Turn off the model first.");
+  await click("Cancel");
+  await click("Replace key");
+  expect(container.querySelector("[data-runpod-key-input]")).toBeTruthy();
+});
+
+it("delays chip startup, follows live runs, and hides an expired quote", async () => {
+  const open = vi.fn();
+  render({}, <RunpodChip variant="inset" onOpen={open} />);
+  expect(container.childElementCount).toBe(0);
+  act(() => vi.advanceTimersByTime(1999));
+  expect(startRunpod).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(1));
+  expect(startRunpod).toHaveBeenCalledTimes(1);
+  update({ quote });
+  await click("Runpod cost ready");
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("[data-runpod-chip]")?.classList.contains("inset")).toBe(true);
+  act(() => vi.advanceTimersByTime(600_000));
+  expect(container.childElementCount).toBe(0);
+  update({ run });
+  expect(container.textContent).toBe("GPU $1.24 · 18 min left");
+  expect(powerTimer).toHaveBeenCalledWith(expect.any(Function), 15_000, "clock");
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(container.textContent).toBe("GPU $1.30 · 17 min left");
+  update({ run: { ...run, phase: "noStock" } });
+  expect(container.textContent).toBe("GPU sold out");
+  update({ run: { ...run, id: "new", phase: "starting", spentUsd: 0.1 } });
+  expect(container.textContent).toBe("GPU $0.10 · loading");
+  update({ run: { ...run, phase: "failed" } });
+  expect(container.childElementCount).toBe(0);
+});

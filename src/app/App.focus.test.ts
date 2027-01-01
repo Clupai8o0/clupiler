@@ -16,15 +16,21 @@ import { createProjectTerminal } from "../features/projects/model/projectTermina
 import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab,
   openEditorTab, openTerminalTab } from "../features/workspace/model/layout";
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
+import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt } from "../features/runpod/model/setupChat";
+import { getHarness } from "../integrations/harness/core/registry";
 import { createMono, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
 import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
+import { forceAllFeaturesOn } from "../features/switches/model/featureSwitches";
+import { loadInsetLayout, saveInsetLayout } from "../features/settings/model/appearance";
 
 type SidebarProps = ComponentProps<typeof import("./shell/Sidebar").Sidebar>;
 type PaneProps = ComponentProps<typeof import("../features/workspace/ui/PaneTree").PaneTree>;
-const { sidebar, toasts, pane } = vi.hoisted(() => ({
+const { sidebar, toasts, pane, runpod, runpodChip } = vi.hoisted(() => ({
   sidebar: vi.fn((_props: SidebarProps) => null),
   pane: vi.fn((_props: PaneProps) => null),
   toasts: vi.fn((_props: { onFocusSession: (id: string) => void }) => null),
+  runpod: vi.fn((_props: { active: boolean; projectCwd: string; clientProject: boolean }) => null),
+  runpodChip: vi.fn((_props: { variant: string; onOpen?: () => void }) => null),
 }));
 vi.mock("./shell/Sidebar", () => ({ Sidebar: sidebar }));
 vi.mock("../features/sessions/ui/ApprovalToasts", () => ({ ApprovalToasts: toasts }));
@@ -36,7 +42,13 @@ vi.mock("../features/search/ui/SearchView", () => ({ SearchView: () => null }));
 vi.mock("../features/notes/ui/NotesView", () => ({ NotesView: () => null }));
 vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: () => null }));
 vi.mock("../features/learning/ui/LearnView", () => ({ LearnView: () => null }));
+vi.mock("../features/runpod/ui/RunpodView", () => ({ RunpodView: runpod }));
+vi.mock("../features/runpod/ui/RunpodChip", () => ({ RunpodChip: runpodChip }));
 vi.mock("../features/games/ui/GamesView", () => ({ GamesView: () => null }));
+vi.mock("@tauri-apps/plugin-dialog", async (importOriginal) => {
+  const module = await importOriginal<typeof import("@tauri-apps/plugin-dialog")>();
+  return { ...module, message: vi.fn(module.message) };
+});
 
 async function withWorkspace(
   sessions: Session[],
@@ -510,6 +522,7 @@ it("reveals an open chat in another project from an approval over an app view", 
       ["onOpenNotes", "notesActive"],
       ["onOpenAutomations", "automationsActive"],
       ["onOpenLearn", "learnActive"],
+      ["onOpenRunpod", "runpodActive"],
       ["onOpenPlay", "playActive"],
     ] as const;
     for (const [index, [open, active]] of views.entries()) {
@@ -750,7 +763,7 @@ it("keeps habit limits on quota resume and handoff but clears relay limits on a 
   });
 }, 30_000);
 
-it("restores learning tabs after settings and opens an unsent tutor draft in the course folder", async () => {
+it("restores learning and Runpod tabs after settings and opens an unsent tutor draft in the course folder", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");
   mockIPC(() => new Promise(() => {}), { shouldMockEvents: true });
@@ -763,7 +776,7 @@ it("restores learning tabs after settings and opens an unsent tutor draft in the
     await act(async () => root.render(createElement(App, {
       resumed: { sessions: [session], tabs: [tab], activeTabId: tab.id, projectCwd: session.cwd },
     })));
-    for (const [open, active] of [["onOpenPlay", "playActive"], ["onOpenLearn", "learnActive"]] as const) {
+    for (const [open, active] of [["onOpenPlay", "playActive"], ["onOpenLearn", "learnActive"], ["onOpenRunpod", "runpodActive"]] as const) {
       await act(async () => props()[open]!());
       await act(async () => props().onOpenSettings!());
       expect(props()[active]).toBe(false);
@@ -774,7 +787,7 @@ it("restores learning tabs after settings and opens an unsent tutor draft in the
     await act(async () => {
       window.dispatchEvent(new CustomEvent(LEARN_CHAT_EVENT, { detail }));
     });
-    expect(props()).toMatchObject({ cwd: detail.cwd, learnActive: false, playActive: false, tab: "sessions" });
+    expect(props()).toMatchObject({ cwd: detail.cwd, learnActive: false, runpodActive: false, playActive: false, tab: "sessions" });
     const draft = pane.mock.lastCall![0].sessions.find((s) => s.id === props().activeSessionId);
     expect(draft).toMatchObject({ title: detail.title, cwd: detail.cwd, composerSeed: detail.prompt, blocks: [] });
     expect(draft?.busy).toBeFalsy();
@@ -783,5 +796,125 @@ it("restores learning tabs after settings and opens an unsent tutor draft in the
     await new Promise((resolve) => setTimeout(resolve, 0));
     clearMocks();
     vi.unstubAllGlobals();
+  }
+}, 30_000);
+
+it("opens Runpod from the footer without Learn, restores its tab, and leaves on Escape or a new chat", async () => {
+  const inset = loadInsetLayout();
+  forceAllFeaturesOn(false);
+  saveInsetLayout(true);
+  runpod.mockClear();
+  runpodChip.mockClear();
+  const props = () => sidebar.mock.lastCall![0];
+  try {
+    await withWorkspace([newSession("codex", "/repo")], async () => {
+      expect(props().onOpenLearn).toBeUndefined();
+      expect(runpod).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(runpodChip).toHaveBeenCalled());
+      await act(async () => runpodChip.mock.lastCall![0].onOpen!());
+      await vi.waitFor(() => expect(runpod).toHaveBeenCalledWith({ active: true, projectCwd: "/repo", clientProject: false }, undefined));
+      expect(props()).toMatchObject({ runpodActive: true, learnActive: false, playActive: false });
+      const tab = () => document.querySelector<HTMLButtonElement>('[data-title-tab-id="app-view:runpod"] [data-title-tab]')!;
+      expect(tab().textContent).toContain("Runpod");
+      await act(async () => props().onOpenSettings!());
+      expect(props().runpodActive).toBe(false);
+      await act(async () => props().onCloseSettings!());
+      expect(props().runpodActive).toBe(true);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(props().runpodActive).toBe(false);
+      await act(async () => tab().click());
+      expect(props().runpodActive).toBe(true);
+      await act(async () => props().onNew());
+      expect(props().runpodActive).toBe(false);
+    });
+  } finally {
+    forceAllFeaturesOn(true);
+    saveInsetLayout(inset);
+  }
+}, 30_000);
+
+it("passes the resolved private-project flag to Runpod", async () => {
+  const policy = vi.spyOn(await import("../features/agent-app/data/operatorPolicyStore"), "loadOperatorPolicy")
+    .mockResolvedValue({ version: 1, clientFolders: ["/client"], projects: {} });
+  const client = vi.spyOn(await import("../features/orchestration/model/modelAvailability"), "windowProjectClient")
+    .mockResolvedValue(true);
+  try {
+    await withWorkspace([newSession("codex", "/client")], async () => {
+      await act(async () => sidebar.mock.lastCall![0].onOpenRunpod!());
+      await vi.waitFor(() => expect(runpod.mock.lastCall![0]).toEqual({ active: true, projectCwd: "/client", clientProject: true }));
+    });
+  } finally {
+    policy.mockRestore();
+    client.mockRestore();
+  }
+}, 30_000);
+
+it("starts and reveals a Runpod setup chat at once and ignores repeat events for two seconds", async () => {
+  const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
+    .mockResolvedValue({ cwd: "/personal", harness: "codex", model: "gpt-5.5", providerAccountId: "login", accountPick: { chip: "Auto", reason: "Usage left" } });
+  const launches = await import("./model/quickLaunchSession");
+  const original = launches.acceptQuickLaunch;
+  const submit = vi.fn(() => true);
+  const launch = vi.spyOn(launches, "acceptQuickLaunch").mockImplementation((request, id, workspace, ...rest) =>
+    original(request, id, { ...workspace, submit }, ...rest));
+  let now = Date.now();
+  const time = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const props = () => sidebar.mock.lastCall![0];
+  const send = () => window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: { harness: "codex" } }));
+  try {
+    await withWorkspace([newSession("codex", "/client")], async () => {
+      await act(async () => props().onOpenRunpod!());
+      await act(async () => { send(); send(); });
+      expect(selector).toHaveBeenCalledTimes(1);
+      expect(selector.mock.calls[0][0]).toMatchObject({ harness: "codex", projectCwd: "/client" });
+      expect(launch).toHaveBeenCalledTimes(1);
+      const [request, id] = launch.mock.calls[0];
+      expect(request).toEqual({
+        cwd: "/personal", harness: "codex", model: "gpt-5.5", reveal: true,
+        prompt: setupPrompt(!!getHarness("codex")?.respondQuestion),
+        sessionPatch: { title: RUNPOD_CHAT_TITLE, providerAccountId: "login", accountPick: { chip: "Auto", reason: "Usage left" } },
+      });
+      expect(submit).toHaveBeenCalledWith(id, request.prompt, []);
+      expect(props()).toMatchObject({ cwd: "/personal", activeSessionId: id, runpodActive: false, tab: "sessions" });
+      expect(pane.mock.lastCall![0].sessions.find((session) => session.id === id))
+        .toMatchObject({ title: RUNPOD_CHAT_TITLE, quickLaunchAccepted: true });
+      now += 1_999;
+      await act(async () => { send(); });
+      expect(launch).toHaveBeenCalledTimes(1);
+      now += 1;
+      await act(async () => { send(); });
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(launch.mock.calls[1][1]).not.toBe(id);
+    });
+  } finally {
+    selector.mockRestore();
+    launch.mockRestore();
+    time.mockRestore();
+  }
+}, 30_000);
+
+it.each(["selection", "launch"])("reports a failed Runpod setup %s", async (stage) => {
+  const error = new Error("Setup unavailable");
+  const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
+    .mockResolvedValue({ cwd: "/personal", harness: "codex", model: "gpt-5.5" });
+  if (stage === "selection") selector.mockRejectedValue(error);
+  const launch = vi.spyOn(await import("./model/quickLaunchSession"), "acceptQuickLaunch").mockRejectedValue(error);
+  const dialog = vi.spyOn(await import("@tauri-apps/plugin-dialog"), "message").mockResolvedValue();
+  const report = vi.spyOn(await import("../platform/errors/report"), "report").mockImplementation(() => {});
+  try {
+    await withWorkspace([newSession("codex", "/repo")], async () => {
+      await act(async () => { window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: {} })); });
+      expect(dialog).toHaveBeenCalledWith("Error: Setup unavailable", { title: "Could not start Runpod setup", kind: "error" });
+      expect(report).toHaveBeenCalledWith(error, "runpod.setup-chat");
+      if (stage === "selection") expect(launch).not.toHaveBeenCalled();
+    });
+  } finally {
+    selector.mockRestore();
+    launch.mockRestore();
+    dialog.mockRestore();
+    report.mockRestore();
   }
 }, 30_000);

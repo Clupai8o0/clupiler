@@ -1,0 +1,6 @@
+#!/bin/sh
+# Only the Runpod checks use a stand-in for ssh. Every other run gets the real one.
+if [ -n "$RUNPOD_FAKE_VLLM_PORT" ]; then
+    RUNPOD_FAKE_REAL_SSH=/usr/bin/ssh exec node "$(dirname "$0")/../../smoke/runpod-fake-ssh.mjs" "$@"
+fi
+exec /usr/bin/ssh "$@"

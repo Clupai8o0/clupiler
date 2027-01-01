@@ -1,5 +1,7 @@
 import { RefreshCw, Terminal } from "../../shared/ui/icons";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -70,6 +72,11 @@ import { powerTimer } from "../../features/power/model/powerTimers";
 
 const CLOCK_MS = 30_000;
 
+const RunpodChip = lazy(async () => {
+  const module = await import("../../features/runpod/ui/RunpodChip");
+  return { default: module.RunpodChip };
+});
+
 export type UsageFooterSession = {
   id?: string;
   harness: HarnessId;
@@ -93,6 +100,7 @@ export function UsageFooter({
   projectTerminalOpen = false,
   onSelectAccount,
   onManageAccounts,
+  onOpenRunpod,
   accountPicker,
   inset = false,
   pressureSlot,
@@ -113,6 +121,7 @@ export function UsageFooter({
     accountId: string,
   ) => void;
   onManageAccounts?: (provider: ProviderAccountProvider) => void;
+  onOpenRunpod?: () => void;
   /** Off for a chat whose account is not switched from here. */
   accountPicker?: boolean;
   /** Sits on the inset layout's outer glass, below the card. */
@@ -169,6 +178,11 @@ export function UsageFooter({
     >
       <AllUsageChip variant={inset ? "inset" : "footer"} />
       {costOn ? <CostChip variant={inset ? "inset" : "footer"} /> : null}
+      {onOpenRunpod ? (
+        <Suspense fallback={null}>
+          <RunpodChip variant={inset ? "inset" : "footer"} onOpen={onOpenRunpod} />
+        </Suspense>
+      ) : null}
       <UsageChips
         providers={providers}
         session={session}

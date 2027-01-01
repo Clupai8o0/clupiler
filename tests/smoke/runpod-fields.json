@@ -1,0 +1,89 @@
+{
+ "Pod": {
+  "required": [],
+  "allOf": [
+   {
+    "$ref": "#/components/schemas/ContainerConfig"
+   },
+   {
+    "required": [
+     "id",
+     "name",
+     "status",
+     "actions",
+     "image",
+     "args",
+     "disk",
+     "mounts",
+     "ports",
+     "env",
+     "registry",
+     "cloud",
+     "dataCenterId",
+     "cudaVersion",
+     "ssh",
+     "template",
+     "cost",
+     "locked",
+     "runtime",
+     "createdAt",
+     "startedAt",
+     "globalNetworking",
+     "stopAt",
+     "restarts"
+    ]
+   }
+  ]
+ },
+ "ContainerConfig": {
+  "required": [],
+  "allOf": [
+   {
+    "$ref": "#/components/schemas/BaseContainerConfig"
+   },
+   {
+    "required": []
+   }
+  ]
+ },
+ "BaseContainerConfig": {
+  "required": [],
+  "allOf": []
+ },
+ "PodExecResult": {
+  "required": [
+   "stdout",
+   "stderr",
+   "exitCode",
+   "timedOut",
+   "truncated",
+   "durationMs"
+  ],
+  "allOf": []
+ },
+ "QueuedPod": {
+  "required": [
+   "id",
+   "status",
+   "podId",
+   "failureReason",
+   "name",
+   "image",
+   "templateId",
+   "gpu",
+   "cloud",
+   "dataCenterIds",
+   "queue",
+   "createdAt",
+   "resolvedAt"
+  ],
+  "allOf": []
+ },
+ "Pagination": {
+  "required": [
+   "nextCursor",
+   "hasNextPage"
+  ],
+  "allOf": []
+ }
+}

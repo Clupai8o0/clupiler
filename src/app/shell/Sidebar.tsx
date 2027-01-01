@@ -25,6 +25,7 @@ import {
   CircleDashed,
   CircleDot,
   Clock,
+  CloudServer,
   FileScript,
   Folder,
   Gamepad,
@@ -395,9 +396,11 @@ type Props = {
   onOpenNotes?: () => void;
   onOpenAutomations?: () => void;
   onOpenLearn?: () => void;
+  onOpenRunpod?: () => void;
   onOpenPlay?: () => void;
   learnDue?: number;
   learnActive?: boolean;
+  runpodActive?: boolean;
   playActive?: boolean;
   onGoToFile?: () => void;
   searchActive?: boolean;
@@ -513,9 +516,11 @@ function SidebarComponent({
   onOpenNotes,
   onOpenAutomations,
   onOpenLearn,
+  onOpenRunpod,
   onOpenPlay,
   learnDue = 0,
   learnActive = false,
+  runpodActive = false,
   playActive = false,
   onGoToFile,
   searchActive = false,
@@ -1080,6 +1085,7 @@ function SidebarComponent({
     notesActive ||
     automationsActive ||
     learnActive ||
+    runpodActive ||
     playActive ||
     settingsOpen;
   // A remembered Mono sits underneath these views; select it only while visible.
@@ -2538,6 +2544,14 @@ function SidebarComponent({
       active: learnActive,
       badge: learnDue || undefined,
       onClick: onOpenLearn,
+    });
+  }
+  if (onOpenRunpod) {
+    learningItems.push({
+      label: "Runpod",
+      icon: CloudServer,
+      active: runpodActive,
+      onClick: onOpenRunpod,
     });
   }
   if (onOpenPlay) {

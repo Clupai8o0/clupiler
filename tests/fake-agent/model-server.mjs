@@ -78,7 +78,7 @@ export async function startModelServer({ key, port = 0 }) {
   };
 }
 
-function reply({ messages, tools = [] }) {
+export function reply({ messages, tools = [] }) {
   const text = (message) => JSON.stringify(message?.content ?? "");
   // Agents add messages of their own, so look for ours from the end.
   const marks = messages.flatMap((message, at) =>

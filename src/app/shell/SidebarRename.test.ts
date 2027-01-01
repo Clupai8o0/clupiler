@@ -571,6 +571,7 @@ describe.each([false, true])("Mono rail selection (compact: %s)", (compact) => {
     ["Notes", "notesActive", "onOpenNotes"],
     ["Automations", "automationsActive", "onOpenAutomations"],
     ["Learn", "learnActive", "onOpenLearn"],
+    ["Runpod", "runpodActive", "onOpenRunpod"],
     ["Play", "playActive", "onOpenPlay"],
     ["Search", "searchActive", "onSearch"],
   ] as const)("selects only %s while it covers a Mono", async (label, active, open) => {
@@ -617,16 +618,21 @@ describe.each([false, true])("Mono rail selection (compact: %s)", (compact) => {
   });
 });
 
-it("places Learn and Play after Automations and hides the badge at zero", async () => {
+it("places Runpod after Learn and hides the Learn badge at zero", async () => {
   props = {
     ...props, inset: true, onOpenAutomations: vi.fn(),
     onOpenLearn: vi.fn(), onOpenPlay: vi.fn(), learnDue: 12,
+    onOpenRunpod: vi.fn(),
   };
   await act(async () => render());
   const views = container.querySelector('nav[aria-label="Views"]')!;
   const learn = views.querySelector<HTMLButtonElement>('[aria-label="Learn"]')!;
   expect(learn.previousElementSibling?.getAttribute("aria-label")).toBe("Automations");
-  expect(learn.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+  expect(learn.nextElementSibling?.getAttribute("aria-label")).toBe("Runpod");
+  const runpod = views.querySelector<HTMLButtonElement>('[aria-label="Runpod"]')!;
+  expect(runpod.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+  await act(async () => runpod.click());
+  expect(props.onOpenRunpod).toHaveBeenCalledOnce();
   expect(learn.textContent).toContain("12");
   await act(async () => learn.click());
   expect(props.onOpenLearn).toHaveBeenCalledOnce();
@@ -640,6 +646,7 @@ it.each([
   "notesActive",
   "automationsActive",
   "learnActive",
+  "runpodActive",
   "playActive",
   "searchActive",
 ] as const)("does not show the covered inset session selected while %s", async (active) => {

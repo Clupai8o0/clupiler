@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import type { RunpodPod, RunpodRun } from "./runpodApi";
+import {
+  gpuLabel, minutes, money, offText, spentNow, stageText, steps, stopText,
+} from "./runpodView";
+
+const pod: RunpodPod = {
+  id: "live", name: "one", kind: "gpu", askedAt: 50, endedAt: null, rate: 3.6, stopAt: 3000,
+};
+
+function reading(pods: RunpodPod[], spentUsd = 1, id = "r") {
+  return { pods, spentUsd, id } as RunpodRun;
+}
+
+describe("Runpod cost between readings", () => {
+  it("only adds the last hourly rates for live, confirmed pods", () => {
+    const run = reading([
+      pod,
+      { ...pod, id: "two", kind: "download", rate: 0.4 },
+      { ...pod, id: "ended", endedAt: 99, rate: 200 },
+      { ...pod, id: null, rate: 500 },
+    ]);
+    expect(spentNow(run, 100, 1000)).toBe(2);
+    expect(spentNow(run, 100, 99)).toBe(1);
+    expect(spentNow(reading([]), 100, 1000)).toBe(1);
+  });
+
+  it("never goes backwards in the same run or adds the elapsed time twice", () => {
+    const spentUsd = spentNow(reading([pod]), 100, 110);
+    const previous = { id: "r", spentUsd };
+    const next = reading([pod], 1.005);
+    expect(spentNow(next, 105, 105, previous)).toBe(1.01);
+    expect(spentNow(next, 105, 115, previous)).toBeCloseTo(1.015);
+    expect(spentNow(reading([], 0, "next"), 105, 115, previous)).toBe(0);
+  });
+});
+
+it("uses whole minutes, compact hardware names and dollars with cents", () => {
+  expect(minutes(0)).toBe("0 min");
+  expect(minutes(42.5)).toBe("42 min");
+  expect(minutes(180)).toBe("3 h");
+  expect(minutes(90)).toBe("1 h 30 min");
+  expect(money(1.2)).toBe("$1.20");
+  expect(gpuLabel({ id: "NVIDIA RTX PRO 6000 Blackwell Server Edition", count: 2 })).toBe("2x RTX PRO 6000");
+});
+
+it("distinguishes the quiet period from the end of the run", () => {
+  const run = { offAt: 1080, endBy: 1200 } as RunpodRun;
+  expect(offText(run, 1)).toBe("Turns off in 18 min if unused");
+  expect(offText({ ...run, endBy: 1140 }, 0)).toBe("Turns off in 18 min");
+  expect(offText({ ...run, offAt: null }, 1200)).toBe("Turns off in 0 min");
+});
+
+it("orders the stages and skips downloads for a model already on disk", () => {
+  expect(stageText("downloading", 0.556)).toBe("Downloading the model 56%");
+  expect(steps("queued", true).map(({ label }) => label)).toEqual([
+    "Downloading", "Waiting for a GPU", "Starting", "Loading", "Ready",
+  ]);
+  expect(steps("noStock", true).find((step) => step.current)?.id).toBe("waitingGpu");
+  expect(steps("loading", false).filter((step) => step.done).map(({ id }) => id)).toEqual(["waitingGpu", "starting"]);
+});
+
+it.each([
+  ["user", "You turned it off"],
+  ["quiet", "Turned off after 20 min without use"],
+  ["time", "Time was up"],
+  ["limit", "Reached the limit"],
+  ["runpod", "Runpod turned it off"],
+  ["failed", "It didn't work"],
+] as const)("explains the %s stop reason", (stopReason, text) => {
+  expect(stopText({ stopReason, quote: { setup: { quietMinutes: 20 } } } as RunpodRun)).toBe(text);
+});
