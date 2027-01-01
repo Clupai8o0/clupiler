@@ -1,0 +1,135 @@
+//! What survives a crash: `runpod/runpod.json`, and the secrets in the Keychain.
+use super::link::private_dir;
+use super::types::{Quote, Run, Setup};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const PAST_RUNS: usize = 20;
+
+/// A network volume Clupiler made. Only these can be deleted from the page.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnVolume {
+    /// None from just before the create call until Runpod answers.
+    pub id: Option<String>,
+    pub name: String,
+    pub size_gb: u32,
+    pub data_center: String,
+    pub gb_month: f64,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Store {
+    pub install: String,
+    pub has_key: bool,
+    pub setups: Vec<Setup>,
+    /// Written once: a removed first setup stays removed.
+    pub seeded: bool,
+    pub quote: Option<Quote>,
+    pub run: Option<Run>,
+    pub past: Vec<Run>,
+    pub volumes: Vec<OwnVolume>,
+    pub self_stop_proven: bool,
+    pub local_port: Option<u16>,
+}
+
+/// An unreadable file is an error, never an empty store: it may name a pod that still costs money.
+pub fn read(path: &Path) -> Result<Store, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+            "Clupiler's Runpod file is damaged. Check runpod.io for running pods.".into()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(error) => Err(format!("Could not read Clupiler's Runpod file: {error}")),
+    }
+}
+
+pub fn write(path: &Path, store: &Store) -> Result<(), String> {
+    let parent = path.parent().ok_or("Missing Runpod folder")?;
+    private_dir(parent)?;
+    write_private(path, &serde_json::to_vec(store).map_err(|e| e.to_string())?)
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|e: std::io::Error| format!("Could not save Clupiler's Runpod file: {e}"))
+}
+
+/// Where secrets live. Test runs never touch the real Keychain.
+pub enum Secrets {
+    Keychain(&'static str),
+    File(PathBuf),
+}
+
+pub const ACCOUNT_KEY: &str = "account-key";
+pub const MODEL_KEY: &str = "model-key";
+
+impl Secrets {
+    pub fn get(&self, name: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::Keychain(service) => {
+                let entry = keyring::Entry::new(service, name)
+                    .map_err(|_| "Could not open the Keychain")?;
+                match entry.get_password() {
+                    Ok(value) => Ok(Some(value)),
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(_) => Err("Could not read the Runpod key from the Keychain".into()),
+                }
+            }
+            Self::File(dir) => match std::fs::read_to_string(dir.join(name)) {
+                Ok(value) => Ok(Some(value)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.to_string()),
+            },
+        }
+    }
+
+    pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        match self {
+            Self::Keychain(service) => keyring::Entry::new(service, name)
+                .and_then(|entry| entry.set_password(value))
+                .map_err(|_| "Could not save to the Keychain".into()),
+            Self::File(dir) => {
+                private_dir(dir)?;
+                write_private(&dir.join(name), value.as_bytes())
+            }
+        }
+    }
+
+    pub fn remove(&self, name: &str) -> Result<(), String> {
+        match self {
+            Self::Keychain(service) => match keyring::Entry::new(service, name)
+                .and_then(|entry| entry.delete_credential())
+            {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(_) => Err("Could not remove the Runpod key from the Keychain".into()),
+            },
+            Self::File(dir) => match std::fs::remove_file(dir.join(name)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(error.to_string())
+                }
+                _ => Ok(()),
+            },
+        }
+    }
+}

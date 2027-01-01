@@ -1,0 +1,1060 @@
+//! Rent a GPU on Runpod, run a model on it, and make sure it goes off again.
+//! `engine.rs` is the only code that makes or removes pods. Commands here leave wishes for it.
+//! Commands marked "click" are for the window only; no agent action reaches them.
+mod api;
+mod engine;
+mod link;
+mod pod;
+mod rules;
+mod store;
+pub mod types;
+
+use api::{ApiError, Created, ExecOut, NewPod, PodView, QueuedView, Runpod, VolumeView};
+use engine::{Engine, Shared, World, QUEUE_WAIT};
+use link::{Keys, Link};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use store::{Secrets, ACCOUNT_KEY, MODEL_KEY, PAST_RUNS};
+use tauri::{AppHandle, Emitter, Manager};
+use types::*;
+
+const CHANGED: &str = "runpod-changed";
+const QUOTE_LIFE: i64 = 600;
+const NO_KEY: &str = "Add your Runpod key on the Runpod page first.";
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() as i64)
+}
+
+fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct Seen {
+    problem: Option<String>,
+    unknown: Vec<UnknownPod>,
+    balance: Option<f64>,
+    checked_at: i64,
+    watched: bool,
+    wake: bool,
+    refresh: bool,
+    /// The window that puts the model in OpenCode for a run.
+    menu_owner: Option<(String, String)>,
+}
+
+struct Service {
+    dir: PathBuf,
+    shared: Shared,
+    secrets: Secrets,
+    /// The account key, once read: the Keychain is asked only when a call needs it.
+    key: Mutex<Option<String>>,
+    seen: Mutex<Seen>,
+    bell: Condvar,
+    /// Start, queue and key changes, one at a time.
+    clicks: Mutex<()>,
+}
+
+impl Service {
+    fn cloud(&self) -> Result<Runpod, String> {
+        let mut key = guard(&self.key);
+        if key.is_none() {
+            *key = self.secrets.get(ACCOUNT_KEY)?;
+        }
+        key.as_deref()
+            .map(Runpod::for_key)
+            .ok_or_else(|| NO_KEY.to_string())
+    }
+
+    fn wake(&self, refresh: bool) {
+        let mut seen = guard(&self.seen);
+        seen.wake = true;
+        seen.refresh |= refresh;
+        self.bell.notify_all();
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let store = self.shared.get();
+        let seen = guard(&self.seen);
+        let mut run = store.run;
+        if let Some(run) = run.as_mut().filter(|run| !run.phase.over()) {
+            run.spent_usd = rules::spent(&run.pods, unix_now());
+        }
+        let on = run.as_ref().is_some_and(|run| run.phase == Phase::Ready);
+        Snapshot {
+            has_key: store.has_key,
+            balance_usd: seen.balance,
+            quote: store.quote,
+            run,
+            past: store.past,
+            setups: store.setups,
+            volumes: store
+                .volumes
+                .into_iter()
+                .filter_map(|v| {
+                    Some(Volume {
+                        id: v.id?,
+                        name: v.name,
+                        size_gb: v.size_gb,
+                        data_center: v.data_center,
+                        month_usd: v.gb_month * f64::from(v.size_gb),
+                        models: v.models,
+                    })
+                })
+                .collect(),
+            unknown: seen.unknown.clone(),
+            self_stop_proven: store.self_stop_proven,
+            problem: seen.problem.clone(),
+            local_url: store.local_port.filter(|_| on).map(local_url),
+            now: unix_now(),
+        }
+    }
+
+    fn publish(&self, app: &AppHandle) {
+        let _ = app.emit(CHANGED, self.snapshot());
+    }
+}
+
+fn local_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/v1")
+}
+
+/// The real world behind the supervisor.
+struct Real {
+    service: Arc<Service>,
+    link: Option<Link>,
+    http: ureq::Agent,
+}
+
+impl Real {
+    fn cloud(&self) -> Result<Runpod, ApiError> {
+        self.service.cloud().map_err(ApiError::Unauthorized)
+    }
+    fn keys(&self, run: &str) -> Keys {
+        Keys {
+            dir: self.service.dir.join("runs").join(run),
+        }
+    }
+    fn local(&self, path: &str) -> Option<String> {
+        let port = self.link.as_ref()?.port;
+        self.http
+            .get(&format!("http://127.0.0.1:{port}{path}"))
+            .call()
+            .ok()?
+            .into_string()
+            .ok()
+    }
+}
+
+impl World for Real {
+    fn now(&self) -> i64 {
+        unix_now()
+    }
+    fn pods(&self) -> Result<Vec<PodView>, ApiError> {
+        self.cloud()?.pods()
+    }
+    fn pod(&self, id: &str) -> Result<PodView, ApiError> {
+        self.cloud()?.pod(id)
+    }
+    fn create_pod(&self, pod: &NewPod) -> Result<Created, ApiError> {
+        self.cloud()?.create_pod(pod)
+    }
+    fn set_stop_at(&self, id: &str, at: i64) -> Result<(), ApiError> {
+        self.cloud()?.set_stop_at(id, at)
+    }
+    fn delete_pod(&self, id: &str) -> Result<(), ApiError> {
+        self.cloud()?.delete_pod(id)
+    }
+    fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError> {
+        self.cloud()?.exec(id, command, 15)
+    }
+    fn find_queued(&self, name: &str) -> Result<Option<QueuedView>, ApiError> {
+        self.cloud()?.find_queued(name)
+    }
+    fn queued(&self, id: &str) -> Result<QueuedView, ApiError> {
+        self.cloud()?.queued(id)
+    }
+    fn cancel_queued(&self, id: &str) -> Result<(), ApiError> {
+        self.cloud()?.cancel_queued(id)
+    }
+    fn volumes(&self) -> Result<Vec<VolumeView>, ApiError> {
+        self.cloud()?.volumes()
+    }
+    fn create_volume(&self, name: &str, gb: u32, place: &str) -> Result<VolumeView, ApiError> {
+        self.cloud()?.create_volume(name, gb, place)
+    }
+    fn cpu_for(&self, place: &str) -> Result<Option<(String, f64)>, ApiError> {
+        let cloud = self.cloud()?;
+        let places = cloud.places()?;
+        let cpus = cloud.cpus()?;
+        Ok(places
+            .iter()
+            .find(|p| p.id == place)
+            .and_then(|p| rules::pick_cpu(p, &cpus))
+            .map(|cpu| (cpu.id, cpu.price_vcpu_hour)))
+    }
+    fn public_key(&self, run: &str) -> Result<String, String> {
+        self.keys(run).public()
+    }
+    fn model_secret(&self) -> Result<String, String> {
+        self.service
+            .secrets
+            .get(MODEL_KEY)?
+            .ok_or_else(|| "The model's key is missing. Start again.".into())
+    }
+    fn open_link(
+        &mut self,
+        run: &str,
+        ssh: &(String, u16, String),
+        host_key: &str,
+    ) -> Result<(), String> {
+        self.link = None;
+        let port = self
+            .service
+            .shared
+            .get()
+            .local_port
+            .ok_or("No local port was chosen")?;
+        let keys = self.keys(run);
+        keys.pin(&ssh.0, ssh.1, host_key)?;
+        self.link = Some(Link::open(&keys, &ssh.0, ssh.1, &ssh.2, port)?);
+        Ok(())
+    }
+    fn link_alive(&mut self) -> bool {
+        self.link.as_mut().is_some_and(Link::alive)
+    }
+    fn close_link(&mut self) {
+        self.link = None;
+    }
+    fn healthy(&self) -> bool {
+        self.local("/health").is_some()
+    }
+    fn metrics(&self) -> Option<String> {
+        self.local("/metrics")
+    }
+    fn forget_run(&self, run: &str) {
+        let plain = !run.is_empty() && run.bytes().all(|b| b.is_ascii_alphanumeric());
+        if plain {
+            let _ = std::fs::remove_dir_all(self.keys(run).dir);
+        }
+        let _ = self.service.secrets.remove(MODEL_KEY);
+    }
+}
+
+pub struct RunpodHost(Result<Arc<Service>, String>);
+
+fn testing() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("MONOCODE_SMOKE").is_some()
+}
+
+pub fn init(app: &AppHandle) {
+    let made = open(app);
+    if let Ok(service) = &made {
+        let (service, app) = (service.clone(), app.clone());
+        std::thread::spawn(move || supervise(&service, &app));
+    }
+    app.manage(RunpodHost(made));
+}
+
+fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("runpod");
+    let shared = Shared::open(dir.join("runpod.json"))?;
+    let secrets = if testing() {
+        Secrets::File(dir.join("test-secrets"))
+    } else {
+        Secrets::Keychain("com.clupiler.runpod")
+    };
+    Ok(Arc::new(Service {
+        dir,
+        shared,
+        secrets,
+        key: Mutex::new(None),
+        seen: Mutex::new(Seen::default()),
+        bell: Condvar::new(),
+        clicks: Mutex::new(()),
+    }))
+}
+
+fn supervise(service: &Arc<Service>, app: &AppHandle) {
+    let world = Real {
+        service: service.clone(),
+        link: None,
+        http: ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(4))
+            .redirects(0)
+            .build(),
+    };
+    let mut engine = Engine::new(world, service.shared.clone());
+    loop {
+        let (watched, refresh) = {
+            let mut seen = guard(&service.seen);
+            seen.wake = false;
+            (seen.watched, std::mem::take(&mut seen.refresh))
+        };
+        engine.watched = watched;
+        // One bad round must not end the only thread that turns pods off.
+        let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.step()))
+            .unwrap_or(Some(10));
+        let old = watched && unix_now() - guard(&service.seen).checked_at > 60;
+        if (refresh || old) && service.shared.get().has_key {
+            look_around(service, &engine);
+        }
+        if next.is_some() || refresh {
+            let mut seen = guard(&service.seen);
+            seen.problem = engine.problem.clone().or(if refresh || next.is_none() {
+                seen.problem.take()
+            } else {
+                None
+            });
+            drop(seen);
+        }
+        service.publish(app);
+        let wait = match next {
+            Some(seconds) => Some(Duration::from_secs(seconds)),
+            None if watched => Some(Duration::from_secs(60)),
+            None => None,
+        };
+        let mut seen = guard(&service.seen);
+        while !seen.wake {
+            match wait {
+                Some(wait) => {
+                    seen = service
+                        .bell
+                        .wait_timeout(seen, wait)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                    break;
+                }
+                None => seen = service.bell.wait(seen).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+}
+
+/// Balance and pods that are not ours. Only while someone looks, or when asked.
+fn look_around(service: &Service, engine: &Engine<Real>) {
+    let balance = service
+        .cloud()
+        .and_then(|c| c.balance().map_err(|e| e.to_string()));
+    let unknown = engine.unknown().map_err(|e| e.to_string());
+    let mut seen = guard(&service.seen);
+    seen.checked_at = unix_now();
+    seen.problem = None;
+    match balance {
+        Ok(balance) => seen.balance = Some(balance),
+        Err(why) => seen.problem = Some(why),
+    }
+    match unknown {
+        Ok(unknown) => seen.unknown = unknown,
+        Err(why) => seen.problem = Some(why),
+    }
+}
+
+fn service(app: &AppHandle) -> Result<Arc<Service>, String> {
+    app.state::<RunpodHost>().0.clone()
+}
+
+async fn blocking<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&Arc<Service>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let service = service(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = work(&service);
+        service.publish(&app);
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn text(error: ApiError) -> String {
+    error.to_string()
+}
+
+fn short_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+}
+
+/// The first setup, as asked for. Written once.
+fn first_setup() -> Setup {
+    let words = |text: &str| {
+        text.split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    Setup {
+        id: "deepseek-v4-flash".into(),
+        name: "DeepSeek V4 Flash (abliterated)".into(),
+        model: "prem-research/DeepSeek-V4-Flash-0731-abliterated".into(),
+        revision: "457210de3a9d27d8142407cd0dac7b6ed6ad9325".into(),
+        context_tokens: 131_072,
+        args: words(
+            "--tensor-parallel-size 2 --kv-cache-dtype fp8 --block-size 256 \
+             --gpu-memory-utilization 0.95 --max-num-seqs 16 --tokenizer-mode deepseek_v4 \
+             --tool-call-parser deepseek_v4 --enable-auto-tool-choice --reasoning-parser deepseek_v4",
+        ),
+        gpus: vec![
+            GpuChoice {
+                id: "NVIDIA RTX PRO 6000 Blackwell Server Edition".into(),
+                count: 2,
+                args: words("--attention_config.indexer_kv_dtype fp8"),
+            },
+            GpuChoice {
+                id: "NVIDIA H200".into(),
+                count: 2,
+                args: vec![],
+            },
+        ],
+        volume_gb: 250,
+        max_minutes: 180,
+        quiet_minutes: 20,
+        limit_usd: 15.0,
+    }
+}
+
+// Reads and proposals
+
+#[tauri::command]
+pub async fn runpod_state(app: AppHandle) -> Result<Snapshot, String> {
+    let service = service(&app)?;
+    if !service.shared.get().seeded {
+        service.shared.change(|store| {
+            if !store.seeded {
+                store.seeded = true;
+                store.install = short_id();
+                store.setups.push(first_setup());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(service.snapshot())
+}
+
+#[tauri::command]
+pub async fn runpod_gpus(app: AppHandle, count: u32) -> Result<Vec<GpuOffer>, String> {
+    blocking(app, move |service| {
+        service.cloud()?.gpus(count.clamp(1, 8)).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_quote(app: AppHandle, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
+    blocking(app, move |service| {
+        let quote = make_quote(service, setup, gpu_index)?;
+        service.shared.change(|store| {
+            store.quote = Some(quote.clone());
+            Ok(())
+        })?;
+        Ok(quote)
+    })
+    .await
+}
+
+fn make_quote(service: &Service, mut setup: Setup, gpu_index: usize) -> Result<Quote, String> {
+    rules::check_setup(&setup)?;
+    let choice = setup
+        .gpus
+        .get(gpu_index)
+        .cloned()
+        .ok_or("That GPU is not in the setup")?;
+    rules::gpu_matches_args(choice.count, &setup.args, &choice.args)?;
+    let cloud = service.cloud()?;
+    let facts = cloud.model_facts(&setup.model).map_err(text)?;
+    // A saved setup keeps its exact model version until the user makes a new one.
+    if setup.revision.is_empty() {
+        setup.revision = facts.revision.clone();
+    }
+    let mut warnings = Vec::new();
+    if setup.revision != facts.revision {
+        warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".to_string());
+    }
+    let needed_gb = (facts.bytes as f64 / 1e9 * 1.05).ceil() as u32;
+    if setup.volume_gb < needed_gb {
+        return Err(format!(
+            "The model needs at least {needed_gb} GB of storage"
+        ));
+    }
+    let offer = cloud
+        .gpus(choice.count)
+        .map_err(text)?
+        .into_iter()
+        .find(|gpu| gpu.id == choice.id)
+        .ok_or("Runpod does not sell that GPU in its secure data centers now")?;
+    if choice.count > offer.max_count {
+        return Err(format!(
+            "At most {} of that GPU fit in one pod",
+            offer.max_count
+        ));
+    }
+    let places = cloud.places().map_err(text)?;
+    let cpus = cloud.cpus().map_err(text)?;
+    let store = service.shared.get();
+    let model = pod::model_key(&setup);
+    let own = store
+        .volumes
+        .iter()
+        .find(|v| v.id.is_some() && v.models.contains(&model));
+    let place_id = rules::pick_place(
+        &places,
+        &cpus,
+        &setup.gpus,
+        gpu_index,
+        own.map(|v| v.data_center.as_str()),
+    )?;
+    let place = places
+        .iter()
+        .find(|p| p.id == place_id)
+        .ok_or("That data center is gone")?;
+    let stock = place
+        .gpus
+        .iter()
+        .find(|gpu| gpu.id == choice.id)
+        .map_or(Stock::None, |gpu| gpu.stock);
+    let needs_download = own.is_none();
+    let download_hour = if needs_download {
+        rules::pick_cpu(place, &cpus)
+            .map(|cpu| cpu.price_vcpu_hour * f64::from(pod::DOWNLOAD_VCPUS))
+            .ok_or("Runpod has no small machine for the download there now")?
+    } else {
+        0.0
+    };
+    let gpu_hour = offer.price_hour * f64::from(choice.count);
+    let disk_hour = place.disk_gb_month * f64::from(pod::SERVE_DISK_GB) / 730.0;
+    let estimate_usd = rules::estimate(
+        gpu_hour,
+        disk_hour,
+        download_hour,
+        needs_download,
+        facts.bytes,
+        setup.max_minutes,
+    );
+    let download_cost = estimate_usd
+        - rules::estimate(
+            gpu_hour,
+            disk_hour,
+            0.0,
+            false,
+            facts.bytes,
+            setup.max_minutes,
+        );
+    let limit_minutes = rules::limit_minutes(
+        setup.limit_usd,
+        gpu_hour,
+        disk_hour,
+        download_cost.max(0.0),
+        setup.max_minutes,
+    );
+    let ready_minutes = rules::ready_minutes(facts.bytes, needs_download);
+    if limit_minutes <= ready_minutes.1 {
+        return Err("The limit is too low: it would run out before the model is ready".into());
+    }
+    let memory = u64::from(offer.memory_gb) * u64::from(choice.count) * 1_000_000_000;
+    if facts.bytes > memory {
+        return Err("The model is larger than the memory of those GPUs".into());
+    }
+    if facts.bytes as f64 > memory as f64 * 0.8 {
+        warnings.push("Tight fit: the model fills most of the GPU memory and may not load.".into());
+    }
+    if stock == Stock::None {
+        warnings.push(
+            "Sold out right now. You can still start and then wait in Runpod's queue.".into(),
+        );
+    }
+    if limit_minutes < setup.max_minutes {
+        warnings.push(format!(
+            "The limit turns it off after about {limit_minutes} minutes, before the full time."
+        ));
+    }
+    let balance = cloud.balance().map_err(text)?;
+    guard(&service.seen).balance = Some(balance);
+    if balance < estimate_usd {
+        warnings.push(format!(
+            "Your Runpod balance is ${balance:.2}, less than the estimate."
+        ));
+    }
+    let now = unix_now();
+    Ok(Quote {
+        id: short_id(),
+        made_at: now,
+        expires_at: now + QUOTE_LIFE,
+        gpu_index,
+        gpu_name: offer.name,
+        gpu_memory_gb: offer.memory_gb,
+        stock,
+        data_center: place_id,
+        model_bytes: facts.bytes,
+        volume_id: own.and_then(|v| v.id.clone()),
+        needs_download,
+        gpu_hour,
+        disk_hour,
+        download_hour,
+        storage_month: own.map_or(place.volume_gb_month * f64::from(setup.volume_gb), |v| {
+            v.gb_month * f64::from(v.size_gb)
+        }),
+        ready_minutes,
+        estimate_usd,
+        limit_usd: setup.limit_usd,
+        limit_minutes,
+        warnings,
+        setup,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bill {
+    run_id: String,
+    estimate_usd: f64,
+    billed_usd: Option<f64>,
+    note: String,
+}
+
+#[tauri::command]
+pub async fn runpod_bill(app: AppHandle, run_id: String) -> Result<Bill, String> {
+    blocking(app, move |service| {
+        let store = service.shared.get();
+        let run = store
+            .run
+            .iter()
+            .chain(&store.past)
+            .find(|run| run.id == run_id)
+            .ok_or("That run is not in the list")?;
+        let cloud = service.cloud()?;
+        let mut billed = None;
+        let mut missing = 0;
+        for pod in &run.pods {
+            let Some(id) = &pod.id else { continue };
+            let end = pod.ended_at.unwrap_or_else(unix_now);
+            match cloud
+                .pod_bill(id, pod.asked_at - 3600, end + 7200)
+                .map_err(text)?
+            {
+                Some(amount) => billed = Some(billed.unwrap_or(0.0) + amount),
+                None => missing += 1,
+            }
+        }
+        Ok(Bill {
+            run_id: run.id.clone(),
+            estimate_usd: rules::spent(&run.pods, unix_now()),
+            billed_usd: billed,
+            note: if missing > 0 {
+                "Runpod has not billed every pod of this run yet. Look again in an hour.".into()
+            } else {
+                "Pods only. Storage is billed apart, every hour, until you delete it.".into()
+            },
+        })
+    })
+    .await
+}
+
+// Clicks
+
+#[tauri::command]
+pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> {
+    blocking(app, move |service| {
+        let _one = guard(&service.clicks);
+        let key = key.trim().to_string();
+        let plain = key.len() >= 12
+            && key.len() <= 200
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        if !plain {
+            return Err("That does not look like a Runpod key. It starts with rpa_.".into());
+        }
+        no_run(service, "Turn the model off before changing the key.")?;
+        let balance = Runpod::for_key(&key).balance().map_err(text)?;
+        service.secrets.set(ACCOUNT_KEY, &key)?;
+        *guard(&service.key) = Some(key);
+        service.shared.change(|store| {
+            store.has_key = true;
+            Ok(())
+        })?;
+        guard(&service.seen).balance = Some(balance);
+        service.wake(true);
+        Ok(())
+    })
+    .await
+}
+
+fn no_run(service: &Service, why: &str) -> Result<(), String> {
+    match service.shared.get().run {
+        Some(run) if !run.phase.over() => Err(why.into()),
+        _ => Ok(()),
+    }
+}
+
+#[tauri::command]
+pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
+    blocking(app, move |service| {
+        let _one = guard(&service.clicks);
+        no_run(
+            service,
+            "Turn the model off first. Without the key Clupiler can't stop it.",
+        )?;
+        service.secrets.remove(ACCOUNT_KEY)?;
+        *guard(&service.key) = None;
+        let mut seen = guard(&service.seen);
+        seen.balance = None;
+        seen.unknown.clear();
+        seen.problem = None;
+        drop(seen);
+        service.shared.change(|store| {
+            store.has_key = false;
+            store.quote = None;
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String> {
+    blocking(app, move |service| {
+        let _one = guard(&service.clicks);
+        let store = service.shared.get();
+        let quote = store
+            .quote
+            .filter(|quote| quote.id == quote_id)
+            .ok_or("That cost card is gone. Make a new one.")?;
+        let now = unix_now();
+        if quote.expires_at <= now {
+            return Err("That cost card is older than 10 minutes. Refresh the price.".into());
+        }
+        if let Some(run) = &store.run {
+            if !run.phase.over() && run.phase != Phase::NoStock {
+                return Err("A model is already on. Turn it off first.".into());
+            }
+        }
+        let cloud = service.cloud()?;
+        let choice = &quote.setup.gpus[quote.gpu_index];
+        let price = cloud
+            .gpus(choice.count)
+            .map_err(text)?
+            .into_iter()
+            .find(|gpu| gpu.id == choice.id)
+            .map(|gpu| gpu.price_hour * f64::from(choice.count))
+            .ok_or("Runpod no longer sells that GPU. Make a new card.")?;
+        if price > quote.gpu_hour + 0.005 {
+            return Err(format!(
+                "The price went up to ${price:.2} an hour. Refresh the card to see the new total."
+            ));
+        }
+        let balance = cloud.balance().map_err(text)?;
+        if balance < quote.gpu_hour {
+            return Err(format!(
+                "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
+                quote.gpu_hour
+            ));
+        }
+        let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
+        service.secrets.set(MODEL_KEY, &secret)?;
+        let port = match store.local_port.filter(|port| link::port_free(*port)) {
+            Some(port) => port,
+            None => link::choose_port()?,
+        };
+        let run = Run {
+            id: short_id(),
+            phase: Phase::Storage,
+            since: now,
+            started_at: now,
+            ready_at: None,
+            ended_at: None,
+            end_by: now + i64::from(quote.setup.max_minutes) * 60,
+            limit_usd: quote.limit_usd,
+            last_active: now,
+            pods: vec![],
+            queued_id: None,
+            queued_name: None,
+            stop_wanted: None,
+            progress: None,
+            stop_reason: None,
+            note: None,
+            log: None,
+            live: Live::default(),
+            spent_usd: 0.0,
+            off_at: None,
+            quote,
+        };
+        service.shared.change(|store| {
+            // Looked at again inside the lock: the supervisor may have moved it.
+            if let Some(mut old) = store.run.take() {
+                if !old.phase.over() {
+                    if old.phase != Phase::NoStock || old.pods.iter().any(|p| p.ended_at.is_none())
+                    {
+                        return Err("A model is already on. Turn it off first.".into());
+                    }
+                    old.phase = Phase::Stopped;
+                    old.stop_reason = Some(StopReason::User);
+                    old.ended_at = Some(now);
+                }
+                store.past.insert(0, old);
+                store.past.truncate(PAST_RUNS);
+            }
+            store.local_port = Some(port);
+            store.quote = None;
+            store.run = Some(run);
+            Ok(())
+        })?;
+        service.wake(false);
+        Ok(())
+    })
+    .await
+}
+
+/// Changes the current run under the lock, then tells the supervisor.
+fn with_run(
+    service: &Service,
+    run_id: &str,
+    edit: impl FnOnce(&mut Run, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    service.shared.change(|store| {
+        let proven = store.self_stop_proven;
+        let run = store
+            .run
+            .as_mut()
+            .filter(|run| run.id == run_id && !run.phase.over())
+            .ok_or("That run is already over")?;
+        edit(run, proven)
+    })?;
+    service.wake(false);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn runpod_queue(app: AppHandle, run_id: String) -> Result<(), String> {
+    blocking(app, move |service| {
+        let install = service.shared.get().install;
+        with_run(service, &run_id, |run, proven| {
+            if run.phase != Phase::NoStock {
+                return Err("The queue is only for a GPU that is sold out".into());
+            }
+            if !proven {
+                return Err("This account has not shown yet that a pod can turn itself off, so the queue is not safe to use.".into());
+            }
+            let now = unix_now();
+            let attempt = run.pods.len() as u32 + 1;
+            run.queued_name = Some(format!(
+                "{}-q{}",
+                rules::pod_name(&install, &run.id, PodKind::Gpu, attempt),
+                now % 100_000
+            ));
+            run.queued_id = None;
+            run.phase = Phase::Queued;
+            run.since = now;
+            run.note = None;
+            run.end_by = now + QUEUE_WAIT;
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_retry_gpu(app: AppHandle, run_id: String) -> Result<(), String> {
+    blocking(app, move |service| {
+        with_run(service, &run_id, |run, _| {
+            if run.phase != Phase::NoStock {
+                return Err("There is nothing to try again".into());
+            }
+            let now = unix_now();
+            run.phase = Phase::WaitingGpu;
+            run.since = now;
+            // Nothing was on while it waited. The spending limit stays as it was.
+            run.end_by = now + i64::from(run.quote.setup.max_minutes) * 60;
+            run.note = None;
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_stop(app: AppHandle, run_id: String) -> Result<(), String> {
+    blocking(app, move |service| {
+        with_run(service, &run_id, |run, _| {
+            run.stop_wanted.get_or_insert(StopReason::User);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_extend(
+    app: AppHandle,
+    run_id: String,
+    add_minutes: u32,
+    limit_usd: f64,
+) -> Result<(), String> {
+    blocking(app, move |service| {
+        with_run(service, &run_id, |run, _| {
+            if matches!(run.phase, Phase::Stopping | Phase::Queued) || run.stop_wanted.is_some() {
+                return Err("It is turning off".into());
+            }
+            let (end_by, limit) = rules::apply_extend(run, add_minutes, limit_usd, unix_now())?;
+            run.end_by = end_by;
+            run.limit_usd = limit;
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_drop_quote(app: AppHandle) -> Result<(), String> {
+    blocking(app, |service| {
+        service.shared.change(|store| {
+            store.quote = None;
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_save_setup(app: AppHandle, setup: Setup) -> Result<Setup, String> {
+    blocking(app, move |service| {
+        rules::check_setup(&setup)?;
+        let mut setup = setup;
+        if setup.id.is_empty() {
+            setup.id = short_id();
+        }
+        service.shared.change(|store| {
+            let place = store.setups.iter().position(|s| s.id == setup.id);
+            match place {
+                Some(place) => store.setups[place] = setup.clone(),
+                None if store.setups.len() >= 50 => return Err("Remove a saved setup first".into()),
+                None => store.setups.push(setup.clone()),
+            }
+            Ok(())
+        })?;
+        Ok(setup)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_remove_setup(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |service| {
+        service.shared.change(|store| {
+            store.setups.retain(|setup| setup.id != id);
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Only storage Clupiler made, only by its typed name, and never while a run uses it.
+#[tauri::command]
+pub async fn runpod_delete_volume(
+    app: AppHandle,
+    volume_id: String,
+    typed_name: String,
+) -> Result<(), String> {
+    blocking(app, move |service| {
+        let _one = guard(&service.clicks);
+        let store = service.shared.get();
+        let volume = store
+            .volumes
+            .iter()
+            .find(|v| v.id.as_deref() == Some(volume_id.as_str()))
+            .ok_or("Clupiler did not make that storage, so it won't delete it")?;
+        if typed_name.trim() != volume.name {
+            return Err("The name does not match".into());
+        }
+        no_run(service, "Turn the model off before deleting storage.")?;
+        service.cloud()?.delete_volume(&volume_id).map_err(text)?;
+        service.shared.change(|store| {
+            store
+                .volumes
+                .retain(|v| v.id.as_deref() != Some(volume_id.as_str()));
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_refresh(app: AppHandle) -> Result<(), String> {
+    service(&app)?.wake(true);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn runpod_watch(app: AppHandle, on: bool) -> Result<(), String> {
+    let service = service(&app)?;
+    guard(&service.seen).watched = on;
+    if on {
+        service.wake(false);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Endpoint {
+    url: String,
+    key: String,
+    model: String,
+    context_tokens: u32,
+    mine: bool,
+}
+
+/// For OpenCode's own settings. One window does the update, the others wait for it.
+#[tauri::command]
+pub async fn runpod_endpoint(
+    app: AppHandle,
+    window: tauri::Window,
+) -> Result<Option<Endpoint>, String> {
+    let label = window.label().to_string();
+    let open: Vec<String> = app.webview_windows().into_keys().collect();
+    blocking_quiet(app, move |service| {
+        let store = service.shared.get();
+        let Some(run) = store.run.filter(|run| run.phase == Phase::Ready) else {
+            return Ok(None);
+        };
+        let port = store.local_port.ok_or("No local port was chosen")?;
+        let key = service
+            .secrets
+            .get(MODEL_KEY)?
+            .ok_or("The model's key is missing")?;
+        let mut seen = guard(&service.seen);
+        let taken = seen
+            .menu_owner
+            .as_ref()
+            .is_some_and(|(id, owner)| *id == run.id && *owner != label && open.contains(owner));
+        if !taken {
+            seen.menu_owner = Some((run.id.clone(), label));
+        }
+        Ok(Some(Endpoint {
+            url: local_url(port),
+            key,
+            model: pod::served_name(&run.quote.setup),
+            context_tokens: run.quote.setup.context_tokens,
+            mine: !taken,
+        }))
+    })
+    .await
+}
+
+/// As `blocking`, without telling every window that something changed.
+async fn blocking_quiet<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&Arc<Service>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let service = service(&app)?;
+    tauri::async_runtime::spawn_blocking(move || work(&service))
+        .await
+        .map_err(|e| e.to_string())?
+}

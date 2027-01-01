@@ -241,6 +241,12 @@ pub struct Run {
     pub last_active: i64,
     pub pods: Vec<PodRecord>,
     pub queued_id: Option<String>,
+    /// The name of a pod in Runpod's queue, saved before asking.
+    #[serde(default)]
+    pub queued_name: Option<String>,
+    /// Someone or some limit wants it off. The supervisor acts on it.
+    #[serde(default)]
+    pub stop_wanted: Option<StopReason>,
     /// 0 to 1 while downloading.
     pub progress: Option<f64>,
     pub stop_reason: Option<StopReason>,
