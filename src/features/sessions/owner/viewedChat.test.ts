@@ -9,9 +9,11 @@ import {
 } from "./chatOwnership";
 import {
   isRelayedAction,
+  ownersCopy,
   relayToOwner,
   runRelayedAction,
   viewerShell,
+  writeInOwner,
 } from "./viewedChat";
 
 function baseSession(overrides: Partial<Session> = {}): Session {
@@ -199,5 +201,89 @@ describe("runRelayedAction", () => {
         onStop: "nope",
       }),
     ).rejects.toThrow("That is not available for this chat.");
+  });
+});
+describe("ownersCopy", () => {
+  const owned = (state?: unknown): ChatOwnerBackend => ({
+    claim: async (ids) => ids.map((chatId) => ({ chatId, owner: "other", mine: false, state })),
+    release: async () => undefined,
+    publish: async () => 1,
+    action: async () => undefined,
+    take: async () => [],
+    reply: async () => undefined,
+    watched: async () => ({}),
+    listen: async () => () => undefined,
+  });
+
+  it("answers the copy the window that runs the chat sent", async () => {
+    resetChatOwnership();
+    setChatOwnerBackend(owned({ id: "c1", title: "never saved", blocks: [] }));
+    await claimChats(["c1"]);
+    expect(await ownersCopy("c1")).toEqual(expect.objectContaining({ title: "never saved" }));
+    resetChatOwnership();
+  });
+
+  it("gives up after a moment when nothing was sent, and at once for a chat this window runs", async () => {
+    resetChatOwnership();
+    expect(await ownersCopy("c1")).toBeUndefined();
+    setChatOwnerBackend(owned());
+    await claimChats(["c1"]);
+    expect(await ownersCopy("c1", 100)).toBeUndefined();
+    resetChatOwnership();
+  });
+});
+
+describe("writeInOwner", () => {
+  const owned = (action: ChatOwnerBackend["action"]): ChatOwnerBackend => ({
+    claim: async (ids) => ids.map((chatId) => ({ chatId, owner: "other", mine: false })),
+    release: async () => undefined,
+    publish: async () => 1,
+    action,
+    take: async () => [],
+    reply: async () => undefined,
+    watched: async () => ({}),
+    listen: async () => () => undefined,
+  });
+  afterEach(() => resetChatOwnership());
+
+  it("leaves the write to the caller when no other window runs the chat", async () => {
+    const action = vi.fn(async () => true);
+    setChatOwnerBackend(owned(action));
+    expect(await writeInOwner("c1", "onHandback", ["/w", { at: 1 }], () => false)).toBe("here");
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("passes a handback card and a Mono report to the window that runs the chat", async () => {
+    const action = vi.fn(async () => true);
+    setChatOwnerBackend(owned(action));
+    expect(await writeInOwner("c1", "onHandback", ["/w", { at: 1 }], async () => true)).toBe(
+      "there",
+    );
+    expect(await writeInOwner("m1", "onMonoReport", [{ id: "r1" }], () => true)).toBe("there");
+    expect(action).toHaveBeenCalledWith("c1", { name: "onHandback", args: ["/w", { at: 1 }] });
+    expect(action).toHaveBeenCalledWith("m1", { name: "onMonoReport", args: [{ id: "r1" }] });
+  });
+
+  it("asks again later when the owner refused, did not take it or could not be reached", async () => {
+    setChatOwnerBackend(owned(async () => false));
+    expect(await writeInOwner("c1", "onHandback", [], () => true)).toBe("later");
+    setChatOwnerBackend(owned(async () => null));
+    expect(await writeInOwner("c1", "onHandback", [], () => true)).toBe("later");
+    setChatOwnerBackend(
+      owned(async () => {
+        throw new Error("That window is closing.");
+      }),
+    );
+    expect(await writeInOwner("c1", "onMonoReport", [], () => true)).toBe("later");
+  });
+
+  it("is run by the owner like a pane button, with the chat id first", async () => {
+    const onHandback = vi.fn(() => true);
+    expect(isRelayedAction({ name: "onHandback", args: [] })).toBe(true);
+    expect(isRelayedAction({ name: "onMonoReport", args: [] })).toBe(true);
+    await expect(
+      runRelayedAction("c1", { name: "onHandback", args: ["/w", { at: 1 }] }, true, { onHandback }),
+    ).resolves.toBe(true);
+    expect(onHandback).toHaveBeenCalledWith("c1", "/w", { at: 1 });
   });
 });

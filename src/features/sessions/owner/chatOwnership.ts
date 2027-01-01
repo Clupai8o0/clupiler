@@ -619,6 +619,12 @@ export function viewsChat(chatId: string): boolean {
   return viewed.has(chatId);
 }
 
+/** This window asked for the chat and was given it: it runs it. A chat that
+ * is closed here is neither run nor shown by this window. */
+export function runsChat(chatId: string): boolean {
+  return known.has(chatId) && !viewed.has(chatId);
+}
+
 /**
  * Whether another window ran this chat since this one last did. Asked by
  * whoever is about to read the chat here, after claiming it: a yes means the

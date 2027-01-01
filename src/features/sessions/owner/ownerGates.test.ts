@@ -101,6 +101,18 @@ async function makeViewed(chatId: string): Promise<void> {
   await claimChats([chatId]);
 }
 
+/** The other window let the chat go, and this one took it over. */
+async function makeMine(chatId: string) {
+  resetChatOwnership();
+  setChatOwnerBackend({
+    ...ownershipBackend(),
+    claim: vi.fn(async (ids: string[]): Promise<ChatOwnerClaim[]> =>
+      ids.map((id) => ({ chatId: id, owner: "me", mine: true })),
+    ),
+  });
+  await claimChats([chatId]);
+}
+
 beforeEach(() => {
   localStorage.clear();
   resetChatOwnership();
@@ -159,8 +171,7 @@ describe("chat state store gates for a viewed chat", () => {
     setChatStateBackend(backend);
     await makeViewed("c1");
     saveDraft("c1", { text: "typed", attachments: [] });
-    // The other window let the chat go and this one took it over.
-    resetChatOwnership();
+    await makeMine("c1");
     expect(savedDraft("c1")?.text).toBe("typed");
     await flushChatState();
     expect(setDraft).toHaveBeenCalledWith("c1", "typed", expect.any(String));
@@ -173,11 +184,28 @@ describe("chat state store gates for a viewed chat", () => {
     saveDraft("c1", { text: "typed here", attachments: [] });
     await backend.setDraft("c1", "typed there", "[]");
     // The other window let the chat go; this one read what it saved and took over.
-    resetChatOwnership();
+    await makeMine("c1");
     await refreshSavedChatState("c1");
     expect(savedDraft("c1")?.text).toBe("typed here\n\ntyped there");
     // Once: asking again adds nothing.
     expect(savedDraft("c1")?.text).toBe("typed here\n\ntyped there");
+  });
+
+  it("keeps what was typed there while its tab is closed, and saves none of it", async () => {
+    const backend = memoryChatBackend();
+    const setDraft = vi.spyOn(backend, "setDraft");
+    setChatStateBackend(backend);
+    await makeViewed("c1");
+    saveDraft("c1", { text: "typed", attachments: [] });
+    // The tab is closed here: this window neither shows nor runs the chat.
+    resetChatOwnership();
+    expect(savedDraft("c1")?.text).toBe("typed");
+    await flushChatState();
+    // The saved text is the other window's to write.
+    expect(setDraft).not.toHaveBeenCalled();
+    // Opened again while the other window still runs it: the text is back.
+    await makeViewed("c1");
+    expect(savedDraft("c1")?.text).toBe("typed");
   });
 
   it("forgets what was typed there once it is sent", async () => {

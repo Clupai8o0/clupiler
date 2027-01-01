@@ -859,7 +859,6 @@ import { createArmedResumeStore } from "../features/sessions/data/armedResumes";
 import {
   dropUnsavedChatState,
   flushChatState,
-  forgetViewerDraft,
   refreshSavedChatState,
 } from "../features/sessions/data/chatStateStore";
 import { adoptChat, chatWasSaved } from "../features/sessions/owner/adoption";
@@ -878,7 +877,12 @@ import {
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
 import { useChatOwnership } from "../features/sessions/owner/useChatOwnership";
-import { relayToOwner, viewerShell } from "../features/sessions/owner/viewedChat";
+import {
+  relayToOwner,
+  viewerShell,
+  ownersCopy,
+  writeInOwner,
+} from "../features/sessions/owner/viewedChat";
 import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
@@ -3491,6 +3495,8 @@ function Workspace({
     flushForegroundHarnessEvents,
   ]);
 
+  // This window is saving for the last time before it closes for good.
+  const windowClosing = useRef(false);
   useEffect(() => {
     let unlistenClose: (() => void) | undefined;
     const releaseQuit = setQuitWorkspace(
@@ -3533,6 +3539,9 @@ function Workspace({
           void hideCurrentWindow();
           return;
         }
+        // A window that goes for good takes nothing more from another
+        // window: what came now would not be in the save made here.
+        windowClosing.current = !toTray;
         void persistQuitState(
           sessionsRef.current,
           tabsRef.current,
@@ -3544,7 +3553,14 @@ function Workspace({
           lastDockSideRef.current ?? undefined,
           keepWorkspaceTab,
         ).finally(() => {
-          void (toTray ? hideCurrentWindow() : closeCurrentWindow());
+          if (toTray) {
+            void hideCurrentWindow();
+            return;
+          }
+          // Still here after all: it answers again.
+          void Promise.resolve(closeCurrentWindow()).catch(() => {
+            windowClosing.current = false;
+          });
         });
       })
       .then((fn) => {
@@ -6067,7 +6083,7 @@ function Workspace({
   const openMonoChat = useCallback(async (id: string) => {
     const open = await ensureOpenSessionRef.current(id);
     if (!open && unreadOpens.current.has(id)) {
-      throw new Error("Could not read what another window saved for this chat.");
+      throw new Error("This chat was last run in another window and could not be read here.");
     }
     return open;
   }, []);
@@ -6119,7 +6135,13 @@ function Workspace({
       // Without what the other window saved, its queue could be sent again
       // from an old copy: the chat is not opened on a guess.
       const unread = moved && !!loaded && !state?.ok;
+      // A chat with nothing sent yet is not saved (a fresh Mono, say): the
+      // window that runs it has the only copy, and sends it here.
+      const source = loaded ?? (viewed ? await ownersCopy(sessionId) : undefined);
       unreadOpens.current.delete(sessionId);
+      // Shown by another window and not read here: that is not a chat that
+      // does not exist, and whoever asked must not make a new one for it.
+      if (!source && viewed && viewsChat(sessionId)) unreadOpens.current.add(sessionId);
       if (unread) {
         unreadOpens.current.add(sessionId);
         // Letting the chat go forgets that it moved: the next try to open it
@@ -6130,7 +6152,7 @@ function Workspace({
           { title: "Clupiler", kind: "error" },
         );
       }
-      if (!loaded || unread || removingSessionIds.current.has(sessionId)) {
+      if (!source || unread || removingSessionIds.current.has(sessionId)) {
         openingSessionIds.current.delete(sessionId);
         // Not opened after all: the chat is free for another window.
         heldChatsChanged();
@@ -6143,11 +6165,11 @@ function Workspace({
       );
       if (appeared) return appeared;
       // An existing runtime keeps its watcher while the pane is detached.
-      const jobs = chatRuntime(sessionId, loaded)?.snapshot().jobs;
+      const jobs = chatRuntime(sessionId, source)?.snapshot().jobs;
       const restored = viewed
-        ? viewerShell(loaded)
+        ? viewerShell(source)
         : windowRuns.restore(
-            jobs?.length ? { ...loaded, jobs: [...jobs] } : loaded,
+            jobs?.length ? { ...source, jobs: [...jobs] } : source,
           );
       if (
         !viewed &&
@@ -11123,6 +11145,18 @@ options?.monoBubble;
     const writes = handbackWrites.current;
     const queued = (writes.get(leadId) ?? Promise.resolve())
       .then(async () => {
+        // The window that runs the lead adds the card: a save from here
+        // would be refused, and the lead would never read it.
+        const where = await writeInOwner(
+          leadId,
+          "onHandback",
+          [workerCwd, meta],
+          runsInAnotherWindow,
+        );
+        if (where !== "here") {
+          if (where === "later" && attempt < 600) window.setTimeout(retry, 1_000);
+          return;
+        }
         const open = openLead();
         if (open?.busy && attempt < 600) {
           window.setTimeout(retry, 1_000);
@@ -11263,7 +11297,14 @@ options?.monoBubble;
   useMonoHabits({
     clientToday,
     sessions: () => sessionsRef.current,
-    open: async (id) => (await ensureOpenSession(id)) ?? undefined,
+    // A habit's report goes into the Mono's chat, and its approvals are
+    // answered there: the window that runs that chat runs its habits. Here
+    // the habit stays due.
+    open: async (id) => {
+      if (viewsChat(id) || (await runsInAnotherWindow(id))) return undefined;
+      const open = await ensureOpenSession(id);
+      return open && !viewsChat(id) ? open : undefined;
+    },
     add: (session) => {
       sessionsRef.current = [...sessionsRef.current, session];
       setSessions(sessionsRef.current);
@@ -11512,19 +11553,52 @@ options?.monoBubble;
     [appendTab, focusOpenSession, submitSession],
   );
 
+  const queueMonoSessionCompletionRef = useRef<
+    (
+      monoId: string,
+      message: QueuedMessage,
+      current?: () => QueuedMessage | undefined,
+      attempt?: number,
+    ) => Promise<void>
+  >(async () => undefined);
   const queueMonoSessionCompletion = useCallback(
     async (
       monoId: string,
       message: QueuedMessage,
       current: () => QueuedMessage | undefined = () => message,
+      attempt = 0,
     ) => {
       if (!isMonoSession(monoId) || removingSessionIds.current.has(monoId))
         return;
+      // The window that runs the Mono's chat queues the report: here it
+      // would wait in a copy that is never sent or saved.
+      const passOn = async () => {
+        const latest = current();
+        const where = latest
+          ? await writeInOwner(monoId, "onMonoReport", [latest], runsInAnotherWindow)
+          : "there";
+        if (where === "later" && attempt < 150) {
+          window.setTimeout(
+            () =>
+              void queueMonoSessionCompletionRef.current(
+                monoId,
+                message,
+                current,
+                attempt + 1,
+              ),
+            2_000,
+          );
+        }
+        return where !== "here";
+      };
+      if (await passOn()) return;
       if (
         !(await ensureOpenSession(monoId)) ||
         removingSessionIds.current.has(monoId)
       )
         return;
+      // Another window opened it while it was read here.
+      if (viewsChat(monoId) && (await passOn())) return;
       const mono = sessionsRef.current.find((session) => session.id === monoId);
       // The Mono's runtime owns its queue: the report goes in by a command.
       // Only until the runtime of an agent the Mono left is released does
@@ -11561,7 +11635,6 @@ options?.monoBubble;
     },
     [ensureOpenSession, runtimeHooks],
   );
-  const queueMonoSessionCompletionRef = useRef(queueMonoSessionCompletion);
   queueMonoSessionCompletionRef.current = queueMonoSessionCompletion;
   const monoCompletionBatches = useRef<MonoSessionCompletionBatches | null>(
     null,
@@ -18311,8 +18384,27 @@ options?.monoBubble;
   // passes its buttons here; when this window lets a chat go, that one takes
   // it over by reading it again, as if it had just been opened.
   useChatOwnership(sessions, sessionState, {
-    handlers: sessionPaneProps,
-    closing: isQuitSaving,
+    handlers: {
+      ...sessionPaneProps,
+      // What another window's own work writes into a chat this one runs.
+      onHandback: (leadId: string, workerCwd: unknown, meta: unknown) => {
+        if (typeof workerCwd !== "string" || !meta || typeof meta !== "object")
+          return false;
+        deliverHandback(leadId, workerCwd, meta as HandbackMeta, 0);
+        return true;
+      },
+      onMonoReport: (monoId: string, message: unknown) => {
+        if (
+          !message ||
+          typeof message !== "object" ||
+          typeof (message as QueuedMessage).id !== "string"
+        )
+          return false;
+        void queueMonoSessionCompletionRef.current(monoId, message as QueuedMessage);
+        return true;
+      },
+    },
+    closing: () => isQuitSaving() || windowClosing.current,
     update: (change) => updateSessionState(sessionsRef, setSessions, change),
     // A closed chat stays this window's only while something of it works
     // here; an idle one is free for another window to run.
@@ -18322,7 +18414,6 @@ options?.monoBubble;
       // Another window may run it next: what is in memory here is then old,
       // so the chat's runtime is made again from what is saved.
       if (sessionsRef.current.some((session) => session.id === chatId)) return;
-      forgetViewerDraft(chatId);
       runtimeRestoreChecked.current.delete(chatId);
       // The chat stays this window's until its last save is in: the next
       // window reads that save, and one that lands later would be refused.

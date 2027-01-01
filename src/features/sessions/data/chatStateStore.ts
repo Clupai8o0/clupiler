@@ -1,7 +1,7 @@
 import { report } from "../../../platform/errors/report";
 import type { Attachment, QueuedMessage } from "../model/session";
 import type { PersistedRuntime } from "../runtime/runtimeTypes";
-import { viewsChat } from "../owner/chatOwnership";
+import { runsChat, viewsChat } from "../owner/chatOwnership";
 
 export const DRAFT_SAVE_MS = 300;
 /** A write that failed is tried again after this long, then after twice as long each time. */
@@ -651,9 +651,13 @@ export function savedDraft(key: string): SavedDraft | undefined {
   // saved text is that window's, and two windows writing it would each undo
   // the other.
   if (viewsChat(key)) return viewerDrafts.get(key);
-  // The chat became this window's: what was typed here goes on as its text.
   const typed = viewerDrafts.get(key);
-  if (typed) saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
+  if (!typed) return draftMemory.get(key);
+  // Closed here since it was typed: it waits, unsaved, for the chat to be
+  // opened again. The saved text may be another window's to write.
+  if (!runsChat(key)) return typed;
+  // The chat became this window's: what was typed here goes on as its text.
+  saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
   return draftMemory.get(key);
 }
 
@@ -721,12 +725,6 @@ export function dropUnsavedChatState(key: string): void {
   changed(draftTable, key);
   runtimeMemory.delete(key);
   draftMemory.delete(key);
-}
-
-/** The chat is closed in this window: what was typed into it while another
- * window ran it goes with it. */
-export function forgetViewerDraft(key: string): void {
-  viewerDrafts.delete(key);
 }
 
 export function moveDraft(from: string, to: string): void {

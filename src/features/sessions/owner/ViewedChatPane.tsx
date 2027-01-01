@@ -59,29 +59,36 @@ export function ViewedChat({
     (listener) => subscribeViewedChat(chatId, listener),
     () => viewedChatState(chatId),
   );
-  const [problem, setProblem] = useState<string>();
+  // Refusals that carry words typed here stay until they are dismissed, one
+  // beside the other. Anything else said above the chat goes with the next
+  // button pressed.
+  const [kept, setKept] = useState<string[]>([]);
+  const [passing, setProblem] = useState<string>();
+  const problem = [...kept, ...(passing ? [passing] : [])].join(" ") || undefined;
   const shown = useRef(true);
-  const noticed = useRef(problem);
-  noticed.current = problem;
+  const noticed = useRef({ kept, passing });
+  noticed.current = { kept, passing };
   useEffect(() => {
     shown.current = true;
     return () => {
       shown.current = false;
       // The chat moved to this window with a refusal still showing: the
       // notice goes with this pane, and the words in it were typed here.
-      const left = noticed.current;
-      if (left && left !== MOVING && left !== EDIT_IN_OWNER && !viewsChat(chatId)) {
-        reportLateProblem(left);
-      }
+      if (viewsChat(chatId)) return;
+      const left = [...noticed.current.kept];
+      const last = noticed.current.passing;
+      if (last && last !== MOVING && last !== EDIT_IN_OWNER) left.push(last);
+      if (left.length) reportLateProblem(left.join("\n\n"));
     };
   }, [chatId]);
 
   const overrides = useMemo<ViewedChatOverrides>(() => {
     // Once the chat has moved to this window this pane is gone, and the
     // notice above it with it: a refusal that comes then is shown elsewhere.
-    const say = (text: string) => {
-      if (shown.current) setProblem(text);
-      else reportLateProblem(text);
+    const say = (text: string, keep = false) => {
+      if (!shown.current) reportLateProblem(text);
+      else if (keep) setKept((before) => (before.includes(text) ? before : [...before, text]));
+      else setProblem(text);
     };
     // The answer comes later than the pane can wait, so a button counts as
     // done once it is passed on, and a refusal is shown above the chat.
@@ -89,7 +96,7 @@ export function ViewedChat({
       setProblem(undefined);
       return relayToOwner(chatId, name, args).then(
         (result) => {
-          if (result === false && lost) say(lost);
+          if (result === false && lost) say(lost, true);
           return result !== false;
         },
         (error: unknown) => {
@@ -102,6 +109,7 @@ export function ViewedChat({
               : lost
                 ? `${lost} ${reason(error)}`
                 : reason(error),
+            !slow && !!lost,
           );
           return false;
         },
@@ -244,7 +252,10 @@ export function ViewedChat({
           <button
             type="button"
             className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content"
-            onClick={() => setProblem(undefined)}
+            onClick={() => {
+              setKept([]);
+              setProblem(undefined);
+            }}
           >
             Dismiss
           </button>

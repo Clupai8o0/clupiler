@@ -1,5 +1,20 @@
 import type { Session } from "../model/session";
-import { sendToOwner } from "./chatOwnership";
+import { sendToOwner, viewedChatState, viewsChat } from "./chatOwnership";
+
+/**
+ * The copy of a chat that the window running it sent here, waited for a
+ * moment: it is sent when this window starts to show the chat. For a chat
+ * with nothing sent in it yet there is no saved copy, only this one.
+ */
+export async function ownersCopy(chatId: string, waitMs = 2000): Promise<Session | undefined> {
+  for (let waited = 0; viewsChat(chatId); waited += 50) {
+    const copy = viewedChatState(chatId) as Session | undefined;
+    if (copy?.id === chatId) return copy;
+    if (waited >= waitMs) break;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  return undefined;
+}
 
 /**
  * What this window keeps of a chat another window runs. The pane shows what
@@ -88,7 +103,17 @@ export const RELAYED_HANDLERS = [
 
 export type RelayedHandler = (typeof RELAYED_HANDLERS)[number];
 
-const relayed = new Set<string>(RELAYED_HANDLERS);
+/**
+ * What the app itself writes into a chat from outside its pane: a worker's
+ * handback card, a Mono's "session finished" report. In a window that does
+ * not run the chat the write would be refused or left in a copy nobody
+ * sends, so the window that runs it is asked to make it.
+ */
+export const BACKGROUND_WRITES = ["onHandback", "onMonoReport"] as const;
+
+export type BackgroundWrite = (typeof BACKGROUND_WRITES)[number];
+
+const relayed = new Set<string>([...RELAYED_HANDLERS, ...BACKGROUND_WRITES]);
 
 export function isRelayedAction(value: unknown): value is RelayedAction {
   if (typeof value !== "object" || value === null) return false;
@@ -103,11 +128,31 @@ export function isRelayedAction(value: unknown): value is RelayedAction {
 /** Asks the owner to run one of its pane handlers for this chat. */
 export function relayToOwner(
   chatId: string,
-  name: RelayedHandler,
+  name: RelayedHandler | BackgroundWrite,
   args: unknown[],
 ): Promise<unknown> {
   const action: RelayedAction = { name, args };
   return sendToOwner(chatId, action);
+}
+
+/**
+ * Has the window that runs the chat make a write of the app's own. Answers
+ * "here" when no other window runs the chat (the caller writes it), "there"
+ * when the owner took it, and "later" when the owner could not take it now:
+ * it is closing, or the chat is on its way to another window.
+ */
+export async function writeInOwner(
+  chatId: string,
+  name: BackgroundWrite,
+  args: unknown[],
+  elsewhere: (chatId: string) => boolean | Promise<boolean>,
+): Promise<"here" | "there" | "later"> {
+  if (!(await elsewhere(chatId))) return "here";
+  try {
+    return (await relayToOwner(chatId, name, args)) === true ? "there" : "later";
+  } catch {
+    return "later";
+  }
 }
 
 type Handlers = Partial<Record<string, unknown>>;

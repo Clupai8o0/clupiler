@@ -24,6 +24,7 @@ import {
   type ChatOwnerBackend,
   type ChatOwnerClaim,
   type ChatOwnerRequest,
+  runsChat,
 } from "./chatOwnership";
 
 type Event =
@@ -122,6 +123,10 @@ describe("claiming chats", () => {
     expect(viewed).toEqual(new Set(["b"]));
     expect(viewsChat("a")).toBe(false);
     expect(viewsChat("b")).toBe(true);
+    // Run here, shown here, and neither for a chat this window never asked for.
+    expect(runsChat("a")).toBe(true);
+    expect(runsChat("b")).toBe(false);
+    expect(runsChat("c")).toBe(false);
     expect(viewedChatState("b")).toEqual({ id: "b", title: "From the owner" });
     expect(viewedChatState("a")).toBeUndefined();
     expect(changed).toHaveBeenCalled();
