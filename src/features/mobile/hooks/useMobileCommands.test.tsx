@@ -178,6 +178,22 @@ it.each(["session.start", "conversation.send"])(
   },
 );
 
+it.each(["session.start", "conversation.send"])(
+  "waits for a %s that began another way while its files were staged, and tells its refusal", async (method) => {
+    const chat = renderCommands();
+    let answer!: (taken: boolean) => void;
+    vi.spyOn(files, "mobileAttachments").mockImplementation(async () => {
+      trackPhoneSend(id, "began", new Promise<boolean>((resolve) => { answer = resolve; }));
+      return [];
+    });
+    const result = chat.command(method, params, "began");
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+    answer(false);
+    await expect(result).rejects.toThrow("Desktop could not");
+    expect(chat.submitUserMessage).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps session.start's local block-only retry check", async () => {
   const chat = renderCommands({ queuedMessages: [{ id: "local", text: "waiting", attachments: [] }] });
   await chat.command("session.start", params, "local");

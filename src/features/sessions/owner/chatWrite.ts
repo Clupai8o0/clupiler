@@ -132,6 +132,11 @@ function isAttachment(value: unknown): boolean {
   );
 }
 
+/** Files another window passed on, each as the app makes them. */
+export function filesAsSent(value: unknown): value is Attachment[] {
+  return Array.isArray(value) && value.every(isAttachment);
+}
+
 /**
  * The owner's check of a message another window passed on: its parts as
  * sent, or nothing when it is not a message this window may take.
@@ -141,7 +146,7 @@ export function sentFromOutside(
   attachments: unknown,
   options: unknown,
 ): { text: string; attachments: Attachment[]; options: SubmitOptions } | undefined {
-  if (typeof text !== "string" || !Array.isArray(attachments) || !attachments.every(isAttachment)) return undefined;
+  if (typeof text !== "string" || !filesAsSent(attachments)) return undefined;
   if (options !== undefined && options !== null && (typeof options !== "object" || Array.isArray(options))) {
     return undefined;
   }
@@ -163,6 +168,21 @@ export function tookRequest(chat: Session, requestId: string | undefined, live?:
         live.queue.some((message) => message.id === requestId) ||
         (BUSY_PHASES.has(live.phase) && live.turn?.request.id === requestId)))
   );
+}
+
+/**
+ * A message for a chat another window runs, for a sender that tells each
+ * outcome: yes or no as the owner said, and a failure in the owner's own
+ * words when it cannot be reached or answers late ("not taken" would be
+ * wrong for a message that may still go through).
+ */
+export async function ownerTook(
+  chatId: string,
+  text: string,
+  attachments: Attachment[],
+  options: SubmitOptions,
+): Promise<boolean> {
+  return (await relayToOwner(chatId, "onSend", [text, attachments, options])) === true;
 }
 
 /** What a pane answered at once, or the owner's answer when it comes. */

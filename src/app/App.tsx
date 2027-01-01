@@ -769,7 +769,7 @@ import {
   RUNS_IN_ANOTHER_WINDOW,
   runsInAnotherWindow,
 } from "../features/sessions/owner/chatOwnershipTauri";
-import { acceptance, chatAsRun, chatsAsRun, elsewhereActions, NO_OWNER_COPY } from "../features/sessions/owner/chatWrite";
+import { acceptance, chatAsRun, chatsAsRun, elsewhereActions, NO_OWNER_COPY, ownerTook } from "../features/sessions/owner/chatWrite";
 import { useHandbacks } from "../features/sessions/owner/useHandbacks";
 import { useChatQueue, useQueueHolds, useResumeQueue } from "../features/sessions/hooks/useChatQueue";
 import {
@@ -13462,7 +13462,7 @@ options?.monoBubble;
             sessions: async (cwd): Promise<AppSessionListing[]> => {
               const stored = await listSessionsByProject(cwd);
               const { workingIds } = sessionActivity(
-                activitySnapshot(sessionsRef.current, windowRuns.values()),
+                activitySnapshot(chatsAsRun(sessionsRef.current), windowRuns.values()),
                 Date.now(),
               );
               const byId = new Map<string, AppSessionListing>();
@@ -16537,8 +16537,8 @@ options?.monoBubble;
           isOrchestration: (s) =>
             !!s.orchestrationLeadId || !!orchestrator.run(s.id),
         },
-        (id, text, requestId) =>
-          submitUserMessage(id, text, [], { appRequestId: requestId }),
+        (id, text, requestId) => viewsChat(id) ? ownerTook(id, text, [], { appRequestId: requestId })
+          : submitUserMessage(id, text, [], { appRequestId: requestId }),
         async (target, from) => {
           const origin = from ?? projectCwdRef.current;
           const walled = "Another project's walls keep it out";

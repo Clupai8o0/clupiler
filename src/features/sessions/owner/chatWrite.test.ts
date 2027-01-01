@@ -12,6 +12,7 @@ import {
   chatsAsRun,
   chatWrite,
   elsewhereActions,
+  ownerTook,
   sentFromOutside,
   tookRequest,
 } from "./chatWrite";
@@ -162,6 +163,17 @@ describe("elsewhereActions", () => {
     } finally {
       stop();
     }
+  });
+
+  it("tells a sender that reports each outcome what the owner said, a late answer as itself", async () => {
+    const action = vi.fn<ChatOwnerBackend["action"]>(async () => true);
+    await watch(action);
+    await expect(ownerTook("c1", "hello", [], { appRequestId: "all-1-c1" })).resolves.toBe(true);
+    expect(action).toHaveBeenCalledWith("c1", { name: "onSend", args: ["hello", [], { appRequestId: "all-1-c1" }] });
+    action.mockResolvedValueOnce(false);
+    await expect(ownerTook("c1", "hello", [], {})).resolves.toBe(false);
+    action.mockRejectedValueOnce(new Error("The other window is still working on this. It may still go through."));
+    await expect(ownerTook("c1", "hello", [], {})).rejects.toThrow("may still go through");
   });
 
   it("tells a caller that waits when Stop cannot reach the owner", async () => {

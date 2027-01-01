@@ -192,6 +192,20 @@ describe("useAppChatOwnership", () => {
     expect(args.sessionPaneProps.onSaveDraft).not.toHaveBeenCalled();
   });
 
+  it("does not save a passed-on draft whose files are not files", async () => {
+    const chat = newSession("codex", "/repo");
+    const { args, host } = renderHost([chat]);
+    const save = (files: unknown) => runRelayedAction(
+      chat.id, { name: "onSaveDraft", args: ["Go", files] }, true, host.handlers,
+    );
+    expect(await save([null])).toBe(false);
+    expect(await save("a.png")).toBe(false);
+    expect(args.sessionPaneProps.onSaveDraft).not.toHaveBeenCalled();
+    const file = { id: "a1", name: "a.png", mimeType: "image/png", kind: "image", size: 3 };
+    expect(await save([file])).toBe(true);
+    expect(args.sessionPaneProps.onSaveDraft).toHaveBeenCalledWith(chat.id, "Go", [file]);
+  });
+
   it("does not save a draft for a request the owner already sent or queued", async () => {
     const chat = newSession("codex", "/repo");
     const { args, host } = renderHost([chat]);

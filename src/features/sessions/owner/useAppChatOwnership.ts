@@ -42,7 +42,7 @@ import { disposeRuntime, runtimeFor, subscribeRuntimeWork, workingRuntimeIds } f
 import type { Submit } from "../runtime/chatTurns";
 import { adoptChat, chatWasSaved, unsentChatTypedIn } from "./adoption";
 import { adoptsChat, heldChatsChanged } from "./chatOwnership";
-import { sentFromOutside, tookRequest } from "./chatWrite";
+import { filesAsSent, sentFromOutside, tookRequest } from "./chatWrite";
 import { useChatOwnership, type ChatOwnershipHost } from "./useChatOwnership";
 
 type UseAppChatOwnershipArgs<PaneProps extends ChatOwnershipHost["handlers"]> = {
@@ -158,7 +158,10 @@ export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handler
       ...sessionPaneProps,
       onSaveDraft: (chatId: string, ...args: unknown[]) => {
         const save = sessionPaneProps.onSaveDraft;
-        const [text, , requestId, cwd] = args;
+        const [text, files, requestId, cwd] = args;
+        if (files != null && !filesAsSent(files)) {
+          return false;
+        }
         // A retry can arrive after this window sent the original message.
         if (requestId != null) {
           const chat = sessionsRef.current.find((session) => session.id === chatId);

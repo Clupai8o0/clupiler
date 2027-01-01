@@ -61,6 +61,18 @@ describe("floating Mono delivery", () => {
     expect(runtime.submit).not.toHaveBeenCalled();
   });
 
+  it("keeps a question open in the window that runs the chat", async () => {
+    const runtime = host();
+    const request = { id: 1, monoId: "mono", action: { kind: "questionInteraction", requestId: 4 } } as const;
+    await deliverFloatingMonoRequest(request, runtime, async () => true);
+    expect(runtime.questionInteraction).toHaveBeenCalledExactlyOnceWith(session.id, 4);
+    const action = await watchChats(session);
+    action.mockRejectedValueOnce(new Error("closing"));
+    await deliverFloatingMonoRequest(request, runtime, async () => true);
+    expect(action).toHaveBeenCalledWith(session.id, { name: "onQuestionInteraction", args: [4] });
+    expect(runtime.questionInteraction).toHaveBeenCalledOnce();
+  });
+
   it("tells a Stop the owning window could not take", async () => {
     const runtime = host();
     runtime.stop = vi.fn(async () => Promise.reject(new Error("That window is closing.")));

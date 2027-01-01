@@ -1,6 +1,8 @@
 import type { ApprovalDecision } from "../../../integrations/harness";
 import type { Attachment, Session } from "../../sessions/model/session";
+import { viewsChat } from "../../sessions/owner/chatOwnership";
 import { chatWrite } from "../../sessions/owner/chatWrite";
+import { relayToOwner } from "../../sessions/owner/viewedChat";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { displayAttachments } from "../../sessions/model/attachments";
 import { listMonos, monoLook, monoDisplayState, type MonoStatus } from "./mono";
@@ -160,7 +162,13 @@ export async function deliverFloatingMonoRequest(
       host.question(session.id, action.requestId, action.reply);
       break;
     case "questionInteraction":
-      host.questionInteraction(session.id, action.requestId);
+      // Keeps the question open while the person types, where the chat
+      // runs. Nobody waits on it.
+      if (viewsChat(session.id)) {
+        void relayToOwner(session.id, "onQuestionInteraction", [action.requestId]).catch(() => undefined);
+      } else {
+        host.questionInteraction(session.id, action.requestId);
+      }
       break;
     case "reveal":
       await host.reveal(request.monoId);

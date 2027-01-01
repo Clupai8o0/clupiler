@@ -876,8 +876,9 @@ pub async fn mono_chat_action(
     // Longer than a window waits on the window that runs a chat
     // (`chat_owner_action`, 30 s): a message passed on to that window is
     // answered or given up there first, and the composer is told which.
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        receiver.recv_timeout(Duration::from_secs(45))
+    let (result, receiver) = tauri::async_runtime::spawn_blocking(move || {
+        let result = receiver.recv_timeout(Duration::from_secs(45));
+        (result, receiver)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -886,6 +887,11 @@ pub async fn mono_chat_action(
         Err(_) => {
             let state = app.state::<MonoChatState>();
             let mut inner = state.0.lock().unwrap();
+            // An answer given in that same moment is in already (answers
+            // are given with the list locked), and is the one told.
+            if let Ok(reply) = receiver.try_recv() {
+                return reply;
+            }
             let accepted = inner
                 .pending
                 .iter()

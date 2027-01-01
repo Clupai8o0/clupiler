@@ -139,7 +139,15 @@ export function useMobileCommands(args: UseMobileCommandsArgs) {
         return { sessionId: id };
       }
       // Staging files takes a moment. The same request may have come in
-      // meanwhile, passed on by a window that watches this chat.
+      // meanwhile, passed on by a window that watches this chat. One that
+      // is still starting is waited for: it can yet be refused.
+      const started = !remote && pendingPhoneSend(id, appRequestId);
+      if (started) {
+        if (!await started) {
+          throw new Error("Desktop could not start this session");
+        }
+        return { sessionId: id };
+      }
       if (sessionsRef.current.find((chat) => chat.id === id)?.blocks.some((block) =>
         block.appRequestId === appRequestId || block.appRequestId === commandId)) {
         return { sessionId: id };
@@ -227,7 +235,15 @@ export function useMobileCommands(args: UseMobileCommandsArgs) {
       // Mid-turn it steers or queues, as a message typed in the composer would.
       const elsewhere = watched || viewsChat(id);
       // Staging files takes a moment. The same request may have come in
-      // meanwhile, passed on by a window that watches this chat.
+      // meanwhile, passed on by a window that watches this chat. One that
+      // is still starting is waited for: it can yet be refused.
+      const started = !elsewhere && !remote && pendingPhoneSend(id, appRequestId);
+      if (started) {
+        if (!await started) {
+          throw new Error("Desktop could not accept the message. Wait for the current turn to finish and try again.");
+        }
+        return { sessionId: id };
+      }
       const now = elsewhere ? undefined : sessionsRef.current.find((current) => current.id === id);
       if (now && tookRequest(now, appRequestId, remote ? undefined : runtimeFor(id)?.snapshot())) {
         return { sessionId: id };
