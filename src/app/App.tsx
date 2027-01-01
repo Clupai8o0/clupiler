@@ -15514,6 +15514,8 @@ options?.monoBubble;
           (payload.action === "projects.look" && isHabitRun(source.id)) ||
           payload.action === "learn.status" ||
           payload.action === "learn.pack.read" ||
+          payload.action === "runpod.status" ||
+          payload.action === "runpod.gpus" ||
           payload.action === "bugs.list";
         const previous = appReceipts.current.get(key);
         if (previous) {
