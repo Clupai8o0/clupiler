@@ -6465,6 +6465,7 @@ function Workspace({
         home: homeDir,
         load: openMonoChat,
         create: (path) => newDefaultSession(path),
+        replaced: moveComposerDraft,
         add: (created) => {
           sessionsRef.current = [...sessionsRef.current, created];
           setSessions(sessionsRef.current);
@@ -11089,6 +11090,39 @@ options?.monoBubble;
     async () => undefined,
   );
   const handbackWrites = useRef(new Map<string, Promise<void>>());
+  // Chats that are not open here and are held for one write from outside
+  // them, counted: they are this window's until the write is in.
+  const writeHolds = useRef(new Map<string, number>());
+  /**
+   * Holds a chat that is not open here as the window that runs it, for one
+   * write. The window that had it last is then told it moved, and reads what
+   * was written instead of saving an older copy over it. Answers how to let
+   * the chat go, or nothing when another window runs it.
+   */
+  const holdClosedChat = async (chatId: string): Promise<(() => void) | undefined> => {
+    const holds = writeHolds.current;
+    holds.set(chatId, (holds.get(chatId) ?? 0) + 1);
+    const letGo = () => {
+      const left = (holds.get(chatId) ?? 1) - 1;
+      if (left > 0) holds.set(chatId, left);
+      else holds.delete(chatId);
+      heldChatsChanged();
+    };
+    try {
+      if ((await claimOpenChats([chatId])).has(chatId)) {
+        letGo();
+        return undefined;
+      }
+    } catch (error) {
+      letGo();
+      throw error;
+    }
+    // What this window kept of the chat from when it was last open here is
+    // older than what is saved now, or will be in a moment.
+    loadedSessionCache.current.delete(chatId);
+    if (takeMovedChat(chatId)) dropUnsavedChatState(chatId);
+    return letGo;
+  };
   const handedBack = useRef(new Set<string>());
   const decideMonoBlockRef = useRef<
     (
@@ -11138,10 +11172,11 @@ options?.monoBubble;
     workerCwd: string,
     meta: HandbackMeta,
     attempt: number,
+    fails = 0,
   ) => {
     // Serialize the policy check and append, including for a closed lead.
     const openLead = () => sessionsRef.current.find((s) => s.id === leadId);
-    const retry = () => deliverHandback(leadId, workerCwd, meta, attempt + 1);
+    const retry = () => deliverHandback(leadId, workerCwd, meta, attempt + 1, fails);
     const writes = handbackWrites.current;
     const queued = (writes.get(leadId) ?? Promise.resolve())
       .then(async () => {
@@ -11162,36 +11197,63 @@ options?.monoBubble;
           window.setTimeout(retry, 1_000);
           return;
         }
-        const lead = open ?? (await getSession(leadId));
-        if (!lead) return;
-        if (
-          lead.cwd !== workerCwd &&
-          (await loadProjectAccess(workerCwd, lead.cwd)).denial
-        )
-          return;
-        // The lead may have opened, closed, moved or started another turn
-        // while checking access. Never write the stale snapshot over it.
-        const current = openLead();
-        if (current?.cwd !== open?.cwd || (current?.busy && attempt < 600)) {
-          retry();
+        // A lead that is not open here is this window's for the write.
+        const letGo = open ? undefined : await holdClosedChat(leadId);
+        if (!open && !letGo) {
+          // Another window took it meanwhile: the card goes through that one.
+          if (attempt < 600) window.setTimeout(retry, 1_000);
           return;
         }
-        const latest = current ?? lead;
-        const next = addHandback(latest, meta, crypto.randomUUID());
-        if (next === latest) return;
-        if (!current) {
-          await upsertSession(next);
+        try {
+          const lead = open ?? (await getSession(leadId));
+          if (!lead) return;
+          if (
+            lead.cwd !== workerCwd &&
+            (await loadProjectAccess(workerCwd, lead.cwd)).denial
+          )
+            return;
+          // The lead may have opened, closed, moved or started another turn
+          // while checking access. Never write the stale snapshot over it.
+          const current = openLead();
+          if (current?.cwd !== open?.cwd || (current?.busy && attempt < 600)) {
+            retry();
+            return;
+          }
+          const latest = current ?? lead;
+          const next = addHandback(latest, meta, crypto.randomUUID());
+          if (next === latest) return;
+          if (!current) {
+            await upsertSession(next);
+            recordHandbackMessage(meta, workerCwd, latest);
+            // Opened here while the card was saved: the copy that was read
+            // for it may be the one from before. One more pass adds the card
+            // to the open chat, or finds it there.
+            if (openLead() || openingSessionIds.current.has(leadId)) {
+              window.setTimeout(retry, 1_000);
+            }
+            return;
+          }
+          sessionsRef.current = sessionsRef.current.map((s) =>
+            s.id === leadId ? next : s,
+          );
+          setSessions(sessionsRef.current);
+          persistSession(next);
           recordHandbackMessage(meta, workerCwd, latest);
-          return;
+        } finally {
+          letGo?.();
         }
-        sessionsRef.current = sessionsRef.current.map((s) =>
-          s.id === leadId ? next : s,
-        );
-        setSessions(sessionsRef.current);
-        persistSession(next);
-        recordHandbackMessage(meta, workerCwd, latest);
       })
-      .catch(console.error);
+      .catch((error: unknown) => {
+        console.error(error);
+        // A save another window refused, or a read that failed: the card is
+        // not written yet, and a later try may go through the owner.
+        if (fails < 5) {
+          window.setTimeout(
+            () => deliverHandback(leadId, workerCwd, meta, attempt, fails + 1),
+            2_000 * (fails + 1),
+          );
+        }
+      });
     writes.set(leadId, queued);
     void queued.then(() => {
       if (writes.get(leadId) === queued) writes.delete(leadId);
@@ -11900,6 +11962,7 @@ options?.monoBubble;
         home: homeDir,
         load: openMonoChat,
         create: (path) => newDefaultSession(path),
+        replaced: moveComposerDraft,
         add: (created) => updateSessionState(sessionsRef, setSessions, (current) => [...current, created]),
       }) : undefined;
       const sessionId = monoSession?.id ?? conversationId;
@@ -18280,6 +18343,7 @@ options?.monoBubble;
         home: homeDir,
         load: openMonoChat,
         create: newDefaultSession,
+        replaced: moveComposerDraft,
         add: (created) => {
           sessionsRef.current = [...sessionsRef.current, created];
           setSessions(sessionsRef.current);
@@ -18408,7 +18472,11 @@ options?.monoBubble;
     update: (change) => updateSessionState(sessionsRef, setSessions, change),
     // A closed chat stays this window's only while something of it works
     // here; an idle one is free for another window to run.
-    running: () => [...workingRuntimeIds(), ...openingSessionIds.current],
+    running: () => [
+      ...workingRuntimeIds(),
+      ...openingSessionIds.current,
+      ...writeHolds.current.keys(),
+    ],
     watchRunning: subscribeRuntimeWork,
     released: async (chatId) => {
       // Another window may run it next: what is in memory here is then old,

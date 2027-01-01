@@ -9,7 +9,7 @@ import {
   type ChatOwnerClaim,
   type ChatOwnerRequest,
 } from "./chatOwnership";
-import { subscribeLateProblems } from "./viewedChat";
+import { handOverRefusals, subscribeLateProblems } from "./viewedChat";
 
 let installed = false;
 
@@ -52,7 +52,10 @@ export function installChatOwnership(): void {
 export async function claimOpenChats(ids: string[], fresh = false): Promise<Set<string>> {
   // Async so a failure to connect is the caller's to catch, like a failed claim.
   installChatOwnership();
-  return claimChats(ids, fresh);
+  const viewed = await claimChats(ids, fresh);
+  // One of them may have been shown here before, with a refusal above it.
+  handOverRefusals();
+  return viewed;
 }
 
 /** Whether another window runs this chat, open here or not. Its saved row,

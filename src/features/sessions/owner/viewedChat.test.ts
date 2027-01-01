@@ -8,8 +8,14 @@ import {
   type ChatOwnerClaim,
 } from "./chatOwnership";
 import {
+  dismissRefusals,
+  handOverRefusals,
   isRelayedAction,
+  keepRefusal,
+  keptRefusals,
   ownersCopy,
+  resetRefusals,
+  subscribeLateProblems,
   relayToOwner,
   runRelayedAction,
   viewerShell,
@@ -285,5 +291,60 @@ describe("writeInOwner", () => {
       runRelayedAction("c1", { name: "onHandback", args: ["/w", { at: 1 }] }, true, { onHandback }),
     ).resolves.toBe(true);
     expect(onHandback).toHaveBeenCalledWith("c1", "/w", { at: 1 });
+  });
+});
+
+describe("refusals kept by chat", () => {
+  const backend = (mine: boolean): ChatOwnerBackend => ({
+    claim: async (ids) => ids.map((chatId) => ({ chatId, owner: mine ? "me" : "other", mine })),
+    release: async () => undefined,
+    publish: async () => 1,
+    action: async () => undefined,
+    take: async () => [],
+    reply: async () => undefined,
+    watched: async () => ({}),
+    listen: async () => () => undefined,
+  });
+  beforeEach(() => {
+    resetChatOwnership();
+    resetRefusals();
+  });
+  afterEach(() => {
+    resetChatOwnership();
+    resetRefusals();
+  });
+
+  it("keeps each one once, by chat, until they are dismissed", async () => {
+    setChatOwnerBackend(backend(false));
+    await claimChats(["c1"]);
+    keepRefusal("c1", "first");
+    keepRefusal("c1", "second");
+    keepRefusal("c1", "first");
+    expect(keptRefusals("c1")).toEqual(["first", "second"]);
+    expect(keptRefusals("c2")).toEqual([]);
+    dismissRefusals("c1");
+    expect(keptRefusals("c1")).toEqual([]);
+  });
+
+  it("says them in a dialog once this window runs the chat, and only then", async () => {
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    setChatOwnerBackend(backend(false));
+    await claimChats(["c1"]);
+    keepRefusal("c1", "first");
+    keepRefusal("c1", "second");
+    handOverRefusals();
+    expect(late).not.toHaveBeenCalled();
+    // Its tab is closed here, and later the chat is opened as this window's.
+    resetChatOwnership();
+    handOverRefusals();
+    expect(late).not.toHaveBeenCalled();
+    setChatOwnerBackend(backend(true));
+    await claimChats(["c1"]);
+    handOverRefusals();
+    expect(late).toHaveBeenCalledTimes(1);
+    expect(late).toHaveBeenCalledWith("first\n\nsecond");
+    expect(keptRefusals("c1")).toEqual([]);
+    stop();
   });
 });

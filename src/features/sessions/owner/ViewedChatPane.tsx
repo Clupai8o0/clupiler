@@ -18,9 +18,13 @@ import {
   viewsChat,
 } from "./chatOwnership";
 import {
+  dismissRefusals,
   EDIT_IN_OWNER,
+  keepRefusal,
+  keptRefusals,
   relayToOwner,
   reportLateProblem,
+  subscribeRefusals,
   type RelayedHandler,
 } from "./viewedChat";
 
@@ -60,25 +64,24 @@ export function ViewedChat({
     () => viewedChatState(chatId),
   );
   // Refusals that carry words typed here stay until they are dismissed, one
-  // beside the other. Anything else said above the chat goes with the next
-  // button pressed.
-  const [kept, setKept] = useState<string[]>([]);
+  // beside the other, and are kept by chat: they are back when this pane is,
+  // and go to a dialog if the chat becomes this window's. Anything else said
+  // above the chat goes with the next button pressed.
+  const kept = useSyncExternalStore(subscribeRefusals, () => keptRefusals(chatId));
   const [passing, setProblem] = useState<string>();
   const problem = [...kept, ...(passing ? [passing] : [])].join(" ") || undefined;
   const shown = useRef(true);
-  const noticed = useRef({ kept, passing });
-  noticed.current = { kept, passing };
+  const noticed = useRef(passing);
+  noticed.current = passing;
   useEffect(() => {
     shown.current = true;
     return () => {
       shown.current = false;
-      // The chat moved to this window with a refusal still showing: the
-      // notice goes with this pane, and the words in it were typed here.
+      // The chat moved to this window with something still said above it:
+      // the notice goes with this pane.
       if (viewsChat(chatId)) return;
-      const left = [...noticed.current.kept];
-      const last = noticed.current.passing;
-      if (last && last !== MOVING && last !== EDIT_IN_OWNER) left.push(last);
-      if (left.length) reportLateProblem(left.join("\n\n"));
+      const last = noticed.current;
+      if (last && last !== MOVING && last !== EDIT_IN_OWNER) reportLateProblem(last);
     };
   }, [chatId]);
 
@@ -87,7 +90,7 @@ export function ViewedChat({
     // notice above it with it: a refusal that comes then is shown elsewhere.
     const say = (text: string, keep = false) => {
       if (!shown.current) reportLateProblem(text);
-      else if (keep) setKept((before) => (before.includes(text) ? before : [...before, text]));
+      else if (keep) keepRefusal(chatId, text);
       else setProblem(text);
     };
     // The answer comes later than the pane can wait, so a button counts as
@@ -253,7 +256,7 @@ export function ViewedChat({
             type="button"
             className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content"
             onClick={() => {
-              setKept([]);
+              dismissRefusals(chatId);
               setProblem(undefined);
             }}
           >

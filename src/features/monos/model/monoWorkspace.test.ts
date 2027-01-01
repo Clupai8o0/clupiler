@@ -42,6 +42,25 @@ function monoFor(cwd: string, sessionId: string): string {
 }
 const sessionOf = (monoId: string) => findMono(monoId)?.sessionId;
 
+it("takes what was typed along when a conversation with nothing saved gets a new id", async () => {
+  const monoId = monoFor("/project", "never-saved");
+  const replaced = vi.fn();
+  const host = {
+    home: vi.fn().mockResolvedValue("/home"),
+    load: vi.fn().mockResolvedValue(null),
+    create: vi.fn(createSession),
+    add: vi.fn(),
+    replaced,
+  };
+  const made = (await ensureMonoSession(monoId, host))!;
+  expect(replaced).toHaveBeenCalledWith("never-saved", made.id);
+  // A Mono that never had a conversation has nothing to take along.
+  const fresh = createMono(["/other"]);
+  replaced.mockClear();
+  await ensureMonoSession(fresh.id, host);
+  expect(replaced).not.toHaveBeenCalled();
+});
+
 it("loads an existing resident conversation without creating a session", async () => {
   const agent = { ...chat("resident"), runtimeMode: "full-access" as const };
   const monoId = monoFor(agent.cwd, agent.id);

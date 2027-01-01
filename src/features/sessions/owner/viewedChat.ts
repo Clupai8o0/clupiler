@@ -1,5 +1,11 @@
 import type { Session } from "../model/session";
-import { sendToOwner, viewedChatState, viewsChat } from "./chatOwnership";
+import {
+  runsChat,
+  sendToOwner,
+  subscribeChatOwnership,
+  viewedChatState,
+  viewsChat,
+} from "./chatOwnership";
 
 /**
  * The copy of a chat that the window running it sent here, waited for a
@@ -63,6 +69,66 @@ export function subscribeLateProblems(listener: (problem: string) => void): () =
   return () => {
     lateListeners.delete(listener);
   };
+}
+
+const refusals = new Map<string, string[]>();
+const refusalListeners = new Set<() => void>();
+const NO_REFUSALS: string[] = [];
+let stopWatchingRefusals: (() => void) | undefined;
+
+function refusalsChanged(): void {
+  for (const listener of [...refusalListeners]) listener();
+}
+
+/**
+ * What the window that runs a chat refused from this one, with the words
+ * typed here in it. Kept by chat and not by pane: the pane goes when its tab
+ * is closed or another is shown, and the words must not go with it.
+ */
+export function keptRefusals(chatId: string): string[] {
+  return refusals.get(chatId) ?? NO_REFUSALS;
+}
+
+export function keepRefusal(chatId: string, text: string): void {
+  const before = refusals.get(chatId) ?? NO_REFUSALS;
+  if (!before.includes(text)) refusals.set(chatId, [...before, text]);
+  stopWatchingRefusals ??= subscribeChatOwnership(handOverRefusals);
+  refusalsChanged();
+  handOverRefusals();
+}
+
+export function dismissRefusals(chatId: string): void {
+  if (refusals.delete(chatId)) refusalsChanged();
+}
+
+export function subscribeRefusals(listener: () => void): () => void {
+  refusalListeners.add(listener);
+  return () => {
+    refusalListeners.delete(listener);
+  };
+}
+
+/**
+ * A chat this window now runs has no notice above it: what was refused
+ * while it was only shown here is said in a dialog instead. Called when a
+ * chat changes hands and when one is opened here as this window's.
+ */
+export function handOverRefusals(): void {
+  let changed = false;
+  for (const [chatId, texts] of [...refusals]) {
+    if (!runsChat(chatId)) continue;
+    refusals.delete(chatId);
+    changed = true;
+    reportLateProblem(texts.join("\n\n"));
+  }
+  if (changed) refusalsChanged();
+}
+
+/** For tests: nothing kept, nothing watched. */
+export function resetRefusals(): void {
+  refusals.clear();
+  stopWatchingRefusals?.();
+  stopWatchingRefusals = undefined;
 }
 
 /** A pane button a watching window passes to the owner, by handler name. */

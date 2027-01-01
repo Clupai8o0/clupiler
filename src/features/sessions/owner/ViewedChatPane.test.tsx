@@ -13,7 +13,7 @@ import {
   type ChatOwnerClaim,
 } from "./chatOwnership";
 import { useViewsChat, ViewedChat } from "./ViewedChatPane";
-import { subscribeLateProblems } from "./viewedChat";
+import { resetRefusals, subscribeLateProblems } from "./viewedChat";
 
 function shellSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -83,6 +83,7 @@ let root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetChatOwnership();
+  resetRefusals();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -365,6 +366,36 @@ describe("ViewedChat", () => {
       await settle();
     });
     act(() => root.render(<div />));
+    expect(late).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("shows a refusal again when its tab was closed and is opened again", async () => {
+    setChatOwnerBackend(fakeBackend(vi.fn(async () => false)));
+    await claimChats(["c1"]);
+    const late = vi.fn();
+    const stop = subscribeLateProblems(late);
+    const pane = <ViewedChat shell={shellSession()} render={(owner) => <Probe owner={owner} />} />;
+    act(() => root.render(pane));
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Send")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    });
+    act(() => root.render(<div />));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    act(() => root.render(pane));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("hello");
+    // Dismissed, it is gone for good.
+    act(() => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Dismiss")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    act(() => root.render(<div />));
+    act(() => root.render(pane));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(late).not.toHaveBeenCalled();
     stop();
   });

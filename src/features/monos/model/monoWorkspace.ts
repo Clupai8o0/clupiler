@@ -37,6 +37,9 @@ export function ensureMonoSession(
     /** Operator-created Monos keep the source turn's permissions. */
     runtimeMode?: RuntimeMode;
     add(session: Session): void;
+    /** The Mono's conversation had nothing saved and got a new id: what was
+     * typed under the old one goes with it. */
+    replaced?(from: string, to: string): void;
   },
 ): Promise<Session | undefined> {
   const pending = openingMonos.get(monoId);
@@ -79,6 +82,7 @@ async function loadMonoSession(
         (enforcesDangerGuard(created.harness) ? "full-access" : "auto"),
     };
     saveMonoSessionId(monoId, session.id);
+    if (sessionId) host.replaced?.(sessionId, session.id);
     host.add(session);
     return session;
   }
