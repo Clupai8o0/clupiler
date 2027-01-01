@@ -1,6 +1,18 @@
 {
   "name": "two-windows-outside-send",
   "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
   "steps": [
     {
       "do": "waitFor",
@@ -36,8 +48,23 @@
       "timeout": 20000
     },
     {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
       "do": "openWindow",
       "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "window": "second",
+      "selector": "[data-session-list] [data-session-select]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "window": "second",
+      "selector": "[data-session-list] [data-session-select]"
     },
     {
       "do": "waitFor",
