@@ -28,6 +28,7 @@ import {
   setComposerDraft,
 } from "../../sessions/model/draftCache";
 import { useFileDrop } from "../../sessions/hooks/useFileDrop";
+import { usePromptRecall } from "../../sessions/hooks/usePromptRecall";
 import { resizeComposer } from "../../sessions/model/composerResize";
 import { MonoAskBubbles } from "../suggest/MonoAskBubbles";
 import type { MonoAsk } from "../suggest/monoAsks";
@@ -57,6 +58,7 @@ const FIELD_CLASSES =
 
 type Props = {
   sessionId: string;
+  getPrompts?: () => string[];
   name: string;
   enabled?: boolean;
   focusToken?: number;
@@ -90,6 +92,7 @@ type Props = {
  */
 export function MonoComposer({
   sessionId,
+  getPrompts,
   name,
   enabled = true,
   focusToken,
@@ -103,6 +106,7 @@ export function MonoComposer({
   tools,
 }: Props) {
   const [text, setText] = useState(() => getComposerDraft(sessionId) ?? "");
+  const recall = usePromptRecall(text, getPrompts);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const autocorrect = useComposerAutocorrect();
   const textRef = useRef(text);
@@ -404,15 +408,13 @@ export function MonoComposer({
       disabled={!enabled || submitting}
       value={text}
       onFocus={onFocus}
-      onChange={(event) => update(event.target.value)}
+      onChange={(event) => {
+        recall.reset();
+        update(event.target.value);
+      }}
       onKeyDown={(event) => {
-        if (
-          event.key !== "Enter" ||
-          event.shiftKey ||
-          isImeComposition(event.nativeEvent)
-        ) {
-          return;
-        }
+        if (isImeComposition(event.nativeEvent) || recall.step(event, update)) return;
+        if (event.key !== "Enter" || event.shiftKey) return;
         event.preventDefault();
         send();
       }}

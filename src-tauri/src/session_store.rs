@@ -665,6 +665,8 @@ pub fn session_set_pinned(
 pub struct ChatDraftRow {
     pub text: String,
     pub attachments_json: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -768,10 +770,11 @@ pub fn chat_draft_set(
     key: String,
     text: String,
     attachments_json: String,
+    stash: Option<String>,
 ) -> Result<(), String> {
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     chat_state_is_this_windows(&app, &window, &key)?;
-    set_chat_draft(&conn, &key, &text, &attachments_json)
+    write_chat_draft(&conn, &key, &text, &attachments_json, stash.as_deref())
 }
 
 #[tauri::command(async)]
@@ -813,13 +816,14 @@ fn chat_state_all_rows(
     let mut drafts = BTreeMap::new();
     let mut draft_json = Vec::new();
     {
-        let mut statement = conn.prepare("SELECT key, text, attachments_json FROM chat_drafts")?;
+        let mut statement = conn.prepare("SELECT key, text, attachments_json, stash FROM chat_drafts")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 ChatDraftRow {
                     text: row.get(1)?,
                     attachments_json: row.get(2)?,
+                    stash: row.get(3)?,
                 },
             ))
         })?;
@@ -856,12 +860,13 @@ fn chat_state_rows(conn: &Connection, key: &str) -> Result<ChatStateGet, String>
         .map_err(|e| e.to_string())?;
     let draft = conn
         .query_row(
-            "SELECT text, attachments_json FROM chat_drafts WHERE key = ?1",
+            "SELECT text, attachments_json, stash FROM chat_drafts WHERE key = ?1",
             params![key],
             |row| {
                 Ok(ChatDraftRow {
                     text: row.get(0)?,
                     attachments_json: row.get(1)?,
+                    stash: row.get(2)?,
                 })
             },
         )
@@ -900,14 +905,17 @@ fn remove_chat_runtime(conn: &Connection, session_id: &str) -> Result<(), String
     Ok(())
 }
 
-fn set_chat_draft(
+fn write_chat_draft(
     conn: &Connection,
     key: &str,
     text: &str,
     attachments_json: &str,
+    stash: Option<&str>,
 ) -> Result<(), String> {
     validate_chat_key(key, "chat key")?;
-    if text.len() > CHAT_DRAFT_TEXT_MAX_BYTES {
+    if text.len() > CHAT_DRAFT_TEXT_MAX_BYTES
+        || stash.is_some_and(|value| value.len() > CHAT_DRAFT_TEXT_MAX_BYTES)
+    {
         return Err(format!(
             "Chat draft text is too large (maximum {} MB).",
             CHAT_DRAFT_TEXT_MAX_BYTES / 1024 / 1024
@@ -920,13 +928,14 @@ fn set_chat_draft(
         ));
     }
     conn.execute(
-        "INSERT INTO chat_drafts (key, text, attachments_json, saved_at)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO chat_drafts (key, text, attachments_json, saved_at, stash)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(key) DO UPDATE SET
            text = excluded.text,
            attachments_json = excluded.attachments_json,
+           stash = excluded.stash,
            saved_at = excluded.saved_at",
-        params![key, text, attachments_json, now_millis()],
+        params![key, text, attachments_json, now_millis(), stash],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -1444,6 +1453,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
            key TEXT PRIMARY KEY,
            text TEXT NOT NULL,
            attachments_json TEXT NOT NULL DEFAULT '[]',
+           stash TEXT,
            saved_at INTEGER NOT NULL
          );
          CREATE TRIGGER IF NOT EXISTS clear_worktree_resume
@@ -1455,6 +1465,14 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
            DELETE FROM worktree_resumes WHERE session_id = NEW.id;
          END;",
     )?;
+    let has_stash: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_drafts') WHERE name = 'stash')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_stash {
+        conn.execute("ALTER TABLE chat_drafts ADD COLUMN stash TEXT", [])?;
+    }
     // Compatibility only: earlier Inbox Ask builds saved temporary chats here.
     // Keep those records off normal surfaces without deleting their transcripts.
     ensure_session_column(conn, "inbox_ask", "TEXT")?;
@@ -3772,6 +3790,38 @@ mod tests {
         assert!(list_by_project(&conn, "/tmp/a").unwrap().is_empty());
     }
 
+    fn set_chat_draft(
+        conn: &Connection,
+        key: &str,
+        text: &str,
+        attachments_json: &str,
+    ) -> Result<(), String> {
+        write_chat_draft(conn, key, text, attachments_json, None)
+    }
+
+    #[test]
+    fn chat_state_migrates_stashes_and_removes_them_with_the_chat() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        conn.execute("ALTER TABLE chat_drafts DROP COLUMN stash", []).unwrap();
+        conn.execute("INSERT INTO chat_drafts (key, text, saved_at) VALUES ('s1', 'old', 0)", []).unwrap();
+        migrate(&conn).unwrap();
+        let draft = chat_state_rows(&conn, "s1").unwrap().draft.unwrap();
+        assert_eq!(draft.text, "old");
+        assert_eq!(draft.stash, None);
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
+        let large = "x".repeat(CHAT_DRAFT_ATTACHMENTS_MAX_BYTES + 1);
+        write_chat_draft(&conn, "s1", "next", "[]", Some(&large)).unwrap();
+        let (all, _) = chat_state_all_rows(&conn).unwrap();
+        assert_eq!(all.drafts["s1"].stash.as_deref(), Some(large.as_str()));
+        assert_eq!(all.drafts["s1"].text, "next");
+        write_chat_draft(&conn, "s1", "next", "[]", None).unwrap();
+        assert_eq!(chat_state_rows(&conn, "s1").unwrap().draft.unwrap().stash, None);
+        write_chat_draft(&conn, "s1", "", "[]", Some("held")).unwrap();
+        delete_session(&conn, "s1").unwrap();
+        assert!(chat_state_rows(&conn, "s1").unwrap().draft.is_none());
+    }
+
     #[test]
     fn chat_state_round_trips_runtime_and_draft() {
         let store = SessionStore::open_in_memory().unwrap();
@@ -3786,6 +3836,7 @@ mod tests {
             Some(ChatDraftRow {
                 text: "hello".into(),
                 attachments_json: r#"[{"path":"/tmp/a.png"}]"#.into(),
+                stash: None,
             })
         );
         let row = chat_state_rows(&conn, "s1").unwrap();

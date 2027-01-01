@@ -517,6 +517,7 @@ function FloatingConversation({
         {draftRead !== null ? <MonoComposer
           key={draftRead}
           sessionId={draftKey}
+          getPrompts={transcript.getPrompts}
           name={mono.name}
           enabled={!session.worktreeRemoved}
           focusToken={focus}

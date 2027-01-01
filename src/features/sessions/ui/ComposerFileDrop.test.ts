@@ -336,6 +336,29 @@ describe("Composer image drops", () => {
     expect(attachmentCount()).toBe(0);
   });
 
+  it("does not cancel an edited send when the previous draft's drop finishes", async () => {
+    let edit!: () => void;
+    let release!: () => void;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "inspect_paths") {
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return [];
+    });
+    await render({
+      editLastTurnSupported: true,
+      lastTurnRecall: { text: "edited", attachments: [] },
+      onRecallLastTurnReady: (callback: () => void) => { edit = callback; },
+    });
+    await nativeDrop(["/project/file.txt"]);
+    act(() => edit());
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click();
+      release();
+    });
+    expect(submit).toHaveBeenCalledWith("edited", [], expect.objectContaining({ resendEdited: true }));
+  });
+
   it("discards a drop that finishes reading after a draft reset", async () => {
     let release: (() => void) | undefined;
     invoke.mockImplementation(async (command: string) => {

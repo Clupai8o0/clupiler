@@ -1,0 +1,47 @@
+{
+  "name": "prompt-recall",
+  "timeoutMs": 90000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    { "do": "expect", "text": "Sonnet 5" },
+    { "do": "type", "selector": "textarea[placeholder^='Ask, build']", "text": "recall-first" },
+    { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: recall-first", "timeout": 15000 },
+    { "do": "expectNot", "selector": "button[aria-label='Stop']", "timeout": 10000 },
+    { "do": "type", "selector": "textarea[placeholder^='Ask, build']", "text": "recall-second" },
+    { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: recall-second", "timeout": 15000 },
+    { "do": "expectNot", "selector": "button[aria-label='Stop']", "timeout": 10000 },
+    { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "ArrowUp" },
+    { "do": "expect", "selector": "textarea[placeholder^='Ask, build']", "value": "recall-second" },
+    {
+      "do": "measure",
+      "name": "recall-first-prompt",
+      "action": { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "ArrowUp" },
+      "selector": "textarea[placeholder^='Ask, build']",
+      "value": "recall-first",
+      "timeout": 100
+    },
+    { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "ArrowDown" },
+    { "do": "expect", "selector": "textarea[placeholder^='Ask, build']", "value": "recall-second" },
+    { "do": "type", "selector": "textarea[placeholder^='Ask, build']", "text": "/stash saved for later" },
+    { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "Enter" },
+    { "do": "expect", "in": "[data-composer]", "text": "Stashed: saved for later" },
+    { "do": "expect", "selector": "textarea[data-composer-empty='true']" },
+    { "do": "type", "selector": "textarea[placeholder^='Ask, build']", "text": "send-this-first" },
+    { "do": "press", "selector": "textarea[placeholder^='Ask, build']", "key": "Enter" },
+    { "do": "expect", "selector": "textarea[placeholder^='Ask, build']", "value": "saved for later" },
+    { "do": "expectNot", "in": "[data-composer]", "text": "Stashed: saved for later" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: send-this-first", "timeout": 15000 },
+    { "do": "quit" }
+  ]
+}

@@ -50,6 +50,8 @@ export class ComposerDraft {
 
 const drafts = new Map<string, ComposerDraft>();
 const mcpTags = new Map<string, McpTag[]>();
+// Server picks follow the same in-memory lifetime as the visible draft's.
+const stashedMcpTags = new Map<string, McpTag[]>();
 
 function withoutPreviewUrl(file: Attachment): Attachment {
   const { previewUrl: _drop, ...rest } = file;
@@ -68,11 +70,28 @@ function savedFiles(sessionId: string): Attachment[] {
 }
 
 function keep(sessionId: string, text: string, attachments: Attachment[]): void {
-  if (!text && !attachments.length) {
-    forgetDraft(sessionId);
-    return;
-  }
-  saveDraft(sessionId, { text, attachments });
+  const stash = getComposerStash(sessionId);
+  saveDraft(sessionId, { text, attachments, ...(stash ? { stash } : {}) });
+}
+
+export function getComposerStash(sessionId: string): string | undefined {
+  return savedDraft(sessionId)?.stash;
+}
+
+export function getStashedMcpTags(sessionId: string): McpTag[] {
+  return stashedMcpTags.get(sessionId) ?? [];
+}
+
+export function setComposerStash(sessionId: string, stash: string | undefined, tags?: McpTag[]): void {
+  if (stash && tags?.length) stashedMcpTags.set(sessionId, tags);
+  else stashedMcpTags.delete(sessionId);
+  const draft = savedDraft(sessionId);
+  if (draft?.stash === stash) return;
+  saveDraft(sessionId, {
+    text: draft?.text ?? "",
+    attachments: draft?.attachments ?? [],
+    ...(stash ? { stash } : {}),
+  });
 }
 
 /** The draft's line owners, with its text brought in line with the saved one. */
@@ -129,14 +148,18 @@ export function setComposerMcpTags(sessionId: string, tags: McpTag[]): void {
 export function moveComposerDraft(from: string, to: string): void {
   const draft = drafts.get(from);
   const tags = mcpTags.get(from);
+  const heldTags = stashedMcpTags.get(from);
   const moved = savedDraft(from) !== undefined;
   drafts.delete(from);
   mcpTags.delete(from);
+  stashedMcpTags.delete(from);
   moveDraft(from, to);
   if (moved) {
     // The line owners travel with the text they belong to.
     drafts.delete(to);
     if (draft) drafts.set(to, draft);
+    if (heldTags) stashedMcpTags.set(to, heldTags);
+    else stashedMcpTags.delete(to);
   }
   if (tags) mcpTags.set(to, tags);
 }
@@ -147,12 +170,14 @@ export const hostChatDraftKey = (hostSessionId: string): string => `host-chat:${
 export function clearComposerDraft(sessionId: string): void {
   drafts.delete(sessionId);
   mcpTags.delete(sessionId);
+  stashedMcpTags.delete(sessionId);
   forgetDraft(sessionId);
 }
 
 export function resetComposerDrafts(): void {
   drafts.clear();
   mcpTags.clear();
+  stashedMcpTags.clear();
 }
 
 const openComposers = new Map<string, (text: string) => void>();
