@@ -79,6 +79,7 @@ mod remote;
 mod remote_ssh;
 mod resources;
 mod ring_places;
+mod runpod;
 mod search;
 mod session_store;
 mod skills;
@@ -358,6 +359,7 @@ pub fn run() {
             local_engine::start_background(app.handle());
             mobile_access::init(app.handle())?;
             reminders::init(app.handle());
+            runpod::init(app.handle());
             checkpoint::init(app.handle())?;
             menu::install(app.handle())?;
             #[cfg(target_os = "windows")]
@@ -432,6 +434,24 @@ pub fn run() {
             cloud_machines::cloud_create,
             cloud_machines::cloud_delete,
             cloud_machines::remote_ssh_hosts,
+            runpod::runpod_state,
+            runpod::runpod_gpus,
+            runpod::runpod_quote,
+            runpod::runpod_bill,
+            runpod::runpod_save_key,
+            runpod::runpod_forget_key,
+            runpod::runpod_start,
+            runpod::runpod_queue,
+            runpod::runpod_retry_gpu,
+            runpod::runpod_stop,
+            runpod::runpod_extend,
+            runpod::runpod_drop_quote,
+            runpod::runpod_save_setup,
+            runpod::runpod_remove_setup,
+            runpod::runpod_delete_volume,
+            runpod::runpod_refresh,
+            runpod::runpod_watch,
+            runpod::runpod_endpoint,
             local_engine::local_engine_status,
             local_engine::local_engine_restart,
             control::control_enable,

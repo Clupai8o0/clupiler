@@ -10,6 +10,7 @@ export type OwnEndpoint = {
   name: string;
   url: string;
   models: string[];
+  limits?: Record<string, { context: number; output: number }>;
 };
 
 export type ConfigEdit = {
@@ -78,11 +79,25 @@ function endpointFrom(id: string, value: unknown): OwnEndpoint | null {
   if (!entry || !url || !kind?.includes(COMPATIBLE)) {
     return null;
   }
+  const models = asRecord(entry.models) ?? {};
+  const limits: Record<string, { context: number; output: number }> = {};
+  for (const [model, value] of Object.entries(models)) {
+    const limit = asRecord(asRecord(value)?.limit);
+    if (
+      typeof limit?.context === "number" &&
+      Number.isFinite(limit.context) &&
+      typeof limit.output === "number" &&
+      Number.isFinite(limit.output)
+    ) {
+      limits[model] = { context: limit.context, output: limit.output };
+    }
+  }
   return {
     id,
     name: stringField(entry, "name") ?? id,
     url,
-    models: Object.keys(asRecord(entry.models) ?? {}),
+    models: Object.keys(models),
+    ...(Object.keys(limits).length ? { limits } : {}),
   };
 }
 
@@ -102,8 +117,29 @@ export function readEndpoints(files: OpenCodeConfigFiles): OwnEndpoint[] {
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function sameLimits(
+  left: OwnEndpoint["limits"],
+  right: OwnEndpoint["limits"],
+): boolean {
+  const from = Object.entries(left ?? {});
+  const to = new Map(Object.entries(right ?? {}));
+  return (
+    from.length === to.size &&
+    from.every(([id, limit]) => {
+      const other = to.get(id);
+      return other?.context === limit.context && other.output === limit.output;
+    })
+  );
+}
+
 export function sameEndpoint(a: OwnEndpoint, b: OwnEndpoint | undefined): boolean {
-  return !!b && a.name === b.name && a.url === b.url && a.models.join("\n") === b.models.join("\n");
+  return (
+    !!b &&
+    a.name === b.name &&
+    a.url === b.url &&
+    a.models.join("\n") === b.models.join("\n") &&
+    sameLimits(a.limits, b.limits)
+  );
 }
 
 /** A short id from the name, never one that is already in use. */
@@ -175,7 +211,20 @@ export function saveEndpointEdit(
     ...(v2Entry ? {} : { npm: COMPATIBLE }),
     [place]: { ...asRecord(old[place]), baseURL: endpoint.url },
     models: Object.fromEntries(
-      endpoint.models.map((id) => [id, oldModels[id] ?? { name: id }]),
+      endpoint.models.map((id) => {
+        const oldModel = oldModels[id];
+        const limit = endpoint.limits?.[id];
+        if (!limit) {
+          return [id, oldModel ?? { name: id }];
+        }
+        return [
+          id,
+          {
+            ...(asRecord(oldModel) ?? { name: id }),
+            limit: { context: limit.context, output: limit.output },
+          },
+        ];
+      }),
     ),
   };
   return {

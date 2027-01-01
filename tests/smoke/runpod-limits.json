@@ -1,0 +1,55 @@
+{
+  "name": "runpod-limits",
+  "timeoutMs": 900000,
+  "env": {
+    "MONOCODE_RUNPOD_API_BASE": "http://127.0.0.1:43871/v2",
+    "MONOCODE_RUNPOD_HUB_BASE": "http://127.0.0.1:43871/hub",
+    "RUNPOD_FAKE_VLLM_PORT": "43872"
+  },
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.newLayoutPromptDismissed": "1",
+      "monocode.moveIn.v1": "{\"state\":\"dismissed\"}"
+    }
+  },
+  "steps": [
+    {"do": "node", "name": "fake-runpod-detach", "script": "tests/smoke/runpod-fake.mjs", "args": ["{{appData}}/runpod-requests.json", "43871", "--detach"], "timeout": 30000},
+    {"do": "waitFor", "text": "New session", "timeout": 20000},
+    {"do": "measure", "name": "runpod-page-open", "action": {"do": "click", "selector": "button[aria-label=\"Runpod\"]"}, "timeout": 300, "selector": "[data-runpod-view] [data-runpod-key-input]"},
+    {"do": "type", "selector": "[data-runpod-key-input]", "text": "rpa_smoke_key"},
+    {"do": "click", "selector": "[data-runpod-key-save]"},
+    {"do": "waitFor", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"]", "timeout": 5000},
+    {"do": "node", "name": "fast", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"downloadMs\":1000}"], "timeout": 30000},
+    {"do": "click", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-quote]"},
+    {"do": "waitFor", "selector": "[data-runpod-card]", "timeout": 5000},
+    {"do": "click", "selector": "[data-runpod-start]"},
+    {"do": "waitFor", "selector": "[data-runpod-phase=\"ready\"]", "timeout": 90000},
+    {"do": "node", "name": "price-jumps", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"podCostFactor\":60}"], "timeout": 30000},
+    {"do": "waitFor", "text": "Reached the limit", "timeout": 240000},
+    {"do": "snapshot", "name": "01-limit"},
+    {"do": "node", "name": "limit-pod-gone", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "settled", "2"], "timeout": 30000},
+    {"do": "node", "name": "normal-price", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"podCostFactor\":1}"], "timeout": 30000},
+    {"do": "click", "selector": "button[aria-label^=\"More options for\"]"},
+    {"do": "click", "text": "Edit limits"},
+    {"do": "type", "selector": "input[name=\"quiet\"]", "text": "5"},
+    {"do": "click", "text": "Save limits"},
+    {"do": "waitFor", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-quote]", "timeout": 5000},
+    {"do": "click", "selector": "[data-runpod-setup=\"deepseek-v4-flash\"] [data-runpod-quote]"},
+    {"do": "waitFor", "selector": "[data-runpod-card]", "timeout": 5000},
+    {"do": "click", "selector": "[data-runpod-start]"},
+    {"do": "waitFor", "selector": "[data-runpod-phase=\"ready\"]", "timeout": 90000},
+    {"do": "waitFor", "text": "Turned off after 5 min without use", "timeout": 400000},
+    {"do": "snapshot", "name": "02-quiet"},
+    {"do": "node", "name": "quiet-pod-gone", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "settled", "3"], "timeout": 30000},
+    {"do": "node", "name": "fake-runpod-check", "script": "tests/smoke/runpod-fake.mjs", "args": ["{{appData}}/runpod-requests.json", "43871", "--check"], "timeout": 30000},
+    {"do": "quit"}
+  ]
+}

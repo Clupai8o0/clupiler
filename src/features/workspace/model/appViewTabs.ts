@@ -4,6 +4,7 @@ export const APP_VIEW_LABELS = {
   notes: "Notes",
   automations: "Automations",
   learn: "Learn",
+  runpod: "Runpod",
   play: "Play",
 } as const;
 

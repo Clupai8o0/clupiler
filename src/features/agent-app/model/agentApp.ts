@@ -377,6 +377,10 @@ const FIELDS = new Map<string, readonly string[]>([
   ["learn.status", []],
   ["learn.pack.read", ["pack", "cards"]],
   ["learn.roadmap.save", ["pack", "mode"]],
+  ["runpod.guide", []],
+  ["runpod.status", []],
+  ["runpod.gpus", ["count"]],
+  ["runpod.propose", ["setup", "gpuIndex"]],
   [
     "monos.configure",
     ["id", "name", "job", "asks", "instructions", "expectedSoulHash", "habit"],
@@ -1666,6 +1670,12 @@ export async function handleAgentApp(
       throw new Error("Invalid request ID");
     const { handleLearnAction, appLearnDeps } = await import("../../learning/model/learnAgent");
     return handleLearnAction(action, input, appLearnDeps);
+  }
+  if (action.startsWith("runpod.")) {
+    if (host.clientOnlyReason || await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
+      throw new Error("Runpod is unavailable in a client project.");
+    const { handleRunpodAction, appRunpodDeps } = await import("../../runpod/model/runpodAgent");
+    return handleRunpodAction(action, input, appRunpodDeps);
   }
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {

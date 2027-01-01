@@ -55,7 +55,7 @@ export function ProgressBar({ progress, needsInput = false, onJump, onDismiss }:
   }
 
   return (
-    <section aria-label="Task progress" data-progress-bar className="@container/progress select-none px-3 pb-1.5">
+    <section aria-label="Task progress" data-progress-bar className="@container/progress select-none px-2 pb-1.5">
       <div className="group/bar flex gap-[3px]" onPointerLeave={() => setShown(null)}>
         {view.goals.map((one) => (
           <button

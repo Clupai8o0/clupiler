@@ -220,7 +220,7 @@ impl Job {
 
 /// A path as an ssh `-o` value: quoted, because ssh splits on spaces
 /// ("Application Support"), and with `%` doubled, because ssh expands tokens.
-fn ssh_config_path(path: &str) -> String {
+pub(crate) fn ssh_config_path(path: &str) -> String {
     format!(
         "\"{}\"",
         path.replace('\\', "\\\\")

@@ -6,6 +6,7 @@ import {
   NOT_JSON,
   readEndpoints,
   removeEndpointEdit,
+  sameEndpoint,
   saveEndpointEdit,
   sendsKeyInTheOpen,
 } from "./opencodeEndpoints";
@@ -161,4 +162,59 @@ it("warns before sending a key over public HTTP, including just outside private 
   ];
   const urls = hosts.map((host) => `http://${host}/v1`);
   expect(urls.filter(sendsKeyInTheOpen)).toEqual(urls);
+});
+
+it("writes model limits into existing entries and keeps their other fields", () => {
+  const fast = { name: "Turbo", options: { temperature: 0.2 } };
+  const old = {
+    npm,
+    name: server.name,
+    options: { baseURL: server.url },
+    models: { fast, large: { name: "large" } },
+  };
+  const files = { json: JSON.stringify({ provider: { lab: old } }) + "\n", jsonc: null };
+  const limited = {
+    ...server,
+    limits: { fast: { context: 131072, output: 32000 } },
+  };
+  const edit = saveEndpointEdit(files, limited);
+  const after = JSON.parse(edit.text);
+  expect(after.provider.lab.models.fast).toEqual({
+    ...fast,
+    limit: { context: 131072, output: 32000 },
+  });
+  expect(after.provider.lab.models.large).toEqual({ name: "large" });
+  expect(readEndpoints({ json: edit.text, jsonc: null })).toEqual([limited]);
+
+  const plain = saveEndpointEdit({ json: edit.text, jsonc: null }, server);
+  expect(JSON.parse(plain.text).provider.lab.models.fast).toEqual({
+    ...fast,
+    limit: { context: 131072, output: 32000 },
+  });
+});
+
+it("compares limits in an endpoint but treats no limits and an empty map alike", () => {
+  const limited = { ...server, limits: { fast: { context: 1000, output: 250 } } };
+  expect(sameEndpoint(limited, { ...server, limits: { fast: { context: 1000, output: 250 } } })).toBe(true);
+  expect(sameEndpoint(limited, { ...server, limits: { fast: { context: 1001, output: 250 } } })).toBe(false);
+  expect(sameEndpoint(limited, server)).toBe(false);
+  expect(sameEndpoint(server, { ...server, limits: {} })).toBe(true);
+  expect(readEndpoints({ json: null, jsonc: null })).toEqual([]);
+});
+
+it("reads limits from both settings files and ignores incomplete ones", () => {
+  const json = JSON.stringify({
+    provider: {
+      lab: {
+        ...entry,
+        models: {
+          fast: { name: "fast", limit: { context: 8192, output: 2048 } },
+          large: { name: "large", limit: { context: 8192 } },
+        },
+      },
+    },
+  });
+  expect(readEndpoints({ json, jsonc: null })).toEqual([
+    { ...server, limits: { fast: { context: 8192, output: 2048 } } },
+  ]);
 });

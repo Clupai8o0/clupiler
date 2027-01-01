@@ -1,0 +1,328 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { RUNPOD_GUIDE } from "./runpodGuide";
+import { handleRunpodAction, type RunpodAgentDeps } from "./runpodAgent";
+import type {
+  RunpodGpuOffer,
+  RunpodQuote,
+  RunpodSetup,
+  RunpodSnapshot,
+} from "./runpodApi";
+
+const setupInput = {
+  name: "DeepSeek",
+  model: "owner/model",
+  contextTokens: 131072,
+  gpus: [{ id: "NVIDIA H200", count: 2 }],
+  volumeGb: 250,
+  maxMinutes: 180,
+  quietMinutes: 30,
+  limitUsd: 5,
+};
+
+const quote: RunpodQuote = {
+  id: "quote-1",
+  madeAt: 100,
+  expiresAt: 700,
+  setup: {
+    ...setupInput,
+    id: "",
+    revision: "",
+    args: [],
+    gpus: [{ id: "NVIDIA H200", count: 2 }],
+  },
+  gpuIndex: 0,
+  gpuName: "NVIDIA H200",
+  gpuMemoryGb: 141,
+  stock: "medium",
+  dataCenter: "US",
+  modelBytes: 1,
+  volumeId: null,
+  needsDownload: true,
+  gpuHour: 4,
+  diskHour: 0.1,
+  downloadHour: 0.2,
+  storageMonth: 10,
+  readyMinutes: [5, 10],
+  estimateUsd: 12,
+  limitUsd: 5,
+  limitMinutes: 60,
+  warnings: [],
+};
+
+const offer: RunpodGpuOffer = {
+  id: "NVIDIA H200",
+  name: "NVIDIA H200",
+  memoryGb: 141,
+  maxCount: 8,
+  priceHour: 2,
+  stock: "medium",
+  dataCenters: [{ id: "US", stock: "medium" }],
+};
+
+const snapshot: RunpodSnapshot = {
+  hasKey: true,
+  balanceUsd: 50,
+  quote: null,
+  run: {
+    id: "run-1",
+    quote,
+    phase: "ready",
+    since: 100,
+    startedAt: 90,
+    readyAt: 110,
+    endedAt: null,
+    endBy: 300,
+    limitUsd: 5,
+    lastActive: 120,
+    pods: [
+      {
+        name: "pod-name",
+        id: "pod-secret-id",
+        kind: "gpu",
+        askedAt: 80,
+        endedAt: null,
+        rate: 2,
+        stopAt: 130,
+      },
+    ],
+    queuedId: null,
+    progress: 1,
+    stopReason: null,
+    note: "Ready to use",
+    log: null,
+    live: {
+      at: 125,
+      running: 1,
+      waiting: 0,
+      tokensPerSecond: 42,
+      gpuUse: [70, 60],
+      gpuMemory: [80, 50],
+      cacheUse: 0.4,
+      linked: true,
+    },
+    spentUsd: 1.25,
+    offAt: 200,
+  },
+  past: [],
+  setups: [],
+  volumes: [],
+  unknown: [],
+  selfStopProven: true,
+  problem: null,
+  localUrl: "http://127.0.0.1:8000/v1",
+  now: 120,
+};
+
+function deps(overrides: Partial<RunpodAgentDeps> = {}): RunpodAgentDeps {
+  return {
+    state: vi.fn(async () => snapshot),
+    gpus: vi.fn(async () => [offer]),
+    quote: vi.fn(async () => quote),
+    ...overrides,
+  };
+}
+
+describe("runpod agent actions", () => {
+  it("returns the guide text", async () => {
+    expect(await handleRunpodAction("runpod.guide", {}, deps())).toEqual({
+      text: RUNPOD_GUIDE,
+    });
+  });
+
+  it("summarizes status without the key, local address or pod ids", async () => {
+    const secret = { ...snapshot, key: "runpod-secret-key" } as RunpodSnapshot;
+    const result = await handleRunpodAction(
+      "runpod.status",
+      {},
+      deps({ state: vi.fn(async () => secret) }),
+    );
+    expect(result).toEqual({
+      phase: "ready",
+      note: "Ready to use",
+      spent: 1.25,
+      limit: 5,
+      offAt: 200,
+      gpu: "NVIDIA H200",
+      model: "owner/model",
+      live: {
+        at: 125,
+        running: 1,
+        waiting: 0,
+        tokensPerSecond: 42,
+        gpuUse: [70, 60],
+        gpuMemory: [80, 50],
+        cacheUse: 0.4,
+        linked: true,
+      },
+    });
+    const text = JSON.stringify(result);
+    expect(text).not.toContain("runpod-secret-key");
+    expect(text).not.toContain("127.0.0.1");
+    expect(text).not.toContain("pod-secret-id");
+    expect(text).not.toContain("pod-name");
+  });
+
+  it("reports status before a run from the problem and quote", async () => {
+    expect(
+      await handleRunpodAction(
+        "runpod.status",
+        {},
+        deps({
+          state: vi.fn(async () => ({
+            ...snapshot,
+            run: null,
+            quote,
+            problem: "No key saved",
+          })),
+        }),
+      ),
+    ).toMatchObject({
+      phase: null,
+      note: "No key saved",
+      spent: 0,
+      limit: 5,
+      gpu: "NVIDIA H200",
+      model: "owner/model",
+      live: null,
+    });
+  });
+
+  it("asks for live GPU offers with an optional count", async () => {
+    const one = deps();
+    expect(await handleRunpodAction("runpod.gpus", {}, one)).toEqual([offer]);
+    expect(one.gpus).toHaveBeenCalledWith(1);
+    const two = deps();
+    expect(await handleRunpodAction("runpod.gpus", { count: 2 }, two)).toEqual([offer]);
+    expect(two.gpus).toHaveBeenCalledWith(2);
+    await expect(
+      handleRunpodAction("runpod.gpus", { count: 0 }, deps()),
+    ).rejects.toThrow(/count/);
+    await expect(
+      handleRunpodAction("runpod.gpus", { extra: true }, deps()),
+    ).rejects.toThrow(/Unknown/);
+  });
+
+  it("proposes a setup with empty id and revision and returns the cost card", async () => {
+    const d = deps();
+    const result = await handleRunpodAction(
+      "runpod.propose",
+      { setup: setupInput, gpuIndex: 0 },
+      d,
+    );
+    expect(d.quote).toHaveBeenCalledWith(
+      {
+        ...setupInput,
+        id: "",
+        revision: "",
+        args: [],
+      },
+      0,
+    );
+    expect(result).toEqual({
+      card: quote,
+      next: "The cost card is on the Runpod page. Only the user can click Start.",
+    });
+  });
+
+  it("keeps proposed args and passes a chosen GPU index", async () => {
+    const d = deps();
+    await handleRunpodAction(
+      "runpod.propose",
+      {
+        setup: {
+          ...setupInput,
+          args: ["--max-model-len=131072"],
+          gpus: [{ id: "NVIDIA H200", count: 2, args: ["--tensor-parallel-size=2"] }],
+        },
+        gpuIndex: 0,
+      },
+      d,
+    );
+    expect(d.quote).toHaveBeenCalledWith(
+      {
+        ...setupInput,
+        args: ["--max-model-len=131072"],
+        gpus: [{ id: "NVIDIA H200", count: 2, args: ["--tensor-parallel-size=2"] }],
+        id: "",
+        revision: "",
+      },
+      0,
+    );
+  });
+
+  it("refuses unknown fields at every level and never passes them through", async () => {
+    const d = deps();
+    await expect(
+      handleRunpodAction("runpod.propose", { setup: setupInput, image: "evil" }, d),
+    ).rejects.toThrow(/Unknown runpod\.propose field: image/);
+    await expect(
+      handleRunpodAction(
+        "runpod.propose",
+        { setup: { ...setupInput, id: "mine", revision: "abc", ports: [22] } },
+        d,
+      ),
+    ).rejects.toThrow(/Unknown setup field/);
+    await expect(
+      handleRunpodAction(
+        "runpod.propose",
+        { setup: { ...setupInput, gpus: [{ id: "NVIDIA H200", count: 1, ports: [22] }] } },
+        d,
+      ),
+    ).rejects.toThrow(/Unknown setup\.gpus\[0\] field: ports/);
+    await expect(
+      handleRunpodAction("runpod.propose", { setup: { ...setupInput, gpuIndex: 1 } }, d),
+    ).rejects.toThrow(/Unknown setup field: gpuIndex/);
+    expect(d.quote).not.toHaveBeenCalled();
+  });
+
+  it("validates proposal fields and the GPU index", async () => {
+    const d = deps();
+    await expect(
+      handleRunpodAction(
+        "runpod.propose",
+        { setup: { ...setupInput, contextTokens: 0 } },
+        d,
+      ),
+    ).rejects.toThrow(/contextTokens/);
+    await expect(
+      handleRunpodAction(
+        "runpod.propose",
+        { setup: { ...setupInput, name: " " } },
+        d,
+      ),
+    ).rejects.toThrow(/name/);
+    await expect(
+      handleRunpodAction(
+        "runpod.propose",
+        { setup: { ...setupInput, gpus: [] } },
+        d,
+      ),
+    ).rejects.toThrow(/gpus/);
+    await expect(
+      handleRunpodAction(
+        "runpod.propose",
+        { setup: setupInput, gpuIndex: 1 },
+        d,
+      ),
+    ).rejects.toThrow(/gpuIndex/);
+    expect(d.quote).not.toHaveBeenCalled();
+  });
+
+  it("uses no window-only action calls", () => {
+    const source = readFileSync(new URL("./runpodAgent.ts", import.meta.url), "utf8");
+    for (const name of [
+      "runpodStart",
+      "runpodQueue",
+      "runpodRetryGpu",
+      "runpodStop",
+      "runpodExtend",
+      "runpodDeleteVolume",
+      "runpodSaveKey",
+      "runpodForgetKey",
+      "runpodEndpoint",
+    ]) {
+      expect(source, `runpodAgent.ts mentions ${name}`).not.toContain(name);
+    }
+  });
+});

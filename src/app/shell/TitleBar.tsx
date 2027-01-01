@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Code,
+  CloudServer,
   DashboardSquare,
   Gamepad,
   GraduationCap,
@@ -81,6 +82,7 @@ const APP_VIEW_ICONS = {
   notes: StickyNote,
   automations: Zap,
   learn: GraduationCap,
+  runpod: CloudServer,
   play: Gamepad,
 };
 

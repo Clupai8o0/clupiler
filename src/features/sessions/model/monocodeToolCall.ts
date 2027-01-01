@@ -28,6 +28,10 @@ const ACTION_LABELS: Record<string, string> = {
   "artifacts.list": "List artifacts",
   "artifacts.read": "Read an artifact",
   "artifacts.write": "Write an artifact",
+  "runpod.guide": "Read the Runpod guide",
+  "runpod.status": "Check Runpod status",
+  "runpod.gpus": "Check GPU prices",
+  "runpod.propose": "Propose a GPU setup",
 };
 
 /** Conservatively parse one shell invocation; compound commands use the shell row. */

@@ -27,6 +27,12 @@ import { saveProviderAccount, selectProviderAccount } from "../../providers/mode
 import { SMOKE_ACCOUNTS_KEY, setAutoAccount, setClientSeatConfig } from "../../providers/model/autoAccount";
 import { handleAgentApp, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
 
+const runpodAgent = vi.hoisted(() => ({
+  handleRunpodAction: vi.fn(async () => ({ text: "guide" })),
+  appRunpodDeps: { test: true },
+}));
+vi.mock("../../runpod/model/runpodAgent", () => runpodAgent);
+
 const availableHarnesses = vi.hoisted(() => new Set(["codex"]));
 vi.mock("../../../integrations/harness/core/availability", () => ({
   isHarnessAvailable: (id: string) => availableHarnesses.has(id),
@@ -147,7 +153,15 @@ function fixture() {
 }
 
 describe("agent app commands", () => {
-  it.each(["learn.status", "learn.pack.read", "learn.roadmap.save"])(
+  it.each([
+    "learn.status",
+    "learn.pack.read",
+    "learn.roadmap.save",
+    "runpod.guide",
+    "runpod.status",
+    "runpod.gpus",
+    "runpod.propose",
+  ])(
     "keeps %s out of client projects and linked checkouts",
     async (action) => {
       const { source, host } = fixture();
@@ -161,6 +175,25 @@ describe("agent app commands", () => {
       await expect(handleAgentApp(source, "id", action, {}, host)).rejects.toThrow(/client project/);
     },
   );
+
+  it("dispatches Runpod actions outside client projects and refuses unknown fields", async () => {
+    const { source, host } = fixture();
+    runpodAgent.handleRunpodAction.mockClear();
+    expect(await handleAgentApp(source, "ok", "runpod.guide", {}, host)).toEqual({
+      text: "guide",
+    });
+    expect(runpodAgent.handleRunpodAction).toHaveBeenCalledWith(
+      "runpod.guide",
+      {},
+      runpodAgent.appRunpodDeps,
+    );
+    await expect(
+      handleAgentApp(source, "bad", "runpod.gpus", { count: 1, extra: true }, host),
+    ).rejects.toThrow("Unknown runpod.gpus fields: extra");
+    await expect(
+      handleAgentApp(source, "client", "runpod.guide", {}, { ...host, clientOnlyReason: "Client work only" }),
+    ).rejects.toThrow("Runpod is unavailable in a client project.");
+  });
 
   it("offers Learn to ordinary sessions and Monos, without project overrides or invalid write IDs", async () => {
     const { source, host } = fixture();

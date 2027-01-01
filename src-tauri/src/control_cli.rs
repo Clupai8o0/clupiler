@@ -82,11 +82,15 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 51] = [
+const APP_ACTIONS: [&str; 55] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
     "learn.roadmap.save",
+    "runpod.guide",
+    "runpod.status",
+    "runpod.gpus",
+    "runpod.propose",
     "monos.list",
     "monos.configure",
     "monos.all",
@@ -161,6 +165,11 @@ Actions:
                   Add or update units, steps, cards and links by id. Use create for new packs only.
                   Schedule steps with pack.days [{"date":"YYYY-MM-DD","steps":["step-id"]}]. Each date replaces that day's list.
                   Leave out notes, tutor prompts, exercise files and commands.
+  runpod.guide   {}  How Runpod works and what the user has to click. Runpod is off in client projects.
+  runpod.status  {}  Current phase, note, spent, limit, off time, GPU, model and live numbers. No key, local address or pod ids.
+  runpod.gpus    {"count":1}  Live GPU prices and stock.
+  runpod.propose {"setup":{"name":"DeepSeek","model":"owner/model","contextTokens":131072,"gpus":[{"id":"NVIDIA H200","count":2}],"volumeGb":250,"maxMinutes":180,"quietMinutes":30,"limitUsd":5},"gpuIndex":0}
+                  Check a setup and put a cost card on the Runpod page. Only the user can click Start.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.
                   Returns enabled:false and an empty list when Monos are off.
@@ -842,6 +851,10 @@ mod tests {
             "learn.status",
             "learn.pack.read",
             "learn.roadmap.save",
+            "runpod.guide",
+            "runpod.status",
+            "runpod.gpus",
+            "runpod.propose",
             "monos.all",
             "chats.recent",
             "chats.read",
