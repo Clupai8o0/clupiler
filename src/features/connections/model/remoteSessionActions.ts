@@ -9,7 +9,11 @@ import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptan
 export type RemoteActions = {
   buildPlan: (blockId: string, target?: PlanBuildTarget) => void;
   submit: (text: string, attachments: Attachment[], options?: ComposerTurnOptions) => SubmissionAcceptance | void;
-  saveDraft: (text: string, attachments: Attachment[]) => SubmissionAcceptance | void;
+  saveDraft: (
+    text: string,
+    attachments: Attachment[],
+    appRequestId?: string,
+  ) => SubmissionAcceptance | void;
   stop: () => void | Promise<void>;
   compact: () => boolean;
   approve: (requestId: number, decision: ApprovalDecision) => void;

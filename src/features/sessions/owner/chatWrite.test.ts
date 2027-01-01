@@ -95,6 +95,7 @@ describe("elsewhereActions", () => {
     await watch(action);
     const actions = elsewhereActions("c1")!;
     await expect(actions.saveDraft("draft", [])).resolves.toBe(true);
+    await expect(actions.saveDraft("draft", [], "r2")).resolves.toBe(true);
     await actions.stop();
     expect(actions.compact()).toBe(true);
     actions.approve(4, "deny");
@@ -102,6 +103,7 @@ describe("elsewhereActions", () => {
     await Promise.resolve();
     expect(action.mock.calls.map(([, sent]) => sent)).toEqual([
       { name: "onSaveDraft", args: ["draft", []] },
+      { name: "onSaveDraft", args: ["draft", [], "r2"] },
       { name: "onStop", args: [] },
       { name: "onCompactContext", args: [] },
       { name: "onApproval", args: [4, "deny"] },

@@ -45,7 +45,11 @@ function ownerActions(chatId: string): RemoteActions {
     buildPlan: (blockId, target) => void quietly(ask("onBuildPlan", [blockId, target])),
     submit: (text, attachments, options) =>
       holdsCallback(options) ? false : taken(ask("onSend", [text, attachments, options])),
-    saveDraft: (text, attachments) => taken(ask("onSaveDraft", [text, attachments])),
+    // An app request's id goes along, so its repeat is known as saved.
+    saveDraft: (text, attachments, appRequestId) =>
+      taken(
+        ask("onSaveDraft", appRequestId ? [text, attachments, appRequestId] : [text, attachments]),
+      ),
     stop: () => quietly(ask("onStop", [])),
     compact: () => {
       void quietly(ask("onCompactContext", []));
