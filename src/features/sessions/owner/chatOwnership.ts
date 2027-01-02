@@ -69,6 +69,13 @@ const movedHere = new Set<string>();
 const movedUnread = new Set<string>();
 /** Claims on their way, by chat, and the chats whose owner let go meanwhile. */
 const claimsOut = new Map<string, number>();
+/**
+ * Set until the app core's events reach this window. What the core sends
+ * before then is lost, and the owner sends its first copy of a chat as soon
+ * as the claim is read: so a claim waits for this, but not for ever.
+ */
+export const CHAT_LISTEN_WAIT_MS = 2000;
+let hearing: Promise<void> | null = null;
 const letGo = new Set<string>();
 const heldListeners = new Set<() => void>();
 /** The chats the last sync asked for. A claim answered after its chat was
@@ -114,6 +121,7 @@ function installListeners(b: ChatOwnerBackend): void {
     "chat_owner_request",
   ];
   const gen = listenerGeneration;
+  const heard: Promise<void>[] = [];
   for (const event of events) {
     const handler = (payload: unknown) => {
       if (backend !== b) return;
@@ -121,7 +129,7 @@ function installListeners(b: ChatOwnerBackend): void {
     };
     try {
       const pending = b.listen(event, handler);
-      Promise.resolve(pending).then(
+      heard.push(Promise.resolve(pending).then(
         (unlisten) => {
           if (typeof unlisten !== "function") return;
           if (gen === listenerGeneration && backend === b) {
@@ -137,11 +145,33 @@ function installListeners(b: ChatOwnerBackend): void {
         (error) => {
           console.warn("Failed to listen for chat owner event", event, error);
         },
-      );
+      ));
     } catch (error) {
       console.warn("Failed to listen for chat owner event", event, error);
     }
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ready: Promise<void> = Promise.race([
+    Promise.allSettled(heard),
+    new Promise<void>((done) => {
+      timer = setTimeout(done, CHAT_LISTEN_WAIT_MS);
+    }),
+  ]).then(() => {
+    clearTimeout(timer);
+    if (hearing === ready) hearing = null;
+  });
+  hearing = ready;
+}
+
+/** Asks the app core who runs these chats, once its answer's follow-ups
+ * (the owner's copy, word that the owner let go) can be heard here. */
+async function askClaim(
+  b: ChatOwnerBackend,
+  ids: string[],
+  fresh = false,
+): Promise<ChatOwnerClaim[]> {
+  if (hearing) await hearing;
+  return fresh ? b.claim(ids, true) : b.claim(ids);
 }
 
 function viewedSetChanged(before: Set<string>): boolean {
@@ -277,7 +307,7 @@ function claimInBackground(ids: string[]): void {
     try {
       let claims: ChatOwnerClaim[];
       try {
-        claims = await b.claim(ids);
+        claims = await askClaim(b, ids);
       } catch {
         if (myEpoch !== epoch || backend !== b) return;
         for (const id of ids) known.add(id);
@@ -538,6 +568,7 @@ export function setChatOwnerBackend(next: ChatOwnerBackend | null): void {
   backend = next;
   listenerGeneration += 1;
   unlistenAll();
+  hearing = null;
   if (next) installListeners(next);
 }
 
@@ -578,7 +609,7 @@ export async function claimChats(ids: string[], fresh = false): Promise<Set<stri
   let claims: ChatOwnerClaim[];
   claimSent(ids);
   try {
-    claims = fresh ? await b.claim(ids, true) : await b.claim(ids);
+    claims = await askClaim(b, ids, fresh);
   } catch {
     if (myEpoch !== epoch) return new Set<string>();
     const before = new Set(viewed.keys());
@@ -776,6 +807,7 @@ export function resetChatOwnership(): void {
   epoch += 1;
   listenerGeneration += 1;
   unlistenAll();
+  hearing = null;
   backend = null;
   host = null;
   for (const timer of publishTimers.values()) clearTimeout(timer);

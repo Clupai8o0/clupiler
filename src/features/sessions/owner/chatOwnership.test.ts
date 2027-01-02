@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_CLAIM_RETRY_MS,
   CHAT_CLAIM_SLOW_RETRY_MS,
+  CHAT_LISTEN_WAIT_MS,
   CHAT_PUBLISH_DELAY_MS,
   adoptsChat,
   chatOwnershipVersion,
@@ -322,6 +323,7 @@ describe("keeping the claims in step with the open chats", () => {
   it("lets go at once of a chat closed while its claim was on its way", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);
+    await settle();
     let answer: (claims: ChatOwnerClaim[]) => void = () => undefined;
     core.backend.claim.mockImplementationOnce(
       () => new Promise<ChatOwnerClaim[]>((resolve) => (answer = resolve)),
@@ -364,6 +366,7 @@ describe("a chat another window runs", () => {
   it("keeps the owner's copy when it comes before the answer to the claim", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);
+    await settle();
     const answer = heldClaim(core);
     const claimed = claimChats(["b"]);
     core.emit("chat_owner_view", { chatId: "b", state: { id: "b", n: 1 } });
@@ -376,6 +379,7 @@ describe("a chat another window runs", () => {
   it("keeps an early copy for a chat opened in a tab, and prefers it to the older one in the answer", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);
+    await settle();
     const answer = heldClaim(core);
     syncOpenChats(["b"]);
     core.emit("chat_owner_view", { chatId: "b", state: { id: "b", n: 2 } });
@@ -388,6 +392,7 @@ describe("a chat another window runs", () => {
   it("drops an early copy of a chat that turns out to be this window's, or was never asked for", async () => {
     const core = fakeBackend();
     setChatOwnerBackend(core.backend);
+    await settle();
     const answer = heldClaim(core);
     const claimed = claimChats(["a"]);
     core.emit("chat_owner_view", { chatId: "a", state: { id: "a" } });
@@ -401,6 +406,51 @@ describe("a chat another window runs", () => {
     await claimChats(["a", "z"]);
     expect(viewedChatState("a")).toBeUndefined();
     expect(viewedChatState("z")).toBeUndefined();
+  });
+
+  function slowListen(core: ReturnType<typeof fakeBackend>) {
+    let hear!: () => void;
+    const ready = new Promise<void>((resolve) => { hear = resolve; });
+    const listen = core.backend.listen.getMockImplementation()!;
+    core.backend.listen.mockImplementation(async (event, handler) => {
+      await ready;
+      return listen(event, handler);
+    });
+    return () => hear();
+  }
+
+  it("asks for its chats only once it hears the app core, so the owner's first copy is not missed", async () => {
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    core.owners.set("c", "window-2");
+    const hear = slowListen(core);
+    setChatOwnerBackend(core.backend);
+    const claimed = claimChats(["b"], true);
+    syncOpenChats(["b", "c"]);
+    await settle();
+    expect(core.backend.claim).not.toHaveBeenCalled();
+    hear();
+    expect(await claimed).toEqual(new Set(["b"]));
+    await settle();
+    expect(core.backend.claim).toHaveBeenCalledWith(["b"], true);
+    expect(core.backend.claim).toHaveBeenCalledWith(["c"]);
+    core.emit("chat_owner_view", { chatId: "b", state: { id: "b" } });
+    core.emit("chat_owner_view", { chatId: "c", state: { id: "c" } });
+    expect(viewedChatState("b")).toEqual({ id: "b" });
+    expect(viewedChatState("c")).toEqual({ id: "c" });
+  });
+
+  it("still asks for its chats when hearing the app core takes too long", async () => {
+    vi.useFakeTimers();
+    const core = fakeBackend();
+    core.owners.set("b", "window-2");
+    slowListen(core);
+    setChatOwnerBackend(core.backend);
+    const claimed = claimChats(["b"], true);
+    await vi.advanceTimersByTimeAsync(CHAT_LISTEN_WAIT_MS - 1);
+    expect(core.backend.claim).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await claimed).toEqual(new Set(["b"]));
   });
 
   it("takes each state the owner sends and tells whoever shows the chat", async () => {
