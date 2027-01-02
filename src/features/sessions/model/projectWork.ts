@@ -3,6 +3,7 @@ import { pathKey } from "../../../shared/lib/paths";
 import { sameProjectPath } from "../../projects/model/recents";
 import { formatLiveElapsed, type LiveAgent } from "./liveAgents";
 import { sessionActiveWorking } from "./modelRuns";
+import { setRowStatuses } from "./rowStatus";
 import type { Session } from "./session";
 
 export type ProjectWork = {
@@ -131,6 +132,13 @@ export function publishProjectWork(
   }
   agents = next;
   hiddenPaths = nextHidden;
+  setRowStatuses(
+    new Map(
+      next.flatMap((chat) =>
+        chat.done ? [] : [[chat.id, chat.activity] as const],
+      ),
+    ),
+  );
   for (const key of snapshots.keys()) refreshProject(key);
   for (const listener of [...listeners]) listener();
 }
