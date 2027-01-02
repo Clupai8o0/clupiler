@@ -15,7 +15,12 @@ export type StartGate = {
 type Waiting = { key: string; answered: boolean; begin(): void; cancel(): void };
 type Hold = { key: string; timer: ReturnType<typeof setTimeout> };
 
-export function createStartGate(limit = START_GATE_LIMIT): StartGate {
+export type StartGateOptions = {
+  /** Asked each time a place frees: a waiting start it picks goes first. */
+  first?: (key: string) => boolean;
+};
+
+export function createStartGate(limit = START_GATE_LIMIT, options: StartGateOptions = {}): StartGate {
   let queue: Waiting[] = [];
   // Starts that have a place and have not finished yet, oldest first.
   const starting: Waiting[] = [];
@@ -31,7 +36,9 @@ export function createStartGate(limit = START_GATE_LIMIT): StartGate {
     draining = true;
     while (active < limit && queue.length > 0) {
       active += 1;
-      const next = queue.shift()!;
+      const first = options.first;
+      const at = first ? queue.findIndex((item) => first(item.key)) : -1;
+      const next = queue.splice(Math.max(at, 0), 1)[0];
       starting.push(next);
       next.begin();
     }

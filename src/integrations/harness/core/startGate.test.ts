@@ -170,6 +170,25 @@ describe("the start gate", () => {
     expect(gate.active()).toBe(1);
   });
 
+  it("starts the waiting chat the app points at first, asked again each time a place frees", async () => {
+    let shown = "c";
+    const gate = createStartGate(1, { first: (key) => key === shown });
+    const starts = { a: held(), b: held(), c: held(), d: held() };
+    for (const [key, each] of Object.entries(starts)) void gate.run(key, each.start);
+    await settle();
+    starts.a.finish();
+    gate.ready("a");
+    await settle();
+    expect(starts.c.began).toHaveBeenCalledTimes(1);
+    expect(gate.waiting()).toEqual(["b", "d"]);
+    shown = "d";
+    starts.c.finish();
+    gate.ready("c");
+    await settle();
+    expect(starts.d.began).toHaveBeenCalledTimes(1);
+    expect(starts.b.began).not.toHaveBeenCalled();
+  });
+
   it("starts nothing by itself once everything is done", async () => {
     const gate = createStartGate(2);
     const only = held();
