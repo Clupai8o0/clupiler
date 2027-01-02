@@ -495,6 +495,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
           label: "Quick composer",
           keywords: "spotlight global shortcut hotkey floating prompt anywhere",
         },
+        {
+          id: "keep-awake",
+          section: "general" as const,
+          label: "Keep the Mac awake while agents work",
+          keywords: "sleep idle power saving prevent display",
+        },
       ]
     : []),
   {
@@ -772,6 +778,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "providers",
     label: "Show remaining usage",
     keywords: "usage limit meter bar left used quota percent",
+  },
+  {
+    id: "resume-at-reset",
+    section: "providers",
+    label: "Continue limited chats at reset",
+    keywords: "usage limit quota resume automatically retry",
   },
   {
     id: "mask-emails",

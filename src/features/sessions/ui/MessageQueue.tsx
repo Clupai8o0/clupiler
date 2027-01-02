@@ -13,6 +13,7 @@ import {
   X,
 } from "../../../shared/ui/icons";
 import { isImeComposition } from "../../../shared/lib/keyboard";
+import { hideKeys } from "../../../shared/lib/pastedKeys";
 import type { MessageQueueStatus, QueuedMessage } from "../model/session";
 import { useHoldReason } from "../runtime/RuntimeNotice";
 import type { HoldReason } from "../runtime/runtimeTypes";
@@ -205,6 +206,16 @@ export function MessageQueue({
                     value={editDraft}
                     rows={1}
                     onChange={(event) => setEditDraft(event.target.value)}
+                    onPaste={(event) => {
+                      // A queued message goes out on its own, so a pasted
+                      // key is hidden here with no way to put it back.
+                      const safe = hideKeys(event.clipboardData.getData("text/plain"));
+                      if (!safe.hidden) return;
+                      event.preventDefault();
+                      const box = event.currentTarget;
+                      box.setRangeText(safe.text, box.selectionStart, box.selectionEnd, "end");
+                      setEditDraft(box.value);
+                    }}
                     onKeyDown={(event) => {
                       if (isImeComposition(event.nativeEvent)) return;
                       if (event.key === "Escape") {

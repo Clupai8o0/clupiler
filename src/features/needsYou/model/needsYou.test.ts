@@ -147,6 +147,11 @@ describe("needsItems", () => {
     it("is suppressed by resumeAtReset", () => {
       expect(run([sess({ usageLimit: { resumeAtReset: true } })])).toEqual([]);
     });
+    it("keeps the limit alert until the default schedule has a reset time", () => {
+      const automatic = { resumeAtReset: true, armedByDefault: true };
+      expect(run([sess({ usageLimit: automatic })])).toEqual([item("s1|limit", "limit")]);
+      expect(run([sess({ usageLimit: { ...automatic, resetsAt: 2000 } })])).toEqual([]);
+    });
     it("clears once now >= usageLimit.resetsAt", () => {
       const s = sess({ usageLimit: { resetsAt: 1000 } });
       expect(run([s], {}, { now: 999 })).toHaveLength(1);

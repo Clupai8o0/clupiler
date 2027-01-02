@@ -20,7 +20,10 @@
     "needs-you",
     "limit-resume-b",
     "merge-back",
-    "added-agents-b"
+    "added-agents-b",
+    "paste-key",
+    "habit-precheck",
+    "keep-awake"
   ],
   "skip": {
     "phone-hub-android": "needs an Android emulator",

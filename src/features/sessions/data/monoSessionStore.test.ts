@@ -8,6 +8,7 @@ import {
   persistFingerprint,
 } from "./sessionStore";
 import { newSession, type Session } from "../model/session";
+import { cacheLeft } from "../model/promptCache";
 import {
   monoSessionCompletionMessage,
   monoSessionCompletionResult,
@@ -366,6 +367,35 @@ describe("Mono database pagination and writes", () => {
       "mono_session_upsert",
       expect.objectContaining({ fromBlockId: null, appendOnly: true }),
     );
+  });
+
+  it("reads a retried prompt's cache outside the current page without adding it to the transcript", async () => {
+    const stored = { ...record(), worktreeMeta: { lastTurnBlockId: "retry" } };
+    call.mockResolvedValueOnce(stored).mockResolvedValueOnce({
+      blocks: [{
+        id: "retry", role: "user", text: "Again", startedAt: 1_000,
+        durationMs: 5_000, turnMetrics: { cacheReadTokens: 10 },
+      }],
+      before: null,
+      hasNewer: true,
+    });
+    const session = (await peekSession(stored.id))!;
+    expect(call).toHaveBeenLastCalledWith(
+      "mono_session_page",
+      expect.objectContaining({ aroundBlockId: "retry" }),
+    );
+    expect(session.blocks.map((block) => block.id)).toEqual(["u", "a"]);
+    expect(cacheLeft(session, 6_000)).toEqual({ leftMs: 300_000, exact: false });
+  });
+
+  it("does not substitute a different turn when a Mono page cannot be read", async () => {
+    const stored = { ...record(), worktreeMeta: { lastTurnBlockId: "missing" } };
+    Object.assign(stored.blocks[0], {
+      startedAt: 1_000, durationMs: 5_000, turnMetrics: { cacheReadTokens: 10 },
+    });
+    call.mockResolvedValueOnce(stored).mockRejectedValueOnce(new Error("Page gone"));
+    const session = (await peekSession(stored.id))!;
+    expect(cacheLeft(session, 6_000)).toBeNull();
   });
 
   it("uses the Mono command and requests older pages by cursor", async () => {

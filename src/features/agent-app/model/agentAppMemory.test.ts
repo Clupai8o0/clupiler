@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 import { newSession, type RuntimeMode } from "../../sessions/model/session";
+import { approvePrecheck, precheckState } from "../../monos/model/habitPrecheck";
 import {
   MonoFileConflict,
   type AgentFilePath,
@@ -169,6 +170,22 @@ it("lets the Mono add, pause, try and remove its habits", async () => {
   await run("habits.remove", { id });
   expect(habits()).toEqual([]);
   await expect(run("habits.remove", { id })).rejects.toThrow("No habit");
+});
+
+it("refuses checks through habits.add and update and leaves approved checks alone", async () => {
+  const { run, habits } = habitsFixture();
+  const draft = { name: "CI", instructions: "Check CI.", schedule: { kind: "daily" } };
+  await expect(run("habits.add", { ...draft, precheck: "exit 0" })).rejects.toThrow("precheck");
+  await run("habits.add", draft);
+  const habit = habits()[0];
+  habit.precheck = "exit 1";
+  approvePrecheck("mono-1", habit);
+  await expect(run("habits.update", { id: habit.id, precheck: "exit 0" })).rejects.toThrow("precheck");
+  await run("habits.update", { id: habit.id, enabled: false });
+  expect(habits()[0]).toMatchObject({ enabled: false, precheck: "exit 1" });
+  expect(precheckState("mono-1", habits()[0])).toBe("approved");
+  await run("habits.remove", { id: habit.id });
+  expect(precheckState("mono-1", habit)).toBe("unapproved");
 });
 
 it("keeps habits to the Mono's own conversation", async () => {

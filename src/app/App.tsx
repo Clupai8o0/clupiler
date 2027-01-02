@@ -2032,7 +2032,6 @@ function Workspace({
     loadingResumes,
     recoveredLimits,
     armedResumes,
-    usageResetLookups,
   } = useUsageLimitState({ sessions });
 
   useLayoutEffect(() => {
@@ -9214,6 +9213,7 @@ options?.monoBubble;
         ...(options?.appRequestId
           ? { appRequestId: options.appRequestId }
           : {}),
+        resumeFromLimit: options?.resumeFromLimit,
         // The orchestrator writes these turns, not the user; hide them.
         ...(options?.managed || options?.monoSessionCompletion
           ? { internal: true }
@@ -11622,7 +11622,6 @@ options?.monoBubble;
     openingSessionIds,
     recoveredLimits,
     usageResumingRef,
-    usageResetLookups,
   });
 
   const openSessionBeside = useCallback(

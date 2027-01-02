@@ -53,6 +53,10 @@ const known = new Set<string>();
 const claiming = new Set<string>();
 const viewed = new Map<string, string>();
 const viewedStates = new Map<string, unknown>();
+// The app core tells the owner about a new viewer before it answers that
+// viewer's claim, so the owner's copy can get here before this window knows
+// the chat is another window's. It is kept until the claim is answered.
+const earlyViews = new Map<string, unknown>();
 const viewedListeners = new Map<string, Set<() => void>>();
 /** Chats this window has just been given and has not read again yet. They
  * still count as another window's, so nothing here runs them on old state. */
@@ -65,6 +69,13 @@ const movedHere = new Set<string>();
 const movedUnread = new Set<string>();
 /** Claims on their way, by chat, and the chats whose owner let go meanwhile. */
 const claimsOut = new Map<string, number>();
+/**
+ * Set until the app core's events reach this window. What the core sends
+ * before then is lost, and the owner sends its first copy of a chat as soon
+ * as the claim is read: so a claim waits for this, but not for ever.
+ */
+export const CHAT_LISTEN_WAIT_MS = 2000;
+let hearing: Promise<void> | null = null;
 const letGo = new Set<string>();
 const heldListeners = new Set<() => void>();
 /** The chats the last sync asked for. A claim answered after its chat was
@@ -110,6 +121,7 @@ function installListeners(b: ChatOwnerBackend): void {
     "chat_owner_request",
   ];
   const gen = listenerGeneration;
+  const heard: Promise<void>[] = [];
   for (const event of events) {
     const handler = (payload: unknown) => {
       if (backend !== b) return;
@@ -117,7 +129,7 @@ function installListeners(b: ChatOwnerBackend): void {
     };
     try {
       const pending = b.listen(event, handler);
-      Promise.resolve(pending).then(
+      heard.push(Promise.resolve(pending).then(
         (unlisten) => {
           if (typeof unlisten !== "function") return;
           if (gen === listenerGeneration && backend === b) {
@@ -133,11 +145,36 @@ function installListeners(b: ChatOwnerBackend): void {
         (error) => {
           console.warn("Failed to listen for chat owner event", event, error);
         },
-      );
+      ));
     } catch (error) {
       console.warn("Failed to listen for chat owner event", event, error);
     }
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ready: Promise<void> = Promise.race([
+    Promise.allSettled(heard),
+    new Promise<void>((done) => {
+      timer = setTimeout(done, CHAT_LISTEN_WAIT_MS);
+    }),
+  ]).then(() => {
+    clearTimeout(timer);
+    if (hearing === ready) hearing = null;
+  });
+  hearing = ready;
+}
+
+/** Asks the app core who runs these chats, once its answer's follow-ups
+ * (the owner's copy, word that the owner let go) can be heard here. */
+async function askClaim(
+  b: ChatOwnerBackend,
+  ids: string[],
+  fresh = false,
+): Promise<ChatOwnerClaim[]> {
+  if (hearing) {
+    await hearing;
+    if (backend !== b) throw new Error("The app core was replaced before it was asked.");
+  }
+  return fresh ? b.claim(ids, true) : b.claim(ids);
 }
 
 function viewedSetChanged(before: Set<string>): boolean {
@@ -176,8 +213,12 @@ function claimSent(ids: string[]): void {
 function claimAnswered(ids: string[]): void {
   for (const id of ids) {
     const left = (claimsOut.get(id) ?? 1) - 1;
-    if (left > 0) claimsOut.set(id, left);
-    else claimsOut.delete(id);
+    if (left > 0) {
+      claimsOut.set(id, left);
+    } else {
+      claimsOut.delete(id);
+      earlyViews.delete(id);
+    }
     if (!letGo.has(id)) continue;
     if (left <= 0) letGo.delete(id);
     if (known.has(id) && viewed.has(id) && !adopting.has(id)) {
@@ -193,14 +234,19 @@ function applyClaims(claims: ChatOwnerClaim[], before: Set<string>): void {
       mine = true;
       if (claim.moved) movedHere.add(claim.chatId);
       // A chat being taken over stays shown until its fresh copy is in.
+      earlyViews.delete(claim.chatId);
       if (adopting.has(claim.chatId)) continue;
       viewed.delete(claim.chatId);
       viewedStates.delete(claim.chatId);
     } else {
       adopting.delete(claim.chatId);
       viewed.set(claim.chatId, claim.owner);
-      if (claim.state !== undefined) {
-        viewedStates.set(claim.chatId, claim.state);
+      // A copy that came while the claim was out was sent after the claim
+      // was read, so it is the newer of the two. It is kept for as long as
+      // any claim is out: a second answer is no newer than the first.
+      const state = earlyViews.has(claim.chatId) ? earlyViews.get(claim.chatId) : claim.state;
+      if (state !== undefined) {
+        viewedStates.set(claim.chatId, state);
       }
     }
   }
@@ -264,7 +310,7 @@ function claimInBackground(ids: string[]): void {
     try {
       let claims: ChatOwnerClaim[];
       try {
-        claims = await b.claim(ids);
+        claims = await askClaim(b, ids);
       } catch {
         if (myEpoch !== epoch || backend !== b) return;
         for (const id of ids) known.add(id);
@@ -488,6 +534,7 @@ function handleEvent(event: ChatOwnerEvent, payload: unknown): void {
   switch (event) {
     case "chat_owner_view": {
       const { chatId, state } = payload as { chatId: string; state: unknown };
+      if (claimsOut.has(chatId)) earlyViews.set(chatId, state);
       if (!viewed.has(chatId)) return;
       viewedStates.set(chatId, state);
       notifyViewed(chatId);
@@ -495,6 +542,8 @@ function handleEvent(event: ChatOwnerEvent, payload: unknown): void {
     }
     case "chat_owner_changed": {
       const { chatId } = payload as { chatId: string };
+      // What the window that let go sent is not the next owner's copy.
+      earlyViews.delete(chatId);
       if (claimsOut.has(chatId)) letGo.add(chatId);
       if (!known.has(chatId) || !viewed.has(chatId) || adopting.has(chatId)) return;
       void handleOwnerReleased(chatId);
@@ -522,6 +571,7 @@ export function setChatOwnerBackend(next: ChatOwnerBackend | null): void {
   backend = next;
   listenerGeneration += 1;
   unlistenAll();
+  hearing = null;
   if (next) installListeners(next);
 }
 
@@ -562,7 +612,7 @@ export async function claimChats(ids: string[], fresh = false): Promise<Set<stri
   let claims: ChatOwnerClaim[];
   claimSent(ids);
   try {
-    claims = fresh ? await b.claim(ids, true) : await b.claim(ids);
+    claims = await askClaim(b, ids, fresh);
   } catch {
     if (myEpoch !== epoch) return new Set<string>();
     const before = new Set(viewed.keys());
@@ -591,6 +641,7 @@ function forget(ids: string[]): void {
     if (viewed.has(id) || adopting.has(id)) movedUnread.add(id);
     viewed.delete(id);
     viewedStates.delete(id);
+    earlyViews.delete(id);
     adopting.delete(id);
     // What this window keeps of it from here on is as new as its last save.
     movedHere.delete(id);
@@ -604,11 +655,17 @@ function forget(ids: string[]): void {
   notifyOwnershipIfChanged(before);
   const b = backend;
   if (b) {
-    try {
-      void b.release(releases).catch(() => {});
-    } catch {
-      // Releasing is best effort; the app core forgets them anyway.
-    }
+    const release = () => {
+      try {
+        void b.release(releases).catch(() => {});
+      } catch {
+        // Releasing is best effort; the app core forgets them anyway.
+      }
+    };
+    // Behind a claim that still waits to be sent: the app core reads them in
+    // the order they were made.
+    if (hearing) void hearing.then(release);
+    else release();
   }
 }
 
@@ -759,6 +816,7 @@ export function resetChatOwnership(): void {
   epoch += 1;
   listenerGeneration += 1;
   unlistenAll();
+  hearing = null;
   backend = null;
   host = null;
   for (const timer of publishTimers.values()) clearTimeout(timer);
@@ -767,6 +825,7 @@ export function resetChatOwnership(): void {
   claiming.clear();
   viewed.clear();
   viewedStates.clear();
+  earlyViews.clear();
   viewedListeners.clear();
   adopting.clear();
   movedHere.clear();

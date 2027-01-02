@@ -31,6 +31,7 @@ mod external_editor;
 mod file_preview;
 mod fs;
 mod gitlab;
+mod habit_precheck;
 mod harness;
 mod harness_updates;
 mod inbox_media;
@@ -339,7 +340,12 @@ pub fn run() {
         .manage(window_transfer::WindowTransferState::new())
         .manage(chat_owner::ChatOwners::default())
         .manage(smoke)
-        .on_page_load(|webview, _| {
+        .on_page_load(|webview, _payload| {
+            #[cfg(target_os = "macos")]
+            if matches!(_payload.event(), tauri::webview::PageLoadEvent::Started) {
+                // Reloading drops the page's runtimes without unmounting React.
+                power::window_closed(webview.app_handle(), webview.label());
+            }
             #[cfg(target_os = "macos")]
             smoke::keep_drawing_when_covered(webview);
             #[cfg(not(target_os = "macos"))]
@@ -399,6 +405,7 @@ pub fn run() {
             smoke::smoke_rss,
             smoke::smoke_open_window,
             power::power_low_power_mode,
+            power::keep_awake_set,
             ring_places::ring_places_status,
             ring_places::ring_places_set_mode,
             ring_places::ring_places_add_here,
@@ -770,6 +777,7 @@ pub fn run() {
             mono::mono_load,
             mono::mono_read,
             mono::mono_save,
+            habit_precheck::habit_precheck,
             checkpoint::session_checkpoint_ensure,
             checkpoint::session_checkpoint_begin_turn,
             checkpoint::session_checkpoint_finish_turn,
@@ -923,6 +931,8 @@ pub fn run() {
                 .any(|window| window.label() != label);
             control::window_closed(handle, &label);
             chat_owner::window_closed(handle, &label);
+            #[cfg(target_os = "macos")]
+            power::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             mono_chat::window_closed(handle, &label);
             if !other_window {

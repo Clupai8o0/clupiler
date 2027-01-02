@@ -1290,6 +1290,31 @@ it("rechecks blocking chats before sending a commit request to another tab", asy
   });
 }, 30_000);
 
+it("leaves a manual retry if the provider limits the automatic continue turn", async () => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "Check this" }];
+  chat.usageLimit = { resetsAt: Date.now() - 60_000, resumeAtReset: true, armedByDefault: true };
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockRejectedValue(new Error("Usage limit reached. Resets in 60s."));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => {
+        await vi.waitFor(() => expect(harness).toHaveBeenCalledOnce());
+      });
+      expect(harness.mock.calls[0][0].text).toContain(CONTINUE_PROMPT);
+      const current = pane.mock.lastCall![0].sessions.find((s) => s.id === chat.id)!;
+      expect(current.usageLimit).toStrictEqual({ resetsAt: expect.any(Number), resumeAtReset: false });
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
+      if (cmd === "session_checkpoint_begin_turn" || cmd === "harness_kill") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
+  }
+}, 30_000);
+
 it("keeps habit limits on quota resume and handoff but clears relay limits on a typed turn", async () => {
   const habitTurn = { runtimeMode: "supervised", clientOnly: true } as const;
   const limited = (): Session => ({
