@@ -1,7 +1,8 @@
+import type { RunpodSnapshot } from "./runpodApi";
 import { refreshRunpod, runpodView } from "./runpodStore";
 
 const listeners = new Set<() => void>();
-type Dialog = { run: string } | { chat: string } | { starting: string };
+type Dialog = { run: string; replacing: string[] } | { starting: string };
 let showing: Dialog | null = null;
 
 // Live runs first. A failure can still be waiting to be dismissed.
@@ -23,10 +24,6 @@ function show(dialog: Dialog | null) {
   listeners.forEach((listener) => listener());
 }
 
-export function openRunpodDetails(chat: string) {
-  show({ chat });
-}
-
 // The invoke may finish on either side of the event. Only the run made
 // from this click should open, never another chat's run.
 export function showStartedRun(quoteId: string) {
@@ -39,12 +36,29 @@ export function showStartedRun(quoteId: string) {
   }
 }
 
+// A failure moves to history, but its chat can still open the log and ask for a fresh price.
+export function progressRun(snapshot: RunpodSnapshot | null, id: string, replacing: string[]) {
+  return snapshot?.runs.find((run) => run.id === id)
+    ?? snapshot?.past.find((run) => run.id === id && (replacing.includes(id) || run.phase === "failed"));
+}
+
+// Shutdown can finish before the new price arrives. Keep the selected run
+// mounted so a failed price check still has somewhere to show its error.
+export function keepForReplacement(id: string, keep: boolean) {
+  if (showing && "run" in showing && showing.replacing.includes(id) !== keep) {
+    const replacing = keep ? [...showing.replacing, id] : showing.replacing.filter((item) => item !== id);
+    show({ ...showing, replacing });
+  }
+}
+
 export function openRunpodProgress(expectedId?: string) {
-  const run = runpodView().snapshot?.runs.find((item) => expectedId === undefined || item.id === expectedId);
+  const { snapshot } = runpodView();
+  const replacing = showing && "run" in showing ? showing.replacing : [];
+  const run = expectedId === undefined ? snapshot?.runs[0] : progressRun(snapshot, expectedId, replacing);
   if (!run) {
     return;
   }
-  show({ run: run.id });
+  show({ run: run.id, replacing });
 }
 
 export function minimiseRunpodProgress() {

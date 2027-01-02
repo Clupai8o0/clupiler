@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 61] = [
+const APP_ACTIONS: [&str; 65] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -95,6 +95,10 @@ const APP_ACTIONS: [&str; 61] = [
     "runpod.extend",
     "runpod.stop",
     "runpod.bill",
+    "runpod.key",
+    "runpod.budget",
+    "runpod.limit",
+    "runpod.delete",
     "runpod.image",
     "runpod.image.result",
     "monos.list",
@@ -172,20 +176,25 @@ Actions:
                   Schedule steps with pack.days [{"date":"YYYY-MM-DD","steps":["step-id"]}]. Each date replaces that day's list.
                   Leave out notes, tutor prompts, exercise files and commands.
   runpod.guide   {}  How Runpod works and what the user has to click. Runpod is off in client projects.
-  runpod.status  {}  Live runs (ids and models), together (limitUsd, usedUsd, leftUsd), balance, budget,
-                  setups, stored models and this chat's card or request. Omit run only with exactly one run on.
+  runpod.status  {}  Live runs (ids and models), together (limitUsd, usedUsd, leftUsd), hasKey, balance, budget,
+                  setups, recent runs, storage and this chat's card or request. Omit run only with exactly one run on.
                   Pods started outside the app still cost money. Turn them off only where they were started.
   runpod.gpus    {"count":1}  Live GPU prices and stock.
   runpod.propose {"setup":{"name":"DeepSeek","model":"owner/model","contextTokens":131072,"gpus":[{"id":"NVIDIA H200","count":2}],"volumeGb":250,"maxMinutes":180,"quietMinutes":30,"limitUsd":5},"gpuIndex":0}
-                  Check a setup or setupId and show a cost card in this chat and on the Runpod page.
+                  Check a setup or setupId and show a cost card in this chat.
   runpod.start   {"card":"<id>"}  Start from this chat's card, or pass setup or setupId with gpuIndex.
                   Needs a click if the budget does not cover it or it adds a monthly cost.
                   Up to four runs including queued ones. No duplicate model of the same kind.
-                  Starts and raises must fit the together limit. Only the user can change it on the Runpod page.
+                  Starts and raises must fit the together limit. runpod.limit asks the user to change it.
   runpod.extend  {"run":"<id>","addMinutes":60,"limitUsd":6}  Ask for more time or a higher limit.
                   Leave out limitUsd to keep the limit. Needs a click if the budget does not cover it.
   runpod.stop    {"run":"<id>"}  Turn off a GPU Clupiler rented.
   runpod.bill    {"run":"<id>"}  Show Runpod's real bill beside the estimate.
+  runpod.key     {}  Show a card in this chat that takes the user's Runpod key. {"forget":true} asks to remove it.
+                  Never ask for the key in a message and never type it yourself.
+  runpod.budget  {"amountUsd":25}  Ask to let agents spend up to this without a click each time. 0 turns it off now.
+  runpod.limit   {"amountUsd":60}  Limit for all GPUs together. Lower is set now, higher asks the user.
+  runpod.delete  {"storage":"<id>"}  Ask to delete storage from runpod.status. Only the user's click deletes it.
   runpod.image   {"run":"<id>","prompt":"A goldfinch","width":1024,"height":1024,"count":1,"folder":"pictures","name":"bird"}
                   Give the picture run id when several runs are on. Optional seed. Saves PNGs inside this chat's folder.
   runpod.image.result {"job":"<id>","run":"<id>"}  Wait again for a queued or running picture job.
@@ -882,6 +891,10 @@ mod tests {
             "runpod.extend",
             "runpod.stop",
             "runpod.bill",
+            "runpod.key",
+            "runpod.budget",
+            "runpod.limit",
+            "runpod.delete",
             "runpod.image",
             "runpod.image.result",
             "monos.all",
@@ -904,6 +917,10 @@ mod tests {
         for (action, input) in [
             ("runpod.stop", r#"{"run":"abc123"}"#),
             ("runpod.bill", r#"{"run":"abc123"}"#),
+            ("runpod.key", r#"{"forget":true}"#),
+            ("runpod.budget", r#"{"amountUsd":25}"#),
+            ("runpod.limit", r#"{"amountUsd":60}"#),
+            ("runpod.delete", r#"{"storage":"vol1"}"#),
             ("runpod.image", r#"{"prompt":"bird"}"#),
             ("runpod.image.result", r#"{"job":"abc123"}"#),
             ("runpod.start", r#"{"card":"card1"}"#),

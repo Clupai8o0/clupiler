@@ -18,7 +18,7 @@ export const RunpodStripSlot = memo(function RunpodStripSlot({ chat }: { chat: s
   const id = useSyncExternalStore(subscribeRunpod, select, select);
   const hasCard = () => {
     const snapshot = runpodView().snapshot;
-    return !!snapshot?.hasKey && (snapshot.quotes.some((item) => item.chat === chat) ||
+    return !!snapshot && (snapshot.quotes.some((item) => item.chat === chat) ||
       snapshot.asks.some((item) => item.chat === chat));
   };
   const card = useSyncExternalStore(subscribeRunpod, hasCard, hasCard);

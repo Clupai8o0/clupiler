@@ -6,18 +6,18 @@ import { runpodView, subscribeRunpod } from "../model/runpodStore";
 import { isOn, money, offText, timeLeft, turnOffAt, useRunpodClock } from "../model/runpodView";
 import "./runpod.css";
 
-export function RunpodChip({ variant = "footer", onOpen }: {
+export function RunpodChip({ variant = "footer", onOpenChat }: {
   variant?: UsageChipVariant;
-  onOpen: () => void;
+  onOpenChat: (chat: string) => void;
 }) {
   const { snapshot } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
-  const { now, spent } = useRunpodClock(snapshot, true, 15_000);
+  const { now, quote, spent } = useRunpodClock(snapshot, true, 15_000);
 
   const runs = snapshot?.runs ?? [];
   const run = runs[0] ?? null;
   let label = "Runpod cost ready";
   let detail = "";
-  let title = "Review the cost on the Runpod page before starting.";
+  let title = "Open the chat to start it";
   if (runs.length > 1) {
     const rate = runs.reduce((sum, item) => sum + runRate(item), 0);
     const next = runs.reduce((a, b) => turnOffAt(a) <= turnOffAt(b) ? a : b);
@@ -44,14 +44,22 @@ export function RunpodChip({ variant = "footer", onOpen }: {
     if (phase === "ready") {
       title += ` · ${offText(run, now)}`;
     }
-  } else if (!snapshot?.quotes.some((quote) => now < quote.expiresAt)) {
+  } else if (!quote?.chat) {
     return null;
+  }
+
+  function open() {
+    if (isOn(run)) {
+      openRunpodProgress(run.id);
+    } else if (quote?.chat) {
+      onOpenChat(quote.chat);
+    }
   }
 
   return (
     <button type="button" className={`${USAGE_CHIP_CLASSES[variant]} runpod-chip`}
       data-runpod-chip="" title={title} aria-haspopup={isOn(run) ? "dialog" : undefined}
-      onClick={isOn(run) ? () => openRunpodProgress(run.id) : onOpen}>
+      onClick={open}>
       <span>{label}</span>
       {detail && <span> · {detail}</span>}
     </button>

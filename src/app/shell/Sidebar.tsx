@@ -402,7 +402,6 @@ type Props = {
   onOpenPlay?: () => void;
   learnDue?: number;
   learnActive?: boolean;
-  runpodActive?: boolean;
   playActive?: boolean;
   onGoToFile?: () => void;
   searchActive?: boolean;
@@ -523,7 +522,6 @@ function SidebarComponent({
   onOpenPlay,
   learnDue = 0,
   learnActive = false,
-  runpodActive = false,
   playActive = false,
   onGoToFile,
   searchActive = false,
@@ -1088,7 +1086,6 @@ function SidebarComponent({
     notesActive ||
     automationsActive ||
     learnActive ||
-    runpodActive ||
     playActive ||
     settingsOpen;
   // A remembered Mono sits underneath these views; select it only while visible.
@@ -2553,7 +2550,6 @@ function SidebarComponent({
     learningItems.push({
       label: "Runpod",
       icon: CloudServer,
-      active: runpodActive,
       onClick: onOpenRunpod,
     });
   }

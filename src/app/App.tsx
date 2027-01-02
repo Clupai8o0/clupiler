@@ -112,7 +112,6 @@ import {
 } from "../features/sessions/model/usageMeters";
 import { report } from "../platform/errors/report";
 import { isHarnessAvailable } from "../integrations/harness/core/availability";
-import { getHarness } from "../integrations/harness/core/registry";
 import {
   completeOrchestrationProposal,
   completeOrRepairOrchestrationProposal,
@@ -195,9 +194,9 @@ import {
 import type { LearnChatRequest } from "../features/learning/model/types";
 import { RunpodProgressSlot } from "../features/runpod/ui/RunpodProgressSlot";
 import { chooseRunpodSetupAgent } from "../features/runpod/model/setupAgent";
-import { RUNPOD_CHAT_TITLE, setupPrompt, useRunpodSetupChat } from "../features/runpod/model/setupChat";
+import { requestRunpodChat, useRunpodSetupChat } from "../features/runpod/model/setupChat";
+import { RUNPOD_NOTE } from "../features/runpod/model/runpodGuide";
 import { connectRunpodChats } from "../features/runpod/model/runpodNotices";
-import { usePrivateProject } from "../features/projects/hooks/usePrivateProject";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
@@ -622,7 +621,6 @@ import {
   mergeModelSettings,
   nativeModelId,
   preferredModelSettings,
-  preferredModelId,
   defaultSessionChoice,
   resolveModel,
   saveLastModelSettings,
@@ -1016,6 +1014,7 @@ import { engineChatSession, useEngineChatWork, type EngineChatWork } from "../fe
 import { useEngineFinishAlerts } from "../features/connections/model/engineFinishAlerts";
 import { localFolderFor, rememberRailProject, resumeRailProject } from "../features/connections/model/localEngineProjects";
 import { hostChatDraftKey, moveComposerDraft } from "../features/sessions/model/draftCache";
+import { savedDraft } from "../features/sessions/data/chatStateStore";
 import { isLocalEngineEnvironment, onRailFoldersChange, railFolderRevision } from "../features/connections/model/localFolder";
 import {
   buildRemotePlan,
@@ -1194,13 +1193,6 @@ const LearnView = lazySurface(
   },
   { suspense: false },
 );
-const RunpodView = lazySurface(
-  async () => {
-    const module = await import("../features/runpod/ui/RunpodView");
-    return { default: module.RunpodView };
-  },
-  { suspense: false },
-);
 const PlayView = lazySurface(
   async () => {
     const module = await import("../features/games/ui/GamesView");
@@ -1260,6 +1252,24 @@ function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
     if (!b.has(value)) return false;
   }
   return true;
+}
+
+const RUNPOD_SEED = "/runpod ";
+
+// Restored tabs keep unsent text and the stash separately from the session stub.
+function hasRunpodDraft(chat: Session): boolean {
+  if (chat.composerSeed === RUNPOD_SEED) return true;
+  if (!isBlankSession(chat)) return false;
+  const draft = savedDraft(chat.id);
+  return !!draft && [draft.text, draft.stash].some(
+    (text) => text && consumeOperatorCommand(text).runpod,
+  );
+}
+
+// A pane without a sent turn can still hold a draft, attachments or a card.
+function canReplacePane(chat: Session | undefined): boolean {
+  return !!chat && isBlankSession(chat) && !chat.composerSeed &&
+    !chat.noteCard && !chat.inboxCard && !chat.handoffCard && !savedDraft(chat.id);
 }
 
 function userTurnCards(
@@ -1696,7 +1706,6 @@ function Workspace({
   const [notesViewOpen, setNotesViewOpen] = useState(false);
   const [automationsViewOpen, setAutomationsViewOpen] = useState(false);
   const [learnViewOpen, setLearnViewOpen] = useState(false);
-  const [runpodViewOpen, setRunpodViewOpen] = useState(false);
   const [playViewOpen, setPlayViewOpen] = useState(false);
   const [playDockOpen, setPlayDockOpen] = useState(false);
   const togglePlayDock = useCallback(() => setPlayDockOpen(open => !open), []);
@@ -1717,11 +1726,9 @@ function Workspace({
           ? "automations"
           : learnViewOpen
             ? "learn"
-            : runpodViewOpen
-              ? "runpod"
-              : playViewOpen
-                ? "play"
-                : undefined;
+            : playViewOpen
+              ? "play"
+              : undefined;
   const rememberAppView = useCallback((view: AppView) => {
     setOpenAppViews((current) =>
       current.includes(view) ? current : [...current, view],
@@ -1849,7 +1856,6 @@ function Workspace({
     notes: false,
     automations: false,
     learn: false,
-    runpod: false,
     play: false,
   });
   const [updateNotice, setUpdateNotice] = useState(installedUpdate);
@@ -2152,7 +2158,6 @@ function Workspace({
       !notesViewOpen &&
       !automationsViewOpen &&
       !learnViewOpen &&
-      !runpodViewOpen &&
       !playViewOpen &&
       !settingsOpen &&
       !monoViewId,
@@ -2162,7 +2167,6 @@ function Workspace({
           !notesViewOpen &&
           !automationsViewOpen &&
           !learnViewOpen &&
-          !runpodViewOpen &&
           !playViewOpen &&
           !settingsOpen
         ? (monoViewId ?? undefined)
@@ -2173,7 +2177,6 @@ function Workspace({
       !notesViewOpen &&
       !automationsViewOpen &&
       !learnViewOpen &&
-      !runpodViewOpen &&
       !playViewOpen &&
       !settingsOpen
         ? shownMonoSessionId
@@ -2185,8 +2188,6 @@ function Workspace({
   automationsViewOpenRef.current = automationsViewOpen;
   const learnViewOpenRef = useRef(learnViewOpen);
   learnViewOpenRef.current = learnViewOpen;
-  const runpodViewOpenRef = useRef(runpodViewOpen);
-  runpodViewOpenRef.current = runpodViewOpen;
   const playViewOpenRef = useRef(playViewOpen);
   playViewOpenRef.current = playViewOpen;
   const settingsOpenRef = useRef(settingsOpen);
@@ -2292,8 +2293,6 @@ function Workspace({
   // Last good Operator policy, for the synchronous send path. The CLI
   // handler reads the store itself, so a malformed file fails closed there.
   const operatorPolicyRef = useRef<OperatorPolicy | null>(null);
-  const [operatorPolicy, setOperatorPolicy] = useState<OperatorPolicy | null>(null);
-  const runpodClientProject = usePrivateProject(operatorPolicy, projectCwd) ?? false;
   useEffect(() => {
     let live = true;
     // Only the newest read may land: an older one resolving after a save
@@ -2305,7 +2304,6 @@ function Workspace({
         (policy) => {
           if (live && read === latest) {
             operatorPolicyRef.current = policy;
-            setOperatorPolicy(policy);
           }
         },
         (error: unknown) => {
@@ -3237,7 +3235,6 @@ function Workspace({
             !notesViewOpenRef.current &&
             !automationsViewOpenRef.current &&
             !learnViewOpenRef.current &&
-            !runpodViewOpenRef.current &&
             !playViewOpenRef.current &&
             !settingsOpenRef.current
           ) {
@@ -3278,7 +3275,6 @@ function Workspace({
     notesViewOpen,
     automationsViewOpen,
     learnViewOpen,
-    runpodViewOpen,
     playViewOpen,
     settingsOpen,
     flushForegroundHarnessEvents,
@@ -3850,7 +3846,6 @@ function Workspace({
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
     setLearnViewOpen(false);
-    setRunpodViewOpen(false);
     setPlayViewOpen(false);
     const cwd = sidebarCwd;
     const session = newWorkspaceSession(cwd);
@@ -3862,28 +3857,37 @@ function Workspace({
     return session.id;
   }, [appendTab, sessionDefaults?.runtimeMode, sidebarCwd]);
 
-  // Project home's empty states: a new chat in that project with a starter
-  // prompt in the composer, not sent, so the user can edit it first. It runs
-  // in the project folder itself, not a focused worktree, because project
-  // home reads the plan from there.
-  const onNewChatWithPrompt = useCallback(
-    (project: string, prompt: string) => {
+  // Open the draft in its own tab, including when its project is elsewhere.
+  const openChatDraft = useCallback(
+    (session: Session) => {
+      const tab = newTab(session.id);
+      setSessions((prev) => [...prev, session]);
+      appendTab(tab, session.cwd);
+      setActiveTabId(tab.id);
       setSearchViewOpen(false);
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
-      if (monoViewIdRef.current) closeMonoView();
-      const session = { ...newDefaultSession(project), composerSeed: prompt };
-      const tab = newTab(session.id);
-      setSessions((prev) => [...prev, session]);
-      appendTab(tab, project);
-      setActiveTabId(tab.id);
+      setSettingsOpen(false);
+      setFilePickerOpen(false);
+      setSidebarTab("sessions", session.cwd);
+      if (!sameProjectPath(session.cwd, projectCwdRef.current)) {
+        setProjectCwd(session.cwd);
+        setRecents(rememberRailProject(session.cwd));
+      }
+      setProjectTerminalFocused(false);
       setComposerFocused(true);
     },
-    [appendTab, closeMonoView],
+    [appendTab, setActiveTabId, setSidebarTab, setSessions],
+  );
+
+  // Project home reads the plan in the project folder, outside any focused worktree.
+  const onNewChatWithPrompt = useCallback(
+    (project: string, prompt: string) =>
+      openChatDraft({ ...newDefaultSession(project), composerSeed: prompt }),
+    [openChatDraft],
   );
 
   const onSelectRemoteSession = useCallback(
@@ -3893,7 +3897,6 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       const existing = findRemoteSessionTab(
         tabsRef.current,
@@ -3936,7 +3939,6 @@ function Workspace({
         setNotesViewOpen(false);
         setAutomationsViewOpen(false);
         setLearnViewOpen(false);
-        setRunpodViewOpen(false);
         setPlayViewOpen(false);
         const cwd = localFolderFor(
           item.projectPath || active?.cwd || sessionDefaults?.cwd || projectCwd,
@@ -3982,33 +3984,15 @@ function Workspace({
         detail.cwd,
         [...rail.values()].map((project) => project.path),
       );
-      const session = {
+      openChatDraft({
         ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
         title,
         composerSeed: prompt,
-      };
-      const tab = newTab(session.id);
-      setSessions((prev) => [...prev, session]);
-      appendTab(tab, cwd);
-      setActiveTabId(tab.id);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setLearnViewOpen(false);
-      setRunpodViewOpen(false);
-      setPlayViewOpen(false);
-      setSettingsOpen(false);
-      setFilePickerOpen(false);
-      setSidebarTab("sessions", cwd);
-      setProjectCwd(cwd);
-      setRecents(rememberRailProject(cwd));
-      setProjectTerminalFocused(false);
-      setComposerFocused(true);
+      });
     };
     window.addEventListener(LEARN_CHAT_EVENT, openLearnChat);
     return () => window.removeEventListener(LEARN_CHAT_EVENT, openLearnChat);
-  }, [learnFeatureOn, appendTab, projectCwd, recents, sessionDefaults?.runtimeMode, setActiveTabId, setSidebarTab]);
+  }, [learnFeatureOn, openChatDraft, projectCwd, recents, sessionDefaults?.runtimeMode]);
 
   const onAddNoteToChat = useCallback(
     (card: NoteComposerCard) => {
@@ -4018,7 +4002,6 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       const cwd = localFolderFor(
         (card.sourceCwd && looksLikeProject(card.sourceCwd)
@@ -4244,7 +4227,7 @@ function Workspace({
         (session) => session.id === (occupySessionId ?? activeTab.focusedId),
       );
       const occupyPaneId =
-        occupying && isBlankSession(occupying) ? occupying.id : undefined;
+        occupying && canReplacePane(occupying) ? occupying.id : undefined;
       if (occupyPaneId && occupying) {
         lastPersisted.current.delete(occupyPaneId);
         void forgetHarnessSession(occupying.harness, occupyPaneId);
@@ -5708,7 +5691,6 @@ function Workspace({
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
     setLearnViewOpen(false);
-    setRunpodViewOpen(false);
     setPlayViewOpen(false);
     setProjectTerminalFocused(false);
     activateTab(tab.id, sessionId);
@@ -5721,13 +5703,11 @@ function Workspace({
       tabsRef.current[0];
     if (!tab) return false;
 
-    const paneId = isBlankSession(
-      sessionsRef.current.find((entry) => entry.id === tab.focusedId),
-    )
+    const canReplace = (id: string) =>
+      canReplacePane(sessionsRef.current.find((entry) => entry.id === id));
+    const paneId = canReplace(tab.focusedId)
       ? tab.focusedId
-      : leafIds(tab.layout).find((id) =>
-          isBlankSession(sessionsRef.current.find((entry) => entry.id === id)),
-        );
+      : leafIds(tab.layout).find(canReplace);
     if (!paneId || paneId === session.id) return false;
 
     lastPersisted.current.delete(paneId);
@@ -6125,7 +6105,6 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setMonoViewId(session.id);
       if (insetLayoutRef.current) {
@@ -6285,9 +6264,9 @@ function Workspace({
 
   const onSelectHistorySession = useCallback(
     async (sessionId: string) => {
-      workspaceNavigation.cancel();
+      const isCurrent = workspaceNavigation.cancel();
       let session = await ensureOpenSession(sessionId);
-      if (!session || session.inboxAsk) return;
+      if (!isCurrent() || !session || session.inboxAsk) return;
       const mono = monoForSession(session.id);
       if (mono) {
         await onOpenMono(mono.id);
@@ -6297,9 +6276,9 @@ function Workspace({
         session.orchestrationLeadId ??
         orchestrator.forSession(sessionId)?.leadId;
       if (parentId && parentId !== sessionId) {
-        setInspectedWorkerId(sessionId);
         session = await ensureOpenSession(parentId);
-        if (!session) return;
+        if (!isCurrent() || !session) return;
+        setInspectedWorkerId(sessionId);
       }
       setSearchViewOpen(false);
       setSettingsOpen(false);
@@ -6307,7 +6286,6 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       if (looksLikeProject(session.cwd))
         setProjectCwd(normalizeProjectPath(session.cwd));
@@ -6333,6 +6311,7 @@ function Workspace({
       focusOpenSession,
       replaceBlankPaneWithSession,
       revealLinkedSessionUpdate,
+      workspaceNavigation.cancel,
     ],
   );
 
@@ -6423,7 +6402,6 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setSettingsOpen(false);
       setFilePickerOpen(false);
@@ -6498,7 +6476,7 @@ function Workspace({
 
       const replaceTarget =
         !leafIds(tab.layout).includes(sessionId) &&
-        isBlankSession(
+        canReplacePane(
           sessionsRef.current.find((entry) => entry.id === targetId),
         );
 
@@ -6545,7 +6523,7 @@ function Workspace({
       if (!targetTab || targetTab.id === sourceTabId) return;
 
       const blankTarget = sessionsRef.current.find(
-        (session) => session.id === targetId && isBlankSession(session),
+        (session) => session.id === targetId && canReplacePane(session),
       );
       const result = applyPlaceTabOnPane({
         tabs: tabsRef.current,
@@ -7215,7 +7193,6 @@ function Workspace({
             notesViewOpenRef.current ||
             automationsViewOpenRef.current ||
             learnViewOpenRef.current ||
-            runpodViewOpenRef.current ||
             playViewOpenRef.current ||
             settingsOpenRef.current ||
             filePickerOpenRef.current ||
@@ -7504,6 +7481,11 @@ function Workspace({
       const normalized = normalizeProjectPath(cwd);
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       const previous = current?.cwd;
+      // A Runpod draft's account and full access belong to its chosen project.
+      if (current && !sameProjectPath(current.cwd, normalized) && hasRunpodDraft(current)) {
+        openChatDraft(newDefaultSession(normalized));
+        return;
+      }
       // Threads stay bound to their project. Switching from the composer opens a
       // new tab instead of retargeting the conversation.
       if (
@@ -7583,7 +7565,7 @@ function Workspace({
       });
       notifyReviewChanged(sessionId);
     },
-    [appendTab, projectOfTab],
+    [appendTab, projectOfTab, openChatDraft],
   );
 
   const onBranchChange = useCallback(
@@ -7807,10 +7789,15 @@ function Workspace({
    */
   const openProjects = useCallback(
     (paths: readonly string[]) => {
+      const focused = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current)?.focusedId;
       const steps = planProjectOpenRun({
         memory: readProjectReturnMemory(),
         tabs: tabsRef.current,
-        sessions: sessionsRef.current,
+        // Reserve the draft in the planning snapshot only. Later folders in
+        // this same selection must still find it in its original project.
+        sessions: sessionsRef.current.map((chat) =>
+          chat.id === focused && hasRunpodDraft(chat) ? { ...chat, busy: true } : chat,
+        ),
         activeTabId: activeTabIdRef.current,
         paths,
         protectDraft: onboarding,
@@ -7828,7 +7815,6 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
 
       // At most one folder can take the blank session, and it keeps the
@@ -7899,10 +7885,12 @@ function Workspace({
   );
 
   const pickProject = useCallback(async () => {
+    const isCurrent = workspaceNavigation.cancel();
     // Several folders can be taken at once; each opens as its own project, and
     // the last one selected ends up focused.
-    openProjects(await pickFolders());
-  }, [openProjects]);
+    const paths = await pickFolders();
+    if (isCurrent()) openProjects(paths);
+  }, [openProjects, workspaceNavigation.cancel]);
 
   const onPlaceSessionInFolder = useCallback(
     (sessionId: string, target: SessionFolderTarget) => {
@@ -9063,7 +9051,9 @@ options?.monoBubble;
       const monoFirstTurn = mono && sessionFirstTurn;
       const promptText = operatorCommand.matched
         ? operatorCommand.text.trim() ||
-          "Explain what you can do in Clupiler with the app CLI."
+          (operatorCommand.runpod
+            ? "I want to run something on a rented GPU. Ask me what."
+            : "Explain what you can do in Clupiler with the app CLI.")
         : submittedText;
       const rawCommand =
         !operatorCommand.matched &&
@@ -9245,6 +9235,7 @@ options?.monoBubble;
             const titled = isFirstTurn ? titleSeed : selected.title;
             let next: Session = {
               ...selected,
+              composerSeed: undefined,
               habitTurn,
               providerAccountId,
               ...(autoPick
@@ -10079,6 +10070,7 @@ options?.monoBubble;
                 client: operatorClient,
               }),
             );
+            if (operatorCommand.runpod) appContext.push(RUNPOD_NOTE);
           } else if (
             (defaultSessionAppAccess || operatorAccess) &&
             sessionFirstTurn &&
@@ -10982,7 +10974,6 @@ options?.monoBubble;
           setNotesViewOpen(false);
           setAutomationsViewOpen(false);
           setLearnViewOpen(false);
-          setRunpodViewOpen(false);
           setPlayViewOpen(false);
           setSidebarTab("sessions", session.cwd);
         }
@@ -11117,7 +11108,6 @@ options?.monoBubble;
             setNotesViewOpen(false);
             setAutomationsViewOpen(false);
             setLearnViewOpen(false);
-            setRunpodViewOpen(false);
             setPlayViewOpen(false);
             setSidebarTab("sessions", cwd);
           },
@@ -11149,11 +11139,11 @@ options?.monoBubble;
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
   useRunpodSetupChat(
-    useCallback((request) => {
+    useCallback(() => {
+      const isCurrent = workspaceNavigation.cancel();
       const rail = projectRailItems(recents, localFolderFor(projectCwd));
       void (async () => {
         const { cwd, harness, model, ...account } = await chooseRunpodSetupAgent({
-          ...request,
           projectCwd: localFolderFor(projectCwd),
           projects: rail.map((project) => project.path),
         }, {
@@ -11162,30 +11152,23 @@ options?.monoBubble;
           loadRoleCatalogs,
           windowPickForRole,
           defaultSessionChoice,
-          preferredModelId,
           supportsProviderAccounts,
           autoAccountPick,
           selectedProviderAccountId,
           homeDir,
         });
-        setSettingsOpen(false);
-        setFilePickerOpen(false);
-        await launchQuickSessionRef.current({
-          cwd,
-          prompt: setupPrompt(!!getHarness(harness)?.respondQuestion, request),
-          harness,
-          model,
-          modelSettings: request.modelSettings,
-          // The app holds the money rules, so the setup chat can run without asking for each command.
-          runtimeMode: "full-access",
-          reveal: true,
-          sessionPatch: { title: RUNPOD_CHAT_TITLE, ...account },
-        }, crypto.randomUUID());
+        if (!isCurrent()) return;
+        openChatDraft({
+          ...newSession(harness, cwd, model, "full-access"),
+          ...account,
+          composerSeed: RUNPOD_SEED,
+        });
       })().catch((error: unknown) => {
+        if (!isCurrent()) return;
         report(error, "runpod.setup-chat");
         void message(String(error), { title: "Could not start Runpod setup", kind: "error" });
       });
-    }, [projectCwd, recents]),
+    }, [openChatDraft, projectCwd, recents, workspaceNavigation.cancel]),
   );
   // Slot 13: Start picked on project home or a chat's Ready card opens each
   // item as a background tab, exactly as sessions.start would have.
@@ -11594,7 +11577,6 @@ options?.monoBubble;
     notesViewOpenRef,
     automationsViewOpenRef,
     learnViewOpenRef,
-    runpodViewOpenRef,
     playViewOpenRef,
     enqueueHarnessEvent,
     flushHarnessEvents,
@@ -12457,7 +12439,7 @@ options?.monoBubble;
     if (playDockOpen) return;
     const onEscape = (event: KeyboardEvent) => {
       const focusedBusySessionId = () => {
-        if (learnViewOpenRef.current || runpodViewOpenRef.current || playViewOpenRef.current) return;
+        if (learnViewOpenRef.current || playViewOpenRef.current) return;
         const agentId = monoViewIdRef.current;
         if (agentId) {
           return sessionsRef.current.find((session) => session.id === agentId)
@@ -14160,30 +14142,20 @@ options?.monoBubble;
     });
   }, []);
 
-  const onGoToFile = useCallback(() => {
+  const openFilePicker = useCallback((query: string) => {
+    workspaceNavigation.cancel();
     setSearchViewOpen(false);
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
     setLearnViewOpen(false);
-    setRunpodViewOpen(false);
     setPlayViewOpen(false);
-    setFilePickerInitialQuery("");
+    setFilePickerInitialQuery(query);
     setFilePickerResetToken((token) => token + 1);
     setFilePickerOpen(true);
-  }, []);
-  const onOpenCommandPalette = useCallback(() => {
-    setSearchViewOpen(false);
-    setInboxViewOpen(false);
-    setNotesViewOpen(false);
-    setAutomationsViewOpen(false);
-    setLearnViewOpen(false);
-    setRunpodViewOpen(false);
-    setPlayViewOpen(false);
-    setFilePickerInitialQuery(">");
-    setFilePickerResetToken((token) => token + 1);
-    setFilePickerOpen(true);
-  }, []);
+  }, [workspaceNavigation.cancel]);
+  const onGoToFile = useCallback(() => openFilePicker(""), [openFilePicker]);
+  const onOpenCommandPalette = useCallback(() => openFilePicker(">"), [openFilePicker]);
   const onReload = useCallback(() => {
     void (async () => {
       if (!(await confirmReload(dirtyFilesRef.current.size > 0))) return;
@@ -14192,17 +14164,17 @@ options?.monoBubble;
   }, []);
 
   const onFindInProject = useCallback(() => {
+    workspaceNavigation.cancel();
     setSearchViewOpen(false);
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
     setLearnViewOpen(false);
-    setRunpodViewOpen(false);
     setPlayViewOpen(false);
     setSidebarTab("files");
     setFilesSearchOpen(true);
     setSearchFocusToken((token) => token + 1);
-  }, []);
+  }, [workspaceNavigation.cancel]);
 
   const onOpenSearch = useCallback(() => {
     workspaceNavigation.cancel();
@@ -14217,7 +14189,6 @@ options?.monoBubble;
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setSearchViewOpen(true);
       setSearchViewFocusToken((token) => token + 1);
@@ -14240,7 +14211,6 @@ options?.monoBubble;
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setInboxViewOpen(true);
     });
@@ -14256,7 +14226,6 @@ options?.monoBubble;
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setInboxViewOpen(false);
       const cwd =
@@ -14322,7 +14291,6 @@ options?.monoBubble;
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setSearchViewOpen(false);
       setSidebarTab("sessions", cwd);
@@ -14348,7 +14316,6 @@ options?.monoBubble;
       setInboxViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setNotesViewOpen(true);
     });
@@ -14370,7 +14337,6 @@ options?.monoBubble;
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setAutomationsViewOpen(true);
     });
@@ -14392,7 +14358,6 @@ options?.monoBubble;
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
-      setRunpodViewOpen(false);
       setLearnViewOpen(view === "learn");
       setPlayViewOpen(view === "play");
     });
@@ -14400,34 +14365,7 @@ options?.monoBubble;
 
   const onOpenLearn = useCallback(() => openLearningView("learn"), [openLearningView]);
   const onOpenPlay = useCallback(() => openLearningView("play"), [openLearningView]);
-  const onOpenRunpod = useCallback(() => {
-    workspaceNavigation.cancel();
-    startTransition(() => {
-      closeMonoView();
-      rememberAppView("runpod");
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setLearnViewOpen(false);
-      setPlayViewOpen(false);
-      setRunpodViewOpen(true);
-    });
-  }, [workspaceNavigation.cancel, closeMonoView, rememberAppView]);
   const onLeaveLearn = useCallback(() => setLearnViewOpen(false), []);
-  useEffect(() => {
-    if (!runpodViewOpen) return;
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"]')) return;
-      deferUnhandledEscape(event, () => {
-        if (runpodViewOpenRef.current) setRunpodViewOpen(false);
-      });
-    };
-    window.addEventListener("keydown", onEscape);
-    return () => window.removeEventListener("keydown", onEscape);
-  }, [runpodViewOpen]);
   const onLeavePlay = useCallback(() => setPlayViewOpen(false), []);
 
   const onOpenAutomationSession = useCallback(
@@ -14440,7 +14378,6 @@ options?.monoBubble;
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       setSettingsOpen(false);
       setFilePickerOpen(false);
@@ -14462,7 +14399,6 @@ options?.monoBubble;
           notes: notesViewOpenRef.current,
           automations: automationsViewOpenRef.current,
           learn: learnViewOpenRef.current,
-          runpod: runpodViewOpenRef.current,
           play: playViewOpenRef.current,
         };
       }
@@ -14473,7 +14409,6 @@ options?.monoBubble;
         setNotesViewOpen(false);
         setAutomationsViewOpen(false);
         setLearnViewOpen(false);
-        setRunpodViewOpen(false);
         setPlayViewOpen(false);
         if (section) {
           setSettingsSection(section);
@@ -14556,7 +14491,6 @@ options?.monoBubble;
     setNotesViewOpen(returnView.notes && loadNotesEnabled());
     setAutomationsViewOpen(returnView.automations);
     setLearnViewOpen(returnView.learn && isFeatureOn("learn"));
-    setRunpodViewOpen(returnView.runpod);
     setPlayViewOpen(returnView.play && isFeatureOn("games"));
     setSettingsOpen(false);
   }, []);
@@ -14602,9 +14536,8 @@ options?.monoBubble;
       setAutomationsViewOpen(false);
       return;
     }
-    if (learnViewOpen || runpodViewOpen) {
+    if (learnViewOpen) {
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       return;
     }
     if (playViewOpen) {
@@ -14627,7 +14560,6 @@ options?.monoBubble;
     notesViewOpen,
     automationsViewOpen,
     learnViewOpen,
-    runpodViewOpen,
     playViewOpen,
   ]);
 
@@ -14638,7 +14570,6 @@ options?.monoBubble;
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
     setLearnViewOpen(false);
-    setRunpodViewOpen(false);
     setPlayViewOpen(false);
     onVisitForward();
   }, [onVisitForward]);
@@ -14820,7 +14751,6 @@ options?.monoBubble;
           notes: onOpenNotes,
           automations: onOpenAutomations,
           learn: onOpenLearn,
-          runpod: onOpenRunpod,
           play: onOpenPlay,
         };
         open[view]();
@@ -14832,7 +14762,6 @@ options?.monoBubble;
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setLearnViewOpen(false);
-      setRunpodViewOpen(false);
       setPlayViewOpen(false);
       activateTab(id);
     },
@@ -14844,7 +14773,6 @@ options?.monoBubble;
       onOpenNotes,
       onOpenAutomations,
       onOpenLearn,
-      onOpenRunpod,
       onOpenPlay,
     ],
   );
@@ -14880,7 +14808,6 @@ options?.monoBubble;
       if (view === "notes") setNotesViewOpen(false);
       if (view === "automations") setAutomationsViewOpen(false);
       if (view === "learn") setLearnViewOpen(false);
-      if (view === "runpod") setRunpodViewOpen(false);
       if (view === "play") setPlayViewOpen(false);
       if (nextId) navigation.select?.(nextId);
     });
@@ -15214,7 +15141,6 @@ options?.monoBubble;
             notesViewOpenRef.current ||
             automationsViewOpenRef.current ||
             learnViewOpenRef.current ||
-            runpodViewOpenRef.current ||
             playViewOpenRef.current ||
             settingsOpenRef.current ||
             filePickerOpenRef.current ||
@@ -15305,7 +15231,6 @@ options?.monoBubble;
         !notesViewOpenRef.current &&
         !automationsViewOpenRef.current &&
         !learnViewOpenRef.current &&
-        !runpodViewOpenRef.current &&
         !playViewOpenRef.current &&
         !(
           e.target instanceof Element &&
@@ -16096,7 +16021,6 @@ options?.monoBubble;
     notesViewOpen ||
     automationsViewOpen ||
     learnViewOpen ||
-    runpodViewOpen ||
     playViewOpen;
   const compactProjectRail = collapsedProjectRailMode === "compact";
   const compactRailActive = compactProjectRail && !projectRailOpen;
@@ -16475,7 +16399,7 @@ options?.monoBubble;
         automationsFeatureOn ? onOpenAutomations : undefined
       }
       onOpenLearn={learnFeatureOn ? onOpenLearn : undefined}
-      onOpenRunpod={onOpenRunpod}
+      onOpenRunpod={requestRunpodChat}
       onOpenPlay={gamesFeatureOn ? onOpenPlay : undefined}
       onGoToFile={onGoToFile}
       searchActive={searchViewOpen}
@@ -16483,7 +16407,6 @@ options?.monoBubble;
       notesActive={notesViewOpen}
       automationsActive={automationsViewOpen}
       learnActive={learnViewOpen}
-      runpodActive={runpodViewOpen}
       playActive={playViewOpen}
       notesEnabled={notesUiEnabled}
       // The inset layout has no project rail: the sidebar header's menu
@@ -16560,7 +16483,7 @@ options?.monoBubble;
         accountPicker={!usageRemote}
         onSelectAccount={onSelectProviderAccount}
         onManageAccounts={() => openSettings("providers", "provider-accounts")}
-        onOpenRunpod={onOpenRunpod}
+        onOpenRunpodChat={onOpenApprovalSession}
         // A Mono in full view has no terminal of its own.
         terminals={monoCovers ? undefined : runningTerminals}
         terminalOpen={!monoCovers && runningTerminalOpen}
@@ -16922,7 +16845,6 @@ options?.monoBubble;
                                 !notesViewOpen &&
                                 !automationsViewOpen &&
                                 !learnViewOpen &&
-                                !runpodViewOpen &&
                                 !playViewOpen &&
                                 !monoViewId &&
                                 activeLinkedWorkItemPanel?.sessionId ===
@@ -17081,15 +17003,6 @@ options?.monoBubble;
                         compactRail={!insetLayout && compactRailActive}
                         onClose={onLeaveLearn}
                         onToggleSidebar={onToggleSidebar}
-                      />
-                    </AppViewSurface>
-                  ) : null}
-                  {runpodViewOpen || (insetLayout && openAppViews.includes("runpod")) ? (
-                    <AppViewSurface active={runpodViewOpen}>
-                      <RunpodView
-                        active={runpodViewOpen}
-                        projectCwd={projectCwd}
-                        clientProject={runpodClientProject}
                       />
                     </AppViewSurface>
                   ) : null}
@@ -17259,8 +17172,7 @@ options?.monoBubble;
           )}
           <RunpodProgressSlot
             footerHidden={usageFooter === null}
-            runpodViewOpen={runpodViewOpen}
-            onOpenRunpod={onOpenRunpod}
+            onOpenChat={onOpenApprovalSession}
           />
           <HarnessUpdateNotice onHeightChange={setHarnessUpdateHeight} />
           <AccountHealthNotice

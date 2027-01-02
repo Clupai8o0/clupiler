@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunpodPod, RunpodRun } from "./runpodApi";
 import {
-  gpuLabel, minutes, money, offText, spentNow, stageText, steps, stopText,
+  gpuLabel, minutes, money, offText, spentNow, stageText, stopText,
 } from "./runpodView";
 
 const pod: RunpodPod = {

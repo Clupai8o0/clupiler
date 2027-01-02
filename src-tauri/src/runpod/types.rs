@@ -306,14 +306,42 @@ pub struct Together {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AskVolume {
+    pub id: String,
+    pub name: String,
+    pub month_usd: f64,
+    pub models: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AskKind {
+    #[default]
+    Extend,
+    Budget,
+    Together,
+    Delete,
+    Key,
+    Forget,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Ask {
     pub id: String,
     pub chat: String,
+    #[serde(default)]
+    pub kind: AskKind,
     pub made_at: i64,
     pub expires_at: i64,
+    #[serde(default)]
     pub run_id: String,
+    #[serde(default)]
     pub add_minutes: u32,
+    #[serde(default)]
     pub limit_usd: f64,
+    #[serde(default)]
+    pub volume: Option<AskVolume>,
 }
 
 #[derive(Debug, Serialize)]

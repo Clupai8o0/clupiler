@@ -5,6 +5,7 @@ import {
   operatorEnabledInThread,
   operatorUserPrompt,
   OPERATOR_COMMAND,
+  RUNPOD_COMMAND,
 } from "./operatorCommand";
 
 describe("Operator composer command", () => {
@@ -35,6 +36,18 @@ describe("Operator composer command", () => {
         text: "list notes",
         matched: true,
       });
+    }
+  });
+
+  it("turns app access on with /runpod and says which command it was", () => {
+    expect(RUNPOD_COMMAND.invocation).toBe("runpod");
+    for (const typed of ["/runpod make me pictures", "  /RUNPOD\nmake me pictures"]) {
+      expect(consumeOperatorCommand(typed)).toEqual({ text: "make me pictures", matched: true, runpod: true });
+    }
+    expect(consumeOperatorCommand("/runpod ")).toEqual({ text: "", matched: true, runpod: true });
+    expect(consumeOperatorCommand("/operator hi")).not.toHaveProperty("runpod");
+    for (const text of ["/runpods now", "What does /runpod do?"]) {
+      expect(consumeOperatorCommand(text)).toEqual({ text, matched: false });
     }
   });
 

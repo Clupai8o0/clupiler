@@ -741,9 +741,7 @@ fn two_models_reserve_together_and_keep_their_own_budget_rights() {
             let err = shared
                 .change(|s| extend(s, id, 10, 20.01, chat, stage.fake.now()))
                 .unwrap_err();
-            assert!(
-                err.contains("$40.00") && err.contains("in use") && err.contains("Runpod page")
-            );
+            assert!(err.contains("$40.00") && err.contains("in use") && err.contains("chat"));
         }
     }
     stage.budget(45.);
@@ -1017,14 +1015,14 @@ fn agent_raises_on_a_clicked_run_never_buy_permission_for_time_alone() {
     stage
         .engine
         .shared
-        .change(|s| answer_ask(s, &s.runs[0].id.clone(), &ask, true, stage.fake.now()))
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
         .unwrap();
     assert_eq!(stage.run().agent_usd, 1.0);
     let ask = stage.extend(0, 24.0, chat).unwrap().ask_id.unwrap();
     stage
         .engine
         .shared
-        .change(|s| answer_ask(s, &s.runs[0].id.clone(), &ask, true, stage.fake.now()))
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
         .unwrap();
     assert_eq!(stage.run().agent_usd, 1.0);
     assert_eq!(stage.run().limit_usd, 24.0);
@@ -1147,7 +1145,7 @@ fn no_start_or_approval_counts_if_its_reservation_cannot_be_saved() {
     std::fs::remove_dir_all(&stage.dir).unwrap();
     std::fs::write(&stage.dir, "full").unwrap();
     assert!(shared
-        .change(|s| answer_ask(s, &s.runs[0].id.clone(), &ask, true, stage.fake.now()))
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
         .is_err());
     assert_eq!(shared.get(), before);
     std::fs::remove_file(&stage.dir).unwrap();
@@ -2029,7 +2027,7 @@ fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
     assert_eq!(asks.len(), 1);
     assert_eq!(asks[0].chat, "two");
     assert_eq!(asks[0].expires_at, now + 1800);
-    let answer = |id: &str, yes, at| shared.change(|s| answer_ask(s, "run1", id, yes, at));
+    let answer = |id: &str, yes, at| shared.change(|s| answer_ask(s, id, yes, at));
     assert!(answer(&first, true, now).is_err());
     assert!(answer(&second, true, now + 1800).is_err());
     answer(&second, false, now).unwrap();
@@ -2054,7 +2052,7 @@ fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
     assert!(stage
         .engine
         .shared
-        .change(|s| answer_ask(s, "run1", &stale, true, now))
+        .change(|s| answer_ask(s, &stale, true, now))
         .is_err());
 }
 

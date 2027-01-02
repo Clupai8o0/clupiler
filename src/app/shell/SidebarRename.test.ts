@@ -571,7 +571,6 @@ describe.each([false, true])("Mono rail selection (compact: %s)", (compact) => {
     ["Notes", "notesActive", "onOpenNotes"],
     ["Automations", "automationsActive", "onOpenAutomations"],
     ["Learn", "learnActive", "onOpenLearn"],
-    ["Runpod", "runpodActive", "onOpenRunpod"],
     ["Play", "playActive", "onOpenPlay"],
     ["Search", "searchActive", "onSearch"],
   ] as const)("selects only %s while it covers a Mono", async (label, active, open) => {
@@ -633,6 +632,7 @@ it("places Runpod after Learn and hides the Learn badge at zero", async () => {
   expect(runpod.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
   await act(async () => runpod.click());
   expect(props.onOpenRunpod).toHaveBeenCalledOnce();
+  expect(runpod.classList).not.toContain("bg-selection");
   expect(learn.textContent).toContain("12");
   await act(async () => learn.click());
   expect(props.onOpenLearn).toHaveBeenCalledOnce();
@@ -646,7 +646,6 @@ it.each([
   "notesActive",
   "automationsActive",
   "learnActive",
-  "runpodActive",
   "playActive",
   "searchActive",
 ] as const)("does not show the covered inset session selected while %s", async (active) => {

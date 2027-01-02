@@ -776,3 +776,72 @@ fn account_storage_kind_and_account_limits() {
     assert_eq!(places.len(), 1);
     assert_eq!(places[0].disk_gb_month, 0.2);
 }
+
+#[test]
+fn delete_click_checks_the_actual_key_account_and_expiry_before_sending_delete() {
+    use crate::runpod::{
+        answer, delete_asked_volume, store::OwnVolume, tests::test_service, types::AskKind,
+        unix_now, QUOTE_LIFE,
+    };
+
+    for (account, expired) in [("old-account", false), ("user_1", true), ("user_1", false)] {
+        let fake = Fake::start();
+        let client = Runpod::new(&fake.base(), &fake.base(), "k");
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let now = unix_now();
+        let id = service
+            .shared
+            .change(|store| {
+                store.change_account(Some(account.into()));
+                store.volumes.push(OwnVolume {
+                    id: Some("vol1".into()),
+                    name: "Clupiler storage".into(),
+                    size_gb: 100,
+                    data_center: "A".into(),
+                    gb_month: 0.07,
+                    models: vec![],
+                    made_for: String::new(),
+                    account: account.into(),
+                    asked_at: now,
+                });
+                Ok(store
+                    .agent_ask("chat", AskKind::Delete, None, Some("vol1"), now)?
+                    .ask_id
+                    .unwrap())
+            })
+            .unwrap();
+        let before = service.shared.get();
+        let result = answer(
+            &service,
+            &id,
+            true,
+            || now,
+            |_| panic!("Delete checks its own key account"),
+            |volume_id| {
+                delete_asked_volume(&service, &client, &id, volume_id, || {
+                    if expired {
+                        now + QUOTE_LIFE
+                    } else {
+                        now
+                    }
+                })
+            },
+        );
+        let sent = fake
+            .entries()
+            .iter()
+            .filter(|hit| hit.method == "DELETE")
+            .count();
+        if account != "user_1" || expired {
+            assert!(result.is_err());
+            assert_eq!(sent, 0);
+            assert_eq!(service.shared.get(), before);
+        } else {
+            result.unwrap();
+            assert_eq!(sent, 1);
+            assert!(service.shared.get().volumes.is_empty());
+            assert!(service.shared.get().asks.is_empty());
+        }
+    }
+}

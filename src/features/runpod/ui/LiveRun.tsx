@@ -1,10 +1,11 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
 import {
-  runpodExtend, runpodQueue, runpodQuote, runpodRetryGpu, runpodStop, type RunpodRun,
+  runpodQueue, runpodQuote, runpodRetryGpu, runpodStop, type RunpodRun,
 } from "../model/runpodApi";
+import { keepForReplacement } from "../model/runpodProgressView";
 import {
-  gpuLabel, isOn, minutes, money, offText, percent, stageText, stopText, useRunpodAction, validLimit,
+  gpuLabel, isOn, minutes, money, offText, percent, stageText, stopText, useRunpodAction,
 } from "../model/runpodView";
 import { RunProgress } from "./RunProgress";
 
@@ -39,7 +40,7 @@ function Readings({ run, menuProblem }: Pick<Props, "run" | "menuProblem">) {
       ) : (
         <>
           {menuProblem ? (
-            <p className="runpod-warning">Couldn't add the model to OpenCode. {menuProblem}</p>
+            <p role="alert" className="runpod-warning">Couldn't add the model to OpenCode. {menuProblem}</p>
           ) : (
             <p>Pick it in the model menu under OpenCode</p>
           )}
@@ -67,45 +68,6 @@ function Readings({ run, menuProblem }: Pick<Props, "run" | "menuProblem">) {
   );
 }
 
-function AddTime({ run, close }: { run: RunpodRun; close: () => void }) {
-  const [extra, setExtra] = useState(60);
-  const [amount, setAmount] = useState(String(run.limitUsd));
-  const { perform, error, pending } = useRunpodAction();
-  const limit = Number(amount);
-  const valid = validLimit(limit, run.limitUsd);
-  const change = limit > run.limitUsd
-    ? ` and raise the limit to ${money(limit)}` : `, limit stays ${money(run.limitUsd)}`;
-
-  return (
-    <div className="space-y-3" role="group" aria-label="Add time">
-      <div className="runpod-actions">
-        {[30, 60, 120].map((value) => (
-          <button key={value} aria-pressed={extra === value} disabled={pending} onClick={() => setExtra(value)}>
-            +{minutes(value)}
-          </button>
-        ))}
-        <label className="runpod-amount">
-          Limit ($)
-          <input type="number" min={run.limitUsd} max={500} step="0.01" value={amount}
-            onChange={(event) => setAmount(event.target.value)} disabled={pending} />
-        </label>
-      </div>
-      {!valid && <p className="runpod-error">Enter an amount from {money(run.limitUsd)} to $500.00 in dollars and cents.</p>}
-      <div className="runpod-actions">
-        <button className="runpod-primary" data-runpod-extend="" disabled={pending || !valid}
-          onClick={() => perform(async () => {
-            await runpodExtend(run.id, extra, limit);
-            close();
-          })}>
-          Add {minutes(extra)}{change}
-        </button>
-        <button disabled={pending} onClick={close}>Cancel</button>
-      </div>
-      {error && <p className="runpod-error">{error}</p>}
-    </div>
-  );
-}
-
 type Props = {
   run: RunpodRun;
   now: number;
@@ -113,47 +75,72 @@ type Props = {
   /** Runpod can't be read right now, so what is on there is not certain. */
   unsure: boolean;
   menuProblem: string | null;
+  onOpenChat: (chat: string) => void;
 };
 
-export function LiveRun({ run, now, spent, unsure, menuProblem }: Props) {
+export function LiveRun({ run, now, spent, unsure, menuProblem, onOpenChat }: Props) {
   const { quote, id, selfStopProven } = run;
-  const [adding, setAdding] = useState(false);
   const [alternative, setAlternative] = useState<number>();
-  const [stopSent, setStopSent] = useState(false);
+  const [stopSent, setStopSent] = useState<{ alternative?: number }>();
   const stop = useRunpodAction();
   const { pending, error, perform } = useRunpodAction();
 
+  async function checkPrice(index: number) {
+    if (quote.chat) {
+      await runpodQuote(quote.setup, index, quote.chat);
+      onOpenChat(quote.chat);
+      keepForReplacement(id, false);
+    }
+  }
+
   function turnOff(index?: number) {
     void stop.perform(async () => {
-      await runpodStop(id);
-      setStopSent(true);
       if (index !== undefined) {
-        await runpodQuote(quote.setup, index, quote.chat);
+        keepForReplacement(id, true);
+      }
+      try {
+        await runpodStop(id);
+      } catch (cause) {
+        keepForReplacement(id, false);
+        throw cause;
+      }
+      setStopSent({ alternative: index });
+      if (index !== undefined) {
+        await checkPrice(index);
       }
     });
   }
 
   const problem = stop.error || error;
+  const retry = stopSent?.alternative;
+  const replacement = retry !== undefined && (
+    stop.pending ? <p className="runpod-muted">Checking the price…</p> :
+      stop.error && <button type="button" data-runpod-quote=""
+        onClick={() => stop.perform(() => checkPrice(retry))}>Check the price again</button>
+  );
   if (!isOn(run)) {
     return (
       <section className="space-y-3" data-runpod-phase={run.phase}>
         {run.phase === "failed" ? (
           <>
             <h2 className="runpod-title">{stageText(run.phase)}</h2>
-            {run.note && <p>{run.note}</p>}
+            {run.note && <p role="alert">{run.note}</p>}
             {run.log && (
               <details>
                 <summary>Run log</summary>
                 <pre>{run.log}</pre>
               </details>
             )}
-            <button data-runpod-quote="" disabled={pending}
-              onClick={() => perform(() => runpodQuote(quote.setup, quote.gpuIndex, quote.chat))}>
-              See cost again
-            </button>
+            {quote.chat && retry === undefined && (
+              <button type="button" data-runpod-quote="" disabled={pending}
+                onClick={() => perform(() => checkPrice(quote.gpuIndex))}>
+                See cost again
+              </button>
+            )}
           </>
         ) : <p>{stopText(run)}</p>}
-        {problem && <p className="runpod-error">{problem}</p>}
+        {problem && <p role="alert" className="runpod-error">{problem}</p>}
+        {replacement}
       </section>
     );
   }
@@ -184,7 +171,6 @@ export function LiveRun({ run, now, spent, unsure, menuProblem }: Props) {
         )}
       </div>
 
-      {phase === "ready" && <Readings run={run} menuProblem={menuProblem} />}
       {phase === "noStock" && (
         <div className="space-y-2">
           {!selfStopProven && (
@@ -195,20 +181,20 @@ export function LiveRun({ run, now, spent, unsure, menuProblem }: Props) {
           )}
           <div className="runpod-actions">
             {selfStopProven && (
-              <button data-runpod-queue="" disabled={pending} onClick={() => perform(() => runpodQueue(id))}>
+              <button type="button" data-runpod-queue="" disabled={pending} onClick={() => perform(() => runpodQueue(id))}>
                 Wait in Runpod's queue
               </button>
             )}
-            <button data-runpod-retry="" disabled={pending} onClick={() => perform(() => runpodRetryGpu(id))}>
+            <button type="button" data-runpod-retry="" disabled={pending} onClick={() => perform(() => runpodRetryGpu(id))}>
               Try again
             </button>
-            {quote.setup.gpus.map((gpu, index) => index !== quote.gpuIndex && (
+            {quote.chat && quote.setup.gpus.map((gpu, index) => index !== quote.gpuIndex && (
               alternative === index ? (
-                <button key={index} disabled={pending} onClick={() => turnOff(index)}>
+                <button type="button" key={index} disabled={pending} onClick={() => turnOff(index)}>
                   Stop, then see the cost of {gpuLabel(gpu)}
                 </button>
               ) : (
-                <button key={index} disabled={pending} onClick={() => setAlternative(index)}>
+                <button type="button" key={index} disabled={pending} onClick={() => setAlternative(index)}>
                   Try {gpuLabel(gpu)} instead
                 </button>
               )
@@ -219,12 +205,11 @@ export function LiveRun({ run, now, spent, unsure, menuProblem }: Props) {
       <div className="runpod-actions">
         <button type="button" className="runpod-primary" data-runpod-stop="" disabled={stopping}
           onClick={() => turnOff()}>Stop now</button>
-        {!stopping && phase !== "queued" && phase !== "noStock" && !adding && (
-          <button type="button" data-runpod-add-time="" onClick={() => setAdding(true)}>Add time</button>
-        )}
+        {phase === "ready" && <p className="runpod-muted">Need longer? Say so in the chat.</p>}
       </div>
-      {!stopping && adding && <AddTime key={run.limitUsd} run={run} close={() => setAdding(false)} />}
-      {problem && <p className="runpod-error">{problem}</p>}
+      {problem && <p role="alert" className="runpod-error">{problem}</p>}
+      {replacement}
+      {phase === "ready" && <Readings run={run} menuProblem={menuProblem} />}
     </section>
   );
 }

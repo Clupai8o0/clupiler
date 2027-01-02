@@ -5,7 +5,7 @@ const RunpodProgressHost = lazy(async () => {
   return { default: module.RunpodProgressHost };
 });
 
-/** Keeps the pop-up and its page code out of the app's first load. */
+/** Keeps the pop-up out of the app's first load. */
 export function RunpodProgressSlot(props: ComponentProps<typeof RunpodProgressHost>) {
   return (
     <Suspense fallback={null}>

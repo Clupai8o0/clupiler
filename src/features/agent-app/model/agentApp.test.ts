@@ -165,6 +165,10 @@ describe("agent app commands", () => {
     "runpod.extend",
     "runpod.stop",
     "runpod.bill",
+    "runpod.key",
+    "runpod.budget",
+    "runpod.limit",
+    "runpod.delete",
     "runpod.image",
     "runpod.image.result",
   ])(
