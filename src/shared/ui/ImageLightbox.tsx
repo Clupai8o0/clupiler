@@ -1,15 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { resolveZoomKeybinding } from "../../features/settings/model/zoomKeybinding";
 import { claimTrackpadMagnify } from "../../platform/tauri/trackpadZoom";
 import { LAYER } from "../lib/layers";
-import { X } from "./icons";
+import { MessageSquarePlus, X } from "./icons";
+import type { PopoverAnchor } from "./Popover";
 
 type Props = {
   src: string;
   alt: string;
   onClose: () => void;
+  /** Passing this offers "Add note": it draws the box the note is typed in. */
+  renderNote?: (args: ImageNoteArgs) => ReactNode;
 };
+
+/** A spot on the picture, as fractions of its width and height. */
+type Point = { x: number; y: number };
+
+export type ImageNoteArgs = {
+  anchor: PopoverAnchor;
+  point: Point | null;
+  onSaved: () => void;
+  onClose: () => void;
+};
+
+type NoteStep =
+  | { step: "off" }
+  | { step: "point" }
+  | { step: "write"; anchor: PopoverAnchor; point: Point | null };
 
 type View = { scale: number; x: number; y: number };
 
@@ -19,7 +37,7 @@ const DOUBLE_CLICK_SCALE = 2.5;
 const KEY_ZOOM_STEP = 1.25;
 const IDENTITY: View = { scale: 1, x: 0, y: 0 };
 
-export function ImageLightbox({ src, alt, onClose }: Props) {
+export function ImageLightbox({ src, alt, onClose, renderNote }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -28,13 +46,33 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
   const [view, setViewState] = useState<View>(IDENTITY);
   const viewRef = useRef(view);
   const [dragging, setDragging] = useState(false);
+  const [note, setNote] = useState<NoteStep>({ step: "off" });
+  const noteRef = useRef(note);
+  noteRef.current = note;
+  const noteButton = useRef<HTMLButtonElement>(null);
+  const backdropHeld = useRef(false);
+  const [pins, setPins] = useState<Point[]>([]);
+  // Pins are placed from the picture's layout, which loading and resizing change.
+  const [, setLayout] = useState(0);
 
   useEffect(() => {
     const previouslyFocused = document.activeElement;
     closeRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      const { step } = noteRef.current;
+      if (step === "point" && (event.key === "Escape" || event.key === "Enter")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          setNote({ step: "off" });
+        } else if (!event.repeat) {
+          setNote({ step: "write", anchor: noteButton.current?.getBoundingClientRect() ?? null, point: null });
+        }
+        return;
+      }
+      // The note box closes itself first.
+      if (event.key !== "Escape" || step === "write") return;
       event.preventDefault();
       event.stopPropagation();
       onCloseRef.current();
@@ -129,7 +167,10 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
       else zoomAt(DOUBLE_CLICK_SCALE, event.clientX, event.clientY);
     };
 
-    const onResize = () => setView(viewRef.current);
+    const onResize = () => {
+      setView(viewRef.current);
+      setLayout((count) => count + 1);
+    };
 
     container.addEventListener("wheel", onWheel, { passive: false });
     container.addEventListener("pointermove", onPointerMove);
@@ -147,6 +188,8 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
   }, []);
 
   const startDrag = (event: React.PointerEvent<HTMLImageElement>) => {
+    // While pinning, a press is a pin and not the start of a drag.
+    if (noteRef.current.step === "point") return;
     if (event.button !== 0 || viewRef.current.scale === MIN_SCALE) return;
     const container = containerRef.current;
     if (!container) return;
@@ -183,7 +226,21 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
     target.addEventListener("pointercancel", onUp);
   };
 
+  const pinPoint = (event: React.MouseEvent<HTMLImageElement>) => {
+    if (noteRef.current.step !== "point") return;
+    const image = event.currentTarget;
+    const box = image.getBoundingClientRect();
+    const drawn = drawnPicture(box.width, box.height, image);
+    const x = (event.clientX - box.left - drawn.left) / drawn.width;
+    const y = (event.clientY - box.top - drawn.top) / drawn.height;
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+    setNote({ step: "write", anchor: { x: event.clientX, y: event.clientY }, point: { x, y } });
+  };
+
   const zoomed = view.scale > MIN_SCALE;
+  const pointing = note.step === "point";
+  const image = imageRef.current;
+  const drawn = image ? drawnPicture(image.offsetWidth, image.offsetHeight, image) : null;
 
   return createPortal(
     <div
@@ -194,9 +251,13 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
       aria-label={`Image preview: ${alt}`}
       className="fixed inset-0 flex items-center justify-center overflow-hidden bg-black/85 p-6 backdrop-blur-sm"
       style={{ zIndex: LAYER.dialog }}
+      onPointerDown={() => {
+        // Read before the note box dismisses itself: that press must not close the picture.
+        backdropHeld.current = noteRef.current.step !== "off";
+      }}
       onMouseDown={(event) => {
         event.stopPropagation();
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !backdropHeld.current) onClose();
       }}
       onClick={(event) => event.stopPropagation()}
     >
@@ -206,8 +267,12 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
         alt={alt}
         draggable={false}
         onPointerDown={startDrag}
+        onClick={pinPoint}
+        onLoad={() => setLayout((count) => count + 1)}
         className={`max-h-full max-w-full select-none object-contain shadow-2xl ${
-          zoomed
+          pointing
+            ? "cursor-crosshair"
+            : zoomed
             ? dragging
               ? "cursor-grabbing"
               : "cursor-grab"
@@ -218,6 +283,66 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
           transition: dragging ? undefined : "transform 60ms ease-out",
         }}
       />
+      {image && drawn && pins.length ? (
+        <div
+          className="pointer-events-none absolute"
+          style={{
+            left: image.offsetLeft,
+            top: image.offsetTop,
+            width: image.offsetWidth,
+            height: image.offsetHeight,
+            transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+            transition: dragging ? undefined : "transform 60ms ease-out",
+          }}
+        >
+          {pins.map((pin, index) => (
+            <span
+              key={index}
+              data-image-pin
+              className="absolute grid size-5 place-items-center rounded-full border border-white bg-black/75 text-[11px] font-medium text-white shadow-lg"
+              style={{
+                left: drawn.left + pin.x * drawn.width,
+                top: drawn.top + pin.y * drawn.height,
+                transform: `translate(-50%, -50%) scale(${1 / view.scale})`,
+              }}
+            >
+              {index + 1}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {pointing ? (
+        <p
+          role="status"
+          className="pointer-events-none absolute bottom-6 left-1/2 w-max max-w-[90%] -translate-x-1/2 rounded-full bg-black/65 px-3 py-1.5 text-[12px] text-white/90 backdrop-blur-md"
+        >
+          Click the picture to pin the note, or press Enter for no pin
+        </p>
+      ) : null}
+      {renderNote ? (
+        <button
+          ref={noteButton}
+          type="button"
+          data-image-note
+          aria-pressed={pointing}
+          onClick={() => setNote(pointing ? { step: "off" } : { step: "point" })}
+          className="absolute right-15 top-4 flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 text-[12px] text-white/80 shadow-lg backdrop-blur-md hover:bg-black/65 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+        >
+          <MessageSquarePlus className="size-4" strokeWidth={1.75} aria-hidden="true" />
+          Add note
+        </button>
+      ) : null}
+      {note.step === "write" && renderNote
+        ? renderNote({
+            anchor: note.anchor,
+            point: note.point,
+            onSaved: () => {
+              const { point } = note;
+              if (point) setPins((list) => [...list, point]);
+            },
+            onClose: () => setNote({ step: "off" }),
+          })
+        : null}
       <button
         ref={closeRef}
         type="button"
@@ -231,6 +356,17 @@ export function ImageLightbox({ src, alt, onClose }: Props) {
     </div>,
     document.body,
   );
+}
+
+// Where the picture itself is drawn inside its box, which can be letterboxed.
+function drawnPicture(width: number, height: number, image: HTMLImageElement) {
+  const { naturalWidth, naturalHeight } = image;
+  if (!naturalWidth || !naturalHeight) {
+    return { left: 0, top: 0, width, height };
+  }
+  const scale = Math.min(width / naturalWidth, height / naturalHeight);
+  const drawn = { width: naturalWidth * scale, height: naturalHeight * scale };
+  return { left: (width - drawn.width) / 2, top: (height - drawn.height) / 2, ...drawn };
 }
 
 // Keeps a zoomed image covering the viewport on each axis it overflows, and

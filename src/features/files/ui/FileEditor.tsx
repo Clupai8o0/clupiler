@@ -113,6 +113,9 @@ import {
   EditorSelectionMenu,
   type EditorSelectionTarget,
 } from "./EditorSelectionMenu";
+import { EditorNoteBox, type EditorNoteTarget } from "../../reviewNotes/ui/EditorNoteBox";
+import { useDeletedLineSelection } from "../../reviewNotes/ui/useDeletedLineSelection";
+import { useReviewChat } from "../../reviewNotes/ui/ReviewChat";
 import {
   diffActiveChunkIndex,
   diffLineStatsForView,
@@ -120,6 +123,7 @@ import {
   diffNavUpdateRelevant,
   diffScrollToChunk,
   editorGit,
+  gitLineAdded,
   setGitOriginal,
 } from "../editor/editorGit";
 import { editorLint } from "../editor/editorLint";
@@ -893,6 +897,9 @@ export function CodeMirrorEditor({
     useState<DiffCommentComposerTarget | null>(null);
   const [selectionTarget, setSelectionTarget] =
     useState<EditorSelectionTarget | null>(null);
+  const chat = useReviewChat();
+  const [noteTarget, setNoteTarget] = useState<EditorNoteTarget | null>(null);
+  useDeletedLineSelection(viewRef, !!chat && showDiff && active, commentPath, setSelectionTarget);
   const gitOptions = {
     onStage: canStage
       ? (contents: string) => onStageGitRef.current?.(contents)
@@ -1313,7 +1320,10 @@ export function CodeMirrorEditor({
   }, [active, path]);
 
   useEffect(() => {
-    if (!active) setSelectionTarget(null);
+    if (!active) {
+      setSelectionTarget(null);
+      setNoteTarget(null);
+    }
   }, [active]);
 
   return (
@@ -1340,10 +1350,45 @@ export function CodeMirrorEditor({
       ) : null}
       <EditorSelectionMenu
         selection={selectionTarget}
+        onAddNote={
+          chat
+            ? (selection) => {
+                const view = viewRef.current;
+                if (view) {
+                  setNoteTarget(editorNoteTarget(view, selection, showDiff));
+                }
+              }
+            : undefined
+        }
         onDismiss={() => setSelectionTarget(null)}
       />
+      {chat && noteTarget ? (
+        <EditorNoteBox
+          chat={chat}
+          path={path}
+          target={noteTarget}
+          onDismiss={() => setNoteTarget(null)}
+        />
+      ) : null}
     </>
   );
+}
+
+// The text is read as the note is started: the file can change while it is typed.
+function editorNoteTarget(
+  view: EditorView,
+  { startLine, endLine, deleted, anchor }: EditorSelectionTarget,
+  showDiff: boolean,
+): EditorNoteTarget {
+  if (deleted) {
+    return { anchor, line: startLine, side: "del", lines: deleted };
+  }
+  const lines: string[] = [];
+  for (let line = startLine; line <= Math.min(endLine, startLine + 4); line += 1) {
+    lines.push(view.state.doc.line(line).text);
+  }
+  const side = showDiff && gitLineAdded(view.state, startLine) ? "add" : "context";
+  return { anchor, line: startLine, side, lines };
 }
 
 function editorSelectionTarget(

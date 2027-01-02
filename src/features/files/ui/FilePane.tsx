@@ -31,6 +31,7 @@ import {
   subscribeDiffViewer,
 } from "../../settings/model/settings";
 import { ReviewChatProvider } from "../../reviewNotes/ui/ReviewChat";
+import { PlanNotes } from "../../reviewNotes/ui/PlanNotes";
 import { AgentTabView } from "../../sessions/ui/AgentTabView";
 import { MarkdownPreview } from "../../sessions/ui/AgentMarkdown";
 import { BinaryFileView } from "./BinaryFileView";
@@ -353,12 +354,17 @@ function PlanSurface({
         mode={mode}
         onModeChange={setMode}
         preview={
-          <MarkdownPreview
-            text={block.text}
-            streaming={block.streaming}
-            cwd={file.cwd}
-            onOpenFile={onOpenFile}
-          />
+          // The note goes to the chat that wrote the plan.
+          <ReviewChatProvider session={session}>
+            <PlanNotes markdown={block.text}>
+              <MarkdownPreview
+                text={block.text}
+                streaming={block.streaming}
+                cwd={file.cwd}
+                onOpenFile={onOpenFile}
+              />
+            </PlanNotes>
+          </ReviewChatProvider>
         }
         actions={
           <div className="flex items-center font-sans">

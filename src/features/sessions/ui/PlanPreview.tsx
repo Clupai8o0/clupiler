@@ -2,6 +2,7 @@ import { AiIdea, CircleDashed, PanelRight, Play } from "../../../shared/ui/icons
 import { planSummary, planTitle } from "../model/plan";
 import type { HarnessId, PlanBlockMeta, PlanBuildTarget } from "../model/session";
 import { BuildTargetButton } from "./SecondOpinionButton";
+import { PlanNotes } from "../../reviewNotes/ui/PlanNotes";
 
 type Props = {
   text: string;
@@ -75,9 +76,11 @@ export function PlanPreview({
             </span>
           )}
           {summary ? (
-            <p className="mt-0.5 line-clamp-3 font-sans text-[12px] leading-4.5 text-content/50">
-              {summary}
-            </p>
+            <PlanNotes markdown={text}>
+              <p className="mt-0.5 line-clamp-3 select-text font-sans text-[12px] leading-4.5 text-content/50">
+                {summary}
+              </p>
+            </PlanNotes>
           ) : null}
           {onOpen || onBuild ? (
             <div className="mt-2 flex items-center justify-end gap-1.5">

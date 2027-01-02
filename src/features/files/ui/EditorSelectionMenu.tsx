@@ -9,13 +9,21 @@ import { requestAddToChat } from "../../sessions/model/quoteDraft";
 
 export type EditorSelectionTarget = EditorCodeSelection & {
   anchor: DOMRect;
+  /** Set for a selection on removed lines of a git diff: their own text. */
+  deleted?: string[];
 };
+
+const ACTION =
+  "flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 font-sans text-[13px] leading-none text-content outline-none ring-accent/40 hover:bg-content/5 focus-visible:ring-2";
 
 export function EditorSelectionMenu({
   selection,
+  onAddNote,
   onDismiss,
 }: {
   selection: EditorSelectionTarget | null;
+  /** Passing this offers "Add note". */
+  onAddNote?: (selection: EditorSelectionTarget) => void;
   onDismiss: () => void;
 }) {
   const onDismissRef = useRef(onDismiss);
@@ -35,6 +43,9 @@ export function EditorSelectionMenu({
   }, [selection]);
 
   if (!selection) return null;
+  // A deleted line is not in the file, so there is no line to point the chat at.
+  const inFile = selection.deleted === undefined;
+  if (!inFile && !onAddNote) return null;
 
   return (
     <Popover
@@ -47,6 +58,22 @@ export function EditorSelectionMenu({
       aria-label="Selected code actions"
       className="p-1"
     >
+      {onAddNote ? (
+        <button
+          type="button"
+          data-editor-note=""
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onAddNote(selection);
+            onDismiss();
+          }}
+          className={ACTION}
+        >
+          <MessageSquarePlus aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+          Add note
+        </button>
+      ) : null}
+      {inFile ? (
       <button
         type="button"
         onMouseDown={(event) => event.preventDefault()}
@@ -54,7 +81,7 @@ export function EditorSelectionMenu({
           requestAddToChat(formatEditorSelectionReference(selection), "plain");
           onDismiss();
         }}
-        className="flex h-7 items-center gap-1.5 rounded-lg px-2 font-sans text-[13px] leading-none text-content outline-none ring-accent/40 hover:bg-content/5 focus-visible:ring-2"
+        className={ACTION}
       >
         <MessageSquarePlus
           aria-hidden="true"
@@ -63,6 +90,7 @@ export function EditorSelectionMenu({
         />
         Add to chat
       </button>
+      ) : null}
     </Popover>
   );
 }
