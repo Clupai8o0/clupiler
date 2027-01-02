@@ -43,7 +43,7 @@
   color: var(--runpod-muted);
 }
 
-.runpod-muted, .runpod-stats, .runpod-steps, .runpod-gpu {
+.runpod-muted, .runpod-stats, .runpod-gpu {
   font-size: 12.5px;
   color: var(--runpod-muted);
 }
@@ -107,7 +107,7 @@
 
 .runpod-prices dt { color: var(--runpod-muted); }
 
-.runpod-actions, .runpod-stats, .runpod-steps, .runpod-gpu, .runpod-fields {
+.runpod-actions, .runpod-stats, .runpod-gpu, .runpod-fields {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -115,9 +115,7 @@
 }
 
 .runpod-actions.items-end { align-items: flex-end; }
-.runpod-stats, .runpod-steps { gap: 4px 16px; }
-.runpod-steps li[aria-current] { color: var(--color-content); font-weight: 600; }
-.runpod-done { color: color-mix(in srgb, var(--color-content) 56%, transparent); }
+.runpod-stats { gap: 4px 16px; }
 .runpod-fields label { flex: 1 1 100px; min-width: 0; }
 .runpod-amount { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .runpod-surface .runpod-amount input { width: 96px; }
@@ -314,16 +312,11 @@
   font-weight: 500;
 }
 
+/* Cost and turn-off time move to a second row: they are never hidden. */
 @container runpod-strip (width < 560px) {
-  .runpod-off { display: none; }
-}
-
-@container runpod-strip (width < 460px) {
-  .runpod-spend { display: none; }
-}
-
-@container runpod-strip (width < 340px) {
-  .runpod-detail { display: none; }
+  .runpod-strip-button .runpod-summary { flex-wrap: wrap; }
+  .runpod-strip-button .runpod-headline { flex-basis: calc(100% - 26px); }
+  .runpod-strip-button .runpod-summary > :not(.runpod-headline, svg) { order: 1; }
 }
 
 @container runpod (width < 820px) {
@@ -335,7 +328,6 @@
   .runpod-card { padding: 16px; gap: 16px; }
   .runpod-card .runpod-title { font-size: 22px; }
   .runpod-prices { gap: 8px 12px; }
-  .runpod-steps { column-gap: 12px; }
 }
 
 @media (hover: hover) and (pointer: fine) {

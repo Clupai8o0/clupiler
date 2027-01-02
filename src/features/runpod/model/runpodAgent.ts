@@ -150,8 +150,10 @@ function proposal(value: unknown): RunpodSetup {
 /** No old numbers: an agent plans its spending with these. Null means we can't tell now. */
 async function balance(deps: RunpodAgentDeps, extraHour = 0) {
   // Reading the balance also refreshes the list of other pods in the snapshot.
-  const balanceUsd = await deps.balance().catch(() => null);
+  const read = await deps.balance().then(() => true, () => false);
   const snapshot = await deps.state();
+  // From the snapshot, so the balance and the pods are of the same account.
+  const balanceUsd = read ? snapshot.balanceUsd : null;
   const run = isOn(snapshot.run) ? snapshot.run : null;
   const running = snapshot.unknown.filter((pod) => pod.status === "RUNNING");
   const hour = (run ? runRate(run) : 0) + running.reduce((sum, pod) => sum + pod.costHour, 0) + extraHour;

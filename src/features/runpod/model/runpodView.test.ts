@@ -59,35 +59,12 @@ it("distinguishes the quiet period from the end of the run", () => {
   expect(offText(dear, 0)).toBe("Turns off in at most 10 min");
 });
 
-it("orders the stages and skips downloads for a model already on disk", () => {
-  expect(stageText("downloading", 0.556)).toBe("Downloading the model 56%");
-  expect(steps("queued", true).map(({ label }) => label)).toEqual([
-    "Downloading", "Waiting for a GPU", "Starting", "Loading", "Ready",
-  ]);
-  expect(steps("noStock", true).find((step) => step.current)?.id).toBe("waitingGpu");
-  expect(steps("loading", false).filter((step) => step.done).map(({ id }) => id)).toEqual(["waitingGpu", "starting"]);
-});
-
 it("shows download progress while a temporary pod loads the model", () => {
+  expect(stageText("downloading", 0.556)).toBe("Downloading the model 56%");
   expect(stageText("loading", 0)).toBe("Downloading the model 0%");
   expect(stageText("loading", 0.34)).toBe("Downloading the model 34%");
   expect(stageText("loading", null)).toBe("Loading the model");
   expect(stageText("ready", 1)).toBe("Ready");
-});
-
-it("starts a temporary GPU before the download and tracks both parts of loading", () => {
-  const downloading = steps("loading", true, { downloading: true });
-  expect(downloading.map(({ label }) => label)).toEqual([
-    "Waiting for a GPU", "Starting", "Downloading", "Loading", "Ready",
-  ]);
-  expect(downloading.filter((step) => step.done).map(({ id }) => id)).toEqual(["waitingGpu", "starting"]);
-  expect(downloading.find((step) => step.current)?.id).toBe("downloading");
-  const loading = steps("loading", false, { downloading: false });
-  expect(loading.find((step) => step.current)?.id).toBe("loading");
-  expect(loading.find((step) => step.id === "downloading")?.done).toBe(true);
-  for (const phase of ["queued", "noStock"] as const) {
-    expect(steps(phase, true, { downloading: false })[0]).toMatchObject({ id: "waitingGpu", current: true });
-  }
 });
 
 it.each([

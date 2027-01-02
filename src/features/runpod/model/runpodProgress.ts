@@ -49,7 +49,7 @@ export function aboutLeft(left: Range | null) {
   return left ? `about ${Math.round((left.min + left.max) / 2)} min left` : "";
 }
 
-export function stageOrder(needsDownload: boolean, temporary: boolean): StageId[] {
+function stageOrder(needsDownload: boolean, temporary: boolean): StageId[] {
   if (temporary) {
     return ["waitingGpu", "starting", "downloading", "loading"];
   }

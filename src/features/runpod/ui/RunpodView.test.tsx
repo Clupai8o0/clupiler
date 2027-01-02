@@ -464,6 +464,16 @@ it("shows the download of a temporary run on the GPU itself", () => {
   expect(container.querySelector('[aria-current="step"]')?.textContent).toContain("Loading");
 });
 
+it("keeps how long each step took once the model is ready", () => {
+  render({ run: { ...run, phase: "ready", readyAt: 3000, steps: [
+    { step: "waitingGpu", at: 2000 }, { step: "starting", at: 2060 }, { step: "loading", at: 2300 }, { step: "ready", at: 2425 },
+  ] } });
+  const took = [...container.querySelectorAll(".runpod-timings li")].map((item) => item.textContent);
+  expect(took.slice(-3)).toEqual([
+    "Waiting for a GPU1 min 0 s", "Starting4 min 0 s", "Loading2 min 5 s",
+  ]);
+});
+
 it("offers to save a changed setup over the saved one", () => {
   render({ quote: { ...quote, setup: { ...setup, maxMinutes: 60 } } });
   expect(button("Save changes")).toBeTruthy();

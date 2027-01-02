@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import { powerTimer } from "../../power/model/powerTimers";
 import { runpodWatch } from "./runpodApi";
 import { refreshRunpod } from "./runpodStore";
-import { isOn, runRate, stageOrder } from "./runpodProgress";
+import { isOn, runRate } from "./runpodProgress";
 import type {
   RunpodGpuChoice, RunpodPhase, RunpodRun, RunpodSetup, RunpodSnapshot,
 } from "./runpodApi";
@@ -59,18 +59,6 @@ export function percent(fraction: number) {
 export function stageText(phase: RunpodPhase, progress: number | null = null) {
   return (phase === "downloading" || phase === "loading") && progress !== null
     ? `${stages.downloading} ${percent(progress)}` : stages[phase];
-}
-
-const stepLabels = { ...stages, downloading: "Downloading", loading: "Loading" };
-
-export function steps(phase: RunpodPhase, needsDownload: boolean, temporary?: { downloading: boolean }) {
-  let current = phase === "noStock" || phase === "queued" ? "waitingGpu" : phase;
-  if (phase === "loading" && temporary?.downloading) {
-    current = "downloading";
-  }
-  const order = [...stageOrder(needsDownload, !!temporary), "ready"] as const;
-  const at = order.findIndex((id) => id === current);
-  return order.map((id, i) => ({ id, label: stepLabels[id], current: i === at, done: i < at }));
 }
 
 export function stopText(run: RunpodRun) {

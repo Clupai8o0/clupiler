@@ -63,7 +63,7 @@ const offer: RunpodGpuOffer = {
 const snapshot: RunpodSnapshot = {
   rev: 1,
   hasKey: true,
-  balanceUsd: 50,
+  balanceUsd: 40,
   quote: null,
   run: {
     id: "run-1",
@@ -256,6 +256,9 @@ describe("runpod agent actions", () => {
     const unknown = { balanceUsd: null, coversHours: null };
     expect(await handleRunpodAction("runpod.status", {}, offline)).toMatchObject(unknown);
     expect(await handleRunpodAction("runpod.propose", { setup: setupInput }, offline)).toMatchObject(unknown);
+    // Another account's key was set after the balance was read.
+    const switched = deps({ state: async () => ({ ...snapshot, balanceUsd: null }) });
+    expect(await handleRunpodAction("runpod.status", {}, switched)).toMatchObject(unknown);
     const old = deps({ state: async () => ({ ...snapshot, unknownAt: snapshot.now - 121 }) });
     expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null });
     const unpriced = { ...snapshot, unknown: [{ id: "u", name: "new", status: "RUNNING", costHour: 0 }] };

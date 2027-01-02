@@ -46,7 +46,7 @@ struct Seen {
     /// Dollars and when we asked. A pod check may succeed even if this failed.
     balance: Option<(f64, i64)>,
     checked_at: i64,
-    /// When `unknown` was last read. A failed check leaves it behind.
+    /// When `unknown` was last read. Zero when the last check failed.
     unknown_at: i64,
     /// Windows with the page open.
     watchers: HashSet<String>,
@@ -511,7 +511,11 @@ fn look_around(service: &Service, engine: &Engine<Real>) {
             seen.unknown = unknown;
             seen.unknown_at = seen.checked_at;
         }
-        Err(why) => seen.problem = Some(why),
+        Err(why) => {
+            seen.problem = Some(why);
+            // The list stays on screen, but nothing may be worked out from it.
+            seen.unknown_at = 0;
+        }
     }
 }
 
