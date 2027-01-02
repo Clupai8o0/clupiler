@@ -31,12 +31,39 @@ impl CheckpointStore {
         id: &str,
         edited_paths: Option<&[String]>,
     ) -> Result<(), String> {
-        self.capture_apart(session_id, id, Snapshot::Before, |store| {
+        validate_id(session_id, "session")?;
+        validate_id(id, "turn")?;
+        let chat = self.chat_lock(session_id)?;
+        let _chat = chat.lock().map_err(|_| "Chat checkpoint lock poisoned")?;
+        let _files = self.workspace.read().map_err(|_| "Workspace lock poisoned")?;
+        // A reload can cut a turn short after its start snapshot. Continue
+        // takes that turn's end snapshot first, outside the store's lock like
+        // any other, and after the edits the transcript confirmed for it.
+        let interrupted = self.exclusive(|store| {
             if let Some(paths) = edited_paths {
                 store.capture_turn_paths(session_id, cwd, paths)?;
             }
-            store.prepare_begin(session_id, cwd, id)
+            // A folder that cannot be read is reported by the start below.
+            Ok(store.interrupted_turn(session_id, cwd).ok().flatten())
+        })?;
+        if let Some(old) = &interrupted {
+            self.capture_held(session_id, old, Snapshot::After, |store| {
+                store.prepare_finish(session_id, cwd, old)
+            })?;
+        }
+        self.capture_held(session_id, id, Snapshot::Before, |store| {
+            store.prepare_begin(session_id, cwd, id, interrupted.as_deref())
         })
+    }
+
+    /// The turn a reload left with a start snapshot and no end, if any.
+    fn interrupted_turn(&self, session_id: &str, cwd: &str) -> Result<Option<String>, String> {
+        let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
+        Ok(read_review(&self.session_dir(session_id))?
+            .filter(|saved| saved.cwd == path_to_js(&root))
+            .and_then(|saved| saved.active)
+            .filter(|turn| turn.before.is_some() && turn.error.is_none())
+            .map(|turn| turn.id))
     }
 
     pub(super) fn finish_turn_apart(
@@ -64,6 +91,18 @@ impl CheckpointStore {
         let chat = self.chat_lock(session_id)?;
         let _chat = chat.lock().map_err(|_| "Chat checkpoint lock poisoned")?;
         let _files = self.workspace.read().map_err(|_| "Workspace lock poisoned")?;
+        self.capture_held(session_id, id, snapshot, prepare)
+    }
+
+    /// One snapshot for a caller that holds the chat's lock and the workspace
+    /// read lock: prepared and recorded inside the store's lock, Git outside it.
+    fn capture_held(
+        &self,
+        session_id: &str,
+        id: &str,
+        snapshot: Snapshot,
+        prepare: impl FnOnce(&Self) -> Result<Option<TurnReview>, String>,
+    ) -> Result<(), String> {
         let Some(pending) = self.exclusive(prepare)? else {
             return Ok(());
         };
@@ -127,7 +166,7 @@ impl CheckpointStore {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn begin_turn(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
-        let Some(review) = self.prepare_begin(session_id, cwd, id)? else {
+        let Some(review) = self.prepare_begin(session_id, cwd, id, None)? else {
             return Ok(());
         };
         let reference = turn_ref(session_id, id, "before");
@@ -140,6 +179,7 @@ impl CheckpointStore {
         session_id: &str,
         cwd: &str,
         id: &str,
+        finished: Option<&str>,
     ) -> Result<Option<TurnReview>, String> {
         validate_id(session_id, "session")?;
         validate_id(id, "turn")?;
@@ -163,7 +203,7 @@ impl CheckpointStore {
                 active: None,
                 latest: None,
             });
-        let pending = review
+        let mut pending = review
             .active
             .clone()
             .filter(|turn| turn.before.is_some() && turn.error.is_none());
@@ -172,6 +212,13 @@ impl CheckpointStore {
             // already wrote files. Continue from that original boundary.
             self.finish_turn(session_id, cwd, &pending.id)?;
             review = read_review(&dir)?.ok_or("Missing continued turn review")?;
+        } else if let Some(finished) = finished {
+            // The caller already took that end snapshot outside the store's
+            // lock. Other chats and tool events may have marked the turn since.
+            pending = review
+                .latest
+                .clone()
+                .filter(|turn| turn.id == finished && turn.before.is_some() && turn.error.is_none());
         }
         let mut turn = RecordedTurn {
             id: id.into(),

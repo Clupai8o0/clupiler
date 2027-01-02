@@ -11,16 +11,20 @@ export class StartCancelled extends Error {
   }
 }
 
+/** A waiting start the app took back for a reason the person should read. */
+export class StartRefused extends Error {}
+
 export type StartGate = {
   run<T>(key: string, start: () => Promise<T>, options?: { exempt?: boolean }): Promise<T>;
   ready(key: string): void;
   prioritize(key: string): void;
-  cancel(key: string): boolean;
+  /** `why` fails the waiting start with that error instead of a quiet cancel. */
+  cancel(key: string, why?: Error): boolean;
   waiting(): string[];
   active(): number;
 };
 
-type Waiting = { key: string; answered: boolean; begin(): void; cancel(): void };
+type Waiting = { key: string; answered: boolean; begin(): void; cancel(why?: Error): void };
 type Hold = { key: string; timer: ReturnType<typeof setTimeout> };
 
 export type StartGateOptions = {
@@ -105,7 +109,7 @@ export function createStartGate(limit = START_GATE_LIMIT, options: StartGateOpti
           }
         }
 
-        const item = { key, answered: false, begin, cancel: () => reject(new StartCancelled()) };
+        const item = { key, answered: false, begin, cancel: (why?: Error) => reject(why ?? new StartCancelled()) };
         queue.push(item);
         drain();
       });
@@ -123,13 +127,13 @@ export function createStartGate(limit = START_GATE_LIMIT, options: StartGateOpti
     prioritize(key) {
       queue.sort((a, b) => Number(b.key === key) - Number(a.key === key));
     },
-    cancel(key) {
+    cancel(key, why) {
       const before = queue.length;
       queue = queue.filter((item) => {
         if (item.key !== key) {
           return true;
         }
-        item.cancel();
+        item.cancel(why);
         return false;
       });
       return before !== queue.length;

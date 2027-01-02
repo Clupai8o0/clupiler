@@ -9,7 +9,7 @@ import type {
 import { RUNTIME_MODES } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasHeadlessChildBackend, pidForSession, stopAndWaitForSessionExit, transferProviderSession } from "./child";
-import { setStartFirst } from "./childStarts";
+import { refuseWaitingStarts, setStartFirst } from "./childStarts";
 import { abortTextPromptRace, btwTextCancelled } from "./abortTextPrompt";
 import { isAsleep, markAsleep, markAwake } from "./asleep";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
@@ -406,6 +406,8 @@ export function listHarnesses(): HarnessAdapter[] {
   return [...adapters.values()];
 }
 
+const ACCESS_CHANGED = "Access changed. Send the message again.";
+
 function limitAccess(original: RuntimeMode, latest?: RuntimeMode): RuntimeMode {
   return latest && RUNTIME_MODES.indexOf(latest) < RUNTIME_MODES.indexOf(original) ? latest : original;
 }
@@ -445,7 +447,7 @@ export function sendHarnessTurn(
       if (turn.stopped) return;
       if (appAccess && !allowApp()) {
         parkWhenDone.delete(input.sessionId);
-        throw new Error("Access changed. Send the message again.");
+        throw new Error(ACCESS_CHANGED);
       }
       turn.handedOver = true;
       wakeSession(input.sessionId);
@@ -604,6 +606,13 @@ export async function applyHarnessSettings(input: HarnessSessionInput & { harnes
     if (!turn.handedOver && turn.sessionId === input.sessionId && turn.harness === input.harness) {
       turn.runtimeMode = limitAccess(turn.runtimeMode, input.runtimeMode);
     }
+  }
+  // A handed-over turn can still wait for a start place. Its agent would start
+  // with the access the message was sent with, so the message is given back.
+  const current = sessionTurns.get(input.sessionId);
+  if (current?.handedOver && current.harness === input.harness &&
+    limitAccess(current.runtimeMode, input.runtimeMode) !== current.runtimeMode) {
+    refuseWaitingStarts(input.sessionId, ACCESS_CHANGED);
   }
   if (adapter.applySettings) {
     const apply = () => {

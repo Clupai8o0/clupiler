@@ -179,7 +179,7 @@ fn a_rewind_waits_for_a_running_snapshot() {
     let (store, cwd) = (f.store.clone(), f.cwd().to_string());
     std::thread::spawn(move || {
         let result = store.exclusive_changing_files(|store| store.rewind("a", &cwd, "one", false));
-        let _ = tx.send(result.is_ok());
+        let _ = tx.send(result.map(|_| ()));
     });
     assert!(
         rewound.recv_timeout(Duration::from_millis(400)).is_err(),
@@ -189,7 +189,15 @@ fn a_rewind_waits_for_a_running_snapshot() {
 
     release.send(()).unwrap();
     slow.recv_timeout(WAIT).unwrap().unwrap();
-    rewound.recv_timeout(WAIT).expect("the rewind never ran");
+    rewound
+        .recv_timeout(WAIT)
+        .expect("the rewind never ran")
+        .expect("the rewind failed once the snapshot was done");
+    assert_ne!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap_or_default(),
+        "two\n",
+        "the rewind left the later turn's file in place",
+    );
     // The snapshot holds the file as the turn left it, not a half-rewound folder.
     let after = f
         .store
@@ -227,4 +235,41 @@ fn a_snapshot_waits_for_a_running_rewind() {
     go.send(()).unwrap();
     ending.recv_timeout(WAIT).unwrap().unwrap();
     assert!(review(&f, "a").latest.unwrap().after.is_some());
+}
+
+#[test]
+fn continuing_an_interrupted_turn_does_not_hold_up_another_chat() {
+    let f = Fixture::new();
+    // A reload cut turn one short: it has a start snapshot and no end.
+    f.store.begin_turn("a", f.cwd(), "one").unwrap();
+    f.store.begin_turn("b", f.cwd(), "one").unwrap();
+    f.write("a.txt", "changed\n");
+    // Continue first takes the end snapshot the old turn never got.
+    let (entered, release) = hold(&f, "a", "after");
+    let slow = begin(&f, "a", "two");
+    entered
+        .recv_timeout(WAIT)
+        .expect("the interrupted turn's end snapshot ran inside the store's lock");
+
+    finish(&f, "b", "one")
+        .recv_timeout(WAIT)
+        .expect("b's end waited for a's Continue")
+        .unwrap();
+    // A file reported while that snapshot runs belongs to the continued turn too.
+    f.store
+        .exclusive(|store| store.capture_turn_paths("a", f.cwd(), &["a.txt".into()]))
+        .unwrap();
+
+    release.send(()).unwrap();
+    slow.recv_timeout(WAIT).unwrap().unwrap();
+    let a = review(&f, "a");
+    let two = a.active.expect("the continued turn is not running");
+    assert_eq!(two.id, "two");
+    assert_eq!(two.continued_from.as_deref(), Some("one"));
+    // It still rewinds to where the interrupted turn began.
+    assert_eq!(two.before, a.latest.as_ref().and_then(|one| one.before.clone()));
+    assert!(two.before.is_some());
+    assert!(two.shared);
+    assert!(two.edited.contains("a.txt"));
+    assert!(a.latest.unwrap().after.is_some());
 }
