@@ -210,8 +210,10 @@ import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDial
 import {
   MonoViewActions,
   TitleBar,
+  titleTabsEqual,
   type Tab as TitleTab,
 } from "./shell/TitleBar";
+import { useSleepChatDeps } from "../features/machineHealth/hooks/useSleepChatDeps";
 import {
   APP_VIEW_LABELS,
   appViewForTab,
@@ -1367,41 +1369,6 @@ const NO_TITLE_TABS: [] = [];
 /** Native sheet. `window.confirm` is swallowed when a macOS menu accelerator fires. */
 function confirmDiscardUnsaved(message: string): Promise<boolean> {
   return ask(message, { title: "Clupiler", kind: "warning" });
-}
-
-function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((tab, index) => {
-    const other = b[index];
-    return (
-      other != null &&
-      tab.id === other.id &&
-      tab.appView === other.appView &&
-      tab.mono?.mascot === other.mono?.mascot &&
-      tab.mono?.color === other.mono?.color &&
-      tab.mono?.status === other.mono?.status &&
-      tab.project === other.project &&
-      tab.title === other.title &&
-      tab.startedOnPhone === other.startedOnPhone &&
-      tab.sessionCount === other.sessionCount &&
-      tab.dirty === other.dirty &&
-      tab.more.join("\u0000") === other.more.join("\u0000") &&
-      tab.harnesses.join("\u0000") === other.harnesses.join("\u0000") &&
-      tab.busyHarnesses.join("\u0000") === other.busyHarnesses.join("\u0000") &&
-      (tab.waitingHarnesses ?? []).join("\u0000") ===
-        (other.waitingHarnesses ?? []).join("\u0000") &&
-      (tab.doneHarnesses ?? []).join("\u0000") ===
-        (other.doneHarnesses ?? []).join("\u0000") &&
-      tab.needs === other.needs &&
-      tab.files.join("\u0000") === other.files.join("\u0000") &&
-      tab.multiPane === other.multiPane &&
-      tab.fileFocused === other.fileFocused &&
-      tab.blank === other.blank &&
-      tab.terminal === other.terminal &&
-      tab.previewFileId === other.previewFileId &&
-      tab.groupId === other.groupId
-    );
-  });
 }
 
 // Register capabilities before composer hooks choose their discovery strategy.
@@ -8420,14 +8387,17 @@ function Workspace({
     setComposerFocused(false);
   }, []);
 
-  /** Send a settings change to the chat's running Claude now, so a mode
-   * change also covers the turn in progress. No process: nothing to do. */
+  /** Access changes also apply to local turns waiting for Sleep to finish. */
   const applyLiveSettings = useCallback(
     (session: Session) => {
-      if (session.harness !== "claude" || runsElsewhere(session)) return;
+      if (runsElsewhere(session) || !isLiveHarness(session.harness)) {
+        return;
+      }
       const providerAccountId =
         session.providerAccountId ??
-        selectedProviderAccountId(session.harness, session.cwd);
+        (supportsProviderAccounts(session.harness)
+          ? selectedProviderAccountId(session.harness, session.cwd)
+          : undefined);
       void applyHarnessSettings({
         harness: session.harness,
         sessionId: session.id,
@@ -9851,11 +9821,14 @@ options?.monoBubble;
           const earlier = queuedHandoff
             ? userMessagesAfterHandoff(current)
             : [];
+          const latestMode = () =>
+            sessionsRef.current.find((chat) => chat.id === sessionId)?.runtimeMode;
           if (editedResend && canRewindHarnessLastTurn(current.harness)) {
             try {
               await rewindHarnessLastTurn({
                 harness: current.harness,
                 sessionId,
+                canStart: () => turnGen.current.get(sessionId) === gen,
                 cwd: workCwd,
                 model: current.model,
                 modelSettings: current.modelSettings,
@@ -9873,7 +9846,7 @@ options?.monoBubble;
                   if (turnGen.current.get(sessionId) !== gen) return;
                   enqueueHarnessEvent(sessionId, event);
                 },
-              });
+              }, latestMode);
             } catch (error) {
               flushHarnessEvents();
               editedResend.reject();
@@ -9944,7 +9917,7 @@ options?.monoBubble;
                 ? { onTurnResult: () => options.runtimeTurn?.providerEnded?.() }
                 : {}),
               onEvent: routeTurnEvent,
-            });
+            }, latestMode);
           };
           let sendText = orchestrator.prompt(
             sessionId,
@@ -12456,6 +12429,7 @@ options?.monoBubble;
     cancelLocalTurn,
     onStopRef,
   });
+  const sleep = useSleepChatDeps(sessionsRef, engineChatsRef, onStop);
 
   useEffect(() => {
     if (playDockOpen) return;
@@ -16285,6 +16259,7 @@ options?.monoBubble;
       onClose={onCloseDisplayedTab}
       onCloseMany={onCloseDisplayedTabs}
       onCloseAll={onCloseAllDisplayedTabs}
+      sleep={sleep}
       onArchiveTab={onArchiveTitleTab}
       onDeleteTab={onDeleteTitleTab}
       onReorder={onReorderDisplayedTabs}
@@ -16427,6 +16402,7 @@ options?.monoBubble;
       onSessionNavigationOrder={onSessionNavigationOrder}
       onPlaceSessionOnPane={onPlaceSessionOnPane}
       onRenameSession={onRenameHistorySession}
+      sleep={sleep}
       onArchiveSession={onArchiveHistorySession}
       onArchiveSessions={onArchiveHistorySessions}
       onPinSession={onPinHistorySession}
@@ -17542,6 +17518,7 @@ function toTitleTab(
     startedOnPhone: !!focused && hostChatOf(focused)?.startedOn === "phone",
     more,
     sessionCount: tabSessions.length,
+    sessionIds: tabSessions.map((session) => session.id),
     harnesses,
     busyHarnesses,
     waitingHarnesses: waitingHarnesses(

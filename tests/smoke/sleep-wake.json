@@ -1,0 +1,32 @@
+{
+  "name": "sleep-wake",
+  "timeoutMs": 90000,
+  "project": { "git": true, "files": { "example.txt": "hello\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "textarea.composer-field" },
+    { "do": "type", "selector": "textarea.composer-field", "text": "[[fake:reply]] before-sleep" },
+    { "do": "press", "selector": "textarea.composer-field", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: before-sleep", "timeout": 20000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]" },
+    { "do": "press", "selector": "[data-title-tab-active]", "key": "Shift+F10" },
+    { "do": "waitFor", "in": "[role=menu]", "text": "Sleep" },
+    { "do": "click", "text": "Sleep" },
+    { "do": "expect", "selector": "[data-title-tab-active] [aria-label=\"Asleep. The next message wakes it.\"]" },
+    { "do": "expect", "selector": "[data-session-card] [aria-label=\"Asleep. The next message wakes it.\"]" },
+    { "do": "snapshot", "name": "01-asleep" },
+    { "do": "type", "selector": "textarea.composer-field", "text": "[[fake:reply]] after-sleep" },
+    { "do": "press", "selector": "textarea.composer-field", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: after-sleep", "timeout": 20000 },
+    { "do": "expectNot", "selector": "[aria-label=\"Asleep. The next message wakes it.\"]" },
+    { "do": "snapshot", "name": "02-awake" },
+    { "do": "quit" }
+  ]
+}

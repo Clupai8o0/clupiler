@@ -160,6 +160,7 @@ export { refreshGrokCatalog } from "./providers/grok/grokCatalog";
 export { refreshHermesCatalog } from "./providers/hermes/hermesCatalog";
 export { refreshAntigravityCatalog } from "./providers/antigravity/antigravityCatalog";
 export { registerBuiltinHarnesses } from "./core/register";
+export { asleepSessions, isAsleep, subscribeAsleep } from "./core/asleep";
 export {
   getHarnessAvailabilitySnapshot,
   hasProbedHarnessAvailability,
@@ -183,6 +184,8 @@ export {
   respondHarnessApproval,
   respondHarnessQuestion,
   keepHarnessQuestionOpen,
+  sleepHarnessSession,
+  hasWarmHarnessSession,
   stopHarnessSession,
   watchHarnessSession,
   stopHarnessJob,

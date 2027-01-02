@@ -2,11 +2,15 @@ import type {
   AddedHarness,
   Block,
   HarnessId,
+  RuntimeMode,
   TaskListMeta,
   TurnIntent,
 } from "../../../features/sessions/model/session";
+import { RUNTIME_MODES } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { transferProviderSession } from "./child";
+import { hasHeadlessChildBackend, pidForSession, stopAndWaitForSessionExit, transferProviderSession } from "./child";
+import { abortTextPromptRace, btwTextCancelled } from "./abortTextPrompt";
+import { isAsleep, markAsleep, markAwake } from "./asleep";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
 import { checkProjectWall, projectWallLimits } from "./projectWall";
 import { TurnNotReadyError } from "./types";
@@ -38,6 +42,8 @@ export type TitleInput = {
 
 /** One-shot, isolated text generation shared by titles and side questions. */
 export type TextPromptInput = {
+  /** Only for a prompt that uses the chat's own process. A side thread has its own id. */
+  sessionId?: string;
   cwd: string;
   providerAccountId?: string;
   model?: string;
@@ -173,17 +179,24 @@ const idleParkTimers = new Map<
 const sessionOperationTails = new Map<string, Promise<void>>();
 const sessionSteerTails = new Map<string, Promise<void>>();
 const activeTurnSessions = new Set<string>();
+const sleeping = new Set<string>();
+const pendingStops = new Set<string>();
+const pendingSettings = new Map<string, number>();
+const parkWhenDone = new Map<string, () => void>();
 
 /** The send or compaction each chat is on, from before its checks until it ends. */
-type SessionTurn = { stopped: boolean; cwd: string; handedOver?: boolean };
+type TurnStart = Pick<HarnessSessionInput, "sessionId" | "cwd" | "runtimeMode"> & { harness: HarnessId };
+type SessionTurn = TurnStart & { stopped: boolean; handedOver?: boolean };
 const sessionTurns = new Map<string, SessionTurn>();
+const queuedTurns = new Set<SessionTurn>();
 
 /** Lets a Stop land while a turn is still being checked and has no child to stop. */
 function queueSessionTurn(
-  { sessionId, cwd }: { sessionId: string; cwd: string },
+  { sessionId, cwd, harness, runtimeMode }: TurnStart,
   run: (turn: SessionTurn) => Promise<void>,
 ): Promise<void> {
-  const turn: SessionTurn = { stopped: false, cwd };
+  const turn: SessionTurn = { stopped: false, sessionId, cwd, harness, runtimeMode };
+  queuedTurns.add(turn);
   // Stop can arrive before the first queued callback. Never replace a turn
   // already running with one waiting behind it.
   if (!sessionTurns.has(sessionId)) sessionTurns.set(sessionId, turn);
@@ -192,6 +205,7 @@ function queueSessionTurn(
     try {
       if (!turn.stopped) await run(turn);
     } finally {
+      queuedTurns.delete(turn);
       sessionTurns.delete(sessionId);
     }
   });
@@ -209,17 +223,23 @@ function queueSessionOperation<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   const previous = sessionOperationTails.get(sessionId) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(operation);
-  const settled = current.then(
-    () => undefined,
-    () => undefined,
-  );
-  sessionOperationTails.set(sessionId, settled);
-  void settled.then(() => {
-    if (sessionOperationTails.get(sessionId) === settled) {
-      sessionOperationTails.delete(sessionId);
+  const current = previous.then(operation);
+  return trackOperation(sessionOperationTails, sessionId, current);
+}
+
+// Clear the queue before the caller can ask to sleep a just-finished turn.
+function trackOperation<T>(
+  tails: Map<string, Promise<void>>,
+  sessionId: string,
+  current: Promise<T>,
+): Promise<T> {
+  const finished = () => {
+    if (tails.get(sessionId) === settled) {
+      tails.delete(sessionId);
     }
-  });
+  };
+  const settled = current.then(finished, finished);
+  tails.set(sessionId, settled);
   return current;
 }
 
@@ -237,17 +257,7 @@ function queueSteerOperation<T>(
     previousSteer.catch(() => undefined),
     barrier.catch(() => undefined),
   ]).then(operation);
-  const settled = current.then(
-    () => undefined,
-    () => undefined,
-  );
-  sessionSteerTails.set(sessionId, settled);
-  void settled.then(() => {
-    if (sessionSteerTails.get(sessionId) === settled) {
-      sessionSteerTails.delete(sessionId);
-    }
-  });
-  return current;
+  return trackOperation(sessionSteerTails, sessionId, current);
 }
 
 function cancelIdlePark(sessionId: string): void {
@@ -256,22 +266,32 @@ function cancelIdlePark(sessionId: string): void {
   idleParkTimers.delete(sessionId);
 }
 
-function scheduleIdlePark(harness: HarnessId, sessionId: string): void {
+// A turn can finish after Stop or Forget. Only its own live agent can go idle.
+function parkAfterTurn(harness: HarnessId, sessionId: string): () => void {
+  cancelIdlePark(sessionId);
+  const park = () => {
+    if (parkWhenDone.get(sessionId) === park) {
+      parkWhenDone.delete(sessionId);
+      scheduleIdlePark(harness, sessionId);
+    }
+  };
+  parkWhenDone.set(sessionId, park);
+  return park;
+}
+
+function scheduleIdlePark(harness: HarnessId, sessionId: string, retry = false): void {
   cancelIdlePark(sessionId);
   idleParkTimers.set(sessionId, {
     harness,
     timer: setTimeout(() => {
-      idleParkTimers.delete(sessionId);
-      if (getHarness(harness)?.hasLiveWork?.(sessionId)) {
+      if (!parkIdleHarnessSession(sessionId)) {
         scheduleIdlePark(harness, sessionId);
-        return;
       }
-      void stopHarnessSession(harness, sessionId);
     }, HARNESS_IDLE_PARK_MS),
   });
   // Checked once the settling operation has left the queue, so a session
   // with a follow-up already queued is told apart from the one finishing.
-  if (idleLimitCheck === undefined) {
+  if (!retry && idleLimitCheck === undefined) {
     idleLimitCheck = setTimeout(enforceHarnessIdleLimit, 0);
   }
 }
@@ -280,12 +300,24 @@ export function configureHarnessIdlePark(policy: HarnessIdleParkPolicy) {
   idleParkPolicy = policy;
 }
 
+/** A restored chat can have a transcript but no process in this window. */
+export function hasWarmHarnessSession(harness: HarnessId, sessionId: string): boolean {
+  return idleParkTimers.get(sessionId)?.harness === harness;
+}
+
 /** Stop a warm child once, keeping the provider binding for the next prompt. */
 export function parkIdleHarnessSession(sessionId: string): boolean {
   const idle = idleParkTimers.get(sessionId);
-  if (!idle || sessionOperationTails.has(sessionId)) return false;
-  if (getHarness(idle.harness)?.hasLiveWork?.(sessionId)) return false;
-  void stopHarnessSession(idle.harness, sessionId);
+  if (!idle) {
+    return false;
+  }
+  const stopping = startSleep(idle.harness, sessionId);
+  if (!stopping) {
+    return false;
+  }
+  void stopping.catch(() => {
+    // An automatic stop has no caller to tell. Leave the chat awake.
+  });
   return true;
 }
 
@@ -353,7 +385,14 @@ export function listHarnesses(): HarnessAdapter[] {
   return [...adapters.values()];
 }
 
-export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
+function limitAccess(original: RuntimeMode, latest?: RuntimeMode): RuntimeMode {
+  return latest && RUNTIME_MODES.indexOf(latest) < RUNTIME_MODES.indexOf(original) ? latest : original;
+}
+
+export function sendHarnessTurn(
+  input: SendTurnInput & { harness: HarnessId },
+  latestMode?: () => RuntimeMode | undefined,
+) {
   return queueSessionTurn(input, async (turn) => {
     if (input.signal?.aborted) return;
     const adapter = requireHarness(input.harness);
@@ -362,23 +401,37 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
     }
     await checkProjectWall(input.harness, input.cwd, input.sessionId);
     if (turn.stopped || input.signal?.aborted) return;
-    cancelIdlePark(input.sessionId);
+    // An edited message can have waited for Sleep and a rewind before it got here.
+    turn.runtimeMode = limitAccess(turn.runtimeMode, latestMode?.());
+    // Sandboxed Codex needs an explicit operator grant, even on a queued turn.
+    const allowApp = () => input.appAccess === true &&
+      (input.harness !== "codex" || turn.runtimeMode === "full-access" || input.controlsAgents === true);
+    const appAccess = allowApp();
     const controlled = typeof isTauri === "function" && isTauri();
-    if (controlled)
+    if (controlled) {
       await invoke("control_authorize_turn", {
         sessionId: input.sessionId,
         cwd: input.cwd,
-        appAccess: input.appAccess === true,
+        appAccess,
       });
+    }
     // A missing acknowledgement from the previous turn cannot serialize
     // this turn's steers behind a promise that may never settle.
     sessionSteerTails.delete(input.sessionId);
     activeTurnSessions.add(input.sessionId);
+    const park = parkAfterTurn(input.harness, input.sessionId);
     try {
       if (turn.stopped) return;
+      if (appAccess && !allowApp()) {
+        parkWhenDone.delete(input.sessionId);
+        throw new Error("Access changed. Send the message again.");
+      }
       turn.handedOver = true;
+      wakeSession(input.sessionId);
       await adapter.sendTurn({
         ...input,
+        appAccess,
+        runtimeMode: turn.runtimeMode,
         onAccepted: () => {
           input.onEvent({ type: "turn.ready" });
           input.onAccepted?.();
@@ -388,7 +441,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
       activeTurnSessions.delete(input.sessionId);
       if (controlled)
         await invoke("control_turn_finished", { sessionId: input.sessionId });
-      scheduleIdlePark(input.harness, input.sessionId);
+      park();
     }
   });
 }
@@ -412,12 +465,13 @@ export function compactHarnessContext(
     }
     await checkProjectWall(input.harness, input.cwd, input.sessionId);
     if (turn.stopped) return;
-    cancelIdlePark(input.sessionId);
+    const park = parkAfterTurn(input.harness, input.sessionId);
     turn.handedOver = true;
     try {
-      await adapter.compactContext(input);
+      wakeSession(input.sessionId);
+      await adapter.compactContext({ ...input, runtimeMode: turn.runtimeMode });
     } finally {
-      scheduleIdlePark(input.harness, input.sessionId);
+      park();
     }
   });
 }
@@ -435,19 +489,28 @@ export function canRewindHarnessLastTurn(id: HarnessId): boolean {
 
 export function rewindHarnessLastTurn(
   input: RewindLastTurnInput & { harness: HarnessId },
+  latestMode?: () => RuntimeMode | undefined,
 ): Promise<RewindLastTurnResult> {
   return queueSessionOperation(input.sessionId, async () => {
+    // Stop may have cancelled the edit while the old agent was shutting down.
+    if (input.canStart?.() === false) {
+      throw new Error("The edit was cancelled.");
+    }
     const adapter = requireHarness(input.harness);
     if (!adapter.rewindLastTurn) {
       throw new Error(
         `${input.harness} does not support editing the last message`,
       );
     }
-    cancelIdlePark(input.sessionId);
+    const park = parkAfterTurn(input.harness, input.sessionId);
     try {
-      return await adapter.rewindLastTurn(input);
+      wakeSession(input.sessionId);
+      return await adapter.rewindLastTurn({
+        ...input,
+        runtimeMode: limitAccess(input.runtimeMode, latestMode?.()),
+      });
     } finally {
-      scheduleIdlePark(input.harness, input.sessionId);
+      park();
     }
   });
 }
@@ -469,6 +532,7 @@ export function steerHarnessTurn(
       throw new TurnNotReadyError("The original turn has ended");
     }
     cancelIdlePark(input.sessionId);
+    wakeSession(input.sessionId);
     await adapter.steerTurn(input);
   });
 }
@@ -481,23 +545,28 @@ export async function cancelHarnessTurn(
   if (!adapter?.live) return;
   const turn = sessionTurns.get(sessionId);
   stopStartingTurn(sessionId);
-  cancelIdlePark(sessionId);
-  await adapter.cancelTurn(sessionId, { heldBack: !!turn && !turn.handedOver });
-  scheduleIdlePark(harness, sessionId);
+  const park = parkAfterTurn(harness, sessionId);
+  try {
+    await adapter.cancelTurn(sessionId, { heldBack: !!turn && !turn.handedOver });
+  } finally {
+    park();
+  }
 }
 
 export function watchHarnessSession(harness: HarnessId, sessionId: string, watcher: ProviderSessionWatcher): () => void {
   const adapter = getHarness(harness);
   if (!adapter?.watchSession) { return () => undefined; }
+  let park: (() => void) | undefined;
   return adapter.watchSession(sessionId, {
     jobs: (jobs) => watcher.jobs(jobs),
     turnStarted: (origin) => {
-      cancelIdlePark(sessionId);
+      park = parkAfterTurn(harness, sessionId);
+      clearSleep(sessionId);
       return watcher.turnStarted(origin);
     },
     turnEnded: (result) => {
       try { watcher.turnEnded(result); }
-      finally { scheduleIdlePark(harness, sessionId); }
+      finally { park?.(); }
     },
   });
 }
@@ -508,7 +577,42 @@ export async function stopHarnessJob(harness: HarnessId, sessionId: string, jobI
 
 export async function applyHarnessSettings(input: HarnessSessionInput & { harness: HarnessId }): Promise<ApplySettingsResult> {
   const adapter = requireHarness(input.harness);
-  if (adapter.applySettings) { return adapter.applySettings(input); }
+  // Access can be withdrawn while Sleep finishes. Never widen a queued turn's own limits.
+  for (const turn of queuedTurns) {
+    if (!turn.handedOver && turn.sessionId === input.sessionId && turn.harness === input.harness) {
+      turn.runtimeMode = limitAccess(turn.runtimeMode, input.runtimeMode);
+    }
+  }
+  if (adapter.applySettings) {
+    const apply = () => {
+      // Claude only updates an existing process. A sleeping one takes settings on send.
+      if (input.harness !== "claude") {
+        wakeSession(input.sessionId);
+      }
+      return adapter.applySettings!(input);
+    };
+    // A live turn needs changes now. They can finish after the turn itself.
+    const { sessionId } = input;
+    // Claude serializes its own live changes. Queuing one behind a send could
+    // replay old access after a newer change made during that send.
+    if (input.harness === "claude" && (sleeping.has(sessionId) || pendingStops.has(sessionId))) {
+      return { status: "deferred", reason: "Settings apply on the next message." };
+    }
+    if (input.harness !== "claude" && (!sessionTurns.has(sessionId) || pendingStops.has(sessionId))) {
+      return queueSessionOperation(sessionId, apply);
+    }
+    pendingSettings.set(sessionId, (pendingSettings.get(sessionId) ?? 0) + 1);
+    try {
+      return await apply();
+    } finally {
+      const left = (pendingSettings.get(sessionId) ?? 1) - 1;
+      if (left) {
+        pendingSettings.set(sessionId, left);
+      } else {
+        pendingSettings.delete(sessionId);
+      }
+    }
+  }
   if (activeTurnSessions.has(input.sessionId) || adapter.hasLiveWork?.(input.sessionId)) {
     return { status: "deferred", reason: "Settings apply when the active work ends" };
   }
@@ -573,11 +677,98 @@ export function keepHarnessQuestionOpen(
   getHarness(harness)?.keepQuestionOpen?.(sessionId, requestId);
 }
 
+function clearSleep(sessionId: string): void {
+  sleeping.delete(sessionId);
+  markAwake(sessionId);
+}
+
+function wakeSession(sessionId: string): void {
+  // A timed-out stop may still kill by chat id. Don't put a new agent in its way.
+  if (pendingStops.has(sessionId)) {
+    parkWhenDone.delete(sessionId);
+    throw new Error("The agent is still stopping. Try again.");
+  }
+  clearSleep(sessionId);
+}
+
+function startSleep(harness: HarnessId, sessionId: string): Promise<boolean> | undefined {
+  const adapter = getHarness(harness);
+  if (
+    !adapter?.live ||
+    pendingStops.has(sessionId) ||
+    pendingSettings.has(sessionId) ||
+    sessionOperationTails.has(sessionId) ||
+    sessionSteerTails.has(sessionId) ||
+    adapter.hasLiveWork?.(sessionId)
+  ) {
+    return undefined;
+  }
+  const wasWarm = hasWarmHarnessSession(harness, sessionId);
+  parkWhenDone.delete(sessionId);
+  cancelIdlePark(sessionId);
+  if (isAsleep(sessionId)) {
+    return Promise.resolve(true);
+  }
+  // Stop now, before another turn can start. A later send waits for the kill.
+  return trackOperation(sessionOperationTails, sessionId, stopForSleep(adapter, sessionId, wasWarm));
+}
+
+async function stopForSleep(adapter: HarnessAdapter, sessionId: string, wasWarm: boolean): Promise<boolean> {
+  sleeping.add(sessionId);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = async () => {
+    pendingStops.add(sessionId);
+    try {
+      await adapter.stopSession(sessionId);
+    } catch (error) {
+      // Only retry a refused stop. After a missing exit the process id expires,
+      // and stopping again could look successful without confirming anything.
+      if (wasWarm && sleeping.has(sessionId)) {
+        scheduleIdlePark(adapter.id, sessionId, true);
+      }
+      throw error;
+    } finally {
+      pendingStops.delete(sessionId);
+    }
+  };
+  const stopWithTimeout = () => Promise.race([
+    stop(),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The agent did not stop.")), 10_000);
+    }),
+  ]);
+  try {
+    // Neither the background engine nor a shared OpenCode server has a desktop
+    // process for this window to confirm and mark asleep.
+    if (hasHeadlessChildBackend() || (adapter.id === "opencode" && pidForSession(sessionId) == null)) {
+      await stopWithTimeout();
+      return true;
+    }
+    // Some adapters report a failed kill without throwing. Wait for the exit too.
+    await stopAndWaitForSessionExit(sessionId, stopWithTimeout);
+    // The chat may have been removed while the agent was stopping.
+    if (!sleeping.has(sessionId)) {
+      return false;
+    }
+    markAsleep(sessionId);
+    return true;
+  } finally {
+    clearTimeout(timer);
+    sleeping.delete(sessionId);
+  }
+}
+
+export async function sleepHarnessSession(harness: HarnessId, sessionId: string): Promise<boolean> {
+  return (await startSleep(harness, sessionId)) ?? false;
+}
+
 export async function stopHarnessSession(
   harness: HarnessId,
   sessionId: string,
 ): Promise<void> {
+  parkWhenDone.delete(sessionId);
   cancelIdlePark(sessionId);
+  clearSleep(sessionId);
   const adapter = getHarness(harness);
   if (!adapter?.live) return;
   await adapter.stopSession(sessionId);
@@ -588,7 +779,9 @@ export async function forgetHarnessSession(
   sessionId: string,
 ): Promise<void> {
   stopStartingTurn(sessionId);
+  parkWhenDone.delete(sessionId);
   cancelIdlePark(sessionId);
+  clearSleep(sessionId);
   const adapter = getHarness(harness);
   if (!adapter) return;
   await adapter.forgetSession(sessionId);
@@ -777,11 +970,19 @@ function finishTextPrompt(
   if (stopIfLast) void stopTextPrompt(adapter);
 }
 
-function cancelledTextPrompt(): Error {
-  return new Error("By-the-way request cancelled");
+export function runHarnessTextPrompt(
+  input: TextPromptInput & { harness: HarnessId },
+): Promise<string> {
+  if (input.sessionId) {
+    // Cancel the caller's wait, but keep the chat busy until its agent is done.
+    const run = queueSessionOperation(input.sessionId, () => runTextPrompt(input));
+    const abort = abortTextPromptRace(input.signal, () => {});
+    return abort.promise ? Promise.race([run, abort.promise]).finally(abort.detach) : run;
+  }
+  return runTextPrompt(input);
 }
 
-export async function runHarnessTextPrompt(
+async function runTextPrompt(
   input: TextPromptInput & { harness: HarnessId },
 ): Promise<string> {
   const adapter = requireHarness(input.harness);
@@ -794,42 +995,33 @@ export async function runHarnessTextPrompt(
 
   const signal = input.signal;
   if (signal?.aborted) {
-    throw cancelledTextPrompt();
+    throw btwTextCancelled();
   }
-  await checkProjectWall(input.harness, input.cwd);
+  await checkProjectWall(input.harness, input.cwd, input.sessionId);
   if (signal?.aborted) {
-    throw cancelledTextPrompt();
+    throw btwTextCancelled();
   }
 
   const owner = beginTextPrompt(adapter);
   let run: Promise<string>;
   try {
-    run = adapter.runTextPrompt(input);
+    const { sessionId } = input;
+    if (sessionId) {
+      const park = parkAfterTurn(input.harness, sessionId);
+      wakeSession(sessionId);
+      run = adapter.runTextPrompt(input).finally(park);
+    } else {
+      run = adapter.runTextPrompt(input);
+    }
   } catch (error) {
     finishTextPrompt(adapter, owner, false);
     throw error;
   }
-  if (!signal) {
-    try {
-      return await run;
-    } finally {
-      finishTextPrompt(adapter, owner, false);
-    }
-  }
-
-  let abortHandler: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    abortHandler = () => {
-      finishTextPrompt(adapter, owner, false);
-      reject(cancelledTextPrompt());
-    };
-    signal.addEventListener("abort", abortHandler, { once: true });
-    if (signal.aborted) abortHandler();
-  });
+  const abort = abortTextPromptRace(input.sessionId ? undefined : signal, () => {});
   try {
-    return await Promise.race([run, abortPromise]);
+    return await (abort.promise ? Promise.race([run, abort.promise]) : run);
   } finally {
-    if (abortHandler) signal.removeEventListener("abort", abortHandler);
+    abort.detach();
     finishTextPrompt(adapter, owner, false);
   }
 }
