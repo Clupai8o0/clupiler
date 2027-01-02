@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupStartedSessions, type StartedNode } from "./sessionListHelpers";
+import { groupStartedSessions, startedNavigationIds, type StartedNode } from "./sessionListHelpers";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 
@@ -50,5 +50,33 @@ describe("groupStartedSessions depth", () => {
       "app-top-a",
       "app-top-m",
     ]);
+  });
+});
+
+describe("chats that keep their own place", () => {
+  const chats = [
+    { id: "top" },
+    { id: "app-top-1", pinned: true },
+    { id: "app-app-top-1-1" },
+    { id: "app-top-2" },
+  ];
+
+  it("never nests a pinned chat, and hangs its own launches under it", () => {
+    const { roots, childIds } = groupStartedSessions(chats, undefined, (chat) => !!chat.pinned);
+    expect([...childIds].sort()).toEqual(["app-app-top-1-1", "app-top-2"]);
+    expect(roots.get("top")?.children.map((node) => node.session.id)).toEqual(["app-top-2"]);
+    expect(roots.get("app-top-1")?.children.map((node) => node.session.id)).toEqual(["app-app-top-1-1"]);
+  });
+
+  it("walks started chats in the order they are drawn", () => {
+    const { roots } = groupStartedSessions(chats);
+    expect(startedNavigationIds(["other", "top"], roots)).toEqual([
+      "other",
+      "top",
+      "app-top-1",
+      "app-app-top-1-1",
+      "app-top-2",
+    ]);
+    expect(startedNavigationIds(["other"], roots)).toEqual(["other"]);
   });
 });

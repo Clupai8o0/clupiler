@@ -2744,18 +2744,20 @@ fn delete_session_record(
 }
 
 fn set_archived(conn: &Connection, session_id: &str, archived: bool) -> rusqlite::Result<()> {
-    conn.execute(
+    // One transaction: a failed call never leaves the chat archived.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "UPDATE sessions SET archived = ?1 WHERE id = ?2",
         params![if archived { 1 } else { 0 }, session_id],
     )?;
     if archived {
         // An archived chat must not come back from a snooze.
-        conn.execute(
+        tx.execute(
             "DELETE FROM session_reminders WHERE session_id = ?1",
             [session_id],
         )?;
     }
-    Ok(())
+    tx.commit()
 }
 
 fn set_pinned(conn: &Connection, session_id: &str, pinned: bool) -> rusqlite::Result<()> {

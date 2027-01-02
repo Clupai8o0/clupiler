@@ -12,6 +12,8 @@ const CHANGED_KEY = `${KEY}.changed`;
 const FRESH_MS = 5_000;
 
 let loaded = false;
+/** False once a write to storage failed: memory then holds more than storage. */
+let stored = true;
 let watching = false;
 let ids = new Set<string>();
 let changedAt: Record<string, number> = {};
@@ -49,6 +51,9 @@ const fresh = (id: string, now: number) => now - (changedAt[id] ?? 0) < FRESH_MS
 
 /** `now` marks the change as the person's own, made at that time. */
 function apply(changes: readonly (readonly [string, boolean])[], now?: number): void {
+  // The person's own change starts from what every window saved, not from
+  // this window's copy: another window's change may not have been heard yet.
+  if (now !== undefined && stored) loaded = false;
   const next = new Set(read());
   let changed = false;
   for (const [id, muted] of changes) {
@@ -69,7 +74,7 @@ function apply(changes: readonly (readonly [string, boolean])[], now?: number): 
     if (now !== undefined) localStorage.setItem(CHANGED_KEY, JSON.stringify(changedAt));
     if (changed) localStorage.setItem(KEY, JSON.stringify([...next]));
   } catch {
-    /* kept in memory for this run */
+    stored = false; // kept in memory for this run
   }
   if (changed) {
     for (const listener of [...listeners]) listener();
@@ -128,13 +133,20 @@ export async function setMuted(
 ): Promise<void> {
   const before = read().has(sessionId);
   pending.set(sessionId, (pending.get(sessionId) ?? 0) + 1);
-  apply([[sessionId, muted]], Date.now());
+  const at = Date.now();
+  apply([[sessionId, muted]], at);
   try {
     await write(sessionId, muted);
     // Counted from the save: a list read that began before it may still be on its way.
     touch(sessionId);
   } catch (error) {
-    if (pending.get(sessionId) === 1) apply([[sessionId, before]], Date.now());
+    // Put it back only while this is still the last change to the chat:
+    // another window may have set the same flag since, and saved it.
+    if (stored) loaded = false;
+    read();
+    if (pending.get(sessionId) === 1 && changedAt[sessionId] === at) {
+      apply([[sessionId, before]], Date.now());
+    }
     throw error;
   } finally {
     const left = (pending.get(sessionId) ?? 1) - 1;
@@ -146,6 +158,7 @@ export async function setMuted(
 /** Test helper: forget what is held in memory. */
 export function resetMute(): void {
   loaded = false;
+  stored = true;
   ids = new Set();
   changedAt = {};
   pending.clear();

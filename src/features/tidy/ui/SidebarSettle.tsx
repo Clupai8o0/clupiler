@@ -1,13 +1,18 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { hasFolder } from "../model/folderCleanup";
-import { restoreCleanupRows } from "../model/cleanupRows";
+import { forgetCleanupRows, restoreCleanupRows } from "../model/cleanupRows";
+import { cleanupCandidates, type CleanupHeld } from "../model/cleanupModel";
 import {
   archiveSelected,
+  KEPT_CHANGED,
+  KEPT_UNDO,
+  noteArchiveRefusal,
   type ArchiveMode,
 } from "../model/archiveRefusals";
 import {
   archiveUndoMessage,
+  archiveUndoRuns,
   archiveUndoSnapshot,
   archiveUndoVersion,
   noteArchivePlace,
@@ -36,6 +41,10 @@ type Props = {
   needs?: { has(id: string): boolean } | null;
   /** Chats a snooze is hiding from the list. */
   snoozedIds?: ReadonlySet<string>;
+  /** The chat being read. It is never offered. */
+  activeSessionId?: string;
+  /** False where the list is not this Mac's chats. The Undo still shows. */
+  showSettled?: boolean;
   onArchive?: (
     id: string,
     archived: boolean,
@@ -43,6 +52,33 @@ type Props = {
   ) => Promise<boolean> | boolean | void;
   onOpen?: (id: string) => void;
 };
+
+type Rule = Pick<Props, "sessions" | "snoozedIds"> & { held: CleanupHeld };
+
+/**
+ * The chats Tidy would offer that are also not snoozed or queued. `shown`
+ * counts a chat the list already painted as archived; the check made just
+ * before an archive does not, since that paint is its own.
+ */
+function offered(rule: Rule, shown: boolean): SessionSummary[] {
+  const rows = shown
+    ? rule.sessions.map((session) => {
+        const archived = shownArchived(session.id, session.archived);
+        return archived === !!session.archived ? session : { ...session, archived };
+      })
+    : rule.sessions;
+  return cleanupCandidates(rows, rule.held).filter(
+    (session) => !rule.snoozedIds?.has(session.id) && !queuedNow(session.id),
+  );
+}
+
+function settled(rows: readonly SessionSummary[]): SessionSummary[] {
+  const safe = new Set(settledChats(rows.map((session) => ({
+    id: session.id,
+    close: cachedCloseState(session.id, session.updatedAt),
+  }))).map((chat) => chat.id));
+  return rows.filter((session) => safe.has(session.id));
+}
 
 /**
  * Settled chats and the one archive Undo. Paint the list first, then write,
@@ -54,6 +90,8 @@ export function SidebarSettle({
   waitingIds,
   needs,
   snoozedIds,
+  activeSessionId,
+  showSettled = true,
   onArchive,
   onOpen,
 }: Props) {
@@ -66,14 +104,32 @@ export function SidebarSettle({
     noteArchivePlace(sessions[index].id, index);
   }
 
+  const rule: Rule = {
+    sessions,
+    snoozedIds,
+    held: {
+      activeSessionId,
+      busy: { has: (id) => busyIds.has(id) || !!waitingIds?.has(id) },
+      approval: { has: (id) => !!needs?.has(id) },
+    },
+  };
+  // Read again before each archive: a chat can start working, need the
+  // person or be opened while earlier ones are being archived.
+  const latest = useRef(rule);
+  latest.current = rule;
+
+  const candidates = showSettled ? offered(rule, true) : [];
+  const unread = candidates.filter(
+    (session) => closeEntry(session.id)?.at !== session.updatedAt,
+  );
+  const unreadKey = unread.map((session) => `${session.id}@${session.updatedAt}`).join(",");
+  const toRead = useRef(unread);
+  toRead.current = unread;
   useEffect(() => {
-    for (const session of sessions) {
-      if (closeEntry(session.id)?.at === session.updatedAt) {
-        continue;
-      }
+    for (const session of toRead.current) {
       requestCloseState(session.id, session.updatedAt);
     }
-  }, [sessions]);
+  }, [unreadKey]);
 
   useEffect(() => setArchiveRestorer(async (row) => {
     if (row.disk) {
@@ -86,45 +142,52 @@ export function SidebarSettle({
     return done !== false;
   }), [onArchive]);
 
-  const rows = settledChats(sessions.map((session) => ({
-    ...session,
-    archived: shownArchived(session.id, session.archived),
-    working: busyIds.has(session.id) || !!waitingIds?.has(session.id),
-    queued: queuedNow(session.id),
-    needsYou: !!needs?.has(session.id),
-    snoozed: !!snoozedIds?.has(session.id),
-    close: cachedCloseState(session.id, session.updatedAt),
-  })));
+  const rows = settled(candidates);
 
   const settle = (ids: readonly string[]) => {
     if (!ids.length || !onArchive) {
       return;
     }
+    setReasons({});
     paintArchive(ids, true);
-    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const presses = archiveUndoRuns();
     void (async () => {
       const result = await archiveSelected(ids, async (id) => {
-        const saved = await peekSession(id);
+        // Undo was pressed while this batch ran: stop, do not archive more.
+        if (archiveUndoRuns() !== presses) {
+          noteArchiveRefusal(id, KEPT_UNDO);
+          return false;
+        }
+        const row = settled(offered(latest.current, false)).find((entry) => entry.id === id);
+        // A closed tab can still have unmerged work. Its merge target is
+        // only in the full record, not in the sidebar summary.
+        const saved = row && hasFolder(row) ? await peekSession(id) : null;
+        if (!row || (hasFolder(row) &&
+            (!saved || saved.worktreeCwd !== row.worktreeCwd || saved.worktreeRemoved))) {
+          noteArchiveRefusal(id, KEPT_CHANGED);
+          return false;
+        }
         const done = await onArchive(id, true, { quiet: true, saved });
-        return done !== false;
+        if (done === false) {
+          return false;
+        }
+        // Offered one by one, so an Undo pressed mid-batch has them all.
+        forgetCleanupRows([id]);
+        offerArchiveUndo([{
+          id,
+          index: latest.current.sessions.findIndex((entry) => entry.id === id),
+          summary: row,
+          deferFolder: hasFolder(row),
+        }]);
+        return true;
       });
       const failed = ids.filter((id) => !result.archived.includes(id));
       if (failed.length) {
         paintArchive(failed, false);
-        setReasons(result.reasons);
+        setReasons(Object.fromEntries(
+          Object.entries(result.reasons).filter(([, reason]) => reason !== KEPT_UNDO),
+        ));
       }
-      if (!result.archived.length) {
-        return;
-      }
-      offerArchiveUndo(result.archived.map((id) => {
-        const session = byId.get(id);
-        return {
-          id,
-          index: sessions.findIndex((entry) => entry.id === id),
-          summary: session,
-          deferFolder: !!session && hasFolder(session),
-        };
-      }));
     })();
   };
 
@@ -149,15 +212,17 @@ export function SidebarSettle({
   return (
     <div className="relative shrink-0">
       <ArchiveUndoToast text={toast} onUndo={undo} />
-      <SettledSection
-        rows={rows}
-        open={open}
-        reasons={reasons}
-        onToggle={() => setOpen((value) => !value)}
-        onOpen={(id) => onOpen?.(id)}
-        onSettle={(id) => settle([id])}
-        onSettleAll={() => settle(rows.map((row) => row.id))}
-      />
+      {showSettled ? (
+        <SettledSection
+          rows={rows}
+          open={open}
+          reasons={reasons}
+          onToggle={() => setOpen((value) => !value)}
+          onOpen={(id) => onOpen?.(id)}
+          onSettle={(id) => settle([id])}
+          onSettleAll={() => settle(rows.map((row) => row.id))}
+        />
+      ) : null}
     </div>
   );
 }

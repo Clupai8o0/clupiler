@@ -126,10 +126,8 @@ export function TidyPanelContent({
 
   const shown = listed.filter((row) => inFilter(row, filter));
   const disk = filter === "disk";
-  const pointAtSettled = filter === "safe" && !disk && shown.length > 0;
-  const visible = pointAtSettled ? [] : shown;
   // Regrouping the Disk list by project would undo its global size order.
-  const groups = disk ? visible.map((row) => ({ cwd: row.cwd, rows: [row] })) : groupByProject(visible);
+  const groups = disk ? shown.map((row) => ({ cwd: row.cwd, rows: [row] })) : groupByProject(shown);
   // Off this tab counts too: a kept row can move to another tab or go.
   const shownIds = new Set(shown.map((row) => row.id));
   const keptOffList = Object.entries(keptWhy).filter(
@@ -139,7 +137,7 @@ export function TidyPanelContent({
     disk && (!row.folder?.removable || !!folderReasons?.[row.id]) ? false :
     ticks.get(row.id) ??
     tickedByDefault(row.close?.kind, filter, row.open, row.checked, row.folder?.removable);
-  const ticked = visible.filter(isTicked);
+  const ticked = shown.filter(isTicked);
   const tickedIds = ticked.map((row) => row.id);
 
   const chooseFilter = (next: CleanupFilter) => {
@@ -260,11 +258,7 @@ export function TidyPanelContent({
         </p>
       </div>
 
-      {pointAtSettled ? (
-        <p data-tidy-settled="" className="py-6 text-center text-[12px] text-content/50">
-          Safe to close chats are in Settled, at the bottom of the session list.
-        </p>
-      ) : visible.length === 0 ? (
+      {shown.length === 0 ? (
         <p className="py-6 text-center text-[12px] text-content/50">
           {disk && loading ? "Checking folders…" : "Nothing here."}
         </p>

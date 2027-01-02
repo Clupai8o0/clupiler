@@ -13,7 +13,8 @@ import {
 } from "../../progress/model/progress";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
-import { notedArchivePlace, offerArchiveUndo, paintArchive } from "../../tidy/model/archiveUndo";
+import { forgetArchiveUndo, notedArchivePlace, offerArchiveUndo, paintArchive } from "../../tidy/model/archiveUndo";
+import { snoozedUntil } from "../../snooze/model/snoozeStore";
 import { isMonoSession } from "../../monos/model/mono";
 import { isPastMonoChat } from "../../monos/model/monoPastChats";
 import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
@@ -1170,10 +1171,14 @@ export async function setSessionArchived(
   sessionId: string,
   archived: boolean,
   check?: () => void,
+  /** `undo: false` for an archive the person did not ask for, such as a Mono's new chat. */
+  options: { undo?: boolean } = {},
 ): Promise<void> {
   if (archived) {
     paintArchive([sessionId], true);
   }
+  // The archive deletes the chat's snooze, so note it for Undo first.
+  const snoozed = archived ? snoozedUntil(sessionId) : undefined;
   try {
     await enqueueSessionWrite(sessionId, () => {
       check?.();
@@ -1185,10 +1190,15 @@ export async function setSessionArchived(
     }
     throw error;
   }
-  if (archived) {
-    offerArchiveUndo([{ id: sessionId, index: notedArchivePlace(sessionId) }]);
-  } else {
+  if (!archived) {
+    forgetArchiveUndo([sessionId]);
     paintArchive([sessionId], false);
+  } else if (options.undo !== false) {
+    offerArchiveUndo([{
+      id: sessionId,
+      index: notedArchivePlace(sessionId),
+      ...(snoozed === undefined ? {} : { snoozedUntil: snoozed }),
+    }]);
   }
 }
 

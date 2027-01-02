@@ -1,4 +1,5 @@
 import type { SessionSummary } from "../../sessions/data/sessionStore";
+import { restoreSnooze } from "../../snooze/model/snoozeStore";
 
 /**
  * One Undo for every archive. A second archive joins this batch and the
@@ -18,6 +19,8 @@ export type ArchiveUndoRow = {
   keepFolder?: boolean;
   /** A folder already archived. Undo cancels removal and leaves the chat archived. */
   disk?: boolean;
+  /** The snooze the archive deleted. Undo puts it back while it is still ahead. */
+  snoozedUntil?: number;
 };
 
 export type ArchiveUndoSnapshot = {
@@ -36,7 +39,9 @@ type Restore = (row: ArchiveUndoRow) => Promise<boolean> | boolean;
 let batch: Batch | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let version = 0;
-let undoing = false;
+/** The Undo under way. A second press gets the same answer. */
+let undoRun: Promise<ArchiveUndoRow[]> | null = null;
+let undoRuns = 0;
 let restorer: Restore | null = null;
 const listeners = new Set<() => void>();
 const expireListeners = new Set<(rows: readonly ArchiveUndoRow[]) => void | Promise<void>>();
@@ -90,7 +95,8 @@ function arm() {
 
 async function expire() {
   timer = null;
-  if (!batch) {
+  // An Undo under way owns its rows. It starts the wait again when it ends.
+  if (!batch || undoRun) {
     return;
   }
   const rows = [...batch.rows.values()];
@@ -126,6 +132,10 @@ function mergeRow(prev: ArchiveUndoRow | undefined, row: ArchiveUndoRow): Archiv
   const disk = row.disk !== undefined ? row.disk : prev?.disk;
   if (disk !== undefined) {
     next.disk = disk;
+  }
+  const snoozedUntil = row.snoozedUntil ?? prev?.snoozedUntil;
+  if (snoozedUntil !== undefined) {
+    next.snoozedUntil = snoozedUntil;
   }
   return next;
 }
@@ -178,21 +188,55 @@ export function onArchiveUndoExpire(
   };
 }
 
-/** Failed rows stay offered. Folder removal is not armed again for them. */
-export async function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> {
-  const current = liveBatch(Date.now());
-  if (!current || undoing) {
-    return current ? [...current.rows.values()] : [];
+/** How many times Undo was pressed. A batch still archiving stops when it moves. */
+export function archiveUndoRuns(): number {
+  return undoRuns;
+}
+
+/** A chat unarchived some other way has nothing left to undo. */
+export function forgetArchiveUndo(ids: readonly string[]) {
+  if (!batch) {
+    return;
   }
-  undoing = true;
+  let changed = false;
+  for (const id of ids) {
+    changed = batch.rows.delete(id) || changed;
+  }
+  if (!changed) {
+    return;
+  }
+  if (!batch.rows.size) {
+    batch = null;
+    if (timer && !undoRun) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+  emit();
+}
+
+/**
+ * Restores the rows offered when Undo was pressed, and answers with the ones
+ * that failed. Failed rows stay offered, without folder removal. A chat
+ * archived while this runs keeps its own Undo.
+ */
+export function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> {
+  if (undoRun) {
+    return undoRun;
+  }
+  const current = liveBatch(Date.now());
+  const rows = current ? [...current.rows.values()] : [];
+  if (!rows.length) {
+    return Promise.resolve([]);
+  }
+  undoRuns += 1;
   if (timer) {
     clearTimeout(timer);
     timer = null;
   }
-  const rows = [...current.rows.values()];
   const fn = restore ?? restorer;
-  const failed: ArchiveUndoRow[] = [];
-  try {
+  const run = (async () => {
+    const failed: ArchiveUndoRow[] = [];
     for (const row of rows) {
       let ok = false;
       try {
@@ -202,23 +246,33 @@ export async function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> 
       }
       if (!ok) {
         failed.push({ ...row, deferFolder: false });
+      } else if (row.snoozedUntil !== undefined && row.snoozedUntil > Date.now()) {
+        restoreSnooze(row.id, row.snoozedUntil);
       }
     }
-  } finally {
-    undoing = false;
-  }
-  if (!failed.length) {
-    batch = null;
-  } else {
-    const now = Date.now();
-    batch = {
-      rows: new Map(failed.map((row) => [row.id, row])),
-      endsAt: now + ARCHIVE_UNDO_MS,
-    };
-    arm();
-  }
-  emit();
-  return failed;
+    const left = new Map(batch?.rows ?? []);
+    for (const row of rows) {
+      left.delete(row.id);
+    }
+    for (const row of failed) {
+      left.set(row.id, row);
+    }
+    undoRun = null;
+    if (left.size) {
+      batch = { rows: left, endsAt: Date.now() + ARCHIVE_UNDO_MS };
+      arm();
+    } else {
+      batch = null;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    }
+    emit();
+    return failed;
+  })();
+  undoRun = run;
+  return run;
 }
 
 export function paintArchive(ids: readonly string[], archived: boolean) {
@@ -283,7 +337,7 @@ export function resetArchiveUndo() {
   }
   timer = null;
   batch = null;
-  undoing = false;
+  undoRun = null;
   restorer = null;
   paint.clear();
   places.clear();

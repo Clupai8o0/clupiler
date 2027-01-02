@@ -5,12 +5,23 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { parseSmokeScript } from "../../../platform/smoke/validate";
-import { resetArchiveUndo, shownArchived } from "../model/archiveUndo";
-import { setCloseState } from "../model/closeState";
+import { offerArchiveUndo, resetArchiveUndo, shownArchived } from "../model/archiveUndo";
+import { requestCloseState, setCloseState } from "../model/closeState";
+import { forgetCleanupRows } from "../model/cleanupRows";
 import { SidebarSettle } from "./SidebarSettle";
 
 vi.mock("../../sessions/data/sessionStore", () => ({
   peekSession: vi.fn(async () => null),
+}));
+
+vi.mock("../model/closeState", async (original) => ({
+  ...(await original<typeof import("../model/closeState")>()),
+  requestCloseState: vi.fn(),
+}));
+
+vi.mock("../model/cleanupRows", () => ({
+  forgetCleanupRows: vi.fn(),
+  restoreCleanupRows: vi.fn(),
 }));
 
 function session(id: string): SessionSummary {
@@ -90,6 +101,134 @@ it("settles a row and the toast undo brings it back", async () => {
   expect(archive).toHaveBeenCalledWith("a", false);
   expect(shownArchived("a", false)).toBe(false);
   expect(document.querySelector("[data-archive-undo]")).toBeNull();
+});
+
+function settledIds() {
+  return [...document.querySelectorAll("[data-settled-row]")].map((row) => row.getAttribute("data-settled-row"));
+}
+
+async function open() {
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-toggle]")!.click();
+  });
+}
+
+it("leaves out the chat being read, a pinned chat and a paused lead", async () => {
+  for (const id of ["a", "reading", "pinned", "lead"]) {
+    setCloseState(id, 1, { kind: "safe", detail: "" });
+  }
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [
+        session("a"),
+        session("reading"),
+        { ...session("pinned"), pinned: true },
+        { ...session("lead"), orchestration: { status: "paused" } } as SessionSummary,
+      ],
+      busyIds: new Set<string>(),
+      activeSessionId: "reading",
+    }));
+  });
+  await open();
+  expect(settledIds()).toEqual(["a"]);
+});
+
+it("asks for a close line only where a chat could be settled", async () => {
+  vi.mocked(requestCloseState).mockClear();
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [
+        { ...session("idle"), updatedAt: 5 },
+        { ...session("archived"), updatedAt: 5, archived: true },
+        { ...session("pinned"), updatedAt: 5, pinned: true },
+        { ...session("busy"), updatedAt: 5 },
+      ],
+      busyIds: new Set(["busy"]),
+    }));
+  });
+  expect(vi.mocked(requestCloseState).mock.calls.map(([id]) => id)).toEqual(["idle"]);
+});
+
+it("stops Settle all when Undo is pressed, and counts only what stayed archived", async () => {
+  for (const id of ["a", "b", "c"]) {
+    setCloseState(id, 1, { kind: "safe", detail: "" });
+  }
+  const waiting = new Map<string, (value: boolean) => void>();
+  const archive = vi.fn((id: string, archived: boolean) => {
+    if (!archived) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      waiting.set(id, resolve);
+    });
+  });
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [session("a"), session("b"), session("c")],
+      busyIds: new Set<string>(),
+      onArchive: archive,
+    }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-all]")!.click();
+  });
+  await act(async () => {
+    waiting.get("a")!(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.querySelector("[data-archive-undo]")?.textContent).toContain("Archived 1 chat");
+  expect(vi.mocked(forgetCleanupRows)).toHaveBeenCalledWith(["a"]);
+  // b is on its way when Undo is pressed: a comes back, c is never tried.
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-archive-undo-button]")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    waiting.get("b")!(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(archive).toHaveBeenCalledWith("a", false);
+  expect(archive.mock.calls.some(([id]) => id === "c")).toBe(false);
+  expect(shownArchived("a", false)).toBe(false);
+  expect(shownArchived("c", false)).toBe(false);
+  expect(document.querySelector("[data-archive-undo]")?.textContent).toContain("Archived 1 chat");
+});
+
+it("puts a refused chat back and says why under its row", async () => {
+  setCloseState("a", 1, { kind: "safe", detail: "" });
+  const archive = vi.fn(async () => false);
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [session("a")],
+      busyIds: new Set<string>(),
+      onArchive: archive,
+    }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-settle='a']")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(shownArchived("a", false)).toBe(false);
+  expect(document.querySelector("[data-settled-row='a']")?.textContent).toContain("The app did not archive it.");
+  expect(document.querySelector("[data-archive-undo]")).toBeNull();
+});
+
+it("shows the Undo on another tab, where the Settled section is hidden", async () => {
+  setCloseState("a", 1, { kind: "safe", detail: "" });
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [session("a")],
+      busyIds: new Set<string>(),
+      showSettled: false,
+    }));
+  });
+  expect(document.querySelector("[data-settled-section]")).toBeNull();
+  await act(async () => {
+    offerArchiveUndo([{ id: "a" }]);
+  });
+  expect(document.querySelector("[data-archive-undo]")?.textContent).toContain("Archived 1 chat");
 });
 
 it("keeps a snoozed chat out of Settled", async () => {

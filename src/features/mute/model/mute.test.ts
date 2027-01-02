@@ -116,3 +116,26 @@ it("costs a row nothing: one storage listener for all rows, and no storage read 
     get.mockRestore();
   }
 });
+
+it("keeps a chat another window muted a moment ago, before this window heard of it", async () => {
+  expect(isMuted("x")).toBe(false);
+  // The other window's write is in storage; its storage event has not arrived.
+  localStorage.setItem("monocode.mutedChats", JSON.stringify(["x"]));
+  await setMuted("y", true, async () => {});
+  expect(JSON.parse(localStorage.getItem("monocode.mutedChats") ?? "[]").sort()).toEqual(["x", "y"]);
+  expect(isMuted("x")).toBe(true);
+});
+
+it("a failed mute does not undo the same mute made in another window meanwhile", async () => {
+  let fail: (error: Error) => void = () => {};
+  const mine = setMuted("x", true, () => new Promise<void>((_, reject) => {
+    fail = reject;
+  }));
+  // The other window muted the same chat, and its save worked.
+  localStorage.setItem("monocode.mutedChats", JSON.stringify(["x"]));
+  localStorage.setItem("monocode.mutedChats.changed", JSON.stringify({ x: Date.now() + 1 }));
+  fail(new Error("no"));
+  await expect(mine).rejects.toThrow("no");
+  expect(isMuted("x")).toBe(true);
+  expect(JSON.parse(localStorage.getItem("monocode.mutedChats") ?? "[]")).toEqual(["x"]);
+});

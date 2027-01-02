@@ -120,6 +120,7 @@ import type {
 import type { SessionSummary } from "../../features/sessions/data/sessionStore";
 import {
   groupStartedSessions,
+  startedNavigationIds,
   hostSessionSummary,
   sessionAgeLabel,
   startedSessionCaller,
@@ -861,8 +862,18 @@ function SidebarComponent({
       searchQuery,
     ),
   ].sort(compareSessionSummaries);
+  const reminderIds = hiddenSnoozeIds(reminders, Date.now(), (id) => ({
+    needs: listedNeeds?.get(id),
+    working: listedWorkingSessionIds.has(id) || listedWaitingSessionIds.has(id),
+  }));
+  const folderedIds = new Set(sessionFolders.flatMap((folder) => folder.sessionIds));
   // Sessions an /operator thread started hang under it, not on their own.
-  const startedSessions = groupStartedSessions(visibleSessions);
+  // A pinned, foldered or snoozed one stays where the person put it.
+  const startedSessions = groupStartedSessions(
+    visibleSessions,
+    undefined,
+    (session) => !!session.pinned || folderedIds.has(session.id) || reminderIds.has(session.id),
+  );
   // Launches the sidebar has already shown for this project. Anything newer
   // grows in under its caller; what is there when a project opens does not.
   const knownStarted = useRef<{ cwd: string; ids: Set<string> } | null>(null);
@@ -886,10 +897,6 @@ function SidebarComponent({
   // Summaries for the whole project stay in `sessions` so filters still work.
   // Folders sit above the ungrouped list. Only a page of ungrouped cards
   // mounts; the sentinel below asks for the next page.
-  const reminderIds = hiddenSnoozeIds(reminders, Date.now(), (id) => ({
-    needs: listedNeeds?.get(id),
-    working: listedWorkingSessionIds.has(id) || listedWaitingSessionIds.has(id),
-  }));
   const reminderGroup = { sessionIds: [...reminderIds], collapsed: reminderSessionsCollapsed };
   const ungroupedVisible = ungroupedSessions(
     listedVisibleSessions,
@@ -941,9 +948,9 @@ function SidebarComponent({
       previous = label;
     });
   }
-  const sessionNavigationIds = sessionListNavigationIds(
-    fullSessionListEntries,
-    searchNarrowed,
+  const sessionNavigationIds = startedNavigationIds(
+    sessionListNavigationIds(fullSessionListEntries, searchNarrowed),
+    startedSessions.roots,
   );
   const sessionNavigationKey = sessionNavigationIds.join("\0");
   useEffect(() => {
@@ -1805,9 +1812,9 @@ function SidebarComponent({
     contextSelectionRef.current = false;
     setSessionMenu(null);
     if (event.shiftKey) {
-      const visibleIds = sessionListNavigationIds(
-        sessionListEntries,
-        searchNarrowed,
+      const visibleIds = startedNavigationIds(
+        sessionListNavigationIds(sessionListEntries, searchNarrowed),
+        startedSessions.roots,
       );
       if (
         selectionAnchorRef.current &&
@@ -1915,7 +1922,9 @@ function SidebarComponent({
       inPlay={(id) =>
         id === highlightedSessionId ||
         selectedSessionIds.has(id) ||
-        listedBusySessionIds.has(id)
+        listedBusySessionIds.has(id) ||
+        !!listedNeeds?.has(id) ||
+        unseenFinishedIds.has(id)
       }
       inView={(id) => id === highlightedSessionId || selectedSessionIds.has(id)}
       renderRow={(row, options) => renderSessionRow(row, compact, options)}
@@ -3101,7 +3110,7 @@ function SidebarComponent({
             </div>
           )}
         </div>
-        {tab === "sessions" && !remoteProject ? <SidebarSettle sessions={listedSessions} busyIds={listedBusySessionIds} waitingIds={listedWaitingSessionIds} needs={listedNeeds} snoozedIds={reminderIds} onArchive={onArchiveLocalSession} onOpen={onSelectSession} /> : null}
+        <SidebarSettle showSettled={tab === "sessions" && !remoteProject} sessions={listedSessions} activeSessionId={activeListedSessionId} busyIds={listedBusySessionIds} waitingIds={listedWaitingSessionIds} needs={listedNeeds} snoozedIds={reminderIds} onArchive={onArchiveLocalSession} onOpen={onSelectSession} />
         {paneHost ? null : changesPane}
         {showSidebarFooter ? (
           <>

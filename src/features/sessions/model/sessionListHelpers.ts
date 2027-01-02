@@ -48,16 +48,18 @@ export function groupStartedSessions<T extends { id: string }>(
     id: string,
     ids: ReadonlySet<string>,
   ) => string | undefined = startedSessionCaller,
+  /** Chats shown in a place of their own (pinned, in a folder, snoozed). */
+  loose: (session: T) => boolean = () => false,
 ): {
   roots: ReadonlyMap<string, StartedNode<T>>;
   childIds: ReadonlySet<string>;
 } {
   const ids = new Set(sessions.map((session) => session.id));
   const callers = new Map<string, string>();
-  for (const { id } of sessions) {
-    const caller = callerOf(id, ids);
+  for (const session of sessions) {
+    const caller = loose(session) ? undefined : callerOf(session.id, ids);
     if (caller && ids.has(caller)) {
-      callers.set(id, caller);
+      callers.set(session.id, caller);
     }
   }
   const looped = [...callers.keys()].filter((id) => {
@@ -93,6 +95,28 @@ export function groupStartedSessions<T extends { id: string }>(
     roots.set(above[0]!, nodes.get(above[0]!)!);
   }
   return { roots, childIds };
+}
+
+/** The list's order with every started chat after its caller, as drawn. */
+export function startedNavigationIds<T extends { id: string }>(
+  ids: readonly string[],
+  roots: ReadonlyMap<string, StartedNode<T>>,
+): string[] {
+  const out: string[] = [];
+  const under = (node: StartedNode<T>) => {
+    for (const child of node.children) {
+      out.push(child.session.id);
+      under(child);
+    }
+  };
+  for (const id of ids) {
+    out.push(id);
+    const node = roots.get(id);
+    if (node) {
+      under(node);
+    }
+  }
+  return out;
 }
 
 export function sessionListDropFromPoint(

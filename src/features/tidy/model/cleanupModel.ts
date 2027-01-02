@@ -24,10 +24,12 @@ export const CLEANUP_FILTERS: readonly { id: CleanupFilter; label: string }[] =
 
 export const IDLE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
+type Has = { has(id: string): boolean };
+
 export type CleanupHeld = {
   activeSessionId?: string;
-  busy: ReadonlySet<string>;
-  approval: ReadonlySet<string>;
+  busy: Has;
+  approval: Has;
 };
 
 /**

@@ -148,6 +148,14 @@
       "timeout": 2000
     },
     {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
       "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:reply>> piece worker\",\"title\":\"Piece worker\",\"brief\":{\"goal\":\"Piece of the work\",\"branch\":\"feat/piece-1\",\"check\":\"fake-check-1\"}}']] settle-lead"

@@ -26,7 +26,7 @@ import {
   type ReminderTarget,
   type SessionReminder,
 } from "../../sessions/model/sessionReminders";
-import { onEndSnooze, publishSnoozes } from "../../snooze/model/snoozeStore";
+import { onEndSnooze, onRestoreSnooze, publishSnoozes } from "../../snooze/model/snoozeStore";
 import { overlaySnoozes, type SnoozeChanges } from "../../snooze/model/snoozeChanges";
 
 export function useSessionReminders(
@@ -310,6 +310,7 @@ export function useSessionReminders(
 
   useEffect(() => publishSnoozes(enabled ? reminders : []), [enabled, reminders]);
   useEffect(() => onEndSnooze((id, dueAt) => void cancel([id], dueAt)), [cancel]);
+  useEffect(() => onRestoreSnooze((id, dueAt) => void schedule([id], dueAt)), [schedule]);
 
   return {
     reminders,

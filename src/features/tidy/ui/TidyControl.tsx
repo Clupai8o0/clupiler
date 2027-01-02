@@ -13,6 +13,7 @@ import {
 import { cleanupCandidates, diskRows, isHeld, readyToClose } from "../model/cleanupModel";
 import { hasFolder, removeFolders, type CheckFolderUse } from "../model/folderCleanup";
 import {
+  archiveUndoRuns,
   archiveUndoSnapshot,
   offerArchiveUndo,
   onArchiveUndoExpire,
@@ -32,6 +33,7 @@ import {
 import {
   archiveSelected,
   KEPT_CHANGED,
+  KEPT_UNDO,
   KEPT_UNREADABLE,
   noteArchiveRefusal,
   type ArchiveMode,
@@ -151,8 +153,14 @@ export const TidyControl = memo(function TidyControl({
   const [folderReasons, setFolderReasons] = useState<Record<string, string>>({});
   const checkFolderUseRef = useRef(checkFolderUse);
   checkFolderUseRef.current = checkFolderUse;
+  // An archive made elsewhere joins the same Undo, so the panel counts it too.
   useEffect(() => subscribeArchiveUndo(() => {
-    if (!archiveUndoSnapshot()) setBatch(null);
+    const snap = archiveUndoSnapshot();
+    setBatch((prev) => {
+      if (!snap) return null;
+      if (!prev || prev.retry) return prev;
+      return { ...prev, archived: snap.rows.map((row) => row.id) };
+    });
   }), []);
   useEffect(() => onArchiveUndoExpire((rows) => {
     const keepPaths = new Set<string>();
@@ -178,7 +186,7 @@ export const TidyControl = memo(function TidyControl({
       requestCleanupScan(paths.current, { now: true });
     });
   }), []);
-  const offerUndo = (rows: SessionSummary[], kept: number, disk: boolean, keep = new Set<string>()) => {
+  const offerRows = (rows: SessionSummary[], disk: boolean, keep = new Set<string>()) => {
     offerArchiveUndo(rows.map((row) => {
       const folder = hasFolder(row);
       const keptFolder = folder && keep.has(pathKey(row.worktreeCwd));
@@ -190,27 +198,33 @@ export const TidyControl = memo(function TidyControl({
         ...(keptFolder ? { keepFolder: true } : {}),
       };
     }));
+  };
+  /** The panel's Undo covers what is still offered, not what Undo already took. */
+  const showBatch = (kept: number, disk: boolean) => {
     const snap = archiveUndoSnapshot();
-    setBatch({
-      archived: snap?.rows.map((row) => row.id) ?? rows.map((row) => row.id),
-      kept,
-      disk,
-    });
+    setBatch(snap ? { archived: snap.rows.map((row) => row.id), kept, disk } : null);
   };
   const onArchiveIds = async (ids: string[], fromDisk = false) => {
     if (working) throw new Error("Tidy is still working.");
     setWorking(true);
     const byId = new Map((fromDisk ? disk : latest.current).map((row) => [row.id, row]));
-    const selectedRows: SessionSummary[] = [];
+    let offered = 0;
+    const presses = archiveUndoRuns();
     setFolderReasons({});
     const result = await archiveSelected(ids, async (id) => {
+      // Undo was pressed while this batch ran: stop, do not archive more.
+      if (archiveUndoRuns() !== presses) {
+        noteArchiveRefusal(id, KEPT_UNDO);
+        return false;
+      }
       const selected = byId.get(id);
       if (fromDisk) {
         if (!selected || !folders.get(id)?.removable) {
           noteArchiveRefusal(id, folders.get(id)?.reason ?? KEPT_CHANGED);
           return false;
         }
-        selectedRows.push(selected);
+        offerRows([selected], true);
+        offered += 1;
         return true;
       }
       let unreadable = false;
@@ -236,21 +250,26 @@ export const TidyControl = memo(function TidyControl({
         return false;
       }
       const done = await onArchive(id, true, { quiet: true, saved });
-      if (done) selectedRows.push(row);
+      if (done) {
+        // Offered one by one, so an Undo pressed mid-batch has them all.
+        forgetCleanupRows([id]);
+        offerRows([row], false);
+        offered += 1;
+      }
       return done;
     });
     setWorking(false);
-    if (!fromDisk) forgetCleanupRows(result.archived);
-    if (selectedRows.length) offerUndo(selectedRows, result.kept, fromDisk);
+    if (offered) showBatch(result.kept, fromDisk);
     return result;
   };
-  /** Returns the ids that could not be restored. */
+  /**
+   * One Undo for everything still offered, wherever it was archived.
+   * Returns the ids that could not be restored.
+   */
   const onUndo = async (ids: string[]) => {
     const snap = archiveUndoSnapshot();
     if (!snap) return ids;
-    const wanted = new Set(ids);
     const failed = await undoArchive(async (row) => {
-      if (!wanted.has(row.id)) return true;
       if (row.disk) return true;
       const ok = await onArchive(row.id, false);
       if (ok && row.summary) restoreCleanupRows([{ ...row.summary, archived: false }]);
@@ -302,7 +321,8 @@ export const TidyControl = memo(function TidyControl({
               }
               if (keepFolder && hasFolder(selected)) keep.add(pathKey(selected.worktreeCwd));
               const previous = (snap?.rows ?? []).flatMap((row) => row.summary ? [row.summary] : []);
-              offerUndo([...previous, selected], Math.max(0, (batch?.kept ?? 1) - 1), false, keep);
+              offerRows([...previous, selected], false, keep);
+              showBatch(Math.max(0, (batch?.kept ?? 1) - 1), false);
             }
             return done;
           }}

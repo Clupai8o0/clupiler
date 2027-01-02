@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ARCHIVE_UNDO_MS,
+  archiveUndoRuns,
   archiveUndoSnapshot,
+  forgetArchiveUndo,
   noteArchiveMerged,
   offerArchiveUndo,
   onArchiveUndoExpire,
@@ -12,6 +14,7 @@ import {
   undoArchive,
   withArchivePaint,
 } from "./archiveUndo";
+import { onRestoreSnooze, publishSnoozes, snoozedUntil } from "../../snooze/model/snoozeStore";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -156,4 +159,90 @@ it("stops painting over the saved value once the paint is old", () => {
   // Another window unarchived the chat long after: the saved value wins.
   expect(shownArchived("a", false)).toBe(false);
   expect(withArchivePaint(sessions)).toBe(sessions);
+});
+
+function gate() {
+  let open: (value: boolean) => void = () => {};
+  const wait = new Promise<boolean>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+it("keeps a chat archived during an Undo, with its own Undo", async () => {
+  offerArchiveUndo([{ id: "a" }]);
+  const slow = gate();
+  const restore = vi.fn(() => slow.wait);
+  const run = undoArchive(restore);
+  offerArchiveUndo([{ id: "b", deferFolder: true }]);
+  slow.open(true);
+  expect(await run).toEqual([]);
+  expect(archiveUndoSnapshot()?.rows.map((row) => row.id)).toEqual(["b"]);
+  const expired = vi.fn();
+  onArchiveUndoExpire(expired);
+  await vi.advanceTimersByTimeAsync(ARCHIVE_UNDO_MS);
+  expect(expired).toHaveBeenCalledWith([expect.objectContaining({ id: "b", deferFolder: true })]);
+});
+
+it("answers a second Undo press with the first one's result", async () => {
+  offerArchiveUndo([{ id: "a" }, { id: "b" }]);
+  const slow = gate();
+  const restore = vi.fn(() => slow.wait);
+  const first = undoArchive(restore);
+  const second = undoArchive(restore);
+  slow.open(true);
+  expect(await first).toEqual([]);
+  expect(await second).toEqual([]);
+  expect(restore).toHaveBeenCalledTimes(2);
+  expect(archiveUndoSnapshot()).toBeNull();
+});
+
+it("never runs the folder cleanup while an Undo is under way", async () => {
+  offerArchiveUndo([{ id: "a", deferFolder: true }]);
+  const expired = vi.fn();
+  onArchiveUndoExpire(expired);
+  const slow = gate();
+  const run = undoArchive(() => slow.wait);
+  offerArchiveUndo([{ id: "b" }]);
+  await vi.advanceTimersByTimeAsync(ARCHIVE_UNDO_MS + 1);
+  expect(expired).not.toHaveBeenCalled();
+  slow.open(true);
+  await run;
+  await vi.advanceTimersByTimeAsync(ARCHIVE_UNDO_MS);
+  expect(expired).toHaveBeenCalledTimes(1);
+  expect(expired.mock.calls[0][0].map((row: { id: string }) => row.id)).toEqual(["b"]);
+});
+
+it("drops a chat that was unarchived by hand", () => {
+  offerArchiveUndo([{ id: "a" }, { id: "b" }]);
+  forgetArchiveUndo(["a"]);
+  expect(archiveUndoSnapshot()?.rows.map((row) => row.id)).toEqual(["b"]);
+  forgetArchiveUndo(["b"]);
+  expect(archiveUndoSnapshot()).toBeNull();
+});
+
+it("counts Undo presses, so a running batch can stop", async () => {
+  const before = archiveUndoRuns();
+  offerArchiveUndo([{ id: "a" }]);
+  await undoArchive(() => true);
+  expect(archiveUndoRuns()).toBe(before + 1);
+});
+
+it("puts a snooze back when the archive that deleted it is undone", async () => {
+  const restored = vi.fn();
+  const stop = onRestoreSnooze(restored);
+  const until = Date.now() + 60_000;
+  offerArchiveUndo([{ id: "a", snoozedUntil: until }, { id: "b", snoozedUntil: Date.now() - 1 }, { id: "c", snoozedUntil: until }]);
+  // A later offer for the same chat, from the list, keeps the snooze.
+  offerArchiveUndo([{ id: "a", index: 2 }]);
+  await undoArchive(async (row) => row.id !== "c");
+  expect(restored.mock.calls).toEqual([["a", until]]);
+  stop();
+});
+
+it("reads a chat's snooze from what the window last published", () => {
+  publishSnoozes([{ sessionId: "a", dueAt: 99 } as never]);
+  expect(snoozedUntil("a")).toBe(99);
+  expect(snoozedUntil("b")).toBeUndefined();
+  publishSnoozes([{ sessionId: "z", dueAt: 1 } as never]);
 });

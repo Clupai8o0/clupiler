@@ -846,7 +846,13 @@ export const SessionCard = memo(function SessionCard({
           </div>
           {orchestrationExpanded && !dense ? (
             // Each agent has its own peek, so the lead's steps aside.
-            <div onPointerEnter={peek.close} onPointerLeave={peek.show}>
+            <div
+              onPointerEnter={peek.close}
+              onPointerLeave={(event) => {
+                const to = event.relatedTarget;
+                if (to instanceof Node && peek.anchor.current?.contains(to)) peek.show();
+              }}
+            >
               <OrchestrationSidebarAgents
                 leadId={session.id}
                 summary={orchestration!}

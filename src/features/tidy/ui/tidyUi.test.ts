@@ -108,7 +108,7 @@ it("keeps Archive and Undo outside the scrolling list in a viewport-sized dialog
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
   const rows = Array.from({ length: 60 }, (_, index) =>
-    row({ id: String(index), close: { kind: "handover", detail: "notes/handoff.md" } }),
+    row({ id: String(index), close: { kind: "safe", detail: "" } }),
   );
   try {
     act(() => root.render(createElement(TidyPanel, {
@@ -138,8 +138,8 @@ it("shows why the last Archive kept a row, under that row", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
   const rows = [
-    row({ id: "a", close: { kind: "handover", detail: "notes/handoff.md" } }),
-    row({ id: "b", close: { kind: "handover", detail: "notes/handoff.md" } }),
+    row({ id: "a", close: { kind: "safe", detail: "" } }),
+    row({ id: "b", close: { kind: "safe", detail: "" } }),
   ];
   try {
     act(() => root.render(createElement(TidyPanel, {
@@ -172,7 +172,7 @@ it("shows why the last Archive kept a row, under that row", async () => {
 it("keeps the reason for a kept row that dropped off the list", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
-  const safe = { kind: "handover" as const, detail: "notes/handoff.md" };
+  const safe = { kind: "safe" as const, detail: "" };
   const props = {
     now: NOW,
     onArchive: async () => ({
@@ -236,7 +236,7 @@ describe("TidyPanelContent", () => {
     expect(ticked(html, "u")).toBe(false);
   });
 
-  it("points the safe tab at Settled instead of listing rows", () => {
+  it("ticks safe and handover rows, not open or unread ones", () => {
     const html = panel([
       row({ id: "s1", close: { kind: "safe", detail: "" } }),
       row({
@@ -258,12 +258,14 @@ describe("TidyPanelContent", () => {
       }),
     ]);
     expect(selectedTab(html)).toBe("safe");
-    expect(html).toContain("data-tidy-settled");
-    expect(html).toContain("Safe to close chats are in Settled, at the bottom of the session list.");
-    expect(html).not.toContain("data-tidy-row");
-    expect(html).toMatch(/data-tidy-filter="safe"[^>]*>.*?>4<\/span>/);
-    expect(html).toMatch(/data-tidy-archive=""[^>]*>Archive 0<\/button>/);
-    expect(html).toMatch(/disabled=""[^>]*data-tidy-archive|data-tidy-archive=""[^>]*disabled=""/);
+    expect(ticked(html, "s1")).toBe(true);
+    expect(ticked(html, "s2")).toBe(false);
+    expect(ticked(html, "s3")).toBe(false);
+    expect(ticked(html, "s4")).toBe(true);
+    expect(rowHtml(html, "s1")).toContain(">2h<");
+    expect(rowHtml(html, "s4")).toContain(">3d<");
+    expect(html.indexOf(">monocode<")).toBeLessThan(html.indexOf(">yap<"));
+    expect(html).toMatch(/data-tidy-archive=""[^>]*>Archive 2<\/button>/);
   });
 
   it("ticks handover rows and shows the short path", () => {

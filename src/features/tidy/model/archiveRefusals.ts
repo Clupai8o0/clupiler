@@ -45,6 +45,7 @@ export const KEPT_CHANGED =
 export const KEPT_UNREADABLE =
   "Its project could not be read just now, so it was left alone.";
 export const KEPT_UNKNOWN = "The app did not archive it.";
+export const KEPT_UNDO = "Left alone: Undo was pressed.";
 export const NEEDS_ANSWER = "Needs your answer: ";
 
 /** Keep each refusal with its own chat, even when an individual save throws. */

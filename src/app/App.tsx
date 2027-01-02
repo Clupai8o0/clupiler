@@ -6164,7 +6164,7 @@ function Workspace({
                   if (!saved) {
                     throw new Error("The conversation could not be saved.");
                   }
-                  await setSessionArchived(sessionId, true);
+                  await setSessionArchived(sessionId, true, undefined, { undo: false });
                   const monoId = monoForSession(sessionId)?.id;
                   if (monoId) {
                     rememberPastChat(monoId, {

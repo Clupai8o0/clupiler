@@ -8,7 +8,7 @@ import { readCleanupProject, resetCleanupRows } from "../model/cleanupRows";
 import { setCloseState } from "../model/closeState";
 import { NEEDS_ANSWER, noteArchiveRefusal } from "../model/archiveRefusals";
 import { UNDO_MS } from "../model/folderCleanup";
-import { resetArchiveUndo } from "../model/archiveUndo";
+import { archiveUndoSnapshot, offerArchiveUndo, resetArchiveUndo } from "../model/archiveUndo";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 
 const runs: never[] = [];
@@ -102,9 +102,6 @@ afterEach(() => {
 it("opens before sizing, keeps Undo across panel close, and removes only after expiry", async () => {
   rows = [row("one")];
   await show();
-  expect(document.querySelector("[data-tidy-settled]")?.textContent).toContain("Settled");
-  expect(button("[data-tidy-archive]").textContent).toBe("Archive 0");
-  await click("[data-tidy-filter=idle]");
   expect(button("[data-tidy-archive]").textContent).toBe("Archive 1");
   await advance(60);
   expect(button("[data-tidy-archive]").textContent).toBe("Archive 1 · frees 1.2 GB");
@@ -115,7 +112,6 @@ it("opens before sizing, keeps Undo across panel close, and removes only after e
   await advance(UNDO_MS + 1);
   expect(removes()).toHaveLength(0);
   expect(rows[0].archived).toBe(false);
-  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-archive]");
   await advance(UNDO_MS - 1);
   expect(removes()).toHaveLength(0);
@@ -165,7 +161,6 @@ it("keeps the folder when an editor opens a file during Undo", async () => {
 it("a failed Undo never cleans up and does not block later batches", async () => {
   rows = [row("first"), row("second")];
   await show();
-  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-row=second] input");
   await click("[data-tidy-archive]");
   archive.mockResolvedValueOnce(false);
@@ -190,7 +185,6 @@ it("leaves the one question for Decide after trying every tick quietly", async (
     return true;
   });
   await show();
-  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-archive]");
   expect(archive).toHaveBeenCalledTimes(5);
   expect(archive.mock.calls.every(([, , mode]) => mode.quiet)).toBe(true);
@@ -217,7 +211,6 @@ it("honours Keep for every chat sharing the same folder in a batch", async () =>
     return true;
   });
   await show();
-  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-archive]");
   for (const id of ["shared", "other"]) {
     const decide = [...document.querySelectorAll<HTMLButtonElement>(`[data-tidy-row=${id}] button`)]
@@ -227,4 +220,21 @@ it("honours Keep for every chat sharing the same folder in a batch", async () =>
   expect(button("[role=status]").textContent).toContain("Archived 2.");
   await advance(UNDO_MS + 1);
   expect(removes()).toHaveLength(0);
+});
+
+it("the panel's Undo brings back a chat archived somewhere else in the same wait", async () => {
+  rows = [row("one"), row("else")];
+  await show();
+  await click("[data-tidy-row=else] input");
+  await click("[data-tidy-archive]");
+  expect(rows.find((r) => r.id === "one")?.archived).toBe(true);
+  // The sidebar archives another chat while this Undo is still offered.
+  await act(async () => {
+    await archive("else", true);
+    offerArchiveUndo([{ id: "else" }]);
+  });
+  await click("[data-tidy-undo]");
+  expect(archive).toHaveBeenCalledWith("one", false);
+  expect(archive).toHaveBeenCalledWith("else", false);
+  expect(archiveUndoSnapshot()).toBeNull();
 });
