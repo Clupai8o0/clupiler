@@ -1,7 +1,7 @@
 import { report } from "../../../platform/errors/report";
 import type { Attachment, QueuedMessage } from "../model/session";
 import type { PersistedRuntime } from "../runtime/runtimeTypes";
-import { runsChat, viewsChat } from "../owner/chatOwnership";
+import { runsChat, subscribeChatOwnership, viewsChat } from "../owner/chatOwnership";
 import { mergeReviews } from "./reviewMerge";
 
 export const DRAFT_SAVE_MS = 300;
@@ -694,12 +694,24 @@ export function savedReview(key: string): string | undefined {
 }
 
 export function saveReview(key: string, review: string | undefined): void {
-  const { review: _old, ...draft } = savedDraft(key) ?? { text: "", attachments: [] };
-  const before = changeCount(draftTable, key);
-  saveDraft(key, review ? { ...draft, review } : draft);
-  const bumps = changeCount(draftTable, key) - before;
-  if (bumps) {
-    reviewOnlyChanges.set(key, (reviewOnlyChanges.get(key) ?? 0) + bumps);
+  const typed = viewerDrafts.get(key);
+  if (typed && !runsChat(key)) {
+    // Typed here into a chat that is not this window's to save (another window
+    // runs it, or it is closed here): the notes stay in this window with that text.
+    const next = withReview(typed, review);
+    if (draftEmpty(next)) viewerDrafts.delete(key);
+    else viewerDrafts.set(key, next);
+    reviewChanged(key);
+    return;
+  }
+  writeDraft(key, withReview(savedDraft(key) ?? { text: "", attachments: [] }, review), true);
+}
+
+/** Counted before any listener is told, so one that writes in answer is counted on its own. */
+function countDraftChange(key: string, notesOnly: boolean): void {
+  changed(draftTable, key);
+  if (notesOnly) {
+    reviewOnlyChanges.set(key, (reviewOnlyChanges.get(key) ?? 0) + 1);
   }
 }
 
@@ -716,7 +728,11 @@ export function subscribeDraftReview(key: string, listener: () => void): () => v
   const listeners = reviewListeners.get(key) ?? new Set<() => void>();
   listeners.add(told);
   reviewListeners.set(key, listeners);
+  // A chat that becomes this window's shows the notes saved with it: no draft
+  // changed, but the notes this window holds for it did.
+  const stopOwnership = subscribeChatOwnership(told);
   return () => {
+    stopOwnership();
     listeners.delete(told);
     if (!listeners.size && reviewListeners.get(key) === listeners) {
       reviewListeners.delete(key);
@@ -794,6 +810,10 @@ function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraf
 }
 
 export function saveDraft(key: string, draft: SavedDraft): void {
+  writeDraft(key, draft, false);
+}
+
+function writeDraft(key: string, draft: SavedDraft, notesOnly: boolean): void {
   const normalised = normalDraft(draft);
   if (viewsChat(key)) {
     if (draftEmpty(normalised)) viewerDrafts.delete(key);
@@ -803,10 +823,10 @@ export function saveDraft(key: string, draft: SavedDraft): void {
   }
   viewerDrafts.delete(key);
   if (draftEmpty(normalised)) {
-    forgetDraft(key);
+    dropDraft(key, notesOnly);
     return;
   }
-  changed(draftTable, key);
+  countDraftChange(key, notesOnly);
   draftMemory.set(key, normalised);
   request(draftTable, key, normalised, DRAFT_SAVE_MS);
   reviewChanged(key);
@@ -842,9 +862,13 @@ export function typedInThisWindow(key: string): boolean {
 }
 
 export function forgetDraft(key: string): void {
+  dropDraft(key, false);
+}
+
+function dropDraft(key: string, notesOnly: boolean): void {
   viewerDrafts.delete(key);
   if (!viewsChat(key)) {
-    changed(draftTable, key);
+    countDraftChange(key, notesOnly);
     draftMemory.delete(key);
     request(draftTable, key, undefined);
   }

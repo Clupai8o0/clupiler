@@ -104,6 +104,26 @@ describe("a chat's notes tray", () => {
     expect(trayNotes("s1")).toEqual([]);
   });
 
+  it("says so when an edit or a tick would make the tray too large to save, and leaves it as it was", () => {
+    const first = addTrayNote("s1", page, "short")!;
+    const long = "\u5b57".repeat(8_000);
+    let added = 0;
+    while (added < 200 && addTrayNote("s1", page, long)) {
+      added += 1;
+    }
+    expect(added).toBeGreaterThan(10);
+    expect(added).toBeLessThan(199);
+
+    expect(editTrayNote("s1", first.id, long)).toBe(false);
+    expect(trayNotes("s1")[0].body).toBe("short");
+    const ticks = Object.fromEntries(Array.from({ length: 2_000 }, (_, i) => [`src/${"d".repeat(40)}/${i}.ts`, "1abcdefg"]));
+    expect(setViewedFiles("s1", ticks)).toBe(false);
+    expect(viewedFiles("s1")).toEqual({});
+
+    expect(editTrayNote("s1", first.id, "short, reworded")).toBe(true);
+    expect(setViewedFiles("s1", { "a.ts": "1abcdefg" })).toBe(true);
+  });
+
   it("drops only the notes that were sent, so one added meanwhile stays", () => {
     const a = addTrayNote("s1", line, "a")!;
     const b = addTrayNote("s1", page, "b")!;

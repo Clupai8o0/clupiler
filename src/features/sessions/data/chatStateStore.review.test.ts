@@ -3,7 +3,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ownership from "../owner/chatOwnership";
 import { MAX_NOTES, type ReviewNoteWhere } from "../../reviewNotes/model/reviewNotes";
-import { addTrayNote, subscribeReview, trayNotes } from "../../reviewNotes/model/noteTray";
+import {
+  addTrayNote,
+  notesSent,
+  setViewedFiles,
+  subscribeReview,
+  trayNotes,
+} from "../../reviewNotes/model/noteTray";
 import {
   getComposerDraft,
   moveComposerDraft,
@@ -24,11 +30,21 @@ import { MAX_SAVED_NOTES, mergeReviews } from "./reviewMerge";
 
 /** Chats another window runs; this window only shows them. */
 const watched = new Set<string>();
+/** Chats this window neither runs nor shows. */
+const closed = new Set<string>();
+const ownerListeners = new Set<() => void>();
+const ownershipChanged = () => [...ownerListeners].forEach((told) => told());
 
 vi.mock("../owner/chatOwnership", async (original) => ({
   ...await original<typeof ownership>(),
   viewsChat: (id: string) => watched.has(id),
-  runsChat: (id: string) => !watched.has(id),
+  runsChat: (id: string) => !watched.has(id) && !closed.has(id),
+  subscribeChatOwnership: (listener: () => void) => {
+    ownerListeners.add(listener);
+    return () => {
+      ownerListeners.delete(listener);
+    };
+  },
 }));
 
 const page: ReviewNoteWhere = { kind: "preview", path: "report.html" };
@@ -41,6 +57,8 @@ let rows: Map<string, SavedDraftRow>;
 
 beforeEach(() => {
   watched.clear();
+  closed.clear();
+  ownerListeners.clear();
   resetComposerDrafts();
   resetSavedChatState();
   rows = new Map();
@@ -61,6 +79,69 @@ beforeEach(() => {
 });
 
 describe("notes and typed text in one row", () => {
+  it("keeps what was typed into another window's chat when its notes change after it was closed", async () => {
+    watched.add("s1");
+    const sent = addTrayNote("s1", page, "rides with the message");
+    setComposerDraft("s1", "next");
+    watched.delete("s1");
+    closed.add("s1");
+
+    notesSent("s1", [sent!.id]);
+    await flushChatState();
+    expect(typedInThisWindow("s1")).toBe(true);
+    expect(rows.has("s1")).toBe(false);
+
+    closed.delete("s1");
+    watched.add("s1");
+    expect(getComposerDraft("s1")).toBe("next");
+    expect(trayNotes("s1")).toEqual([]);
+  });
+
+  it("tells a listener when the chat becomes this window's and the owner had notes", async () => {
+    rows.set("s1", { text: "", attachmentsJson: "[]", review: saved(note("theirs", 1)) });
+    watched.add("s1");
+    await refreshSavedChatState("s1");
+    const told = vi.fn();
+    const stop = subscribeReview("s1", told);
+    expect(trayNotes("s1")).toEqual([]);
+
+    watched.delete("s1");
+    ownershipChanged();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(bodies("s1")).toEqual(["theirs"]);
+
+    stop();
+    expect(ownerListeners.size).toBe(0);
+  });
+
+  it("does not count a note as typing when a listener ticks a file in answer", () => {
+    setComposerDraft("s1", "typed");
+    const before = savedDraftRevision("s1");
+    let once = true;
+    subscribeReview("s1", () => {
+      if (once) {
+        once = false;
+        setViewedFiles("s1", { "a.ts": "1abc" });
+      }
+    });
+    addTrayNote("s1", page, "a note");
+    expect(savedDraftRevision("s1")).toBe(before);
+  });
+
+  it("counts typing done by a listener as typing", () => {
+    setComposerDraft("s1", "typed");
+    const before = savedDraftRevision("s1");
+    let once = true;
+    subscribeReview("s1", () => {
+      if (once) {
+        once = false;
+        setComposerDraft("s1", "typed more");
+      }
+    });
+    addTrayNote("s1", page, "a note");
+    expect(savedDraftRevision("s1")).not.toBe(before);
+  });
+
   it("does not count a new note as typing", () => {
     setComposerDraft("s1", "typed");
     const before = savedDraftRevision("s1");

@@ -18,6 +18,8 @@ import { isViewed, sanitizeViewed, type ViewedFiles } from "./viewedFiles";
 // The chat's saved row holds the tray as text. Reading it again for every
 // render would hand out new lists each time, so the last read is kept per chat.
 const cache = new Map<string, { raw: string; tray: SavedReview }>();
+/** A deleted chat is never read again, so its entry would otherwise stay for good. */
+const MAX_CACHED_TRAYS = 32;
 
 function read(chatId: string): SavedReview {
   const raw = savedReview(chatId);
@@ -30,7 +32,11 @@ function read(chatId: string): SavedReview {
     return held.tray;
   }
   const tray = parseReview(raw);
+  cache.delete(chatId);
   cache.set(chatId, { raw, tray });
+  if (cache.size > MAX_CACHED_TRAYS) {
+    cache.delete(cache.keys().next().value as string);
+  }
   return tray;
 }
 
@@ -62,12 +68,11 @@ export function addTrayNote(chatId: string, where: ReviewNoteWhere, body: string
   return made;
 }
 
-export function editTrayNote(chatId: string, id: string, body: string): void {
+/** False when the longer note would make the tray too large to save: it is left as it was. */
+export function editTrayNote(chatId: string, id: string, body: string): boolean {
   const tray = read(chatId);
   const notes = editNote(tray.notes, id, body);
-  if (notes !== tray.notes) {
-    write(chatId, { ...tray, notes });
-  }
+  return notes === tray.notes || write(chatId, { ...tray, notes });
 }
 
 export function removeTrayNote(chatId: string, id: string): void {
@@ -92,15 +97,16 @@ export function viewedFiles(chatId: string): ViewedFiles {
   return read(chatId).viewed;
 }
 
-export function setViewedFiles(chatId: string, viewed: ViewedFiles): void {
+/** False when the ticks would make the tray too large to save: they are left as they were. */
+export function setViewedFiles(chatId: string, viewed: ViewedFiles): boolean {
   const tray = read(chatId);
   const next = sanitizeViewed(viewed);
   const entries = Object.entries(next);
   if (entries.length === Object.keys(tray.viewed).length &&
       entries.every(([path, mark]) => isViewed(tray.viewed, path, mark))) {
-    return;
+    return true;
   }
-  write(chatId, { ...tray, viewed: next });
+  return write(chatId, { ...tray, viewed: next });
 }
 
 export function subscribeReview(chatId: string, listener: () => void): () => void {
