@@ -170,7 +170,10 @@ async function askClaim(
   ids: string[],
   fresh = false,
 ): Promise<ChatOwnerClaim[]> {
-  if (hearing) await hearing;
+  if (hearing) {
+    await hearing;
+    if (backend !== b) throw new Error("The app core was replaced before it was asked.");
+  }
   return fresh ? b.claim(ids, true) : b.claim(ids);
 }
 
@@ -239,9 +242,9 @@ function applyClaims(claims: ChatOwnerClaim[], before: Set<string>): void {
       adopting.delete(claim.chatId);
       viewed.set(claim.chatId, claim.owner);
       // A copy that came while the claim was out was sent after the claim
-      // was read, so it is the newer of the two.
+      // was read, so it is the newer of the two. It is kept for as long as
+      // any claim is out: a second answer is no newer than the first.
       const state = earlyViews.has(claim.chatId) ? earlyViews.get(claim.chatId) : claim.state;
-      earlyViews.delete(claim.chatId);
       if (state !== undefined) {
         viewedStates.set(claim.chatId, state);
       }
@@ -531,16 +534,16 @@ function handleEvent(event: ChatOwnerEvent, payload: unknown): void {
   switch (event) {
     case "chat_owner_view": {
       const { chatId, state } = payload as { chatId: string; state: unknown };
-      if (!viewed.has(chatId)) {
-        if (claimsOut.has(chatId)) earlyViews.set(chatId, state);
-        return;
-      }
+      if (claimsOut.has(chatId)) earlyViews.set(chatId, state);
+      if (!viewed.has(chatId)) return;
       viewedStates.set(chatId, state);
       notifyViewed(chatId);
       return;
     }
     case "chat_owner_changed": {
       const { chatId } = payload as { chatId: string };
+      // What the window that let go sent is not the next owner's copy.
+      earlyViews.delete(chatId);
       if (claimsOut.has(chatId)) letGo.add(chatId);
       if (!known.has(chatId) || !viewed.has(chatId) || adopting.has(chatId)) return;
       void handleOwnerReleased(chatId);
@@ -652,11 +655,17 @@ function forget(ids: string[]): void {
   notifyOwnershipIfChanged(before);
   const b = backend;
   if (b) {
-    try {
-      void b.release(releases).catch(() => {});
-    } catch {
-      // Releasing is best effort; the app core forgets them anyway.
-    }
+    const release = () => {
+      try {
+        void b.release(releases).catch(() => {});
+      } catch {
+        // Releasing is best effort; the app core forgets them anyway.
+      }
+    };
+    // Behind a claim that still waits to be sent: the app core reads them in
+    // the order they were made.
+    if (hearing) void hearing.then(release);
+    else release();
   }
 }
 
