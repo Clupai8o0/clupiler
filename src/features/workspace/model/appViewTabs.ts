@@ -4,7 +4,6 @@ export const APP_VIEW_LABELS = {
   notes: "Notes",
   automations: "Automations",
   learn: "Learn",
-  runpod: "Runpod",
   play: "Play",
 } as const;
 
@@ -41,14 +40,12 @@ export function reconcileTitleTabOrder(
   order: string[],
   openIds: readonly string[],
 ): string[] {
-  const open = new Set(openIds);
-  const next = order.filter((id) => open.has(id));
-  const seen = new Set(next);
-  for (const id of openIds) {
-    if (seen.has(id)) continue;
-    next.push(id);
-    seen.add(id);
-  }
+  // Older builds may have saved a retired view in both lists.
+  const remaining = new Set(
+    openIds.filter((id) => !id.startsWith("app-view:") || appViewForTab(id)),
+  );
+  const next = order.filter((id) => remaining.delete(id));
+  next.push(...remaining);
   return next.length === order.length &&
     next.every((id, index) => id === order[index])
     ? order

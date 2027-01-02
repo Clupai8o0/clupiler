@@ -58,7 +58,7 @@ import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { QuickModelSelector } from "./QuickModelSelector";
 import { QuickPermissionIcon, QuickPermissions } from "./QuickPermissions";
 import { useQuickPickerMotion } from "./useQuickPickerMotion";
-import { OPERATOR_COMMAND } from "../../sessions/model/operatorCommand";
+import { OPERATOR_COMMAND, RUNPOD_COMMAND } from "../../sessions/model/operatorCommand";
 import { ORCHESTRATOR_COMMAND } from "../../sessions/model/orchestratorCommand";
 import { PLAN_COMMAND } from "../../sessions/model/plan";
 import { DRAFT_COMMAND } from "../../sessions/model/draftCommand";
@@ -96,6 +96,7 @@ const PROMPT_MAX_HEIGHT = 220;
 const MODE_COMMANDS = [
   PLAN_COMMAND,
   OPERATOR_COMMAND,
+  RUNPOD_COMMAND,
   ORCHESTRATOR_COMMAND,
   DRAFT_COMMAND,
 ];
@@ -112,8 +113,10 @@ export function quickPromptMode(text: string): {
 } {
   const match = text.match(/^\/([a-z]+)(?=\s|$)\s*/);
   const mode = match?.[1] && MODE_NAMES.has(match[1]) ? match[1] : null;
-  // The workspace reads Operator from the prompt itself.
-  if (!mode || mode === OPERATOR_COMMAND.name) return { prompt: text, mode };
+  // The workspace reads both app commands from the prompt itself.
+  if (!mode || mode === OPERATOR_COMMAND.name || mode === RUNPOD_COMMAND.name) {
+    return { prompt: text, mode };
+  }
   return { prompt: text.slice(match![0].length), mode };
 }
 

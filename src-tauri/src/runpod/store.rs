@@ -1,7 +1,9 @@
 //! What survives a crash: `runpod/runpod.json`, and the secrets in the Keychain.
 use super::link::private_dir;
 use super::rules;
-use super::types::{Ask, Budget, BudgetView, Quote, Run, Setup, Together};
+use super::types::{
+    Ask, AskKind, AskVolume, Budget, BudgetView, ExtendAnswer, Quote, Run, Setup, Together,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Write;
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const PAST_RUNS: usize = 20;
 pub const MAX_RUNS: usize = 4;
 
-/// A network volume Clupiler made. Only these can be deleted from the page.
+/// A network volume Clupiler made. Only these can be deleted.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnVolume {
@@ -134,11 +136,177 @@ impl Store {
         self.quotes.drain(..self.quotes.len().saturating_sub(8));
         self.asks.retain(|ask| {
             ask.expires_at > now
-                && self
-                    .runs
-                    .iter()
-                    .any(|run| run.id == ask.run_id && !run.phase.over())
+                && match ask.kind {
+                    AskKind::Extend => self
+                        .runs
+                        .iter()
+                        .any(|run| run.id == ask.run_id && !run.phase.over()),
+                    AskKind::Delete => ask.volume.as_ref().is_some_and(|asked| {
+                        self.volumes.iter().any(|volume| {
+                            volume.account == self.account && same_volume(volume, asked)
+                        })
+                    }),
+                    _ => true,
+                }
         });
+        self.asks.sort_by_key(|ask| ask.made_at);
+        self.asks.drain(..self.asks.len().saturating_sub(16));
+    }
+
+    pub fn put_ask(&mut self, ask: Ask) {
+        self.prune(ask.made_at);
+        self.asks.retain(|old| {
+            old.kind != ask.kind
+                || match ask.kind {
+                    AskKind::Extend => old.run_id != ask.run_id,
+                    AskKind::Delete => {
+                        old.chat != ask.chat
+                            || old.volume.as_ref().map(|v| &v.id)
+                                != ask.volume.as_ref().map(|v| &v.id)
+                    }
+                    _ => old.chat != ask.chat,
+                }
+        });
+        self.asks.push(ask);
+        self.asks.sort_by_key(|ask| ask.made_at);
+        self.asks.drain(..self.asks.len().saturating_sub(16));
+    }
+
+    pub fn ask(&self, id: &str, now: i64) -> Result<&Ask, String> {
+        let ask = self
+            .asks
+            .iter()
+            .find(|ask| ask.id == id)
+            .ok_or("That request is gone.")?;
+        if ask.expires_at <= now {
+            return Err("That request expired. Ask again.".into());
+        }
+        Ok(ask)
+    }
+
+    pub fn deletable_volume(&self, id: &str) -> Result<&OwnVolume, String> {
+        self.need_key()?;
+        let volume = self
+            .volumes
+            .iter()
+            .find(|v| v.id.as_deref() == Some(id) && v.account == self.account)
+            .ok_or("Clupiler did not make that storage on this account, so it won't delete it.")?;
+        if self
+            .runs
+            .iter()
+            .any(|run| run.quote.volume_id.as_deref() == Some(id))
+            || self.volume_pending(id)
+        {
+            return Err(
+                "A run is using that storage. Wait until it is off and cleanup is done.".into(),
+            );
+        }
+        Ok(volume)
+    }
+
+    pub fn check_forget(&self) -> Result<(), String> {
+        self.need_key()?;
+        if !self.runs.is_empty() {
+            return Err(
+                "Turn all runs off first. Without the key Clupiler can't stop them.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn check_delete(&self, volume: &AskVolume) -> Result<(), String> {
+        let own = self.deletable_volume(&volume.id)?;
+        if !same_volume(own, volume) {
+            return Err("That storage changed. Ask for a new card before deleting it.".into());
+        }
+        Ok(())
+    }
+
+    fn need_key(&self) -> Result<(), String> {
+        if !self.has_key || self.account.trim().is_empty() {
+            return Err(super::NO_KEY.into());
+        }
+        Ok(())
+    }
+
+    pub fn agent_ask(
+        &mut self,
+        chat: &str,
+        kind: AskKind,
+        amount_usd: Option<f64>,
+        volume_id: Option<&str>,
+        now: i64,
+    ) -> Result<ExtendAnswer, String> {
+        rules::check_chat(Some(chat))?;
+        if kind == AskKind::Extend {
+            return Err("Use the extension request to ask for more time.".into());
+        }
+        if kind != AskKind::Key {
+            self.need_key()?;
+        }
+        let mut amount = 0.0;
+        let mut volume = None;
+        match kind {
+            AskKind::Budget => {
+                amount = amount_usd.ok_or("Choose a budget amount.")?;
+                if amount == 0.0 {
+                    self.clear_budget();
+                    return Ok(ExtendAnswer {
+                        done: true,
+                        ask_id: None,
+                        why: None,
+                    });
+                }
+                rules::check_budget(amount)?;
+            }
+            AskKind::Together => {
+                amount = amount_usd.ok_or("Choose a together limit.")?;
+                valid_together(amount)?;
+                if amount <= self.together_usd {
+                    self.set_together(amount)?;
+                    return Ok(ExtendAnswer {
+                        done: true,
+                        ask_id: None,
+                        why: None,
+                    });
+                }
+            }
+            AskKind::Delete => {
+                let id = volume_id.ok_or("Choose storage by id.")?;
+                let own = self.deletable_volume(id)?;
+                volume = Some(AskVolume {
+                    id: id.into(),
+                    name: own.name.clone(),
+                    month_usd: own.gb_month * f64::from(own.size_gb),
+                    models: own.models.clone(),
+                });
+            }
+            AskKind::Forget => self.check_forget()?,
+            AskKind::Key => {}
+            AskKind::Extend => unreachable!(),
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.put_ask(Ask {
+            id: id.clone(),
+            chat: chat.into(),
+            kind,
+            made_at: now,
+            expires_at: now
+                + if kind == AskKind::Key {
+                    86_400
+                } else {
+                    super::QUOTE_LIFE
+                },
+            run_id: String::new(),
+            add_minutes: 0,
+            limit_usd: amount,
+            volume,
+        });
+        Ok(ExtendAnswer {
+            done: false,
+            ask_id: Some(id),
+            why: Some("This needs your click in the chat.".into()),
+        })
     }
 
     pub fn put_quote(&mut self, quote: Quote) {
@@ -146,10 +314,25 @@ impl Store {
         self.quotes.push(quote);
     }
 
+    /// Its cards can't be answered any more, and nothing may offer to open it.
+    pub fn forget_chat(&mut self, chat: &str) {
+        self.quotes.retain(|q| q.chat.as_deref() != Some(chat));
+        self.asks.retain(|ask| ask.chat != chat);
+        for run in self.runs.iter_mut().chain(&mut self.past) {
+            if run.chat.as_deref() == Some(chat) {
+                run.chat = None;
+                run.quote.chat = None;
+            }
+        }
+    }
+
     pub fn remove_volume(&mut self, id: &str) {
         self.volumes
             .retain(|v| v.account != self.account || v.id.as_deref() != Some(id));
         self.quotes.retain(|q| q.volume_id.as_deref() != Some(id));
+        self.asks.retain(|ask| {
+            ask.kind != AskKind::Delete || ask.volume.as_ref().is_none_or(|v| v.id != id)
+        });
     }
 
     pub fn volume_pending(&self, id: &str) -> bool {
@@ -166,6 +349,7 @@ impl Store {
     }
 
     pub fn change_account(&mut self, account: Option<String>) {
+        self.asks.retain(|ask| ask.kind != AskKind::Key);
         self.has_key = account.is_some();
         if account.as_ref() != Some(&self.account) {
             self.quotes.clear();
@@ -180,7 +364,25 @@ impl Store {
         }
     }
 
+    pub fn key_saved(&mut self, account: String, changed: bool) {
+        if changed {
+            self.clear_budget();
+            self.asks.retain(|ask| ask.kind != AskKind::Forget);
+        }
+        self.change_account(Some(account));
+    }
+
+    pub fn changing_key(&mut self) {
+        self.revoke_budget();
+        self.asks.retain(|ask| ask.kind != AskKind::Forget);
+    }
+
     pub fn clear_budget(&mut self) {
+        self.revoke_budget();
+        self.asks.retain(|ask| ask.kind != AskKind::Budget);
+    }
+
+    pub fn revoke_budget(&mut self) {
         self.budget = None;
         for run in &mut self.runs {
             run.started_by_budget = false;
@@ -245,6 +447,7 @@ impl Store {
     pub fn set_together(&mut self, limit: f64) -> Result<(), String> {
         valid_together(limit)?;
         self.together_usd = limit;
+        self.asks.retain(|ask| ask.kind != AskKind::Together);
         Ok(())
     }
 
@@ -282,7 +485,7 @@ impl Store {
         let others = cents(view.used_usd).saturating_sub(cents(previous));
         if others.saturating_add(cents(limit)) > cents(view.limit_usd) {
             return Err(format!(
-                "The together limit is ${:.2}, with ${:.2} in use. Change it on the Runpod page.",
+                "The together limit is ${:.2}, with ${:.2} in use. Ask to change it in the chat.",
                 view.limit_usd, view.used_usd
             ));
         }
@@ -329,15 +532,20 @@ impl Store {
     }
 }
 
+fn same_volume(own: &OwnVolume, asked: &AskVolume) -> bool {
+    own.id.as_ref() == Some(&asked.id)
+        && own.name == asked.name
+        && cents(own.gb_month * f64::from(own.size_gb)) == cents(asked.month_usd)
+        && own.models == asked.models
+}
+
 fn cents(usd: f64) -> u128 {
     (usd * 100.0).round() as u128
 }
 
 fn valid_together(limit: f64) -> Result<(), String> {
     if !(0.50..=500.0).contains(&limit) || cents(limit) as f64 / 100.0 != limit {
-        return Err(
-            "Set the together limit on the Runpod page from $0.50 to $500 in whole cents.".into(),
-        );
+        return Err("Set the together limit from $0.50 to $500 in whole cents.".into());
     }
     Ok(())
 }

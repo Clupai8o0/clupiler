@@ -3,6 +3,7 @@ import { isPictureAction, RUNPOD_FIELDS } from "./runpodActions";
 import { checkPictureJob, rememberPictureJob } from "./runpodPictureJobs";
 import { isOn, modelRun, runModelName, runProgress, runRate, startProblem } from "./runpodProgress";
 import {
+  runpodAgentAsk,
   runpodAgentExtend,
   runpodAgentStart,
   runpodBalance,
@@ -13,6 +14,7 @@ import {
   runpodQuote,
   runpodState,
   runpodStop,
+  type RunpodAskRequest,
   type RunpodGpuChoice,
   type RunpodGpuOffer,
   type RunpodPictureRequest,
@@ -30,6 +32,7 @@ export type RunpodAgentDeps = {
   stop: typeof runpodStop;
   agentStart: typeof runpodAgentStart;
   agentExtend: typeof runpodAgentExtend;
+  agentAsk: typeof runpodAgentAsk;
   picture: typeof runpodPicture;
   pictureResult: typeof runpodPictureResult;
 };
@@ -43,12 +46,19 @@ export const appRunpodDeps: RunpodAgentDeps = {
   stop: runpodStop,
   agentStart: runpodAgentStart,
   agentExtend: runpodAgentExtend,
+  agentAsk: runpodAgentAsk,
   picture: runpodPicture,
   pictureResult: runpodPictureResult,
 };
 
 const WAITING = "A Start button is in the chat. Stop now; Clupiler writes here after the click.";
 const STARTING = "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.";
+
+const ASKED = "A card with the buttons is in the chat. Say so in one sentence, then stop; Clupiler writes here after a Yes.";
+const KEY_ASKED = "A card in the chat now takes the Runpod key. Say so in one sentence, then stop; Clupiler writes here once it is saved. Never take the key yourself.";
+
+/** These reach Runpod with the key, so without one the key card comes first. */
+const NEEDS_KEY = new Set(["runpod.gpus", "runpod.propose", "runpod.start", "runpod.budget", "runpod.limit", "runpod.delete"]);
 
 const PROPOSAL_FIELDS = [
   "kind",
@@ -204,15 +214,20 @@ function runStatus(run: RunpodRun, now: number, chat?: string) {
   };
 }
 
+/** What ran before, ready to hand back to runpod.propose. */
+function recentRun({ id, quote, spentUsd, endedAt, stopReason }: RunpodRun) {
+  const { id: _id, revision: _revision, ...setup } = quote.setup;
+  return { run: id, endedAt, spentUsd, why: stopReason, gpuIndex: quote.gpuIndex, setup };
+}
+
 async function status(deps: RunpodAgentDeps, chat?: string) {
   const { snapshot, podsKnown, money } = await balance(deps);
   const { runs, budget, together, now } = snapshot;
   const own = chat && snapshot.quotes.find((card) => card.chat === chat && card.expiresAt > now);
   const asks = snapshot.asks.filter((item) => item.chat === chat && item.expiresAt > now &&
-    runs.some((run) => run.id === item.runId && !run.stopWanted && run.phase !== "stopping"));
-  const stored = snapshot.volumes.filter((volume) => !volume.elsewhere)
-    .flatMap((volume) => volume.models.map((key) => key.split("@")[0]));
+    (item.kind !== "extend" || runs.some((run) => run.id === item.runId && !run.stopWanted && run.phase !== "stopping")));
   return {
+    hasKey: snapshot.hasKey,
     runs: runs.map((run) => runStatus(run, now, chat)),
     together,
     budget: budget && { amountUsd: budget.amountUsd, usedUsd: budget.usedUsd, leftUsd: budget.leftUsd },
@@ -221,7 +236,9 @@ async function status(deps: RunpodAgentDeps, chat?: string) {
     ...money,
     setups: snapshot.setups.map(({ id, name, kind = "text", model, temporary, limitUsd }) =>
       ({ id, name, kind, model, temporary: !!temporary, limitUsd })),
-    storedModels: [...new Set(stored)],
+    recent: snapshot.past.slice(0, 5).map(recentRun),
+    storage: snapshot.volumes.filter((volume) => !volume.elsewhere).map(({ id, name, sizeGb, monthUsd, models }) =>
+      ({ id, name, sizeGb, monthUsd, models: models.map((key) => key.split("@")[0]) })),
     unknownPods: podsKnown ? snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })) : null,
     note: snapshot.problem,
   };
@@ -352,6 +369,40 @@ async function pictureAction(
   return answer;
 }
 
+/** Puts a card in the chat. Only the click on it changes anything that costs money or can't be undone. */
+async function ask(request: RunpodAskRequest, deps: RunpodAgentDeps, chat?: string) {
+  if (!chat?.trim()) {
+    throw new Error("Ask for this from a Clupiler chat, so the card can show there.");
+  }
+  return deps.agentAsk(chat, request);
+}
+
+function amount(value: unknown, min: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min) {
+    throw new Error("amountUsd must be an amount in dollars.");
+  }
+  return value;
+}
+
+async function askAction(action: string, fields: Record<string, unknown>, deps: RunpodAgentDeps, chat?: string) {
+  if (action === "runpod.key") {
+    if (fields.forget !== undefined && typeof fields.forget !== "boolean") {
+      throw new Error("forget must be a boolean.");
+    }
+    const answer = await ask({ kind: fields.forget ? "forget" : "key" }, deps, chat);
+    return { ...answer, next: fields.forget ? ASKED : KEY_ASKED };
+  }
+  if (action === "runpod.delete") {
+    const answer = await ask({ kind: "delete", volumeId: text(fields.storage, "storage") }, deps, chat);
+    return { ...answer, next: ASKED };
+  }
+  const budget = action === "runpod.budget";
+  const amountUsd = amount(fields.amountUsd, budget ? 0 : 0.5);
+  const answer = await ask({ kind: budget ? "budget" : "together", amountUsd }, deps, chat);
+  const now = budget ? "The budget is off. Every start needs a click now." : "The limit is set.";
+  return { ...answer, next: answer.done ? now : ASKED };
+}
+
 export async function handleRunpodAction(
   action: string,
   input: Record<string, unknown>,
@@ -370,6 +421,16 @@ export async function handleRunpodAction(
   }
   if (action === "runpod.status") {
     return status(deps, chat);
+  }
+  if (NEEDS_KEY.has(action) && !(await deps.state()).hasKey) {
+    if (action === "runpod.budget" && fields.amountUsd === 0) {
+      return { done: true, next: "No budget is set." };
+    }
+    await ask({ kind: "key" }, deps, chat);
+    return { needsKey: true, next: KEY_ASKED };
+  }
+  if (["runpod.key", "runpod.budget", "runpod.limit", "runpod.delete"].includes(action)) {
+    return askAction(action, fields, deps, chat);
   }
   if (isPictureAction(action)) {
     return pictureAction(action, fields, deps, chat, root);
@@ -420,7 +481,7 @@ export async function handleRunpodAction(
     card,
     ...money,
     fitsBudget,
-    next: blocked ?? (!chat ? "Review the cost and click Start on the Runpod page."
+    next: blocked ?? (!chat ? "This is the price only. Ask from a Clupiler chat to start it."
       : fitsBudget ? "Use runpod.start with this card's id to start within the budget." : WAITING),
   };
 }

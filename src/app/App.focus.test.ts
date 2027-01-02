@@ -23,11 +23,12 @@ import { createProjectTerminal } from "../features/projects/model/projectTermina
 import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminalWorkspaceTab,
   openEditorTab, openTerminalTab } from "../features/workspace/model/layout";
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
-import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt } from "../features/runpod/model/setupChat";
+import { requestRunpodChat } from "../features/runpod/model/setupChat";
+import { RUNPOD_NOTE } from "../features/runpod/model/runpodGuide";
 import type { RunpodRun } from "../features/runpod/model/runpodApi";
-import { getHarness } from "../integrations/harness/core/registry";
 import { createMono, monoLook, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
-import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
+import { getHarness } from "../integrations/harness/core/registry";
+import { clearComposerDraft, getComposerDraft, setComposerAttachments, setComposerDraft, setComposerStash } from "../features/sessions/model/draftCache";
 import { forceAllFeaturesOn } from "../features/switches/model/featureSwitches";
 import { loadInsetLayout, saveInsetLayout } from "../features/settings/model/appearance";
 
@@ -41,12 +42,12 @@ const { inbox, automations, monoSettings } = vi.hoisted(() => ({
   automations: vi.fn((_props: AutomationProps) => null),
   monoSettings: vi.fn((_props: MonoProps) => null),
 }));
-const { sidebar, toasts, pane, runpod, runpodChip } = vi.hoisted(() => ({
+const { sidebar, toasts, pane, runpodProgress, runpodChip } = vi.hoisted(() => ({
   sidebar: vi.fn((_props: SidebarProps) => null),
   pane: vi.fn((_props: PaneProps) => null),
   toasts: vi.fn((_props: { onFocusSession: (id: string) => void }) => null),
-  runpod: vi.fn((_props: { active: boolean; projectCwd: string; clientProject: boolean }) => null),
-  runpodChip: vi.fn((_props: { variant: string; onOpen?: () => void }) => null),
+  runpodProgress: vi.fn((_props: { footerHidden: boolean; onOpenChat: (id: string) => void }) => null),
+  runpodChip: vi.fn((_props: { variant: string; onOpenChat: (id: string) => void }) => null),
 }));
 vi.mock("./shell/Sidebar", () => ({ Sidebar: sidebar }));
 vi.mock("../features/sessions/ui/ApprovalToasts", () => ({ ApprovalToasts: toasts }));
@@ -59,7 +60,7 @@ vi.mock("../features/search/ui/SearchView", () => ({ SearchView: () => null }));
 vi.mock("../features/notes/ui/NotesView", () => ({ NotesView: () => null }));
 vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: automations }));
 vi.mock("../features/learning/ui/LearnView", () => ({ LearnView: () => null }));
-vi.mock("../features/runpod/ui/RunpodView", () => ({ RunpodView: runpod }));
+vi.mock("../features/runpod/ui/RunpodProgressSlot", () => ({ RunpodProgressSlot: runpodProgress }));
 vi.mock("../features/runpod/ui/RunpodChip", () => ({ RunpodChip: runpodChip }));
 vi.mock("../features/games/ui/GamesView", () => ({ GamesView: () => null }));
 vi.mock("@tauri-apps/plugin-dialog", async (importOriginal) => {
@@ -1072,7 +1073,6 @@ it("reveals an open chat in another project from an approval over an app view", 
       ["onOpenNotes", "notesActive"],
       ["onOpenAutomations", "automationsActive"],
       ["onOpenLearn", "learnActive"],
-      ["onOpenRunpod", "runpodActive"],
       ["onOpenPlay", "playActive"],
     ] as const;
     for (const [index, [open, active]] of views.entries()) {
@@ -1608,7 +1608,7 @@ it("keeps habit limits on quota resume and handoff but clears relay limits on a 
   });
 }, 30_000);
 
-it("restores learning and Runpod tabs after settings and opens an unsent tutor draft in the course folder", async () => {
+it("restores learning and play tabs after settings and opens an unsent tutor draft in the course folder", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");
   mockIPC(() => new Promise(() => {}), { shouldMockEvents: true });
@@ -1621,7 +1621,7 @@ it("restores learning and Runpod tabs after settings and opens an unsent tutor d
     await act(async () => root.render(createElement(App, {
       resumed: { sessions: [session], tabs: [tab], activeTabId: tab.id, projectCwd: session.cwd },
     })));
-    for (const [open, active] of [["onOpenPlay", "playActive"], ["onOpenLearn", "learnActive"], ["onOpenRunpod", "runpodActive"]] as const) {
+    for (const [open, active] of [["onOpenPlay", "playActive"], ["onOpenLearn", "learnActive"]] as const) {
       await act(async () => props()[open]!());
       await act(async () => props().onOpenSettings!());
       expect(props()[active]).toBe(false);
@@ -1632,7 +1632,7 @@ it("restores learning and Runpod tabs after settings and opens an unsent tutor d
     await act(async () => {
       window.dispatchEvent(new CustomEvent(LEARN_CHAT_EVENT, { detail }));
     });
-    expect(props()).toMatchObject({ cwd: detail.cwd, learnActive: false, runpodActive: false, playActive: false, tab: "sessions" });
+    expect(props()).toMatchObject({ cwd: detail.cwd, learnActive: false, playActive: false, tab: "sessions" });
     const draft = pane.mock.lastCall![0].sessions.find((s) => s.id === props().activeSessionId);
     expect(draft).toMatchObject({ title: detail.title, cwd: detail.cwd, composerSeed: detail.prompt, blocks: [] });
     expect(draft?.busy).toBeFalsy();
@@ -1644,56 +1644,50 @@ it("restores learning and Runpod tabs after settings and opens an unsent tutor d
   }
 }, 30_000);
 
-it("opens Runpod from the footer without Learn, restores its tab, and leaves on Escape or a new chat", async () => {
+it.each(["draft", "attachment", "note", "inbox", "handoff"])("reopens the run's closed chat across projects without replacing an unsent %s", async (kind) => {
   const inset = loadInsetLayout();
   forceAllFeaturesOn(false);
   saveInsetLayout(true);
-  runpod.mockClear();
   runpodChip.mockClear();
   const props = () => sidebar.mock.lastCall![0];
+  const first = newSession("codex", "/repo");
+  if (kind === "draft") {
+    setComposerDraft(first.id, "Keep typing");
+  } else if (kind === "note") {
+    first.noteCard = { id: "n", slug: "plan", title: "Plan", body: "Train a model" };
+  } else if (kind === "inbox") {
+    first.inboxCard = {
+      provider: "github", kind: "issue", identifier: "#1", title: "Train", url: "",
+      source: "me/repo", labels: [], prompt: "Train a model",
+    };
+  } else if (kind === "handoff") {
+    first.handoffCard = { from: "claude", to: "codex", brief: "Train a model" };
+  } else {
+    setComposerAttachments(first.id, [{
+      id: "file", name: "notes.txt", kind: "file", path: "/tmp/notes.txt", mimeType: "text/plain", size: 12,
+    }]);
+  }
+  const other = newSession("codex", "/personal");
+  other.blocks.push({ id: "u", role: "user", text: "Train my model" });
   try {
-    await withWorkspace([newSession("codex", "/repo")], async () => {
+    await withWorkspace([first], async () => {
       expect(props().onOpenLearn).toBeUndefined();
-      expect(runpod).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(runpodChip).toHaveBeenCalled());
-      await act(async () => runpodChip.mock.lastCall![0].onOpen!());
-      await vi.waitFor(() => expect(runpod).toHaveBeenCalledWith({ active: true, projectCwd: "/repo", clientProject: false }, undefined));
-      expect(props()).toMatchObject({ runpodActive: true, learnActive: false, playActive: false });
-      const tab = () => document.querySelector<HTMLButtonElement>('[data-title-tab-id="app-view:runpod"] [data-title-tab]')!;
-      expect(tab().textContent).toContain("Runpod");
       await act(async () => props().onOpenSettings!());
-      expect(props().runpodActive).toBe(false);
-      await act(async () => props().onCloseSettings!());
-      expect(props().runpodActive).toBe(true);
-      await act(async () => {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-      expect(props().runpodActive).toBe(false);
-      await act(async () => tab().click());
-      expect(props().runpodActive).toBe(true);
-      await act(async () => props().onNew());
-      expect(props().runpodActive).toBe(false);
+      await act(async () => runpodChip.mock.lastCall![0].onOpenChat(other.id));
+      expect(props()).toMatchObject({ settingsOpen: false, cwd: other.cwd, activeSessionId: other.id });
+      expect(pane.mock.lastCall![0].sessions.some((chat) => chat.id === first.id)).toBe(true);
+      expect(runpodProgress.mock.lastCall![0].footerHidden).toBe(false);
+      await act(async () => runpodProgress.mock.lastCall![0].onOpenChat(first.id));
+      expect(props()).toMatchObject({ cwd: first.cwd, activeSessionId: first.id });
+    }, [], (cmd, args) => {
+      if (cmd === "session_get" && (args as { sessionId: string }).sessionId === other.id) return other;
+      return new Promise(() => {});
     });
   } finally {
+    clearComposerDraft(first.id);
     forceAllFeaturesOn(true);
     saveInsetLayout(inset);
-  }
-}, 30_000);
-
-it("passes the resolved private-project flag to Runpod", async () => {
-  const policy = vi.spyOn(await import("../features/agent-app/data/operatorPolicyStore"), "loadOperatorPolicy")
-    .mockResolvedValue({ version: 1, clientFolders: ["/client"], projects: {} });
-  const client = vi.spyOn(await import("../features/orchestration/model/modelAvailability"), "windowProjectClient")
-    .mockResolvedValue(true);
-  try {
-    await withWorkspace([newSession("codex", "/client")], async () => {
-      await act(async () => sidebar.mock.lastCall![0].onOpenRunpod!());
-      await vi.waitFor(() => expect(runpod.mock.lastCall![0]).toEqual({ active: true, projectCwd: "/client", clientProject: true }));
-    });
-  } finally {
-    policy.mockRestore();
-    client.mockRestore();
   }
 }, 30_000);
 
@@ -1753,6 +1747,8 @@ it("holds a Runpod notice while a chat waits to change agents, and sends it when
   const session = () => props().sessions.find((s) => s.id === chat.id)!;
   const runtimes = await import("../features/sessions/runtime/appRuntimes");
   const { tellRunpodChats } = await import("../features/runpod/model/runpodNotices");
+  const checkpoint = vi.spyOn(await import("../features/sessions/model/checkpoint"), "beginSessionTurn")
+    .mockResolvedValue(undefined);
   const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
     .mockReturnValue(new Promise(() => {}));
   const told: boolean[] = [];
@@ -1775,54 +1771,54 @@ it("holds a Runpod notice while a chat waits to change agents, and sends it when
         return true;
       }
       if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
-      if (cmd === "session_checkpoint_begin_turn") return;
       return new Promise(() => {});
     });
   } finally {
     tellRunpodChats({ runs: [], past: [] });
+    checkpoint.mockRestore();
     harness.mockRestore();
     void runtimes.disposeRuntime(chat.id, true);
   }
 }, 30_000);
 
-it("starts and reveals a Runpod setup chat at once and ignores repeat events for two seconds", async () => {
+it("opens one unsent full-access Runpod chat in the chosen project per double click", async () => {
+  const choice = {
+    cwd: "/personal", harness: "codex" as const, model: "gpt-5.5", providerAccountId: "login",
+    accountPick: { chip: "Auto", reason: "Usage left" },
+  };
   const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
-    .mockResolvedValue({ cwd: "/personal", harness: "codex", model: "gpt-5.5", providerAccountId: "login", accountPick: { chip: "Auto", reason: "Usage left" } });
-  const launches = await import("./model/quickLaunchSession");
-  const original = launches.acceptQuickLaunch;
-  const submit = vi.fn(() => true);
-  const launch = vi.spyOn(launches, "acceptQuickLaunch").mockImplementation((request, id, workspace, ...rest) =>
-    original(request, id, { ...workspace, submit }, ...rest));
+    .mockResolvedValue(choice);
+  const launch = vi.spyOn(await import("./model/quickLaunchSession"), "acceptQuickLaunch");
   let now = Date.now();
   const time = vi.spyOn(Date, "now").mockImplementation(() => now);
   const props = () => sidebar.mock.lastCall![0];
-  const request = { harness: "codex", modelSettings: { effort: "high" }, need: "Sort my notes", temporary: true };
-  const send = () => window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: request }));
+  const sessions = () => pane.mock.lastCall![0].sessions;
+  const previous = newSession("codex", "/client");
   try {
-    await withWorkspace([newSession("codex", "/client")], async () => {
-      await act(async () => props().onOpenRunpod!());
-      await act(async () => { send(); send(); });
+    await withWorkspace([previous], async () => {
+      await act(async () => props().onOpenLearn!());
+      await act(async () => { props().onOpenRunpod!(); props().onOpenRunpod!(); });
       expect(selector).toHaveBeenCalledTimes(1);
-      expect(selector.mock.calls[0][0]).toMatchObject({ harness: "codex", projectCwd: "/client" });
-      expect(launch).toHaveBeenCalledTimes(1);
-      const [launched, id] = launch.mock.calls[0];
-      expect(launched).toEqual({
-        cwd: "/personal", harness: "codex", model: "gpt-5.5", reveal: true, runtimeMode: "full-access",
-        modelSettings: { effort: "high" },
-        prompt: setupPrompt(!!getHarness("codex")?.respondQuestion, request),
-        sessionPatch: { title: RUNPOD_CHAT_TITLE, providerAccountId: "login", accountPick: { chip: "Auto", reason: "Usage left" } },
+      expect(selector.mock.calls[0][0]).toEqual({ projectCwd: "/client", projects: expect.any(Array) });
+      expect(launch).not.toHaveBeenCalled();
+      expect(props()).toMatchObject({ cwd: choice.cwd, learnActive: false, tab: "sessions" });
+      expect(lastProjectPath()).toBe(choice.cwd);
+      const id = props().activeSessionId;
+      expect(id).not.toBe(previous.id);
+      const draft = sessions().find((session) => session.id === id);
+      expect(draft).toMatchObject({
+        ...choice, title: newSession(choice.harness).title, composerSeed: "/runpod ", blocks: [], runtimeMode: "full-access",
       });
-      expect(submit).toHaveBeenCalledWith(id, launched.prompt, []);
-      expect(props()).toMatchObject({ cwd: "/personal", activeSessionId: id, runpodActive: false, tab: "sessions" });
-      expect(pane.mock.lastCall![0].sessions.find((session) => session.id === id))
-        .toMatchObject({ title: RUNPOD_CHAT_TITLE, quickLaunchAccepted: true, runtimeMode: "full-access" });
+      expect(draft?.busy).toBeFalsy();
+      expect(document.querySelector('[data-title-tab-id="app-view:runpod"]')).toBeNull();
       now += 1_999;
-      await act(async () => { send(); });
-      expect(launch).toHaveBeenCalledTimes(1);
+      await act(async () => requestRunpodChat());
+      expect(selector).toHaveBeenCalledTimes(1);
       now += 1;
-      await act(async () => { send(); });
-      expect(launch).toHaveBeenCalledTimes(2);
-      expect(launch.mock.calls[1][1]).not.toBe(id);
+      await act(async () => requestRunpodChat());
+      expect(selector).toHaveBeenCalledTimes(2);
+      expect(props().activeSessionId).not.toBe(id);
+      expect(sessions().map((session) => session.id)).toEqual([previous.id, id, props().activeSessionId]);
     });
   } finally {
     selector.mockRestore();
@@ -1831,24 +1827,203 @@ it("starts and reveals a Runpod setup chat at once and ignores repeat events for
   }
 }, 30_000);
 
-it.each(["selection", "launch"])("reports a failed Runpod setup %s", async (stage) => {
-  const error = new Error("Setup unavailable");
+it("keeps the Runpod draft and its permissions in its own project when opening a new project", async () => {
+  const { setProjectFullAccess } = await import("../features/sessions/model/projectProviders");
+  const destination = "/supervised-project";
+  setProjectFullAccess(destination, false);
+  const choice = { harness: "codex" as const, model: "gpt-5.5", cwd: "/personal", providerAccountId: "login" };
   const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
-    .mockResolvedValue({ cwd: "/personal", harness: "codex", model: "gpt-5.5" });
-  if (stage === "selection") selector.mockRejectedValue(error);
-  const launch = vi.spyOn(await import("./model/quickLaunchSession"), "acceptQuickLaunch").mockRejectedValue(error);
-  const dialog = vi.spyOn(await import("@tauri-apps/plugin-dialog"), "message").mockResolvedValue();
-  const report = vi.spyOn(await import("../platform/errors/report"), "report").mockImplementation(() => {});
+    .mockResolvedValue(choice);
+  const props = () => sidebar.mock.lastCall![0];
+  try {
+    await withWorkspace([newSession("codex", choice.cwd)], async () => {
+      await act(async () => requestRunpodChat());
+      const id = props().activeSessionId;
+      await act(async () => props().onSelectProject!(destination));
+      const chats = pane.mock.lastCall![0].sessions;
+      expect(chats.find((s) => s.id === id)).toMatchObject({
+        ...choice, composerSeed: "/runpod ", runtimeMode: "full-access",
+      });
+      expect(chats.find((s) => s.id === props().activeSessionId)).toMatchObject({
+        cwd: destination, runtimeMode: "supervised",
+      });
+    });
+  } finally {
+    setProjectFullAccess(destination, true);
+    selector.mockRestore();
+  }
+}, 30_000);
+
+it.each(["typed", "stashed", "multiple folders"])("keeps a restored Runpod draft in its own project (%s)", async (kind) => {
+  const { collectWorkspaceSnapshot, hydrateWorkspaceSnapshot } =
+    await import("../features/workspace/model/workspaceSnapshot");
+  const { setProjectFullAccess } = await import("../features/sessions/model/projectProviders");
+  const draft = {
+    ...newSession("codex", "/personal", undefined, "full-access"),
+    composerSeed: "/runpod ", providerAccountId: "login",
+  };
+  const tab = newTab(draft.id);
+  const snapshot = collectWorkspaceSnapshot([tab], [draft], tab.id, draft.cwd, new Map());
+  const restored = hydrateWorkspaceSnapshot(snapshot, new Map())!;
+  expect(restored.sessions[0].composerSeed).toBeUndefined();
+  const destination = "/supervised-project";
+  setProjectFullAccess(destination, false);
+  const folders = vi.spyOn(await import("../platform/tauri/fs"), "pickFolders")
+    .mockResolvedValue([destination, draft.cwd]);
+  if (kind === "stashed") setComposerStash(draft.id, "/runpod train a model");
+  else setComposerDraft(draft.id, "/runpod train a model");
+  try {
+    await withWorkspace(restored.sessions, async () => {
+      if (kind === "multiple folders") {
+        await act(async () => sidebar.mock.lastCall![0].onOpenProject!());
+        expect(sidebar.mock.lastCall![0].activeSessionId).toBe(draft.id);
+      } else {
+        await act(async () => sidebar.mock.lastCall![0].onSelectProject!(destination));
+      }
+      expect(pane.mock.lastCall![0].sessions).toHaveLength(2);
+      expect(pane.mock.lastCall![0].sessions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: draft.id, cwd: draft.cwd, providerAccountId: "login" }),
+        expect.objectContaining({ cwd: destination, runtimeMode: "supervised" }),
+      ]));
+    });
+  } finally {
+    folders.mockRestore();
+    setProjectFullAccess(destination, true);
+    clearComposerDraft(draft.id);
+  }
+}, 30_000);
+
+it("keeps a new draft focused when a slow Runpod chat finishes loading", async () => {
+  const other = newSession("codex", "/another");
+  other.blocks.push({ id: "u", role: "user", text: "Train a model" });
+  let finish!: (session: Session) => void;
+  const load = new Promise<Session>((resolve) => { finish = resolve; });
+  const read = vi.fn(() => load);
+  const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
+    .mockResolvedValue({ harness: "codex", model: other.model, cwd: "/repo" });
   try {
     await withWorkspace([newSession("codex", "/repo")], async () => {
-      await act(async () => { window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: {} })); });
-      expect(dialog).toHaveBeenCalledWith("Error: Setup unavailable", { title: "Could not start Runpod setup", kind: "error" });
-      expect(report).toHaveBeenCalledWith(error, "runpod.setup-chat");
-      if (stage === "selection") expect(launch).not.toHaveBeenCalled();
+      await act(async () => runpodProgress.mock.lastCall![0].onOpenChat(other.id));
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      await act(async () => requestRunpodChat());
+      const id = sidebar.mock.lastCall![0].activeSessionId;
+      await act(async () => finish(other));
+      await vi.waitFor(() => expect(pane.mock.lastCall![0].sessions.some((s) => s.id === other.id)).toBe(true));
+      expect(sidebar.mock.lastCall![0]).toMatchObject({ cwd: "/repo", activeSessionId: id });
+    }, [], (cmd, args) => {
+      if (cmd === "session_get" && (args as { sessionId: string }).sessionId === other.id) return read();
+      return new Promise(() => {});
     });
   } finally {
     selector.mockRestore();
-    launch.mockRestore();
+  }
+}, 30_000);
+
+it.each(["a new request", "an existing chat", "another view", "the file picker", "the project picker"])("ignores an older Runpod selection after navigating to %s", async (destination) => {
+  const choice = { harness: "codex" as const, model: "gpt-5.5", cwd: "/personal" };
+  let finish!: (value: typeof choice) => void;
+  const slow = new Promise<typeof choice>((resolve) => { finish = resolve; });
+  const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
+    .mockReturnValueOnce(slow).mockResolvedValueOnce(choice);
+  const folders = vi.spyOn(await import("../platform/tauri/fs"), "pickFolders").mockResolvedValue(["/third"]);
+  const now = Date.now();
+  const time = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const first = newSession("codex", "/repo");
+    const second = newSession("codex", "/another");
+    await withWorkspace([first, second], async () => {
+      await act(async () => requestRunpodChat());
+      const props = () => sidebar.mock.lastCall![0];
+      if (destination === "a new request") {
+        time.mockReturnValue(now + 2_000);
+        await act(async () => requestRunpodChat());
+        expect(props().cwd).toBe(choice.cwd);
+      } else if (destination === "an existing chat") {
+        await act(async () => runpodProgress.mock.lastCall![0].onOpenChat(second.id));
+        expect(props().activeSessionId).toBe(second.id);
+      } else if (destination === "the file picker") {
+        await act(async () => props().onGoToFile!());
+      } else if (destination === "the project picker") {
+        await act(async () => props().onOpenProject!());
+        expect(props().cwd).toBe("/third");
+      } else {
+        await act(async () => props().onOpenLearn!());
+        expect(props().learnActive).toBe(true);
+      }
+      const { cwd, activeSessionId, learnActive } = props();
+      await act(async () => finish({ ...choice, cwd: "/older" }));
+      expect(props()).toMatchObject({ cwd, activeSessionId, learnActive });
+    });
+  } finally {
+    folders.mockRestore();
+    selector.mockRestore();
+    time.mockRestore();
+  }
+}, 30_000);
+
+it.each([
+  ["/runpod draw a wren", "draw a wren"],
+  ["/runpod ", "I want to run something on a rented GPU. Ask me what."],
+])("sends %s only after submission, keeping full access and the guide out of the bubble", async (typed, prompt) => {
+  const choice = newSession("claude", "/runpod-test", undefined, "supervised");
+  const { setProjectFullAccess } = await import("../features/sessions/model/projectProviders");
+  setProjectFullAccess(choice.cwd, false);
+  const checkpoint = vi.spyOn(await import("../features/sessions/model/checkpoint"), "beginSessionTurn")
+    .mockResolvedValue(undefined);
+  const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
+    .mockResolvedValue({ cwd: choice.cwd, harness: choice.harness, model: choice.model });
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockReturnValue(new Promise(() => {}));
+  const runtimes = await import("../features/sessions/runtime/appRuntimes");
+  let id: string | undefined;
+  try {
+    await withWorkspace([choice], async () => {
+      await act(async () => requestRunpodChat());
+      id = sidebar.mock.lastCall![0].activeSessionId!;
+      expect(id).not.toBe(choice.id);
+      expect(harness).not.toHaveBeenCalled();
+      const props = () => pane.mock.lastCall![0];
+      await act(async () => { void props().onSubmit(id!, typed, []); });
+      await vi.waitFor(() => expect(harness).toHaveBeenCalled());
+      const turn = harness.mock.lastCall![0];
+      expect(turn).toMatchObject({ sessionId: id, runtimeMode: "full-access", appAccess: true });
+      expect(turn.text).toContain(`</monocode_app>\n\n${RUNPOD_NOTE}`);
+      expect(turn.text).toContain(prompt);
+      const session = props().sessions.find((session) => session.id === id)!;
+      expect(session.blocks.find((block) => block.role === "user")).toMatchObject({ text: prompt, monocode: true });
+      expect(session.title).toBe(formatSessionTitle(choice.harness, prompt));
+      expect(session.composerSeed).toBeUndefined();
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") return { path: choice.cwd, identity: "repo" };
+      if (cmd === "git_worktrees") return { worktrees: [] };
+      if (cmd === "app_cli_path") return "/bin/monocode";
+      return new Promise(() => {});
+    });
+  } finally {
+    selector.mockRestore();
+    checkpoint.mockRestore();
+    setProjectFullAccess(choice.cwd, true);
+    harness.mockRestore();
+    if (id) void runtimes.disposeRuntime(id, true);
+  }
+}, 30_000);
+
+it("reports a failed Runpod agent selection and leaves the current chat alone", async () => {
+  const error = new Error("Setup unavailable");
+  const selector = vi.spyOn(await import("../features/runpod/model/setupAgent"), "chooseRunpodSetupAgent")
+    .mockRejectedValue(error);
+  const dialog = vi.spyOn(await import("@tauri-apps/plugin-dialog"), "message").mockResolvedValue();
+  const report = vi.spyOn(await import("../platform/errors/report"), "report").mockImplementation(() => {});
+  const session = newSession("codex", "/repo");
+  try {
+    await withWorkspace([session], async () => {
+      await act(async () => requestRunpodChat());
+      expect(dialog).toHaveBeenCalledWith("Error: Setup unavailable", { title: "Could not start Runpod setup", kind: "error" });
+      expect(report).toHaveBeenCalledWith(error, "runpod.setup-chat");
+      expect(sidebar.mock.lastCall![0].activeSessionId).toBe(session.id);
+    });
+  } finally {
+    selector.mockRestore();
     dialog.mockRestore();
     report.mockRestore();
   }

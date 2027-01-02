@@ -1,11 +1,3 @@
-.runpod-view {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
 .runpod-surface {
   container: runpod / inline-size;
   user-select: text;
@@ -20,27 +12,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.runpod-column {
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  max-width: 640px;
-  padding: 40px 24px 120px 44px;
-}
-
 .runpod-title {
-  font-size: 22px;
+  font-size: clamp(22px, 5cqi, 26px);
   font-weight: 600;
   letter-spacing: -.025em;
   line-height: 1.25;
-}
-
-.runpod-subtitle {
-  display: inline-block;
-  font-size: 14px;
-  font-weight: 400;
-  letter-spacing: normal;
-  color: var(--runpod-muted);
 }
 
 .runpod-muted, .runpod-stats, .runpod-gpu {
@@ -57,24 +33,22 @@
   white-space: pre-wrap;
 }
 
-.runpod-card, .runpod-row {
+.runpod-card {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  padding: 24px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--color-content) 5%, transparent);
 }
 
-.runpod-card .runpod-title { font-size: 26px; }
-.runpod-modal .runpod-card { padding: 0; background: transparent; }
+.runpod-modal { background: var(--color-background-base); }
 
 .runpod-ask {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 12px 16px;
   border-radius: 12px;
   background: color-mix(in srgb, var(--color-content) 5%, transparent);
+  text-wrap: pretty;
 }
 
 .runpod-chat-cards {
@@ -85,19 +59,10 @@
 }
 
 .runpod-chat-cards .runpod-ask { margin-bottom: 8px; }
-.runpod-ask .runpod-link { padding-inline: 4px; }
 .runpod-ask .runpod-warning { font-size: 12.5px; }
 
-.runpod-row {
-  gap: 12px;
-  padding: 16px;
-  background: color-mix(in srgb, var(--color-content) 3.5%, transparent);
-}
-
-.runpod-limits {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
-  gap: 24px;
+@media (width < 480px) {
+  .runpod-chat-cards { max-height: 45vh; }
 }
 
 .runpod-tabs {
@@ -113,50 +78,14 @@
   text-overflow: ellipsis;
 }
 
-.runpod-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.runpod-surface legend { margin-bottom: 6px; font-weight: 600; }
-
-.runpod-options {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.runpod-surface .runpod-options button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 56px 72px 148px;
-  gap: 2px 12px;
-  text-align: left;
-  background-color: color-mix(in srgb, var(--color-content) 5%, transparent);
-}
-
-.runpod-surface .runpod-options button[aria-pressed="true"] { background-color: var(--color-content); }
-
-.runpod-prices {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 8px 24px;
-}
-
-.runpod-prices dt { color: var(--runpod-muted); }
-
-.runpod-actions, .runpod-stats, .runpod-gpu, .runpod-fields {
+.runpod-actions, .runpod-stats, .runpod-gpu {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.runpod-actions.items-end { align-items: flex-end; }
 .runpod-stats { gap: 4px 16px; }
-.runpod-fields label { flex: 1 1 100px; min-width: 0; }
-.runpod-amount { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-.runpod-surface .runpod-amount input { width: 96px; }
 
 .runpod-bar {
   height: 4px;
@@ -201,12 +130,7 @@
 .runpod-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-selection-emphasis); justify-self: center; }
 [aria-current] > .runpod-dot { background: var(--color-accent); }
 
-.runpod-surface label {
-  font-size: 12.5px;
-  color: var(--runpod-muted);
-}
-
-.runpod-surface :is(button, input, select, textarea) {
+.runpod-surface :is(button, input) {
   min-height: 34px;
   max-width: 100%;
   padding: 6px 12px;
@@ -218,45 +142,21 @@
   background-color: var(--color-selection-strong);
 }
 
-.runpod-surface :is(input, textarea) {
+.runpod-surface input {
   display: block;
   width: 100%;
   min-width: 0;
   user-select: text;
 }
 
-.runpod-surface textarea { resize: vertical; }
-.runpod-surface textarea::placeholder { color: color-mix(in srgb, var(--color-content) 45%, transparent); }
-.runpod-surface textarea[name="flags"] { font-family: var(--font-mono); font-size: 12px; }
-.runpod-surface label:not(.runpod-amount) :is(input, textarea) { margin-top: 4px; }
-.runpod-select { position: relative; min-width: 0; }
-.runpod-select select { appearance: none; padding-right: 32px; }
-.runpod-select::after {
-  content: "";
-  position: absolute;
-  right: 12px;
-  top: calc(50% - 2px);
-  width: 8px;
-  height: 5px;
-  background: var(--runpod-muted);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-  pointer-events: none;
-}
-.runpod-surface option { background: var(--color-background-base); }
-.runpod-surface button, .runpod-surface select, .runpod-surface summary { cursor: pointer; }
+.runpod-surface button, .runpod-surface summary { cursor: pointer; }
 .runpod-surface button { font-weight: 500; }
 .runpod-surface :disabled { opacity: .5; cursor: default; }
 
-.runpod-surface .runpod-primary, .runpod-surface button:is([aria-pressed="true"], [aria-selected="true"]) {
+.runpod-surface .runpod-primary, .runpod-surface button[aria-selected="true"] {
   background: var(--color-content);
   color: var(--color-background-base);
   font-weight: 600;
-}
-
-.runpod-surface .runpod-more {
-  background: transparent;
-  font-size: 18px;
-  padding: 0 8px 6px;
 }
 
 .runpod-surface .runpod-link, .runpod-surface summary {
@@ -268,12 +168,15 @@
   color: var(--runpod-muted);
 }
 
-.runpod-surface .runpod-link[aria-expanded="true"] {
-  color: var(--color-content);
-  font-weight: 600;
+.runpod-ask .runpod-link {
+  min-height: 0;
+  padding: 0 4px;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
-.runpod-surface :is(button, input, select, textarea, summary):focus-visible, .runpod-chip:focus-visible {
+.runpod-surface :is(button, input, summary):focus-visible, .runpod-chip:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -357,21 +260,15 @@
   .runpod-strip-button .runpod-summary > :not(.runpod-headline, svg) { order: 1; }
 }
 
-@container runpod (width < 820px) {
-  .runpod-column { padding: 24px 16px 96px; }
-}
-
 @container runpod (width < 480px) {
-  .runpod-surface .runpod-options button { grid-template-columns: minmax(0, 1fr) auto; }
-  .runpod-card { padding: 16px; gap: 16px; }
-  .runpod-card .runpod-title { font-size: 22px; }
-  .runpod-prices { gap: 8px 12px; }
+  .runpod-card { gap: 16px; }
+  .runpod-ask { padding-inline: 12px; }
 }
 
 @media (hover: hover) and (pointer: fine) {
   .runpod-strip button:hover { background: color-mix(in srgb, var(--color-content) 5%, transparent); color: var(--color-content); }
-  .runpod-surface :is(button, select, input):enabled:hover { background-color: var(--color-selection-emphasis); }
-  .runpod-surface :is(.runpod-primary, [aria-pressed="true"], [aria-selected="true"]):enabled:hover {
+  .runpod-surface :is(button, input):enabled:hover { background-color: var(--color-selection-emphasis); }
+  .runpod-surface :is(.runpod-primary, [aria-selected="true"]):enabled:hover {
     background-color: var(--color-content);
     opacity: .87;
   }

@@ -519,10 +519,11 @@ describe("Composer question focus", () => {
     );
   });
 
-  it("inserts an MCP tag beside existing composer text", async () => {
-    await renderComposer(undefined, vi.fn());
+  it.each(["sad", "/runpod draw a wren", "/operator list notes"])("inserts an MCP tag after %s without hiding a leading command", async (prefix) => {
+    const submit = vi.fn(() => true);
+    await renderComposer(undefined, vi.fn(), false, 0, "", undefined, submit);
     const textarea = container.querySelector("textarea")!;
-    await typeInto(textarea, "sad /mcp");
+    await typeInto(textarea, `${prefix} /mcp`);
     const command = [
       ...container.querySelectorAll<HTMLButtonElement>(
         '[data-skill-picker] [role="option"]',
@@ -536,10 +537,15 @@ describe("Composer question focus", () => {
       ),
     ].find((button) => button.textContent?.includes("docs"))!;
     await act(async () => docs.click());
-    expect(textarea.value).toBe("sad @mcp/docs ");
+    expect(textarea.value).toBe(`${prefix} @mcp/docs `);
     expect(
       container.querySelector('[data-mcp-tag="@mcp/docs"]'),
     ).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+    expect(submit).toHaveBeenCalledWith(
+      expect.stringMatching(prefix.startsWith("/") ? `^${prefix} @mcp/docs\\n\\nMCP context:` : "^MCP context:"),
+      [], { intent: "default" },
+    );
   });
 
   it("restores a Codex MCP tag and its context after switching sessions", async () => {
@@ -756,7 +762,10 @@ describe("Composer question focus", () => {
     expect(textarea.selectionEnd).toBe(initialDraft.length);
   });
 
-  it("offers /operator in the slash picker and submits it as a local command", async () => {
+  it.each([
+    ["operator", "Operator", "list my notes"],
+    ["runpod", "Runpod", "train my model"],
+  ])("offers /%s in the slash picker and submits it as a local command", async (name, label, prompt) => {
     const onSubmit = vi.fn(() => true);
     await act(async () =>
       root.render(
@@ -766,7 +775,7 @@ describe("Composer question focus", () => {
           model: "claude-sonnet",
           runtimeMode: "supervised",
           executionCwd: "/repo",
-          initialDraft: "/operator",
+          initialDraft: `/${name}`,
           hideProjectPicker: true,
           hideBranchPicker: true,
           onFocus: vi.fn(),
@@ -783,15 +792,15 @@ describe("Composer question focus", () => {
     );
     const command = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
-    ).find((button) => button.textContent?.includes("/operator"));
+    ).find((button) => button.textContent?.includes(`/${name}`));
     expect(command).toBeDefined();
     await act(async () => command!.click());
-    expect(textarea.value).toBe("/operator ");
+    expect(textarea.value).toBe(`/${name} `);
     expect(
-      container.querySelector('[aria-label="Turn off Operator"]'),
+      container.querySelector(`[aria-label="Turn off ${label}"]`),
     ).not.toBeNull();
     await act(async () => {
-      textarea.value += "list my notes";
+      textarea.value += prompt;
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () =>
@@ -799,9 +808,64 @@ describe("Composer question focus", () => {
         .querySelector<HTMLButtonElement>('[aria-label="Send"]')!
         .click(),
     );
-    expect(onSubmit).toHaveBeenCalledWith("/operator list my notes", [], {
+    expect(onSubmit).toHaveBeenCalledWith(`/${name} ${prompt}`, [], {
       intent: "default",
     });
+  });
+
+  it("keeps /runpod ahead of an inbox card and restores only the typed text on rejection", async () => {
+    const onSubmit = vi.fn(() => true).mockReturnValueOnce(false);
+    await act(async () => root.render(createElement(Composer, {
+      focused: true, harness: "claude", model: "claude-sonnet", runtimeMode: "supervised",
+      executionCwd: "/repo", initialDraft: "/runpod train a model",
+      inboxCard: {
+        provider: "github", kind: "issue", identifier: "#1", title: "Training", url: "",
+        source: "me/repo", labels: [], prompt: "Use these data",
+      },
+      hideProjectPicker: true, hideBranchPicker: true, onFocus: vi.fn(),
+      onCwdChange: vi.fn(), onModelChange: vi.fn(), onRuntimeModeChange: vi.fn(), onSubmit,
+    })));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+    expect(container.querySelector("textarea")!.value).toBe("/runpod train a model");
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+    expect(onSubmit).toHaveBeenNthCalledWith(2, "/runpod train a model\n\nUse these data", [], { intent: "default" });
+  });
+
+  it("positions the caret after /runpod and removes only the command with its pill", async () => {
+    const seed = "/runpod ";
+    await renderComposer(undefined, vi.fn(), false, 0, seed);
+    const textarea = container.querySelector("textarea")!;
+    expect(textarea.value).toBe(seed);
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([seed.length, seed.length]);
+    const hint = "Say what you want to run or make";
+    expect(container.querySelector(".composer-highlight")?.textContent).toBe(seed + hint);
+    await act(async () => {
+      textarea.value += "train my model";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.textContent).not.toContain(hint);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Turn off Runpod"]')!.click());
+    expect(textarea.value).toBe("train my model");
+    expect(container.querySelector('[aria-label="Turn off Runpod"]')).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it("shows just Runpod when it leads a draft with Operator selected", async () => {
+    const submit = vi.fn(() => true);
+    await renderComposer(undefined, vi.fn(), false, 0, "", undefined, submit);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Add files or choose a mode"]')!.click());
+    const choices = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-composer-plus] button"));
+    expect(choices.some((item) => item.textContent?.includes("Runpod"))).toBe(false);
+    await act(async () => choices.find((item) => item.textContent?.includes("Operator"))!.click());
+    const textarea = container.querySelector("textarea")!;
+    await act(async () => {
+      textarea.value = "/runpod make a picture";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector('[aria-label="Turn off Operator"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Turn off Runpod"]')).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+    expect(submit).toHaveBeenCalledWith("/runpod make a picture", [], { intent: "default" });
   });
 
   it("keeps /plan in the text beside its pill and submits with the plan intent", async () => {
@@ -864,7 +928,7 @@ describe("Composer question focus", () => {
     try {
       const some = await commands(["images"]);
       expect(some).toContain("/compact");
-      expect(some).not.toMatch(/\/(?:plan|operator|orchestrator)/);
+      expect(some).not.toMatch(/\/(?:plan|operator|runpod|orchestrator)/);
       expect(await commands(["plan"])).toContain("/plan");
     } finally {
       act(() => {

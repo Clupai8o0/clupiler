@@ -1,5 +1,8 @@
 # Runpod: let agents do more
 
+> **The page is gone since 2 Jan 2027.** Everything happens in a chat: see `2027-01-02-runpod-chat-only.md`.
+> The money rules and the engine below still hold.
+
 **In one line:** agents see the balance, start and stop rented GPUs, make pictures with ComfyUI, and use several GPUs at
 once. The app keeps the key and the money rules. Builds on `2027-01-01-runpod.md`; where they differ, this one counts.
 

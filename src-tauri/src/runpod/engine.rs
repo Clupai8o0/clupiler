@@ -563,7 +563,7 @@ impl<W: World> Engine<W> {
                         return Err(save("Waiting for Runpod's answer about the storage".into()))
                     }
                     None if asked.is_some() => {
-                        return Err(Halt::Fail("Runpod never said whether it made the storage. Should it turn up, you will see it under Storage.".into()))
+                        return Err(Halt::Fail("Runpod never said whether it made the storage. Should it turn up, ask in the chat what is stored.".into()))
                     }
                     None => {
                         let size = f64::from(run.quote.setup.volume_gb.max(1));

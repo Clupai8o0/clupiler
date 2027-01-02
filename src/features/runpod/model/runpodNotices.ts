@@ -80,6 +80,19 @@ function tellOpenChats() {
   }
 }
 
+/** After a click on a card, so the agent that asked carries on. A closed chat needs nothing. */
+export async function tellRunpodChat(chat: string, text: string) {
+  try {
+    if (chats?.open(chat)) {
+      await chats.submit(chat, text, [], {
+        appRequestId: `runpod-${crypto.randomUUID()}`, followsUp: true, followUpBehavior: "queue",
+      });
+    }
+  } catch (error) {
+    report(error, "runpod.tell-chat");
+  }
+}
+
 export function tellRunpodChats(snapshot: Pick<RunpodSnapshot, "runs" | "past">) {
   latest = [...snapshot.runs, ...snapshot.past];
   for (const id of deliveries.keys()) {

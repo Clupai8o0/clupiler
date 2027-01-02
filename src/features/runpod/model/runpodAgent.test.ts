@@ -137,6 +137,7 @@ function deps(overrides: Partial<RunpodAgentDeps> = {}): RunpodAgentDeps {
     stop: vi.fn(async () => {}),
     agentStart: vi.fn(async () => ({ started: true, runId: "run-1", why: null })),
     agentExtend: vi.fn(async () => ({ done: true, askId: null, why: null })),
+    agentAsk: vi.fn(async () => ({ done: false, askId: "ask-1", why: null })),
     picture: vi.fn(),
     pictureResult: vi.fn(),
     bill: vi.fn(async (runId: string) => ({ runId, estimateUsd: 1, billedUsd: 1.1, note: "" })),
@@ -151,21 +152,18 @@ describe("runpod agent actions", () => {
     });
     expect(RUNPOD_GUIDE).toMatch(/\| temporary \| .*true/);
     expect(RUNPOD_GUIDE).toMatch(/\| volumeGb \| Optional/);
-    expect(RUNPOD_GUIDE).toContain("any data centre");
-    expect(RUNPOD_GUIDE).toContain("paid GPU");
-    expect(RUNPOD_GUIDE).toContain("several days");
-    expect(RUNPOD_GUIDE).toContain("AMD");
-    expect(RUNPOD_GUIDE).toContain("GPU, hours, limit and storage");
-    expect(RUNPOD_GUIDE).toContain("runpod.stop");
-    expect(RUNPOD_GUIDE).toContain("runpod.bill");
-    expect(RUNPOD_GUIDE).toContain("runpod.start");
-    expect(RUNPOD_GUIDE).toContain("runpod.extend");
-    expect(RUNPOD_GUIDE).toContain("30 minutes");
+    for (const words of ["any data centre", "paid GPU", "several days", "AMD", "30 minutes",
+      "runpod.start", "runpod.extend", "runpod.stop", "runpod.bill", "runpod.key", "runpod.budget",
+      "runpod.limit", "runpod.delete", "Same as last time"]) {
+      expect(RUNPOD_GUIDE).toContain(words);
+    }
+    // The whole thing is a chat: nothing to open, and the key never goes through it.
+    expect(RUNPOD_GUIDE).not.toMatch(/Runpod page|See all details|Settings/);
+    expect(RUNPOD_GUIDE).toContain("Never ask for the Runpod key in a message");
     const pictures = RUNPOD_GUIDE.split("## Pictures")[1].split("## ")[0];
     expect(pictures).toContain("monocode app runpod.image --json");
     expect(pictures).toContain("runpod.image.result");
     expect(pictures).toContain("pictures folder inside this chat's folder");
-    expect(pictures).toContain("runpod.stop");
   });
 
   it("does not expose a model lookup action", async () => {
@@ -185,8 +183,10 @@ describe("runpod agent actions", () => {
       waiting: null,
       balanceUsd: 40,
       coversHours: 20,
+      hasKey: true,
       setups: [],
-      storedModels: [],
+      recent: [],
+      storage: [],
       unknownPods: [],
       note: null,
       runs: [{
@@ -258,7 +258,7 @@ describe("runpod agent actions", () => {
     expect(await handleRunpodAction("runpod.status", {}, d)).toMatchObject({
       balanceUsd: 40, coversHours: 8,
       runs: [{ progress: { headline: "Loading the model 60%", percent: 60, minutesLeft: { min: 1, max: 2 } } }],
-      storedModels: ["org/one"],
+      storage: [{ id: "v", name: "v", sizeGb: 80, monthUsd: 9, models: ["org/one", "org/one"] }],
       setups: [{ name: "DeepSeek", id: "", model: "owner/model", temporary: false, limitUsd: 5 }],
       unknownPods: [{ name: "one", status: "RUNNING", costHour: 3 }, { name: "two", status: "EXITED", costHour: 7 }],
     });
@@ -558,9 +558,72 @@ describe("runpod agent actions", () => {
     expect(d.quote).not.toHaveBeenCalled();
   });
 
+  it("offers the last runs as setups that can be proposed again", async () => {
+    const run = snapshot.runs[0];
+    const past = Array.from({ length: 7 }, (_, n) => ({ ...run, id: `old-${n}`, phase: "ended" as const,
+      endedAt: 90 - n, stopReason: "You turned it off.", quote: { ...quote, setup: { ...quote.setup, id: "s", revision: "pin" } } }));
+    const d = deps({ state: async () => ({ ...snapshot, runs: [], past }) });
+    const { recent } = await handleRunpodAction("runpod.status", {}, d, "chat-1") as { recent: { run: string; gpuIndex: number; setup: Record<string, unknown> }[] };
+    expect(recent.map((item) => item.run)).toEqual(["old-0", "old-1", "old-2", "old-3", "old-4"]);
+    expect(recent[0]).toMatchObject({ gpuIndex: 0, spentUsd: 1.25, why: "You turned it off." });
+    expect(recent[0].setup).not.toHaveProperty("id");
+    expect(recent[0].setup).not.toHaveProperty("revision");
+    await handleRunpodAction("runpod.propose", { setup: recent[0].setup, gpuIndex: recent[0].gpuIndex }, d, "chat-1");
+    expect(d.quote).toHaveBeenCalledOnce();
+  });
+
+  it("puts a card in the chat for the key, budget, limit, storage and forgetting", async () => {
+    const d = deps();
+    const call = (action: string, input: Record<string, unknown>) => handleRunpodAction(action, input, d, "chat-1");
+    for (const [action, input, request] of [
+      ["runpod.key", {}, { kind: "key" }],
+      ["runpod.key", { forget: false }, { kind: "key" }],
+      ["runpod.key", { forget: true }, { kind: "forget" }],
+      ["runpod.budget", { amountUsd: 25 }, { kind: "budget", amountUsd: 25 }],
+      ["runpod.limit", { amountUsd: 60 }, { kind: "together", amountUsd: 60 }],
+      ["runpod.delete", { storage: "vol-1" }, { kind: "delete", volumeId: "vol-1" }],
+    ] as const) {
+      expect(await call(action, input)).toMatchObject({ done: false, next: expect.stringContaining("card") });
+      expect(d.agentAsk).toHaveBeenLastCalledWith("chat-1", request);
+    }
+    vi.mocked(d.agentAsk).mockResolvedValue({ done: true, askId: null, why: null });
+    expect(await call("runpod.budget", { amountUsd: 0 })).toMatchObject({ done: true, next: expect.stringContaining("off") });
+    expect(await call("runpod.limit", { amountUsd: 5 })).toMatchObject({ done: true, next: "The limit is set." });
+    const asked = vi.mocked(d.agentAsk).mock.calls.length;
+    for (const [action, input] of [
+      ["runpod.key", { key: "rpa_secret" }], ["runpod.key", { forget: "yes" }],
+      ["runpod.budget", {}], ["runpod.budget", { amountUsd: -1 }], ["runpod.budget", { amountUsd: "25" }],
+      ["runpod.limit", { amountUsd: 0 }], ["runpod.limit", { amountUsd: Infinity }],
+      ["runpod.delete", {}], ["runpod.delete", { storage: " " }], ["runpod.delete", { storage: "v", yes: true }],
+    ] as const) {
+      await expect(call(action, input)).rejects.toThrow();
+    }
+    for (const chat of [undefined, " "]) {
+      await expect(handleRunpodAction("runpod.key", {}, d, chat)).rejects.toThrow(/Clupiler chat/);
+    }
+    expect(d.agentAsk).toHaveBeenCalledTimes(asked);
+  });
+
+  it("asks for the key with a card before anything that needs one", async () => {
+    const d = deps({ state: async () => ({ ...snapshot, hasKey: false, runs: [] }) });
+    for (const [action, input] of [["runpod.gpus", {}], ["runpod.propose", { setup: setupInput }],
+      ["runpod.start", { setup: setupInput }], ["runpod.budget", { amountUsd: 25 }],
+      ["runpod.limit", { amountUsd: 60 }], ["runpod.delete", { storage: "vol-1" }]] as const) {
+      expect(await handleRunpodAction(action, input, d, "chat-1"))
+        .toEqual({ needsKey: true, next: expect.stringContaining("Runpod key") });
+      expect(d.agentAsk).toHaveBeenLastCalledWith("chat-1", { kind: "key" });
+    }
+    expect(d.agentAsk).toHaveBeenCalledTimes(6);
+    expect(await handleRunpodAction("runpod.budget", { amountUsd: 0 }, d, "chat-1")).toMatchObject({ done: true });
+    expect(d.agentAsk).toHaveBeenCalledTimes(6);
+    expect(d.gpus).not.toHaveBeenCalled();
+    expect(d.quote).not.toHaveBeenCalled();
+    expect(d.agentStart).not.toHaveBeenCalled();
+  });
+
   it("uses no window-only action calls", () => {
     expect(Object.keys(appRunpodDeps).sort()).toEqual([
-      "agentExtend", "agentStart", "balance", "bill", "gpus", "picture", "pictureResult", "quote", "state", "stop",
+      "agentAsk", "agentExtend", "agentStart", "balance", "bill", "gpus", "picture", "pictureResult", "quote", "state", "stop",
     ]);
     const source = readFileSync(new URL("./runpodAgent.ts", import.meta.url), "utf8");
     for (const name of [

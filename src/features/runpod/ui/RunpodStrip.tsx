@@ -66,8 +66,15 @@ function StripRow({ run, now, spent, close }: {
     return (
       <div className="runpod-strip" data-runpod-strip={run.id}>
         <div className="runpod-summary">
-          <span className="runpod-headline" title={note}>{note}</span>
-          {!failed && <span>About {money(run.spentUsd)}</span>}
+          {failed ? (
+            <button type="button" className="runpod-headline text-left" aria-haspopup="dialog"
+              title={note} onClick={() => openRunpodProgress(run.id)}>{note}</button>
+          ) : (
+            <>
+              <span className="runpod-headline" title={note}>{note}</span>
+              <span>About {money(run.spentUsd)}</span>
+            </>
+          )}
           <button type="button" className="grid size-6 place-items-center rounded-md"
             aria-label="Close Runpod notice" onClick={close}>
             <X className="size-3.5" aria-hidden />

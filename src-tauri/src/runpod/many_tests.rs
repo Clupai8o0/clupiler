@@ -2,7 +2,7 @@
 use super::*;
 use crate::runpod::{
     chat_use, endpoint, guard, no_run, provider_id, reserve, stop, stop_all, supervisor,
-    tests::test_service, Service,
+    tests::test_service, Service, ACCOUNT_KEY,
 };
 use std::sync::{mpsc, Barrier};
 use std::time::{Duration, Instant};
@@ -152,9 +152,7 @@ fn simultaneous_different_starts_cannot_spend_the_same_cents() {
                 assert!(why.contains("$19.99"));
             } else {
                 let why = answers.into_iter().find_map(Result::err).unwrap();
-                assert!(
-                    why.contains("$39.99") && why.contains("$20.00") && why.contains("Runpod page")
-                );
+                assert!(why.contains("$39.99") && why.contains("$20.00") && why.contains("chat"));
             }
         });
         let saved = store::read(&shared.path).unwrap();
@@ -232,10 +230,10 @@ fn whole_cents_asks_and_unanswered_pods_count_against_together() {
         .unwrap()
         .ask_id
         .unwrap();
-    assert!(answer_ask(&mut store, "b", &ask, true, now).is_err());
-    answer_ask(&mut store, "b", &other, true, now).unwrap();
+    assert!(answer_ask(&mut store, "gone", true, now).is_err());
+    answer_ask(&mut store, &other, true, now).unwrap();
     assert_eq!(store.together().left_usd, 0.99);
-    assert!(answer_ask(&mut store, "a", &ask, true, now).is_err());
+    assert!(answer_ask(&mut store, &ask, true, now).is_err());
     let mut b = store.runs.pop().unwrap();
     b.phase = Phase::Stopped;
     store.archive(b).unwrap();
@@ -671,4 +669,1109 @@ fn balance_accounts_for_what_is_still_unspent_and_agents_keep_paying_for_past_ru
     assert_eq!(shared.get().together().used_usd, 20.);
     assert!(!stage.extend(0, 39.01, Some("two")).unwrap().done);
     assert!(stage.extend(0, 39., Some("two")).unwrap().done);
+}
+
+fn chat_store() -> Store {
+    let mut store = Store::default();
+    store.change_account(Some("me".into()));
+    for id in ["vol", "other"] {
+        store.volumes.push(OwnVolume {
+            id: Some(id.into()),
+            name: format!("Clupiler {id}"),
+            size_gb: 100,
+            data_center: "A".into(),
+            gb_month: 0.07,
+            models: vec!["org/model@revision".into()],
+            made_for: "org/model@revision".into(),
+            account: "me".into(),
+            asked_at: 0,
+        });
+    }
+    store
+}
+
+fn answer(
+    service: &Service,
+    id: &str,
+    yes: bool,
+    now: impl Fn() -> i64,
+    delete: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    crate::runpod::answer(
+        service,
+        id,
+        yes,
+        now,
+        |_| Ok("me".into()),
+        delete,
+        |_| false,
+    )
+}
+
+fn chat_ask(store: &mut Store, chat: &str, kind: AskKind, now: i64) -> String {
+    let answer = if kind == AskKind::Extend {
+        store
+            .runs
+            .push(Run::new("extend".into(), card("extend", 5.), now));
+        extend(store, "extend", 10, 6., Some(chat), now).unwrap()
+    } else {
+        store
+            .agent_ask(chat, kind, Some(60.), Some("vol"), now)
+            .unwrap()
+    };
+    assert!(!answer.done);
+    answer.ask_id.unwrap()
+}
+
+#[test]
+fn a_card_asked_for_while_its_chat_was_deleted_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let ask = |chat: &str| {
+        crate::runpod::agent_ask(
+            &service,
+            chat,
+            AskKind::Key,
+            None,
+            None,
+            crate::runpod::unix_now,
+        )
+    };
+    ask("gone").unwrap();
+    service.forget_chat("gone").unwrap();
+    assert!(service.shared.get().asks.is_empty());
+    assert!(ask("gone").unwrap_err().contains("deleted"));
+    assert!(!ask("kept").unwrap().done);
+}
+
+#[test]
+fn a_price_check_that_outlives_its_chat_saves_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            store.has_key = true;
+            Ok(())
+        })
+        .unwrap();
+    let account = service.shared.get().account;
+    let save = |chat: &str| {
+        let mut quote = card(chat, 5.);
+        quote.chat = Some(chat.into());
+        crate::runpod::save_card(&service, &quote, 0, &account)
+    };
+    service.forget_chat("gone").unwrap();
+    assert!(save("gone").unwrap_err().contains("deleted"));
+    save("kept").unwrap();
+    assert_eq!(service.shared.get().quotes.len(), 1);
+}
+
+#[test]
+fn a_chat_deleted_a_moment_ago_can_still_cut_spending() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            Ok(())
+        })
+        .unwrap();
+    service.forget_chat("gone").unwrap();
+    let ask = |amount: f64| {
+        crate::runpod::agent_ask(
+            &service,
+            "gone",
+            AskKind::Budget,
+            Some(amount),
+            None,
+            crate::runpod::unix_now,
+        )
+    };
+    assert!(ask(0.).unwrap().done);
+    assert!(service.shared.get().budget.is_none());
+}
+
+#[test]
+fn a_deleted_chat_takes_its_cards_along_and_leaves_its_run_on() {
+    let now = 1_000;
+    let mut store = chat_store();
+    for chat in ["gone", "kept"] {
+        chat_ask(&mut store, chat, AskKind::Budget, now);
+        let mut quote = card(chat, 5.);
+        quote.chat = Some(chat.into());
+        store.runs.push(Run::new(chat.into(), quote.clone(), now));
+        store.put_quote(quote);
+    }
+    let runs = store.runs.len();
+    store.forget_chat("gone");
+    let asks: Vec<_> = store.asks.iter().map(|ask| ask.chat.as_str()).collect();
+    assert_eq!(asks, ["kept"]);
+    assert!(store
+        .quotes
+        .iter()
+        .all(|q| q.chat.as_deref() != Some("gone")));
+    assert_eq!(store.runs.len(), runs);
+    let run = |id: &str| store.runs.iter().find(|run| run.id == id).unwrap();
+    assert_eq!((&run("gone").chat, &run("gone").quote.chat), (&None, &None));
+    assert_eq!(run("kept").chat.as_deref(), Some("kept"));
+}
+
+#[test]
+fn every_card_can_be_declined_without_changing_the_account() {
+    for kind in [
+        AskKind::Extend,
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+        AskKind::Forget,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let now = crate::runpod::unix_now();
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                Ok(chat_ask(store, "chat", kind, now))
+            })
+            .unwrap();
+        let mut expected = service.shared.get();
+        expected.asks.clear();
+        answer(
+            &service,
+            &id,
+            false,
+            || now,
+            |_| panic!("No must not delete"),
+        )
+        .unwrap();
+        assert_eq!(service.shared.get(), expected, "{kind:?}");
+        assert_eq!(store::read(&service.shared.path).unwrap(), expected);
+    }
+}
+
+#[test]
+fn every_expired_card_refuses_yes_and_no_and_keeps_the_ask() {
+    for kind in [
+        AskKind::Extend,
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+        AskKind::Forget,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let now = crate::runpod::unix_now();
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                Ok(chat_ask(store, "chat", kind, now))
+            })
+            .unwrap();
+        let before = service.shared.get();
+        let expires = before.asks[0].expires_at;
+        assert_eq!(
+            expires - now,
+            if kind == AskKind::Key {
+                86_400
+            } else {
+                QUOTE_LIFE
+            }
+        );
+        for yes in [false, true] {
+            let why = answer(
+                &service,
+                &id,
+                yes,
+                || expires,
+                |_| panic!("Expired cards must not delete"),
+            )
+            .unwrap_err();
+            assert!(why.contains("expired"), "{kind:?}: {why}");
+            assert_eq!(service.shared.get(), before);
+        }
+    }
+}
+
+#[test]
+fn yes_applies_each_card_once_and_key_requires_its_field() {
+    for kind in [
+        AskKind::Extend,
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+        AskKind::Forget,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        service.secrets.set(ACCOUNT_KEY, "saved-key").unwrap();
+        *guard(&service.key) = Some("saved-key".into());
+        let now = crate::runpod::unix_now();
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                Ok(chat_ask(store, "chat", kind, now))
+            })
+            .unwrap();
+        let before = service.shared.get();
+        let mut deleted = false;
+        let result = answer(
+            &service,
+            &id,
+            true,
+            || now,
+            |id| {
+                assert_eq!(kind, AskKind::Delete);
+                assert_eq!(id, "vol");
+                assert!(service.clicks.try_lock().is_err());
+                assert_eq!(service.shared.get(), before);
+                deleted = true;
+                Ok(())
+            },
+        );
+        if kind == AskKind::Key {
+            assert!(result.unwrap_err().contains("field"));
+            assert_eq!(service.shared.get(), before);
+            continue;
+        }
+        result.unwrap();
+        let after = service.shared.get();
+        assert!(after.asks.is_empty(), "{kind:?}");
+        match kind {
+            AskKind::Extend => {
+                assert_eq!(after.runs[0].limit_usd, 6.);
+                assert_eq!(after.runs[0].end_by, before.runs[0].end_by + 600);
+            }
+            AskKind::Budget => assert_eq!(after.budget.unwrap().amount_usd, 60.),
+            AskKind::Together => assert_eq!(after.together_usd, 60.),
+            AskKind::Delete => {
+                assert!(deleted);
+                assert_eq!(after.volumes.len(), 1);
+            }
+            AskKind::Forget => {
+                assert!(!after.has_key);
+                assert!(service.secrets.get(ACCOUNT_KEY).unwrap().is_none());
+                assert!(guard(&service.key).is_none());
+            }
+            AskKind::Key => unreachable!(),
+        }
+        assert!(answer(
+            &service,
+            &id,
+            true,
+            || now,
+            |_| panic!("No repeat deletion")
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn agent_requests_cannot_spend_delete_or_touch_the_key() {
+    let now = crate::runpod::unix_now();
+    for kind in [
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+        AskKind::Forget,
+    ] {
+        let mut store = chat_store();
+        let before = store.clone();
+        chat_ask(&mut store, "chat", kind, now);
+        let ask = store.asks.pop().unwrap();
+        assert_eq!(store, before, "{kind:?}");
+        assert_eq!(ask.kind, kind);
+        assert_eq!(ask.volume.is_some(), kind == AskKind::Delete);
+        if let Some(volume) = ask.volume {
+            assert_eq!(
+                (volume.id.as_str(), volume.name.as_str()),
+                ("vol", "Clupiler vol")
+            );
+            assert_eq!(volume.month_usd, 0.07 * 100.);
+            assert_eq!(volume.models, before.volumes[0].models);
+        }
+    }
+    let mut store = chat_store();
+    let before = store.clone();
+    assert!(store
+        .agent_ask("chat", AskKind::Extend, Some(80.), None, now)
+        .is_err());
+    assert_eq!(store, before);
+}
+
+#[test]
+fn only_key_cards_can_be_asked_for_without_a_saved_key() {
+    let now = crate::runpod::unix_now();
+    let mut store = Store::default();
+    for kind in [
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Forget,
+    ] {
+        assert!(store
+            .agent_ask("chat", kind, Some(0.), Some("vol"), now)
+            .is_err());
+        assert!(store.asks.is_empty());
+    }
+    assert!(
+        !store
+            .agent_ask("chat", AskKind::Key, None, None, now)
+            .unwrap()
+            .done
+    );
+    assert_eq!(store.asks[0].expires_at, now + 86_400);
+}
+
+#[test]
+fn ask_validation_reuses_the_money_and_chat_rules() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    for kind in [AskKind::Budget, AskKind::Together] {
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.,
+            0.001,
+            1.00001,
+            500.01,
+        ] {
+            assert!(store.agent_ask("chat", kind, Some(bad), None, now).is_err());
+        }
+        assert!(store.agent_ask("chat", kind, None, None, now).is_err());
+    }
+    for kind in [
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+        AskKind::Forget,
+    ] {
+        for bad in [String::new(), "a".repeat(201)] {
+            assert!(store
+                .agent_ask(&bad, kind, Some(60.), Some("vol"), now)
+                .is_err());
+        }
+    }
+    assert!(store
+        .agent_ask("chat", AskKind::Delete, None, None, now)
+        .is_err());
+    assert!(store.asks.is_empty());
+    assert!(store.budget.is_none());
+    assert_eq!(store.together_usd, 40.);
+    for valid in [1., 1.13, 500.] {
+        assert!(
+            !store
+                .agent_ask("chat", AskKind::Budget, Some(valid), None, now)
+                .unwrap()
+                .done
+        );
+    }
+}
+
+#[test]
+fn budget_zero_is_immediate_and_drops_every_pending_budget_card() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    store.set_budget(10., now).unwrap();
+    store
+        .runs
+        .push(Run::new("run".into(), card("run", 5.), now));
+    store.runs[0].started_by_budget = true;
+    for chat in ["one", "two"] {
+        chat_ask(&mut store, chat, AskKind::Budget, now);
+    }
+    chat_ask(&mut store, "chat", AskKind::Key, now);
+    let answer = store
+        .agent_ask("chat", AskKind::Budget, Some(0.), None, now)
+        .unwrap();
+    assert!(answer.done && answer.ask_id.is_none());
+    assert!(store.budget.is_none());
+    assert!(!store.runs[0].started_by_budget);
+    assert_eq!(store.asks.len(), 1);
+    assert_eq!(store.asks[0].kind, AskKind::Key);
+}
+
+#[test]
+fn total_limit_reductions_and_equal_values_apply_now_and_cancel_pending_raises() {
+    let now = crate::runpod::unix_now();
+    for amount in [0.5, 1.13, 40.] {
+        let mut store = chat_store();
+        chat_ask(&mut store, "one", AskKind::Together, now);
+        chat_ask(&mut store, "two", AskKind::Together, now);
+        chat_ask(&mut store, "chat", AskKind::Key, now);
+        let answer = store
+            .agent_ask("chat", AskKind::Together, Some(amount), None, now)
+            .unwrap();
+        assert!(answer.done && answer.ask_id.is_none());
+        assert_eq!(store.together_usd, amount);
+        assert_eq!(store.asks.len(), 1);
+        assert_eq!(store.asks[0].kind, AskKind::Key);
+    }
+}
+
+#[test]
+fn cards_replace_only_the_same_kind_chat_and_storage_and_keep_the_newest_sixteen() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    for kind in [
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+        AskKind::Forget,
+    ] {
+        let first = chat_ask(&mut store, "chat", kind, now);
+        let second = chat_ask(&mut store, "chat", kind, now + 1);
+        chat_ask(&mut store, "another", kind, now + 2);
+        assert!(store.asks.iter().all(|ask| ask.id != first));
+        assert!(store.asks.iter().any(|ask| ask.id == second));
+    }
+    store
+        .agent_ask("chat", AskKind::Delete, None, Some("other"), now + 3)
+        .unwrap();
+    assert_eq!(store.asks.len(), 11);
+    for i in 0..16 {
+        chat_ask(&mut store, &format!("new{i}"), AskKind::Key, now + 4 + i);
+    }
+    assert_eq!(store.asks.len(), 16);
+    assert_eq!(store.asks[0].chat, "new0");
+    assert_eq!(store.asks[15].chat, "new15");
+}
+
+#[test]
+fn old_saved_asks_default_to_extend_and_the_new_fields_can_be_absent() {
+    let now = crate::runpod::unix_now();
+    let value = serde_json::json!({"asks": [{"id":"old", "chat":"chat", "madeAt":now, "expiresAt":now+QUOTE_LIFE, "runId":"extend", "addMinutes":5, "limitUsd":6.}]});
+    let mut store = store::decode(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert_eq!(store.asks[0].kind, AskKind::Extend);
+    assert!(store.asks[0].volume.is_none());
+    store
+        .runs
+        .push(Run::new("extend".into(), card("extend", 5.), now));
+    answer_ask(&mut store, "old", true, now).unwrap();
+    assert_eq!(store.runs[0].limit_usd, 6.);
+    let sparse: Ask = serde_json::from_value(
+        serde_json::json!({"id":"sparse", "chat":"chat", "madeAt":now, "expiresAt":now+QUOTE_LIFE}),
+    )
+    .unwrap();
+    assert_eq!(sparse.kind, AskKind::Extend);
+    assert_eq!(
+        (
+            sparse.run_id,
+            sparse.add_minutes,
+            sparse.limit_usd,
+            sparse.volume
+        ),
+        (String::new(), 0, 0., None)
+    );
+}
+
+#[test]
+fn pruning_uses_runs_only_for_extend_and_account_storage_only_for_delete() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    for kind in [
+        AskKind::Extend,
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Key,
+    ] {
+        chat_ask(&mut store, "chat", kind, now);
+    }
+    store.runs.clear();
+    chat_ask(&mut store, "chat", AskKind::Forget, now);
+    store.prune(now);
+    assert_eq!(store.asks.len(), 5);
+    assert!(store.asks.iter().all(|ask| ask.kind != AskKind::Extend));
+    store.volumes[0].account = "elsewhere".into();
+    store.prune(now);
+    assert_eq!(store.asks.len(), 4);
+    assert!(store.asks.iter().all(|ask| ask.kind != AskKind::Delete));
+    store.prune(now + QUOTE_LIFE);
+    assert_eq!(store.asks.len(), 1);
+    assert_eq!(store.asks[0].kind, AskKind::Key);
+    store.prune(now + 86_400);
+    assert!(store.asks.is_empty());
+}
+
+#[test]
+fn saving_the_same_key_account_drops_key_cards_but_keeps_the_other_cards() {
+    let now = crate::runpod::unix_now();
+    for account in [Some("me".into()), Some("another".into()), None] {
+        let mut store = chat_store();
+        for chat in ["one", "two"] {
+            chat_ask(&mut store, chat, AskKind::Key, now);
+        }
+        let budget = chat_ask(&mut store, "chat", AskKind::Budget, now);
+        store.change_account(account.clone());
+        if account.as_deref() == Some("me") {
+            assert_eq!(store.asks.len(), 1);
+            assert_eq!(store.asks[0].id, budget);
+        } else {
+            assert!(store.asks.is_empty());
+        }
+    }
+}
+
+#[test]
+fn delete_is_refused_at_ask_and_click_while_a_run_or_cleanup_uses_storage() {
+    let now = crate::runpod::unix_now();
+    for pending in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                let id = chat_ask(store, "chat", AskKind::Delete, now);
+                if pending {
+                    store.loose.push(Loose {
+                        run: "lost".into(),
+                        volume_id: Some("vol".into()),
+                        account: store.account.clone(),
+                        until: now + 60,
+                        ..Loose::default()
+                    });
+                } else {
+                    let mut run = Run::new("using".into(), card("using", 5.), now);
+                    run.quote.volume_id = Some("vol".into());
+                    store.runs.push(run);
+                }
+                assert!(store
+                    .agent_ask("new", AskKind::Delete, None, Some("vol"), now)
+                    .is_err());
+                Ok(id)
+            })
+            .unwrap();
+        let before = service.shared.get();
+        assert!(
+            answer(&service, &id, true, || now, |_| panic!("Storage is in use"))
+                .unwrap_err()
+                .contains("using")
+        );
+        assert_eq!(service.shared.get(), before);
+    }
+}
+
+#[test]
+fn delete_requires_storage_we_made_on_this_account_at_ask_and_click() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    assert!(store
+        .agent_ask("chat", AskKind::Delete, None, Some("stranger"), now)
+        .is_err());
+    store.volumes[0].account = "elsewhere".into();
+    assert!(store
+        .agent_ask("chat", AskKind::Delete, None, Some("vol"), now)
+        .is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let id = service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            Ok(chat_ask(store, "chat", AskKind::Delete, now))
+        })
+        .unwrap();
+    service
+        .shared
+        .hold(|store| {
+            store.volumes[0].account = "elsewhere".into();
+            Ok(())
+        })
+        .unwrap();
+    assert!(answer(&service, &id, true, || now, |_| panic!("Foreign storage")).is_err());
+}
+
+#[test]
+fn forget_rechecks_live_runs_and_keeps_the_key_on_refusal() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service.secrets.set(ACCOUNT_KEY, "saved-key").unwrap();
+    let id = service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            let id = chat_ask(store, "chat", AskKind::Forget, now);
+            store.runs.push(Run::new("on".into(), card("on", 5.), now));
+            assert!(store
+                .agent_ask("another", AskKind::Forget, None, None, now)
+                .is_err());
+            Ok(id)
+        })
+        .unwrap();
+    let before = service.shared.get();
+    assert!(answer(&service, &id, true, || now, |_| panic!("Not a delete")).is_err());
+    assert_eq!(service.shared.get(), before);
+    assert_eq!(
+        service.secrets.get(ACCOUNT_KEY).unwrap().as_deref(),
+        Some("saved-key")
+    );
+}
+
+#[test]
+fn failed_delete_keeps_its_card_for_a_retry() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let id = service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            Ok(chat_ask(store, "chat", AskKind::Delete, now))
+        })
+        .unwrap();
+    let before = service.shared.get();
+    let why = answer(&service, &id, true, || now, |_| Err("offline".into())).unwrap_err();
+    assert_eq!(why, "offline");
+    assert_eq!(service.shared.get(), before);
+    answer(&service, &id, true, || now, |_| Ok(())).unwrap();
+    assert!(service.shared.get().asks.is_empty());
+}
+
+#[test]
+fn a_failed_store_write_keeps_cards_and_restores_a_forgotten_key() {
+    let now = crate::runpod::unix_now();
+    for kind in [
+        AskKind::Extend,
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Forget,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        service.secrets.set(ACCOUNT_KEY, "saved-key").unwrap();
+        *guard(&service.key) = Some("saved-key".into());
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                Ok(chat_ask(store, "chat", kind, now))
+            })
+            .unwrap();
+        let before = service.shared.get();
+        std::fs::remove_file(&service.shared.path).unwrap();
+        std::fs::create_dir(&service.shared.path).unwrap();
+        assert!(
+            answer(&service, &id, true, || now, |_| Ok(())).is_err(),
+            "{kind:?}"
+        );
+        assert_eq!(service.shared.get(), before);
+        assert_eq!(
+            service.secrets.get(ACCOUNT_KEY).unwrap().as_deref(),
+            Some("saved-key")
+        );
+        assert_eq!(guard(&service.key).as_deref(), Some("saved-key"));
+    }
+}
+
+#[test]
+fn waiting_for_the_click_lock_cannot_approve_an_expired_card() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let id = service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            Ok(chat_ask(store, "chat", AskKind::Budget, now))
+        })
+        .unwrap();
+    let before = service.shared.get();
+    let locked = guard(&service.clicks);
+    let (entered, started) = mpsc::channel();
+    let (read, clock_read) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let approval = scope.spawn(|| {
+            entered.send(()).unwrap();
+            answer(
+                &service,
+                &id,
+                true,
+                || {
+                    read.send(()).unwrap();
+                    now + QUOTE_LIFE
+                },
+                |_| panic!("Not a delete"),
+            )
+        });
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(clock_read.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(locked);
+        assert!(approval.join().unwrap().unwrap_err().contains("expired"));
+    });
+    assert_eq!(service.shared.get(), before);
+}
+
+#[test]
+fn spending_approval_needs_the_saved_secret_even_when_the_key_is_cached() {
+    let now = crate::runpod::unix_now();
+    for kind in [AskKind::Extend, AskKind::Budget, AskKind::Together] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        *guard(&service.key) = Some("cached-key".into());
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                Ok(chat_ask(store, "chat", kind, now))
+            })
+            .unwrap();
+        let before = service.shared.get();
+        assert!(answer(&service, &id, true, || now, |_| panic!("Not a delete")).is_err());
+        assert_eq!(service.shared.get(), before);
+    }
+}
+
+#[test]
+fn a_successful_delete_is_recorded_even_if_its_card_was_pruned_during_the_call() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let id = service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            Ok(chat_ask(store, "chat", AskKind::Delete, now))
+        })
+        .unwrap();
+    answer(
+        &service,
+        &id,
+        true,
+        || now,
+        |_| {
+            service.shared.change(|store| {
+                store.prune(now + QUOTE_LIFE);
+                Ok(())
+            })
+        },
+    )
+    .unwrap();
+    let after = service.shared.get();
+    assert!(after.asks.is_empty());
+    assert!(after
+        .volumes
+        .iter()
+        .all(|volume| volume.id.as_deref() != Some("vol")));
+    assert_eq!(store::read(&service.shared.path).unwrap(), after);
+}
+
+#[test]
+fn expired_short_cards_do_not_evict_a_valid_day_long_key_card() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    let key = chat_ask(&mut store, "key", AskKind::Key, now);
+    for i in 0..15 {
+        chat_ask(&mut store, &format!("budget{i}"), AskKind::Budget, now);
+    }
+    chat_ask(&mut store, "new", AskKind::Budget, now + QUOTE_LIFE);
+    assert_eq!(store.asks.len(), 2);
+    assert_eq!(store.asks[0].id, key);
+}
+
+#[test]
+fn separate_runs_keep_their_extension_cards_in_the_same_chat() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    for id in ["one", "two"] {
+        store.runs.push(Run::new(id.into(), card(id, 5.), now));
+        assert!(
+            !extend(&mut store, id, 10, 6., Some("chat"), now)
+                .unwrap()
+                .done
+        );
+    }
+    assert_eq!(store.asks.len(), 2);
+    assert_eq!(store.asks[0].run_id, "one");
+    assert_eq!(store.asks[1].run_id, "two");
+}
+
+#[test]
+fn spending_approval_rechecks_the_saved_secrets_account_and_keeps_the_card_on_failure() {
+    let now = crate::runpod::unix_now();
+    for kind in [AskKind::Extend, AskKind::Budget, AskKind::Together] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        service.secrets.set(ACCOUNT_KEY, "new-key").unwrap();
+        *guard(&service.key) = Some("cached-old-key".into());
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                Ok(chat_ask(store, "chat", kind, now))
+            })
+            .unwrap();
+        let before = service.shared.get();
+        let why = crate::runpod::answer(
+            &service,
+            &id,
+            true,
+            || now,
+            |_| Ok("elsewhere".into()),
+            |_| panic!("Not a delete"),
+            |_| false,
+        )
+        .unwrap_err();
+        assert!(why.contains("another Runpod account"));
+        assert_eq!(service.shared.get(), before);
+        assert!(crate::runpod::answer(
+            &service,
+            &id,
+            true,
+            || now,
+            |_| Err("offline".into()),
+            |_| panic!("Not a delete"),
+            |_| false,
+        )
+        .is_err());
+        assert_eq!(service.shared.get(), before);
+    }
+}
+
+#[test]
+fn revoking_the_old_keys_budget_keeps_pending_cards_until_the_replacement_is_saved() {
+    let now = crate::runpod::unix_now();
+    let mut store = chat_store();
+    store.set_budget(20., now).unwrap();
+    let budget = chat_ask(&mut store, "budget", AskKind::Budget, now);
+    let key = chat_ask(&mut store, "key", AskKind::Key, now);
+    store.revoke_budget();
+    assert!(store.budget.is_none());
+    assert_eq!(
+        store.asks.iter().map(|ask| &ask.id).collect::<Vec<_>>(),
+        [&budget, &key]
+    );
+    store.clear_budget();
+    store.change_account(Some("me".into()));
+    assert!(store.asks.is_empty());
+}
+
+#[test]
+fn saving_a_replacement_key_cancels_old_forget_cards_but_the_same_key_preserves_them() {
+    let now = crate::runpod::unix_now();
+    for changed in [false, true] {
+        let mut store = chat_store();
+        store.set_budget(20., now).unwrap();
+        for kind in [
+            AskKind::Budget,
+            AskKind::Together,
+            AskKind::Key,
+            AskKind::Forget,
+        ] {
+            chat_ask(&mut store, "chat", kind, now);
+        }
+        store.key_saved("me".into(), changed);
+        assert!(store.asks.iter().all(|ask| ask.kind != AskKind::Key));
+        assert!(store.asks.iter().any(|ask| ask.kind == AskKind::Together));
+        for kind in [AskKind::Budget, AskKind::Forget] {
+            assert_eq!(store.asks.iter().any(|ask| ask.kind == kind), !changed);
+        }
+        assert_eq!(store.budget.is_some(), !changed);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_key_drops_the_old_keys_grants_before_it_is_stored() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            store.set_budget(20., now)?;
+            for kind in [AskKind::Key, AskKind::Budget, AskKind::Forget] {
+                chat_ask(store, "chat", kind, now);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let save = || {
+        crate::runpod::save_key(
+            &service,
+            "rpa_new_key_2",
+            |_| Ok((10., now, "me".into())),
+            |_| false,
+        )
+    };
+    let kinds = |store: &Store| store.asks.iter().map(|ask| ask.kind).collect::<Vec<_>>();
+
+    // Nothing can be stored here. The old grants are gone already, never beside a new key.
+    let secrets = dir.path().join("secrets");
+    std::os::unix::fs::symlink(dir.path().join("missing"), &secrets).unwrap();
+    assert!(save().is_err());
+    let saved = store::read(&service.shared.path).unwrap();
+    assert!(saved.budget.is_none());
+    assert_eq!(kinds(&saved), [AskKind::Key, AskKind::Budget]);
+
+    std::fs::remove_file(&secrets).unwrap();
+    service.secrets.set(ACCOUNT_KEY, "rpa_old_key_1").unwrap();
+    service
+        .shared
+        .change(|store| store.set_budget(20., now))
+        .unwrap();
+    save().unwrap();
+    let saved = store::read(&service.shared.path).unwrap();
+    assert!(saved.has_key && saved.budget.is_none());
+    assert!(saved.asks.is_empty());
+    assert_eq!(
+        service.secrets.get(ACCOUNT_KEY).unwrap().as_deref(),
+        Some("rpa_new_key_2")
+    );
+}
+
+#[test]
+fn forget_waits_for_an_unanswered_pod_while_the_key_still_works() {
+    let now = crate::runpod::unix_now();
+    for dead in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        service.secrets.set(ACCOUNT_KEY, "the-key").unwrap();
+        let id = service
+            .shared
+            .change(|store| {
+                *store = chat_store();
+                store.loose.push(Loose {
+                    name: "late".into(),
+                    run: "run".into(),
+                    account: "me".into(),
+                    until: now + 600,
+                    nothing: false,
+                    reserved_usd: None,
+                    volume_id: None,
+                });
+                Ok(chat_ask(store, "chat", AskKind::Forget, now))
+            })
+            .unwrap();
+        let result = crate::runpod::answer(
+            &service,
+            &id,
+            true,
+            || now,
+            |_| Ok("me".into()),
+            |_| panic!("Not a delete"),
+            |_| dead,
+        );
+        assert_eq!(result.is_ok(), dead);
+        assert_eq!(service.secrets.get(ACCOUNT_KEY).unwrap().is_none(), dead);
+        assert_eq!(service.shared.get().has_key, !dead);
+    }
+}
+
+#[test]
+fn spending_less_waits_for_nothing() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            store.set_budget(20., now)
+        })
+        .unwrap();
+    // A start holds the clicks while it reads prices, and the Keychain has no answer.
+    let _start = guard(&service.clicks);
+    for (kind, amount) in [(AskKind::Budget, 0.), (AskKind::Together, 10.)] {
+        assert!(
+            crate::runpod::agent_ask(&service, "chat", kind, Some(amount), None, || now)
+                .unwrap()
+                .done
+        );
+    }
+    let store = service.shared.get();
+    assert!(store.budget.is_none());
+    assert_eq!(store.together_usd, 10.);
+}
+
+#[test]
+fn a_delete_card_survives_a_restart_at_any_size() {
+    let now = crate::runpod::unix_now();
+    for size in 20..=400 {
+        let mut store = chat_store();
+        store.volumes[0].size_gb = size;
+        chat_ask(&mut store, "chat", AskKind::Delete, now);
+        let json = serde_json::to_string(&store).unwrap();
+        let mut store: Store = serde_json::from_str(&json).unwrap();
+        store.prune(now);
+        assert_eq!(store.asks.len(), 1, "{size} GB");
+    }
+}
+
+#[test]
+fn a_delete_card_is_withdrawn_when_its_storage_details_change() {
+    let now = crate::runpod::unix_now();
+    for field in ["models", "name", "price"] {
+        let mut store = chat_store();
+        chat_ask(&mut store, "chat", AskKind::Delete, now);
+        let volume = store.asks[0].volume.clone().unwrap();
+        match field {
+            "models" => store.volumes[0]
+                .models
+                .push("org/new-model@revision".into()),
+            "name" => store.volumes[0].name = "Renamed storage".into(),
+            _ => store.volumes[0].gb_month = 0.1,
+        }
+        assert!(store.check_delete(&volume).is_err());
+        store.prune(now);
+        assert!(store.asks.is_empty());
+        assert_eq!(store.volumes.len(), 2);
+    }
+}
+
+#[test]
+fn non_key_agent_requests_need_the_saved_secret_even_if_the_store_and_cache_say_yes() {
+    let now = crate::runpod::unix_now();
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            store.set_budget(20., now)
+        })
+        .unwrap();
+    *guard(&service.key) = Some("cached-key".into());
+    let before = service.shared.get();
+    for kind in [
+        AskKind::Budget,
+        AskKind::Together,
+        AskKind::Delete,
+        AskKind::Forget,
+    ] {
+        assert!(
+            crate::runpod::agent_ask(&service, "chat", kind, Some(60.), Some("vol"), || now)
+                .is_err()
+        );
+        assert_eq!(service.shared.get(), before);
+    }
+    let key = crate::runpod::agent_ask(&service, "chat", AskKind::Key, None, None, || now).unwrap();
+    assert!(!key.done && key.ask_id.is_some());
+    service.secrets.set(ACCOUNT_KEY, "saved-key").unwrap();
+    assert!(
+        crate::runpod::agent_ask(&service, "chat", AskKind::Budget, Some(0.), None, || now)
+            .unwrap()
+            .done
+    );
+    assert!(service.shared.get().budget.is_none());
+    assert_eq!(
+        service.secrets.get(ACCOUNT_KEY).unwrap().as_deref(),
+        Some("saved-key")
+    );
+    assert_eq!(guard(&service.key).as_deref(), Some("cached-key"));
 }

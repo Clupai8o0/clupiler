@@ -1,20 +1,29 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { powerTimer } from "../../power/model/powerTimers";
 import { runpodWatch } from "./runpodApi";
-import { refreshRunpod } from "./runpodStore";
+import { refreshRunpod, type RunpodView } from "./runpodStore";
 import { isOn, runRate } from "./runpodProgress";
 import type {
-  RunpodGpuChoice, RunpodPhase, RunpodRun, RunpodSetup, RunpodSnapshot,
+  RunpodAsk, RunpodGpuChoice, RunpodPhase, RunpodQuote, RunpodRun, RunpodSnapshot,
 } from "./runpodApi";
 
 export { isOn };
 
-export function money(usd: number) {
-  return `$${usd.toFixed(2)}`;
+/** What is wrong outside any one run: Runpod's file can't be read, or an old model is stuck in the menu. */
+export function runpodTrouble({ error, menuProblems }: RunpodView): string | null {
+  if (error) {
+    return error;
+  }
+  for (const [key, problem] of menuProblems) {
+    if (key === "storage" || key.startsWith("remove:")) {
+      return `Couldn't tidy the model menu. ${problem}`;
+    }
+  }
+  return null;
 }
 
-export function validLimit(amount: number, minimum: number) {
-  return amount >= minimum && amount <= 500 && Number(amount.toFixed(2)) === amount;
+export function money(usd: number) {
+  return `$${usd.toFixed(2)}`;
 }
 
 export function minutes(value: number) {
@@ -30,12 +39,6 @@ export function minutes(value: number) {
 export function gpuLabel(gpu: RunpodGpuChoice, name = gpu.id) {
   const short = name.replace(/^NVIDIA /i, "").replace(/ Blackwell Server Edition$/i, "");
   return `${gpu.count}x ${short}`;
-}
-
-export function setupSaved(setup: RunpodSetup, saved: RunpodSetup[]) {
-  // Agent proposals get an id only when saved. The card keeps the original.
-  const content = (item: RunpodSetup) => JSON.stringify({ ...item, id: "" });
-  return saved.some((item) => (!setup.id || item.id === setup.id) && content(item) === content(setup));
 }
 
 const stages: Record<RunpodPhase, string> = {
@@ -102,7 +105,7 @@ export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previ
   return lag > 0 && lag <= rate / 30 ? estimate + lag : estimate;
 }
 
-// Opening the page from the chip must not restart the lifetime of a cached quote.
+// Opening a chat from the chip must not restart the lifetime of a cached quote.
 const offsets = new WeakMap<RunpodSnapshot, number>();
 
 export function snapshotOffset(snapshot: RunpodSnapshot | null) {
@@ -117,23 +120,40 @@ export function snapshotOffset(snapshot: RunpodSnapshot | null) {
   return offset;
 }
 
-/** Rust tracks the page and each watched run separately per window. */
-export function useRunpodWatch(active: boolean, runId?: string | null) {
-  useEffect(() => {
-    // A quote dialog owns no watch. Only the page omits the id.
-    if (runId === null) {
-      return;
-    }
-    if (!active) {
-      if (!runId) {
-        void runpodWatch(false).catch(() => {});
+// Native calls can finish out of order, even across a minimise and reopen.
+// Send one at a time per run, keeping only the latest requested state.
+const pendingWatches = new Map<string, { on: boolean }>();
+
+async function setWatch(runId: string, on: boolean) {
+  const pending = pendingWatches.get(runId);
+  if (pending) {
+    pending.on = on;
+    return;
+  }
+  const target = { on };
+  pendingWatches.set(runId, target);
+  do {
+    on = target.on;
+    try {
+      await runpodWatch(on, runId);
+    } catch {
+      if (on && target.on) {
+        void refreshRunpod();
       }
+    }
+  } while (target.on !== on);
+  pendingWatches.delete(runId);
+}
+
+/** Only the visible run needs fast readings. */
+export function useRunpodWatch(runId: string | null) {
+  useEffect(() => {
+    if (!runId) {
       return;
     }
-    const watch = (on: boolean) => runId ? runpodWatch(on, runId) : runpodWatch(on);
-    void watch(true).catch(refreshRunpod);
-    return () => { void watch(false).catch(() => {}); };
-  }, [active, runId]);
+    void setWatch(runId, true);
+    return () => { void setWatch(runId, false); };
+  }, [runId]);
 }
 
 export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean, interval: number) {
@@ -142,9 +162,9 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
   const on = !!snapshot?.runs.length;
   const offset = snapshotOffset(snapshot);
   const now = Date.now() / 1000 - offset;
-  // The footer can keep showing a price until the last card expires.
-  const expiresAt = snapshot?.quotes.reduce((last, card) => Math.max(last, card.expiresAt), 0) ?? 0;
-  const expiry = !on && now < expiresAt ? expiresAt + offset : null;
+  // As each price expires the chip can point to a different chat.
+  const quote = !on ? snapshot?.quotes.find((card) => card.chat && now < card.expiresAt) : undefined;
+  const expiry = quote ? quote.expiresAt + offset : null;
   useEffect(() => {
     if (active && on) {
       return powerTimer(tick, interval, "clock");
@@ -165,31 +185,39 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
   useLayoutEffect(() => {
     previous.current = readings;
   }, [readings]);
-  return { now, offset, spent: (run: RunpodRun) => readings.get(run.id)?.spentUsd ?? run.spentUsd };
+  return { now, quote, spent: (run: RunpodRun) => readings.get(run.id)?.spentUsd ?? run.spentUsd };
 }
 
-/** Mount keyed by card id. A new offer (including a replacement in the same
- * spot) must not take a click aimed at the previous contents. */
-export function useCardGuard(expiresAt: number, snapshot: RunpodSnapshot, active = true) {
+// When a card disappears, another can slide under the same pointer. Arm the
+// whole group together without remounting the password field on refresh.
+export function useCardGuard<T extends RunpodAsk>(snapshot: RunpodSnapshot, quote: RunpodQuote | undefined, asks: T[]) {
+  const [answered, setAnswered] = useState<string[]>([]);
   const [armed, setArmed] = useState(false);
   const [, tick] = useReducer((n: number) => n + 1, 0);
-  const deadline = (expiresAt + snapshotOffset(snapshot)) * 1000;
-  const expired = () => Date.now() >= deadline;
-  useEffect(() => {
-    if (!active) {
-      setArmed(false);
-      return;
-    }
+  const offset = snapshotOffset(snapshot);
+  const deadline = (card: RunpodAsk | RunpodQuote) => (card.expiresAt + offset) * 1000;
+  const expired = (card: RunpodAsk | RunpodQuote) => Date.now() >= deadline(card);
+  const visible = asks.filter((ask) => !answered.includes(ask.id) && !expired(ask));
+  const order = [quote?.id, ...visible.map((ask) => ask.id)].join(",");
+  const next = Math.min(quote && !expired(quote) ? deadline(quote) : Infinity, ...visible.map(deadline));
+
+  useLayoutEffect(() => {
+    setArmed(false);
     const timer = setTimeout(() => setArmed(true), 500);
     return () => clearTimeout(timer);
-  }, [active]);
+  }, [order]);
   useEffect(() => {
-    if (active && deadline > Date.now()) {
-      const timer = setTimeout(tick, Math.ceil(deadline - Date.now()));
+    if (Number.isFinite(next)) {
+      const timer = setTimeout(tick, Math.ceil(next - Date.now()));
       return () => clearTimeout(timer);
     }
-  }, [active, deadline]);
-  return { armed: active && armed, expired };
+  }, [next]);
+
+  function dismiss(id: string) {
+    // The snapshot that removes the request may arrive after the answer.
+    setAnswered((ids) => [...ids.filter((old) => asks.some((ask) => ask.id === old)), id]);
+  }
+  return { armed, expired, visible, dismiss };
 }
 
 export function useRunpodAction() {

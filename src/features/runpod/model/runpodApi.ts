@@ -39,14 +39,6 @@ export type RunpodGpuOffer = {
   dataCenters: { id: string; stock: RunpodStock }[];
 };
 
-export type RunpodModelFacts = {
-  repo: string;
-  revision: string;
-  bytes: number;
-  files: number;
-  license: string | null;
-};
-
 export type RunpodQuote = {
   id: string;
   chat: string | null;
@@ -171,15 +163,27 @@ export type RunpodBudgetView = {
   setAt: number;
 };
 
+export type RunpodAskKind = "extend" | "budget" | "together" | "delete" | "key" | "forget";
+
 export type RunpodAsk = {
   id: string;
   chat: string;
+  kind: RunpodAskKind;
   madeAt: number;
   expiresAt: number;
+  /** Only for `extend`, else empty. */
   runId: string;
   addMinutes: number;
+  /** The new limit, or the amount asked for with `budget` and `together`. */
   limitUsd: number;
+  /** Only for `delete`. */
+  volume: Pick<RunpodVolume, "id" | "name" | "monthUsd" | "models"> | null;
 };
+
+export type RunpodAskRequest =
+  | { kind: "key" | "forget" }
+  | { kind: "budget" | "together"; amountUsd: number }
+  | { kind: "delete"; volumeId: string };
 
 export type RunpodStartAnswer = { started: boolean; runId: string | null; why: string | null };
 export type RunpodExtendAnswer = { done: boolean; askId: string | null; why: string | null };
@@ -239,37 +243,27 @@ export const runpodAgentStart = (quoteId: string, chat: string) =>
   invoke<RunpodStartAnswer>("runpod_agent_start", { quoteId, chat });
 export const runpodAgentExtend = (runId: string | undefined, addMinutes: number, limitUsd: number | undefined, chat: string) =>
   invoke<RunpodExtendAnswer>("runpod_agent_extend", { runId, addMinutes, limitUsd, chat });
+/** Puts a card in the chat. Only a lower limit or no budget is done at once. */
+export const runpodAgentAsk = (chat: string, request: RunpodAskRequest) =>
+  invoke<RunpodExtendAnswer>("runpod_agent_ask", { chat, ...request });
 export const runpodPicture = (runId: string | undefined, request: RunpodPictureRequest, root: string) =>
   invoke<RunpodPictureAnswer>("runpod_picture", { runId, request, root });
 export const runpodPictureResult = (runId: string | undefined, job: string) =>
   invoke<RunpodPictureAnswer>("runpod_picture_result", { runId, job });
 
 // Window only. Spending outside the budget, approving requests, changing the
-// budget, keys and saved data require a click. runpodAgent.test.ts checks this boundary.
-export const runpodAnswerAsk = (runId: string, askId: string, yes: boolean) =>
-  invoke<void>("runpod_answer_ask", { runId, askId, yes });
-export const runpodTogether = (limitUsd: number) => invoke<void>("runpod_together", { limitUsd });
+// budget, keys and deleting storage require a click. runpodAgent.test.ts checks this boundary.
+export const runpodAnswerAsk = (askId: string, yes: boolean) =>
+  invoke<void>("runpod_answer_ask", { askId, yes });
 export const runpodStopAll = () => invoke<void>("runpod_stop_all");
 export const runpodChatUse = (runId: string) => invoke<void>("runpod_chat_use", { runId });
-export const runpodSetBudget = (amountUsd: number) => invoke<void>("runpod_set_budget", { amountUsd });
-export const runpodClearBudget = () => invoke<void>("runpod_clear_budget");
 /** First a claim for this window, then, once the chat has the message, `done`. */
 export const runpodTold = (runId: string, done: boolean) => invoke<boolean>("runpod_told", { runId, done });
-/** Size and newest version of a public Hugging Face model. An empty revision means the newest. */
-export const runpodModel = (model: string, revision: string) =>
-  invoke<RunpodModelFacts>("runpod_model", { model, revision });
 export const runpodSaveKey = (key: string) => invoke<void>("runpod_save_key", { key });
-export const runpodForgetKey = () => invoke<void>("runpod_forget_key");
 export const runpodStart = (quoteId: string) => invoke<void>("runpod_start", { quoteId });
 export const runpodQueue = (runId: string) => invoke<void>("runpod_queue", { runId });
 export const runpodRetryGpu = (runId: string) => invoke<void>("runpod_retry_gpu", { runId });
-export const runpodExtend = (runId: string, addMinutes: number, limitUsd: number) =>
-  invoke<void>("runpod_extend", { runId, addMinutes, limitUsd });
 export const runpodDropQuote = (quoteId: string) => invoke<void>("runpod_drop_quote", { quoteId });
-export const runpodSaveSetup = (setup: RunpodSetup) => invoke<RunpodSetup>("runpod_save_setup", { setup });
-export const runpodRemoveSetup = (id: string) => invoke<void>("runpod_remove_setup", { id });
-export const runpodDeleteVolume = (volumeId: string, typedName: string) =>
-  invoke<void>("runpod_delete_volume", { volumeId, typedName });
 export const runpodRefresh = () => invoke<void>("runpod_refresh");
 /** Omit the id to watch the whole page. */
 export const runpodWatch = (on: boolean, runId?: string) => invoke<void>("runpod_watch", { on, runId });

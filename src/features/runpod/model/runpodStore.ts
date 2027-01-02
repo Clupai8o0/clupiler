@@ -15,6 +15,7 @@ const EMPTY: RunpodView = { snapshot: null, error: null, menuProblems: new Map()
 
 let view = EMPTY;
 let started = false;
+let again: ReturnType<typeof setTimeout> | undefined;
 type MenuTask = {
   runId: string;
   remove?: string;
@@ -132,6 +133,8 @@ export async function refreshRunpod(): Promise<void> {
     apply(await runpodState());
   } catch (cause) {
     set({ error: cause instanceof Error ? cause.message : String(cause) });
+    clearTimeout(again);
+    again = setTimeout(() => void refreshRunpod(), 60_000);
   }
 }
 
@@ -142,8 +145,9 @@ export function startRunpod(): void {
   }
   started = true;
   onRunpodChanged(apply).then(refreshRunpod, () => {
-    // The page then tries again when it is opened, and shows what there is until then.
+    // Show what there is, and try again for the updates.
     started = false;
+    setTimeout(startRunpod, 60_000);
     return refreshRunpod();
   });
 }

@@ -49,6 +49,7 @@ export function useWorkspaceNavigation(options: Options) {
   const latest = useRef(options);
   latest.current = options;
   const request = useRef<Request | null>(null);
+  const navigation = useRef(0);
   const running = useRef(false);
   const mounted = useRef(true);
   const moving = useRef(new Set<string>());
@@ -60,10 +61,14 @@ export function useWorkspaceNavigation(options: Options) {
     message: string;
   } | null>(null);
 
+  // Cancel the pending switch. Async callers can also check whether a newer
+  // navigation has superseded their own chat load or agent lookup.
   const cancel = useCallback(() => {
+    const generation = ++navigation.current;
     request.current = null;
     setPending(null);
     setError(null);
+    return () => mounted.current && generation === navigation.current;
   }, []);
 
   const select = useCallback((next: Request) => {
@@ -73,6 +78,7 @@ export function useWorkspaceNavigation(options: Options) {
       isRemoteProjectPath(next.project)
     )
       return;
+    navigation.current += 1;
     request.current = next;
     setError(null);
     setPending(next);

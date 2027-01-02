@@ -194,6 +194,16 @@ it("starts the first turn in the mode picked in the floating composer", async ()
   );
 });
 
+it("keeps /runpod in the floating composer's prompt for the workspace to handle", async () => {
+  const { quickPromptMode } = await import("../../features/quick-composer/ui/QuickComposer");
+  const { request, workspace } = setup();
+  const typed = "/runpod draw a wren";
+  const { prompt, mode } = quickPromptMode(typed);
+  expect(mode).toBe("runpod");
+  await acceptQuickLaunch({ ...request, prompt }, "quick-session", workspace);
+  expect(workspace.submit).toHaveBeenCalledWith("quick-session", typed, []);
+});
+
 it.each([false, true])(
   "keeps a hidden launch hidden before submission (draft: %s)",
   async (draft) => {

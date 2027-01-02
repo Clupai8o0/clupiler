@@ -46,7 +46,6 @@ function setup(extra: Partial<Session> = {}) {
     notesViewOpenRef: { current: false },
     automationsViewOpenRef: { current: false },
     learnViewOpenRef: { current: false },
-    runpodViewOpenRef: { current: false },
     playViewOpenRef: { current: false },
     enqueueHarnessEvent: vi.fn(),
     flushHarnessEvents: vi.fn(),

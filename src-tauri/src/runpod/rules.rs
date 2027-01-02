@@ -341,6 +341,7 @@ pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
     Ok(choice)
 }
 
+#[cfg(test)]
 pub fn check_choices(setup: &Setup) -> Result<(), String> {
     for (index, gpu) in setup.gpus.iter().enumerate() {
         check_choice(setup, index)

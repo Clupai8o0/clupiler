@@ -1,25 +1,27 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Modal } from "../../../shared/ui/Modal";
-import { runpodStopAll, type RunpodQuote, type RunpodRun, type RunpodSnapshot } from "../model/runpodApi";
+import { runpodStopAll, type RunpodRun, type RunpodSnapshot } from "../model/runpodApi";
 import { distinctModelName } from "../model/runpodProgress";
-import { minimiseRunpodProgress, openRunpodProgress } from "../model/runpodProgressView";
-import { useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
+import { minimiseRunpodProgress, openRunId, openRunpodProgress } from "../model/runpodProgressView";
+import { isOn, useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
 import { LiveRun } from "./LiveRun";
-import { CostCard } from "./CostCard";
 import "./runpod.css";
 
 type Props = {
   snapshot: RunpodSnapshot;
   menuProblem: string | null;
-  pageOpen?: boolean;
-  onOpenRunpod: () => void;
-} & ({ run: RunpodRun; quote?: never } | { run?: never; quote: RunpodQuote });
+  run: RunpodRun;
+  replacing?: string[];
+  onOpenChat: (chat: string) => void;
+};
 
 function keepTabInside(event: KeyboardEvent<HTMLDivElement>) {
   if (event.key !== "Tab") {
     return;
   }
-  const items = event.currentTarget.querySelectorAll<HTMLElement>(":is(button, input, textarea, select):not(:disabled, [tabindex='-1'])");
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+    ":is(button, summary):not(:disabled, [tabindex='-1'])",
+  )).filter((item) => !item.closest("[hidden]"));
   const first = items[0];
   const last = items[items.length - 1];
   if (event.target === (event.shiftKey ? first : last)) {
@@ -83,11 +85,22 @@ function RunTabs({ runs, selected }: { runs: RunpodRun[]; selected: string }) {
   );
 }
 
-export function RunpodModal({ snapshot, run, quote, menuProblem, pageOpen, onOpenRunpod }: Props) {
+export function RunpodModal({ snapshot, run, replacing = [], menuProblem, onOpenChat }: Props) {
   const [opener] = useState(() => document.activeElement);
-  const { now, spent } = useRunpodClock(snapshot, !!run, 1000);
-  const many = !!run && snapshot.runs.length > 1;
-  useRunpodWatch(!!run && !pageOpen, run?.id ?? null);
+  const minimise = useRef<HTMLButtonElement>(null);
+  const live = isOn(run);
+  const { now, spent } = useRunpodClock(snapshot, live, 1000);
+  const runs = [...snapshot.runs, ...snapshot.past.filter((item) => item.id === run.id || replacing.includes(item.id))];
+  const liveIds = snapshot.runs.map((item) => item.id).join(",");
+  const many = runs.length > 1;
+  const chat = run.chat;
+  useRunpodWatch(live ? run.id : null);
+  useLayoutEffect(() => {
+    // Closing a tab can remove the focused control along with it.
+    if (document.activeElement === document.body) {
+      minimise.current?.focus({ preventScroll: true });
+    }
+  }, [many, run.id, liveIds]);
   useEffect(() => () => {
     if (document.activeElement === document.body && opener instanceof HTMLElement) {
       // The floating button is mounted again after minimising.
@@ -96,32 +109,38 @@ export function RunpodModal({ snapshot, run, quote, menuProblem, pageOpen, onOpe
     }
   }, [opener]);
 
-  function openPage() {
-    minimiseRunpodProgress();
-    onOpenRunpod();
+  function openChat(id: string, from?: string) {
+    // A price can arrive after the user minimised or picked another run.
+    if (!from || openRunId() === from) {
+      minimiseRunpodProgress();
+      onOpenChat(id);
+    }
   }
 
   return (
     <Modal title="Runpod" size="md" fitViewport minimalHeader hideClose onClose={minimiseRunpodProgress}>
       <div className="runpod-surface runpod-modal space-y-4 p-5" data-runpod-modal="" onKeyDown={keepTabInside}>
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <button type="button" className="runpod-link" onClick={openPage}>Open Runpod page</button>
-          {many && <StopAll key={snapshot.runs.map((item) => item.id).join(",")} count={snapshot.runs.length} />}
-          <button type="button" autoFocus onClick={minimiseRunpodProgress}>Minimise</button>
+          {chat && (
+            <button type="button" className="runpod-link" data-runpod-open-chat=""
+              onClick={() => openChat(chat)}>Open chat</button>
+          )}
+          {snapshot.runs.length > 1 && (
+            <StopAll key={liveIds} count={snapshot.runs.length} />
+          )}
+          <button type="button" className="ml-auto" ref={minimise} autoFocus onClick={minimiseRunpodProgress}>Minimise</button>
         </header>
-        {quote ? <CostCard quote={quote} snapshot={snapshot} /> : (
-          <>
-            {many && <RunTabs runs={snapshot.runs} selected={run.id} />}
-            {snapshot.runs.map((item) => (
-              <div key={item.id} role={many ? "tabpanel" : undefined} hidden={item.id !== run.id}
-                id={`runpod-panel-${item.id}`} aria-labelledby={many ? `runpod-tab-${item.id}` : undefined}>
-                {item.id === run.id && <LiveRun run={run} now={now} spent={spent(run)}
-                  unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />}
-              </div>
-            ))}
-          </>
-        )}
-        {snapshot.problem && <p className="runpod-warning">{snapshot.problem}</p>}
+        {many && <RunTabs runs={runs} selected={run.id} />}
+        {runs.map((item) => (
+          <div key={item.id} role={many ? "tabpanel" : undefined} hidden={item.id !== run.id}
+            id={`runpod-panel-${item.id}`} aria-labelledby={many ? `runpod-tab-${item.id}` : undefined}>
+            {(item.id === run.id || replacing.includes(item.id)) && (
+              <LiveRun run={item} now={now} spent={spent(item)} unsure={Boolean(snapshot.problem)}
+                menuProblem={menuProblem} onOpenChat={(chat) => openChat(chat, item.id)} />
+            )}
+          </div>
+        ))}
+        {snapshot.problem && <p role="alert" className="runpod-warning">{snapshot.problem}</p>}
       </div>
     </Modal>
   );
