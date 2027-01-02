@@ -5,7 +5,7 @@ import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
 import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
 import { habitRunMono } from "../../monos/model/monoHabits";
 import { CLIENT_HARNESSES, clientHarnessNames } from "../../orchestration/model/modelRoles";
-import { chosenModelId, isModelGone, supportsExactModel } from "../../sessions/model/models";
+import { chosenModelId, supportsExactModel } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
 import { newChatRuntimeMode, newDefaultSession, newSession } from "../../sessions/model/session";
 import { listWorktrees } from "../../source-control/model/worktrees";
@@ -66,10 +66,11 @@ async function withModelThatExists(item: ReadyItem): Promise<ReadyItem["launch"]
     return launch;
   }
   let today = newDefaultSession(launch.cwd);
-  if (isModelGone(today.harness, today.model)) {
+  // OpenCode lists models from many companies, so only one the user picked will do.
+  if (today.harness === "opencode") {
     const picked = chosenModelId(today.harness, launch.cwd);
     if (!picked) {
-      throw new Error("The model new chats use is gone. Pick another one in a chat, then start this again.");
+      throw new Error("This bug's model is gone. Pick an OpenCode model in a chat, then start this again.");
     }
     today = newSession(today.harness, launch.cwd, picked);
   }

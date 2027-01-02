@@ -110,6 +110,9 @@ it("keeps a chat on its model and settings when that model has gone", () => {
   expect(kept).toMatchObject({ id: gone, name: "off-now", nativeId: "clupiler-runpod/org/off-now" });
   expect(supportsExactModel("opencode", gone)).toBe(false);
   expect(keepModelSettings(kept, { variant: "high" })).toEqual({ variant: "high" });
+  // Written without the agent's name, also with a colon in the model's own.
+  expect(resolveModel("opencode", "local/Qwen:free")).toMatchObject({ id: "opencode:local/Qwen:free", nativeId: "local/Qwen:free" });
+  expect(resolveModel("opencode", "mine/used").id).toBe("opencode:mine/used");
   // A longer name that starts the same is still another model.
   expect(resolveModel("opencode", "opencode:mine/def").id).toBe("opencode:mine/def");
 });

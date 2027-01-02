@@ -231,7 +231,10 @@ it("starts a bug report on today's default when the model it was saved with is g
   // Also when the last chat used the rented model itself.
   localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "opencode", model: "opencode:clupiler-runpod/Qwen" }));
   // Then it takes another model the user picked, and never just the first listed one.
-  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/pick another one/i);
+  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/pick an opencode model/i);
+  // One the app filled in is no pick.
+  saveLastUsedModel("opencode", "opencode:example/current", false);
+  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/pick an opencode model/i);
   saveLastUsedModel("opencode", "opencode:example/current");
   localStorage.setItem("monocode.newChatModel", "default");
   await expect(checkedReadyLaunch(bug)).resolves.toMatchObject({ model: "opencode:example/current" });

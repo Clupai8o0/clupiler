@@ -56,6 +56,16 @@ describe("sendRefusal", () => {
       expect(sendRefusal({ ...base, session: gone(), text: "hello" })).toBeUndefined();
     });
 
+    it("knows the list is complete when it can't be saved", () => {
+      vi.stubGlobal("localStorage", {
+        getItem: () => null,
+        setItem: () => { throw new Error("full"); },
+        removeItem: () => {},
+      });
+      setHarnessModels("opencode", listed);
+      expect(sendRefusal({ ...base, session: gone(), text: "hello" })).toMatchObject({ type: "session.error" });
+    });
+
     it("also asks when the last model is gone", () => {
       storage();
       clearHarnessModels("opencode");
