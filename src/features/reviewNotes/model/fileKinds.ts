@@ -7,7 +7,7 @@ const rules: [FileKind, RegExp][] = [
   ["generated", /(^|\/)(yarn|bun|cargo|poetry|uv|gemfile|composer|podfile)\.lock$/],
   ["generated", /(^|\/)(gen|generated|__generated__)\//],
   // Output folders, but not a source folder that happens to share the name.
-  ["generated", /^(?!(.*\/)?src\/)(.*\/)?(dist|build|out)\//],
+  ["generated", /^((?!src\/)[^/]+\/)*(dist|build|out)\//],
   ["generated", /\.(min\.(js|css)|map|pb\.go|g\.dart)$/],
   ["generated", /\.generated\.[^/]+$/],
   ["test", /(^|\/)(tests?|specs?|__tests__|__snapshots__|e2e)\//],

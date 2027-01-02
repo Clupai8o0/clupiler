@@ -17,7 +17,8 @@ describe("what kind of file a path is", () => {
     "dist/app.js", "web/build/index.html", "out/main.js", "static/app.min.js", "a.min.css",
     "app.js.map", "src/api.generated.ts", "src/__generated__/types.ts", "proto/a.pb.go",
     "lib/model.g.dart", "src/gen/schema.ts", "src-tauri/gen/schemas/acl.json",
-    "android/app/build/outputs/a.json", "packages/ui/dist/index.js",
+    "android/app/build/outputs/a.json", "packages/ui/dist/index.js", "dist/src/index.js",
+    "build/src/main.js", "web/out/src/App.js",
   ])("%s is generated", (path) => {
     expect(fileKind(path)).toBe("generated");
   });

@@ -227,10 +227,16 @@ export function planLineOf(markdown: string, selected: string): number | null {
   }
 
   // Use the parser's text nodes so literal marks in code and globs survive.
-  const plan = fromMarkdown(markdown, {
-    extensions: [gfm()],
-    mdastExtensions: [gfmFromMarkdown()],
-  });
+  let plan: Nodes;
+  try {
+    plan = fromMarkdown(markdown, {
+      extensions: [gfm()],
+      mdastExtensions: [gfmFromMarkdown()],
+    });
+  } catch {
+    // The parser gives up on a plan nested very deep, as the walk below can.
+    return null;
+  }
   const rows: { line: number; text: string; separator: string }[] = [];
   let newBlock = true;
 

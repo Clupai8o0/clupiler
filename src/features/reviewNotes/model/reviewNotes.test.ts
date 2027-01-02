@@ -208,6 +208,7 @@ describe("notes read back from disk", () => {
 describe("the plan line for selected text", () => {
   it("gives no line, rather than failing, for a plan nested too deep to walk", () => {
     expect(planLineOf("> ".repeat(3_000) + "selected", "selected")).toBeNull();
+    expect(planLineOf("> ".repeat(6_000) + "selected", "selected")).toBeNull();
   });
 
   const markdown = ["# Ship the tray", "", "1. Build the **tray**", "2. Migrate the table", "", "Done when it sends."].join("\n");
