@@ -1,0 +1,165 @@
+{
+  "name": "reading-guide",
+  "timeoutMs": 180000,
+  "env": {
+    "FAKE_AGENT_SCENARIO": "say text='[{\"path\":\"src/f7.ts\",\"why\":\"the entry point\"},{\"path\":\"src/f2.ts\",\"why\":\"its helper\"}]'"
+  },
+  "project": {
+    "git": true,
+    "files": {
+      "src/f1.ts": "one\n",
+      "src/f2.ts": "one\n",
+      "src/f3.ts": "one\n",
+      "src/f4.ts": "one\n",
+      "src/f5.ts": "one\n",
+      "src/f6.ts": "one\n",
+      "src/f7.ts": "one\n",
+      "src/f8.ts": "one\n",
+      "src/f9.ts": "one\n"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea.composer-field"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f1.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f2.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f3.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f4.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f5.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f6.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f7.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f8.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f9.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"tab\"][aria-label^=\"Changes\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"tab\"][aria-label^=\"Changes\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[title=\"Open All Changes\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "button[title=\"Open All Changes\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/f1.ts\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-reading-guide]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-reading-guide-panel]",
+      "timeout": 1000
+    },
+    {
+      "do": "measure",
+      "name": "guide-answer",
+      "selector": "[data-reading-guide-panel] [data-guide-row$=\"src/f7.ts\"]",
+      "timeout": 60000,
+      "action": {
+        "do": "click",
+        "selector": "[data-reading-guide]"
+      }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-reading-guide-panel]",
+      "text": "the entry point"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-reading-guide-panel]",
+      "text": "its helper"
+    },
+    {
+      "do": "lag",
+      "name": "guide-shown-lag",
+      "ms": 1000
+    },
+    {
+      "do": "click",
+      "selector": "[data-reading-guide-panel] [data-guide-row$=\"src/f2.ts\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-guide"
+    },
+    {
+      "do": "click",
+      "selector": "[data-diff-viewed$=\"src/f2.ts\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "1/9 viewed",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Close"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-reading-guide-panel]",
+      "timeout": 3000
+    }
+  ]
+}

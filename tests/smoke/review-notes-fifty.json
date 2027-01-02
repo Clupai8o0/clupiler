@@ -1,0 +1,1483 @@
+{
+  "name": "review-notes-fifty",
+  "timeoutMs": 300000,
+  "project": {
+    "git": true,
+    "files": {
+      "src/a.ts": "one\ntwo\n"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea.composer-field"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/a.ts",
+      "text": "one\nTWO\nthree\n"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"tab\"][aria-label^=\"Changes\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"tab\"][aria-label^=\"Changes\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[title=\"Open All Changes\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "button[title=\"Open All Changes\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/a.ts\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 1"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 2"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 3"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 4"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 5"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 6"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 7"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 8"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 9"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 10"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 11"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 12"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 13"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 14"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 15"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 16"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 17"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 18"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 19"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 20"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 21"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 22"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 23"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 24"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 25"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 26"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 27"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 28"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 29"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 30"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 31"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 32"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 33"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 34"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 35"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 36"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 37"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 38"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 39"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 40"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 41"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 42"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 43"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 44"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 45"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 46"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 47"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 48"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 49"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Comment on line\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Comment on line\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-note-box] textarea",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "[data-note-box] textarea",
+      "text": "note 50"
+    },
+    {
+      "do": "click",
+      "selector": "[data-note-box] button[type=\"submit\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-note-box]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-notes-chip]",
+      "text": "50",
+      "timeout": 5000
+    },
+    {
+      "do": "measure",
+      "name": "tray-open-fifty",
+      "selector": "[data-notes-tray]",
+      "timeout": 5000,
+      "action": {
+        "do": "click",
+        "selector": "[data-notes-chip] button"
+      }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-notes-tray]",
+      "text": "note 50"
+    },
+    {
+      "do": "lag",
+      "name": "tray-fifty-lag",
+      "ms": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-fifty"
+    }
+  ]
+}

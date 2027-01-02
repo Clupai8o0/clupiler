@@ -1,0 +1,327 @@
+{
+  "name": "diff-viewed-hidden",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "src/f01.ts": "one\n",
+      "src/f02.ts": "one\n",
+      "src/f03.ts": "one\n",
+      "src/f04.ts": "one\n",
+      "src/f05.ts": "one\n",
+      "src/f06.ts": "one\n",
+      "src/f07.ts": "one\n",
+      "src/f08.ts": "one\n",
+      "src/f09.ts": "one\n",
+      "src/f10.ts": "one\n",
+      "src/f11.ts": "one\n",
+      "src/f12.ts": "one\n",
+      "src/f13.ts": "one\n",
+      "src/f14.ts": "one\n",
+      "src/f15.ts": "one\n",
+      "src/f16.ts": "one\n",
+      "src/f17.ts": "one\n",
+      "src/f18.ts": "one\n",
+      "src/f19.ts": "one\n",
+      "src/f20.ts": "one\n",
+      "src/f01.test.ts": "one\n",
+      "src/f02.test.ts": "one\n",
+      "src/f03.test.ts": "one\n",
+      "src/f04.test.ts": "one\n",
+      "src/f05.test.ts": "one\n",
+      "src/f06.test.ts": "one\n",
+      "src/f07.test.ts": "one\n",
+      "src/f08.test.ts": "one\n",
+      "package-lock.json": "one\n",
+      "dist/out.js": "one\n"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea.composer-field"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f01.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f02.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f03.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f04.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f05.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f06.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f07.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f08.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f09.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f10.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f11.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f12.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f13.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f14.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f15.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f16.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f17.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f18.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f19.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f20.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f01.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f02.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f03.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f04.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f05.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f06.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f07.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f08.test.ts",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/package-lock.json",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/dist/out.js",
+      "text": "one\ntwo\n"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"tab\"][aria-label^=\"Changes\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"tab\"][aria-label^=\"Changes\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[title=\"Open All Changes\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "button[title=\"Open All Changes\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/f01.ts\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "measure",
+      "name": "viewed-tick",
+      "text": "1/30 viewed",
+      "timeout": 5000,
+      "action": {
+        "do": "click",
+        "selector": "[data-diff-viewed$=\"src/f01.ts\"]"
+      }
+    },
+    {
+      "do": "click",
+      "selector": "[data-diff-hide]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input[aria-label=\"Tests\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "measure",
+      "name": "hide-tests-30",
+      "in": "[data-diff-hidden-count]",
+      "text": "8 hidden",
+      "timeout": 5000,
+      "action": {
+        "do": "click",
+        "selector": "input[aria-label=\"Tests\"]"
+      }
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-diff-viewed$=\"src/f01.test.ts\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Generated files\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-diff-hidden-count]",
+      "text": "10 hidden",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "text": "1/20 viewed",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-ticked-hidden"
+    },
+    {
+      "do": "press",
+      "selector": "input[aria-label=\"Tests\"]",
+      "key": "Escape"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/src/f01.ts",
+      "text": "one\ntwo\nthree\n"
+    },
+    {
+      "do": "expectNot",
+      "text": "1/20 viewed",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[data-diff-viewed$=\"src/f02.ts\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "1/20 viewed",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "reload"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/f02.ts\"][aria-pressed=\"true\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-diff-hidden-count]",
+      "text": "10 hidden",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-after-reload"
+    }
+  ]
+}
