@@ -382,6 +382,12 @@ function gpuStatus(pod) {
   return { state: elapsed >= downloadMs + scaled(controls.loadMs) ? "ready" : "loading" };
 }
 
+/** The weights take the first 70% of loading, warming up the rest. */
+function weightsLoaded(pod) {
+  const began = pod.runningAtMs + (pod.env.CL_FETCH === "1" ? scaled(controls.downloadMs) : 0);
+  return Math.max(0, Math.min(1, (Date.now() - began) / (0.7 * scaled(controls.loadMs))));
+}
+
 function isVllmLoaded(pod) {
   return pod?.status === "RUNNING" && gpuStatus(pod).state === "ready";
 }
@@ -1159,7 +1165,18 @@ function podLogText(pod) {
     } else if (status.state === "ready") {
       lines.push("INFO: Application startup complete.");
     } else if (pod.status === "RUNNING") {
-      lines.push("Loading model weights...");
+      // vLLM redraws one line with carriage returns.
+      const shards = 46;
+      const loaded = Math.floor(shards * weightsLoaded(pod));
+      const bar = [];
+      for (let shard = 0; shard <= loaded; shard += 1) {
+        const percent = String(Math.floor(100 * shard / shards)).padStart(3);
+        bar.push(`Loading safetensors checkpoint shards: ${percent}% Completed | ${shard}/${shards} [00:01<00:02, 1.10s/it]`);
+      }
+      lines.push(bar.join("\r"));
+      if (loaded === shards) {
+        lines.push("INFO 01-02 12:40:11 [default_loader.py:308] Loading weights took 41.20 seconds");
+      }
     }
   } else if (pod.status === "RUNNING" && !pod.downloadDone) {
     lines.push("download still running");

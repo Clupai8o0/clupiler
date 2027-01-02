@@ -31,6 +31,13 @@ pub struct Metrics {
     pub known: bool,
 }
 
+pub fn check_chat(chat: Option<&str>) -> Result<(), String> {
+    if chat.is_some_and(|id| !(1..=200).contains(&id.chars().count())) {
+        return Err("The chat id must be 1 to 200 characters.".into());
+    }
+    Ok(())
+}
+
 pub fn check_setup(setup: &Setup) -> Result<(), String> {
     let name_len = setup.name.chars().count();
     if name_len == 0 || name_len > 60 {
@@ -733,6 +740,20 @@ pub fn limit_minutes(
         return max_minutes;
     }
     minutes as u32
+}
+
+/// Fraction of the weights loaded, and whether warmup has begun.
+pub fn parse_load(log: &str) -> Option<(f64, bool)> {
+    if log.contains("Loading weights took") {
+        return Some((1.0, true));
+    }
+    let bar = "Loading safetensors checkpoint shards:";
+    log.rsplit(['\r', '\n']).find_map(|line| {
+        let (_, rest) = line.rsplit_once(bar)?;
+        let (number, _) = rest.trim_start().split_once("% Completed")?;
+        let percent = number.parse::<u8>().ok()?;
+        (percent <= 100).then_some((f64::from(percent) / 100.0, false))
+    })
 }
 
 pub fn parse_metrics(text: &str) -> Metrics {

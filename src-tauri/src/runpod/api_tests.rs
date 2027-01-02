@@ -414,6 +414,25 @@ fn route(
 }
 
 #[test]
+fn balance_reads_are_shared_for_twenty_seconds_but_start_always_checks() {
+    use crate::runpod::{read_balance, Seen};
+
+    let fake = Fake::start();
+    let client = Runpod::new(&fake.base(), &fake.base(), "k");
+    let seen = Mutex::new(Seen::default());
+    let read = |at, fresh| read_balance(&seen, &client, at, fresh).unwrap();
+    assert_eq!(read(100, false), 12.5);
+    assert_eq!(read(119, false), 12.5);
+    assert_eq!(fake.entries().len(), 1);
+    assert_eq!(read(120, false), 12.5);
+    assert_eq!(fake.entries().len(), 2);
+    assert_eq!(read(121, true), 12.5);
+    assert_eq!(read(140, false), 12.5);
+    assert_eq!(fake.entries().len(), 3);
+    assert_eq!(seen.lock().unwrap().balance, Some((12.5, 121)));
+}
+
+#[test]
 fn fake_runpod_client() {
     let fake = Fake::start();
     let hub = fake.base().replace("/v2", "");

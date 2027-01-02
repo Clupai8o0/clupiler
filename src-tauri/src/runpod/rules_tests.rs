@@ -1,7 +1,7 @@
 use super::*;
 use crate::runpod::types::{
-    CpuOffer, GpuChoice, Live, Phase, Place, PlaceStock, PodKind, PodRecord, Quote, Run, Setup,
-    Stock, StopReason,
+    CpuOffer, GpuChoice, Phase, Place, PlaceStock, PodKind, PodRecord, Quote, Run, Setup, Stock,
+    StopReason,
 };
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -98,6 +98,7 @@ fn run_with_phase(phase: Phase) -> Run {
     let setup = setup();
     let quote = Quote {
         id: "quote-1".into(),
+        chat: None,
         made_at: 0,
         expires_at: 600,
         setup,
@@ -119,31 +120,10 @@ fn run_with_phase(phase: Phase) -> Run {
         limit_minutes: 60,
         warnings: Vec::new(),
     };
-    Run {
-        id: "run-1".into(),
-        quote,
-        phase,
-        since: 0,
-        started_at: 0,
-        ready_at: None,
-        ended_at: None,
-        end_by: 3600,
-        limit_usd: 10.0,
-        last_active: 0,
-        pods: Vec::new(),
-        queued_id: None,
-        queued_name: None,
-        stop_wanted: None,
-        progress: None,
-        stop_reason: None,
-        note: None,
-        log: None,
-        live: Live::default(),
-        spent_usd: 0.0,
-        off_at: None,
-        off_why: None,
-        queue_asked: None,
-    }
+    let mut run = Run::new("run-1".into(), quote, 0);
+    run.end_by = 3600;
+    run.set_phase(phase, 0);
+    run
 }
 
 fn run_with_pods(phase: Phase, pods: Vec<PodRecord>) -> Run {
@@ -178,6 +158,56 @@ fn old_saved_setups_and_runs_still_use_storage() {
     let store: crate::runpod::store::Store = serde_json::from_value(saved).unwrap();
     assert!(!store.setups[0].temporary);
     assert!(!store.run.unwrap().quote.setup.temporary);
+}
+
+#[test]
+fn old_cards_and_runs_have_no_chat_or_loading_readings() {
+    let mut saved = serde_json::to_value(run_with_phase(Phase::Loading)).unwrap();
+    for field in ["chat", "steps", "loaded", "warming"] {
+        saved.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    saved["quote"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chat")
+        .unwrap();
+    let file = serde_json::json!({"quote": saved["quote"], "run": saved, "past": [saved]});
+    let store: crate::runpod::store::Store = serde_json::from_value(file).unwrap();
+    assert_eq!(store.quote.unwrap().chat, None);
+    for run in [store.run.unwrap(), store.past[0].clone()] {
+        assert_eq!(run.chat, None);
+        assert_eq!(run.quote.chat, None);
+        assert!(run.steps.is_empty());
+        assert_eq!(run.loaded, None);
+        assert!(!run.warming);
+    }
+}
+
+#[test]
+fn only_a_chat_of_one_to_two_hundred_characters_goes_on_a_card() {
+    assert!(check_chat(None).is_ok());
+    assert!(check_chat(Some("")).is_err());
+    assert!(check_chat(Some("a")).is_ok());
+    let chat = "é".repeat(200);
+    assert!(check_chat(Some(&chat)).is_ok());
+    assert!(check_chat(Some(&"é".repeat(201))).is_err());
+    let mut quote = run_with_phase(Phase::Storage).quote;
+    quote.chat = Some(chat.clone());
+    assert_eq!(Run::new("r".into(), quote, 0).chat, Some(chat));
+}
+
+#[test]
+fn only_the_last_32_steps_are_kept() {
+    let mut run = run_with_phase(Phase::WaitingGpu);
+    for at in 1..=40 {
+        run.set_phase(Phase::Queued, at);
+        run.set_phase(Phase::NoStock, at);
+        run.set_phase(Phase::WaitingGpu, at);
+    }
+    assert_eq!(run.steps.len(), 32);
+    assert_eq!(run.steps[0].at, 25);
+    assert_eq!(run.steps.last().unwrap().at, 40);
+    assert!(run.steps.windows(2).all(|s| s[0].step != s[1].step));
 }
 
 #[test]
@@ -1027,6 +1057,27 @@ fn limit_minutes_handles_zero_rates_and_infinities() {
     assert_eq!(limit_minutes(10.0, f64::INFINITY, 0.0, 0.0, 120), 0);
     assert_eq!(limit_minutes(f64::NAN, 1.0, 0.0, 0.0, 120), 0);
     assert_eq!(limit_minutes(10.0, f64::NAN, 0.0, 0.0, 120), 0);
+}
+
+#[test]
+fn load_progress_uses_the_last_complete_bar_or_the_warmup_message() {
+    let mark = "Loading safetensors checkpoint shards:";
+    let log = format!("worker: {mark}  1% Completed|#|\r{mark}  68% Completed\r{mark} 75%");
+    assert_eq!(parse_load(&log), Some((0.68, false)));
+    assert_eq!(
+        parse_load(&format!("{mark} 100% Completed")),
+        Some((1.0, false))
+    );
+    assert_eq!(
+        parse_load(&format!("{log}\nLoading weights took 13 GiB")),
+        Some((1.0, true))
+    );
+    for bad in ["garbage", "99% Completed", "", "Loading weights"] {
+        assert_eq!(parse_load(bad), None);
+    }
+    for bad in ["101", "-1", "x", "4x", "0.5"] {
+        assert_eq!(parse_load(&format!("{mark} {bad}% Completed")), None);
+    }
 }
 
 #[test]

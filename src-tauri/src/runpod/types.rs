@@ -121,6 +121,9 @@ pub struct ModelFacts {
 #[serde(rename_all = "camelCase")]
 pub struct Quote {
     pub id: String,
+    /// The chat that asked, or None for the Runpod page.
+    #[serde(default)]
+    pub chat: Option<String>,
     pub made_at: i64,
     pub expires_at: i64,
     pub setup: Setup,
@@ -174,6 +177,26 @@ impl Phase {
     pub fn over(self) -> bool {
         matches!(self, Phase::Stopped | Phase::Failed)
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Storage,
+    Downloading,
+    WaitingGpu,
+    Queued,
+    Starting,
+    Loading,
+    Ready,
+    Stopping,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StepAt {
+    pub step: Step,
+    pub at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -242,8 +265,12 @@ pub struct Live {
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
+    #[serde(default)]
+    pub chat: Option<String>,
     pub quote: Quote,
     pub phase: Phase,
+    #[serde(default)]
+    pub steps: Vec<StepAt>,
     /// When the phase began.
     pub since: i64,
     pub started_at: i64,
@@ -264,6 +291,11 @@ pub struct Run {
     pub stop_wanted: Option<StopReason>,
     /// 0 to 1 while downloading.
     pub progress: Option<f64>,
+    /// 0 to 1 while loading the weights into GPU memory.
+    #[serde(default)]
+    pub loaded: Option<f64>,
+    #[serde(default)]
+    pub warming: bool,
     pub stop_reason: Option<StopReason>,
     /// Plain words for the user: what went wrong, or what is happening now.
     pub note: Option<String>,
@@ -279,6 +311,79 @@ pub struct Run {
     /// When the queue was last asked for a place.
     #[serde(default)]
     pub queue_asked: Option<i64>,
+}
+
+impl Run {
+    pub fn new(id: String, quote: Quote, now: i64) -> Self {
+        let mut run = Self {
+            id,
+            chat: quote.chat.clone(),
+            phase: Phase::Storage,
+            steps: vec![],
+            since: now,
+            started_at: now,
+            ready_at: None,
+            ended_at: None,
+            end_by: now + i64::from(quote.setup.max_minutes) * 60,
+            limit_usd: quote.limit_usd,
+            last_active: now,
+            pods: vec![],
+            queued_id: None,
+            queued_name: None,
+            stop_wanted: None,
+            progress: None,
+            loaded: None,
+            warming: false,
+            stop_reason: None,
+            note: None,
+            log: None,
+            live: Live::default(),
+            spent_usd: 0.0,
+            off_at: None,
+            off_why: None,
+            queue_asked: None,
+            quote,
+        };
+        run.set_phase(Phase::Storage, now);
+        run
+    }
+
+    /// A temporary download shares the Loading phase but has its own start time.
+    pub fn set_phase(&mut self, phase: Phase, since: i64) {
+        self.phase = phase;
+        self.since = since;
+        if phase != Phase::Loading || self.progress.is_some() {
+            self.loaded = None;
+            self.warming = false;
+        }
+        let step = match phase {
+            Phase::Storage => Step::Storage,
+            Phase::Downloading => Step::Downloading,
+            Phase::WaitingGpu | Phase::NoStock => Step::WaitingGpu,
+            Phase::Queued => Step::Queued,
+            Phase::Starting => Step::Starting,
+            Phase::Loading if self.progress.is_some() => Step::Downloading,
+            Phase::Loading => Step::Loading,
+            Phase::Ready => Step::Ready,
+            Phase::Stopping => Step::Stopping,
+            Phase::Stopped | Phase::Failed => return,
+        };
+        // The link can open before the download. The pod can also correct our load time.
+        if matches!(step, Step::Downloading | Step::Loading)
+            && self.steps.last().is_some_and(|s| s.step == Step::Loading)
+        {
+            self.steps.pop();
+        }
+        if self.steps.last().is_some_and(|s| s.step == step) {
+            return;
+        }
+        // After a lost answer we may have first seen the GPU after loading began.
+        for earlier in self.steps.iter_mut().rev().take_while(|s| s.at > since) {
+            earlier.at = since;
+        }
+        self.steps.push(StepAt { step, at: since });
+        self.steps.drain(..self.steps.len().saturating_sub(32));
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

@@ -36,6 +36,8 @@ pub trait World: Send {
     fn set_stop_at(&self, id: &str, at: i64) -> Result<(), ApiError>;
     fn delete_pod(&self, id: &str) -> Result<(), ApiError>;
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError>;
+    /// The supervisor must never wait for an optional progress reading.
+    fn read_log(&self, id: &str, report: impl FnOnce(ExecOut) + Send + 'static);
     fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError>;
     fn queued(&self, id: &str) -> Result<QueuedView, ApiError>;
     fn cancel_queued(&self, id: &str) -> Result<(), ApiError>;
@@ -126,6 +128,8 @@ pub struct Engine<W: World> {
     metrics: Option<(Metrics, i64)>,
     /// The pod downloading the model, the most it had, and since when.
     download: Option<(String, u64, i64)>,
+    /// Last attempt, even if the log was unavailable.
+    log_asked: Option<(String, i64)>,
     /// When the load time was first seen to be over with no way to ask the model.
     overdue: Option<i64>,
     view: Option<(PodView, i64)>,
@@ -202,6 +206,7 @@ impl<W: World> Engine<W> {
             watched: false,
             metrics: None,
             download: None,
+            log_asked: None,
             overdue: None,
             view: None,
             tidied: 0,
@@ -270,11 +275,10 @@ impl<W: World> Engine<W> {
     fn enter(&mut self, run: &Run, phase: Phase, note: Option<String>) -> Step {
         let now = self.world.now();
         self.edit(&run.id, |run| {
-            run.phase = phase;
-            run.since = now;
+            run.progress = None;
+            run.set_phase(phase, now);
             run.last_active = now;
             run.note = note;
-            run.progress = None;
         })
     }
 
@@ -413,8 +417,7 @@ impl<W: World> Engine<W> {
     fn stop_for(&self, run: &Run, reason: StopReason) -> Step {
         let now = self.world.now();
         self.edit(&run.id, |run| {
-            run.phase = Phase::Stopping;
-            run.since = now;
+            run.set_phase(Phase::Stopping, now);
             run.stop_reason = Some(reason);
         })
     }
@@ -1223,11 +1226,11 @@ impl<W: World> Engine<W> {
         let progress = (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0));
         let update = |run: &mut Run| {
             if run.quote.setup.temporary {
+                run.progress = progress.or(run.progress).or(Some(0.0));
                 // A missed reading may hide that loading began, so it doesn't move the clock.
                 if status["state"] == "downloading" {
-                    run.since = now;
+                    run.set_phase(Phase::Loading, now);
                 }
-                run.progress = progress.or(run.progress).or(Some(0.0));
             } else {
                 run.progress = progress;
             }
@@ -1394,8 +1397,7 @@ impl<W: World> Engine<W> {
             run.queued_id = None;
             run.queued_name = None;
             run.queue_asked = None;
-            run.phase = Phase::Starting;
-            run.since = now;
+            run.set_phase(Phase::Starting, now);
             run.last_active = now;
             run.note = None;
             run.progress = None;
@@ -1617,7 +1619,9 @@ impl<W: World> Engine<W> {
             return self.fail_with_log(run, &view.id, why);
         }
         if status["state"] == "downloading" {
-            self.enter(run, Phase::Loading, None)?;
+            if !run.quote.setup.temporary {
+                self.enter(run, Phase::Loading, None)?;
+            }
             self.download_progress(run, &view.id, &status)?;
             self.connect(run, &view)?;
             return Ok(());
@@ -1655,25 +1659,26 @@ impl<W: World> Engine<W> {
         let mut late = false;
         if run.progress.is_some() {
             // A lost status isn't proof the download ended. A healthy model is.
-            if status["state"].as_str().is_none() {
-                if self.world.link_alive() && self.world.healthy() {
-                    return self.loaded(run, now);
-                }
+            let missing = status["state"].as_str().is_none();
+            if missing && !(self.world.link_alive() && self.world.healthy()) {
                 return self.download_progress(run, &view.id, &status);
             }
             self.download = None;
             let began = load_began(&status, run.since, now).unwrap_or(now);
             self.edit(&run.id, |run| {
-                run.since = began;
                 run.progress = None;
+                run.set_phase(Phase::Loading, began);
             })?;
+            if missing {
+                return self.loaded(run, now);
+            }
         } else {
             let open = run.pods.iter().filter(|pod| pod.ended_at.is_none());
             let asked = open.map(|pod| pod.asked_at).max().unwrap_or(run.since);
             // Later than we thought when a download was missed, earlier when loading was.
             let began = load_began(&status, asked, now).unwrap_or(run.since);
             if began != run.since {
-                self.edit(&run.id, |run| run.since = began)?;
+                self.edit(&run.id, |run| run.set_phase(Phase::Loading, began))?;
             }
             late = now - began > LOAD_TIMEOUT;
         }
@@ -1691,7 +1696,37 @@ impl<W: World> Engine<W> {
         } else {
             self.overdue = None;
         }
+        self.load_progress(run, &view.id);
         linked.map(|_| ())
+    }
+
+    fn load_progress(&mut self, run: &Run, id: &str) {
+        let now = self.world.now();
+        if run.warming
+            || self
+                .log_asked
+                .as_ref()
+                .is_some_and(|(pod, at)| pod == id && now - at < 15)
+        {
+            return;
+        }
+        self.log_asked = Some((id.into(), now));
+        let shared = self.shared.clone();
+        let run_id = run.id.clone();
+        self.world.read_log(id, move |out| {
+            if out.code != Some(0) || out.timed_out {
+                return;
+            }
+            let Some((loaded, warming)) = rules::parse_load(&out.stdout) else {
+                return;
+            };
+            shared.note_live(&run_id, |run| {
+                if run.phase == Phase::Loading && run.progress.is_none() {
+                    run.loaded = Some(loaded.max(run.loaded.unwrap_or_default()));
+                    run.warming |= warming;
+                }
+            });
+        });
     }
 
     fn loaded(&mut self, run: &Run, now: i64) -> Step {
@@ -1762,8 +1797,7 @@ impl<W: World> Engine<W> {
         self.world.close_link();
         let now = self.world.now();
         self.edit(&run.id, |run| {
-            run.phase = Phase::Stopping;
-            run.since = now;
+            run.set_phase(Phase::Stopping, now);
             run.stop_reason = Some(StopReason::Failed);
             run.note = Some(why);
         })
@@ -1806,12 +1840,12 @@ impl<W: World> Engine<W> {
         self.world.forget_run(&run.id);
         self.edit(&run.id, |run| {
             run.spent_usd = rules::spent(&run.pods, now);
-            run.phase = if run.stop_reason == Some(StopReason::Failed) {
+            let phase = if run.stop_reason == Some(StopReason::Failed) {
                 Phase::Failed
             } else {
                 Phase::Stopped
             };
-            run.since = now;
+            run.set_phase(phase, now);
             run.ended_at = Some(now);
             run.stop_wanted = None;
             run.off_at = None;

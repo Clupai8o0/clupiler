@@ -1,5 +1,6 @@
 //! Plays Runpod, the pod and the clock. Money rules are checked after every round.
 use super::*;
+use crate::runpod::types::Step as RunStep;
 use std::collections::HashMap;
 use std::sync::MutexGuard;
 
@@ -47,6 +48,10 @@ struct Play {
     delete_fails: bool,
     status: serde_json::Value,
     log: String,
+    log_reads: u32,
+    log_fails: bool,
+    delay_log: bool,
+    delayed_log: Option<Box<dyn FnOnce() + Send>>,
     healthy: bool,
     linked: bool,
     metrics: Option<String>,
@@ -241,7 +246,7 @@ impl World for Fake {
         Ok(())
     }
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError> {
-        let play = self.play();
+        let mut play = self.play();
         play.net()?;
         assert!(play.pods.iter().any(|p| p.view.id == id));
         if play.exec_down {
@@ -252,6 +257,11 @@ impl World for Fake {
         } else if command == pod::ASK_HOST_KEY {
             HOST_KEY.into()
         } else {
+            assert_eq!(command, pod::ASK_LOG);
+            play.log_reads += 1;
+            if play.log_fails {
+                return Err(ApiError::Unauthorized("log refused".into()));
+            }
             play.log.clone()
         };
         Ok(ExecOut {
@@ -260,6 +270,15 @@ impl World for Fake {
             code: Some(0),
             timed_out: false,
         })
+    }
+    fn read_log(&self, id: &str, report: impl FnOnce(ExecOut) + Send + 'static) {
+        if let Ok(out) = self.exec(id, pod::ASK_LOG) {
+            if self.play().delay_log {
+                self.play().delayed_log = Some(Box::new(move || report(out)));
+            } else {
+                report(out);
+            }
+        }
     }
     fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
         let play = self.play();
@@ -394,10 +413,11 @@ fn a_run(needs_download: bool) -> Run {
         quiet_minutes: 15,
         limit_usd: 20.0,
     };
-    Run {
-        id: "run1".into(),
-        quote: Quote {
+    Run::new(
+        "run1".into(),
+        Quote {
             id: "q".into(),
+            chat: None,
             made_at: T0,
             expires_at: T0 + 600,
             setup,
@@ -419,28 +439,8 @@ fn a_run(needs_download: bool) -> Run {
             limit_minutes: 120,
             warnings: vec![],
         },
-        phase: Phase::Storage,
-        since: T0,
-        started_at: T0,
-        ready_at: None,
-        ended_at: None,
-        end_by: T0 + 120 * 60,
-        limit_usd: 20.0,
-        last_active: T0,
-        pods: vec![],
-        queued_id: None,
-        queued_name: None,
-        stop_wanted: None,
-        progress: None,
-        stop_reason: None,
-        note: None,
-        log: None,
-        live: Live::default(),
-        spent_usd: 0.0,
-        off_at: None,
-        off_why: None,
-        queue_asked: None,
-    }
+        T0,
+    )
 }
 
 fn temporary_run() -> Run {
@@ -525,6 +525,143 @@ impl Stage {
         stage.until(Phase::Ready);
         stage
     }
+}
+
+#[test]
+fn steps_follow_a_kept_run_from_storage_to_turning_off() {
+    let mut stage = Stage::new(a_run(true));
+    stage.fake.pass(2);
+    stage.until(Phase::Downloading);
+    stage.fake.play().status = serde_json::json!({"state":"done"});
+    stage.until(Phase::WaitingGpu);
+    stage.fake.play().status = serde_json::json!({"state":"loading"});
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    stage.relaunch();
+    assert_eq!(
+        serde_json::to_value(stage.run()).unwrap()["steps"],
+        serde_json::json!([
+            {"step":"storage","at":T0},
+            {"step":"downloading","at":T0+2},
+            {"step":"waitingGpu","at":T0+7},
+            {"step":"starting","at":T0+12},
+            {"step":"loading","at":T0+17},
+            {"step":"ready","at":T0+22},
+            {"step":"stopping","at":T0+27}
+        ])
+    );
+}
+
+#[test]
+fn a_temporary_download_is_one_step_even_if_the_link_came_first() {
+    for linked in [true, false] {
+        let mut stage = Stage::new(temporary_run());
+        stage.until(if linked {
+            Phase::Loading
+        } else {
+            Phase::Starting
+        });
+        stage.fake.play().status = serde_json::json!({"state":"downloading","done":4,"total":10});
+        let download = stage.fake.now();
+        stage.step();
+        stage.fake.pass(20);
+        stage.step();
+        assert_eq!(stage.fake.play().log_reads, 0);
+        stage.relaunch();
+        let began = download + 25;
+        stage.fake.pass(10);
+        stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
+        stage.step();
+        stage.fake.pass(20);
+        stage.fake.play().healthy = true;
+        stage.until(Phase::Ready);
+        want_stop(&stage);
+        stage.until(Phase::Stopped);
+        assert_eq!(
+            serde_json::to_value(stage.run()).unwrap()["steps"],
+            serde_json::json!([
+                {"step":"storage","at":T0},
+                {"step":"waitingGpu","at":T0},
+                {"step":"starting","at":T0+5},
+                {"step":"downloading","at":download},
+                {"step":"loading","at":began},
+                {"step":"ready","at":download+50},
+                {"step":"stopping","at":download+55}
+            ])
+        );
+    }
+}
+
+#[test]
+fn loading_reads_the_log_sparingly_and_never_goes_backwards() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading safetensors checkpoint shards: 63% Completed".into();
+    stage.step();
+    assert_eq!(stage.run().loaded, Some(0.63));
+    assert!(!stage.run().warming);
+    let saved = store::read(&stage.engine.shared.path).unwrap();
+    assert_eq!(saved.run.unwrap().loaded, None);
+    stage.fake.pass(14);
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 1);
+    stage.fake.pass(1);
+    stage.fake.play().log = "Loading safetensors checkpoint shards: 10% Completed".into();
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 2);
+    assert_eq!(stage.run().loaded, Some(0.63));
+    stage.fake.pass(15);
+    stage.fake.play().log = "Loading weights took 2.5 seconds".into();
+    stage.step();
+    assert_eq!(stage.run().loaded, Some(1.0));
+    assert!(stage.run().warming);
+    stage.fake.pass(15);
+    stage.fake.play().healthy = true;
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Ready);
+    assert_eq!(stage.run().loaded, None);
+    assert!(!stage.run().warming);
+    assert_eq!(stage.fake.play().log_reads, 3);
+}
+
+#[test]
+fn a_late_log_cannot_put_load_progress_back_after_a_stop() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading weights took 8 seconds".into();
+    stage.fake.play().delay_log = true;
+    stage.step();
+    let finish = stage.fake.play().delayed_log.take().unwrap();
+    want_stop(&stage);
+    stage.step();
+    finish();
+    let run = stage.run();
+    assert_eq!(run.phase, Phase::Stopping);
+    assert_eq!(run.loaded, None);
+    assert!(!run.warming);
+}
+
+#[test]
+fn a_refused_log_changes_nothing_and_does_not_hold_up_the_model() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading safetensors checkpoint shards: 42% Completed".into();
+    stage.step();
+    stage.fake.pass(15);
+    stage.fake.play().log_fails = true;
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 2);
+    assert_eq!(stage.engine.problem, None);
+    assert!(!stage.engine.refused());
+    assert_eq!(stage.run().phase, Phase::Loading);
+    assert_eq!(stage.run().loaded, Some(0.42));
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 2);
+    stage.fake.play().healthy = true;
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Ready);
 }
 
 #[test]
@@ -626,6 +763,13 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
         stage.step();
         assert_eq!(stage.run().phase, Phase::Loading);
         assert_eq!(stage.run().since, began);
+        assert_eq!(
+            stage.run().steps.last(),
+            Some(&StepAt {
+                step: RunStep::Loading,
+                at: began
+            })
+        );
         assert_eq!(stage.run().progress, None);
     }
     // The link came up while the download's status was missed, and the Mac slept until loading.
@@ -642,6 +786,22 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
         let status = serde_json::json!({"state":"loading","at":at});
         assert_eq!(load_began(&status, 100, 200), Some(since));
     }
+}
+
+#[test]
+fn the_gpu_can_be_loading_before_we_hear_that_it_started() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::WaitingGpu);
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    stage.fake.pass(60);
+    stage.fake.play().status = serde_json::json!({"state":"loading","at":T0+30});
+    stage.until(Phase::Loading);
+    stage.step();
+    let run = stage.run();
+    assert_eq!(run.since, T0 + 30);
+    assert_eq!(run.steps.last().unwrap().at, run.since);
+    assert!(run.steps.windows(2).all(|s| s[0].at <= s[1].at));
 }
 
 #[test]
@@ -686,9 +846,14 @@ fn a_healthy_model_answers_even_if_the_last_download_status_is_lost() {
     assert_eq!(stage.run().progress, Some(0.0));
     stage.fake.play().exec_down = true;
     stage.fake.play().healthy = true;
+    stage.fake.pass(10);
     stage.step();
     assert_eq!(stage.run().phase, Phase::Ready);
     assert_eq!(stage.run().progress, None);
+    let run = stage.run();
+    let loading = run.steps[run.steps.len() - 2];
+    assert_eq!(loading.step, RunStep::Loading);
+    assert_eq!(Some(loading.at), run.ready_at);
 }
 
 #[test]
@@ -775,7 +940,11 @@ fn a_temporary_gpu_can_be_retried_or_queued_without_storage() {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().phase = Phase::WaitingGpu;
+            store
+                .run
+                .as_mut()
+                .unwrap()
+                .set_phase(Phase::WaitingGpu, stage.fake.now());
             Ok(())
         })
         .unwrap();
@@ -786,13 +955,32 @@ fn a_temporary_gpu_can_be_retried_or_queued_without_storage() {
     stage.until(Phase::Loading);
     assert_eq!(stage.fake.play().asked.len(), 2);
     assert_eq!(stage.fake.play().running(), 1);
+    assert_eq!(
+        serde_json::to_value(stage.run()).unwrap()["steps"],
+        serde_json::json!([
+            {"step":"storage","at":T0},
+            {"step":"waitingGpu","at":T0},
+            {"step":"starting","at":T0+10},
+            {"step":"loading","at":T0+15}
+        ])
+    );
 
     let mut stage = Stage::new(temporary_run());
     queue_up(&mut stage);
     stage.relaunch();
+    stage.fake.pass(20);
     deliver(&stage);
     stage.step();
     assert_eq!(stage.run().phase, Phase::Starting);
+    assert_eq!(
+        serde_json::to_value(stage.run()).unwrap()["steps"],
+        serde_json::json!([
+            {"step":"storage","at":T0},
+            {"step":"waitingGpu","at":T0},
+            {"step":"queued","at":T0+10},
+            {"step":"starting","at":T0+30}
+        ])
+    );
     let play = stage.fake.play();
     assert!(play.pods[0].view.stop_at.is_some());
     let queued = play.asked.last().unwrap();
@@ -897,7 +1085,7 @@ fn queue_up(stage: &mut Stage) -> String {
         .shared
         .change(|store| {
             let run = store.run.as_mut().unwrap();
-            run.phase = Phase::Queued;
+            run.set_phase(Phase::Queued, now);
             run.queued_name = Some("clupiler-mac1-run1-gpu-1-q1".into());
             run.end_by = now + QUEUE_WAIT;
             Ok(())

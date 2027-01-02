@@ -43,7 +43,8 @@ struct Seen {
     /// Runpod does not let the key turn things off.
     refused: bool,
     unknown: Vec<UnknownPod>,
-    balance: Option<f64>,
+    /// Dollars and when we asked. A pod check may succeed even if this failed.
+    balance: Option<(f64, i64)>,
     checked_at: i64,
     /// Windows with the page open.
     watchers: HashSet<String>,
@@ -60,6 +61,8 @@ struct Service {
     secrets: Secrets,
     /// The account key, once read: the Keychain is asked only when a call needs it.
     key: Mutex<Option<String>>,
+    /// Share one request without holding up snapshots.
+    balance_reads: Mutex<()>,
     seen: Mutex<Seen>,
     bell: Condvar,
     /// Start, queue and key changes, one at a time.
@@ -77,6 +80,11 @@ impl Service {
         key.as_deref()
             .map(Runpod::for_key)
             .ok_or_else(|| NO_KEY.to_string())
+    }
+
+    fn balance(&self, fresh: bool) -> Result<f64, String> {
+        let _one = guard(&self.balance_reads);
+        read_balance(&self.seen, &self.cloud()?, unix_now(), fresh)
     }
 
     fn wake(&self, refresh: bool) {
@@ -99,7 +107,7 @@ impl Service {
         Snapshot {
             rev: seen.rev,
             has_key: store.has_key,
-            balance_usd: seen.balance,
+            balance_usd: seen.balance.map(|(usd, _)| usd),
             quote: store.quote,
             run,
             past: store.past,
@@ -275,6 +283,15 @@ impl World for Real {
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError> {
         self.cloud()?.exec(id, command, 15)
     }
+    fn read_log(&self, id: &str, report: impl FnOnce(ExecOut) + Send + 'static) {
+        let Ok(cloud) = self.cloud() else { return };
+        let id = id.to_string();
+        let _ = std::thread::Builder::new().spawn(move || {
+            if let Ok(out) = cloud.exec(&id, pod::ASK_LOG, 15) {
+                report(out);
+            }
+        });
+    }
     fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
         self.cloud()?.find_queued(name)
     }
@@ -375,6 +392,7 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         shared,
         secrets,
         key: Mutex::new(None),
+        balance_reads: Mutex::new(()),
         seen: Mutex::new(Seen::default()),
         bell: Condvar::new(),
         clicks: Mutex::new(()),
@@ -457,19 +475,25 @@ fn recent_run(store: &Store) -> bool {
         .is_some_and(|run| run.ended_at.is_none_or(|at| at > day_ago))
 }
 
+/// Start always asks again, even if the card was just made.
+fn read_balance(seen: &Mutex<Seen>, cloud: &Runpod, now: i64, fresh: bool) -> Result<f64, String> {
+    if let Some((usd, at)) = guard(seen).balance {
+        if !fresh && (0..20).contains(&(now - at)) {
+            return Ok(usd);
+        }
+    }
+    let usd = cloud.balance().map_err(text)?;
+    guard(seen).balance = Some((usd, now));
+    Ok(usd)
+}
+
 /// Balance and pods that are not ours. Only while someone looks, or when asked.
 fn look_around(service: &Service, engine: &Engine<Real>) {
-    let balance = service
-        .cloud()
-        .and_then(|c| c.balance().map_err(|e| e.to_string()));
+    let balance = service.balance(false);
     let unknown = engine.unknown().map_err(|e| e.to_string());
     let mut seen = guard(&service.seen);
     seen.checked_at = unix_now();
-    seen.problem = None;
-    match balance {
-        Ok(balance) => seen.balance = Some(balance),
-        Err(why) => seen.problem = Some(why),
-    }
+    seen.problem = balance.err();
     match unknown {
         Ok(unknown) => seen.unknown = unknown,
         Err(why) => seen.problem = Some(why),
@@ -559,6 +583,11 @@ pub async fn runpod_state(app: AppHandle) -> Result<Snapshot, String> {
 }
 
 #[tauri::command]
+pub async fn runpod_balance(app: AppHandle) -> Result<f64, String> {
+    blocking(app, |service| service.balance(false)).await
+}
+
+#[tauri::command]
 pub async fn runpod_gpus(app: AppHandle, count: u32) -> Result<Vec<GpuOffer>, String> {
     blocking(app, move |service| {
         service.cloud()?.gpus(count.clamp(1, 8)).map_err(text)
@@ -583,10 +612,17 @@ pub async fn runpod_model(
 }
 
 #[tauri::command]
-pub async fn runpod_quote(app: AppHandle, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
+pub async fn runpod_quote(
+    app: AppHandle,
+    setup: Setup,
+    gpu_index: usize,
+    chat: Option<String>,
+) -> Result<Quote, String> {
+    rules::check_chat(chat.as_deref())?;
     blocking(app, move |service| {
         let account = service.shared.get().account;
-        let quote = make_quote(service, setup, gpu_index)?;
+        let mut quote = make_quote(service, setup, gpu_index)?;
+        quote.chat = chat;
         service.shared.change(|store| {
             if store.account != account {
                 return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
@@ -626,8 +662,7 @@ fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote
     if newer {
         quote.warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".into());
     }
-    let balance = cloud.balance().map_err(text)?;
-    guard(&service.seen).balance = Some(balance);
+    let balance = service.balance(false)?;
     if balance < quote.estimate_usd {
         quote.warnings.push(format!(
             "Your Runpod balance is ${balance:.2}, less than the estimate."
@@ -775,6 +810,7 @@ fn cost_card(
     let now = unix_now();
     Ok(Quote {
         id: short_id(),
+        chat: None,
         made_at: now,
         expires_at: now + QUOTE_LIFE,
         gpu_index,
@@ -865,6 +901,7 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             return Err("That does not look like a Runpod key. It starts with rpa_.".into());
         }
         let cloud = Runpod::for_key(&key);
+        let asked = unix_now();
         let balance = cloud.balance().map_err(text)?;
         let account = cloud.account().map_err(|error| match error {
             ApiError::Unauthorized(_) => {
@@ -893,6 +930,7 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         if service.shared.get().account != account {
             nothing_loose(service)?;
         }
+        let _reading = guard(&service.balance_reads);
         service.secrets.set(ACCOUNT_KEY, &key)?;
         let saved = service.shared.change(|store| {
             store.has_key = true;
@@ -914,7 +952,7 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         }
         *guard(&service.key) = Some(key);
         guard(&service.seen).unknown.clear();
-        guard(&service.seen).balance = Some(balance);
+        guard(&service.seen).balance = Some((balance, asked));
         service.wake(true);
         Ok(())
     })
@@ -983,6 +1021,7 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
             "Turn the model off first. Without the key Clupiler can't stop it.",
         )?;
         nothing_loose(service)?;
+        let _reading = guard(&service.balance_reads);
         service.secrets.remove(ACCOUNT_KEY)?;
         *guard(&service.key) = None;
         let mut seen = guard(&service.seen);
@@ -1021,13 +1060,13 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
         let cloud = service.cloud()?;
         let (prices, balance, volumes) = std::thread::scope(|scope| {
             let prices = scope.spawn(|| live_prices(&cloud, &quote));
-            let balance = scope.spawn(|| cloud.balance());
+            let balance = scope.spawn(|| service.balance(true));
             let volumes = quote.volume_id.as_ref().filter(|_| !quote.setup.temporary).map(|_| cloud.volumes());
             (prices.join(), balance.join(), volumes.transpose())
         });
         let broken = |_| "The price check stopped. Try again.".to_string();
         let prices = prices.map_err(broken)?.map_err(text)?;
-        let balance = balance.map_err(broken)?.map_err(text)?;
+        let balance = balance.map_err(broken)??;
         if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
             if !there.iter().any(|volume| &volume.id == id) {
                 let own = store.volumes.iter().find(|v| v.id.as_ref() == Some(id));
@@ -1063,31 +1102,7 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
             Some(port) => port,
             None => link::choose_port()?,
         };
-        let run = Run {
-            id: short_id(),
-            phase: Phase::Storage,
-            since: now,
-            started_at: now,
-            ready_at: None,
-            ended_at: None,
-            end_by: now + i64::from(quote.setup.max_minutes) * 60,
-            limit_usd: quote.limit_usd,
-            last_active: now,
-            pods: vec![],
-            queued_id: None,
-            queued_name: None,
-            stop_wanted: None,
-            progress: None,
-            stop_reason: None,
-            note: None,
-            log: None,
-            live: Live::default(),
-            spent_usd: 0.0,
-            off_at: None,
-            off_why: None,
-            queue_asked: None,
-            quote,
-        };
+        let run = Run::new(short_id(), quote, now);
         let mut replaced = None;
         service.shared.change(|store| {
             // Looked at again inside the lock: the supervisor may have moved it.
@@ -1097,7 +1112,7 @@ pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String
                     {
                         return Err("A model is already on. Turn it off first.".into());
                     }
-                    old.phase = Phase::Stopped;
+                    old.set_phase(Phase::Stopped, now);
                     old.stop_reason = Some(StopReason::User);
                     old.ended_at = Some(now);
                 }
@@ -1159,8 +1174,7 @@ pub async fn runpod_queue(app: AppHandle, run_id: String) -> Result<(), String> 
             ));
             run.queued_id = None;
             run.queue_asked = None;
-            run.phase = Phase::Queued;
-            run.since = now;
+            run.set_phase(Phase::Queued, now);
             run.note = None;
             run.end_by = now + QUEUE_WAIT;
             Ok(())
@@ -1178,8 +1192,7 @@ pub async fn runpod_retry_gpu(app: AppHandle, run_id: String) -> Result<(), Stri
                 return Err("There is nothing to try again".into());
             }
             let now = unix_now();
-            run.phase = Phase::WaitingGpu;
-            run.since = now;
+            run.set_phase(Phase::WaitingGpu, now);
             // Nothing was on while it waited. The spending limit stays as it was.
             run.end_by = now + i64::from(run.quote.setup.max_minutes) * 60;
             run.note = None;

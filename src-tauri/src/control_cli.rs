@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 55] = [
+const APP_ACTIONS: [&str; 57] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -91,6 +91,8 @@ const APP_ACTIONS: [&str; 55] = [
     "runpod.status",
     "runpod.gpus",
     "runpod.propose",
+    "runpod.stop",
+    "runpod.bill",
     "monos.list",
     "monos.configure",
     "monos.all",
@@ -170,6 +172,8 @@ Actions:
   runpod.gpus    {"count":1}  Live GPU prices and stock.
   runpod.propose {"setup":{"name":"DeepSeek","model":"owner/model","contextTokens":131072,"gpus":[{"id":"NVIDIA H200","count":2}],"volumeGb":250,"maxMinutes":180,"quietMinutes":30,"limitUsd":5},"gpuIndex":0}
                   Check a setup and put a cost card on the Runpod page. Only the user can click Start.
+  runpod.stop    {"run":"<id>"}  Turn off a GPU Clupiler rented.
+  runpod.bill    {"run":"<id>"}  Show Runpod's real bill beside the estimate.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.
                   Returns enabled:false and an empty list when Monos are off.
@@ -855,6 +859,8 @@ mod tests {
             "runpod.status",
             "runpod.gpus",
             "runpod.propose",
+            "runpod.stop",
+            "runpod.bill",
             "monos.all",
             "chats.recent",
             "chats.read",
@@ -872,6 +878,13 @@ mod tests {
         }
         assert!(app_help().contains(r#""kind":"document""#));
         assert!(app_help().contains("Artifacts are separate from Notes"));
+        for action in ["runpod.stop", "runpod.bill"] {
+            let input = r#"{"run":"abc123"}"#;
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", input]), true),
+                Ok(Parsed::Call(_, value, _)) if value == json!({"run":"abc123"})
+            ));
+        }
     }
 
     #[test]

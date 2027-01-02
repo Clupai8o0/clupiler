@@ -435,6 +435,7 @@ pub fn run() {
             cloud_machines::cloud_delete,
             cloud_machines::remote_ssh_hosts,
             runpod::runpod_state,
+            runpod::runpod_balance,
             runpod::runpod_gpus,
             runpod::runpod_model,
             runpod::runpod_quote,
