@@ -296,9 +296,17 @@ export function useKeyGuard(
       return null;
     }
     align(text);
-    const hits = findKeys(text, restored.current);
-    const allowed = new Map(restored.current.map(({ start, end }) => [start, end]));
-    if (!choice && hits.some(({ start, end }) => allowed.get(start) !== end)) {
+    // A key put back by Undo is taken by its known place, and only the rest
+    // is scanned. A scan of the whole text runs such a key into a word typed
+    // against it, or into the next key, and hiding would take those too.
+    const known = restored.current.map((hit) => ({ ...hit }));
+    const rest = known.reduce(
+      (value, { start, end }) => value.slice(0, start) + " ".repeat(end - start) + value.slice(end),
+      text,
+    );
+    const others = findKeys(rest);
+    const hits = [...known, ...others].sort((a, b) => a.start - b.start);
+    if (!choice && others.length) {
       paste.current = null;
       question.current = text;
       setNotice("confirm");

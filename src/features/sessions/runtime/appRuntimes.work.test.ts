@@ -89,7 +89,19 @@ describe("which runtimes still work", () => {
     expect(runtimeWorks({ ...queued, editingId: "m1" })).toBe(true);
     // Editing a later message does not stop the first from going out.
     expect(runtimeWorksUnattended({ ...queued, editingId: "m2" })).toBe(true);
-    expect(runtimeWorksUnattended({ ...queued, editingId: "m1", stopUnconfirmed: true })).toBe(true);
+  });
+
+  it("does not count a Stop the agent never confirmed as unattended work", () => {
+    const runtime = ensureRuntime(codexSession(), () => hooks().value);
+    const idle = runtime.snapshot();
+    // A kill that failed stays unconfirmed for good: the Mac must still sleep.
+    const stuck = { ...idle, stopUnconfirmed: true };
+    expect(runtimeWorksUnattended(stuck)).toBe(false);
+    expect(runtimeWorksUnattended({ ...stuck, queue: [message("m1")] })).toBe(false);
+    expect(runtimeWorks(stuck)).toBe(true);
+    // A new turn or a background job beside it still counts.
+    expect(runtimeWorksUnattended({ ...stuck, phase: "running" as const })).toBe(true);
+    expect(runtimeWorksUnattended({ ...stuck, jobs: [{ id: "j1" } as never] })).toBe(true);
   });
 
   it("does not count a turn that waits for the person's answer as unattended work", () => {

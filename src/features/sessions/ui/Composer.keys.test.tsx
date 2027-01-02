@@ -353,6 +353,20 @@ it.each(["main", "Mono"])("sends an undone key once, with the word after it, in 
   expect(onSubmit.mock.calls[0][0]).toBe(key + " Please explain this");
 });
 
+it.each(["main", "Mono"])("hides an undone key without the word typed against it in %s", async (which) => {
+  await render(which);
+  type("Please explain this");
+  act(() => field.setSelectionRange(0, 0));
+  paste(key);
+  await click("Undo");
+  // The space Undo put in is taken out again, and another key is typed.
+  const other = "sk-" + "Zx7q".repeat(8);
+  type(key + "Please explain this " + other);
+  await enter();
+  await click("Hide and send");
+  expect(onSubmit.mock.calls[0][0]).toBe(marker + "Please explain this [key hidden ····Zx7q]");
+});
+
 it.each(["main", "Mono"])("sets an undone key apart from the word it touches, in the box and when sent, in %s", async (which) => {
   await render(which);
   type("Bearer");
