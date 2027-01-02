@@ -958,7 +958,7 @@ test("--check rejects active pods, deleted storage, violations and key leaks wit
   assert.match(result.stdout, /pods made: 1, still running: 1, volumes deleted: 1, violations: 1, key leaks: 2/);
   assert.ok(!result.stderr.includes(key));
   assert.match(result.stderr, /pod still RUNNING/);
-  assert.match(result.stderr, /network volume deleted/);
+  assert.match(result.stderr, /network volumes deleted/);
 });
 
 test("--check fails closed without a state snapshot, and detach leaves an occupied listener alone", async (t) => {
