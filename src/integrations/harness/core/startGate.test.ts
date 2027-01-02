@@ -153,6 +153,23 @@ describe("the start gate", () => {
     expect(gate.active()).toBe(1);
   });
 
+  it("frees the place when the agent says it is ready before its start has finished", async () => {
+    const gate = createStartGate(1);
+    const first = held();
+    const second = held();
+    void gate.run("a", first.start);
+    void gate.run("b", second.start);
+    await settle();
+    gate.ready("a");
+    await settle();
+    // Ready or not, the place is held until the start itself is over.
+    expect(second.began).not.toHaveBeenCalled();
+    first.finish();
+    await settle();
+    expect(second.began).toHaveBeenCalledTimes(1);
+    expect(gate.active()).toBe(1);
+  });
+
   it("starts nothing by itself once everything is done", async () => {
     const gate = createStartGate(2);
     const only = held();
