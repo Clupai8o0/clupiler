@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { groupStartedSessions, startedSessionCaller } from "./Sidebar";
+import {
+  groupStartedSessions,
+  startedSessionCaller,
+} from "../../features/sessions/model/sessionListHelpers";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 

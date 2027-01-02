@@ -32,7 +32,7 @@ import {
   type MonoSpawnedSession,
   type Session,
 } from "../../sessions/model/session";
-import { SessionCard } from "../../../app/shell/Sidebar";
+import { SessionCard } from "../../sessions/ui/SessionCard";
 import type { MonoLook } from "../model/mono";
 import { EmptyState, PageHeader } from "./monoPanelParts";
 
