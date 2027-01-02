@@ -440,13 +440,14 @@ function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folde
  * Whether a cut-off turn can go on by itself. Leads and their workers wait for
  * the owner to resume the run; a compaction has no reply to go on with.
  */
-function continuable(value: HostSession): boolean {
+function continuable(value: HostSession, wokenAt = 0): boolean {
   const { session } = value;
   const { blocks } = session;
   const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
   // Without any work after it, the agent may never have got the message:
   // "continue" would then go on with the turn before, and lose this one.
-  const begun = start >= 0 && blocks.slice(start + 1).some((block) => block.role !== "user" && block.role !== "system");
+  // A turn a background job woke has no message: its own work starts at `wokenAt`.
+  const begun = start >= 0 && blocks.slice(Math.max(start + 1, wokenAt)).some((block) => block.role !== "user" && block.role !== "system");
   return begun && !blocks[start].compaction && !!session.providerSessionId && !session.usageLimit &&
     !value.archived && !value.movedTo && !value.orchestrate && !session.orchestrationLeadId;
 }
@@ -1839,7 +1840,9 @@ export class HostEngine {
         this.live.delete(session.id);
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
-          const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed && continuable(latest);
+          const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed &&
+            // As it will be saved: settling drops a reply that is only a stray mark.
+            continuable({ ...latest, session: stopStreaming(latest.session, Date.now()) }, active.providerStart);
           const message = this.closing
             ? hostInterruptedMessage(this.closeReason, continues)
             : active.persistenceFailed

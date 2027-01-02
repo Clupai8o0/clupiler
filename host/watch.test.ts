@@ -7,7 +7,7 @@ import { HostEngine } from "./engine";
 import { HostStore } from "./store";
 import type { HostProvider } from "./providers";
 import { CONTINUE_PROMPT } from "../src/features/sessions/model/inFlight";
-import type { SendTurnInput } from "../src/integrations/harness/core/types";
+import type { ProviderSessionWatcher, SendTurnInput } from "../src/integrations/harness/core/types";
 import {
   hostInterruptedMessage,
   SESSION_WATCH_MAX_MS,
@@ -289,6 +289,31 @@ describe("sessions.watch", () => {
       });
       ended.next.continueCutOff();
       expect(ended.prompts()).toEqual(["Work"]);
+      const mark = await cut((s) => s.turn().onEvent({ type: "message.delta", text: "." }));
+      expect(mark.s.store.session(mark.id).continueOnStart).toBeUndefined();
+    });
+
+    it("does not take the last reply for work of a turn a background job just woke", async () => {
+      for (const worked of [false, true]) {
+        const s = setup();
+        let watcher!: ProviderSessionWatcher;
+        s.provider.watchSession = (_, watch) => { watcher = watch; return () => {}; };
+        const id = s.create();
+        const job = { id: "job", kind: "shell" as const, description: "Build", startedAt: 1 };
+        s.engine.command({ type: "send", commandId: "job-send", sessionId: id, text: "Work" });
+        await vi.waitFor(() => expect(s.turn()).toBeDefined());
+        s.turn().onEvent({ type: "session.providerBound", providerSessionId: "thread" });
+        works(s);
+        watcher.jobs([job]);
+        s.finish();
+        await vi.waitFor(() => expect(s.store.session(id).status).toBe("idle"));
+        const emit = watcher.turnStarted("job");
+        if (worked) emit({ type: "message.delta", text: "The build passed." });
+        const closing = s.engine.close();
+        watcher.turnEnded({ status: "interrupted" });
+        await closing;
+        expect(!!s.store.session(id).continueOnStart).toBe(worked);
+      }
     });
 
     it("hands back to the chat that started it once it has really finished", async () => {
