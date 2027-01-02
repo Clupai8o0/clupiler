@@ -55,6 +55,8 @@ export function rentedRun(id: string) {
   return undefined;
 }
 
+/** As PAST_RUNS in Rust. */
+const PAST_RUNS = 20;
 const LEGACY_MODEL = "monocode.runpod.legacyModel:";
 
 type ModelRun = {
@@ -78,7 +80,8 @@ export function rememberLegacyProvider(id: string, run: ModelRun, past: ModelRun
   // newest first. A failed start with no ready model never served a chat.
   const history = [run, ...past];
   const last = history.findIndex((item) => item.legacyModelKey || item.id === oldMark);
-  if (last < 0) {
+  // A full list has dropped older runs, which could be the ones the chat used.
+  if (last < 0 || past.length >= PAST_RUNS) {
     return;
   }
   const possible = new Set(history.slice(last)

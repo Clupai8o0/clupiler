@@ -64,7 +64,7 @@ export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
 function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
   return {
     id: info.id,
-    name: "Runpod",
+    name: info.name,
     url: info.url,
     models: [info.model],
     limits: {
@@ -79,7 +79,7 @@ function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
 
 /** What this app adds always looks like this, also when its saved mark was lost. */
 function isOurs(endpoint: OwnEndpoint): boolean {
-  return endpoint.name === "Runpod" && endpoint.url.startsWith("http://127.0.0.1:");
+  return /^Runpod( \([^)]+\))?$/.test(endpoint.name) && endpoint.url.startsWith("http://127.0.0.1:");
 }
 
 /** `later`: another window does it. Ask again soon, in case that window closes first. */

@@ -21,7 +21,8 @@ export function RunpodChip({ variant = "footer", onOpen }: {
   if (runs.length > 1) {
     const rate = runs.reduce((sum, item) => sum + runRate(item), 0);
     const next = runs.reduce((a, b) => turnOffAt(a) <= turnOffAt(b) ? a : b);
-    label = `${runs.length} GPUs on`;
+    const waiting = runs.filter(({ phase }) => phase === "noStock" || phase === "queued").length;
+    label = waiting ? `${runs.length} models, ${waiting} waiting` : `${runs.length} models on`;
     detail = `${money(rate)}/h · next off in ${timeLeft(next, now)}${next.offWhy === "quiet" ? " if unused" : ""}`;
     title = `Runpod · ${label} · ${detail}`;
   } else if (isOn(run)) {

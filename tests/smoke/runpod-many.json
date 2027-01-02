@@ -195,7 +195,7 @@
     {
       "do": "waitFor",
       "in": "[data-runpod-chip]",
-      "text": "2 GPUs on",
+      "text": "2 models on",
       "timeout": 10000
     },
     {
@@ -415,6 +415,11 @@
       "selector": "button[aria-label=\"Runpod\"]"
     },
     {
+      "do": "waitFor",
+      "selector": "[data-runpod-run]:has([data-runpod-comfy]) [data-runpod-stop]",
+      "timeout": 10000
+    },
+    {
       "do": "click",
       "selector": "[data-runpod-run]:has([data-runpod-comfy]) [data-runpod-stop]"
     },
@@ -493,6 +498,11 @@
     {
       "do": "click",
       "selector": "button[aria-label=\"Runpod\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-runpod-run] [data-runpod-stop]",
+      "timeout": 10000
     },
     {
       "do": "click",

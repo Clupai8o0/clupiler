@@ -1226,7 +1226,7 @@ it("shows the two newest runs in the starting chat with a shortcut to the rest",
 it.each([false, true])("sums the hourly rate, watches the selected tab and confirms Stop all once (pill %s)", async (pill) => {
   render({ runs: [run, second] }, <>{!pill && <RunpodChip onOpen={vi.fn()} />}{host(pill)}</>);
   const chip = container.querySelector<HTMLButtonElement>("[data-runpod-chip]")!;
-  expect(chip.textContent).toContain("2 GPUs on");
+  expect(chip.textContent).toContain("2 models on");
   expect(chip.textContent).toContain("$4.40");
   expect(chip.textContent).toContain("5 min");
   await act(async () => chip.click());

@@ -1936,6 +1936,7 @@ fn chat_ready(run: &Run) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Endpoint {
     id: String,
+    name: String,
     run_id: String,
     url: String,
     key: String,
@@ -1970,6 +1971,19 @@ fn provider_id(model: &str) -> String {
         .collect();
     let hash = Sha256::digest(model.as_bytes());
     format!("clupiler-runpod-{name}-{:02x}{:02x}", hash[0], hash[1])
+}
+
+/// OpenCode lists a model by the last part of its name only, so the owner goes
+/// here when two models that are on share it.
+fn provider_name(run: &Run, runs: &[Run]) -> String {
+    let short = |run: &Run| pod::served_name(&run.quote.setup).to_ascii_lowercase();
+    let twin = runs
+        .iter()
+        .any(|other| other.id != run.id && short(other) == short(run));
+    match run.quote.setup.model.split_once('/') {
+        Some((owner, _)) if twin => format!("Runpod ({owner})"),
+        _ => "Runpod".into(),
+    }
 }
 
 fn endpoint(
@@ -2007,6 +2021,7 @@ fn endpoint(
     }
     Ok(Some(Endpoint {
         id: provider_id(&run.quote.setup.model),
+        name: provider_name(run, &store.runs),
         run_id: id.into(),
         url: local_url(port),
         key,

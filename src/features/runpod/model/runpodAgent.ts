@@ -322,8 +322,9 @@ async function pictureAction(
   const request = action === "runpod.image.result" ? text(fields.job, "job") : pictureRequest(fields);
   const id = fields.run === undefined ? undefined : text(fields.run, "run");
   const { runs, setups } = await deps.state();
-  if (id === undefined && !runs.some((run) => isOn(run) && run.quote.setup.kind === "image" &&
-    !run.stopWanted && run.phase !== "stopping")) {
+  const on = runs.filter((run) => isOn(run) && run.quote.setup.kind === "image" &&
+    !run.stopWanted && run.phase !== "stopping");
+  if (id === undefined && !on.length) {
     const pictures = setups.filter((setup) => setup.kind === "image");
     const saved = pictures.find((setup) => setup.id === "z-image-turbo") ?? pictures[0];
     const setupId = saved?.id;
@@ -332,7 +333,8 @@ async function pictureAction(
       : "There is no saved picture setup. Check runpod.status.";
     return { setupId, next: `No picture GPU is on. ${next}` };
   }
-  const run = selectedRun(runs, id);
+  // A text model beside the only picture GPU leaves no doubt about which one is meant.
+  const run = selectedRun(id === undefined ? on : runs, id);
   if (run.quote.setup.kind !== "image" || run.phase === "stopping" || run.stopWanted) {
     throw new Error("That picture GPU is not on. Check runpod.status.");
   }

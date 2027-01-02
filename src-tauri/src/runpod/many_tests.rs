@@ -337,6 +337,8 @@ fn endpoints_keys_ports_use_and_chat_notifications_belong_to_one_run() {
     assert!(first.mine && second.mine);
     assert!(first.id.starts_with("clupiler-runpod-one-model-"));
     assert_eq!(first.id, provider_id("One/Model"));
+    assert_eq!(first.name, "Runpod (one)");
+    assert_eq!(second.name, "Runpod (two)");
     assert_ne!(provider_id("a-b/c"), provider_id("a/b-c"));
     assert_ne!(first.id, second.id);
     assert_ne!(first.url, second.url);

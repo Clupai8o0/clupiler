@@ -5,7 +5,7 @@ import { removeByHand, removeRunpodModel, syncRunpodModel, type RunpodEndpointIn
 
 const ID = "clupiler-runpod-org-model-1234";
 const info: RunpodEndpointInfo = {
-  id: ID, runId: "run1",
+  id: ID, runId: "run1", name: "Runpod",
   url: "http://127.0.0.1:43117/v1",
   key: "run-key",
   model: "deepseek",
@@ -145,6 +145,16 @@ describe("the rented model in OpenCode", () => {
     expect(f.added()).toBe("adding:run1");
     expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
     expect(f.added()).toBe("run1");
+  });
+
+  it("says whose model it is when two share a name, and still knows it as its own", async () => {
+    const named = { ...wanted, name: "Runpod (alice)" };
+    const f = fixture(null, [], { ...info, name: named.name });
+    await syncRunpodModel("run1", f.deps);
+    expect(f.api.saveEndpoint).toHaveBeenCalledWith(named, "run-key", undefined);
+    const off = fixture("run1", [named], null);
+    await removeRunpodModel(ID, "run1", off.deps);
+    expect(off.api.removeEndpoint).toHaveBeenCalledWith(ID);
   });
 
   it("gets the new key on a new run, though the address is the same", async () => {

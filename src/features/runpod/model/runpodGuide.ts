@@ -12,7 +12,7 @@ Use the budget the user set. Only they can change it or delete storage.
 6. Once started or waiting, stop. Don't poll. Clupiler writes here when the GPU is ready or fails.
 
 ## Several runs at once
-Each item in runs has an id, model, kind and phase. startedByThisChat tells you which ones you started. Give the id as run whenever several runs are on, including for picture results. You can leave it out only with one run on.
+Each item in runs has an id, model, kind and phase. startedByThisChat tells you which ones you started. Give the id as run whenever several runs are on. Pictures need it only when more than one picture GPU is on.
 Up to four runs can be on, including queued runs. Each model can be on once. Starts and higher limits must fit in together.leftUsd. Only the user can change that limit. Lowering it leaves running GPUs on.
 
 For example, keep one text model and one picture model on together. Pick the text model under OpenCode. From that chat, use \`monocode app runpod.image --json '{"run":"picture-run-id","prompt":"A wren"}'\` with the picture run's id. If you started the picture run, stop it when finished and keep writing with the text model.

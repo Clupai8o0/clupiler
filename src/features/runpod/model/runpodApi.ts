@@ -276,6 +276,8 @@ export const runpodWatch = (on: boolean, runId?: string) => invoke<void>("runpod
 
 export type RunpodEndpointInfo = {
   id: string;
+  /** "Runpod", with the model's owner when two models that are on share a name. */
+  name: string;
   runId: string;
   url: string;
   key: string;

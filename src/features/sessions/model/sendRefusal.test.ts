@@ -81,6 +81,10 @@ describe("sendRefusal", () => {
       expect(refusal(gone().model)).toMatchObject({ type: "session.error" });
       rememberLegacyProvider(writer, different, [old]);
       expect(refusal(gone().model)).toMatchObject({ type: "session.error" });
+      // Twenty past runs: the one this chat used may have been dropped.
+      const failed = { ...old, readyAt: null, legacyModelKey: false };
+      rememberLegacyProvider(provider, run, [...Array(19).fill(failed), old]);
+      expect(refusal(gone().model)).toMatchObject({ type: "session.error" });
       rememberLegacyProvider(provider, run, [old]);
       setHarnessModels("opencode", [qwen, other]);
       expect(resolveModel("opencode", gone().model).id).toBe(qwen.id);

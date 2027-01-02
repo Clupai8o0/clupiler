@@ -681,8 +681,8 @@ describe("Runpod pictures", () => {
         { id: run.id, kind: "image", model: setup.model, startedByThisChat: true },
       ],
     });
-    for (const action of ["runpod.stop", "runpod.bill", "runpod.extend", "runpod.image"]) {
-      const fields = action === "runpod.extend" ? { addMinutes: 60 } : action === "runpod.image" ? { prompt } : {};
+    for (const action of ["runpod.stop", "runpod.bill", "runpod.extend"]) {
+      const fields = action === "runpod.extend" ? { addMinutes: 60 } : {};
       await expect(call(d, fields, action)).rejects.toThrow(/run.*id/i);
     }
     expect(d.stop).not.toHaveBeenCalled();
@@ -691,9 +691,13 @@ describe("Runpod pictures", () => {
     const queued = { job: "pair", state: "queued" as const, ahead: 1, files: [], why: null };
     vi.mocked(d.picture).mockResolvedValue(queued);
     vi.mocked(d.pictureResult).mockResolvedValue(queued);
-    await call(d, { prompt, run: run.id });
+    await call(d, { prompt });
+    expect(vi.mocked(d.picture).mock.lastCall?.[0]).toBe(run.id);
     await call(d, { job: "pair", run: run.id }, "runpod.image.result");
     expect(d.pictureResult).toHaveBeenCalledWith(run.id, "pair");
+    const two = deps({ state: async () => ({ ...state, runs: [...runs, { ...run, id: "other" }] }) });
+    await expect(call(two, { prompt })).rejects.toThrow(/run.*id/i);
+    expect(two.picture).not.toHaveBeenCalled();
     await call(d, { run: run.id, addMinutes: 15 }, "runpod.extend");
     expect(d.agentExtend).toHaveBeenCalledWith(run.id, 15, undefined, "chat");
     await call(d, { run: run.id }, "runpod.stop");
