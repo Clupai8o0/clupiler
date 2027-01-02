@@ -2,7 +2,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { report } from "../../../platform/errors/report";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { gate } from "./childStarts";
-import { StartCancelled, StartRefused } from "./startGate";
+import { StartCancelled } from "./startGate";
 import type { AddedHarness } from "../../../features/sessions/model/session";
 import {
   runtimeProviderBinaryPath,
@@ -477,7 +477,7 @@ async function startChild(
       ownedChildren.delete(sessionId);
       pendingExit.delete(sessionId);
     }
-    if (error instanceof StartCancelled || error instanceof StartRefused) {
+    if (error instanceof StartCancelled) {
       if (listener && lineHandlers.get(sessionId) === listener) {
         detachChildListeners(sessionId);
       }

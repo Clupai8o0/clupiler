@@ -195,7 +195,13 @@ impl CheckpointStore {
             }
         }
         let dir = self.session_dir(session_id);
-        let mut review = read_review(&dir)?
+        let saved = read_review(&dir)?;
+        if finished.is_some() && saved.is_none() {
+            // The chat was deleted while its interrupted turn's end snapshot
+            // ran. A new turn here would bring its folder back.
+            return Ok(None);
+        }
+        let mut review = saved
             .filter(|saved| saved.cwd == path_to_js(&root))
             .unwrap_or(TurnReview {
                 cwd: path_to_js(&root),

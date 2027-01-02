@@ -4,6 +4,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as tauri from "@tauri-apps/api/core";
 import { gate } from "./childStarts";
+import { StartCancelled } from "./startGate";
 import {
   applyHarnessSettings, registerHarness, resetHarnessIdlePark, sendHarnessTurn,
   type HarnessAdapter,
@@ -87,6 +88,39 @@ it("fails the waiting start of a chat whose process key carries a suffix", async
 
   await failed;
   expect(started).not.toHaveBeenCalled();
+});
+
+// Every agent already ends a stopped start cleanly: no second try without the saved
+// conversation, no "did not start" wording. A refusal reaches them as that same stop.
+it("reaches the agent as a stopped start, and still tells the person why", async () => {
+  fillPlaces();
+  const results: unknown[] = [];
+  let seen: unknown;
+  registerHarness({
+    id: chat.harness, live: true,
+    async sendTurn(input) {
+      try {
+        await gate.run(input.sessionId, async () => 1);
+      } catch (error) {
+        seen = error;
+        input.onTurnResult?.({ status: "interrupted" });
+      }
+    },
+    async applySettings() { return { status: "applied" }; },
+    async stopSession() {}, async steerTurn() {}, async cancelTurn() {},
+    async forgetSession() {}, bindSession() {}, respondApproval() {},
+  });
+  const turn = sendHarnessTurn({ ...chat, onTurnResult: (result) => results.push(result) });
+  const failed = expect(turn).rejects.toThrow("Access changed. Send the message again.");
+  await vi.waitFor(() => expect(gate.waiting()).toContain("chat"));
+
+  await applyHarnessSettings({ ...chat, runtimeMode: "supervised" });
+
+  await failed;
+  expect(seen).toBeInstanceOf(StartCancelled);
+  expect(results).toEqual([
+    { status: "failed", error: "Access changed. Send the message again." },
+  ]);
 });
 
 it("keeps a waiting start when access is unchanged or widened", async () => {

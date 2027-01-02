@@ -9,7 +9,7 @@ import type {
 import { RUNTIME_MODES } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasHeadlessChildBackend, pidForSession, stopAndWaitForSessionExit, transferProviderSession } from "./child";
-import { refuseWaitingStarts, setStartFirst } from "./childStarts";
+import { cancelWaitingStarts, setStartFirst } from "./childStarts";
 import { abortTextPromptRace, btwTextCancelled } from "./abortTextPrompt";
 import { isAsleep, markAsleep, markAwake } from "./asleep";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
@@ -195,7 +195,7 @@ type TurnStart = Pick<HarnessSessionInput, "sessionId" | "cwd" | "runtimeMode"> 
   harness: HarnessId;
   onHeldBack?: () => void;
 };
-type SessionTurn = TurnStart & { stopped: boolean; handedOver?: boolean };
+type SessionTurn = TurnStart & { stopped: boolean; handedOver?: boolean; refused?: boolean };
 const sessionTurns = new Map<string, SessionTurn>();
 const queuedTurns = new Set<SessionTurn>();
 
@@ -451,16 +451,29 @@ export function sendHarnessTurn(
       }
       turn.handedOver = true;
       wakeSession(input.sessionId);
-      await adapter.sendTurn({
-        ...input,
-        appAccess,
-        runtimeMode: turn.runtimeMode,
-        onAccepted: () => {
-          turn.onHeldBack = undefined;
-          input.onEvent({ type: "turn.ready" });
-          input.onAccepted?.();
-        },
-      });
+      try {
+        await adapter.sendTurn({
+          ...input,
+          appAccess,
+          runtimeMode: turn.runtimeMode,
+          onAccepted: () => {
+            turn.onHeldBack = undefined;
+            input.onEvent({ type: "turn.ready" });
+            input.onAccepted?.();
+          },
+          // The agent ends a start taken out of the line as a stop. The person did not stop it.
+          onTurnResult: (result) => input.onTurnResult?.(
+            turn.refused ? { status: "failed", error: ACCESS_CHANGED } : result,
+          ),
+        });
+      } catch (error) {
+        if (!turn.refused) {
+          throw error;
+        }
+      }
+      if (turn.refused) {
+        throw new Error(ACCESS_CHANGED);
+      }
     } finally {
       activeTurnSessions.delete(input.sessionId);
       if (controlled)
@@ -612,7 +625,7 @@ export async function applyHarnessSettings(input: HarnessSessionInput & { harnes
   const current = sessionTurns.get(input.sessionId);
   if (current?.handedOver && current.harness === input.harness &&
     limitAccess(current.runtimeMode, input.runtimeMode) !== current.runtimeMode) {
-    refuseWaitingStarts(input.sessionId, ACCESS_CHANGED);
+    current.refused = cancelWaitingStarts(input.sessionId) || current.refused;
   }
   if (adapter.applySettings) {
     const apply = () => {

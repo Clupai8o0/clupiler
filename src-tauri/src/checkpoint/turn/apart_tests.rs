@@ -164,6 +164,33 @@ fn a_chat_forgotten_during_its_end_snapshot_is_not_brought_back() {
 }
 
 #[test]
+fn a_chat_forgotten_while_it_continues_is_not_brought_back() {
+    let f = Fixture::new();
+    // A reload cut turn one short, so Continue takes its end snapshot first.
+    f.store.begin_turn("a", f.cwd(), "one").unwrap();
+    let (entered, release) = hold(&f, "a", "after");
+    let slow = begin(&f, "a", "two");
+    entered
+        .recv_timeout(WAIT)
+        .expect("the interrupted turn's end snapshot never started");
+
+    f.store.exclusive(|store| store.forget("a")).unwrap();
+
+    release.send(()).unwrap();
+    let _ = slow.recv_timeout(WAIT).unwrap();
+    assert!(
+        !f.store.session_dir("a").exists(),
+        "a deleted chat got a new running turn, which would mark other chats as sharing its folder",
+    );
+    for (turn, side) in [("one", "after"), ("two", "before")] {
+        assert!(
+            run_git(&f.repo, &["rev-parse", "--verify", "--quiet", &turn_ref("a", turn, side)]).is_err(),
+            "a snapshot nothing points to was left in the repository",
+        );
+    }
+}
+
+#[test]
 fn a_rewind_waits_for_a_running_snapshot() {
     let f = Fixture::new();
     f.store.begin_turn("a", f.cwd(), "one").unwrap();
