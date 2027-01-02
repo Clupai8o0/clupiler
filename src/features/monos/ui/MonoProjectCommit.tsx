@@ -143,7 +143,7 @@ export function MonoProjectCommit({
   index: GitDiffIndex | null;
   reloadIndex: () => void;
   textHarness?: HarnessId;
-  /** The open chat\'s model, for agents with no small model of their own. */
+  /** The open chat's model, for agents with no small model of their own. */
   textModel?: string;
   /** The file, opened with its changes over the list. */
   onOpenFile: (path: string) => void;

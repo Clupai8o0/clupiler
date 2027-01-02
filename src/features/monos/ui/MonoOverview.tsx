@@ -88,7 +88,7 @@ export type MonoOverviewChanges = {
   totals: SessionChangeTotals | null;
   request: MonoChangesRequest;
   textHarness?: HarnessId;
-  /** The open chat\'s model, for agents with no small model of their own. */
+  /** The open chat's model, for agents with no small model of their own. */
   textModel?: string;
   /** The projects the Mono works on. */
   projects: readonly string[];

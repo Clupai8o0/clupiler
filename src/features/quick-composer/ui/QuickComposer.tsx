@@ -37,6 +37,7 @@ import {
   mergeModelSettings,
   loadLastModelSettings,
   saveLastModelSettings,
+  chosenModelId,
   saveLastUsedModel,
   saveRecentModelChoice,
 } from "../../sessions/model/models";
@@ -407,7 +408,11 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       rememberQuickProject(cwd);
       saveLastModelSettings(settings);
       saveRecentModelChoice(picked.harness, picked.model);
-      saveLastUsedModel(picked.harness, picked.model);
+      saveLastUsedModel(
+        picked.harness,
+        picked.model,
+        !pickedModel.current && picked.model !== chosenModelId(picked.harness, cwd),
+      );
       setPrompt("");
       setPicker(null);
       setSlash(null);

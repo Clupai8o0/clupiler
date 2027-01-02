@@ -19,6 +19,7 @@ import {
   subscribeGitChanged,
   type GitDiffIndex,
 } from "../../../platform/tauri/fs";
+import { projectTextModel } from "../../../integrations/harness";
 import { prettyCwd, projectKey, projectName } from "../../../shared/lib/paths";
 import {
   sessionCheckpointStatus,
@@ -71,7 +72,7 @@ export function MonoChangesView({
   cwd: string;
   request: MonoChangesRequest;
   textHarness?: HarnessId;
-  /** The open chat\'s model, for agents with no small model of their own. */
+  /** The open chat's model, for agents with no small model of their own. */
   textModel?: string;
   /** The Mono, named in the empty state. */
   agentName: string;
@@ -160,7 +161,7 @@ export function MonoChangesView({
                 files={entry.files}
                 onIndex={updateIndex}
                 textHarness={textHarness}
-                textModel={textModel}
+                textModel={textModel ?? projectTextModel(textHarness, entry.main)}
                 onOpenFile={(path) => setDiff({ root: entry.root, path })}
               />
             </div>

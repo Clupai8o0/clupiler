@@ -43,9 +43,12 @@ export function chatTextModel(
   if (session?.harness === "opencode" && session.blocks.some((block) => block.turnModel?.id === session.model)) {
     return session.model;
   }
-  return project && pickTextHarness(session?.harness, project) === "opencode"
-    ? chosenModelId("opencode", project)
-    : undefined;
+  return project ? projectTextModel(session?.harness, project) : undefined;
+}
+
+/** The model picked for text in `project`, whose agent there is `preferred`. */
+export function projectTextModel(preferred: HarnessId | undefined, project: string): string | undefined {
+  return pickTextHarness(preferred, project) === "opencode" ? chosenModelId("opencode", project) : undefined;
 }
 
 export function warmupText(cwd: string, preferred?: HarnessId): Promise<void> {

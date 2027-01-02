@@ -486,7 +486,7 @@ import {
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
-  pickTextHarness, chatTextModel,
+  pickTextHarness, chatTextModel, projectTextModel,
   type HarnessEvent,
 } from "../integrations/harness";
 import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
@@ -623,7 +623,7 @@ import {
   defaultSessionChoice,
   resolveModel,
   saveLastModelSettings,
-  saveLastUsedModel,
+  saveLastUsedModel, chosenModelId,
   saveRecentModelChoice,
 } from "../features/sessions/model/models";
 
@@ -8450,7 +8450,7 @@ function Workspace({
   );
 
   const onModelChange = useCallback(
-    (sessionId: string, harness: HarnessId, model: string) => {
+    (sessionId: string, harness: HarnessId, model: string, auto = false) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
       if (isPreparingHandoff(current)) return;
@@ -8462,7 +8462,7 @@ function Workspace({
       }
       const resolved = resolveModel(harness, model);
       saveRecentModelChoice(resolved.harness, resolved.id);
-      saveLastUsedModel(resolved.harness, resolved.id);
+      saveLastUsedModel(resolved.harness, resolved.id, auto);
       if (current.modelSettings) {
         saveLastModelSettings(current.modelSettings, "fill");
       }
@@ -9589,7 +9589,7 @@ options?.monoBubble;
             pickTextHarness(current.harness, current.cwd),
             workCwd,
             harnessText || attachments.map((file) => file.name).join(", "),
-            current.model,
+            current.harness === "opencode" ? current.model : projectTextModel(current.harness, current.cwd),
           )
             .then(async (fragment) => {
               const branch = fragment ? namedWorktreeBranch(fragment) : null;
@@ -17345,7 +17345,7 @@ options?.monoBubble;
                 accountId={active?.providerAccountId}
                 onPickProject={pickProject}
                 onRuntimeModeChange={mode => active && onRuntimeModeChange(active.id, mode)}
-                onChoose={(id, model) => active && onModelChange(active.id, id, model)}
+                onChoose={(id, model) => active && onModelChange(active.id, id, model, model !== chosenModelId(id, active.cwd))}
                 onFocusComposer={() => {
                   setProjectTerminalFocused(false);
                   setComposerFocused(true);

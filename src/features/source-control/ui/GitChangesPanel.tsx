@@ -112,7 +112,7 @@ type Props = {
   showGraph?: boolean;
   compactHeader?: boolean;
   textHarness?: HarnessId;
-  /** The open chat\'s model, for agents with no small model of their own. */
+  /** The open chat's model, for agents with no small model of their own. */
   textModel?: string;
   selectedPath?: string;
   selectedKind?: GitFileDiffKind;
@@ -362,7 +362,7 @@ function ChangedFiles({
 }: {
   cwd: string;
   textHarness?: HarnessId;
-  /** The open chat\'s model, for agents with no small model of their own. */
+  /** The open chat's model, for agents with no small model of their own. */
   textModel?: string;
   index: GitDiffIndex | null;
   files: GitChangedFile[];

@@ -383,7 +383,7 @@ type Props = {
   selectedDiffKind?: GitFileDiffKind;
   selectedCommitSha?: string;
   textHarness?: HarnessId;
-  /** The open chat\'s model, for agents with no small model of their own. */
+  /** The open chat's model, for agents with no small model of their own. */
   textModel?: string;
   recents?: RecentProject[];
   busyProjectPaths?: Iterable<string>;

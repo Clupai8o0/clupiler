@@ -285,6 +285,8 @@ export type NewChatModelMode = "last-used" | "default";
 export type LastModelChoice = {
   harness: HarnessId;
   model: string;
+  /** The app filled this one in; the user never picked it. */
+  auto?: boolean;
 };
 
 const EMPTY_MODELS: AgentModel[] = [];
@@ -988,7 +990,7 @@ export function chosenModelId(harness: HarnessId, cwd?: string): string | undefi
   const picks = [
     project.models?.[harness],
     project.defaultHarness === harness ? project.defaultModel : undefined,
-    lastUsed?.harness === harness ? lastUsed.model : undefined,
+    lastUsed?.harness === harness && !lastUsed.auto ? lastUsed.model : undefined,
     loadDefaultModels()[harness],
     last?.harness === harness ? last.model : undefined,
   ].filter((model): model is string => Boolean(model?.trim()));
@@ -1091,9 +1093,9 @@ function loadStoredModelChoice(key: string): LastModelChoice | null {
   }
 }
 
-function saveStoredModelChoice(key: string, harness: HarnessId, model: string) {
+function saveStoredModelChoice(key: string, harness: HarnessId, model: string, auto = false) {
   try {
-    localStorage.setItem(key, JSON.stringify({ harness, model }));
+    localStorage.setItem(key, JSON.stringify({ harness, model, ...(auto ? { auto } : {}) }));
   } catch {
     // private mode / quota
   }
@@ -1113,8 +1115,9 @@ export function loadLastUsedModel(): LastModelChoice | null {
   return choice?.model.trim() ? choice : null;
 }
 
-export function saveLastUsedModel(harness: HarnessId, model: string) {
-  saveStoredModelChoice(LAST_USED_MODEL_KEY, harness, model);
+/** `auto` when the app filled the model in: new chats follow it, private text doesn't. */
+export function saveLastUsedModel(harness: HarnessId, model: string, auto = false) {
+  saveStoredModelChoice(LAST_USED_MODEL_KEY, harness, model, auto);
 }
 
 export function loadRecentModelChoices(): LastModelChoice[] {

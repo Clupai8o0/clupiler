@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   chosenModelId,
+  loadLastUsedModel,
   resetHarnessModelOverlays,
   saveDefaultModel,
   saveLastUsedModel,
@@ -70,4 +71,12 @@ it("hands over a chat's model only when a message was sent with it", () => {
   setProjectDefaultModel("/repo", "opencode", "opencode:mine/project");
   expect(chatTextModel(chat("opencode:paid/first"), "/repo")).toBe("opencode:mine/project");
   expect(chatTextModel(chat(mine, mine), "/repo")).toBe(mine);
+});
+
+it("doesn't count a model the app filled in as picked, until the user picks it", () => {
+  saveLastUsedModel("opencode", "opencode:paid/first", true);
+  expect(loadLastUsedModel()).toMatchObject({ harness: "opencode", model: "opencode:paid/first" });
+  expect(chosenModelId("opencode", "/repo")).toBeUndefined();
+  saveLastUsedModel("opencode", "opencode:paid/first");
+  expect(chosenModelId("opencode", "/repo")).toBe("opencode:paid/first");
 });

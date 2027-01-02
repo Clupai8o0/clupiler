@@ -144,6 +144,7 @@ export {
   generatePrContent,
   pickTextHarness,
   chatTextModel,
+  projectTextModel,
   warmupText,
 } from "./core/textHarness";
 export { warmupCursorText } from "./providers/cursor/cursorText";
