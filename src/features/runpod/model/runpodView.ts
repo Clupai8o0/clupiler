@@ -144,8 +144,9 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
   const on = isOn(run);
   const offset = snapshotOffset(snapshot);
   const now = Date.now() / 1000 - offset;
-  const expiresAt = snapshot?.quote?.expiresAt;
-  const expiry = !on && expiresAt !== undefined && now < expiresAt ? expiresAt + offset : null;
+  // The footer can keep showing a price until the last card expires.
+  const expiresAt = snapshot?.quotes.reduce((last, card) => Math.max(last, card.expiresAt), 0) ?? 0;
+  const expiry = !on && now < expiresAt ? expiresAt + offset : null;
   useEffect(() => {
     if (active && on) {
       return powerTimer(tick, interval, "clock");
@@ -162,6 +163,30 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
     previous.current = on ? { id: run.id, spentUsd: spent } : undefined;
   }, [on, run, spent]);
   return { now, offset, spent };
+}
+
+/** Mount keyed by card id. A new offer (including a replacement in the same
+ * spot) must not take a click aimed at the previous contents. */
+export function useCardGuard(expiresAt: number, snapshot: RunpodSnapshot, active = true) {
+  const [armed, setArmed] = useState(false);
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  const deadline = (expiresAt + snapshotOffset(snapshot)) * 1000;
+  const expired = () => Date.now() >= deadline;
+  useEffect(() => {
+    if (!active) {
+      setArmed(false);
+      return;
+    }
+    const timer = setTimeout(() => setArmed(true), 500);
+    return () => clearTimeout(timer);
+  }, [active]);
+  useEffect(() => {
+    if (active && deadline > Date.now()) {
+      const timer = setTimeout(tick, Math.ceil(deadline - Date.now()));
+      return () => clearTimeout(timer);
+    }
+  }, [active, deadline]);
+  return { armed: active && armed, expired };
 }
 
 export function useRunpodAction() {

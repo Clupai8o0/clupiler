@@ -24,6 +24,7 @@ import { newEditorWorkspaceTab, newFileTab, newTab, newTerminalFile, newTerminal
   openEditorTab, openTerminalTab } from "../features/workspace/model/layout";
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
 import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt } from "../features/runpod/model/setupChat";
+import type { RunpodRun } from "../features/runpod/model/runpodApi";
 import { getHarness } from "../integrations/harness/core/registry";
 import { createMono, monoLook, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
 import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
@@ -1398,6 +1399,53 @@ it("passes the resolved private-project flag to Runpod", async () => {
   } finally {
     policy.mockRestore();
     client.mockRestore();
+  }
+}, 30_000);
+
+it("queues one Runpod notice behind a busy chat, leaving closed tabs and the current draft alone", async () => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  const closed = newSession("claude", "/repo");
+  const runtimes = await import("../features/sessions/runtime/appRuntimes");
+  const { tellRunpodChats } = await import("../features/runpod/model/runpodNotices");
+  const checkpoint = vi.spyOn(await import("../features/sessions/model/checkpoint"), "beginSessionTurn")
+    .mockResolvedValue(undefined);
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockReturnValue(new Promise(() => {}));
+  const claimed: string[] = [];
+  const run = { id: "r1", chat: chat.id, phase: "ready", told: false, quote: { setup: { model: "owner/Writer" } } } as RunpodRun;
+  try {
+    await withWorkspace([chat, closed], async () => {
+      await act(async () => { void pane.mock.lastCall![0].onSubmit(chat.id, "first", []); });
+      await vi.waitFor(() => expect(runtimes.runtimeFor(chat.id)?.snapshot().turn?.request.text).toBe("first"));
+      setComposerDraft(chat.id, "Keep typing");
+      const state = { run, past: [{ ...run, id: "r2", phase: "failed" as const, chat: closed.id }] };
+      await act(async () => {
+        tellRunpodChats(state);
+        tellRunpodChats(state);
+      });
+      expect(claimed).toEqual(["r1"]);
+      const runtime = runtimes.runtimeFor(chat.id)!.snapshot();
+      expect(runtime.turn?.request.text).toBe("first");
+      expect(runtime.pendingSteers).toHaveLength(0);
+      expect(runtime.queue).toEqual([expect.objectContaining({
+        id: "runpod-r1", text: expect.stringContaining("The GPU you asked for is ready: Writer"),
+      })]);
+      expect(getComposerDraft(chat.id)).toBe("Keep typing");
+    }, [], (cmd, args) => {
+      if (cmd === "runpod_told") {
+        claimed.push((args as { runId: string }).runId);
+        return true;
+      }
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
+      return new Promise(() => {});
+    }, { tabs: [newTab(chat.id)] });
+  } finally {
+    tellRunpodChats({ run: null, past: [] });
+    checkpoint.mockRestore();
+    harness.mockRestore();
+    clearComposerDraft(chat.id);
+    void runtimes.disposeRuntime(chat.id, true);
   }
 }, 30_000);
 

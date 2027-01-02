@@ -1,6 +1,7 @@
 //! What survives a crash: `runpod/runpod.json`, and the secrets in the Keychain.
 use super::link::private_dir;
-use super::types::{Quote, Run, Setup};
+use super::rules;
+use super::types::{Ask, Budget, BudgetView, Quote, Run, Setup};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,7 +53,11 @@ pub struct Store {
     pub setups: Vec<Setup>,
     /// Written once: a removed first setup stays removed.
     pub seeded: bool,
-    pub quote: Option<Quote>,
+    pub quotes: Vec<Quote>,
+    pub asks: Vec<Ask>,
+    pub budget: Option<Budget>,
+    /// A raise or a budget change can give a run this budget's id without starting it.
+    pub started_by_budget: Option<String>,
     pub run: Option<Run>,
     pub past: Vec<Run>,
     pub volumes: Vec<OwnVolume>,
@@ -62,6 +67,95 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn prune(&mut self, now: i64) {
+        self.quotes.retain(|q| q.expires_at > now);
+        self.quotes.sort_by_key(|q| q.made_at);
+        self.quotes.drain(..self.quotes.len().saturating_sub(8));
+        self.asks.retain(|ask| {
+            ask.expires_at > now
+                && self
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.id == ask.run_id && !run.phase.over())
+        });
+    }
+
+    pub fn put_quote(&mut self, quote: Quote) {
+        self.quotes.retain(|q| q.chat != quote.chat);
+        self.quotes.push(quote);
+    }
+
+    pub fn remove_volume(&mut self, id: &str) {
+        self.volumes
+            .retain(|v| v.account != self.account || v.id.as_deref() != Some(id));
+        self.quotes.retain(|q| q.volume_id.as_deref() != Some(id));
+    }
+
+    pub fn change_account(&mut self, account: Option<String>) {
+        self.has_key = account.is_some();
+        if account.as_ref() != Some(&self.account) {
+            self.quotes.clear();
+            self.asks.clear();
+            self.clear_budget();
+        }
+        if let Some(account) = account {
+            if self.account != account {
+                self.self_stop_proven = false;
+                self.account = account;
+            }
+        }
+    }
+
+    pub fn clear_budget(&mut self) {
+        self.budget = None;
+        self.started_by_budget = None;
+    }
+
+    pub fn set_budget(&mut self, amount_usd: f64, now: i64) -> Result<(), String> {
+        if !self.has_key || self.account.trim().is_empty() {
+            return Err(super::NO_KEY.into());
+        }
+        rules::check_budget(amount_usd)?;
+        let budget = Budget {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            account: self.account.clone(),
+            amount_usd,
+            set_at: now,
+            settled_usd: 0.0,
+        };
+        if let Some(run) = self.run.as_mut().filter(|run| !run.phase.over()) {
+            rules::check_run_amounts(run)?;
+            if run.agent_usd > 0.0 {
+                run.budget_id = Some(budget.id.clone());
+            }
+        }
+        self.started_by_budget = None;
+        self.budget = Some(budget);
+        Ok(())
+    }
+
+    pub fn budget_view(&self) -> Result<Option<BudgetView>, String> {
+        self.budget
+            .as_ref()
+            .filter(|b| {
+                self.has_key && !self.account.trim().is_empty() && b.account == self.account
+            })
+            .map(|b| rules::budget_view(b, self.run.iter().chain(&self.past)))
+            .transpose()
+    }
+
+    pub fn archive(&mut self, run: Run) -> Result<(), String> {
+        self.past.insert(0, run);
+        while self.past.len() > PAST_RUNS {
+            let oldest = self.past.last().unwrap();
+            if let Some(budget) = self.budget.as_mut() {
+                budget.settled_usd = rules::settle(budget, oldest)?;
+            }
+            self.past.pop();
+        }
+        Ok(())
+    }
+
     /// Until when Runpod may still show storage for this model that it never answered about.
     pub fn storage_pending(&self, model: &str, wait: i64) -> Option<i64> {
         let open =

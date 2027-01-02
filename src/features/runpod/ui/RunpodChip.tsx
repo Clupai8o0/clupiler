@@ -35,7 +35,7 @@ export function RunpodChip({ variant = "footer", onOpen }: {
     if (phase === "ready") {
       title += ` · ${offText(run, now)}`;
     }
-  } else if (!snapshot?.quote || now >= snapshot.quote.expiresAt) {
+  } else if (!snapshot?.quotes.some((quote) => now < quote.expiresAt)) {
     return null;
   }
 

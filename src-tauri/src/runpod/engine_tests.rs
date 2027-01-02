@@ -1,6 +1,7 @@
 //! Plays Runpod, the pod and the clock. Money rules are checked after every round.
 use super::*;
 use crate::runpod::types::Step as RunStep;
+use crate::runpod::{answer_ask, extend, start_run, told, QUOTE_LIFE};
 use std::collections::HashMap;
 use std::sync::MutexGuard;
 
@@ -419,7 +420,7 @@ fn a_run(needs_download: bool) -> Run {
             id: "q".into(),
             chat: None,
             made_at: T0,
-            expires_at: T0 + 600,
+            expires_at: T0 + QUOTE_LIFE,
             setup,
             gpu_index: 0,
             gpu_name: "GPU".into(),
@@ -454,6 +455,54 @@ fn temporary_run() -> Run {
 }
 
 impl Stage {
+    /// A fresh account with a card in each of two chats, before any paid call.
+    fn cards() -> Self {
+        let stage = Self::new(temporary_run());
+        // Shared writes prune against the host clock. Start the fake clock there too.
+        let now = crate::runpod::unix_now();
+        stage.fake.play().now = now;
+        stage
+            .engine
+            .shared
+            .change(|store| {
+                store.change_account(Some("mine".into()));
+                let mut card = store.run.take().unwrap().quote;
+                card.made_at = now;
+                card.expires_at = now + QUOTE_LIFE;
+                for chat in ["one", "two"] {
+                    card.id = chat.into();
+                    card.chat = Some(chat.into());
+                    store.put_quote(card.clone());
+                }
+                Ok(())
+            })
+            .unwrap();
+        stage
+    }
+
+    fn budget(&self, amount: f64) {
+        self.engine
+            .shared
+            .change(|s| s.set_budget(amount, self.fake.now()))
+            .unwrap();
+    }
+
+    fn start(&self, id: &str, chat: Option<&str>, balance: f64) -> Result<StartAnswer, String> {
+        let store = self.engine.shared.get();
+        let card = store.quotes.iter().find(|q| q.id == id).unwrap();
+        let prices = self.fake.prices(card).unwrap();
+        self.engine
+            .shared
+            .change(|s| start_run(s, card, chat, &prices, balance, self.fake.now()))
+    }
+
+    fn extend(&self, minutes: u32, limit: f64, chat: Option<&str>) -> Result<ExtendAnswer, String> {
+        let id = self.run().id;
+        self.engine
+            .shared
+            .change(|s| extend(s, &id, minutes, limit, chat, self.fake.now()))
+    }
+
     fn new(run: Run) -> Self {
         let dir = std::env::temp_dir().join(format!("runpod-test-{}", uuid::Uuid::new_v4()));
         let shared = Shared::open(dir.join("runpod.json")).unwrap();
@@ -525,6 +574,407 @@ impl Stage {
         stage.until(Phase::Ready);
         stage
     }
+}
+
+#[test]
+fn agents_need_their_own_live_card_and_a_budget_for_this_account() {
+    let stage = Stage::cards();
+    let shared = &stage.engine.shared;
+    let start = || stage.start("one", Some("one"), 50.0);
+    assert!(stage.start("one", Some("two"), 50.0).is_err());
+    assert!(stage.start("one", Some(""), 50.0).is_err());
+    let refusal = start().unwrap();
+    assert!(!refusal.started && refusal.run_id.is_none());
+    assert!(refusal.why.unwrap().contains("No budget"));
+    stage.budget(19.99);
+    let why = start().unwrap().why.unwrap();
+    assert!(why.contains("$20.00") && why.contains("$19.99"));
+    stage.budget(20.0);
+    shared
+        .change(|s| {
+            s.budget.as_mut().unwrap().account = "elsewhere".into();
+            Ok(())
+        })
+        .unwrap();
+    assert!(!start().unwrap().started);
+    stage.budget(20.0);
+    stage.fake.pass(1800);
+    assert!(start().unwrap_err().contains("30 minutes"));
+    assert!(stage.start("one", None, 50.0).is_err());
+    assert!(shared.get().run.is_none());
+    assert!(stage.fake.play().asked.is_empty());
+}
+
+#[test]
+fn a_click_and_an_agent_both_check_the_key_price_balance_and_newest_card() {
+    let stage = Stage::cards();
+    let shared = &stage.engine.shared;
+    stage.budget(20.0);
+    for chat in [None, Some("one")] {
+        assert!(stage
+            .start("one", chat, 3.99)
+            .unwrap_err()
+            .contains("balance"));
+        assert!(stage.start("one", chat, f64::NAN).is_err());
+        stage.fake.play().gpu_price = 4.01;
+        assert!(stage
+            .start("one", chat, 50.0)
+            .unwrap_err()
+            .contains("went up"));
+        stage.fake.play().gpu_price = 4.0;
+        let mut store = shared.get();
+        let quote = store.quotes[0].clone();
+        let prices = stage.fake.prices(&quote).unwrap();
+        store.has_key = false;
+        assert!(start_run(&mut store, &quote, chat, &prices, 50.0, stage.fake.now()).is_err());
+        store.has_key = true;
+        store.quotes[0].id = "new".into();
+        assert!(start_run(&mut store, &quote, chat, &prices, 50.0, stage.fake.now()).is_err());
+    }
+    assert_eq!(shared.get().quotes.len(), 2);
+    let answer = stage.start("one", None, 50.0).unwrap();
+    assert!(answer.started);
+    let run = stage.run();
+    assert_eq!(answer.run_id, Some(run.id));
+    assert_eq!((run.agent_usd, run.budget_id), (0.0, None));
+    assert_eq!(shared.get().quotes.len(), 1);
+    assert_eq!(shared.get().quotes[0].id, "two");
+    for chat in [None, Some("two")] {
+        assert!(stage
+            .start("two", chat, 50.0)
+            .unwrap_err()
+            .contains("already on"));
+    }
+}
+
+#[test]
+fn two_starts_at_the_exact_limit_leave_one_reservation_and_one_card() {
+    let mut stage = Stage::cards();
+    stage.budget(20.0);
+    stage.fake.pass(1799);
+    let shared = &stage.engine.shared;
+    let cards = shared.get().quotes;
+    let start = |card: &Quote| {
+        let prices = stage.fake.prices(card).unwrap();
+        shared.change(|s| {
+            start_run(
+                s,
+                card,
+                card.chat.as_deref(),
+                &prices,
+                4.0,
+                stage.fake.now(),
+            )
+        })
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| start(&cards[0]));
+        let answers = [start(&cards[1]), other.join().unwrap()];
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|a| a.as_ref().is_ok_and(|r| r.started))
+                .count(),
+            1
+        );
+        assert!(answers
+            .iter()
+            .any(|a| a.as_ref().is_err_and(|e| e.contains("already on"))));
+    });
+    stage.relaunch();
+    let store = stage.engine.shared.get();
+    assert_eq!(store.quotes.len(), 1);
+    assert_ne!(store.quotes[0].chat, stage.run().chat);
+    assert_eq!(stage.run().agent_usd, 20.0);
+    assert_eq!(
+        stage.run().budget_id,
+        store.budget.as_ref().map(|b| b.id.clone())
+    );
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 0.0);
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopping);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .used_usd,
+        20.0
+    );
+    stage.until(Phase::Stopped);
+    let view = stage.engine.shared.get().budget_view().unwrap().unwrap();
+    assert!(view.used_usd >= stage.run().spent_usd && view.used_usd < stage.run().spent_usd + 0.01);
+}
+
+#[test]
+fn only_storage_that_is_still_ours_can_be_started_without_a_click() {
+    let stage = Stage::cards();
+    stage.budget(20.0);
+    let shared = &stage.engine.shared;
+    let start = || stage.start("one", Some("one"), 50.0).unwrap();
+    shared
+        .change(|s| {
+            let q = &mut s.quotes[0];
+            q.setup.temporary = false;
+            q.storage_month = 7.0;
+            q.download_hour = 0.1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(start().why.unwrap().contains("$7.00 a month"));
+    shared
+        .change(|s| {
+            s.quotes[0].volume_id = Some("kept".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!start().started);
+    shared
+        .change(|s| {
+            s.volumes.push(OwnVolume {
+                id: Some("kept".into()),
+                name: "name".into(),
+                size_gb: 100,
+                gb_month: 0.07,
+                account: "another".into(),
+                asked_at: T0,
+                made_for: String::new(),
+                data_center: "DC".into(),
+                models: vec![],
+            });
+            Ok(())
+        })
+        .unwrap();
+    assert!(!start().started);
+    shared
+        .change(|s| {
+            s.volumes[0].account = s.account.clone();
+            Ok(())
+        })
+        .unwrap();
+    assert!(start().started);
+}
+
+#[test]
+fn only_the_budget_that_started_a_run_can_grant_time_alone() {
+    let mut stage = Stage::cards();
+    let chat = Some("one");
+    stage.budget(20.10);
+    assert!(stage.start("one", chat, 50.0).unwrap().started);
+    stage.relaunch();
+    let before = stage.run().end_by;
+    assert!(stage.extend(10, 20.0, chat).unwrap().done);
+    let refusal = stage.extend(15, 20.11, chat).unwrap();
+    assert!(!refusal.done && refusal.why.unwrap().contains("$0.10 left"));
+    assert_eq!(stage.run().end_by, before + 600);
+    assert!(stage.extend(15, 20.10, chat).unwrap().done);
+    assert_eq!(stage.run().agent_usd, 20.10);
+    assert_eq!(stage.run().end_by, before + 1500);
+    assert!(stage.engine.shared.get().asks.is_empty());
+    assert!(stage.extend(10, 20.10, chat).unwrap().done);
+    let old = stage.run().budget_id;
+    stage.budget(1.0);
+    assert_ne!(stage.run().budget_id, old);
+    let view = stage.engine.shared.get().budget_view().unwrap().unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (20.10, 0.0));
+    assert!(!stage.extend(10, 20.10, chat).unwrap().done);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            s.clear_budget();
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage.engine.shared.get().budget.is_none());
+    assert!(!stage.extend(10, 20.11, chat).unwrap().done);
+    assert_eq!(stage.run().limit_usd, 20.10);
+    stage.budget(21.0);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .left_usd,
+        0.90
+    );
+    assert!(stage.extend(0, 21.0, chat).unwrap().done);
+}
+
+#[test]
+fn agent_raises_on_a_clicked_run_never_buy_permission_for_time_alone() {
+    let stage = Stage::cards();
+    let chat = Some("two");
+    stage.budget(2.0);
+    stage.start("one", None, 50.0).unwrap();
+    assert!(!stage.extend(1, 20.0, chat).unwrap().done);
+    assert!(stage.extend(10, 21.0, chat).unwrap().done);
+    assert_eq!(stage.run().agent_usd, 1.0);
+    assert!(stage.run().budget_id.is_some());
+    let ask = stage.extend(10, 21.0, chat).unwrap().ask_id.unwrap();
+    stage
+        .engine
+        .shared
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .unwrap();
+    assert_eq!(stage.run().agent_usd, 1.0);
+    let ask = stage.extend(0, 24.0, chat).unwrap().ask_id.unwrap();
+    stage
+        .engine
+        .shared
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .unwrap();
+    assert_eq!(stage.run().agent_usd, 1.0);
+    assert_eq!(stage.run().limit_usd, 24.0);
+    assert!(stage.extend(0, 25.0, chat).unwrap().done);
+    assert_eq!(stage.run().agent_usd, 2.0);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            s.run.as_mut().unwrap().budget_id = Some("different".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!stage.extend(0, 26.0, chat).unwrap().done);
+    assert_eq!(stage.run().limit_usd, 25.0);
+}
+
+#[test]
+fn refused_extensions_are_errors_for_clicks_and_agents_without_asking() {
+    let stage = Stage::cards();
+    stage.start("one", None, 50.0).unwrap();
+    let old = stage.run();
+    assert!(stage.extend(1, 21.0, Some("")).is_err());
+    for chat in [None, Some("one")] {
+        for (minutes, limit) in [(0, 19.99), (1, 500.01), (1, f64::NAN), (1440, 20.0)] {
+            assert!(stage.extend(minutes, limit, chat).is_err());
+        }
+        assert!(stage
+            .engine
+            .shared
+            .change(|s| extend(s, "other", 1, 21.0, chat, T0))
+            .is_err());
+        for phase in [
+            Phase::Stopping,
+            Phase::Stopped,
+            Phase::Failed,
+            Phase::Queued,
+        ] {
+            let mut store = stage.engine.shared.get();
+            store.run.as_mut().unwrap().set_phase(phase, T0);
+            assert!(extend(&mut store, &old.id, 1, 21.0, chat, T0).is_err());
+        }
+    }
+    assert_eq!(stage.run(), old);
+    want_stop(&stage);
+    assert!(stage.extend(1, 21.0, Some("one")).is_err());
+    assert!(stage.engine.shared.get().asks.is_empty());
+}
+
+#[test]
+fn history_eviction_settles_the_oldest_run_in_the_same_save_as_the_start() {
+    let mut stage = Stage::cards();
+    stage.budget(22.0);
+    let shared = &stage.engine.shared;
+    shared
+        .change(|s| {
+            let mut run = temporary_run();
+            run.set_phase(Phase::Stopped, T0);
+            s.run = Some(run.clone());
+            for i in 0..store::PAST_RUNS {
+                run.id = format!("old{i}");
+                s.past.push(run.clone());
+            }
+            let oldest = s.past.last_mut().unwrap();
+            oldest.budget_id = s.budget.as_ref().map(|b| b.id.clone());
+            oldest.agent_usd = 1.0;
+            oldest.spent_usd = 21.001;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!stage.start("one", Some("one"), 50.0).unwrap().started);
+    assert_eq!(shared.get().budget.unwrap().settled_usd, 0.0);
+    shared
+        .change(|s| {
+            s.past.last_mut().unwrap().spent_usd = 21.0;
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage.start("one", Some("one"), 50.0).unwrap().started);
+    stage.relaunch();
+    let store = stage.engine.shared.get();
+    assert_eq!(store.past.len(), store::PAST_RUNS);
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 0.0);
+    assert_eq!(store.budget.unwrap().settled_usd, 2.0);
+}
+
+#[test]
+fn a_sold_out_run_can_only_be_replaced_by_a_click() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.fake.play().sold_out = true;
+    stage.start("one", Some("one"), 50.0).unwrap();
+    stage.until(Phase::NoStock);
+    assert!(stage.start("two", Some("two"), 50.0).is_err());
+    let old = stage.run();
+    stage.start("two", None, 50.0).unwrap();
+    let shared = &stage.engine.shared;
+    assert_eq!(shared.get().past[0].phase, Phase::Stopped);
+    assert!(shared.change(|s| Ok(told(s, &old.id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &old.id))).unwrap());
+    assert_eq!(stage.run().agent_usd, 0.0);
+}
+
+#[test]
+fn no_start_or_approval_counts_if_its_reservation_cannot_be_saved() {
+    let stage = Stage::cards();
+    stage.budget(20.0);
+    let shared = &stage.engine.shared;
+    let before = shared.get();
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    assert!(stage.start("one", Some("one"), 50.0).is_err());
+    assert_eq!(shared.get(), before);
+    std::fs::remove_file(&stage.dir).unwrap();
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let ask = stage.extend(10, 25.0, Some("one")).unwrap().ask_id.unwrap();
+    let before = shared.get();
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    assert!(shared
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .is_err());
+    assert_eq!(shared.get(), before);
+    std::fs::remove_file(&stage.dir).unwrap();
+}
+
+#[test]
+fn tell_the_chat_about_a_failed_start_but_not_a_normal_stop_after_ready() {
+    let mut stage = Stage::cards();
+    stage.budget(20.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    stage.fake.play().refuse = true;
+    stage.until(Phase::Failed);
+    let shared = &stage.engine.shared;
+    let id = stage.run().id;
+    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
+    stage.start("two", Some("two"), 50.0).unwrap();
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let id = stage.run().id;
+    assert!(!stage.engine.shared.change(|s| Ok(told(s, &id))).unwrap());
 }
 
 #[test]
@@ -1206,6 +1656,79 @@ fn want_stop(stage: &Stage) {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
+    let mut stage = Stage::ready();
+    let shared = &stage.engine.shared;
+    let now = stage.fake.now().max(crate::runpod::unix_now());
+    let before = stage.run();
+    let ask = |chat: &str| {
+        let answer = shared
+            .change(|s| extend(s, "run1", 20, 25.0, Some(chat), now))
+            .unwrap();
+        assert!(!answer.done);
+        assert!(answer.why.unwrap().contains("No budget"));
+        answer.ask_id.unwrap()
+    };
+    let first = ask("one");
+    let second = ask("two");
+    assert_eq!(stage.run(), before);
+    let asks = shared.get().asks;
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].chat, "two");
+    assert_eq!(asks[0].expires_at, now + 1800);
+    let answer = |id: &str, yes, at| shared.change(|s| answer_ask(s, id, yes, at));
+    assert!(answer(&first, true, now).is_err());
+    assert!(answer(&second, true, now + 1800).is_err());
+    answer(&second, false, now).unwrap();
+    assert!(shared.get().asks.is_empty());
+    assert_eq!(stage.run(), before);
+    let third = ask("one");
+    answer(&third, true, now + 1799).unwrap();
+    assert!(answer(&third, true, now + 1799).is_err());
+    assert!(shared.get().asks.is_empty());
+    assert_eq!(stage.run().limit_usd, 25.0);
+    assert_eq!(stage.run().end_by, before.end_by + 1200);
+    assert_eq!(stage.run().agent_usd, 0.0);
+    let stale = ask("one");
+    shared
+        .change(|s| extend(s, "run1", 0, 26.0, None, now))
+        .unwrap();
+    assert!(answer(&stale, true, now).is_err());
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    stage.relaunch();
+    assert!(stage.engine.shared.get().asks.is_empty());
+    assert!(stage
+        .engine
+        .shared
+        .change(|s| answer_ask(s, &stale, true, now))
+        .is_err());
+}
+
+#[test]
+fn only_one_window_can_tell_a_chat_even_after_relaunch_and_failure() {
+    let mut run = a_run(false);
+    run.chat = Some("chat".into());
+    let mut stage = Stage::new(run);
+    let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1"))).unwrap();
+    assert!(!claim(&stage.engine.shared));
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    let shared = &stage.engine.shared;
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| claim(shared));
+        assert_ne!(claim(shared), other.join().unwrap());
+    });
+    stage.relaunch();
+    assert!(stage.run().told);
+    stage.fake.play().healthy = false;
+    stage.fake.play().status = serde_json::json!({"state":"failed"});
+    stage.until(Phase::Failed);
+    assert!(!claim(&stage.engine.shared));
+    assert!(!claim(&Stage::ready().engine.shared));
 }
 
 #[test]

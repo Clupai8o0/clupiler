@@ -19,12 +19,12 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use store::{Secrets, Store, ACCOUNT_KEY, MODEL_KEY, PAST_RUNS};
+use store::{Secrets, Store, ACCOUNT_KEY, MODEL_KEY};
 use tauri::{AppHandle, Emitter, Manager};
 use types::*;
 
 const CHANGED: &str = "runpod-changed";
-const QUOTE_LIFE: i64 = 600;
+const QUOTE_LIFE: i64 = 30 * 60;
 const NO_KEY: &str = "Add your Runpod key on the Runpod page first.";
 
 fn unix_now() -> i64 {
@@ -100,10 +100,16 @@ impl Service {
         // The number and what it stands for are read under one lock, so they keep the same order.
         let mut seen = guard(&self.seen);
         seen.rev += 1;
-        let store = self.shared.get();
+        let mut store = self.shared.get();
+        let now = unix_now();
+        store.prune(now);
+        let mut problem = seen.problem.clone();
+        let budget = store.budget_view().unwrap_or_else(|error| {
+            problem = Some(error);
+            None
+        });
         let mut run = store.run;
         if let Some(run) = run.as_mut().filter(|run| !run.phase.over()) {
-            let now = unix_now();
             run.spent_usd = rules::spent(&run.pods, now);
             run.limit_at = rules::limit_time(&run.pods, run.limit_usd, now);
         }
@@ -112,7 +118,9 @@ impl Service {
             rev: seen.rev,
             has_key: store.has_key,
             balance_usd: seen.balance.map(|(usd, _)| usd),
-            quote: store.quote,
+            quotes: store.quotes,
+            asks: store.asks,
+            budget,
             run,
             past: store.past,
             setups: store.setups,
@@ -134,9 +142,9 @@ impl Service {
             unknown: seen.unknown.clone(),
             unknown_at: seen.unknown_at,
             self_stop_proven: store.self_stop_proven,
-            problem: seen.problem.clone(),
+            problem,
             local_url: store.local_port.filter(|_| on).map(local_url),
-            now: unix_now(),
+            now,
         }
     }
 
@@ -658,10 +666,10 @@ pub async fn runpod_quote(
         let mut quote = make_quote(service, setup, gpu_index)?;
         quote.chat = chat;
         service.shared.change(|store| {
-            if store.account != account {
+            if !store.has_key || store.account != account {
                 return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
             }
-            store.quote = Some(quote.clone());
+            store.put_quote(quote.clone());
             Ok(())
         })?;
         Ok(quote)
@@ -843,7 +851,7 @@ fn cost_card(
     }
     let now = unix_now();
     Ok(Quote {
-        id: short_id(),
+        id: uuid::Uuid::new_v4().simple().to_string(),
         chat: None,
         made_at: now,
         expires_at: now + QUOTE_LIFE,
@@ -967,13 +975,7 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         let _reading = guard(&service.balance_reads);
         service.secrets.set(ACCOUNT_KEY, &key)?;
         let saved = service.shared.change(|store| {
-            store.has_key = true;
-            if store.account != account {
-                // Learned on the other account. Its storage stays in the list, marked as elsewhere.
-                store.self_stop_proven = false;
-                store.quote = None;
-                store.account = account;
-            }
+            store.change_account(Some(account));
             Ok(())
         });
         if let Err(error) = saved {
@@ -1068,8 +1070,7 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
         seen.problem = None;
         drop(seen);
         service.shared.change(|store| {
-            store.has_key = false;
-            store.quote = None;
+            store.change_account(None);
             Ok(())
         })
     })
@@ -1079,97 +1080,214 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String> {
     blocking(app, move |service| {
-        let _one = guard(&service.clicks);
-        let store = service.shared.get();
-        let quote = store
-            .quote
-            .clone()
-            .filter(|quote| quote.id == quote_id)
-            .ok_or("That cost card is gone. Make a new one.")?;
-        let now = unix_now();
-        if quote.expires_at <= now {
-            return Err("That cost card is older than 10 minutes. Refresh the price.".into());
-        }
-        if let Some(run) = &store.run {
-            if !run.phase.over() && run.phase != Phase::NoStock {
-                return Err("A model is already on. Turn it off first.".into());
-            }
-        }
-        let cloud = service.cloud()?;
-        let (prices, balance, volumes) = std::thread::scope(|scope| {
-            let prices = scope.spawn(|| live_prices(&cloud, &quote));
-            let balance = scope.spawn(|| service.balance(true));
-            let volumes = quote.volume_id.as_ref().filter(|_| !quote.setup.temporary).map(|_| cloud.volumes());
-            (prices.join(), balance.join(), volumes.transpose())
-        });
-        let broken = |_| "The price check stopped. Try again.".to_string();
-        let prices = prices.map_err(broken)?.map_err(text)?;
-        let balance = balance.map_err(broken)??;
-        if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
-            if !there.iter().any(|volume| &volume.id == id) {
-                let own = store.volumes.iter().find(|v| v.id.as_ref() == Some(id));
-                if own.is_some_and(|v| v.asked_at + engine::UNANSWERED > now) {
-                    return Err("Runpod does not show the new storage yet. Try again in a few minutes.".into());
-                }
-                service.shared.change(|store| {
-                    store.volumes.retain(|v| v.id.as_ref() != Some(id));
-                    store.quote = None;
-                    Ok(())
-                })?;
-                return Err("The storage with this model is gone from Runpod. Make a new card to download it again.".into());
-            }
-        }
-        rules::still_the_price(&quote, &prices)?;
-        if balance < quote.gpu_hour {
-            return Err(format!(
-                "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
-                quote.gpu_hour
-            ));
-        }
-        if !quote.setup.temporary && quote.volume_id.is_none() {
-            let model = pod::model_key(&quote.setup);
-            no_storage_pending(&store, &model)?;
-            // Made by a run that was on when this card was written.
-            if store.storage_for(&model, pod::room_for(quote.model_bytes)).is_some() {
-                return Err("There is storage for this model by now. Refresh the price to use it.".into());
-            }
-        }
-        let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
-        service.secrets.set(MODEL_KEY, &secret)?;
-        let port = match store.local_port.filter(|port| link::port_free(*port)) {
-            Some(port) => port,
-            None => link::choose_port()?,
-        };
-        let run = Run::new(short_id(), quote, now);
-        let mut replaced = None;
-        service.shared.change(|store| {
-            // Looked at again inside the lock: the supervisor may have moved it.
-            if let Some(mut old) = store.run.take() {
-                if !old.phase.over() {
-                    if old.phase != Phase::NoStock || old.pods.iter().any(|p| p.ended_at.is_none())
-                    {
-                        return Err("A model is already on. Turn it off first.".into());
-                    }
-                    old.set_phase(Phase::Stopped, now);
-                    old.stop_reason = Some(StopReason::User);
-                    old.ended_at = Some(now);
-                }
-                replaced = Some(old.id.clone());
-                store.past.insert(0, old);
-                store.past.truncate(PAST_RUNS);
-            }
-            store.local_port = Some(port);
-            store.quote = None;
-            store.run = Some(run);
-            Ok(())
-        })?;
-        if let Some(old) = replaced {
-            service.forget_keys(&old);
-        }
-        service.wake(false);
-        Ok(())
+        start(service, &quote_id, None).map(|_| ())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn runpod_agent_start(
+    app: AppHandle,
+    quote_id: String,
+    chat: String,
+) -> Result<StartAnswer, String> {
+    blocking(app, move |service| start(service, &quote_id, Some(&chat))).await
+}
+
+/// Check both before asking Runpod and again under the store lock after it answers.
+fn start_card<'a>(
+    store: &'a Store,
+    quote_id: &str,
+    chat: Option<&str>,
+    now: i64,
+) -> Result<&'a Quote, String> {
+    rules::check_chat(chat)?;
+    let quote = store
+        .quotes
+        .iter()
+        .find(|q| q.id == quote_id && (chat.is_none() || chat == q.chat.as_deref()))
+        .ok_or("That cost card is gone. Make a new one.")?;
+    if quote.expires_at <= now {
+        return Err("That cost card is 30 minutes old. Refresh the price.".into());
+    }
+    if !store.has_key {
+        return Err(NO_KEY.into());
+    }
+    if let Some(run) = store.run.as_ref().filter(|r| !r.phase.over()) {
+        // Only a click can replace a sold-out GPU with another one.
+        if chat.is_some()
+            || run.phase != Phase::NoStock
+            || run.pods.iter().any(|p| p.ended_at.is_none())
+        {
+            return Err("A model is already on. Turn it off first.".into());
+        }
+    }
+    if quote.gpu_index >= quote.setup.gpus.len() {
+        return Err("That GPU is missing from the card. Make a new one.".into());
+    }
+    if !(0.50..=500.0).contains(&quote.limit_usd) || quote.limit_usd != quote.setup.limit_usd {
+        return Err("The spending limit on that card is invalid. Make a new one.".into());
+    }
+    Ok(quote)
+}
+
+fn start(service: &Service, quote_id: &str, chat: Option<&str>) -> Result<StartAnswer, String> {
+    let _one = guard(&service.clicks);
+    let store = service.shared.get();
+    let quote = start_card(&store, quote_id, chat, unix_now())?;
+    let cloud = service.cloud()?;
+    let (prices, balance, volumes, account) = std::thread::scope(|scope| {
+        let prices = scope.spawn(|| live_prices(&cloud, quote));
+        let balance = scope.spawn(|| service.balance(true));
+        // Keychain and the store are separate writes. A crash between them must
+        // never let one account's cost card spend another account's money.
+        let account = scope.spawn(|| cloud.account());
+        let volumes = quote
+            .volume_id
+            .as_ref()
+            .filter(|_| !quote.setup.temporary)
+            .map(|_| cloud.volumes());
+        (
+            prices.join(),
+            balance.join(),
+            volumes.transpose(),
+            account.join(),
+        )
+    });
+    let broken = |_| "The price check stopped. Try again.".to_string();
+    let prices = prices.map_err(broken)?.map_err(text)?;
+    let balance = balance.map_err(broken)??;
+    if store.account.trim().is_empty() || account.map_err(broken)?.map_err(text)? != store.account {
+        return Err("The Runpod account changed. Save your key again and make a new card.".into());
+    }
+    if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
+        if !there.iter().any(|volume| &volume.id == id) {
+            let own = store
+                .volumes
+                .iter()
+                .find(|v| v.id.as_ref() == Some(id) && v.account == store.account);
+            if own.is_some_and(|v| v.asked_at + engine::UNANSWERED > unix_now()) {
+                return Err(
+                    "Runpod does not show the new storage yet. Try again in a few minutes.".into(),
+                );
+            }
+            service.shared.change(|store| {
+                store.remove_volume(id);
+                Ok(())
+            })?;
+            return Err("The storage with this model is gone from Runpod. Make a new card to download it again.".into());
+        }
+    }
+    let answer = service.shared.change(|current| {
+        let answer = start_run(current, quote, chat, &prices, balance, unix_now())?;
+        if answer.started {
+            let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
+            service.secrets.set(MODEL_KEY, &secret)?;
+            if !current.local_port.is_some_and(link::port_free) {
+                current.local_port = Some(link::choose_port()?);
+            }
+            if quote.expires_at <= unix_now() {
+                return Err("That cost card expired. Refresh the price.".into());
+            }
+        }
+        Ok(answer)
+    })?;
+    if answer.started {
+        if let Some(old) = store.run {
+            service.forget_keys(&old.id);
+        }
+        service.wake(false);
+    }
+    Ok(answer)
+}
+
+/// A budget refusal leaves the card in place for a click. Live checks fail the same way for both.
+fn start_run(
+    store: &mut Store,
+    quote: &Quote,
+    chat: Option<&str>,
+    prices: &Prices,
+    balance: f64,
+    now: i64,
+) -> Result<StartAnswer, String> {
+    if start_card(store, &quote.id, chat, now)? != quote {
+        return Err("That cost card changed. Check the new card.".into());
+    }
+    rules::still_the_price(quote, prices)?;
+    if !balance.is_finite() || balance < quote.gpu_hour {
+        return Err(format!(
+            "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
+            quote.gpu_hour
+        ));
+    }
+    if !quote.setup.temporary && quote.volume_id.is_none() {
+        let model = pod::model_key(&quote.setup);
+        no_storage_pending(store, &model)?;
+        if store
+            .storage_for(&model, pod::room_for(quote.model_bytes))
+            .is_some()
+        {
+            return Err(
+                "There is storage for this model by now. Refresh the price to use it.".into(),
+            );
+        }
+    }
+    let mut run = Run::new(short_id(), quote.clone(), now);
+    if chat.is_some() {
+        let kept = quote.volume_id.as_ref().is_some_and(|id| {
+            store
+                .volumes
+                .iter()
+                .any(|v| v.account == store.account && v.id.as_ref() == Some(id))
+        });
+        let why = budget_refusal(store, quote.limit_usd)?.or_else(|| {
+            (!quote.setup.temporary && !kept).then(|| {
+                format!(
+                    "Keeping the model costs ${:.2} a month, so that needs a click.",
+                    quote.storage_month
+                )
+            })
+        });
+        if let Some(why) = why {
+            return Ok(StartAnswer {
+                started: false,
+                run_id: None,
+                why: Some(why),
+            });
+        }
+        run.agent_usd = run.limit_usd;
+        run.budget_id = Some(store.budget.as_ref().ok_or("No budget is set.")?.id.clone());
+    }
+    if let Some(mut old) = store.run.take() {
+        if !old.phase.over() {
+            old.set_phase(Phase::Stopped, now);
+            old.stop_reason = Some(StopReason::User);
+            old.ended_at = Some(now);
+            old.spent_usd = rules::spent(&old.pods, now);
+        }
+        store.archive(old)?;
+    }
+    store.quotes.retain(|q| q.id != quote.id);
+    let id = run.id.clone();
+    store.started_by_budget = chat.map(|_| id.clone());
+    store.run = Some(run);
+    Ok(StartAnswer {
+        started: true,
+        run_id: Some(id),
+        why: None,
+    })
+}
+
+fn budget_refusal(store: &Store, needed: f64) -> Result<Option<String>, String> {
+    let Some(view) = store.budget_view()? else {
+        return Ok(Some("No budget is set.".into()));
+    };
+    Ok((needed > view.left_usd).then(|| {
+        format!(
+            "This needs ${needed:.2} and the budget has ${:.2} left.",
+            view.left_usd
+        )
+    }))
 }
 
 /// Changes the current run under the lock, then tells the supervisor.
@@ -1268,24 +1386,200 @@ pub async fn runpod_extend(
     limit_usd: f64,
 ) -> Result<(), String> {
     blocking(app, move |service| {
-        with_run(service, &run_id, |run, _| {
-            if matches!(run.phase, Phase::Stopping | Phase::Queued) || run.stop_wanted.is_some() {
-                return Err("It is turning off".into());
+        service
+            .shared
+            .change(|store| extend(store, &run_id, add_minutes, limit_usd, None, unix_now()))?;
+        service.wake(false);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_agent_extend(
+    app: AppHandle,
+    run_id: String,
+    add_minutes: u32,
+    limit_usd: f64,
+    chat: String,
+) -> Result<ExtendAnswer, String> {
+    blocking(app, move |service| {
+        let answer = service.shared.change(|store| {
+            extend(
+                store,
+                &run_id,
+                add_minutes,
+                limit_usd,
+                Some(&chat),
+                unix_now(),
+            )
+        })?;
+        if answer.done {
+            service.wake(false);
+        }
+        Ok(answer)
+    })
+    .await
+}
+
+/// A click (including Yes on an ask) never changes the part the budget pays for.
+fn extend(
+    store: &mut Store,
+    run_id: &str,
+    add_minutes: u32,
+    limit_usd: f64,
+    chat: Option<&str>,
+    now: i64,
+) -> Result<ExtendAnswer, String> {
+    rules::check_chat(chat)?;
+    let run = store
+        .run
+        .as_ref()
+        .filter(|r| r.id == run_id)
+        .ok_or("That run is already over")?;
+    let (end_by, limit) = rules::apply_extend(run, add_minutes, limit_usd, now)?;
+    let grant = if let Some(chat) = chat {
+        let (raise, granted) = rules::agent_raise(run, limit)?;
+        let budget_id = store.budget.as_ref().map(|b| &b.id);
+        let why = budget_refusal(store, raise)?.or_else(|| {
+            if run.budget_id.is_some() && run.budget_id.as_ref() != budget_id {
+                Some("This run used another budget, so that needs a click.".into())
+            } else if raise == 0.0
+                && (run.budget_id.as_ref() != budget_id
+                    || store.started_by_budget.as_deref() != Some(run_id))
+            {
+                Some("This budget didn't start the run, so more time needs a click.".into())
+            } else {
+                None
             }
-            let (end_by, limit) = rules::apply_extend(run, add_minutes, limit_usd, unix_now())?;
-            run.end_by = end_by;
-            run.limit_usd = limit;
+        });
+        store.asks.retain(|ask| ask.run_id != run_id);
+        if let Some(why) = why {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            store.asks.push(Ask {
+                id: id.clone(),
+                chat: chat.into(),
+                made_at: now,
+                expires_at: now + QUOTE_LIFE,
+                run_id: run_id.into(),
+                add_minutes,
+                limit_usd: limit,
+            });
+            return Ok(ExtendAnswer {
+                done: false,
+                ask_id: Some(id),
+                why: Some(why),
+            });
+        }
+        Some((granted, budget_id.ok_or("No budget is set.")?.clone()))
+    } else {
+        None
+    };
+    let run = store.run.as_mut().ok_or("That run is already over")?;
+    if let Some((agent_usd, budget_id)) = grant {
+        run.agent_usd = agent_usd;
+        run.budget_id = Some(budget_id);
+    }
+    run.end_by = end_by;
+    run.limit_usd = limit;
+    Ok(ExtendAnswer {
+        done: true,
+        ask_id: None,
+        why: None,
+    })
+}
+
+fn answer_ask(store: &mut Store, ask_id: &str, yes: bool, now: i64) -> Result<(), String> {
+    let at = store
+        .asks
+        .iter()
+        .position(|a| a.id == ask_id)
+        .ok_or("That request is gone.")?;
+    let ask = store.asks.remove(at);
+    if yes {
+        if ask.expires_at <= now {
+            return Err("That request expired. Ask again.".into());
+        }
+        extend(
+            store,
+            &ask.run_id,
+            ask.add_minutes,
+            ask.limit_usd,
+            None,
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn runpod_answer_ask(app: AppHandle, ask_id: String, yes: bool) -> Result<(), String> {
+    blocking(app, move |service| {
+        service
+            .shared
+            .change(|store| answer_ask(store, &ask_id, yes, unix_now()))?;
+        if yes {
+            service.wake(false);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_set_budget(app: AppHandle, amount_usd: f64) -> Result<(), String> {
+    blocking(app, move |service| {
+        let _one = guard(&service.clicks);
+        service.cloud()?;
+        service
+            .shared
+            .change(|store| store.set_budget(amount_usd, unix_now()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_clear_budget(app: AppHandle) -> Result<(), String> {
+    blocking(app, |service| {
+        service.shared.change(|store| {
+            store.clear_budget();
             Ok(())
         })
     })
     .await
 }
 
+fn told(store: &mut Store, run_id: &str) -> bool {
+    let mut runs = store.run.iter_mut().chain(&mut store.past);
+    let Some(run) = runs.find(|run| run.id == run_id) else {
+        return false;
+    };
+    let was_ready = run.ready_at.is_some() || run.steps.iter().any(|s| s.step == Step::Ready);
+    let due = matches!(run.phase, Phase::Ready | Phase::Failed) || (run.phase.over() && !was_ready);
+    if !due || run.told || run.chat.is_none() {
+        return false;
+    }
+    run.told = true;
+    true
+}
+
 #[tauri::command]
-pub async fn runpod_drop_quote(app: AppHandle) -> Result<(), String> {
-    blocking(app, |service| {
+pub async fn runpod_told(app: AppHandle, run_id: String) -> Result<bool, String> {
+    blocking_quiet(app.clone(), move |service| {
+        let first = service.shared.change(|store| Ok(told(store, &run_id)))?;
+        if first {
+            service.publish(&app);
+        }
+        Ok(first)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_drop_quote(app: AppHandle, quote_id: String) -> Result<(), String> {
+    blocking(app, move |service| {
         service.shared.change(|store| {
-            store.quote = None;
+            store.quotes.retain(|q| q.id != quote_id);
             Ok(())
         })
     })
@@ -1352,13 +1646,7 @@ pub async fn runpod_delete_volume(
         no_run(service, "Turn the model off before deleting storage.")?;
         service.cloud()?.delete_volume(&volume_id).map_err(text)?;
         service.shared.change(|store| {
-            store
-                .volumes
-                .retain(|v| v.id.as_deref() != Some(volume_id.as_str()));
-            let used = |quote: &Quote| quote.volume_id.as_deref() == Some(volume_id.as_str());
-            if store.quote.as_ref().is_some_and(used) {
-                store.quote = None;
-            }
+            store.remove_volume(&volume_id);
             Ok(())
         })
     })
@@ -1507,11 +1795,122 @@ mod tests {
     }
 
     #[test]
+    fn cards_replace_by_chat_or_page_then_expire_or_fall_off_oldest_first() {
+        let (setup, facts, catalog) = card_inputs();
+        let mut store = Store::default();
+        let card = cost_card(&store, setup, 0, facts, &catalog).unwrap();
+        let now = card.made_at;
+        for (chat, id) in [
+            (None, "page"),
+            (Some("chat"), "one"),
+            (None, "page2"),
+            (Some("chat"), "two"),
+        ] {
+            store.put_quote(Quote {
+                id: id.into(),
+                chat: chat.map(String::from),
+                ..card.clone()
+            });
+        }
+        assert_eq!(
+            store.quotes.iter().map(|q| &q.id).collect::<Vec<_>>(),
+            ["page2", "two"]
+        );
+        for i in 0..7 {
+            store.put_quote(Quote {
+                id: i.to_string(),
+                chat: Some(i.to_string()),
+                made_at: now + 1,
+                expires_at: now + 1801,
+                ..card.clone()
+            });
+        }
+        store.prune(now);
+        assert_eq!(store.quotes.len(), 8);
+        assert_eq!(store.quotes[0].id, "two");
+        store.prune(now + 1800);
+        assert_eq!(store.quotes.len(), 7);
+        store.prune(now + 1801);
+        assert!(store.quotes.is_empty());
+    }
+
+    #[test]
+    fn a_budget_needs_a_key_an_account_and_whole_cents() {
+        let mut store = Store::default();
+        assert!(store.set_budget(10.0, 0).is_err());
+        store.has_key = true;
+        assert!(store.set_budget(10.0, 0).is_err());
+        store.change_account(Some("account".into()));
+        for invalid in [0.99, 1.00001, 1.234, 500.01, f64::NAN, f64::INFINITY, -1.0] {
+            assert!(store.set_budget(invalid, 0).is_err());
+            assert!(store.budget.is_none());
+        }
+        for amount in [1.0, 1.01, 1.13, 4.10, 500.0] {
+            store.set_budget(amount, 5).unwrap();
+            assert_eq!(store.budget_view().unwrap().unwrap().left_usd, amount);
+        }
+        store.change_account(None);
+        assert!(store.set_budget(10.0, 0).is_err());
+    }
+
+    #[test]
+    fn snapshots_show_only_live_cards_and_the_budget_totals_and_a_new_account_clears_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().to_path_buf();
+        let service = Service {
+            shared: Shared::open(dir.join("runpod.json")).unwrap(),
+            secrets: Secrets::File(dir.join("secrets")),
+            _one: FileLock::require(&dir.join("app.lock"), Duration::from_secs(1)).unwrap(),
+            key: Mutex::default(),
+            balance_reads: Mutex::default(),
+            seen: Mutex::default(),
+            bell: Condvar::new(),
+            clicks: Mutex::default(),
+            dir,
+        };
+        let (setup, facts, catalog) = card_inputs();
+        let quote = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap();
+        let now = quote.made_at;
+        service
+            .shared
+            .change(|store| {
+                store.change_account(Some("mine".into()));
+                store.set_budget(2.0, now)?;
+                store.run = Some(Run::new("run".into(), quote.clone(), now));
+                store.put_quote(quote);
+                extend(store, "run", 1, 18.0, Some("chat"), now)?;
+                store.change_account(Some("mine".into()));
+                Ok(())
+            })
+            .unwrap();
+        let value = serde_json::to_value(service.snapshot()).unwrap();
+        assert!(value.get("quote").is_none());
+        assert_eq!(value["quotes"][0]["expiresAt"], now + 1800);
+        assert_eq!(value["asks"][0]["runId"], "run");
+        assert_eq!(value["asks"][0]["addMinutes"], 1);
+        assert_eq!(value["asks"][0]["limitUsd"], 18.0);
+        assert_eq!(value["run"]["agentUsd"], 0.0);
+        assert_eq!(value["run"]["told"], false);
+        assert_eq!(
+            value["budget"],
+            serde_json::json!({
+                "amountUsd": 2.0, "usedUsd": 0.0, "leftUsd": 2.0, "setAt": now
+            })
+        );
+        for account in [None, Some("another".into())] {
+            let mut store = service.shared.get();
+            store.change_account(account);
+            assert!(store.quotes.is_empty() && store.asks.is_empty() && store.budget.is_none());
+        }
+    }
+
+    #[test]
     fn a_temporary_card_charges_the_full_time_on_the_gpu_and_the_dearest_disk() {
         let (mut setup, facts, mut catalog) = card_inputs();
         setup.temporary = true;
         catalog.cpus.clear();
         let card = cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert_eq!(card.expires_at - card.made_at, 30 * 60);
         assert_eq!(card.setup.volume_gb, 130);
         assert!(card.data_center.is_empty());
         assert_eq!(card.stock, Stock::High);

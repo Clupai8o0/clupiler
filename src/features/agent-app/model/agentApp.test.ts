@@ -25,7 +25,7 @@ import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { saveProviderAccount, selectProviderAccount } from "../../providers/model/providerAccounts";
 import { SMOKE_ACCOUNTS_KEY, setAutoAccount, setClientSeatConfig } from "../../providers/model/autoAccount";
-import { handleAgentApp, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
+import { handleAgentApp, isFreshRead, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
 
 const runpodAgent = vi.hoisted(() => ({
   handleRunpodAction: vi.fn(async () => ({ text: "guide" })),
@@ -161,6 +161,8 @@ describe("agent app commands", () => {
     "runpod.status",
     "runpod.gpus",
     "runpod.propose",
+    "runpod.start",
+    "runpod.extend",
     "runpod.stop",
     "runpod.bill",
   ])(
@@ -194,6 +196,18 @@ describe("agent app commands", () => {
     expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
       "runpod.propose", {}, runpodAgent.appRunpodDeps, undefined,
     );
+    for (const [action, input] of [
+      ["runpod.start", { setupId: "saved", gpuIndex: 1 }],
+      ["runpod.start", { card: "old" }],
+      ["runpod.propose", { setupId: "saved" }],
+      ["runpod.extend", { run: "r", addMinutes: 60, limitUsd: 6 }],
+    ] as const) {
+      await handleAgentApp(source, "ok", action, input, host);
+      expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(action, input, runpodAgent.appRunpodDeps, source.id);
+      expect(isFreshRead(action, false)).toBe(false);
+      await expect(handleAgentApp(source, "bad", action, { ...input, chat: "other" }, host)).rejects.toThrow(/Unknown/);
+    }
+    expect(isFreshRead("runpod.status", false)).toBe(true);
     await expect(
       handleAgentApp(source, "bad", "runpod.gpus", { count: 1, extra: true }, host),
     ).rejects.toThrow("Unknown runpod.gpus fields: extra");

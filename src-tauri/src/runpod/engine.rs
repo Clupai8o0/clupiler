@@ -68,7 +68,8 @@ pub struct Shared {
 
 impl Shared {
     pub fn open(path: PathBuf) -> Result<Self, String> {
-        let store = store::read(&path)?;
+        let mut store = store::read(&path)?;
+        store.prune(super::unix_now());
         Ok(Self {
             path,
             inner: Arc::new(Mutex::new(store)),
@@ -99,6 +100,7 @@ impl Shared {
         let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = store.clone();
         let value = edit(&mut next)?;
+        next.prune(super::unix_now());
         if next != *store {
             if let Err(error) = store::write(&self.path, &next) {
                 if !hold {

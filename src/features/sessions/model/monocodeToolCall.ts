@@ -32,6 +32,8 @@ const ACTION_LABELS: Record<string, string> = {
   "runpod.status": "Check Runpod status",
   "runpod.gpus": "Check GPU prices",
   "runpod.propose": "Propose a GPU setup",
+  "runpod.start": "Start a Runpod GPU",
+  "runpod.extend": "Give a Runpod GPU more time",
   "runpod.stop": "Turn off a Runpod GPU",
   "runpod.bill": "Check the Runpod bill",
 };

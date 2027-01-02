@@ -1,4 +1,5 @@
 import { onRunpodChanged, runpodState, type RunpodSnapshot } from "./runpodApi";
+import { tellRunpodChats } from "./runpodNotices";
 import { syncRunpodModel } from "./runpodOpenCode";
 
 export type RunpodView = {
@@ -53,6 +54,7 @@ function apply(snapshot: RunpodSnapshot) {
     return;
   }
   set({ snapshot, error: null });
+  tellRunpodChats(snapshot);
   const run = readyRun(snapshot);
   if (run !== wanted) {
     void sync(run);

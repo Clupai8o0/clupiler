@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { LAYER } from "../../../shared/lib/layers";
-import { minimiseRunpodProgress, openRunId, subscribeRunpodProgress } from "../model/runpodProgressView";
+import { minimiseRunpodProgress, openRunpodProgress, runpodDialog, subscribeRunpodProgress } from "../model/runpodProgressView";
 import { runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
 import { isOn, snapshotOffset } from "../model/runpodView";
 import { RunpodChip } from "./RunpodChip";
@@ -14,10 +14,11 @@ type Props = {
 
 export function RunpodProgressHost({ footerHidden, runpodViewOpen, onOpenRunpod }: Props) {
   const { snapshot, menuProblem } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
-  const open = useSyncExternalStore(subscribeRunpodProgress, openRunId, openRunId);
+  const open = useSyncExternalStore(subscribeRunpodProgress, runpodDialog, runpodDialog);
   const run = snapshot?.run ?? null;
   const on = isOn(run);
-  const showing = on && run.id === open;
+  const showing = open && "run" in open && on && run.id === open.run;
+  const card = open && "chat" in open ? snapshot?.quotes.find((quote) => quote.chat === open.chat) : undefined;
 
   useEffect(() => {
     const timer = setTimeout(startRunpod, 2000);
@@ -28,11 +29,20 @@ export function RunpodProgressHost({ footerHidden, runpodViewOpen, onOpenRunpod 
     snapshotOffset(snapshot);
   }, [snapshot]);
   useEffect(() => {
-    if (open && !showing) {
+    if (open && "starting" in open) {
+      if (run?.quote.id === open.starting) {
+        openRunpodProgress(run.id);
+      } else if (!snapshot?.quotes.some((quote) => quote.id === open.starting)) {
+        minimiseRunpodProgress();
+      }
+    } else if (open && !showing && !card) {
       minimiseRunpodProgress();
     }
-  }, [open, showing]);
+  }, [open, showing, card, snapshot, run]);
 
+  if (snapshot && card) {
+    return <RunpodModal key={card.id} snapshot={snapshot} quote={card} menuProblem={menuProblem} onOpenRunpod={onOpenRunpod} />;
+  }
   if (!snapshot || !on) {
     return null;
   }

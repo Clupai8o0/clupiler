@@ -99,9 +99,9 @@ export function RunpodStorage({ snapshot }: { snapshot: RunpodSnapshot }) {
         </Disclosure>
       )}
       {unknown.length > 0 && (
-        <Disclosure key={String(running)} title="Pods Clupiler didn't make" initial={running}>
+        <Disclosure key={String(running)} title="Pods started outside Clupiler" initial={running}>
           <div data-runpod-unknown="" className="space-y-2">
-            <p className="runpod-muted">Not touched. Manage them on runpod.io.</p>
+            <p className="runpod-muted">These pods still cost money while running. You can only turn them off where you started them.</p>
             {unknown.map((pod) => (
               <p key={pod.id}>
                 <strong>{pod.name}</strong> · {pod.status.toLowerCase()} · {money(pod.costHour)} an hour

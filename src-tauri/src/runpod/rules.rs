@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::runpod::types::{
-    CpuOffer, GpuChoice, Phase, Place, PodKind, PodRecord, Quote, Run, Setup, Stock, StopReason,
+    Budget, BudgetView, CpuOffer, GpuChoice, Phase, Place, PodKind, PodRecord, Quote, Run, Setup,
+    Stock, StopReason,
 };
 
 /// Runpod can be up to 90 seconds late stopping a pod, so limits fire three minutes early.
@@ -371,6 +372,118 @@ pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Res
     }
 }
 
+// Keep the decimal values from the store until the total is rounded. Rounding
+// each pod first, even to billionths, charges an extra cent for three thirds.
+const UNITS_PER_USD: u128 = 10u128.pow(18);
+const UNITS_PER_CENT: u128 = UNITS_PER_USD / 100;
+const BAD_AMOUNT: &str = "The Runpod spending amounts are invalid. Check the budget and run.";
+
+fn units(usd: f64) -> Result<u128, String> {
+    if !usd.is_finite() || usd < 0.0 {
+        return Err(BAD_AMOUNT.into());
+    }
+    if usd == 0.0 {
+        return Ok(0);
+    }
+    // The shortest decimal that round-trips, without the noise of multiplying
+    // a binary float by a power of ten. Any smaller remainder counts against us.
+    let text = usd.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let (digits, tail) = fraction.split_at(fraction.len().min(18));
+    let value = format!("{whole}{digits:0<18}")
+        .parse::<u128>()
+        .map_err(|_| BAD_AMOUNT)?;
+    value
+        .checked_add(u128::from(!tail.is_empty()))
+        .ok_or_else(|| BAD_AMOUNT.into())
+}
+
+fn dollars(value: u128) -> Result<f64, String> {
+    let whole = value / UNITS_PER_USD;
+    let fraction = value % UNITS_PER_USD;
+    let usd = format!("{whole}.{fraction:018}")
+        .parse::<f64>()
+        .map_err(|_| BAD_AMOUNT)?;
+    // Settling a run must never release money just because the store uses f64.
+    Ok(if units(usd)? < value {
+        usd.next_up()
+    } else {
+        usd
+    })
+}
+
+pub fn check_budget(amount: f64) -> Result<(), String> {
+    if !(1.0..=500.0).contains(&amount) || (amount * 100.0).round() / 100.0 != amount {
+        return Err("Set a budget from $1 to $500 in whole cents.".into());
+    }
+    Ok(())
+}
+
+pub fn check_run_amounts(run: &Run) -> Result<(), String> {
+    if !(0.0..=500.0).contains(&run.limit_usd)
+        || !(0.0..=run.limit_usd).contains(&run.agent_usd)
+        || !run.spent_usd.is_finite()
+        || run.spent_usd < 0.0
+    {
+        return Err(BAD_AMOUNT.into());
+    }
+    Ok(())
+}
+
+/// The extra dollars needed now, and the whole reservation after the raise.
+pub fn agent_raise(run: &Run, limit: f64) -> Result<(f64, f64), String> {
+    let raise = units(limit)?
+        .checked_sub(units(run.limit_usd)?)
+        .ok_or(BAD_AMOUNT)?;
+    let granted = units(run.agent_usd)?.checked_add(raise).ok_or(BAD_AMOUNT)?;
+    Ok((dollars(raise)?, dollars(granted)?))
+}
+
+fn budget_total<'a>(
+    budget: &Budget,
+    runs: impl IntoIterator<Item = &'a Run>,
+) -> Result<u128, String> {
+    check_budget(budget.amount_usd)?;
+    let mut total = units(budget.settled_usd)?;
+    for run in runs {
+        if run.budget_id.as_ref() != Some(&budget.id) {
+            continue;
+        }
+        check_run_amounts(run)?;
+        let granted = units(run.agent_usd)?;
+        // Until Runpod confirms the stop the whole reservation counts. Afterwards
+        // spend the clicked part first, including any overshoot in the agent's share.
+        let cost = if run.phase.over() {
+            let clicked = units(run.limit_usd)?
+                .checked_sub(granted)
+                .ok_or(BAD_AMOUNT)?;
+            units(run.spent_usd)?.saturating_sub(clicked)
+        } else {
+            granted
+        };
+        total = total.checked_add(cost).ok_or(BAD_AMOUNT)?;
+    }
+    Ok(total)
+}
+
+pub fn settle(budget: &Budget, run: &Run) -> Result<f64, String> {
+    dollars(budget_total(budget, [run])?)
+}
+
+pub fn budget_view<'a>(
+    budget: &Budget,
+    runs: impl IntoIterator<Item = &'a Run>,
+) -> Result<BudgetView, String> {
+    let used = budget_total(budget, runs)?.div_ceil(UNITS_PER_CENT);
+    let amount = (budget.amount_usd * 100.0).round() as u128;
+    Ok(BudgetView {
+        amount_usd: budget.amount_usd,
+        used_usd: used as f64 / 100.0,
+        left_usd: amount.saturating_sub(used) as f64 / 100.0,
+        set_at: budget.set_at,
+    })
+}
+
 pub fn spent(pods: &[PodRecord], now: i64) -> f64 {
     let mut total = 0.0;
     for pod in pods {
@@ -424,7 +537,7 @@ pub struct Prices {
 
 /// More than the card said. Half a cent is rounding.
 pub fn dearer(said: f64, now: f64) -> bool {
-    !now.is_finite() || now > said + 0.005
+    !said.is_finite() || said < 0.0 || !now.is_finite() || now < 0.0 || now > said + 0.005
 }
 
 /// Start only goes on at the prices the user saw.
@@ -458,7 +571,15 @@ pub fn still_the_price(quote: &Quote, now: &Prices) -> Result<(), String> {
         ),
     ]
     .into_iter()
-    .find(|(_, said, now, _, counts)| *counts && dearer(*said, *now));
+    // Allow one last bit of multiplication noise ($0.07 * 100), not a price increase.
+    .find(|(_, said, now, _, counts)| {
+        *counts
+            && (!said.is_finite()
+                || *said < 0.0
+                || !now.is_finite()
+                || *now < 0.0
+                || *now > said.next_up())
+    });
     match went_up {
         Some((what, _, now, per, _)) => Err(format!(
             "{what} went up to ${now:.2} {per}. Refresh the card to see the new total."
@@ -926,6 +1047,10 @@ pub fn apply_extend(
     if run.phase.over() {
         return Err("This run is already over.".into());
     }
+    if matches!(run.phase, Phase::Stopping | Phase::Queued) || run.stop_wanted.is_some() {
+        return Err("It is turning off".into());
+    }
+    check_run_amounts(run)?;
     if !limit_usd.is_finite() {
         return Err("The spending limit must be a number.".into());
     }
