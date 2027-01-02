@@ -1733,7 +1733,7 @@ fn a_window_that_closed_before_telling_leaves_it_to_another() {
 
 #[test]
 fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
-    let stage = Stage::cards();
+    let mut stage = Stage::cards();
     stage.budget(40.0);
     stage.start("one", Some("one"), 50.0).unwrap();
     let left = |over: bool, loose: bool| {
@@ -1765,6 +1765,17 @@ fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
     assert_eq!(left(false, false), 40.0 - granted);
     assert_eq!(left(true, true), 40.0 - granted);
     assert_eq!(left(true, false), 40.0);
+    // Nothing ever showed up, but it may have run while no one looked.
+    assert_eq!(left(true, true), 40.0 - granted);
+    let passed = T0 - stage.fake.now() + 61;
+    stage.fake.pass(passed);
+    stage.engine.step();
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(
+        store.budget_view().unwrap().unwrap().left_usd,
+        40.0 - granted
+    );
 }
 
 #[test]

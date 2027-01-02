@@ -34,7 +34,7 @@ function due(run: RunpodRun) {
 
 // Rust gives one window a minute to tell the chat. Only once the chat has the
 // message is the run marked, so a window that closes halfway loses nothing.
-const TAKEN_MS = 61_000;
+const AGAIN_MS = 61_000;
 const deliveries = new Map<string, "busy" | "done">();
 let again: ReturnType<typeof setTimeout> | undefined;
 let chats: RunpodChats | undefined;
@@ -42,11 +42,10 @@ let latest: RunpodRun[] = [];
 
 async function deliver({ id }: RunpodRun, chat: string) {
   deliveries.set(id, "busy");
-  let taken = false;
   try {
-    taken = !await runpodTold(id, false);
+    const mine = await runpodTold(id, false);
     const run = latest.find((item) => item.id === id);
-    if (!taken && run && due(run) && run.chat === chat && chats?.open(chat)) {
+    if (mine && run && due(run) && run.chat === chat && chats?.open(chat)) {
       const accepted = await chats.submit(chat, notice(run), [], {
         appRequestId: `runpod-${id}`, followsUp: true, followUpBehavior: "queue",
       });
@@ -61,10 +60,9 @@ async function deliver({ id }: RunpodRun, chat: string) {
   }
   if (deliveries.get(id) === "busy") {
     deliveries.delete(id);
-  }
-  if (taken) {
+    // The last update of a run may have passed already, so nothing else would try again.
     clearTimeout(again);
-    again = setTimeout(tellOpenChats, TAKEN_MS);
+    again = setTimeout(tellOpenChats, AGAIN_MS);
   }
 }
 

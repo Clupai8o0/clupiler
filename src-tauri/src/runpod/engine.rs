@@ -373,6 +373,10 @@ impl<W: World> Engine<W> {
                 Ok(false) if loose.until < now => {
                     let _ = self.shared.change(|store| {
                         store.loose.retain(|l| l.name != loose.name);
+                        let mut runs = store.run.iter_mut().chain(&mut store.past);
+                        if let Some(run) = runs.find(|run| run.id == loose.run) {
+                            run.unseen = true;
+                        }
                         Ok(())
                     });
                 }

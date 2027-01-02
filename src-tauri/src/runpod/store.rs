@@ -152,11 +152,11 @@ impl Store {
             .transpose()
     }
 
-    /// A pod that never answered may still run up a bill, so until Runpod is known to have
-    /// nothing, its run counts as if it used all it was allowed.
+    /// A pod that never answered may have run up a bill no one saw, so its run counts as if it
+    /// used all it was allowed.
     fn worst(&self, run: &Run) -> Run {
         let mut run = run.clone();
-        if self.loose.iter().any(|l| l.run == run.id) {
+        if run.unseen || self.loose.iter().any(|l| l.run == run.id) {
             run.spent_usd = run.spent_usd.max(run.limit_usd);
         }
         run

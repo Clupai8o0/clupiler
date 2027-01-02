@@ -320,6 +320,9 @@ pub struct Run {
     pub agent_usd: f64,
     #[serde(default)]
     pub budget_id: Option<String>,
+    /// A pod was asked for and never seen, so what it cost is not known.
+    #[serde(default)]
+    pub unseen: bool,
     #[serde(default)]
     pub told: bool,
     pub quote: Quote,
@@ -378,6 +381,7 @@ impl Run {
             chat: quote.chat.clone(),
             agent_usd: 0.0,
             budget_id: None,
+            unseen: false,
             told: false,
             phase: Phase::Storage,
             steps: vec![],

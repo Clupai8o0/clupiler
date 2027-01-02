@@ -146,8 +146,8 @@ it("tries again if the chat closes or refuses during the claim, and marks it onl
   connectRunpodChats({ open: () => true, submit });
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.told).not.toHaveBeenCalledWith(run.id, true);
-  publish({ ...snapshot(3), run });
-  await vi.advanceTimersByTimeAsync(0);
+  // No later update comes for a run that is over.
+  await vi.advanceTimersByTimeAsync(61_000);
   expect(submit).toHaveBeenCalledTimes(2);
   expect(mocks.told).toHaveBeenLastCalledWith(run.id, true);
 });
