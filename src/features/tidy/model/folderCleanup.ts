@@ -7,8 +7,9 @@ import {
   restoreWorktree,
   worktreeRemovalCheck,
 } from "../../../platform/tauri/worktreeTidy";
+import { ARCHIVE_UNDO_MS } from "./archiveUndo";
 
-export const UNDO_MS = 8_000;
+export const UNDO_MS = ARCHIVE_UNDO_MS;
 
 /** The timer belongs to the batch, so closing the panel never shortens Undo. */
 export function deferFolderCleanup(expire: () => void) {

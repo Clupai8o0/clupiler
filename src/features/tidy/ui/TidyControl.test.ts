@@ -8,6 +8,7 @@ import { readCleanupProject, resetCleanupRows } from "../model/cleanupRows";
 import { setCloseState } from "../model/closeState";
 import { NEEDS_ANSWER, noteArchiveRefusal } from "../model/archiveRefusals";
 import { UNDO_MS } from "../model/folderCleanup";
+import { resetArchiveUndo } from "../model/archiveUndo";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 
 const runs: never[] = [];
@@ -63,6 +64,8 @@ async function show() {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
+  resetArchiveUndo();
   root = createRoot(document.body.appendChild(document.createElement("div")));
   archive.mockImplementation(async (id, archived) => {
     rows = rows.map((r) => r.id === id ? { ...r, archived } : r);
@@ -88,6 +91,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   document.body.replaceChildren();
+  resetArchiveUndo();
   resetCleanupRows();
   localStorage.clear();
   vi.useRealTimers();
@@ -98,6 +102,9 @@ afterEach(() => {
 it("opens before sizing, keeps Undo across panel close, and removes only after expiry", async () => {
   rows = [row("one")];
   await show();
+  expect(document.querySelector("[data-tidy-settled]")?.textContent).toContain("Settled");
+  expect(button("[data-tidy-archive]").textContent).toBe("Archive 0");
+  await click("[data-tidy-filter=idle]");
   expect(button("[data-tidy-archive]").textContent).toBe("Archive 1");
   await advance(60);
   expect(button("[data-tidy-archive]").textContent).toBe("Archive 1 · frees 1.2 GB");
@@ -108,6 +115,7 @@ it("opens before sizing, keeps Undo across panel close, and removes only after e
   await advance(UNDO_MS + 1);
   expect(removes()).toHaveLength(0);
   expect(rows[0].archived).toBe(false);
+  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-archive]");
   await advance(UNDO_MS - 1);
   expect(removes()).toHaveLength(0);
@@ -157,6 +165,7 @@ it("keeps the folder when an editor opens a file during Undo", async () => {
 it("a failed Undo never cleans up and does not block later batches", async () => {
   rows = [row("first"), row("second")];
   await show();
+  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-row=second] input");
   await click("[data-tidy-archive]");
   archive.mockResolvedValueOnce(false);
@@ -181,6 +190,7 @@ it("leaves the one question for Decide after trying every tick quietly", async (
     return true;
   });
   await show();
+  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-archive]");
   expect(archive).toHaveBeenCalledTimes(5);
   expect(archive.mock.calls.every(([, , mode]) => mode.quiet)).toBe(true);
@@ -207,6 +217,7 @@ it("honours Keep for every chat sharing the same folder in a batch", async () =>
     return true;
   });
   await show();
+  await click("[data-tidy-filter=idle]");
   await click("[data-tidy-archive]");
   for (const id of ["shared", "other"]) {
     const decide = [...document.querySelectorAll<HTMLButtonElement>(`[data-tidy-row=${id}] button`)]

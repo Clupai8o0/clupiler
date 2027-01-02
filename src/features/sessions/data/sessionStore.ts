@@ -12,6 +12,7 @@ import {
 } from "../../progress/model/progress";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
+import { notedArchivePlace, offerArchiveUndo, paintArchive } from "../../tidy/model/archiveUndo";
 import { isMonoSession } from "../../monos/model/mono";
 import { isPastMonoChat } from "../../monos/model/monoPastChats";
 import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
@@ -1166,10 +1167,25 @@ export async function setSessionArchived(
   archived: boolean,
   check?: () => void,
 ): Promise<void> {
-  await enqueueSessionWrite(sessionId, () => {
-    check?.();
-    return invoke<void>("session_set_archived", { sessionId, archived });
-  });
+  if (archived) {
+    paintArchive([sessionId], true);
+  }
+  try {
+    await enqueueSessionWrite(sessionId, () => {
+      check?.();
+      return invoke<void>("session_set_archived", { sessionId, archived });
+    });
+  } catch (error) {
+    if (archived) {
+      paintArchive([sessionId], false);
+    }
+    throw error;
+  }
+  if (archived) {
+    offerArchiveUndo([{ id: sessionId, index: notedArchivePlace(sessionId) }]);
+  } else {
+    paintArchive([sessionId], false);
+  }
 }
 
 export async function setSessionPinned(

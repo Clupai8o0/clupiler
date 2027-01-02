@@ -173,6 +173,8 @@ import {
 } from "./TitleBar";
 import { ProjectSearch } from "../../features/projects/ui/ProjectSearch";
 import { ElsewhereGroup } from "../../features/elsewhere/ui/ElsewhereGroup";
+import { SidebarSettle } from "../../features/tidy/ui/SidebarSettle";
+import { archiveUndoVersion, subscribeArchiveUndo, withArchivePaint } from "../../features/tidy/model/archiveUndo";
 import {
   pickerProjects,
   ProjectPickerPopover,
@@ -805,14 +807,13 @@ function SidebarComponent({
   }
   const unseenFinishedIds =
     unseenFinishedIdsProp ?? unseenFinishedLocalRef.current;
-  // Revisits render straight from cache, so this is only ever true the first
-  // time a project is opened.
   const pendingFirstLoad = remoteProject
     ? !!remote.machine && !remote.loaded && projectSessions.length === 0
     : pending && sessions.length === 0;
   const worktreeFocus = useWorktreeFocus(cwd);
   const focusedWorktree = remoteProject ? undefined : worktreeFocus;
   useSyncExternalStore(subscribeMonos, monosSnapshot);
+  useSyncExternalStore(subscribeArchiveUndo, archiveUndoVersion);
   const listableSessions = mergeFolderSessionSummaries(
     projectSessions,
     remoteProject ? [] : openSessions,
@@ -825,9 +826,6 @@ function SidebarComponent({
       !session.orchestrationLeadId &&
       inWorktreeFocus(session, focusedWorktree),
   );
-  // Sessions saved hidden still show when a listed session started them:
-  // /operator launches were once hidden like a Mono's by mistake. A Mono's
-  // chat is never listed, so its hidden launches stay hidden.
   const shownSessionIds = new Set(
     listableSessions
       .filter((session) => !session.sidebarHidden)
@@ -844,7 +842,7 @@ function SidebarComponent({
         filterSessionsByTime(
           filterSessionsByHarness(
             filterSessionsByArchive(
-              listedSessions,
+              withArchivePaint(listedSessions),
               sessionFilters.showArchived,
             ),
             sessionFilters.hiddenHarnesses,
@@ -3168,6 +3166,7 @@ function SidebarComponent({
             </div>
           )}
         </div>
+        {tab === "sessions" && !remoteProject ? <SidebarSettle sessions={listedSessions} busyIds={listedBusySessionIds} waitingIds={listedWaitingSessionIds} needs={listedNeeds} onArchive={onArchiveLocalSession} onOpen={onSelectSession} /> : null}
         {paneHost ? null : changesPane}
         {showSidebarFooter ? (
           <>

@@ -11,7 +11,14 @@ import {
   subscribeCloseStates,
 } from "../model/closeState";
 import { cleanupCandidates, diskRows, isHeld, readyToClose } from "../model/cleanupModel";
-import { deferFolderCleanup, hasFolder, removeFolders, type CheckFolderUse } from "../model/folderCleanup";
+import { hasFolder, removeFolders, type CheckFolderUse } from "../model/folderCleanup";
+import {
+  archiveUndoSnapshot,
+  offerArchiveUndo,
+  onArchiveUndoExpire,
+  subscribeArchiveUndo,
+  undoArchive,
+} from "../model/archiveUndo";
 import { useFolderInfo } from "./useFolderInfo";
 import {
   cachedCleanupRows,
@@ -141,34 +148,57 @@ export const TidyControl = memo(function TidyControl({
   // Summaries of what this panel archived, so Undo can put the rows back.
   const [batch, setBatch] = useState<TidyResult | null>(null);
   const [working, setWorking] = useState(false);
-  const pending = useRef<{
-    cancel: () => void;
-    rows: SessionSummary[];
-    disk: boolean;
-    keep: Set<string>;
-  } | null>(null);
   const [folderReasons, setFolderReasons] = useState<Record<string, string>>({});
-  const offerUndo = (rows: SessionSummary[], kept: number, disk: boolean, keep = new Set<string>()) => {
-    setBatch({ archived: rows.map((row) => row.id), kept, disk });
-    const cancel = deferFolderCleanup(async () => {
-      pending.current = null;
-      setBatch(null);
-      setWorking(true);
-      const reasons = await removeFolders(
-        rows.filter((row) => hasFolder(row) && !keep.has(pathKey(row.worktreeCwd))),
-        (id) => guard.current.openSessionIds.has(id) || isHeld(id, guard.current),
-        checkFolderUse,
-      );
+  const checkFolderUseRef = useRef(checkFolderUse);
+  checkFolderUseRef.current = checkFolderUse;
+  useEffect(() => subscribeArchiveUndo(() => {
+    if (!archiveUndoSnapshot()) setBatch(null);
+  }), []);
+  useEffect(() => onArchiveUndoExpire((rows) => {
+    const keepPaths = new Set<string>();
+    for (const row of rows) {
+      if (row.keepFolder && row.summary && hasFolder(row.summary)) {
+        keepPaths.add(pathKey(row.summary.worktreeCwd));
+      }
+    }
+    const targets = rows.flatMap((row) => {
+      if (!row.deferFolder || !row.summary || !hasFolder(row.summary)) return [];
+      if (keepPaths.has(pathKey(row.summary.worktreeCwd))) return [];
+      return [row.summary];
+    });
+    if (!targets.length) return;
+    setWorking(true);
+    return removeFolders(
+      targets,
+      (id) => guard.current.openSessionIds.has(id) || isHeld(id, guard.current),
+      checkFolderUseRef.current,
+    ).then((reasons) => {
       setFolderReasons(reasons);
       setWorking(false);
       requestCleanupScan(paths.current, { now: true });
     });
-    pending.current = { cancel, rows, disk, keep };
+  }), []);
+  const offerUndo = (rows: SessionSummary[], kept: number, disk: boolean, keep = new Set<string>()) => {
+    offerArchiveUndo(rows.map((row) => {
+      const folder = hasFolder(row);
+      const keptFolder = folder && keep.has(pathKey(row.worktreeCwd));
+      return {
+        id: row.id,
+        summary: row,
+        ...(disk ? { disk: true } : {}),
+        deferFolder: folder && !keptFolder,
+        ...(keptFolder ? { keepFolder: true } : {}),
+      };
+    }));
+    const snap = archiveUndoSnapshot();
+    setBatch({
+      archived: snap?.rows.map((row) => row.id) ?? rows.map((row) => row.id),
+      kept,
+      disk,
+    });
   };
   const onArchiveIds = async (ids: string[], fromDisk = false) => {
-    if (working || (pending.current && !batch?.retry)) throw new Error("Tidy is still working.");
-    pending.current = null;
-    setBatch(null);
+    if (working) throw new Error("Tidy is still working.");
     setWorking(true);
     const byId = new Map((fromDisk ? disk : latest.current).map((row) => [row.id, row]));
     const selectedRows: SessionSummary[] = [];
@@ -216,28 +246,19 @@ export const TidyControl = memo(function TidyControl({
   };
   /** Returns the ids that could not be restored. */
   const onUndo = async (ids: string[]) => {
-    const undo = pending.current;
-    if (!undo) return ids;
-    undo.cancel();
-    if (undo.disk) {
-      setBatch(null);
-      pending.current = null;
-      return [];
-    }
-    const restored: SessionSummary[] = [];
-    const failed: string[] = [];
-    for (const id of ids) {
-      if (!(await onArchive(id, false))) {
-        failed.push(id);
-        continue;
-      }
-      const row = undo.rows.find((entry) => entry.id === id);
-      if (row) restored.push({ ...row, archived: false });
-    }
-    restoreCleanupRows(restored);
-    if (!failed.length) pending.current = null;
-    setBatch(failed.length ? { archived: failed, kept: 0, retry: true } : null);
-    return failed;
+    const snap = archiveUndoSnapshot();
+    if (!snap) return ids;
+    const wanted = new Set(ids);
+    const failed = await undoArchive(async (row) => {
+      if (!wanted.has(row.id)) return true;
+      if (row.disk) return true;
+      const ok = await onArchive(row.id, false);
+      if (ok && row.summary) restoreCleanupRows([{ ...row.summary, archived: false }]);
+      return ok;
+    });
+    const failedIds = failed.map((row) => row.id);
+    setBatch(failedIds.length ? { archived: failedIds, kept: 0, retry: true } : null);
+    return failedIds;
   };
 
   return (
@@ -272,11 +293,16 @@ export const TidyControl = memo(function TidyControl({
             if (done) {
               forgetCleanupRows([id]);
               // Include a decision made during the toast in the same Undo.
-              const previous = batch?.retry ? null : pending.current;
-              previous?.cancel();
-              const keep = previous?.keep ?? new Set<string>();
+              const snap = batch?.retry ? null : archiveUndoSnapshot();
+              const keep = new Set<string>();
+              for (const row of snap?.rows ?? []) {
+                if (row.keepFolder && row.summary && hasFolder(row.summary)) {
+                  keep.add(pathKey(row.summary.worktreeCwd));
+                }
+              }
               if (keepFolder && hasFolder(selected)) keep.add(pathKey(selected.worktreeCwd));
-              offerUndo([...(previous?.rows ?? []), selected], Math.max(0, (batch?.kept ?? 1) - 1), false, keep);
+              const previous = (snap?.rows ?? []).flatMap((row) => row.summary ? [row.summary] : []);
+              offerUndo([...previous, selected], Math.max(0, (batch?.kept ?? 1) - 1), false, keep);
             }
             return done;
           }}
