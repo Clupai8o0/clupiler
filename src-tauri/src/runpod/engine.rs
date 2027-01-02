@@ -1568,14 +1568,20 @@ impl<W: World> Engine<W> {
         };
         let late = run.pods.iter().filter(|p| p.late && p.name == name);
         let ids: Vec<_> = late.filter_map(|p| p.id.as_ref()).collect();
+        for pod in on {
+            self.unseen.borrow_mut().remove(&pod.id);
+        }
         if ids.is_empty() || ids.iter().any(|id| on.iter().any(|p| p.id == **id)) {
             return Ok(false);
         }
         for id in ids {
             match self.world.pod(id) {
+                // Runpod's reading may be behind, so once is not enough.
+                Err(ApiError::NotFound) if self.just_missing(id) => return Ok(true),
                 Err(ApiError::NotFound) => {}
                 Ok(view) if view.status == "TERMINATED" => {}
                 Ok(_) => {
+                    self.unseen.borrow_mut().remove(id);
                     self.world.delete_pod(id)?;
                     return Ok(true);
                 }

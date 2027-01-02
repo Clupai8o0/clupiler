@@ -3112,6 +3112,13 @@ fn late_pod(listed: bool) {
         assert_eq!(used(&stage), 20.0);
         stage.fake.pass(61);
     }
+    // One look that misses it is not enough: Runpod's reading can be behind.
+    stage.tick();
+    assert_eq!(used(&stage), 20.0);
+    stage.fake.pass(61);
+    stage.tick();
+    assert_eq!(used(&stage), 20.0);
+    stage.fake.pass(61);
     stage.tick();
     assert_eq!(used(&stage), 0.0);
     assert!(spent(&stage) > before);
