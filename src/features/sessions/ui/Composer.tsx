@@ -184,7 +184,12 @@ import {
 import { consumeDraftCommand, DRAFT_COMMAND } from "../model/draftCommand";
 import { consumeStashCommand, STASH_COMMAND } from "../model/stashCommand";
 import { StashChip, useComposerStash } from "./ComposerStash";
-import { savedDraftRevision } from "../data/chatStateStore";
+import { isCommandText, textInBox, withNotes } from "../../reviewNotes/model/noteSend";
+import { notesSent, trayNotes } from "../../reviewNotes/model/noteTray";
+import type { ReviewNote } from "../../reviewNotes/model/reviewNotes";
+import { NotesChip } from "../../reviewNotes/ui/NotesChip";
+import { notesHeld, useReviewNotes } from "../../reviewNotes/ui/useReviewNotes";
+import { draftTextFits, savedDraftRevision } from "../data/chatStateStore";
 import { usePromptRecall } from "../hooks/usePromptRecall";
 import {
   leadingModeCommand,
@@ -809,6 +814,13 @@ export function Composer({
     planAvailable &&
     (planSelected || leadingMode?.name === PLAN_COMMAND.name);
 
+  // A side question is not the chat's own box, so it has no notes.
+  const notesChat = textOnly ? undefined : sessionId;
+  const review = useReviewNotes(notesChat);
+  // An edit of an earlier message and a saved draft go without the notes.
+  const notesCanGo = !resendEdited && !draftActive;
+  const notesWaiting = notesCanGo && !review.held && review.notes.length > 0;
+
   /** Turning a mode off also drops its leading command from the text. */
   const clearLeadingMode = (name: string) => {
     const el = ref.current;
@@ -1363,7 +1375,7 @@ export function Composer({
     // composer's own DOM subtree — check the whole document for those.
     if (
       document.querySelector(
-        "[data-model-picker], [data-access-picker], [data-model-settings], [data-file-picker], [data-branch-picker]",
+        "[data-model-picker], [data-access-picker], [data-model-settings], [data-file-picker], [data-branch-picker], [data-notes-tray]",
       )
     )
       return;
@@ -1538,6 +1550,24 @@ export function Composer({
       onEditingLastTurnChange?.(!providerRewound);
     },
   );
+  /** The tray's own send: the same path as a typed message, the box left alone. */
+  const sendNotes = (notes: readonly ReviewNote[]) => {
+    if (disabled || worktreeRemoved || !notesChat) return false;
+    const message = withNotes("", notes, false);
+    const accepted = onSubmit(message.text, [], { intent: planActive ? "plan" : "default" });
+    if (accepted === false) return false;
+    notesSent(notesChat, message.ids);
+    recall.reset();
+    return true;
+  };
+  const putNotesInBox = (notes: readonly ReviewNote[]) => {
+    if (!notesChat) return false;
+    const next = textInBox(ref.current?.value ?? "", notes);
+    if (!draftTextFits(next)) return false;
+    restoreDraft(next, attachmentsRef.current);
+    notesSent(notesChat, notes.map((note) => note.id));
+    return true;
+  };
   const submit = (value: string, choice?: KeyChoice) => {
     if (disabled) return;
     const stashCommand = textOnly ? null : consumeStashCommand(value);
@@ -1681,7 +1711,12 @@ export function Composer({
         ? `/operator ${text}`
         : text;
     const files = attachmentsRef.current;
-    if (!text && files.length === 0 && !noteCard && !handoffCard) return;
+    // Read now, not from the last render. Commands are judged on what was typed.
+    const typedMessage = consumeOperatorCommand(orchestratorCommand.text).text;
+    const sent = notesChat && !resendEdited && !isCommandText(typedMessage)
+      ? withNotes(submittedText, trayNotes(notesChat), notesHeld(notesChat))
+      : { text: submittedText, ids: [] };
+    if (!text && files.length === 0 && !noteCard && !handoffCard && !sent.ids.length) return;
     // Prepare the next draft before onSubmit. The app can synchronously remount
     // the composer when the first message leaves an empty session (EmptySession →
     // docked layout). If draftRef still holds the sent text, the new instance
@@ -1702,7 +1737,7 @@ export function Composer({
     const accepted = onSubmit(
       mcpContextText(
         taggedMcpServers(submittedText, selectedMcp),
-        submittedText,
+        sent.text,
       ),
       files,
       {
@@ -1736,6 +1771,8 @@ export function Composer({
       restoreDraft(retryText, files);
       return;
     }
+    // Only now is the message taken. A note added since stays in the tray.
+    if (notesChat) notesSent(notesChat, sent.ids);
     recall.reset();
     pasteGenerationRef.current += 1;
     if (ref.current) {
@@ -2249,17 +2286,31 @@ export function Composer({
         onMove={onMoveQueuedMessage}
         onResume={onResumeQueue}
       />
-      {stash.held ? (
-        <StashChip
-          text={stash.held.text}
-          disabled={disabled}
-          onRestore={() => stash.swap(keyGuard.maskRestored(ref.current?.value ?? ""))}
-          onDiscard={() => {
-            stash.discard();
-            ref.current?.focus();
-          }}
-        />
-      ) : null}
+      <div className="flex flex-wrap items-start gap-x-1">
+        {notesChat ? (
+          <NotesChip
+            key={notesChat}
+            chatId={notesChat}
+            willGo={notesCanGo}
+            shown={enabled}
+            canSend={!disabled && !worktreeRemoved}
+            onSend={sendNotes}
+            onPutInBox={putNotesInBox}
+            onDone={() => ref.current?.focus()}
+          />
+        ) : null}
+        {stash.held ? (
+          <StashChip
+            text={stash.held.text}
+            disabled={disabled}
+            onRestore={() => stash.swap(keyGuard.maskRestored(ref.current?.value ?? ""))}
+            onDiscard={() => {
+              stash.discard();
+              ref.current?.focus();
+            }}
+          />
+        ) : null}
+      </div>
       <div className="relative overflow-visible">
         {mcpPickerOpen ? (
           <div className="absolute inset-x-0 bottom-full z-30 mb-1">
@@ -2857,7 +2908,8 @@ export function Composer({
               <ComposerAction
                 busy={busy}
                 disabled={disabled}
-                hasValue={hasValue && (!worktreeRemoved || (!textOnly && consumeStashCommand(draft).matched))}
+                // While a turn runs the button stays Stop: Enter still queues the notes.
+                hasValue={(hasValue || (notesWaiting && !busy)) && (!worktreeRemoved || (!textOnly && consumeStashCommand(draft).matched))}
                 allowBusySubmit={allowBusySubmit}
                 label={draftActive ? "Save draft" : "Send"}
                 onSend={() => submit(ref.current?.value ?? "")}
