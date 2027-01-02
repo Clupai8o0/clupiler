@@ -26,6 +26,7 @@ describe("smoke runner helpers", () => {
       XDG_CACHE_HOME: "/tmp/p-oc/cache",
     });
     expect(openCodeFolders(runpod, null).XDG_CONFIG_HOME).toMatch(/monocode-smoke-oc-/);
+    expect(openCodeFolders({}, "/tmp/p", true).XDG_CONFIG_HOME).toBe("/tmp/p-oc/config");
     expect(openCodeFolders({}, "/tmp/p")).toEqual({});
     expect(openCodeFolders(undefined, null)).toEqual({});
   });

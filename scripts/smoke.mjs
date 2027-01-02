@@ -228,7 +228,7 @@ async function main() {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([name]) => !openCode || !/_(API_KEY|TOKEN)$/.test(name)),
     ),
-    ...openCodeFolders({ ...process.env, ...script.env }, project),
+    ...openCodeFolders({ ...process.env, ...script.env }, project, keepData && !realAgents),
     ...(script.env && typeof script.env === "object" ? script.env : {}),
     PATH: realAgents ? process.env.PATH : [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
     MONOCODE_SMOKE: appScript,

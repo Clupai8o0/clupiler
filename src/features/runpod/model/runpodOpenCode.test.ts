@@ -83,6 +83,19 @@ describe("the rented model in OpenCode", () => {
     expect(f.added()).toBe("run2");
   });
 
+  it("is changed by one window at a time", async () => {
+    const request = vi.fn((_name: string, work: () => Promise<unknown>) => work());
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      const f = fixture("run1", [wanted]);
+      await syncRunpodModel("run1", f.deps);
+      await removeByHand(ID, async () => {}, f.deps.added);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(request.mock.calls.map(([name]) => name)).toEqual(Array(2).fill("monocode:runpod:opencode"));
+  });
+
   it("is not put over an entry of another kind, or one put back meanwhile", async () => {
     const other = fixture("run1", []);
     vi.mocked(other.deps.saved).mockResolvedValue("other");

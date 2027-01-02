@@ -187,28 +187,32 @@ async function sync(
 
 let queue: Promise<unknown> = Promise.resolve();
 
+/** One change at a time, over all windows: they share the settings file and the saved mark. */
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  const result = queue.then(() => (locks ? locks.request("monocode:runpod:opencode", work) : work()));
+  queue = result.catch(() => {});
+  return result;
+}
+
 /** The user removes an entry in Settings. The rented model then stays out until the next run. */
 export function removeByHand(
   id: string,
   remove: () => Promise<void>,
   added: RunpodOpenCodeDeps["added"] = appRunpodOpenCodeDeps.added,
 ): Promise<void> {
-  const result = queue.then(async () => {
+  return inTurn(async () => {
     await remove();
     const run = id === ENDPOINT_ID ? added.get() : null;
     if (run) {
       added.set(`off:${run.replace(/^(adding|off):/, "")}`);
     }
   });
-  queue = result.catch(() => {});
-  return result;
 }
 
 export function syncRunpodModel(
   readyRun: string | null,
   deps: RunpodOpenCodeDeps = appRunpodOpenCodeDeps,
 ): Promise<RunpodSyncResult> {
-  const result = queue.then(() => sync(readyRun, deps));
-  queue = result;
-  return result;
+  return inTurn(() => sync(readyRun, deps));
 }

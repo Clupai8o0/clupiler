@@ -96,9 +96,10 @@ export function smokeAppPaths(root = process.cwd()) {
 
 /** A rented model is added to OpenCode's settings and taken out again. On
  * 2 Jan 2027 a run without folders of its own did that to the real settings,
- * and removed the model someone was using. */
-export function openCodeFolders(env, project) {
-  if (!env?.MONOCODE_RUNPOD_API_BASE) {
+ * and removed the model someone was using. Kept data can hold such a run too,
+ * and the app then cleans up after it. */
+export function openCodeFolders(env, project, keptData = false) {
+  if (!env?.MONOCODE_RUNPOD_API_BASE && !keptData) {
     return {};
   }
   const root = project ? `${project}-oc` : mkdtempSync(join(tmpdir(), "monocode-smoke-oc-"));
