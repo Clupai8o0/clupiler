@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::runpod::types::{
-    Budget, BudgetView, CpuOffer, GpuChoice, Phase, Place, PodKind, PodRecord, Quote, Run, Setup,
-    Stock, StopReason,
+    Budget, BudgetView, CpuOffer, GpuChoice, Kind, Phase, Place, PodKind, PodRecord, Quote, Run,
+    Setup, Stock, StopReason,
 };
 
 /// Runpod can be up to 90 seconds late stopping a pod, so limits fire three minutes early.
@@ -22,8 +22,10 @@ const MAX_ARGS: usize = 40;
 const MAX_ARG_CHARS: usize = 400;
 const REFUSED_CONFIG_KEY_PARTS: [&str; 5] = ["model", "path", "url", "code", "dir"];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
+    /// Newest ComfyUI prompt in history, including work done in the browser.
+    pub newest: Option<String>,
     pub running: f64,
     pub waiting: f64,
     pub generated: f64,
@@ -47,9 +49,23 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
     if has_control(&setup.name) {
         return Err("The setup name can't contain tabs or line breaks.".into());
     }
-    check_model(&setup.model, &setup.revision)?;
-    if !(2048..=1_048_576).contains(&setup.context_tokens) {
-        return Err("The context length must be between 2,048 and 1,048,576 tokens.".into());
+    match setup.kind {
+        Kind::Text => {
+            check_model(&setup.model, &setup.revision)?;
+            if !(2048..=1_048_576).contains(&setup.context_tokens) {
+                return Err(
+                    "The context length must be between 2,048 and 1,048,576 tokens.".into(),
+                );
+            }
+        }
+        Kind::Image => {
+            super::pictures::model(setup)?;
+            if setup.context_tokens != 0 || !setup.args.is_empty() {
+                return Err(
+                    "Picture setups need zero context tokens and no extra settings.".into(),
+                );
+            }
+        }
     }
     if setup.gpus.is_empty() || setup.gpus.len() > 4 {
         return Err("Choose between 1 and 4 GPU choices.".into());
@@ -65,9 +81,15 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
         if has_control(&gpu.id) {
             return Err("GPU ids can't contain tabs or line breaks.".into());
         }
-        check_args(&gpu.args).map_err(|reason| format!("For GPU {}: {reason}", gpu.id))?;
+        if setup.kind == Kind::Text {
+            check_args(&gpu.args).map_err(|reason| format!("For GPU {}: {reason}", gpu.id))?;
+        } else if gpu.count != 1 || !gpu.args.is_empty() {
+            return Err("Each picture choice needs one GPU and no extra settings.".into());
+        }
     }
-    check_args(&setup.args)?;
+    if setup.kind == Kind::Text {
+        check_args(&setup.args)?;
+    }
     if !(10..=4000).contains(&setup.volume_gb) {
         return Err("The network volume must be between 10 and 4,000 GB.".into());
     }
@@ -307,6 +329,9 @@ pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
         .gpus
         .get(index)
         .ok_or("That GPU is not in the setup")?;
+    if setup.kind == Kind::Image {
+        return Ok(choice);
+    }
     gpu_matches_args(choice.count, &setup.args, &choice.args)?;
     // vLLM quietly takes the last of two, so a repeat would hide what the card promised.
     check_args(&[&setup.args[..], &choice.args[..]].concat())?;
@@ -976,6 +1001,7 @@ pub fn parse_metrics(text: &str) -> Metrics {
     let (generated, generated_known) = pick(2);
     let (prompted, _) = pick(3);
     Metrics {
+        newest: None,
         running,
         waiting,
         generated,
@@ -997,6 +1023,9 @@ pub fn is_use(before: Option<&Metrics>, after: &Metrics) -> bool {
     };
     if !before.known {
         return false;
+    }
+    if after.newest.is_some() && after.newest != before.newest {
+        return true;
     }
     if after.generated < before.generated || after.prompted < before.prompted {
         return false;

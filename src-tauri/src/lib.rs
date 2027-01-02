@@ -440,6 +440,8 @@ pub fn run() {
             runpod::runpod_model,
             runpod::runpod_quote,
             runpod::runpod_bill,
+            runpod::runpod_picture,
+            runpod::runpod_picture_result,
             runpod::runpod_save_key,
             runpod::runpod_forget_key,
             runpod::runpod_start,

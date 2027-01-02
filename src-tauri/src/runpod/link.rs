@@ -1,7 +1,8 @@
-//! A fixed local address for chats, backed by a private SSH forward.
+//! A private SSH forward, with an HTTP relay only for chat models.
 use super::guard;
 use super::pod::REMOTE_PORT;
 use super::relay::Relay;
+use super::types::Kind;
 use crate::remote_ssh::ssh_config_path;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -156,26 +157,42 @@ impl Link {
         ssh_port: u16,
         user: &str,
         port: u16,
+        kind: Kind,
     ) -> Result<Self, String> {
         if !valid_host(host) || user != "root" || ssh_port == 0 {
             return Err("Runpod gave an address Clupiler can't use".into());
         }
-        Self::open_with(port, |inner| {
+        Self::open_with(port, kind, |inner| {
             let mut ssh = Command::new("ssh");
             ssh.args(arguments(keys, host, ssh_port, user, inner));
             ssh
         })
     }
 
-    fn open_with(port: u16, mut ssh: impl FnMut(u16) -> Command) -> Result<Self, String> {
-        let listener = TcpListener::bind(("127.0.0.1", port))
-            .map_err(|_| format!("Port {port} on this Mac is in use by another program"))?;
+    pub(super) fn open_with(
+        port: u16,
+        kind: Kind,
+        mut ssh: impl FnMut(u16) -> Command,
+    ) -> Result<Self, String> {
+        // ComfyUI speaks WebSocket as well as HTTP. Let ssh own its port directly.
+        let listener = if kind == Kind::Text {
+            Some(
+                TcpListener::bind(("127.0.0.1", port))
+                    .map_err(|_| format!("Port {port} on this Mac is in use by another program"))?,
+            )
+        } else {
+            None
+        };
         let mut retries = 2;
         loop {
-            let inner_port = TcpListener::bind("127.0.0.1:0")
-                .and_then(|socket| socket.local_addr())
-                .map_err(|e| format!("Could not choose a port for ssh: {e}"))?
-                .port();
+            let inner_port = if listener.is_some() {
+                TcpListener::bind("127.0.0.1:0")
+                    .and_then(|socket| socket.local_addr())
+                    .map_err(|e| format!("Could not choose a port for ssh: {e}"))?
+                    .port()
+            } else {
+                port
+            };
             let child = ssh(inner_port)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -189,12 +206,15 @@ impl Link {
                 relay: None,
             };
             if let Err(reason) = link.wait_for_tunnel() {
-                if retries > 0 && reason.kind() == io::ErrorKind::AddrInUse {
+                if listener.is_some() && retries > 0 && reason.kind() == io::ErrorKind::AddrInUse {
                     retries -= 1;
                     continue;
                 }
                 return Err(reason.to_string());
             }
+            let Some(listener) = listener else {
+                return Ok(link);
+            };
             let child = link.child.clone();
             link.relay = Some(
                 Relay::start(listener, inner_port, move || {
@@ -265,7 +285,7 @@ impl Link {
         }
     }
 
-    pub fn alive(&mut self) -> bool {
+    pub fn alive(&self) -> bool {
         matches!(guard(&self.child).try_wait(), Ok(None))
     }
 }
@@ -278,7 +298,7 @@ mod tests {
     fn busy_saved_port_is_reported_before_starting_ssh() {
         let held = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
-        let error = Link::open_with(port, |_| panic!("started ssh"))
+        let error = Link::open_with(port, Kind::Text, |_| panic!("started ssh"))
             .err()
             .unwrap();
         assert_eq!(
@@ -297,7 +317,7 @@ mod tests {
             .port();
         let mut listeners = Vec::new();
         let mut attempts = 0;
-        let link = Link::open_with(port, |inner| {
+        let link = Link::open_with(port, Kind::Text, |inner| {
             assert!(!port_free(port));
             assert_ne!(inner, port);
             attempts += 1;

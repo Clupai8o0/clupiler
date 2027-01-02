@@ -53,6 +53,7 @@ pub struct Store {
     pub setups: Vec<Setup>,
     /// Written once: a removed first setup stays removed.
     pub seeded: bool,
+    pub pictures_seeded: bool,
     pub quotes: Vec<Quote>,
     pub asks: Vec<Ask>,
     pub budget: Option<Budget>,

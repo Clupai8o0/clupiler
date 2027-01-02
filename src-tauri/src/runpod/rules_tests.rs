@@ -18,6 +18,7 @@ fn gpu_choice(id: &str, count: u32) -> GpuChoice {
 
 fn setup() -> Setup {
     Setup {
+        kind: Kind::Text,
         id: String::new(),
         name: "My setup".into(),
         model: "owner/model-1".into(),
@@ -135,6 +136,7 @@ fn run_with_pods(phase: Phase, pods: Vec<PodRecord>) -> Run {
 
 fn metrics(running: f64, waiting: f64, generated: f64, prompted: f64) -> Metrics {
     Metrics {
+        newest: None,
         running,
         waiting,
         generated,
@@ -149,15 +151,14 @@ fn old_saved_setups_and_runs_still_use_storage() {
     let run = run_with_phase(Phase::Storage);
     let mut saved = serde_json::json!({"setups": [run.quote.setup], "run": run});
     for setup in ["/setups/0", "/run/quote/setup"] {
-        saved
-            .pointer_mut(setup)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("temporary");
+        let fields = saved.pointer_mut(setup).unwrap().as_object_mut().unwrap();
+        fields.remove("temporary");
+        fields.remove("kind");
     }
     let store: crate::runpod::store::Store = serde_json::from_value(saved).unwrap();
     assert!(!store.setups[0].temporary);
+    assert_eq!(store.setups[0].kind, Kind::Text);
+    assert_eq!(store.run.as_ref().unwrap().quote.setup.kind, Kind::Text);
     assert!(!store.run.unwrap().quote.setup.temporary);
 }
 
@@ -304,6 +305,28 @@ fn only_the_last_32_steps_are_kept() {
     assert_eq!(run.steps[0].at, 25);
     assert_eq!(run.steps.last().unwrap().at, 40);
     assert!(run.steps.windows(2).all(|s| s[0].step != s[1].step));
+}
+
+#[test]
+fn picture_setups_pin_every_choice_and_allow_no_text_settings() {
+    let setup = crate::runpod::pictures::first_setup();
+    assert!(check_setup(&setup).is_ok());
+    assert!(check_choices(&setup).is_ok());
+    assert_eq!(setup.gpus.len(), 4);
+    for change in [
+        |s: &mut Setup| s.model = "other/repo".into(),
+        |s: &mut Setup| s.revision.clear(),
+        |s: &mut Setup| s.revision = full_revision(),
+        |s: &mut Setup| s.gpus[3].count = 2,
+        |s: &mut Setup| s.args.push("--enforce-eager".into()),
+        |s: &mut Setup| s.gpus[2].args.push("--enforce-eager".into()),
+        |s: &mut Setup| s.context_tokens = 2048,
+        |s: &mut Setup| s.limit_usd = 0.0,
+    ] {
+        let mut bad = setup.clone();
+        change(&mut bad);
+        assert!(check_setup(&bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
