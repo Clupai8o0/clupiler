@@ -8,6 +8,7 @@ import {
   type HostSession,
   type SessionSync,
 } from "../src/features/connections/model/protocol";
+import { CONTINUE_PROMPT } from "../src/features/sessions/model/inFlight";
 import { TwoProcessHarness } from "./two-process-harness";
 
 const fixtures: TwoProcessHarness[] = [];
@@ -136,7 +137,32 @@ describe.each(["codex", "claude"] as const)(
       expect(revisions).toEqual([...revisions].sort((a, b) => a - b));
     });
 
-    for (const lifecycle of ["SIGKILL", "stop", "update"] as const) {
+    for (const lifecycle of ["stop", "update"] as const) {
+      it(`continues a turn cut short by ${lifecycle} by itself, once`, async () => {
+        const { host, sessionId, until } = await setup(provider);
+        await host.send(sessionId, "[[fake:hang]]");
+        await until((value) => value.status === "running" &&
+          value.session.blocks.some((block) => block.text.includes("Waiting for interrupt.")));
+        await host.stop(lifecycle);
+        await host.waitForAgentsToExit();
+        await host.start();
+        const note = hostInterruptedMessage(lifecycle === "update" ? "update" : "stopped", true);
+        const completed = await until((value) => value.status === "idle");
+        expectSettled(completed, "idle");
+        const users = () => completed.session.blocks.filter((block) => block.role === "user").map((block) => block.text);
+        expect(users()).toEqual(["[[fake:hang]]", CONTINUE_PROMPT]);
+        expect(completed.session.blocks.filter((block) => block.text === note)).toHaveLength(1);
+        expect(completed.continueOnStart).toBeUndefined();
+        // Nothing was running this time, so the next start sends nothing.
+        await host.stop(lifecycle);
+        await host.start();
+        await delay(500);
+        const later = await until((value) => value.status === "idle");
+        expect(later.session.blocks).toHaveLength(completed.session.blocks.length);
+      });
+    }
+
+    for (const lifecycle of ["SIGKILL"] as const) {
       it(`interrupts a hanging turn after ${lifecycle} and accepts the next message`, async () => {
         const { host, sessionId, until } = await setup(provider);
         const before = await host.rpc<HostDescriptor>("environment.describe", {});
@@ -162,13 +188,10 @@ describe.each(["codex", "claude"] as const)(
         const after = await host.rpc<HostDescriptor>("environment.describe", {});
         expect(after.boot?.bootId).not.toBe(before.boot?.bootId);
         expect(after.boot?.lastStop).toMatchObject({
-          reason: lifecycle === "SIGKILL" ? "crashed" : lifecycle === "update" ? "update" : "stopped",
-          at: lifecycle === "SIGKILL" ? null : expect.any(Number),
+          reason: "crashed",
+          at: null,
         });
-        const reason =
-          lifecycle === "SIGKILL"
-            ? hostInterruptedMessage("crashed")
-            : hostInterruptedMessage(lifecycle === "update" ? "update" : "stopped");
+        const reason = hostInterruptedMessage("crashed");
         const interrupted = await until(
           (value) => value.status === "interrupted",
         );

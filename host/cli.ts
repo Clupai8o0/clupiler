@@ -597,6 +597,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     );
     ready = true;
     link.reload();
+    engine.continueCutOff();
     console.log(
       `Clupiler Host ${store.environmentId} listening on 127.0.0.1:${port}`,
     );
