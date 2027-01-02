@@ -1,0 +1,68 @@
+{
+  "name": "worker-tree-deep",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"title\":\"Middle chat\",\"prompt\":\"<<fake:app action=sessions.start json=\\u0027{\\\"title\\\":\\\"Deepest chat\\\",\\\"prompt\\\":\\\"\\u003c\\u003cfake:tool secs=90\\u003e\\u003e deepest\\\"}\\u0027>> middle\"}']] top asks for a chain"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-started-sessions] [data-started-sessions] [data-session-card]",
+      "timeout": 60000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-started-sessions] [data-started-sessions] [data-session-working=\"true\"] [data-session-status]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "Deepest chat",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-three-levels-with-status"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
