@@ -48,15 +48,15 @@ pub trait World: Send {
     fn model_secret(&self) -> Result<String, String>;
     fn open_link(
         &mut self,
-        run: &str,
+        run: &Run,
         ssh: &(String, u16, String),
         host_key: &str,
     ) -> Result<(), String>;
     fn link_alive(&mut self) -> bool;
     fn close_link(&mut self);
-    fn healthy(&self) -> bool;
-    fn metrics(&self) -> Option<String>;
-    fn forget_run(&self, run: &str);
+    fn healthy(&self, run: &Run) -> bool;
+    fn metrics(&self, run: &Run) -> Option<Metrics>;
+    fn forget_run(&self, run: &Run);
 }
 
 /// The store in memory and on disk. A change that can't be saved is not made, except on the way off.
@@ -711,7 +711,7 @@ impl<W: World> Engine<W> {
                 NewPod {
                     image: pod::DOWNLOAD_IMAGE.into(),
                     args: pod::download_command(),
-                    env: pod::download_env(setup),
+                    env: pod::download_env(setup).map_err(Halt::Fail)?,
                     disk_gb: pod::DOWNLOAD_DISK_GB,
                     compute: Compute::Cpu {
                         id,
@@ -741,16 +741,25 @@ impl<W: World> Engine<W> {
                         rate: said - run.quote.disk_hour,
                     }
                 });
+                let (image, args, secret) = match setup.kind {
+                    Kind::Text => (
+                        pod::SERVE_IMAGE,
+                        pod::serve_command(),
+                        Some(self.world.model_secret().map_err(Halt::Fail)?),
+                    ),
+                    Kind::Image => (pod::COMFY_IMAGE, pod::comfy_command(), None),
+                };
                 NewPod {
-                    image: pod::SERVE_IMAGE.into(),
-                    args: pod::serve_command(),
+                    image: image.into(),
+                    args,
                     env: pod::serve_env(
                         setup,
                         gpu,
                         &self.world.public_key(&run.id).map_err(Halt::Fail)?,
-                        &self.world.model_secret().map_err(Halt::Fail)?,
+                        secret,
                         guard,
-                    ),
+                    )
+                    .map_err(Halt::Fail)?,
                     disk_gb: pod::serve_disk_gb(setup, run.quote.model_bytes),
                     ports: vec!["22/tcp".into()],
                     compute: Compute::Gpu {
@@ -1600,7 +1609,7 @@ impl<W: World> Engine<W> {
             return Ok(false);
         };
         self.world
-            .open_link(&run.id, ssh, &host_key)
+            .open_link(run, ssh, &host_key)
             .map(|()| true)
             .map_err(Halt::Later)
     }
@@ -1675,7 +1684,7 @@ impl<W: World> Engine<W> {
         if run.progress.is_some() {
             // A lost status isn't proof the download ended. A healthy model is.
             let missing = status["state"].as_str().is_none();
-            if missing && !(self.world.link_alive() && self.world.healthy()) {
+            if missing && !(self.world.link_alive() && self.world.healthy(run)) {
                 return self.download_progress(run, &view.id, &status);
             }
             self.download = None;
@@ -1698,7 +1707,7 @@ impl<W: World> Engine<W> {
             late = now - began > LOAD_TIMEOUT;
         }
         let linked = self.connect(run, &view);
-        if matches!(linked, Ok(true)) && self.world.healthy() {
+        if matches!(linked, Ok(true)) && self.world.healthy(run) {
             return self.loaded(run, now);
         }
         if late {
@@ -1711,7 +1720,9 @@ impl<W: World> Engine<W> {
         } else {
             self.overdue = None;
         }
-        self.load_progress(run, &view.id);
+        if run.quote.setup.kind == Kind::Text {
+            self.load_progress(run, &view.id);
+        }
         linked.map(|_| ())
     }
 
@@ -1754,8 +1765,7 @@ impl<W: World> Engine<W> {
     fn read_metrics(&mut self, run: &Run) -> Step {
         let now = self.world.now();
         let linked = self.world.link_alive();
-        let text = linked.then(|| self.world.metrics()).flatten();
-        let Some(after) = text.as_deref().map(rules::parse_metrics) else {
+        let Some(after) = linked.then(|| self.world.metrics(run)).flatten() else {
             self.shared.note_live(&run.id, |run| {
                 run.live.linked = false;
                 run.live.tokens_per_second = 0.0;
@@ -1764,7 +1774,10 @@ impl<W: World> Engine<W> {
         };
         let before = self.metrics.as_ref();
         let used = rules::is_use(before.map(|(m, _)| m), &after);
-        let speed = before.map_or(0.0, |(m, at)| rules::speed(m, &after, (now - at) as f64));
+        let speed = match (run.quote.setup.kind, before) {
+            (Kind::Text, Some((m, at))) => rules::speed(m, &after, (now - at) as f64),
+            _ => 0.0,
+        };
         self.shared.note_live(&run.id, |run| {
             run.live.at = now;
             run.live.linked = true;
@@ -1773,7 +1786,7 @@ impl<W: World> Engine<W> {
             run.live.tokens_per_second = speed;
             run.live.cache_use = after.cache;
             if used {
-                run.last_active = now;
+                run.last_active = run.last_active.max(now);
             }
         });
         self.metrics = Some((after, now));
@@ -1800,7 +1813,7 @@ impl<W: World> Engine<W> {
                 return self.fail_with_log(run, &view.id, "The model program stopped");
             }
             self.connect(run, &view)?;
-        } else if !self.world.healthy() && self.ask_status(&view.id)?["state"] == "failed" {
+        } else if !self.world.healthy(run) && self.ask_status(&view.id)?["state"] == "failed" {
             return self.fail_with_log(run, &view.id, "The model program stopped");
         }
         Ok(())
@@ -1852,7 +1865,7 @@ impl<W: World> Engine<W> {
             self.settle_volume(run)?;
         }
         // Before the run counts as over: the next Start puts its own key in the same place.
-        self.world.forget_run(&run.id);
+        self.world.forget_run(run);
         self.edit(&run.id, |run| {
             run.spent_usd = rules::spent(&run.pods, now);
             let phase = if run.stop_reason == Some(StopReason::Failed) {

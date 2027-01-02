@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { powerTimer } from "../../power/model/powerTimers";
 import { setSessionRefSources } from "../../sessions/model/sessionRefs";
@@ -13,6 +14,7 @@ import { RunpodChip } from "./RunpodChip";
 import { RunpodProgressHost } from "./RunpodProgressHost";
 import { RunpodStripSlot } from "./RunpodStripSlot";
 
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock("../model/runpodApi", () => ({
   runpodSaveKey: vi.fn(), runpodForgetKey: vi.fn(), runpodWatch: vi.fn(async () => {}),
   runpodStart: vi.fn(), runpodStop: vi.fn(), runpodQuote: vi.fn(), runpodDropQuote: vi.fn(),
@@ -80,6 +82,15 @@ const run: api.RunpodRun = {
     cacheUse: 0.4, linked: true,
   },
 };
+const pictures: api.RunpodSetup = {
+  id: "z-image-turbo", kind: "image", name: "Z-Image-Turbo (pictures)", model: "Comfy-Org/Z-Image-Turbo",
+  revision: "pinned", contextTokens: 0, args: [], gpus: [{ id: "NVIDIA GeForce RTX 4090", count: 1, args: [] }],
+  temporary: true, volumeGb: 50, maxMinutes: 60, quietMinutes: 10, limitUsd: 1.5,
+};
+const pictureQuote = { ...quote, setup: pictures, gpuName: "RTX 4090", gpuMemoryGb: 24, limitUsd: 1.5, warnings: [] };
+const pictureRun = { ...run, quote: pictureQuote, limitUsd: 1.5 };
+const readyPictures = "Z-Image-Turbo is ready to make pictures";
+const comfyUrl = "http://127.0.0.1:8765";
 const idle: api.RunpodSnapshot = {
   rev: 1, hasKey: true, balanceUsd: 50, quotes: [], asks: [], budget: null, run: null, past: [], setups: [setup], volumes: [],
   unknown: [], unknownAt: 3000, selfStopProven: false, problem: null, localUrl: null, now: 3000,
@@ -207,6 +218,54 @@ it("sends the need, the storage choice and the chosen agent and model to the set
   input("[data-runpod-setup] select", "1");
   await click("See cost");
   expect(api.runpodQuote).toHaveBeenCalledWith(setup, 1);
+});
+
+it("edits only the GPU, time, limit and storage for the pinned picture setup", async () => {
+  vi.mocked(api.runpodGpus).mockResolvedValue([
+    offer("NVIDIA GeForce RTX 4090", 24, 1), offer("Small", 15, 0.2), offer("Fits", 16, 0.5),
+  ]);
+  render({ setups: [pictures] });
+  const row = container.querySelector('[data-runpod-setup="z-image-turbo"]')!;
+  expect(row.textContent).toContain(pictures.name);
+  expect(row.textContent).toContain("Limit $1.50");
+  await click("See cost");
+  expect(api.runpodQuote).toHaveBeenCalledExactlyOnceWith(pictures, 0);
+  await click("Change");
+  expect(api.runpodModel).not.toHaveBeenCalled();
+  expect(api.runpodGpus).toHaveBeenCalledExactlyOnceWith(1);
+  expect(row.querySelector('[aria-label="How many GPUs"]')).toBeNull();
+  expect(gpu("Small", 1)).toBeNull();
+  expect(gpu("Fits", 1).disabled).toBe(false);
+  expect(row.textContent).not.toMatch(/Hugging Face|More settings|vLLM|context|tool call|tokens|speed/i);
+  expect([...row.querySelectorAll("input")].map((el) => [el.name, el.value])).toEqual([
+    ["hours", "1"], ["quiet", "10"], ["limit", "1.5"],
+  ]);
+  await act(async () => gpu("Fits", 1).click());
+  await act(async () => row.querySelector<HTMLButtonElement>('[data-runpod-keep="storage"]')!.click());
+  input('[name="hours"]', "2");
+  input('[name="quiet"]', "15");
+  input('[name="limit"]', "2.50");
+  const changed = {
+    ...pictures, temporary: false, maxMinutes: 120, quietMinutes: 15, limitUsd: 2.5,
+    gpus: [{ id: "Fits", count: 1, args: [] }, ...pictures.gpus],
+  };
+  await submitForm();
+  expect(api.runpodQuote).toHaveBeenLastCalledWith(changed, 0, undefined);
+  await click("Save changes");
+  expect(api.runpodSaveSetup).toHaveBeenCalledExactlyOnceWith(changed);
+});
+
+it("keeps picture card changes in the asking chat without text settings", async () => {
+  render({ setups: [pictures], quotes: [pictureQuote] });
+  act(() => vi.advanceTimersByTime(500));
+  const card = container.querySelector("[data-runpod-card]")!;
+  expect(card.textContent).toContain(pictures.name);
+  expect(card.textContent).not.toMatch(/context|tokens|speed|vLLM/i);
+  await act(async () => card.querySelector<HTMLButtonElement>("[data-runpod-change]")!.click());
+  expect(container.querySelector("[data-runpod-form]")?.textContent).not.toMatch(/Hugging Face|More settings|tool call/);
+  input('[name="limit"]', "2");
+  await submitForm();
+  expect(api.runpodQuote).toHaveBeenCalledExactlyOnceWith({ ...pictures, limitUsd: 2 }, 0, pictureQuote.chat);
 });
 
 it("changes limits, GPU and storage of a saved setup without starting anything", async () => {
@@ -707,6 +766,47 @@ it("starts once without a footer and only floats for a live run away from its pa
   act(() => root.render(host(true)));
   update({ run: { ...run, phase: "stopped" } });
   expect(container.childElementCount).toBe(0);
+});
+
+it("opens only the local ComfyUI page from the ready run and its modal", async () => {
+  const warning = "Pictures you make there go away with the GPU. Save the ones you want.";
+  render({ run: pictureRun, localUrl: comfyUrl }, <>{page()}{host(false, true)}</>);
+  const check = (surface: Element) => {
+    expect(surface.textContent).toContain(readyPictures);
+    expect(surface.textContent).toContain(warning);
+    expect(surface.textContent).toContain("1 waiting");
+    expect(surface.textContent).not.toMatch(/OpenCode|model menu|tokens|Conversation memory|Use this model/i);
+    expect(surface.querySelector("[data-runpod-comfy]")?.textContent).toBe("Open ComfyUI");
+  };
+  check(container);
+  expect(openUrl).not.toHaveBeenCalled();
+  await click("Open ComfyUI");
+  expect(openUrl).toHaveBeenCalledExactlyOnceWith(comfyUrl);
+  act(openRunpodProgress);
+  check(document.querySelector("[data-runpod-modal]")!);
+  const next = "http://127.0.0.1:9123";
+  update({ run: pictureRun, localUrl: next }, "Old model menu error");
+  await act(async () => modalButton("Open ComfyUI").click());
+  expect(openUrl).toHaveBeenLastCalledWith(next);
+  for (const localUrl of [null, "https://example.com", "http://127.0.0.1:9123/v1"]) {
+    update({ run: pictureRun, localUrl });
+    expect(modalButton("Open ComfyUI").disabled).toBe(true);
+  }
+  update({ run: { ...pictureRun, phase: "loading" }, localUrl: next });
+  expect(document.querySelector("[data-runpod-comfy]")).toBeNull();
+  expect(container.textContent).toContain("Starting ComfyUI");
+  expect(openUrl).toHaveBeenCalledTimes(2);
+});
+
+it("shows picture readiness on the chip and chat strip with no token speed", async () => {
+  render({ run: pictureRun }, host(true));
+  const chip = container.querySelector<HTMLButtonElement>("[data-runpod-chip]")!;
+  expect(chip.title).toContain(readyPictures);
+  expect(chip.textContent).toContain(readyPictures);
+  await showStrip("setup-chat");
+  expect(container.textContent).toContain(readyPictures);
+  expect(container.textContent).toContain("$1.24 of $1.50");
+  expect(container.textContent).not.toContain("tokens per second");
 });
 
 it("opens the full run and minimises on Escape, backdrop and button without stopping", async () => {

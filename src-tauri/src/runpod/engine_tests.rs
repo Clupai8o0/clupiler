@@ -56,6 +56,7 @@ struct Play {
     healthy: bool,
     linked: bool,
     metrics: Option<String>,
+    pictures: Option<Metrics>,
     links: u32,
     /// Prices now, and what a new GPU pod then costs.
     gpu_price: f64,
@@ -348,7 +349,7 @@ impl World for Fake {
     fn model_secret(&self) -> Result<String, String> {
         Ok("clp-secret".into())
     }
-    fn open_link(&mut self, _: &str, _: &(String, u16, String), _: &str) -> Result<(), String> {
+    fn open_link(&mut self, _: &Run, _: &(String, u16, String), _: &str) -> Result<(), String> {
         let mut play = self.play();
         if play.offline {
             return Err("no network".into());
@@ -363,17 +364,21 @@ impl World for Fake {
     fn close_link(&mut self) {
         self.play().linked = false;
     }
-    fn healthy(&self) -> bool {
+    fn healthy(&self, _: &Run) -> bool {
         let play = self.play();
         play.healthy && play.linked && !play.offline
     }
-    fn metrics(&self) -> Option<String> {
+    fn metrics(&self, run: &Run) -> Option<Metrics> {
         let play = self.play();
-        play.metrics
-            .clone()
-            .filter(|_| play.linked && !play.offline)
+        if !play.linked || play.offline {
+            return None;
+        }
+        match run.quote.setup.kind {
+            Kind::Text => play.metrics.as_deref().map(rules::parse_metrics),
+            Kind::Image => play.pictures.clone(),
+        }
     }
-    fn forget_run(&self, _: &str) {}
+    fn forget_run(&self, _: &Run) {}
 }
 
 struct Stage {
@@ -397,6 +402,7 @@ fn metrics(running: u32, tokens: u32) -> Option<String> {
 
 fn a_run(needs_download: bool) -> Run {
     let setup = Setup {
+        kind: Kind::Text,
         id: "s".into(),
         name: "Test".into(),
         model: "org/model".into(),
@@ -1119,6 +1125,119 @@ fn a_refused_log_changes_nothing_and_does_not_hold_up_the_model() {
     stage.fake.play().healthy = true;
     stage.step();
     assert_eq!(stage.run().phase, Phase::Ready);
+}
+
+#[test]
+fn a_picture_run_uses_the_same_budget_and_never_sends_a_model_secret() {
+    let mut stage = Stage::cards();
+    stage.budget(1.50);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            let card = &mut s.quotes[0];
+            card.setup = crate::runpod::pictures::first_setup();
+            card.model_bytes = crate::runpod::pictures::model(&card.setup)?.facts().bytes;
+            card.limit_usd = card.setup.limit_usd;
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage.start("one", Some("one"), 20.0).unwrap().started);
+    assert_eq!(stage.run().agent_usd, 1.50);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .left_usd,
+        0.0
+    );
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading weights took 2 seconds".into();
+    stage.step();
+    {
+        let play = stage.fake.play();
+        assert_eq!(play.log_reads, 0);
+        let spec = &play.asked[0];
+        assert_eq!(spec.image, pod::COMFY_IMAGE);
+        assert_eq!(spec.args, pod::comfy_command());
+        assert_eq!(spec.disk_gb, 42);
+        assert_eq!(spec.ports, ["22/tcp"]);
+        assert!(spec.stop_at.is_some() && spec.volume.is_none());
+        let env = &crate::runpod::api::new_pod_body(spec).unwrap()["env"];
+        assert!(env.get("VLLM_API_KEY").is_none() && env.get("RUNPOD_API_KEY").is_none());
+        assert!(env.get("CL_ARGS").is_none());
+        assert_eq!(env["CL_FETCH"], "1");
+        let files: Vec<String> = serde_json::from_str(env["CL_FILES"].as_str().unwrap()).unwrap();
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|f| f.starts_with("split_files/")));
+    }
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    let mut reading = Metrics {
+        known: true,
+        ..Metrics::default()
+    };
+    stage.fake.play().pictures = Some(reading.clone());
+    stage.step();
+    for (running, waiting, newest) in [
+        (1., 0., None),
+        (0., 2., None),
+        (0., 0., Some("a")),
+        (0., 0., Some("b")),
+    ] {
+        stage.fake.pass(130);
+        reading.running = running;
+        reading.waiting = waiting;
+        reading.newest = newest.map(String::from);
+        stage.fake.play().pictures = Some(reading.clone());
+        stage.step();
+        let run = stage.run();
+        assert_eq!(run.last_active, stage.fake.now());
+        assert_eq!(run.live.tokens_per_second, 0.0);
+        assert_eq!(
+            (run.live.running, run.live.waiting),
+            (running as u32, waiting as u32)
+        );
+    }
+    let last = stage.run().last_active;
+    stage.fake.pass(30);
+    stage.step();
+    assert_eq!(stage.run().last_active, last);
+    stage.fake.pass(570);
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.run().stop_reason, Some(StopReason::Quiet));
+}
+
+#[test]
+fn a_kept_picture_model_downloads_only_the_selected_files_on_the_cpu() {
+    let mut run = a_run(true);
+    run.quote.setup = crate::runpod::pictures::first_setup();
+    run.quote.setup.temporary = false;
+    let mut stage = Stage::new(run);
+    stage.until(Phase::Downloading);
+    stage.fake.play().status = serde_json::json!({"state":"done"});
+    stage.until(Phase::Loading);
+    let play = stage.fake.play();
+    let [cpu, gpu] = play.asked.as_slice() else {
+        panic!("expected two pods")
+    };
+    assert_eq!(cpu.image, pod::DOWNLOAD_IMAGE);
+    assert!(cpu
+        .env
+        .iter()
+        .any(|(key, value)| key == "CL_FILES" && value.contains("qwen_3_4b")));
+    assert_eq!(cpu.volume, gpu.volume);
+    assert!(gpu.volume.is_some());
+    assert_eq!(gpu.image, pod::COMFY_IMAGE);
+    assert_eq!(gpu.disk_gb, pod::COMFY_DISK_GB);
+    assert!(!gpu
+        .env
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), "CL_FETCH" | "VLLM_API_KEY")));
 }
 
 #[test]

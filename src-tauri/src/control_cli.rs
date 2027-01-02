@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 59] = [
+const APP_ACTIONS: [&str; 61] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -95,6 +95,8 @@ const APP_ACTIONS: [&str; 59] = [
     "runpod.extend",
     "runpod.stop",
     "runpod.bill",
+    "runpod.image",
+    "runpod.image.result",
     "monos.list",
     "monos.configure",
     "monos.all",
@@ -181,6 +183,9 @@ Actions:
                   Leave out limitUsd to keep the limit. Needs a click if the budget does not cover it.
   runpod.stop    {"run":"<id>"}  Turn off a GPU Clupiler rented.
   runpod.bill    {"run":"<id>"}  Show Runpod's real bill beside the estimate.
+  runpod.image   {"run":"<id>","prompt":"A goldfinch","width":1024,"height":1024,"count":1,"folder":"pictures","name":"bird"}
+                  Only prompt is required. Optional seed. Saves PNGs inside this chat's folder.
+  runpod.image.result {"job":"<id>"}  Wait again for a queued or running picture job.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.
                   Returns enabled:false and an empty list when Monos are off.
@@ -870,6 +875,8 @@ mod tests {
             "runpod.extend",
             "runpod.stop",
             "runpod.bill",
+            "runpod.image",
+            "runpod.image.result",
             "monos.all",
             "chats.recent",
             "chats.read",
@@ -890,6 +897,8 @@ mod tests {
         for (action, input) in [
             ("runpod.stop", r#"{"run":"abc123"}"#),
             ("runpod.bill", r#"{"run":"abc123"}"#),
+            ("runpod.image", r#"{"prompt":"bird"}"#),
+            ("runpod.image.result", r#"{"job":"abc123"}"#),
             ("runpod.start", r#"{"card":"card1"}"#),
             ("runpod.start", r#"{"setupId":"s","gpuIndex":1}"#),
             (

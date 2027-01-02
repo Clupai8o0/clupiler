@@ -581,6 +581,13 @@ export async function runHostStep(step, context) {
       step = expandHub(step);
       validateNodeStep(step);
     }
+    if (project && step.args?.some((arg) => arg.includes("{{worktree}}"))) {
+      try {
+        step = { ...step, args: step.args.map((arg) => fillPaths(arg, project)) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
     return runCommand(step, (left) => runNodeOnce(step, left, context.signal), context.signal);
   }
   if (step.do === "killEngine") {

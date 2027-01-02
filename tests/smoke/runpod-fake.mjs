@@ -2,7 +2,7 @@
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --serve    serve until killed or 20 minutes pass
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --detach   start that in the background
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --check    fail if the run left a problem, then stop the fake
-// Runpod API v2 is under /v2, Hugging Face under /hub, vLLM on port + 1 while a GPU pod runs.
+// Runpod API v2 is under /v2, Hugging Face under /hub, vLLM or ComfyUI on port + 1 while a GPU pod runs.
 // The reply shapes follow docs.runpod.io (API v2).
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import { reply } from "../fake-agent/model-server.mjs";
 
 const [, , logPath, portArg, modeArg = "--serve"] = process.argv;
@@ -30,7 +31,8 @@ const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeF
 const MODEL_REPO = "prem-research/DeepSeek-V4-Flash-0731-abliterated";
 const MODEL_SHA = "457210de3a9d27d8142407cd0dac7b6ed6ad9325";
 const MODEL_BYTES = 166900000000;
-const TEMPORARY_DISK_GB = Math.ceil(MODEL_BYTES / 1e9 + 40);
+const PICTURE_REPO = "Comfy-Org/Z-Image-Turbo";
+const PICTURE_BYTES = 20690152836;
 const CHAT_TEXT = "Hello from the rented GPU";
 const CHAT_CHUNKS = ["Hello", " from", " the", " rented", " GPU"];
 
@@ -74,6 +76,13 @@ const GPUS = {
     availability: "LOW",
     dataCenters: [],
   },
+  "NVIDIA GeForce RTX 4090": {
+    id: "NVIDIA GeForce RTX 4090",
+    name: "GeForce RTX 4090",
+    memory: 24,
+    price: 0.69,
+    dataCenters: ["EUR-FAKE-1"],
+  },
 };
 const CPU_ID = "cpu5c";
 const CPU_PRICE = 0.03;
@@ -107,6 +116,7 @@ const DEFAULT_CONTROLS = {
   priceFactor: 1,
   podCostFactor: 1,
   queueDeliversMs: 500,
+  pictureMs: 2500,
   stepMs: 1000,
   idle: false,
 };
@@ -360,6 +370,9 @@ function controlSnapshot() {
 function persistState() {
   writeFileSync(statePath, JSON.stringify(controlSnapshot(), null, 2));
 }
+
+const isPicturePod = (pod) => pod.image.startsWith("runpod/comfyui:");
+const modelBytes = (pod) => pod.env.CL_MODEL === PICTURE_REPO ? PICTURE_BYTES : MODEL_BYTES;
 
 function runningGpuPod() {
   return activePodsSorted().find((pod) => !isForeignPod(pod) && pod.gpu && pod.status === "RUNNING");
@@ -807,9 +820,13 @@ function createPodFromBody(body, { fromQueue = false } = {}) {
     };
     pods.set(id, pod);
     podHistory.push(pod);
+    if (isPicturePod(pod) && env.VLLM_API_KEY) {
+      addViolation("model-key-in-comfyui", `picture pod ${id} was given the model key`, { podId: id });
+    }
     if (env.CL_FETCH === "1") {
-      if (pod.disk < TEMPORARY_DISK_GB) {
-        addViolation("temporary-disk-too-small", `temporary pod ${id} needs at least ${TEMPORARY_DISK_GB} GB of disk, got ${pod.disk}`, { podId: id });
+      const needed = Math.ceil(modelBytes(pod) / 1e9 + (isPicturePod(pod) ? 20 : 40));
+      if (pod.disk < needed) {
+        addViolation("temporary-disk-too-small", `temporary pod ${id} needs at least ${needed} GB of disk, got ${pod.disk}`, { podId: id });
       }
       if (mounts.network?.length) {
         addViolation("temporary-network-mount", `temporary pod ${id} mounted a network volume`, { podId: id });
@@ -1169,6 +1186,8 @@ function podLogText(pod) {
     } else if (controls.failLoad) {
       lines.push("Traceback (most recent call last):");
       lines.push("torch.OutOfMemoryError: CUDA out of memory");
+    } else if (isPicturePod(pod)) {
+      lines.push("Total VRAM 24564 MB, total RAM 64000 MB", "Starting server");
     } else if (status.state === "ready") {
       lines.push("INFO: Application startup complete.");
     } else if (pod.status === "RUNNING") {
@@ -1192,13 +1211,14 @@ function podLogText(pod) {
 }
 
 function downloadStatus(pod, elapsed, duration) {
+  const bytes = modelBytes(pod);
   const finished = Boolean(pod.downloadDone);
   const progress = finished || duration === 0 ? 1 : Math.min(1, elapsed / duration);
-  const done = finished ? MODEL_BYTES : Math.min(MODEL_BYTES - 1, Math.floor(MODEL_BYTES * progress));
+  const done = finished ? bytes : Math.min(bytes - 1, Math.floor(bytes * progress));
   return {
     state: finished ? "done" : "downloading",
     done,
-    total: MODEL_BYTES,
+    total: bytes,
     selfStop: pod.stopAtMs != null,
   };
 }
@@ -1614,7 +1634,7 @@ function applyControls(body) {
       controls.gpuStock = body.gpuStock;
     });
   }
-  for (const key of ["bootMs", "downloadMs", "loadMs", "queueDeliversMs"]) {
+  for (const key of ["bootMs", "downloadMs", "loadMs", "queueDeliversMs", "pictureMs"]) {
     if (Object.prototype.hasOwnProperty.call(body, key)) {
       const value = body[key];
       if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -1735,6 +1755,102 @@ function parseBody(raw) {
   }
 }
 
+const pictures = [];
+
+function crc32(bytes) {
+  let crc = ~0;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return ~crc >>> 0;
+}
+
+/** A real PNG with a colour wash, so the app and its screenshots can show it. */
+function png(width, height, seed) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2], 8);
+  const rows = Buffer.alloc(height * (width * 3 + 1));
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const at = y * (width * 3 + 1) + 1 + x * 3;
+      rows[at] = 255 * x / width;
+      rows[at + 1] = 255 * y / height;
+      rows[at + 2] = (seed * 60) % 256;
+    }
+  }
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+function comfyHandler(res, method, urlObj, body, pod) {
+  const { pathname, searchParams } = urlObj;
+  if (!isVllmLoaded(pod)) {
+    return problem(res, 503, "Service Unavailable", "ComfyUI is not up yet");
+  }
+  const now = Date.now();
+  const done = (picture) => picture.doneAt <= now;
+  const record = (picture) => ({ status: { status_str: "success", completed: true }, outputs: { 10: { images: picture.images } } });
+  const find = (id) => pictures.find((picture) => picture.id === id);
+  if (pathname === "/" && method === "GET") {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    return res.end("<title>ComfyUI</title><h1>Fake ComfyUI</h1>");
+  }
+  if (pathname === "/system_stats" && method === "GET") {
+    return json(res, 200, { system: { comfyui_version: "0.49.0" }, devices: [] });
+  }
+  if (pathname === "/queue" && method === "GET") {
+    const left = pictures.filter((picture) => !done(picture)).map((picture, at) => [at, picture.id]);
+    return json(res, 200, { queue_running: left.slice(0, 1), queue_pending: left.slice(1) });
+  }
+  if (pathname === "/history" && method === "GET") {
+    const last = pictures.filter(done).at(-1);
+    return json(res, 200, last ? { [last.id]: record(last) } : {});
+  }
+  if (pathname.startsWith("/history/") && method === "GET") {
+    const picture = find(pathname.slice("/history/".length));
+    return json(res, 200, picture && done(picture) ? { [picture.id]: record(picture) } : {});
+  }
+  if (pathname === "/view" && method === "GET") {
+    const picture = pictures.find(({ images }) => images.some(({ filename }) => filename === searchParams.get("filename")));
+    if (!picture || !done(picture)) {
+      return problem(res, 404, "Not Found", "no such picture");
+    }
+    const bytes = png(picture.width, picture.height, pictures.indexOf(picture) + 1);
+    res.writeHead(200, { "Content-Type": "image/png", "Content-Length": bytes.length });
+    return res.end(bytes);
+  }
+  if (pathname === "/prompt" && method === "POST") {
+    const nodes = Object.values(body?.prompt ?? {});
+    const size = nodes.find((node) => node.class_type === "EmptySD3LatentImage")?.inputs;
+    const text = nodes.find((node) => node.class_type === "CLIPTextEncode")?.inputs?.text;
+    if (!size || !text || !nodes.some((node) => node.class_type === "SaveImage")) {
+      addViolation("bad-comfyui-graph", "the workflow misses its prompt, size or save step");
+      return json(res, 400, { error: { message: "Prompt has no outputs", details: "" }, node_errors: {} });
+    }
+    const id = body.prompt_id ?? `picture-${pictures.length + 1}`;
+    const began = Math.max(now, pictures.at(-1)?.doneAt ?? 0);
+    pictures.push({
+      id, text, width: size.width, height: size.height, doneAt: began + controls.pictureMs * size.batch_size,
+      images: Array.from({ length: size.batch_size }, (_, at) => ({ filename: `${id}_${at + 1}.png`, subfolder: "", type: "output" })),
+    });
+    return json(res, 200, { prompt_id: id, number: pictures.length, node_errors: {} });
+  }
+  return problem(res, 404, "Not Found", `ComfyUI has no ${method} ${pathname}`);
+}
+
 async function vllmHandler(req, res) {
   const method = req.method ?? "GET";
   const url = req.url ?? "/";
@@ -1754,6 +1870,9 @@ async function vllmHandler(req, res) {
   });
   if (!pod) {
     return problem(res, 503, "Service Unavailable", "no GPU pod is running");
+  }
+  if (isPicturePod(pod)) {
+    return comfyHandler(res, method, urlObj, body, pod);
   }
   if (pathname === "/health" && method === "GET") {
     if (isVllmLoaded(pod)) {
@@ -1950,6 +2069,7 @@ function resetWorld() {
   violations.length = 0;
   systemEnds.length = 0;
   requests.length = 0;
+  pictures.length = 0;
   nextPodId = nextQueuedId = nextVolumeId = nextCompletionId = 1;
   Object.assign(controls, DEFAULT_CONTROLS);
   Object.assign(metrics, { activeRequests: 0, promptTokens: 0, generationTokens: 0, chatCalls: 0 });

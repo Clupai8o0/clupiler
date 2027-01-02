@@ -97,7 +97,7 @@ test("file step polls until a late write lands", async () => {
   assert.equal(result.ok, true);
 });
 
-test("worktree and git steps follow the newest non-main worktree", async () => {
+test("worktree and git steps follow the newest non-main worktree", async (t) => {
   const project = setupProject({ git: true, files: { "a.txt": "one\n" } });
   const wt = join(`${project}-worktrees`, "chat");
   mkdirSync(dirname(wt), { recursive: true });
@@ -118,6 +118,13 @@ test("worktree and git steps follow the newest non-main worktree", async () => {
     false,
   );
   assert.equal((await run({ do: "git", args: ["nonsense"] })).ok, false);
+
+  const dir = mkdtempSync(join(process.cwd(), ".smoke-node-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "say.mjs"), "console.log(process.argv[2]);\n");
+  const script = `${dir.slice(process.cwd().length + 1)}/say.mjs`;
+  const said = await run({ do: "node", name: "say", script, args: ["{{worktree}}/a.txt"], timeout: 5000, expect: `${readRealpath(wt)}/a.txt` });
+  assert.equal(said.ok, true, said.error);
 });
 
 test("resolveWorktree says so when there is none", () => {

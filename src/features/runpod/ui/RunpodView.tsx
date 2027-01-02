@@ -107,7 +107,7 @@ function Account({ snapshot, active, projectCwd, menuProblem }: {
     <>
       {run && (on || !quotes.length) && (
         <LiveRun key={run.id} run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
-          unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
+          unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} localUrl={snapshot.localUrl} />
       )}
       {[...asks, ...quotes].map((card) => (
         <PageCard key={card.id} card={card} snapshot={snapshot} active={active} />

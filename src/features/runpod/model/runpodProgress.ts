@@ -34,6 +34,10 @@ export function runModelName(run: RunpodRun) {
   return run.quote.setup.model.split("/").pop()!;
 }
 
+export function readyMessage(run: RunpodRun) {
+  return `${runModelName(run)} is ready${run.quote.setup.kind === "image" ? " to make pictures" : ""}`;
+}
+
 type ActiveRun = RunpodRun & { phase: Exclude<RunpodPhase, "stopped" | "failed"> };
 
 export function isOn(run: RunpodRun | null): run is ActiveRun {
@@ -104,10 +108,14 @@ function describe(run: RunpodRun, phase: RunpodPhase, measured: number | null, d
     case "noStock": return ["Sold out right now", "Try again later or choose another GPU."];
     case "queued": return ["In Runpod's queue", "There is no way to tell when a GPU will be free."];
     case "starting": return ["Getting the machine ready", "Runpod is fetching the software for the machine. Usually 2 to 5 min, and nothing to measure until it is done."];
-    case "loading": return run.warming
-      ? ["Warming up the model", "The model is in memory and is getting ready to answer."]
-      : ["Loading the model", "The machine is loading the model into GPU memory."];
-    case "ready": return ["Ready", ""];
+    case "loading":
+      if (run.quote.setup.kind === "image") {
+        return ["Starting ComfyUI", ""];
+      }
+      return run.warming
+        ? ["Warming up the model", "The model is in memory and is getting ready to answer."]
+        : ["Loading the model", "The machine is loading the model into GPU memory."];
+    case "ready": return [run.quote.setup.kind === "image" ? readyMessage(run) : "Ready", ""];
     case "stopping": return ["Turning off", "Waiting for Runpod to confirm the machine is off."];
     case "stopped": return ["Turned off", ""];
     case "failed": return ["It didn't work", run.note ?? ""];

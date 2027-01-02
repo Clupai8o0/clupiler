@@ -137,6 +137,8 @@ function deps(overrides: Partial<RunpodAgentDeps> = {}): RunpodAgentDeps {
     stop: vi.fn(async () => {}),
     agentStart: vi.fn(async () => ({ started: true, runId: "run-1", why: null })),
     agentExtend: vi.fn(async () => ({ done: true, askId: null, why: null })),
+    picture: vi.fn(),
+    pictureResult: vi.fn(),
     bill: vi.fn(async (runId: string) => ({ runId, estimateUsd: 1, billedUsd: 1.1, note: "" })),
     ...overrides,
   };
@@ -159,6 +161,11 @@ describe("runpod agent actions", () => {
     expect(RUNPOD_GUIDE).toContain("runpod.start");
     expect(RUNPOD_GUIDE).toContain("runpod.extend");
     expect(RUNPOD_GUIDE).toContain("30 minutes");
+    const pictures = RUNPOD_GUIDE.split("## Pictures")[1].split("## ")[0];
+    expect(pictures).toContain("monocode app runpod.image --json");
+    expect(pictures).toContain("runpod.image.result");
+    expect(pictures).toContain("pictures folder inside this chat's folder");
+    expect(pictures).toContain("runpod.stop");
   });
 
   it("does not expose a model lookup action", async () => {
@@ -174,6 +181,7 @@ describe("runpod agent actions", () => {
     );
     expect(result).toEqual({
       run: "run-1",
+      runKind: "text",
       runModelName: "model",
       budget: null,
       waiting: null,
@@ -540,7 +548,7 @@ describe("runpod agent actions", () => {
 
   it("uses no window-only action calls", () => {
     expect(Object.keys(appRunpodDeps).sort()).toEqual([
-      "agentExtend", "agentStart", "balance", "bill", "gpus", "quote", "state", "stop",
+      "agentExtend", "agentStart", "balance", "bill", "gpus", "picture", "pictureResult", "quote", "state", "stop",
     ]);
     const source = readFileSync(new URL("./runpodAgent.ts", import.meta.url), "utf8");
     for (const name of [
@@ -566,5 +574,112 @@ describe("runpod agent actions", () => {
     ]) {
       expect(source, `runpodAgent.ts mentions ${name}`).not.toContain(name);
     }
+  });
+});
+
+describe("Runpod pictures", () => {
+  const setup = {
+    ...quote.setup, kind: "image" as const, id: "z-image-turbo", model: "Comfy-Org/Z-Image-Turbo",
+    name: "Z-Image-Turbo (pictures)", contextTokens: 0, gpus: [{ id: "RTX 4090", count: 1 }],
+    revision: "pinned", temporary: true,
+  };
+  const run = { ...snapshot.run!, id: "picture-run", quote: { ...quote, setup } };
+  const state = { ...snapshot, run, setups: [quote.setup, setup], localUrl: "http://127.0.0.1:9876" };
+  const call = (d: RunpodAgentDeps, input: Record<string, unknown>, action = "runpod.image") =>
+    handleRunpodAction(action, input, d, "chat", "/project/checkout");
+  const prompt = "A wren";
+
+  it("identifies the run and picture setup without sharing ComfyUI's address", async () => {
+    const d = deps({ state: async () => state });
+    const status = await call(d, {}, "runpod.status");
+    expect(status).toMatchObject({
+      run: run.id, runKind: "image", runModelName: "Z-Image-Turbo",
+      progress: { headline: "Z-Image-Turbo is ready to make pictures" },
+      setups: [{ kind: "text" }, { id: setup.id, kind: "image" }],
+    });
+    expect(JSON.stringify(status)).not.toContain("127.0.0.1");
+    expect(status).not.toHaveProperty("live.tokensPerSecond");
+    expect(status).not.toHaveProperty("live.cacheUse");
+    await call(d, { setupId: setup.id }, "runpod.start");
+    expect(d.quote).toHaveBeenCalledWith(setup, 0, "chat");
+    expect(d.agentStart).toHaveBeenCalledWith(quote.id, "chat");
+  });
+
+  it("pins new picture proposals to a listed version and refuses text settings", async () => {
+    const d = deps({ state: async () => state });
+    const { id, revision, ...input } = setup;
+    const propose = (changes: Record<string, unknown>) =>
+      call(d, { setup: { ...input, ...changes } }, "runpod.propose");
+    await propose({});
+    expect(d.quote).toHaveBeenCalledExactlyOnceWith({ ...setup, id: "" }, 0, "chat");
+    for (const changes of [
+      { kind: "video" }, { model: "unknown/model" }, { contextTokens: 2048 }, { revision },
+      { args: ["--flag"] }, { gpus: [{ id, count: 2 }] }, { gpus: [{ id, count: 1, args: ["--flag"] }] },
+    ]) {
+      await expect(propose(changes)).rejects.toThrow();
+    }
+    expect(d.quote).toHaveBeenCalledOnce();
+  });
+
+  it("uses the current picture run and passes only the request and trusted root, then waits again", async () => {
+    const d = deps({ state: async () => state });
+    const queued = { job: "abc", state: "queued" as const, ahead: 1, files: [], why: null };
+    const done = { ...queued, state: "done" as const, ahead: 0, files: ["/project/checkout/art/bird-1.png"] };
+    vi.mocked(d.picture).mockResolvedValue(queued);
+    vi.mocked(d.pictureResult).mockResolvedValueOnce(queued).mockResolvedValueOnce(done);
+    const request = { prompt, width: 256, height: 2048, count: 1, seed: 0, name: "bird", folder: "art" };
+    expect(await call(d, { run: run.id, ...request })).toEqual(queued);
+    expect(d.picture).toHaveBeenCalledExactlyOnceWith(run.id, request, "/project/checkout");
+    for (const [chat, root] of [["other", "/project/checkout"], ["chat", "/another"]]) {
+      await expect(handleRunpodAction("runpod.image.result", { job: queued.job }, d, chat, root))
+        .rejects.toThrow(/this chat and folder/);
+    }
+    expect(d.pictureResult).not.toHaveBeenCalled();
+    for (const answer of [queued, done]) {
+      expect(await call(d, { job: "abc" }, "runpod.image.result")).toEqual(answer);
+      expect(d.pictureResult).toHaveBeenLastCalledWith(run.id, "abc");
+    }
+    await call(d, { prompt });
+    expect(d.picture).toHaveBeenLastCalledWith(run.id, { prompt }, "/project/checkout");
+  });
+
+  it("points to the saved setup when no picture GPU is on, without spending", async () => {
+    for (const inactive of [null, snapshot.run, { ...run, phase: "stopped" as const }]) {
+      const d = deps({ state: async () => ({ ...state, run: inactive }) });
+      expect(await call(d, { prompt })).toMatchObject({
+        setupId: setup.id, next: expect.stringContaining('runpod.start {"setupId":"z-image-turbo"}'),
+      });
+      expect(d.picture).not.toHaveBeenCalled();
+      expect(d.agentStart).not.toHaveBeenCalled();
+    }
+    const d = deps({ state: async () => ({ ...state, run: { ...run, phase: "loading" } }) });
+    expect(await call(d, { prompt })).toMatchObject({ phase: "loading", next: expect.stringContaining("not ready") });
+    expect(d.picture).not.toHaveBeenCalled();
+  });
+
+  it("needs a chat with a local working folder for both actions", async () => {
+    const d = deps();
+    for (const [action, input] of [["runpod.image", { prompt }], ["runpod.image.result", { job: "abc" }]] as const) {
+      for (const [chat, root] of [[undefined, "/repo"], [" ", "/repo"], ["chat", undefined], ["chat", "remote://other/repo"]]) {
+        await expect(handleRunpodAction(action, input, d, chat, root)).rejects.toThrow(/Clupiler chat/);
+      }
+    }
+    expect(d.state).not.toHaveBeenCalled();
+  });
+
+  it("rejects a wrong run, invalid settings, unknown fields and overrides on result", async () => {
+    const d = deps({ state: async () => state });
+    for (const fields of [
+      { run: "wrong" }, { prompt: "" }, { prompt: "x".repeat(4001) }, { width: 255 }, { height: 1000 },
+      { width: 2064 }, { seed: -1 }, { seed: 2 ** 53 }, { count: 9 }, { count: 1.5 }, { folder: 1 },
+      { name: false }, { root: "/other" }, { chat: "another" }, { workflow: {} },
+    ]) {
+      await expect(call(d, { prompt, ...fields })).rejects.toThrow();
+    }
+    for (const input of [{}, { job: "" }, { job: "abc", run: run.id }, { job: "abc", folder: "elsewhere" }]) {
+      await expect(call(d, input, "runpod.image.result")).rejects.toThrow();
+    }
+    expect(d.picture).not.toHaveBeenCalled();
+    expect(d.pictureResult).not.toHaveBeenCalled();
   });
 });

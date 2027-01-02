@@ -31,7 +31,8 @@ function set(next: Partial<RunpodView>) {
 }
 
 function readyRun(snapshot: RunpodSnapshot): string | null {
-  return snapshot.run?.phase === "ready" ? snapshot.run.id : null;
+  const { run } = snapshot;
+  return run?.phase === "ready" && run.quote.setup.kind !== "image" ? run.id : null;
 }
 
 async function sync(run: string | null) {

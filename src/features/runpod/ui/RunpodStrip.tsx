@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChevronRight, X } from "../../../shared/ui/icons";
-import { aboutLeft, runModelName, runProgress } from "../model/runpodProgress";
+import { aboutLeft, readyMessage, runProgress } from "../model/runpodProgress";
 import { chatRun, openRunpodProgress } from "../model/runpodProgressView";
 import { runpodView } from "../model/runpodStore";
 import { isOn, money, snapshotOffset, stopText, timeLeft, useRunpodClock } from "../model/runpodView";
@@ -60,8 +60,8 @@ export function RunpodStrip({ chat }: { chat: string }) {
 
   const progress = runProgress(run, now);
   const ready = run.phase === "ready";
-  const headline = ready ? `${runModelName(run)} is ready` : progress.headline;
-  const speed = run.live.linked && run.live.running
+  const headline = ready ? readyMessage(run) : progress.headline;
+  const speed = run.quote.setup.kind !== "image" && run.live.linked && run.live.running
     ? `${Number(run.live.tokensPerSecond.toFixed(1))} tokens per second` : "";
   const detail = ready ? speed : aboutLeft(progress.left);
   return (

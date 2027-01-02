@@ -165,6 +165,8 @@ describe("agent app commands", () => {
     "runpod.extend",
     "runpod.stop",
     "runpod.bill",
+    "runpod.image",
+    "runpod.image.result",
   ])(
     "keeps %s out of client projects and linked checkouts",
     async (action) => {
@@ -214,6 +216,37 @@ describe("agent app commands", () => {
     await expect(
       handleAgentApp(source, "client", "runpod.guide", {}, { ...host, clientOnlyReason: "Client work only" }),
     ).rejects.toThrow("Runpod is unavailable in a client project.");
+  });
+
+  it.each([
+    ["runpod.image", { prompt: "A wren", folder: "art" }, false],
+    ["runpod.image.result", { job: "job" }, true],
+  ] as const)("uses the working folder and checks private projects for %s", async (action, input, fresh) => {
+    const { source, host } = fixture();
+    const dispatch = () => handleAgentApp(source, "id", action, input, host);
+    for (const worktreeCwd of [undefined, featureWorktree.path]) {
+      source.worktreeCwd = worktreeCwd;
+      await dispatch();
+      expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+        action, input, runpodAgent.appRunpodDeps, source.id, worktreeCwd ?? source.cwd,
+      );
+    }
+    expect(isFreshRead(action, false)).toBe(fresh);
+    expect(isFreshRead(action, true)).toBe(fresh);
+    await handleAgentApp({ ...source, id: "mcp-123" }, "id", action, input, host);
+    expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+      action, input, runpodAgent.appRunpodDeps, undefined, featureWorktree.path,
+    );
+    await handleAgentApp({ ...source, worktreeRemoved: true }, "id", action, input, host);
+    expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+      action, input, runpodAgent.appRunpodDeps, source.id, undefined,
+    );
+    for (const field of ["chat", "root", "cwd", "project"]) {
+      await expect(handleAgentApp(source, "bad", action, { ...input, [field]: "/other" }, host))
+        .rejects.toThrow(/Unknown/);
+    }
+    host.policy = async () => ({ version: 1, clientFolders: [], projects: { [source.cwd]: { client: true } } });
+    await expect(dispatch()).rejects.toThrow(/client project/);
   });
 
   it("offers Learn to ordinary sessions and Monos, without project overrides or invalid write IDs", async () => {

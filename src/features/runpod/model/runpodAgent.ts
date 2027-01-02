@@ -1,5 +1,6 @@
 import { RUNPOD_GUIDE } from "./runpodGuide";
-import { RUNPOD_FIELDS } from "./runpodActions";
+import { isPictureAction, RUNPOD_FIELDS } from "./runpodActions";
+import { checkPictureJob, rememberPictureJob } from "./runpodPictureJobs";
 import { isOn, runModelName, runProgress, runRate } from "./runpodProgress";
 import {
   runpodAgentExtend,
@@ -7,11 +8,14 @@ import {
   runpodBalance,
   runpodBill,
   runpodGpus,
+  runpodPicture,
+  runpodPictureResult,
   runpodQuote,
   runpodState,
   runpodStop,
   type RunpodGpuChoice,
   type RunpodGpuOffer,
+  type RunpodPictureRequest,
   type RunpodSetup,
   type RunpodSnapshot,
 } from "./runpodApi";
@@ -25,6 +29,8 @@ export type RunpodAgentDeps = {
   stop: typeof runpodStop;
   agentStart: typeof runpodAgentStart;
   agentExtend: typeof runpodAgentExtend;
+  picture: typeof runpodPicture;
+  pictureResult: typeof runpodPictureResult;
 };
 
 export const appRunpodDeps: RunpodAgentDeps = {
@@ -36,12 +42,15 @@ export const appRunpodDeps: RunpodAgentDeps = {
   stop: runpodStop,
   agentStart: runpodAgentStart,
   agentExtend: runpodAgentExtend,
+  picture: runpodPicture,
+  pictureResult: runpodPictureResult,
 };
 
 const WAITING = "A Start button is in the chat. Stop now; Clupiler writes here after the click.";
 const STARTING = "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.";
 
 const PROPOSAL_FIELDS = [
+  "kind",
   "name",
   "model",
   "contextTokens",
@@ -132,14 +141,24 @@ function proposal(value: unknown): RunpodSetup {
   if (raw.temporary !== undefined && typeof raw.temporary !== "boolean") {
     throw new Error("setup.temporary must be a boolean.");
   }
+  if (raw.kind !== undefined && raw.kind !== "text" && raw.kind !== "image") {
+    throw new Error("setup.kind must be text or image.");
+  }
+  const image = raw.kind === "image";
+  const gpus = parseGpus(raw.gpus);
+  const args = raw.args === undefined ? [] : flags(raw.args, "setup.args");
+  if (image && (raw.contextTokens !== 0 || args.length || gpus.some((gpu) => gpu.count !== 1 || gpu.args?.length))) {
+    throw new Error("Picture setups need one GPU per choice, zero context tokens and no extra settings.");
+  }
   return {
+    ...(raw.kind !== undefined ? { kind: raw.kind } : {}),
     id: "",
     name: text(raw.name, "setup.name", 200),
     model: text(raw.model, "setup.model"),
     revision: "",
-    contextTokens: whole(raw.contextTokens, "setup.contextTokens", 1),
-    args: raw.args === undefined ? [] : flags(raw.args, "setup.args"),
-    gpus: parseGpus(raw.gpus),
+    contextTokens: image ? 0 : whole(raw.contextTokens, "setup.contextTokens", 1),
+    args,
+    gpus,
     volumeGb: raw.volumeGb === undefined ? 0 : whole(raw.volumeGb, "setup.volumeGb", 0),
     ...(raw.temporary !== undefined ? { temporary: raw.temporary } : {}),
     maxMinutes: whole(raw.maxMinutes, "setup.maxMinutes", 1),
@@ -177,6 +196,7 @@ async function status(deps: RunpodAgentDeps, chat?: string) {
     .flatMap((volume) => volume.models.map((key) => key.split("@")[0]));
   return {
     run: run?.id ?? null,
+    runKind: run ? run.quote.setup.kind ?? "text" : null,
     runModelName: run ? runModelName(run) : null,
     budget: budget && { amountUsd: budget.amountUsd, usedUsd: budget.usedUsd, leftUsd: budget.leftUsd },
     waiting: ask || own || null,
@@ -184,8 +204,8 @@ async function status(deps: RunpodAgentDeps, chat?: string) {
     progress: progress && {
       headline: progress.headline, percent: progress.percent, minutesLeft: progress.left,
     },
-    setups: snapshot.setups.map(({ id, name, model, temporary, limitUsd }) =>
-      ({ id, name, model, temporary: !!temporary, limitUsd })),
+    setups: snapshot.setups.map(({ id, name, kind = "text", model, temporary, limitUsd }) =>
+      ({ id, name, kind, model, temporary: !!temporary, limitUsd })),
     storedModels: [...new Set(stored)],
     unknownPods: podsKnown ? snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })) : null,
     phase: run?.phase ?? null,
@@ -200,10 +220,11 @@ async function status(deps: RunpodAgentDeps, chat?: string) {
           at: run.live.at,
           running: run.live.running,
           waiting: run.live.waiting,
-          tokensPerSecond: run.live.tokensPerSecond,
+          ...(run.quote.setup.kind !== "image" && {
+            tokensPerSecond: run.live.tokensPerSecond, cacheUse: run.live.cacheUse,
+          }),
           gpuUse: [...run.live.gpuUse],
           gpuMemory: [...run.live.gpuMemory],
-          cacheUse: run.live.cacheUse,
           linked: run.live.linked,
         }
       : null,
@@ -225,6 +246,14 @@ async function makeCard(fields: Record<string, unknown>, deps: RunpodAgentDeps, 
     setup = saved;
   } else {
     setup = proposal(fields.setup);
+    if (setup.kind === "image") {
+      // Only Rust's catalog picks picture files. Never accept a revision from the agent.
+      const listed = (await deps.state()).setups.find((item) => item.kind === "image" && item.model === setup.model);
+      if (!listed) {
+        throw new Error("Choose a picture setup from runpod.status.");
+      }
+      setup.revision = listed.revision;
+    }
   }
   if (gpuIndex >= setup.gpus.length) {
     throw new Error("gpuIndex must point to one of setup.gpus.");
@@ -243,11 +272,80 @@ async function existingCard(fields: Record<string, unknown>, deps: RunpodAgentDe
   return card;
 }
 
+function pictureRequest(fields: Record<string, unknown>): RunpodPictureRequest {
+  const { prompt, width, height, count, seed, folder, name } = fields;
+  if (typeof prompt !== "string" || !prompt.trim() || Array.from(prompt).length > 4000) {
+    throw new Error("Give a picture prompt of 1 to 4,000 characters.");
+  }
+  const request: RunpodPictureRequest = { prompt };
+  for (const [key, value] of [["width", width], ["height", height]] as const) {
+    if (value !== undefined) {
+      const size = whole(value, key, 256);
+      if (size > 2048 || size % 16) {
+        throw new Error("Width and height must be multiples of 16 from 256 to 2,048.");
+      }
+      request[key] = size;
+    }
+  }
+  if (count !== undefined) {
+    request.count = whole(count, "count", 1);
+    if (request.count > 8) {
+      throw new Error("Ask for 1 to 8 pictures.");
+    }
+  }
+  if (seed !== undefined) {
+    request.seed = whole(seed, "seed", 0);
+  }
+  if (folder !== undefined) {
+    request.folder = text(folder, "folder");
+  }
+  if (name !== undefined) {
+    request.name = text(name, "name");
+  }
+  return request;
+}
+
+async function pictureAction(
+  action: string, fields: Record<string, unknown>, deps: RunpodAgentDeps, chat?: string, root?: string,
+) {
+  if (!chat?.trim() || !root || !/^(?:\/|[A-Za-z]:[\\/])[^\\/]/.test(root)) {
+    throw new Error("Make pictures from a Clupiler chat with its own local folder.");
+  }
+  const request = action === "runpod.image.result" ? text(fields.job, "job") : pictureRequest(fields);
+  const id = fields.run === undefined ? undefined : text(fields.run, "run");
+  const { run, setups } = await deps.state();
+  if (!isOn(run) || run.quote.setup.kind !== "image" || run.phase === "stopping") {
+    const pictures = setups.filter((setup) => setup.kind === "image");
+    const saved = pictures.find((setup) => setup.id === "z-image-turbo") ?? pictures[0];
+    const setupId = saved?.id;
+    const next = setupId
+      ? `${isOn(run) ? "Wait for the current run to end. " : ""}Use runpod.start ${JSON.stringify({ setupId })}.`
+      : "There is no saved picture setup. Check runpod.status.";
+    return { setupId, next: `No picture GPU is on. ${next}` };
+  }
+  if (id !== undefined && id !== run.id) {
+    throw new Error("That picture GPU is not on. Check runpod.status.");
+  }
+  if (run.phase !== "ready") {
+    return { run: run.id, phase: run.phase, next: "The picture GPU is not ready yet. Check runpod.status." };
+  }
+  const owner = { chat, root, run: run.id };
+  if (typeof request === "string") {
+    checkPictureJob(request, owner);
+  }
+  const answer = typeof request === "string"
+    ? await deps.pictureResult(run.id, request)
+    : await deps.picture(run.id, request, root);
+  rememberPictureJob(answer, owner);
+  return answer;
+}
+
 export async function handleRunpodAction(
   action: string,
   input: Record<string, unknown>,
   deps: RunpodAgentDeps,
   chat?: string,
+  root?: string,
 ): Promise<unknown> {
   const allowed = RUNPOD_FIELDS.get(action);
   if (!allowed) {
@@ -260,6 +358,9 @@ export async function handleRunpodAction(
   }
   if (action === "runpod.status") {
     return status(deps, chat);
+  }
+  if (isPictureAction(action)) {
+    return pictureAction(action, fields, deps, chat, root);
   }
   if (action === "runpod.start" || action === "runpod.extend") {
     if (!chat?.trim()) {

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import {
   runpodAgentExtend, runpodAgentStart, runpodAnswerAsk, runpodClearBudget,
-  runpodDropQuote, runpodSetBudget, runpodTold,
+  runpodDropQuote, runpodPicture, runpodPictureResult, runpodSetBudget, runpodTold,
 } from "./runpodApi";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -15,6 +15,9 @@ it("keeps chat-bound agent requests and window approvals distinct at the command
   await runpodClearBudget();
   await runpodTold("run", true);
   await runpodDropQuote("card");
+  const request = { prompt: "A wren", width: 768, height: 1024, count: 2, seed: 0, folder: "art", name: "bird" };
+  await runpodPicture("run", request, "/project/checkout");
+  await runpodPictureResult("run", "job");
   expect(vi.mocked(invoke).mock.calls).toEqual([
     ["runpod_agent_start", { quoteId: "card", chat: "chat" }],
     ["runpod_agent_extend", { runId: "run", addMinutes: 60, limitUsd: 6, chat: "chat" }],
@@ -23,5 +26,7 @@ it("keeps chat-bound agent requests and window approvals distinct at the command
     ["runpod_clear_budget"],
     ["runpod_told", { runId: "run", done: true }],
     ["runpod_drop_quote", { quoteId: "card" }],
+    ["runpod_picture", { runId: "run", request, root: "/project/checkout" }],
+    ["runpod_picture_result", { runId: "run", job: "job" }],
   ]);
 });

@@ -4,6 +4,7 @@
 mod api;
 mod engine;
 mod link;
+mod pictures;
 mod pod;
 mod relay;
 mod rules;
@@ -68,6 +69,7 @@ struct Service {
     key: Mutex<Option<String>>,
     /// Share one request without holding up snapshots.
     balance_reads: Mutex<()>,
+    pictures: pictures::Jobs,
     seen: Mutex<Seen>,
     bell: Condvar,
     /// Start, queue and key changes, one at a time.
@@ -116,7 +118,17 @@ impl Service {
             run.spent_usd = rules::spent(&run.pods, now);
             run.limit_at = rules::limit_time(&run.pods, run.limit_usd, now);
         }
-        let on = run.as_ref().is_some_and(|run| run.phase == Phase::Ready);
+        let local_url = run
+            .as_ref()
+            .filter(|run| run.phase == Phase::Ready)
+            .and_then(|run| match run.quote.setup.kind {
+                Kind::Text => store.local_port.map(local_url),
+                Kind::Image => self
+                    .pictures
+                    .port(&run.id)
+                    .ok()
+                    .map(|port| format!("http://127.0.0.1:{port}")),
+            });
         Snapshot {
             rev: seen.rev,
             has_key: store.has_key,
@@ -146,7 +158,7 @@ impl Service {
             unknown_at: seen.unknown_at,
             self_stop_proven: store.self_stop_proven,
             problem,
-            local_url: store.local_port.filter(|_| on).map(local_url),
+            local_url,
             now,
         }
     }
@@ -253,7 +265,7 @@ fn live_prices(cloud: &Runpod, quote: &Quote) -> Result<Prices, ApiError> {
 /// The real world behind the supervisor.
 struct Real {
     service: Arc<Service>,
-    link: Option<Link>,
+    link: Option<Arc<Link>>,
     http: ureq::Agent,
 }
 
@@ -338,7 +350,7 @@ impl World for Real {
     }
     fn open_link(
         &mut self,
-        run: &str,
+        run: &Run,
         ssh: &(String, u16, String),
         host_key: &str,
     ) -> Result<(), String> {
@@ -349,26 +361,42 @@ impl World for Real {
             .get()
             .local_port
             .ok_or("No local port was chosen")?;
-        let keys = self.keys(run);
+        let keys = self.keys(&run.id);
         keys.pin(&ssh.0, ssh.1, host_key)?;
-        self.link = Some(Link::open(&keys, &ssh.0, ssh.1, &ssh.2, port)?);
+        let kind = run.quote.setup.kind;
+        let link = Arc::new(Link::open(&keys, &ssh.0, ssh.1, &ssh.2, port, kind)?);
+        if kind == Kind::Image {
+            self.service.pictures.connect(&run.id, &link);
+        }
+        self.link = Some(link);
         Ok(())
     }
     fn link_alive(&mut self) -> bool {
-        self.link.as_mut().is_some_and(Link::alive)
+        self.link.as_ref().is_some_and(|link| link.alive())
     }
     fn close_link(&mut self) {
         self.link = None;
     }
-    fn healthy(&self) -> bool {
-        self.local("/health").is_some()
+    fn healthy(&self, run: &Run) -> bool {
+        match run.quote.setup.kind {
+            Kind::Text => self.local("/health").is_some(),
+            Kind::Image => self.service.pictures.healthy(&run.id),
+        }
     }
-    fn metrics(&self) -> Option<String> {
-        self.local("/metrics")
+    fn metrics(&self, run: &Run) -> Option<rules::Metrics> {
+        match run.quote.setup.kind {
+            Kind::Text => self.local("/metrics").as_deref().map(rules::parse_metrics),
+            Kind::Image => self.service.pictures.metrics(&run.id),
+        }
     }
-    fn forget_run(&self, run: &str) {
-        self.service.forget_keys(run);
-        let _ = self.service.secrets.remove(MODEL_KEY);
+    fn forget_run(&self, run: &Run) {
+        self.service.forget_keys(&run.id);
+        match run.quote.setup.kind {
+            Kind::Text => {
+                let _ = self.service.secrets.remove(MODEL_KEY);
+            }
+            Kind::Image => self.service.pictures.forget(&run.id),
+        }
     }
 }
 
@@ -410,6 +438,7 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         secrets,
         key: Mutex::new(None),
         balance_reads: Mutex::new(()),
+        pictures: pictures::Jobs::default(),
         seen: Mutex::new(Seen::default()),
         bell: Condvar::new(),
         clicks: Mutex::new(()),
@@ -565,6 +594,7 @@ fn first_setup() -> Setup {
             .collect::<Vec<_>>()
     };
     Setup {
+        kind: Kind::Text,
         id: "deepseek-v4-flash".into(),
         name: "DeepSeek V4 Flash (abliterated)".into(),
         model: "prem-research/DeepSeek-V4-Flash-0731-abliterated".into(),
@@ -597,18 +627,28 @@ fn first_setup() -> Setup {
 
 // Reads and proposals
 
+fn seed_setups(store: &mut Store) -> Result<(), String> {
+    if !store.seeded {
+        store.seeded = true;
+        store.install = short_id();
+        store.setups.push(first_setup());
+    }
+    if !store.pictures_seeded {
+        store.pictures_seeded = true;
+        let setup = pictures::first_setup();
+        if !store.setups.iter().any(|s| s.id == setup.id) {
+            store.setups.push(setup);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn runpod_state(app: AppHandle) -> Result<Snapshot, String> {
     let service = service(&app)?;
-    if !service.shared.get().seeded {
-        service.shared.change(|store| {
-            if !store.seeded {
-                store.seeded = true;
-                store.install = short_id();
-                store.setups.push(first_setup());
-            }
-            Ok(())
-        })?;
+    let store = service.shared.get();
+    if !store.seeded || !store.pictures_seeded {
+        service.shared.change(seed_setups)?;
     }
     Ok(service.snapshot())
 }
@@ -693,15 +733,22 @@ fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote
     }
     let choice = rules::check_choice(&setup, gpu_index)?;
     let cloud = service.cloud()?;
-    let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
-    let newer = !setup.revision.is_empty() && setup.revision != newest.revision;
-    // A saved setup keeps its exact model version until the user makes a new one.
-    let facts = if !newer {
-        newest
-    } else {
-        cloud
-            .model_facts(&setup.model, &setup.revision)
-            .map_err(text)?
+    let (facts, newer) = match setup.kind {
+        Kind::Image => (pictures::model(&setup)?.facts(), false),
+        Kind::Text => {
+            let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
+            if setup.revision.is_empty() || setup.revision == newest.revision {
+                (newest, false)
+            } else {
+                // A saved setup keeps its exact version until the user makes a new one.
+                (
+                    cloud
+                        .model_facts(&setup.model, &setup.revision)
+                        .map_err(text)?,
+                    true,
+                )
+            }
+        }
     };
     let catalog = catalog(&cloud, choice, setup.temporary).map_err(text)?;
     let mut quote = cost_card(&service.shared.get(), setup, gpu_index, facts, &catalog)?;
@@ -832,12 +879,22 @@ fn cost_card(
             "The limit is too low: it would run out before the model is ready".into()
         });
     }
-    let memory = u64::from(offer.memory_gb) * u64::from(choice.count) * 1_000_000_000;
-    if facts.bytes > memory {
-        return Err("The model is larger than the memory of those GPUs".into());
-    }
-    if facts.bytes as f64 > memory as f64 * 0.8 {
-        warnings.push("Tight fit: the model fills most of the GPU memory and may not load.".into());
+    if setup.kind == Kind::Image {
+        let min = pictures::model(&setup)?.memory_gb;
+        if offer.memory_gb < min {
+            return Err(format!(
+                "This picture model needs a GPU with at least {min} GB of memory."
+            ));
+        }
+    } else {
+        let memory = u64::from(offer.memory_gb) * u64::from(choice.count) * 1_000_000_000;
+        if facts.bytes > memory {
+            return Err("The model is larger than the memory of those GPUs".into());
+        }
+        if facts.bytes as f64 > memory as f64 * 0.8 {
+            warnings
+                .push("Tight fit: the model fills most of the GPU memory and may not load.".into());
+        }
     }
     if stock == Stock::None {
         if setup.temporary && !store.self_stop_proven {
@@ -928,6 +985,31 @@ pub async fn runpod_bill(app: AppHandle, run_id: String) -> Result<Bill, String>
                 "Pods only. Storage is billed apart, every hour, until you delete it.".into()
             },
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_picture(
+    app: AppHandle,
+    run_id: String,
+    request: pictures::Request,
+    root: PathBuf,
+) -> Result<pictures::Answer, String> {
+    blocking(app, move |service| {
+        service.pictures.submit(service, &run_id, request, &root)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_picture_result(
+    app: AppHandle,
+    run_id: String,
+    job: String,
+) -> Result<pictures::Answer, String> {
+    blocking_quiet(app, move |service| {
+        service.pictures.result(service, &run_id, &job)
     })
     .await
 }
@@ -1195,8 +1277,10 @@ fn start(service: &Service, quote_id: &str, chat: Option<&str>) -> Result<StartA
     let answer = service.shared.change(|current| {
         let answer = start_run(current, quote, chat, &prices, balance, unix_now())?;
         if answer.started {
-            let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
-            service.secrets.set(MODEL_KEY, &secret)?;
+            if quote.setup.kind == Kind::Text {
+                let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
+                service.secrets.set(MODEL_KEY, &secret)?;
+            }
             if !current.local_port.is_some_and(link::port_free) {
                 current.local_port = Some(link::choose_port()?);
             }
@@ -1745,7 +1829,10 @@ pub async fn runpod_endpoint(
     let open: Vec<String> = app.webview_windows().into_keys().collect();
     blocking_quiet(app, move |service| {
         let store = service.shared.get();
-        let Some(run) = store.run.filter(|run| run.phase == Phase::Ready) else {
+        let Some(run) = store
+            .run
+            .filter(|run| run.phase == Phase::Ready && run.quote.setup.kind == Kind::Text)
+        else {
             return Ok(None);
         };
         let port = store.local_port.ok_or("No local port was chosen")?;
@@ -1789,7 +1876,7 @@ async fn blocking_quiet<T: Send + 'static>(
 mod tests {
     use super::*;
 
-    fn card_inputs() -> (Setup, ModelFacts, Catalog) {
+    pub(super) fn card_inputs() -> (Setup, ModelFacts, Catalog) {
         let mut setup = first_setup();
         setup.volume_gb = 0;
         let facts = ModelFacts {
@@ -1843,6 +1930,47 @@ mod tests {
             }],
         };
         (setup, facts, catalog)
+    }
+
+    #[test]
+    fn the_picture_setup_is_added_once_even_to_an_old_store() {
+        let mut store: Store = serde_json::from_value(serde_json::json!({
+            "install": "mac", "seeded": true, "setups": []
+        }))
+        .unwrap();
+        seed_setups(&mut store).unwrap();
+        assert_eq!(store.install, "mac");
+        assert_eq!(store.setups, [pictures::first_setup()]);
+        store.setups.clear();
+        let mut store: Store =
+            serde_json::from_value(serde_json::to_value(store).unwrap()).unwrap();
+        seed_setups(&mut store).unwrap();
+        assert!(store.setups.is_empty());
+        let mut fresh = Store::default();
+        seed_setups(&mut fresh).unwrap();
+        seed_setups(&mut fresh).unwrap();
+        assert_eq!(fresh.setups, [first_setup(), pictures::first_setup()]);
+    }
+
+    #[test]
+    fn picture_cards_use_the_three_pinned_sizes_and_the_listed_gpu_minimum() {
+        let setup = pictures::first_setup();
+        let facts = pictures::model(&setup).unwrap().facts();
+        assert_eq!((facts.files, facts.bytes), (3, 20_690_152_836));
+        let (_, _, mut catalog) = card_inputs();
+        let gpu = catalog.offer.as_mut().unwrap();
+        gpu.id = setup.gpus[0].id.clone();
+        gpu.memory_gb = 16;
+        let card = cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert_eq!(card.model_bytes, facts.bytes);
+        assert_eq!(card.ready_minutes, rules::ready_minutes(facts.bytes, true));
+        assert_eq!(card.disk_hour, 42.0 * 0.2 / 730.0);
+        assert!(card.warnings.is_empty());
+        assert!(!card.images && !pod::accepts_images(&card));
+        catalog.offer.as_mut().unwrap().memory_gb = 15;
+        assert!(cost_card(&Store::default(), setup, 0, facts, &catalog)
+            .unwrap_err()
+            .contains("16 GB"));
     }
 
     #[test]
@@ -1904,21 +2032,26 @@ mod tests {
         assert!(store.set_budget(10.0, 0).is_err());
     }
 
-    #[test]
-    fn snapshots_show_only_live_cards_and_the_budget_totals_and_a_new_account_clears_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().to_path_buf();
-        let service = Service {
+    pub(super) fn test_service(dir: &std::path::Path) -> Service {
+        let dir = dir.to_path_buf();
+        Service {
             shared: Shared::open(dir.join("runpod.json")).unwrap(),
             secrets: Secrets::File(dir.join("secrets")),
             _one: FileLock::require(&dir.join("app.lock"), Duration::from_secs(1)).unwrap(),
             key: Mutex::default(),
             balance_reads: Mutex::default(),
+            pictures: pictures::Jobs::default(),
             seen: Mutex::default(),
             bell: Condvar::new(),
             clicks: Mutex::default(),
             dir,
-        };
+        }
+    }
+
+    #[test]
+    fn snapshots_show_only_live_cards_and_the_budget_totals_and_a_new_account_clears_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
         let (setup, facts, catalog) = card_inputs();
         let quote = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap();
         let now = quote.made_at;
@@ -2063,10 +2196,11 @@ mod tests {
     }
 
     #[test]
-    fn both_pods_have_valid_bash_and_only_the_cpu_installs_the_downloader() {
+    fn all_pods_have_valid_bash_and_can_install_the_downloader_if_missing() {
         let download = pod::download_command();
         let serve = pod::serve_command();
-        for command in [&download, &serve] {
+        let comfy = pod::comfy_command();
+        for command in [&download, &serve, &comfy] {
             let result = std::process::Command::new("bash")
                 .arg("-n")
                 .args(&command[1..])
@@ -2074,14 +2208,14 @@ mod tests {
                 .unwrap();
             assert!(result.success());
             assert!(command[2].contains("snapshot_download("));
+            assert!(command[2].contains("allow_patterns=allowed"));
+            assert!(command[2].contains("pip install --break-system-packages"));
+            assert!(command[2].contains("huggingface_hub==2.9.0"));
             assert!(
                 command[2].find("tell(state=\"downloading\"").unwrap()
                     < command[2].find("files = wanted_files()").unwrap()
             );
         }
-        assert!(download[2].contains("pip install"));
-        assert!(!serve[2].contains("pip install"));
-        let script = &serve[2];
         let order = [
             "lease.py guard",
             "CL_FETCH",
@@ -2090,9 +2224,15 @@ mod tests {
             "if ! fetch",
             "$CL_DIR/.complete",
         ];
-        for pair in order.windows(2) {
-            assert!(script.find(pair[0]).unwrap() < script.find(pair[1]).unwrap());
+        for script in [&serve[2], &comfy[2]] {
+            for pair in order.windows(2) {
+                assert!(script.find(pair[0]).unwrap() < script.find(pair[1]).unwrap());
+            }
+            assert!(script.contains("PermitOpen 127.0.0.1:8000"));
         }
-        assert!(script.contains("HF_HUB_OFFLINE=\"1\""));
+        assert!(serve[2].contains("HF_HUB_OFFLINE=\"1\""));
+        assert!(comfy[2].contains("--disable-all-custom-nodes --disable-api-nodes"));
+        assert!(comfy[2].contains("unset RUNPOD_API_KEY PUBLIC_KEY VLLM_API_KEY"));
+        assert!(!comfy[2].contains("vllm"));
     }
 }

@@ -13,10 +13,20 @@ pub struct GpuChoice {
     pub args: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Text,
+    Image,
+}
+
 /// A setup the user can save and start again.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Setup {
+    #[serde(default)]
+    pub kind: Kind,
     #[serde(default)]
     pub id: String,
     pub name: String,
