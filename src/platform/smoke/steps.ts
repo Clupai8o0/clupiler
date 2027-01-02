@@ -268,7 +268,14 @@ export async function runSmokeStep(
               : `click target not found for selector: ${step.selector}`,
           };
         }
-        clickTarget(target);
+        if (step.right) {
+          const box = target.getBoundingClientRect();
+          target.dispatchEvent(new MouseEvent("contextmenu", {
+            bubbles: true, cancelable: true, button: 2, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2,
+          }));
+        } else {
+          clickTarget(target);
+        }
         return { ok: true, ms: ctx.now() - started };
       }
       case "type": {

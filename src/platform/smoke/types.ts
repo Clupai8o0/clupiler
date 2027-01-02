@@ -23,7 +23,7 @@ export type ProcessMemory = Record<string, {
 
 export type MeasureActionStep =
   | HealthCheckStep
-  | { do: "click"; text?: string; selector?: string; nth?: number }
+  | { do: "click"; text?: string; selector?: string; nth?: number; right?: boolean }
   | { do: "type"; text: string; selector?: string }
   | PasteStep
   | { do: "press"; key: string; selector?: string }
@@ -85,7 +85,7 @@ export type SmokeStep =
   | ({ do: "waitFor"; timeout?: number; window?: "second" } & ScreenTarget)
   | ({ do: "expect"; timeout?: number; window?: "second" } & ScreenTarget)
   | ({ do: "expectNot"; timeout?: number; window?: "second" } & ScreenTarget)
-  | { do: "click"; text?: string; selector?: string; nth?: number; window?: "second" }
+  | { do: "click"; text?: string; selector?: string; nth?: number; right?: boolean; window?: "second" }
   | { do: "type"; text: string; selector?: string; window?: "second" }
   | PasteStep
   | { do: "press"; key: string; selector?: string; window?: "second" }
