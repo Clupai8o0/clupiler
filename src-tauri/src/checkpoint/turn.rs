@@ -39,26 +39,38 @@ impl CheckpointStore {
         // A reload can cut a turn short after its start snapshot. Continue
         // takes that turn's end snapshot first, outside the store's lock like
         // any other, and after the edits the transcript confirmed for it.
-        let interrupted = self.exclusive(|store| {
+        // Found and prepared in one hold: a chat deleted in between would
+        // otherwise come back as a fresh running turn.
+        enum Found {
+            Interrupted(String, TurnReview),
+            Start(Option<TurnReview>),
+        }
+        let found = self.exclusive(|store| {
             if let Some(paths) = edited_paths {
                 store.capture_turn_paths(session_id, cwd, paths)?;
             }
             // A folder that cannot be read is reported by the start below.
-            Ok(store.interrupted_turn(session_id, cwd).ok().flatten())
+            if let Some(old) = store.interrupted_turn(session_id, cwd).ok().flatten() {
+                if let Some(ending) = store.prepare_finish(session_id, cwd, &old)? {
+                    return Ok(Found::Interrupted(old, ending));
+                }
+            }
+            store.prepare_begin(session_id, cwd, id, None).map(Found::Start)
         })?;
-        let ending = match &interrupted {
-            Some(old) => self
-                .exclusive(|store| store.prepare_finish(session_id, cwd, old))?
-                .map(|ending| (old, ending)),
-            None => None,
-        };
-        let prepared = match ending {
-            Some((old, ending)) => {
+        #[cfg(test)]
+        {
+            let hook = self.capture_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook(session_id, "found");
+            }
+        }
+        let prepared = match found {
+            Found::Interrupted(old, ending) => {
                 // The new turn is published in the same hold that saves the
                 // old one's end. With a gap between the two, another chat's
                 // whole turn could fit in and neither would be marked shared.
-                let next = self.snapshot_prepared(session_id, old, Snapshot::After, ending, |store| {
-                    store.prepare_begin(session_id, cwd, id, Some(old))
+                let next = self.snapshot_prepared(session_id, &old, Snapshot::After, ending, |store| {
+                    store.prepare_begin(session_id, cwd, id, Some(&old))
                 })?;
                 #[cfg(test)]
                 {
@@ -69,7 +81,7 @@ impl CheckpointStore {
                 }
                 next
             }
-            None => self.exclusive(|store| store.prepare_begin(session_id, cwd, id, None))?,
+            Found::Start(prepared) => prepared,
         };
         let Some(pending) = prepared else {
             return Ok(());
