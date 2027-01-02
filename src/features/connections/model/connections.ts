@@ -1,3 +1,4 @@
+import { feedMuted } from "../../mute/model/mute";
 import { holdMachineLink } from "./machineLink";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
@@ -470,6 +471,7 @@ export function useRemoteProjectSessions(
           if (disposed) return;
           if (!Array.isArray(next)) throw new Error("Invalid session list");
           delay = 2_000;
+          feedMuted(next);
           const saved = next.map(({ background: _, ...row }) => row);
           // An answer can arrive after the link dropped. It can't vouch for live work.
           setSessions(link.state().online ? next : saved);

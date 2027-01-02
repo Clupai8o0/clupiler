@@ -1,3 +1,4 @@
+import { isMuted } from "../../mute/model/mute";
 import { mobileUsageLimit } from "../../sessions/model/usageLimit";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -174,6 +175,7 @@ export async function mobileCatalog(
         branch: session.worktreeRemoved ? "" : (session.branch ?? ""),
         ...mobileSessionWorktree(session),
         runtimeMode: session.runtimeMode,
+        muted: isMuted(session.id) || undefined,
         updatedAt:
           [...session.blocks].reverse().find((block) => block.startedAt)
             ?.startedAt ?? 0,
@@ -247,6 +249,7 @@ function mobileSummary(session: SessionSummary) {
     branch: session.branch ?? "",
     ...mobileSessionWorktree(session),
     runtimeMode: session.runtimeMode,
+    muted: isMuted(session.id) || undefined,
     updatedAt: session.updatedAt,
     busy: false,
     live: false,

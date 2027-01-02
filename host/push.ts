@@ -252,7 +252,8 @@ export class PhonePush {
     if (done && waiting !== item && waiting?.collapseId === item.collapseId && waiting.projectId === projectId) return;
     if (!done) {
       const current = id.startsWith("node:") ? mirror.pendingChat(id) : this.engine.session(id);
-      if (!current || current.projectId !== projectId) return;
+      // A muted chat is silent; its alert can still be withdrawn.
+      if (!current || current.projectId !== projectId || current.muted) return;
       const request = "session" in current
         ? !current.archived && chatRequest(current.session, current.runId ?? null)
         : current.request;

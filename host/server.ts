@@ -1013,7 +1013,7 @@ export function createHostRpc(
         const current = engine.store.session(sessionId);
         if (current.projectId !== params.projectId)
           throw new Error("Session does not belong to this project");
-        const patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null } = {};
+        const patch: { title?: string; archived?: boolean; pinned?: boolean; muted?: boolean; linkedWorkItem?: LinkedWorkItem | null } = {};
         if (params.title !== undefined) {
           if (typeof params.title !== "string") throw new Error("Invalid session title");
           patch.title = params.title;
@@ -1025,6 +1025,10 @@ export function createHostRpc(
         if (params.pinned !== undefined) {
           if (typeof params.pinned !== "boolean") throw new Error("Invalid pin value");
           patch.pinned = params.pinned;
+        }
+        if (params.muted !== undefined) {
+          if (typeof params.muted !== "boolean") throw new Error("Invalid mute value");
+          patch.muted = params.muted;
         }
         if (params.linkedWorkItem !== undefined) {
           const item = params.linkedWorkItem;

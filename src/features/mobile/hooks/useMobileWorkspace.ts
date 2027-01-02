@@ -1,3 +1,4 @@
+import { subscribeMuted } from "../../mute/model/mute";
 import { invoke } from "@tauri-apps/api/core";
 import { listenInThisWindow } from "../../../platform/tauri/ownWindowEvents";
 import { useEffect, useRef } from "react";
@@ -72,6 +73,7 @@ export function useMobileWorkspace(options: Options) {
   >(() => undefined);
   // Every session change, a streamed token included, may be news for a phone.
   useEffect(() => wake.current?.(), [options.sessions]);
+  useEffect(() => subscribeMuted(() => wake.current?.()), []);
   useEffect(() => {
     let disposed = false;
     const watches = new Map<

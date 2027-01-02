@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { LiveAgent } from "../../sessions/model/liveAgents";
 import { newSession, sessionDisplayTitle, type Session } from "../../sessions/model/session";
 import { nextUnseenFinishedSessions } from "../../sessions/model/sessionDone";
+import { feedMuted } from "../../mute/model/mute";
 import { REMOTE_HISTORY_CHANGE, remoteRequest, remoteSessionFor } from "./connections";
 import { isRemoteProjectPath } from "../../projects/model/recents";
 import { localFolderFor } from "./localEngineProjects";
@@ -87,6 +88,7 @@ export function engineChatReader(machineId: string, environmentId: string) {
       if (row) next.set(id, row);
     }
     rows = next;
+    feedMuted([...rows.values()]);
     return engineChatsFrom(environmentId, answer, rows);
   };
 }

@@ -127,6 +127,7 @@ export function hostSessionSummary(session: HostSessionSummary, cwd: string): Se
     updatedAt: session.updatedAt,
     archived: session.archived,
     pinned: session.pinned,
+    muted: session.muted,
     linkedWorkItem: session.linkedWorkItem,
     draft: session.draft,
     repo: session.repo,

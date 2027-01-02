@@ -237,6 +237,8 @@ export type HostSession = {
   updatedAt: number;
   archived?: boolean;
   pinned?: boolean;
+  /** Never rings: no sound, banner or phone push. */
+  muted?: boolean;
   /** Set by the host when a paired phone created the chat. */
   startedOn?: "phone";
   /** Temporary branch created by the composer for automatic first-turn naming. */
@@ -320,7 +322,7 @@ export type HostChatRequest =
 
 /** One row of `chats.list`. */
 export type HostChat = Pick<HostSessionSummary, "id" | "projectId" | "title" | "harness" | "model" | "status" |
-  "revision" | "runId" | "updatedAt" | "pinned" | "needsInput" | "draft" | "runtimeMode" | "line" | "request" | "background" | "waiting">;
+  "revision" | "runId" | "updatedAt" | "pinned" | "muted" | "needsInput" | "draft" | "runtimeMode" | "line" | "request" | "background" | "waiting">;
 
 /** Answers `chats.list {known?, only?}`: this machine's newest chats of every project, those that need the person first.
  * `known` maps chat ids to revisions the caller has; `chats` leaves those out. `ids` is the whole list, in order.
@@ -408,7 +410,7 @@ export type ArchiveProjectCommand = {
 };
 export type UpdateSessionCommand = {
   type: "updateSession"; commandId: string; sessionId: string;
-  patch: { title: string } | { pinned: boolean } | { archived: true };
+  patch: { title: string } | { pinned: boolean } | { muted: boolean } | { archived: true };
   expiresAfterPollMs: number;
 };
 export type WindowCommand = HostCommand | ArchiveProjectCommand | UpdateSessionCommand;

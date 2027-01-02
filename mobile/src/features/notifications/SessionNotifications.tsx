@@ -172,7 +172,7 @@ export function SessionNotifications() {
     const projects = connection.catalog.projects;
     for (const session of sessions) {
       const last = before.get(session.id);
-      if (!last) continue;
+      if (!last || session.muted) continue;
       const category: NotificationCategory | null =
         session.waiting && session.waiting !== last.waiting
           ? "agentInput"

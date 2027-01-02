@@ -44,7 +44,7 @@ type Row = Entry & { revision: number; places?: string[] };
 type NodeProject = HostProject & { own?: string };
 /** A link on the rail can itself be in a hidden folder. */
 type NodeLook = PublishedLook & { source?: string };
-type Edit = Pick<HostSessionSummary, "id" | "projectId" | "updatedAt" | "pinned" | "archived"> & { title?: string; at?: number };
+type Edit = Pick<HostSessionSummary, "id" | "projectId" | "updatedAt" | "pinned" | "muted" | "archived"> & { title?: string; at?: number };
 /** Longer than a publication can be on its way. After this the window is right, also when it undid the change itself. */
 const EDIT_MS = 30_000;
 type NodeState = {
@@ -485,8 +485,8 @@ export class NodeMirror {
       // Once the window has confirmed an edit, a delayed earlier publication
       // can still carry its old title or pin. Always recheck the incoming paths.
       if (old && old.summary.projectId === summary.projectId && summary.updatedAt < old.summary.updatedAt) {
-        const { updatedAt, title, pinned } = old.summary;
-        row.summary = { ...summary, updatedAt, title, pinned };
+        const { updatedAt, title, pinned, muted } = old.summary;
+        row.summary = { ...summary, updatedAt, title, pinned, muted };
       }
       const edit = previous?.edits?.find(item =>
         item.id === id && item.projectId === summary.projectId && Date.now() - (item.at ?? 0) < EDIT_MS);
@@ -502,9 +502,11 @@ export class NodeMirror {
         if (edit.title !== undefined && (older || (edit.title !== summary.title &&
           edit.title !== sessionDisplayTitle(summary.title, summary.harness)))) pending.title = edit.title;
         if (edit.pinned !== undefined && (older || edit.pinned !== !!summary.pinned)) pending.pinned = edit.pinned;
-        if (pending.title !== undefined || pending.pinned !== undefined) edits.push(pending);
+        if (edit.muted !== undefined && (older || edit.muted !== !!summary.muted)) pending.muted = edit.muted;
+        if (pending.title !== undefined || pending.pinned !== undefined || pending.muted !== undefined) edits.push(pending);
         if (pending.title !== undefined) row.summary = { ...row.summary, title: pending.title };
         if (pending.pinned !== undefined) row.summary = { ...row.summary, pinned: pending.pinned };
+        if (pending.muted !== undefined) row.summary = { ...row.summary, muted: pending.muted };
         row.summary = { ...row.summary, updatedAt: edit.updatedAt };
       }
       sessions.set(id, row);
@@ -840,7 +842,7 @@ export class NodeMirror {
     if (content.runId != null && content.runId !== summary.runId) return;
     const projectId = node.projects.find(project => project.id === summary.projectId)?.own ?? prefix(node.nodeId, summary.projectId);
     try {
-      return { projectId, request: chatRequest(content.session, summary.runId ?? null) };
+      return { projectId, muted: summary.muted, request: chatRequest(content.session, summary.runId ?? null) };
     } catch {
       // A partial or malformed transcript cannot establish a pending request.
       return;
