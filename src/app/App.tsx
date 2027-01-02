@@ -9384,6 +9384,7 @@ options?.monoBubble;
           sessionId,
           cwd: workCwd,
           message: titleMessage,
+          model: current.model,
           providerAccountId,
         })
           .then(async (generated) => {
@@ -9584,12 +9585,11 @@ options?.monoBubble;
           );
           notifyReviewChanged(sessionId);
 
-          const branchMessage =
-            harnessText || attachments.map((file) => file.name).join(", ");
           void generateHarnessBranchName(
             pickTextHarness(current.harness, current.cwd),
             workCwd,
-            branchMessage,
+            harnessText || attachments.map((file) => file.name).join(", "),
+            current.model,
           )
             .then(async (fragment) => {
               const branch = fragment ? namedWorktreeBranch(fragment) : null;

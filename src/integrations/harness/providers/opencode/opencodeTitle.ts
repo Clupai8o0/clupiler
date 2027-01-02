@@ -11,10 +11,13 @@ export async function generateOpenCodeSessionTitle(input: {
   sessionId: string;
   cwd: string;
   message: string;
+  model?: string;
 }): Promise<GeneratedSessionTitle | null> {
   try {
     const output = await runOpenCodeTextPrompt({
       cwd: input.cwd,
+      // Without it the first model in the list answers, often a paid one from another company.
+      model: input.model,
       prompt: buildThreadTitlePrompt(input.message),
       timeoutMs: TITLE_TIMEOUT_MS,
     });
