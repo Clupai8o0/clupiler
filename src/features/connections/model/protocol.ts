@@ -222,6 +222,9 @@ export type RunningJob = {
   task?: "review" | "build" | "ask";
 };
 
+/** `held`: messages already waited for the owner, and go on waiting. */
+export type HostWake = { held: boolean };
+
 export type HostSession = {
   session: Session & { running?: RunningJob[]; earlier?: Block[] };
   projectId: string;
@@ -243,10 +246,15 @@ export type HostSession = {
   /** A crash before acknowledgement must leave these messages for manual retry. */
   unconfirmedSteers?: string[];
   /**
-   * A clean stop cut the turn short. The next start takes this off and continues
-   * it once, with the same intent: a planning turn must not come back able to edit.
+   * A clean stop cut the turn or its background work short. The next start takes
+   * this off and continues it once, with the same intent: a planning turn must
+   * not come back able to edit.
    */
-  continueOnStart?: { intent?: "default" | "plan" | "build" };
+  continueOnStart?: {
+    intent?: "default" | "plan" | "build";
+    /** It stands in for a wake by a background job, so it follows a wake's rules. */
+    wake?: HostWake;
+  };
   /** Slot 7: the named host account this session runs on; missing = default login. */
   accountId?: string;
   /** A background lead; configuration survives host restarts, credentials do not. */

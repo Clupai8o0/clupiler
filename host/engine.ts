@@ -9,7 +9,7 @@ import {
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
-import { CONTINUE_PROMPT } from "../src/features/sessions/model/inFlight";
+import { backgroundStoppedNote, continuePrompt } from "../src/features/sessions/model/inFlight";
 import { addedAgent, isAddedHarness } from "../src/features/sessions/model/addedAgents";
 import { acpHostProvider } from "../src/integrations/harness/providers/acp/acpAdapter";
 import { MISSING_AGENT } from "./process";
@@ -56,6 +56,7 @@ import {
   isRemoteProvider,
   type HostBoot,
   type HostStopReason,
+  type HostWake,
   type HostCommand,
   type HostProject,
   type PublishReceipt,
@@ -402,9 +403,10 @@ type ActiveTurn = {
   runId: string;
   /** The agent ended its turn; what is left is settling it. */
   sendEnded?: boolean;
-  intent?: "default" | "plan" | "build";
-  /** The host began to stop while the agent still worked on a message. */
-  cutShort?: boolean;
+  /** What the host's stop cut off: work on a message, or a job's work after one. */
+  cutShort?: "message" | "job";
+  /** Continues what a background job would have woken the agent for. */
+  wake?: HostWake;
   /** First transcript index for a turn that has no user prompt. */
   providerStart?: number;
   joined: ProviderTurn[];
@@ -436,19 +438,20 @@ function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folde
   return repo ? repo === root : root === own || root.startsWith(`${own}/`);
 }
 
-/**
- * Whether a cut-off turn can go on by itself. Leads and their workers wait for
- * the owner to resume the run; a compaction has no reply to go on with.
- */
+/** Whether a chat may go on by itself. Leads and their workers wait for the owner to resume the run. */
+function resumable({ session, archived, movedTo, orchestrate }: HostSession): boolean {
+  return !!session.providerSessionId && !session.usageLimit && !archived && !movedTo && !orchestrate &&
+    !session.orchestrationLeadId;
+}
+
+/** Whether a cut-off message can. A compaction has no reply to go on with. */
 function continuable(value: HostSession): boolean {
-  const { session } = value;
-  const { blocks } = session;
+  const { blocks } = value.session;
   const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
   // Without any work after it, the agent may never have got the message:
   // "continue" would then go on with the turn before, and lose this one.
   const begun = start >= 0 && blocks.slice(start + 1).some((block) => block.role !== "user" && block.role !== "system");
-  return begun && !blocks[start].compaction && !!session.providerSessionId && !session.usageLimit &&
-    !value.archived && !value.movedTo && !value.orchestrate && !session.orchestrationLeadId;
+  return begun && !blocks[start].compaction && resumable(value);
 }
 
 export class HostEngine {
@@ -461,6 +464,8 @@ export class HostEngine {
   /** Steps that run now and are in no chat's way, such as a push. */
   private steps = 0;
   private running = new Map<string, ActiveTurn>();
+  /** What the last message of each chat asked for. A turn a job wakes goes on under it. */
+  private intents = new Map<string, "default" | "plan" | "build">();
   private readonly agentProviders = new Map<string, HostProvider>();
   private readonly pendingBindings = new Set<string>();
   /** Running sessions, including streamed events not yet written to disk. */
@@ -977,6 +982,7 @@ export class HostEngine {
     this.clearReports(id);
     this.work.release(id);
     this.control.grants.revoke(id);
+    this.intents.delete(id);
     this.revisions.delete(id);
     this.pendingBindings.delete(id);
     this.push.changed(id);
@@ -1748,10 +1754,14 @@ export class HostEngine {
     const agent = addedAgent(session.harness);
     const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
-      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false, intent,
+      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
       providerStart: providerStarted ? session.blocks.length : undefined, joined: [],
       acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
+    if (typeof prompt === "string") {
+      if (intent) this.intents.set(session.id, intent);
+      else this.intents.delete(session.id);
+    }
     this.running.set(session.id, active);
     this.live.set(session.id, { value, provider, events: [] });
     active.done = Promise.resolve()
@@ -1838,11 +1848,15 @@ export class HostEngine {
         this.live.delete(session.id);
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
+          const wasPaused = latest.session.queueStatus === "paused";
+          const wake = providerStarted ? { held: wasPaused } : active.wake && { held: active.wake.held && wasPaused };
           const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed &&
             // As below: nothing goes to an agent put in this one's place.
             agent === addedAgent(session.harness) &&
-            // As it will be saved: settling drops a reply that is only a stray mark.
-            continuable({ ...latest, session: stopStreaming(latest.session, Date.now()) });
+            // A wake or a job follows a message the agent already has. For any other,
+            // check what will be saved: settling drops a reply that is only a stray mark.
+            (active.cutShort === "job" ? resumable(latest)
+              : continuable({ ...latest, session: stopStreaming(latest.session, Date.now()) }));
           const message = this.closing
             ? hostInterruptedMessage(this.closeReason, continues)
             : active.persistenceFailed
@@ -1860,13 +1874,13 @@ export class HostEngine {
             undefined,
             active.cancelled,
           );
-          if (continues) next.continueOnStart = active.intent ? { intent: active.intent } : {};
+          if (continues) next.continueOnStart = this.continueMark(session.id, wake);
           // A clean turn after an error or usage limit (a retry) shows the
           // provider works again, so it releases the queue that was held.
           const queue = next.session.queuedMessages;
           if (clean) next.session.usageLimit = undefined;
           if (queue?.length) {
-            const held = providerStarted && next.session.queueStatus === "paused";
+            const held = (providerStarted || active.wake?.held) && next.session.queueStatus === "paused";
             next.session.queueStatus = clean && !held && queue.some(row => !row.error) ? "active" : "paused";
             next.session.queueStopped = !clean || (held && next.session.queueStopped) ? true : undefined;
           }
@@ -1896,7 +1910,7 @@ export class HostEngine {
   }
 
   private notifyCompletion(id: string, active: ActiveTurn | undefined, status: "completed" | "failed" | "cancelled", error?: string): void {
-    if (active?.providerStart != null) {
+    if (active?.providerStart != null || active?.wake) {
       // A failed wake still pauses its lead. A pending submission callback
       // belongs to the queued send, and the worker already handed back.
       if (!this.control.completions.has(id)) this.control.settled(id, { status, text: "", error });
@@ -2036,9 +2050,35 @@ export class HostEngine {
     return { ...value, status, session, unconfirmedSteers: undefined };
   }
 
+  private continueMark(id: string, wake?: HostWake): HostSession["continueOnStart"] {
+    const intent = this.intents.get(id);
+    return { ...(intent ? { intent } : {}), ...(wake ? { wake } : {}) };
+  }
+
+  /** An idle chat loses its jobs with the host. Say so, and have the next start pick them up. */
+  private markBackgroundStopped(id: string, text: string): void {
+    try {
+      const value = this.store.session(id);
+      const last = value.session.blocks.at(-1);
+      // After a stop by the owner only a stale report can still be here.
+      if (value.status !== "idle" || !resumable(value) || (last?.role === "system" && last.notice === "interrupt")) return;
+      this.save({
+        ...value,
+        continueOnStart: this.continueMark(id, { held: value.session.queueStatus === "paused" }),
+        session: {
+          ...value.session,
+          blocks: [...value.session.blocks, { id: randomUUID(), role: "system", text, notice: "interrupt", streaming: false }],
+        },
+      }, { type: "background.stopped" });
+    } catch (error) {
+      // The other chats still have to be closed.
+      console.error("Could not mark stopped background work:", error instanceof Error ? error.message : error);
+    }
+  }
+
   /**
-   * Pick up the turns a clean stop (a quit, an install, an update) cut short,
-   * as the app does for the chats it runs. Call it once the host can serve.
+   * Pick up the turns and background work a clean stop (a quit, an install, an
+   * update) cut short, as the app does for the chats it runs. Call it once the host can serve.
    * A crash leaves no mark, so a turn that brings the host down never loops.
    */
   continueCutOff(): void {
@@ -2047,20 +2087,23 @@ export class HostEngine {
       try {
         const value = this.session(id);
         if (!value?.continueOnStart) continue;
-        const { intent } = value.continueOnStart;
+        const { intent, wake } = value.continueOnStart;
         // Off before the send: whatever happens next, it is tried once.
         this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
-        if (value.status !== "interrupted" || !continuable(value)) continue;
+        if (value.status === "running" || !resumable(value)) continue;
         try {
           this.command({
-            type: "send", commandId: randomUUID(), sessionId: id, text: CONTINUE_PROMPT, keepDraft: true,
+            type: "send", commandId: randomUUID(), sessionId: id, text: continuePrompt(value.session), keepDraft: true,
             ...(intent ? { intent } : {}),
           });
+          const active = this.running.get(id);
+          if (active) active.wake = wake;
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           this.addRunLoadNotice(id, `Could not continue this turn by itself: ${reason}`);
-          // Its starter was not told of the stop, as the turn was to go on.
-          this.notifyCompletion(id, undefined, "failed", reason);
+          // Its starter was not told of the stop, as the turn was to go on. Before
+          // a wake it already was: the message itself had ended.
+          if (!wake) this.notifyCompletion(id, undefined, "failed", reason);
         }
       } catch (error) {
         console.error("Could not continue a chat:", error instanceof Error ? error.message : error);
@@ -2071,11 +2114,20 @@ export class HostEngine {
   async close(reason: HostStopReason = "stopped"): Promise<void> {
     this.closeReason = reason;
     this.closing = true;
-    // A turn a background job woke stays out: it has no message, intent or queue
-    // hold of its own to go on with, and its job is gone. So does a message such
-    // a turn joined: the output may be the job's, with the message still unsent.
-    for (const active of this.running.values()) {
-      active.cutShort = active.providerStart == null && !active.joined.length && !active.sendEnded;
+    for (const [id, active] of this.running) {
+      // An ended turn can still wait for a job's question, or for a wake that joined it.
+      const job = active.sendEnded ? this.hasBackgroundWork(id) || this.work.pendingTurn(id) : active.providerStart != null;
+      if (job) active.cutShort = "job";
+      // A message that a woken turn joined stays out: the output may be the
+      // job's, with the message still unsent.
+      else if (!active.sendEnded && !active.joined.length) active.cutShort = "message";
+    }
+    // Read before the providers stop: their jobs go with them.
+    const stoppedNotes = new Map<string, string>();
+    for (const id of [...this.work.ids, ...this.reports.keys()]) {
+      const note = this.running.has(id) ? undefined
+        : backgroundStoppedNote({ jobs: this.work.get(id), modelRuns: this.reports.get(id)?.runs });
+      if (note) stoppedNotes.set(id, note);
     }
     this.control.stopping = true;
     this.control.orchestrator.suspend();
@@ -2100,6 +2152,8 @@ export class HostEngine {
     await this.work.close();
     for (const id of activeWork) {
       this.clearReports(id);
+      const note = stoppedNotes.get(id);
+      if (note) this.markBackgroundStopped(id, note);
       // Invalidate revisions still held by a connected reader across a restart.
       if (this.store.setRunning(id)) this.backgroundChanged(id);
     }
