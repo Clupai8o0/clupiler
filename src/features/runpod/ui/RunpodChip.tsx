@@ -1,16 +1,33 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "../../../app/shell/UsageProviderChip";
+import { Modal } from "../../../shared/ui/Modal";
 import { aboutLeft, runProgress, runRate } from "../model/runpodProgress";
 import { openRunpodProgress } from "../model/runpodProgressView";
-import { runpodView, subscribeRunpod } from "../model/runpodStore";
+import { runpodTrouble, runpodView, subscribeRunpod } from "../model/runpodStore";
 import { isOn, money, offText, timeLeft, turnOffAt, useRunpodClock } from "../model/runpodView";
 import "./runpod.css";
+
+/** Nothing else can say this: without a readable file there is no card and no run to show it on. */
+function Trouble({ text, onClose }: { text: string; onClose: () => void }) {
+  return (
+    <Modal title="Runpod" size="sm" onClose={onClose}>
+      <div className="runpod-surface space-y-4 p-5" data-runpod-trouble="">
+        <p role="alert" className="runpod-warning">{text}</p>
+        <button type="button" onClick={() => void openUrl("https://www.runpod.io/console/pods")}>Open runpod.io</button>
+      </div>
+    </Modal>
+  );
+}
 
 export function RunpodChip({ variant = "footer", onOpenChat }: {
   variant?: UsageChipVariant;
   onOpenChat: (chat: string) => void;
 }) {
-  const { snapshot } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
+  const view = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
+  const { snapshot } = view;
+  const trouble = runpodTrouble(view);
+  const [reading, setReading] = useState(false);
   const { now, quote, spent } = useRunpodClock(snapshot, true, 15_000);
 
   const runs = snapshot?.runs ?? [];
@@ -45,7 +62,11 @@ export function RunpodChip({ variant = "footer", onOpenChat }: {
       title += ` · ${offText(run, now)}`;
     }
   } else if (!quote?.chat) {
-    return null;
+    if (!trouble) {
+      return null;
+    }
+    label = "Runpod problem";
+    title = trouble;
   }
 
   function open() {
@@ -53,15 +74,20 @@ export function RunpodChip({ variant = "footer", onOpenChat }: {
       openRunpodProgress(run.id);
     } else if (quote?.chat) {
       onOpenChat(quote.chat);
+    } else {
+      setReading(true);
     }
   }
 
   return (
-    <button type="button" className={`${USAGE_CHIP_CLASSES[variant]} runpod-chip`}
-      data-runpod-chip="" title={title} aria-haspopup={isOn(run) ? "dialog" : undefined}
-      onClick={open}>
-      <span>{label}</span>
-      {detail && <span> · {detail}</span>}
-    </button>
+    <>
+      <button type="button" className={`${USAGE_CHIP_CLASSES[variant]} runpod-chip`}
+        data-runpod-chip="" title={title} aria-haspopup={isOn(run) || !quote?.chat ? "dialog" : undefined}
+        onClick={open}>
+        <span>{label}</span>
+        {detail && <span> · {detail}</span>}
+      </button>
+      {reading && trouble && <Trouble text={trouble} onClose={() => setReading(false)} />}
+    </>
   );
 }

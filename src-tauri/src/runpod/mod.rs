@@ -537,6 +537,21 @@ fn service(app: &AppHandle) -> Result<Arc<Service>, String> {
     app.state::<RunpodHost>().0.clone()
 }
 
+/// The chat is gone whatever happens here. Left over, its cards expire by themselves.
+pub(crate) fn chat_deleted(app: &AppHandle, chat: &str) {
+    let Some(Ok(service)) = app.try_state::<RunpodHost>().map(|host| host.0.clone()) else {
+        return;
+    };
+    let result = service.shared.change(|store| {
+        store.forget_chat(chat);
+        Ok(())
+    });
+    if let Err(error) = result {
+        eprintln!("Runpod kept the cards of a deleted chat: {error}");
+    }
+    service.publish(app);
+}
+
 async fn blocking<T: Send + 'static>(
     app: AppHandle,
     work: impl FnOnce(&Arc<Service>) -> Result<T, String> + Send + 'static,

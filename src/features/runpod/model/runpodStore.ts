@@ -142,8 +142,9 @@ export function startRunpod(): void {
   }
   started = true;
   onRunpodChanged(apply).then(refreshRunpod, () => {
-    // The page then tries again when it is opened, and shows what there is until then.
+    // Show what there is, and try again for the updates.
     started = false;
+    setTimeout(startRunpod, 60_000);
     return refreshRunpod();
   });
 }
@@ -156,3 +157,16 @@ export function subscribeRunpod(listener: () => void): () => void {
 }
 
 export const runpodView = (): RunpodView => view;
+
+/** What is wrong outside any one run: Runpod's file can't be read, or an old model is stuck in the menu. */
+export function runpodTrouble({ error, menuProblems }: RunpodView): string | null {
+  if (error) {
+    return error;
+  }
+  for (const [key, problem] of menuProblems) {
+    if (key === "storage" || key.startsWith("remove:")) {
+      return `Couldn't tidy the model menu. ${problem}`;
+    }
+  }
+  return null;
+}

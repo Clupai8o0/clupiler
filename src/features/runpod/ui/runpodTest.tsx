@@ -14,7 +14,8 @@ vi.mock("../model/runpodApi", () => ({
   runpodDropQuote: vi.fn(), runpodQueue: vi.fn(), runpodRetryGpu: vi.fn(),
 }));
 vi.mock("../model/runpodNotices", () => ({ tellRunpodChat: vi.fn(async () => {}) }));
-vi.mock("../model/runpodStore", () => ({
+vi.mock("../model/runpodStore", async (original) => ({
+  runpodTrouble: (await original<typeof import("../model/runpodStore")>()).runpodTrouble,
   runpodView: vi.fn(), startRunpod: vi.fn(), refreshRunpod: vi.fn(), subscribeRunpod: vi.fn(),
 }));
 vi.mock("../../power/model/powerTimers", () => ({
@@ -114,6 +115,12 @@ export function render(state: Partial<api.RunpodSnapshot>, node: ReactNode = nul
 
 export function update(state: Partial<api.RunpodSnapshot>, menuProblem: string | null = null) {
   vi.mocked(runpodView).mockReturnValue({ snapshot: { ...idle, ...state }, error: null, menuProblems: new Map(menuProblem ? [[run.id, menuProblem]] : []) });
+  act(() => subscribers.forEach((listener) => listener()));
+}
+
+/** The app could not read Runpod's file, or an old model is stuck in the menu. */
+export function trouble(view: Partial<ReturnType<typeof runpodView>>) {
+  vi.mocked(runpodView).mockReturnValue({ snapshot: null, error: null, menuProblems: new Map(), ...view });
   act(() => subscribers.forEach((listener) => listener()));
 }
 

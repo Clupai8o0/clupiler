@@ -607,14 +607,15 @@ describe("runpod agent actions", () => {
   it("asks for the key with a card before anything that needs one", async () => {
     const d = deps({ state: async () => ({ ...snapshot, hasKey: false, runs: [] }) });
     for (const [action, input] of [["runpod.gpus", {}], ["runpod.propose", { setup: setupInput }],
-      ["runpod.start", { setup: setupInput }], ["runpod.budget", { amountUsd: 25 }]] as const) {
+      ["runpod.start", { setup: setupInput }], ["runpod.budget", { amountUsd: 25 }],
+      ["runpod.limit", { amountUsd: 60 }], ["runpod.delete", { storage: "vol-1" }]] as const) {
       expect(await handleRunpodAction(action, input, d, "chat-1"))
         .toEqual({ needsKey: true, next: expect.stringContaining("Runpod key") });
       expect(d.agentAsk).toHaveBeenLastCalledWith("chat-1", { kind: "key" });
     }
-    expect(d.agentAsk).toHaveBeenCalledTimes(4);
+    expect(d.agentAsk).toHaveBeenCalledTimes(6);
     expect(await handleRunpodAction("runpod.budget", { amountUsd: 0 }, d, "chat-1")).toMatchObject({ done: true });
-    expect(d.agentAsk).toHaveBeenCalledTimes(4);
+    expect(d.agentAsk).toHaveBeenCalledTimes(6);
     expect(d.gpus).not.toHaveBeenCalled();
     expect(d.quote).not.toHaveBeenCalled();
     expect(d.agentStart).not.toHaveBeenCalled();

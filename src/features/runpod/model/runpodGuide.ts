@@ -3,6 +3,11 @@ export const RUNPOD_NOTE = `<runpod>
 The user wants to rent a GPU on Runpod just by talking to you. There is no page, form or setting for it. Before you answer, run runpod.guide and runpod.status with the app CLI above and follow the guide. Then ask back in plain words.
 </runpod>`;
 
+/** The app refuses every runpod action in a client project, so the agent says so instead of trying. */
+export const RUNPOD_CLIENT_NOTE = `<runpod>
+The user asked for a rented GPU on Runpod, but this is a client project and Runpod is not available in one. Say so in one sentence and suggest a chat in a personal project. Don't run any runpod action.
+</runpod>`;
+
 /** What `monocode app runpod.guide` returns. Agents read it before they ask the user anything. */
 export const RUNPOD_GUIDE = `# Renting a GPU on Runpod by chat
 

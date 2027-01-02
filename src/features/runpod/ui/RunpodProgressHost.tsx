@@ -3,7 +3,7 @@ import { LAYER } from "../../../shared/lib/layers";
 import {
   minimiseRunpodProgress, openRunpodProgress, progressRun, runpodDialog, subscribeRunpodProgress,
 } from "../model/runpodProgressView";
-import { runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
+import { runpodTrouble, runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
 import { snapshotOffset } from "../model/runpodView";
 import { RunpodChip } from "./RunpodChip";
 import { RunpodModal } from "./RunpodModal";
@@ -14,7 +14,8 @@ type Props = {
 };
 
 export function RunpodProgressHost({ footerHidden, onOpenChat }: Props) {
-  const { snapshot, menuProblems } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
+  const view = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
+  const { snapshot, menuProblems } = view;
   const open = useSyncExternalStore(subscribeRunpodProgress, runpodDialog, runpodDialog);
   const previous = useRef<string[]>([]);
   const runs = snapshot?.runs ?? [];
@@ -52,14 +53,11 @@ export function RunpodProgressHost({ footerHidden, onOpenChat }: Props) {
     }
   }, [open, snapshot, run, runs]);
 
-  if (!snapshot) {
-    return null;
-  }
-  if (run && dialog) {
+  if (snapshot && run && dialog) {
     return <RunpodModal snapshot={snapshot} run={run} replacing={dialog.replacing}
       menuProblem={menuProblems.get(run.id) ?? null} onOpenChat={onOpenChat} />;
   }
-  if (footerHidden && runs.length) {
+  if (footerHidden && (runs.length || runpodTrouble(view))) {
     return (
       <div className="runpod-pill" data-runpod-pill="" style={{ zIndex: LAYER.peek }}>
         <RunpodChip variant="inset" onOpenChat={onOpenChat} />

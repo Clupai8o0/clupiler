@@ -195,7 +195,7 @@ import type { LearnChatRequest } from "../features/learning/model/types";
 import { RunpodProgressSlot } from "../features/runpod/ui/RunpodProgressSlot";
 import { chooseRunpodSetupAgent } from "../features/runpod/model/setupAgent";
 import { requestRunpodChat, useRunpodSetupChat } from "../features/runpod/model/setupChat";
-import { RUNPOD_NOTE } from "../features/runpod/model/runpodGuide";
+import { RUNPOD_CLIENT_NOTE, RUNPOD_NOTE } from "../features/runpod/model/runpodGuide";
 import { connectRunpodChats } from "../features/runpod/model/runpodNotices";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
@@ -7885,11 +7885,10 @@ function Workspace({
   );
 
   const pickProject = useCallback(async () => {
-    const isCurrent = workspaceNavigation.cancel();
+    workspaceNavigation.cancel();
     // Several folders can be taken at once; each opens as its own project, and
     // the last one selected ends up focused.
-    const paths = await pickFolders();
-    if (isCurrent()) openProjects(paths);
+    openProjects(await pickFolders());
   }, [openProjects, workspaceNavigation.cancel]);
 
   const onPlaceSessionInFolder = useCallback(
@@ -10070,7 +10069,7 @@ options?.monoBubble;
                 client: operatorClient,
               }),
             );
-            if (operatorCommand.runpod) appContext.push(RUNPOD_NOTE);
+            if (operatorCommand.runpod) appContext.push(operatorClient ? RUNPOD_CLIENT_NOTE : RUNPOD_NOTE);
           } else if (
             (defaultSessionAppAccess || operatorAccess) &&
             sessionFirstTurn &&

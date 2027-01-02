@@ -58,7 +58,7 @@ const ASKED = "A card with the buttons is in the chat. Say so in one sentence, t
 const KEY_ASKED = "A card in the chat now takes the Runpod key. Say so in one sentence, then stop; Clupiler writes here once it is saved. Never take the key yourself.";
 
 /** These reach Runpod with the key, so without one the key card comes first. */
-const NEEDS_KEY = new Set(["runpod.gpus", "runpod.propose", "runpod.start", "runpod.budget"]);
+const NEEDS_KEY = new Set(["runpod.gpus", "runpod.propose", "runpod.start", "runpod.budget", "runpod.limit", "runpod.delete"]);
 
 const PROPOSAL_FIELDS = [
   "kind",

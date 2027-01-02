@@ -314,6 +314,18 @@ impl Store {
         self.quotes.push(quote);
     }
 
+    /// Its cards can't be answered any more, and nothing may offer to open it.
+    pub fn forget_chat(&mut self, chat: &str) {
+        self.quotes.retain(|q| q.chat.as_deref() != Some(chat));
+        self.asks.retain(|ask| ask.chat != chat);
+        for run in self.runs.iter_mut().chain(&mut self.past) {
+            if run.chat.as_deref() == Some(chat) {
+                run.chat = None;
+                run.quote.chat = None;
+            }
+        }
+    }
+
     pub fn remove_volume(&mut self, id: &str) {
         self.volumes
             .retain(|v| v.account != self.account || v.id.as_deref() != Some(id));

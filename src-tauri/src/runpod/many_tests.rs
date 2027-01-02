@@ -724,6 +724,31 @@ fn chat_ask(store: &mut Store, chat: &str, kind: AskKind, now: i64) -> String {
 }
 
 #[test]
+fn a_deleted_chat_takes_its_cards_along_and_leaves_its_run_on() {
+    let now = 1_000;
+    let mut store = chat_store();
+    for chat in ["gone", "kept"] {
+        chat_ask(&mut store, chat, AskKind::Budget, now);
+        let mut quote = card(chat, 5.);
+        quote.chat = Some(chat.into());
+        store.runs.push(Run::new(chat.into(), quote.clone(), now));
+        store.put_quote(quote);
+    }
+    let runs = store.runs.len();
+    store.forget_chat("gone");
+    let asks: Vec<_> = store.asks.iter().map(|ask| ask.chat.as_str()).collect();
+    assert_eq!(asks, ["kept"]);
+    assert!(store
+        .quotes
+        .iter()
+        .all(|q| q.chat.as_deref() != Some("gone")));
+    assert_eq!(store.runs.len(), runs);
+    let run = |id: &str| store.runs.iter().find(|run| run.id == id).unwrap();
+    assert_eq!((&run("gone").chat, &run("gone").quote.chat), (&None, &None));
+    assert_eq!(run("kept").chat.as_deref(), Some("kept"));
+}
+
+#[test]
 fn every_card_can_be_declined_without_changing_the_account() {
     for kind in [
         AskKind::Extend,
