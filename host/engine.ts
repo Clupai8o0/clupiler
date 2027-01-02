@@ -2074,17 +2074,23 @@ export class HostEngine {
   }
 
   /** An idle chat loses its jobs with the host. Say so, and have the next start pick them up. */
-  private markBackgroundStopped(id: string, text: string): void {
-    const value = this.store.session(id);
-    if (value.status !== "idle" || !resumable(value) || this.ownerStopped.has(id)) return;
-    this.save({
-      ...value,
-      continueOnStart: this.continueMark(id, { held: value.session.queueStatus === "paused" }),
-      session: {
-        ...value.session,
-        blocks: [...value.session.blocks, { id: randomUUID(), role: "system", text, notice: "interrupt", streaming: false }],
-      },
-    }, { type: "background.stopped" });
+  private markBackgroundStopped(id: string): void {
+    try {
+      const value = this.store.session(id);
+      const text = backgroundStoppedNote({ jobs: this.work.get(id), modelRuns: this.reports.get(id)?.runs });
+      if (!text || value.continueOnStart || value.status !== "idle" || !resumable(value) || this.ownerStopped.has(id)) return;
+      this.save({
+        ...value,
+        continueOnStart: this.continueMark(id, { held: value.session.queueStatus === "paused" }),
+        session: {
+          ...value.session,
+          blocks: [...value.session.blocks, { id: randomUUID(), role: "system", text, notice: "interrupt", streaming: false }],
+        },
+      }, { type: "background.stopped" });
+    } catch (error) {
+      // The other chats still have to be marked and closed.
+      console.error("Could not mark stopped background work:", error instanceof Error ? error.message : error);
+    }
   }
 
   /**
@@ -2101,10 +2107,12 @@ export class HostEngine {
         const { intent, wake } = value.continueOnStart;
         // Off before the send: whatever happens next, it is tried once.
         this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
-        if (value.status === "running" || !resumable(value)) continue;
+        if (value.status === "running" || !resumable(value) || this.ownerStopped.has(id)) continue;
+        // The note picks the words; a draft after it does not hide it.
+        const text = continuePrompt({ ...value.session, blocks: value.session.blocks.filter((block) => !block.draft) });
         try {
           this.command({
-            type: "send", commandId: randomUUID(), sessionId: id, text: continuePrompt(value.session), keepDraft: true,
+            type: "send", commandId: randomUUID(), sessionId: id, text, keepDraft: true,
             ...(intent ? { intent } : {}),
           });
           const active = this.running.get(id);
@@ -2126,21 +2134,18 @@ export class HostEngine {
     this.closeReason = reason;
     this.closing = true;
     for (const [id, active] of this.running) {
-      // An ended turn can still wait for a job's question, or for a wake that joined it.
-      const job = active.sendEnded
-        ? active.accepted && (this.hasBackgroundWork(id) || this.work.holdsTurn(id))
-        : active.providerStart != null;
-      if (job) active.cutShort = "job";
-      // A message that a woken turn joined stays out: the output may be the
-      // job's, with the message still unsent.
-      else if (!active.sendEnded && !active.joined.length) active.cutShort = "message";
+      if (active.providerStart != null || (active.sendEnded && active.accepted)) {
+        // It can also wait for a job's question, or for a wake that joined it.
+        if (this.hasBackgroundWork(id) || this.work.holdsTurn(id)) active.cutShort = "job";
+      } else if (!active.sendEnded && !active.joined.length) {
+        // A message that a woken turn joined stays out: the output may be the
+        // job's, with the message still unsent.
+        active.cutShort = "message";
+      }
     }
-    // Read before the providers stop: their jobs go with them.
-    const stoppedNotes = new Map<string, string>();
-    for (const id of [...this.work.ids, ...this.reports.keys()]) {
-      const note = this.running.has(id) ? undefined
-        : backgroundStoppedNote({ jobs: this.work.get(id), modelRuns: this.reports.get(id)?.runs });
-      if (note) stoppedNotes.set(id, note);
+    // Before the providers stop: their jobs go with them, and one may be slow to end.
+    for (const id of new Set([...this.work.ids, ...this.reports.keys()])) {
+      if (!this.running.has(id)) this.markBackgroundStopped(id);
     }
     this.control.stopping = true;
     this.control.orchestrator.suspend();
@@ -2155,33 +2160,18 @@ export class HostEngine {
     const copies = this.sources.stopAll();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
-    // Its turn may never end. It must not keep the others from being saved; the
-    // next start marks it as interrupted.
-    const unstopped = new Set<string>();
     await Promise.all(
       [...this.live].map(([id, live]) =>
-        this.stopProvider(id, live.provider).catch((error) => {
-          unstopped.add(id);
-          console.error("Could not stop a provider:", error instanceof Error ? error.message : error);
-        }),
+        this.stopProvider(id, live.provider),
       ),
     );
-    await Promise.all([...this.running].map(([id, active]) => unstopped.has(id) ? undefined : active.done));
-    // A job that asks something during the stop is already let go here, so add those with a note.
-    const activeWork = new Set([...this.work.ids, ...this.reports.keys(), ...stoppedNotes.keys()]);
+    await Promise.all([...this.running.values()].map((active) => active.done));
+    const activeWork = new Set([...this.work.ids, ...this.reports.keys()]);
     await this.work.close();
     for (const id of activeWork) {
-      // One chat that cannot be saved must not keep the others, or the host, from closing.
-      try {
-        this.clearReports(id);
-        const changed = this.store.setRunning(id);
-        const note = stoppedNotes.get(id);
-        if (note) this.markBackgroundStopped(id, note);
-        // Invalidate revisions still held by a connected reader across a restart.
-        if (changed) this.backgroundChanged(id);
-      } catch (error) {
-        console.error("Could not save stopped background work:", error instanceof Error ? error.message : error);
-      }
+      this.clearReports(id);
+      // Invalidate revisions still held by a connected reader across a restart.
+      if (this.store.setRunning(id)) this.backgroundChanged(id);
     }
     await this.control.close();
     await copies;

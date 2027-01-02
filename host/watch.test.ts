@@ -441,19 +441,29 @@ describe("sessions.watch", () => {
         expect(idled.prompts()).toEqual(["Work"]);
       });
 
-      it("still picks up idle chats when another agent will not stop", async () => {
+      it("leaves a woken turn that ended just before the stop, and a chat stopped before it goes on", async () => {
+        const t = await idle();
+        const emit = t.watcher().turnStarted("job");
+        t.watcher().jobs([]);
+        emit(say("The build passed."));
+        t.watcher().turnEnded({ status: "completed" });
+        await t.restart();
+        expect(t.s.store.session(t.id).continueOnStart).toBeUndefined();
+        const stopped = await idle();
+        const next = await stopped.restart();
+        await next.stopSession(stopped.id);
+        next.continueCutOff();
+        expect(stopped.prompts()).toEqual(["Work"]);
+      });
+
+      it("marks idle chats before it waits for a slow agent", async () => {
         const t = await idle();
         const other = t.s.create("busy");
         t.s.engine.command({ type: "send", commandId: "busy-send", sessionId: other, text: "Busy" });
         await vi.waitFor(() => expect(t.s.turn().text).toContain("Busy"));
-        const stop = t.s.provider.stop;
-        t.s.provider.stop = async (id) => { if (id === other) throw new Error("stuck"); };
-        vi.spyOn(console, "error").mockImplementation(() => {});
-        await t.s.engine.close();
-        vi.restoreAllMocks();
-        t.s.provider.stop = stop;
+        const closing = t.s.engine.close();
         expect(t.s.store.session(t.id).continueOnStart).toEqual({ wake: { held: false } });
-        t.s.finish();
+        await closing;
       });
 
       it("leaves a failed message that only a woken turn kept open", async () => {
@@ -481,7 +491,7 @@ describe("sessions.watch", () => {
         const broken = await idle();
         const save = broken.s.store.save.bind(broken.s.store);
         vi.spyOn(broken.s.store, "save").mockImplementation((value, event) => {
-          if (value.session.id === broken.id) throw new Error("disk full");
+          if ((event as { type: string }).type === "background.stopped") throw new Error("disk full");
           return save(value, event);
         });
         vi.spyOn(console, "error").mockImplementation(() => {});
