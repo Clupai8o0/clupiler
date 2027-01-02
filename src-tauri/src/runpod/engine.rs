@@ -394,10 +394,15 @@ impl<W: World> Engine<W> {
             match self.remove_all(&loose.run, &loose.name) {
                 Ok(false) if loose.until < now => {
                     let _ = self.shared.change(|store| {
+                        // This round may have just settled it.
+                        let held = store
+                            .loose
+                            .iter()
+                            .any(|l| l.name == loose.name && !l.nothing);
                         store.loose.retain(|l| l.name != loose.name);
                         let mut runs = store.runs.iter_mut().chain(&mut store.past);
                         if let Some(run) = runs.find(|run| run.id == loose.run) {
-                            run.unseen |= !loose.nothing;
+                            run.unseen |= held;
                         }
                         Ok(())
                     });
@@ -1546,41 +1551,56 @@ impl<W: World> Engine<W> {
                 }
             }
         }
-        self.settle_late(run_id, name, &pods)?;
+        coming |= self.settle_late(run_id, name, &pods)?;
         match halted {
             Some(error) => Err(error.into()),
             None => Ok(coming || !pods.is_empty() || places.iter().any(|p| p.status == "QUEUED")),
         }
     }
 
-    /// As above, for a run that is over: once its late pods are gone, nothing is held for them.
-    fn settle_late(&self, run_id: &str, name: &str, on: &[PodView]) -> Step {
+    /// As above, for a run that is over: once its late pods are gone, only what they
+    /// cost counts. Says whether one the list left out is still there.
+    fn settle_late(&self, run_id: &str, name: &str, on: &[PodView]) -> Step<bool> {
         let store = self.shared.get();
         let held = store.loose.iter().any(|l| l.name == name && !l.nothing);
         let Some(run) = store.past.iter().find(|r| r.id == run_id && held) else {
-            return Ok(());
+            return Ok(false);
         };
         let late = run.pods.iter().filter(|p| p.late && p.name == name);
         let ids: Vec<_> = late.filter_map(|p| p.id.as_ref()).collect();
         if ids.is_empty() || ids.iter().any(|id| on.iter().any(|p| p.id == **id)) {
-            return Ok(());
+            return Ok(false);
         }
         for id in ids {
             match self.world.pod(id) {
                 Err(ApiError::NotFound) => {}
                 Ok(view) if view.status == "TERMINATED" => {}
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    self.world.delete_pod(id)?;
+                    return Ok(true);
+                }
                 Err(error) => return Err(error.into()),
             }
         }
+        let now = self.world.now();
         self.shared
             .hold(|store| {
+                // Nobody saw when it went, so count the longest it can have run.
+                if let Some(run) = store.past.iter_mut().find(|r| r.id == run_id) {
+                    for pod in run.pods.iter_mut().filter(|p| p.late && p.name == name) {
+                        let seen = pod.ended_at.unwrap_or(now);
+                        let last = pod.stop_at.map_or(now, |at| at.min(now));
+                        pod.ended_at = Some(last.max(seen));
+                    }
+                    run.spent_usd = rules::spent(&run.pods, now);
+                }
                 for loose in store.loose.iter_mut().filter(|l| l.name == name) {
                     loose.nothing = true;
                 }
                 Ok(())
             })
-            .map_err(save)
+            .map_err(save)?;
+        Ok(false)
     }
 
     /// Puts a pod that was found by its name in the run it belongs to, also when that run is over.
@@ -2114,11 +2134,9 @@ impl<W: World> Engine<W> {
                 .any(|name| *name == pod.name);
             if waiting {
                 // No run shows this one any more, and it costs money until it is gone.
-                if store.past.iter().any(|run| {
-                    run.pods
-                        .iter()
-                        .any(|p| p.late && p.id.as_deref() == Some(&pod.id))
-                }) {
+                let shown = |id: &str| store.runs.iter().any(|run| run.id == id);
+                let left = |l: &&Loose| l.name == pod.name && l.account == store.account;
+                if store.loose.iter().filter(left).any(|l| !shown(&l.run)) {
                     unknown.push(UnknownPod {
                         id: pod.id,
                         name: pod.name,

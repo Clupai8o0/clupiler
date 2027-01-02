@@ -3069,7 +3069,13 @@ fn a_pod_from_a_cancelled_place_holds_the_budget_until_it_is_gone() {
 }
 
 #[test]
-fn a_late_pod_that_went_without_an_answer_gives_its_limit_back() {
+fn a_late_pod_gives_its_limit_back_once_it_is_gone_even_if_lists_or_answers_miss_it() {
+    for listed in [true, false] {
+        late_pod(listed);
+    }
+}
+
+fn late_pod(listed: bool) {
     let mut stage = Stage::cards();
     stage.budget(40.0);
     stage.start("one", Some("one"), 50.0).unwrap();
@@ -3087,12 +3093,30 @@ fn a_late_pod_that_went_without_an_answer_gives_its_limit_back() {
     stage.tick();
     let used = |stage: &Stage| stage.engine.shared.get().together().used_usd;
     assert_eq!(used(&stage), 20.0);
-    // It did go, but only this pod's own address still says so.
+    let spent = |stage: &Stage| stage.engine.shared.get().past[0].spent_usd;
+    let before = spent(&stage);
+    // Its removal is never confirmed, and it is only found gone long after.
     stage.fake.play().delete_fails = false;
-    stage.fake.play().pods.clear();
-    stage.fake.pass(61);
+    stage.fake.pass(3 * 86_400);
+    if listed {
+        stage.fake.play().pods.clear();
+    } else {
+        {
+            let mut play = stage.fake.play();
+            play.slow_list = true;
+            play.queue.clear();
+            play.pods.last_mut().unwrap().made = i64::MAX / 2;
+        }
+        stage.tick();
+        assert_eq!(stage.fake.play().running(), 0);
+        assert_eq!(used(&stage), 20.0);
+        stage.fake.pass(61);
+    }
     stage.tick();
     assert_eq!(used(&stage), 0.0);
+    assert!(spent(&stage) > before);
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty() && !store.past[0].unseen);
     assert!(stage.engine.unknown().unwrap().is_empty());
 }
 

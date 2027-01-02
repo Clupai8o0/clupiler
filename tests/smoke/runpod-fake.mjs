@@ -2001,7 +2001,6 @@ async function vllmHandler(req, res, pod) {
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
-      Connection: "keep-alive",
     });
     const writeChunk = (delta, finishReason = null) =>
       res.write(
