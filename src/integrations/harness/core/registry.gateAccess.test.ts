@@ -235,3 +235,20 @@ it("leaves another chat's waiting start alone", async () => {
   await turn;
   expect(started).toHaveBeenCalledTimes(1);
 });
+
+// Codex reads "the caller watches the result" as "the caller owns the wait after Stop".
+// A handoff watches nothing, so it must keep the agent's own stop.
+it("gives the agent no result watcher when the caller has none", async () => {
+  const sendTurn = vi.fn(async (_input: { onTurnResult?: unknown }) => {});
+  registerHarness({
+    id: chat.harness, live: true, sendTurn,
+    async stopSession() {}, async steerTurn() {}, async cancelTurn() {},
+    async forgetSession() {}, bindSession() {}, respondApproval() {},
+  });
+
+  await sendHarnessTurn(chat);
+  await sendHarnessTurn({ ...chat, onTurnResult: () => {} });
+
+  expect(sendTurn.mock.calls[0]![0].onTurnResult).toBeUndefined();
+  expect(sendTurn.mock.calls[1]![0].onTurnResult).toBeTypeOf("function");
+});

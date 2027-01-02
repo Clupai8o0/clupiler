@@ -456,6 +456,14 @@ export function sendHarnessTurn(
       wakeSession(input.sessionId);
       // A helper the agent could not start does not undo a turn that finished.
       let completed = false;
+      // The agent ends a start taken out of the line as a stop. The person did not stop it.
+      // Only a caller that watches the result gets a watcher: an agent reads one as
+      // "the caller owns the wait after Stop" and gives up its own.
+      const watch = input.onTurnResult;
+      const onTurnResult: SendTurnInput["onTurnResult"] = watch && ((result) => {
+        completed = result.status === "completed";
+        watch(turn.refused && !completed ? { status: "failed", error: ACCESS_CHANGED } : result);
+      });
       try {
         await adapter.sendTurn({
           ...input,
@@ -466,13 +474,7 @@ export function sendHarnessTurn(
             input.onEvent({ type: "turn.ready" });
             input.onAccepted?.();
           },
-          // The agent ends a start taken out of the line as a stop. The person did not stop it.
-          onTurnResult: (result) => {
-            completed = result.status === "completed";
-            input.onTurnResult?.(
-              turn.refused && !completed ? { status: "failed", error: ACCESS_CHANGED } : result,
-            );
-          },
+          onTurnResult,
         });
       } catch (error) {
         if (!turn.refused || completed) {
