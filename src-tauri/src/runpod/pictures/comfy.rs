@@ -117,12 +117,14 @@ impl<'a> Client<'a> {
 
     pub fn prompt(&self, graph: Value) -> Result<String, String> {
         let request = self.request("POST", "/prompt", Duration::from_secs(10))?;
+        let id = uuid::Uuid::new_v4().to_string();
         let response = match request
             .set("Content-Type", "application/json")
-            .send_string(&json!({"prompt": graph}).to_string())
+            .send_string(&json!({"prompt": graph, "prompt_id": id}).to_string())
         {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(_) => return Err("ComfyUI did not answer the picture request.".into()),
+            // It may have been taken: the queue knows, and asking again would pay twice.
+            Err(_) => return Ok(id),
         };
         let success = (200..300).contains(&response.status());
         let bytes = read(response, JSON_LIMIT).map_err(|e| match e {
@@ -184,9 +186,7 @@ impl<'a> Client<'a> {
                 // Once can mean it finished between the two reads.
                 answer.missing += 1;
                 if answer.missing == 3 {
-                    return Err(
-                        "It was removed on the ComfyUI page. Ask for the picture again.".into(),
-                    );
+                    return Err("ComfyUI no longer has this picture. Ask for it again.".into());
                 }
             }
         }

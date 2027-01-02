@@ -110,6 +110,14 @@ fn links_cannot_create_folders_or_save_pictures_outside_the_chat_or_in_git() {
     assert!(target.save(PNG).is_err());
     assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
     assert!(!root.join(".git/hooks").exists());
+
+    let here = root.join("real");
+    fs::create_dir(&here).unwrap();
+    let open = output::Directory::open(&here.canonicalize().unwrap()).unwrap();
+    assert!(open.still_at(&here));
+    fs::rename(&here, root.join("moved")).unwrap();
+    fs::create_dir(&here).unwrap();
+    assert!(!open.still_at(&here));
 }
 
 fn pending(root: &Path, id: &str) -> Arc<Job> {
@@ -159,6 +167,7 @@ mod http {
         history: Value,
         reject: bool,
         oversized: bool,
+        lost: bool,
     }
 
     impl Fake {
@@ -188,10 +197,16 @@ mod http {
             let value = match path {
                 "/system_stats" => json!({}),
                 "/queue" => self.queue.clone(),
-                "/history?max_items=1" | "/history/p" | "/history/r" => self.history.clone(),
+                "/history?max_items=1" => self.history.clone(),
                 "/prompt" => {
                     assert!(head.starts_with("POST "));
                     self.posted = serde_json::from_slice(&body).unwrap();
+                    if self.lost {
+                        let images = self.history["p"].take();
+                        self.history = json!({});
+                        self.history[self.posted["prompt_id"].as_str().unwrap()] = images;
+                        return;
+                    }
                     if self.reject {
                         status = "400 Bad Request";
                         json!({"error":{"message":"invalid prompt"},
@@ -200,6 +215,7 @@ mod http {
                         json!({"prompt_id":"p"})
                     }
                 }
+                _ if path.starts_with("/history/") => self.history.clone(),
                 _ if path.starts_with("/view?") => {
                     assert!(path.contains("filename=bird.png") && path.contains("type=output"));
                     let size = if self.oversized {
@@ -408,6 +424,21 @@ mod http {
     }
 
     #[test]
+    fn a_lost_reply_still_finds_the_picture_and_is_asked_for_once() {
+        with_server(|service, fake, root| {
+            guard(fake).lost = true;
+            let input = request(json!({"prompt":"a bird"}));
+            let answer = service
+                .pictures
+                .submit(service, "one", input, root)
+                .unwrap();
+            assert_eq!(answer.state, State::Done, "{answer:?}");
+            let hits = &guard(fake).hits;
+            assert_eq!(hits.iter().filter(|p| *p == "/prompt").count(), 1);
+        });
+    }
+
+    #[test]
     fn a_picture_removed_on_the_comfyui_page_stops_waiting() {
         with_server(|service, fake, root| {
             guard(fake).history = json!({});
@@ -415,7 +446,7 @@ mod http {
             let input = request(json!({"prompt":"a bird"}));
             let answer = jobs.submit(service, "one", input, root).unwrap();
             assert_eq!(answer.state, State::Failed);
-            assert!(answer.why.unwrap().contains("removed"));
+            assert!(answer.why.unwrap().contains("no longer"));
         });
     }
 
