@@ -71,7 +71,7 @@ const run: api.RunpodRun = {
   chat: quote.chat, steps: [], warming: false, loaded: null,
   id: "run1", quote, phase: "ready", since: 1000, startedAt: 480, readyAt: 1000, endedAt: null,
   endBy: 5200, limitUsd: 15, lastActive: 2880, queuedId: null, progress: null,
-  stopReason: null, note: null, log: null, spentUsd: 1.24, offAt: 4080, offWhy: "quiet", queueAsked: null,
+  stopReason: null, note: null, log: null, spentUsd: 1.24, limitAt: null, offAt: 4080, offWhy: "quiet", queueAsked: null,
   pods: [{ id: "pod", name: "one", kind: "gpu", askedAt: 500, endedAt: null, rate: 3.6, stopAt: 4080 }],
   live: {
     at: 3000, running: 2, waiting: 1, tokensPerSecond: 42, gpuUse: [70, 90], gpuMemory: [80, 60],

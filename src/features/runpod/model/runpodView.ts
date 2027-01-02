@@ -86,15 +86,13 @@ export function stopText(run: RunpodRun) {
 }
 
 /** Until the model is ready, `offAt` is only the short lease that is pushed back while it loads. */
-export function timeLeft(run: RunpodRun, now: number, spent = run.spentUsd) {
-  const rate = runRate(run);
-  const limitAt = rate > 0 ? now + Math.max(0, run.limitUsd - spent) / rate * 3600 : Infinity;
-  const at = run.phase === "ready" ? run.offAt ?? run.endBy : Math.min(run.endBy, limitAt);
+export function timeLeft(run: RunpodRun, now: number) {
+  const at = run.phase === "ready" ? run.offAt ?? run.endBy : Math.min(run.endBy, run.limitAt ?? Infinity);
   return minutes(Math.ceil((at - now) / 60));
 }
 
-export function offText(run: RunpodRun, now: number, spent?: number) {
-  const left = timeLeft(run, now, spent);
+export function offText(run: RunpodRun, now: number) {
+  const left = timeLeft(run, now);
   if (run.phase !== "ready") {
     return `Turns off in at most ${left}`;
   }

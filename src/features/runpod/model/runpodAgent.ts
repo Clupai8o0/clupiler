@@ -152,11 +152,12 @@ async function balance(deps: RunpodAgentDeps, extraHour = 0) {
   // Reading the balance also refreshes the list of other pods in the snapshot.
   const balanceUsd = await deps.balance().catch(() => null);
   const snapshot = await deps.state();
-  const ours = isOn(snapshot.run) ? runRate(snapshot.run) : 0;
-  const others = snapshot.unknown.reduce((sum, pod) =>
-    pod.status === "RUNNING" ? sum + pod.costHour : sum, 0);
-  const hour = ours + others + extraHour;
-  const known = balanceUsd !== null && snapshot.now - snapshot.unknownAt <= 120;
+  const run = isOn(snapshot.run) ? snapshot.run : null;
+  const running = snapshot.unknown.filter((pod) => pod.status === "RUNNING");
+  const hour = (run ? runRate(run) : 0) + running.reduce((sum, pod) => sum + pod.costHour, 0) + extraHour;
+  // A pod Runpod hasn't confirmed, or one without a price, may cost anything.
+  const known = balanceUsd !== null && snapshot.now - snapshot.unknownAt <= 120 &&
+    !run?.pods.some((pod) => pod.endedAt === null && !pod.id) && running.every((pod) => pod.costHour > 0);
   return { snapshot, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
 }
 

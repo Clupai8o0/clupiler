@@ -303,6 +303,9 @@ pub struct Run {
     pub log: Option<String>,
     pub live: Live,
     pub spent_usd: f64,
+    /// When the spending limit turns it off at today's rate. Worked out for each snapshot.
+    #[serde(default)]
+    pub limit_at: Option<i64>,
     /// When it turns off if nobody uses it.
     pub off_at: Option<i64>,
     /// What `off_at` comes from: no use, the time or the limit.
@@ -339,6 +342,7 @@ impl Run {
             log: None,
             live: Live::default(),
             spent_usd: 0.0,
+            limit_at: None,
             off_at: None,
             off_why: None,
             queue_asked: None,

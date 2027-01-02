@@ -107,6 +107,7 @@ const snapshot: RunpodSnapshot = {
       linked: true,
     },
     spentUsd: 1.25,
+    limitAt: null,
     offAt: 200,
     offWhy: "quiet",
     queueAsked: null,
@@ -257,6 +258,13 @@ describe("runpod agent actions", () => {
     expect(await handleRunpodAction("runpod.propose", { setup: setupInput }, offline)).toMatchObject(unknown);
     const old = deps({ state: async () => ({ ...snapshot, unknownAt: snapshot.now - 121 }) });
     expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null });
+    const unpriced = { ...snapshot, unknown: [{ id: "u", name: "new", status: "RUNNING", costHour: 0 }] };
+    const unconfirmed = { ...snapshot, run: { ...snapshot.run!, phase: "starting" as const,
+      pods: [{ ...snapshot.run!.pods[0], id: null, endedAt: null }] } };
+    for (const state of [unpriced, unconfirmed]) {
+      expect(await handleRunpodAction("runpod.status", {}, deps({ state: async () => state })))
+        .toMatchObject({ balanceUsd: 40, coversHours: null });
+    }
   });
 
   it("stops only the current run and can read an older bill", async () => {

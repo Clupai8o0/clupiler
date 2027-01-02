@@ -131,6 +131,8 @@ export type RunpodRun = {
   log: string | null;
   live: RunpodLive;
   spentUsd: number;
+  /** When the spending limit turns it off at today's rate. */
+  limitAt: number | null;
   offAt: number | null;
   /** What `offAt` comes from: no use, the time or the limit. Known once the model is ready. */
   offWhy: RunpodStopReason | null;

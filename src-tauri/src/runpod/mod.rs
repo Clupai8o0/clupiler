@@ -103,7 +103,9 @@ impl Service {
         let store = self.shared.get();
         let mut run = store.run;
         if let Some(run) = run.as_mut().filter(|run| !run.phase.over()) {
-            run.spent_usd = rules::spent(&run.pods, unix_now());
+            let now = unix_now();
+            run.spent_usd = rules::spent(&run.pods, now);
+            run.limit_at = rules::limit_time(&run.pods, run.limit_usd, now);
         }
         let on = run.as_ref().is_some_and(|run| run.phase == Phase::Ready);
         Snapshot {
@@ -492,9 +494,16 @@ fn read_balance(seen: &Mutex<Seen>, cloud: &Runpod, now: i64, fresh: bool) -> Re
 
 /// Balance and pods that are not ours. Only while someone looks, or when asked.
 fn look_around(service: &Service, engine: &Engine<Real>) {
+    // Reads the key from the Keychain when this is the first use.
+    let _ = service.cloud();
+    let asked_with = guard(&service.key).clone();
     let balance = service.balance(false);
     let unknown = engine.unknown().map_err(|e| e.to_string());
     let mut seen = guard(&service.seen);
+    // Another key may be another account. Its own look follows.
+    if *guard(&service.key) != asked_with {
+        return;
+    }
     seen.checked_at = unix_now();
     seen.problem = balance.err();
     match unknown {
@@ -591,6 +600,7 @@ pub async fn runpod_state(app: AppHandle) -> Result<Snapshot, String> {
 #[tauri::command]
 pub async fn runpod_balance(app: AppHandle) -> Result<f64, String> {
     blocking(app, |service| {
+        service.cloud()?;
         // The supervisor lists the other pods. Agents work out from both how long the money lasts.
         if unix_now() - guard(&service.seen).checked_at > 60 {
             let asked = unix_now();

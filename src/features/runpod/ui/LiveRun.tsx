@@ -173,7 +173,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
         ) : (
           <div className="runpod-stats">
             <span>On for {minutes((now - run.startedAt) / 60)}</span>
-            {!stopping && <span>{offText(run, now, spent)}</span>}
+            {!stopping && <span>{offText(run, now)}</span>}
           </div>
         )}
       </div>

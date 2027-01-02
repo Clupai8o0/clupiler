@@ -73,7 +73,7 @@ export function RunpodStrip({ chat }: { chat: string }) {
           {detail && <span className="runpod-detail">{detail}</span>}
           <span className="runpod-spend">{money(spent)} of {money(run.limitUsd)}</span>
           {run.phase !== "stopping" && run.phase !== "noStock" && run.phase !== "queued" && (
-            <span className="runpod-off">off in {timeLeft(run, now, spent)}</span>
+            <span className="runpod-off">off in {timeLeft(run, now)}</span>
           )}
           <ChevronRight aria-hidden className="size-3.5 shrink-0" strokeWidth={1.75} />
         </span>

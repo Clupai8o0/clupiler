@@ -22,7 +22,7 @@ export function RunpodChip({ variant = "footer", onOpen }: {
     const { headline, stages, percent, left } = runProgress(run, now);
     label = phase === "noStock" ? "GPU sold out" : `GPU ${money(spent)}`;
     if (phase === "ready") {
-      detail = `${timeLeft(run, now, spent)} left`;
+      detail = `${timeLeft(run, now)} left`;
     } else if (phase !== "noStock") {
       const stage = stages.find((stage) => stage.state === "current");
       const name = phase === "storage" ? "making storage" : phase === "queued" ? "queued"
@@ -33,7 +33,7 @@ export function RunpodChip({ variant = "footer", onOpen }: {
     }
     title = `Runpod · ${headline} · Spent ${money(spent)} of ${money(run.limitUsd)}`;
     if (phase === "ready") {
-      title += ` · ${offText(run, now, spent)}`;
+      title += ` · ${offText(run, now)}`;
     }
   } else if (!snapshot?.quote || now >= snapshot.quote.expiresAt) {
     return null;
