@@ -287,7 +287,12 @@ impl CheckpointStore {
         let since = boundary.since();
         // Only a rewind has a snapshot of the folder at the boundary.
         let (action, at_boundary) = match boundary {
-            Boundary::Turn(_) => ("rewind", Some(target)),
+            Boundary::Turn(turn) => {
+                // Look for turns from the start of the capture, but include
+                // starts through its end when judging who was running.
+                let until = turn.baseline_finished_at.unwrap_or(since).max(since);
+                ("rewind", Some((target, until)))
+            }
             Boundary::Undo(_) => ("undo the rewind", None),
             Boundary::Merge => ("merge", None),
         };
@@ -343,9 +348,11 @@ impl CheckpointStore {
             // from the boundary instead. (A nested repository cannot read this
             // one's snapshots, so its turns keep their own start.) A turn
             // continued after a reload starts where the interrupted one stopped.
-            let running = same_repo && turn.started_at.is_some_and(|at| at <= since);
-            let before = match at_boundary.filter(|_| running) {
-                Some(tree) => Some(tree.to_string()),
+            let running = at_boundary.filter(|(_, until)| {
+                same_repo && turn.started_at.is_some_and(|at| at <= *until)
+            });
+            let before = match running {
+                Some((tree, _)) => Some(tree.to_string()),
                 None => self.turn_baseline(&id, &turn)?,
             };
             let Some(before) = before.as_deref() else {
@@ -364,13 +371,34 @@ impl CheckpointStore {
                 }
                 (None, Current::Paths(preview)) => (root, preview.changes(root, before, false)),
             };
-            let changed = match changes {
+            let mut changed = match changes {
                 Ok(changed) => changed,
                 // The folder is gone and so are its snapshots (it was its own
                 // repository), so nothing of this turn is left to protect here.
                 Err(_) if !cwd.is_dir() => continue,
                 Err(e) => return Err(e),
             };
+            // Two turns of one chat can fit inside a slow baseline. A change
+            // back to the target is invisible against that target. Count it
+            // only if this chat recorded a change back to the original file.
+            if running.is_some()
+                && turn.started_at.is_some_and(|at| at > since)
+                && theirs.keys().any(|(chat, _, _)| chat == &id)
+            {
+                if let (Some(start), Some(end)) = (self.turn_baseline(&id, &turn)?, &turn.after) {
+                    for change in tree_changes(base, &start, end, false)? {
+                        let Some(path) = relative_to(root, base, &change.relative) else {
+                            continue;
+                        };
+                        if theirs
+                            .get(&(id.clone(), path, slot))
+                            .is_some_and(|net| net.before == change.after)
+                        {
+                            changed.push(change);
+                        }
+                    }
+                }
+            }
             for change in changed {
                 // Outside its own folder a snapshot only follows the branch.
                 if !base.join(&change.relative).starts_with(&cwd) {
