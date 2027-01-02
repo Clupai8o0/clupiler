@@ -190,10 +190,10 @@ import { RightPanel } from "./SidebarRightPanel";
 import { useProjectMenu } from "./useProjectMenu";
 import { SessionFiltersMenu } from "../../features/sessions/ui/SessionFiltersMenu";
 import { LinkSessionWorkItemDialog } from "../../features/sessions/ui/LinkSessionWorkItemDialog";
-import { sessionReminderPresets } from "../../features/sessions/ui/sessionReminderPresets";
+import { hiddenSnoozeIds } from "../../features/snooze/model/snooze";
+import { runSnoozeChoice, snoozeMenuItems } from "../../features/snooze/ui/snoozeMenu";
+import { SnoozedRow } from "../../features/snooze/ui/SnoozedRow";
 import {
-  formatReminderTime,
-  reminderTime,
   type SessionReminder,
 } from "../../features/sessions/model/sessionReminders";
 import { SessionsEmpty } from "../../features/sessions/ui/SessionsEmpty";
@@ -888,13 +888,11 @@ function SidebarComponent({
   // Summaries for the whole project stay in `sessions` so filters still work.
   // Folders sit above the ungrouped list. Only a page of ungrouped cards
   // mounts; the sentinel below asks for the next page.
-  const reminderIds = new Set(reminders.map((reminder) => reminder.sessionId));
-  const reminderGroup = {
-    sessionIds: [...reminders]
-      .sort((a, b) => a.dueAt - b.dueAt)
-      .map((reminder) => reminder.sessionId),
-    collapsed: reminderSessionsCollapsed,
-  };
+  const reminderIds = hiddenSnoozeIds(reminders, Date.now(), (id) => ({
+    needs: listedNeeds?.get(id),
+    working: listedWorkingSessionIds.has(id) || listedWaitingSessionIds.has(id),
+  }));
+  const reminderGroup = { sessionIds: [...reminderIds], collapsed: reminderSessionsCollapsed };
   const ungroupedVisible = ungroupedSessions(
     listedVisibleSessions,
     sessionFolders,
@@ -925,7 +923,7 @@ function SidebarComponent({
   const firstLooseSessionIndex = sessionListEntries.findIndex(
     (entry) => entry.kind === "session",
   );
-  // Reminders, folders and Pinned come first, under one label.
+  // Snoozed, folders and Pinned come first, under one label.
   const firstGroupIndex = sessionListEntries.findIndex(
     (entry) => entry.kind !== "session",
   );
@@ -1498,13 +1496,7 @@ function SidebarComponent({
     multipleMenuSessions ? undefined : sessionMenu?.sessionId,
     sleep,
   );
-  const menuReminderTimes = [
-    ...new Set(
-      reminders
-        .filter((reminder) => menuSessionIds.includes(reminder.sessionId))
-        .map((reminder) => reminder.dueAt),
-    ),
-  ];
+  const snoozeMenu = snoozeMenuItems(reminders, menuSessionIds, !!onSetReminders, !!onCancelReminders);
   const allMenuSessionsPinned =
     menuSessions.length > 0 && menuSessions.every((session) => session.pinned);
   const allMenuSessionsArchived =
@@ -1529,20 +1521,7 @@ function SidebarComponent({
     { kind: "item", id: "ungroup", label: "Ungroup" },
   ];
   const sessionMenuItems: ExplorerMenuItem[] = [
-    ...(onCancelReminders && menuReminderTimes.length > 0
-      ? [
-          {
-            kind: "item" as const,
-            id: "reminder:cancel",
-            label: "Cancel reminder",
-            description:
-              menuReminderTimes.length === 1
-                ? formatReminderTime(menuReminderTimes[0])
-                : "Multiple reminder times",
-          },
-          { kind: "sep" as const },
-        ]
-      : []),
+    ...snoozeMenu.unsnooze,
     ...(onPinSession || onPinSessions
       ? [
           {
@@ -1595,13 +1574,7 @@ function SidebarComponent({
           },
         ]
       : []),
-    {
-      kind: "item",
-      id: "reminder",
-      label: "Remind me",
-      disabled: !onSetReminders,
-      submenu: sessionReminderPresets(),
-    },
+    snoozeMenu.snooze,
     { kind: "sep" as const },
     { kind: "item" as const, id: "folder-new", label: "New folder" },
     ...(sessionFolders.length > 0 ? [{ kind: "sep" as const }] : []),
@@ -1703,17 +1676,8 @@ function SidebarComponent({
       sleepMenu?.pick();
       return;
     }
-    if (id === "reminder:cancel") {
-      onCancelReminders?.(sessionIds);
-      return;
-    }
     if (id.startsWith("reminder:")) {
-      const dueAt = reminderTime(id);
-      if (dueAt != null) {
-        setReminderSessionsCollapsed(false);
-        saveReminderSessionsCollapsed(cwd, false);
-        onSetReminders?.(sessionIds, dueAt);
-      }
+      runSnoozeChoice(id, sessionIds, onSetReminders, onCancelReminders);
       return;
     }
     if (id === "pin") {
@@ -2845,7 +2809,7 @@ function SidebarComponent({
                               folder={
                                 isReminders
                                   ? {
-                                      name: "Reminders",
+                                      name: "Snoozed",
                                       customColor: REMINDERS_COLOR,
                                     }
                                   : { name: "Pinned" }
@@ -2906,7 +2870,13 @@ function SidebarComponent({
                                     cwd={cwd}
                                     motion={sessionInsertMotion}
                                   >
-                                    {renderSessionCard(session, true)}
+                                    <SnoozedRow
+                                      record={isReminders ? reminders.find((item) => item.sessionId === session.id) : undefined}
+                                      active={session.id === activeListedSessionId}
+                                      onUnsnooze={onCancelReminders}
+                                    >
+                                      {renderSessionCard(session, true)}
+                                    </SnoozedRow>
                                   </SessionListItem>
                                 ))}
                               </ul>

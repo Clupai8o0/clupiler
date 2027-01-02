@@ -6393,7 +6393,7 @@ function Workspace({
         // The window that runs a chat saves it.
         if (session && !viewsChat(id) && !(await upsertSession(session))) {
           throw new Error(
-            "Send a message in this conversation before setting a reminder.",
+            "Send a message in this conversation before snoozing it.",
           );
         }
       }

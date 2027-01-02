@@ -109,7 +109,7 @@ function BannersRow() {
     <Row
       id="notifications"
       label="Banners"
-      description="A notification when an agent finishes or needs you while you are looking elsewhere, or when a reminder is due. Click it to open the chat."
+      description="A notification when an agent finishes or needs you while you are looking elsewhere, or when a snoozed chat comes back. Click it to open the chat."
     >
       {on && permission === "denied" ? <NotificationsBlocked /> : null}
       {on && permission === "unsupported" ? (

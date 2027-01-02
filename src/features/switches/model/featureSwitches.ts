@@ -112,10 +112,10 @@ export const FEATURES: readonly FeatureDef[] = [
   },
   {
     id: "reminders",
-    label: "Reminders",
-    description: "Set a reminder on a chat and get an alert when it is due.",
+    label: "Snooze",
+    description: "Hide a chat until a time. It comes back and asks for you.",
     group: "Workspace",
-    defaultOn: false,
+    defaultOn: true,
     needsRestart: true,
   },
   {

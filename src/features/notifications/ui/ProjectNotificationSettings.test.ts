@@ -164,7 +164,7 @@ it("keeps local projects while offering only local notification categories", asy
   act(() => local.click());
   expect(checkbox("Agent finished for fun").checked).toBe(true);
   expect(checkbox("Agent approvals and questions for fun").checked).toBe(true);
-  expect(checkbox("Reminders for fun").checked).toBe(true);
+  expect(checkbox("Snoozed chats for fun").checked).toBe(true);
   expect(
     container.querySelector(
       'input[aria-label="Pull requests / Merge requests for fun"]',
@@ -318,7 +318,7 @@ it.each(["manual", "expiry"])(
     );
     expect(pr.checked).toBe(true);
     expect(pr.disabled).toBe(false);
-    act(() => checkbox("Reminders for me/private").click());
+    act(() => checkbox("Snoozed chats for me/private").click());
     expect(categoriesButton("me/private").textContent).toContain(
       "All notifications paused",
     );

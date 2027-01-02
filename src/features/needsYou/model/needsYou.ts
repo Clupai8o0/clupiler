@@ -11,6 +11,7 @@ import type {
   RuntimePhase,
   TurnEnding,
 } from "../../sessions/runtime/runtimeTypes";
+import { snoozeNeeds, type SnoozeRecord } from "../../snooze/model/snooze";
 import type { Session } from "../../sessions/model/session";
 
 /** Most urgent first; the row shows the first kind a session has. */
@@ -20,6 +21,7 @@ export const NEEDS_KINDS = [
   "failed",
   "limit",
   "held",
+  "snooze",
 ] as const;
 export type NeedsKind = (typeof NEEDS_KINDS)[number];
 
@@ -77,6 +79,8 @@ export type NeedsInput = {
   /** `failureKey`s the user has already opened. */
   seenFailures: ReadonlySet<string>;
   now: number;
+  /** Snoozed chats; the ones that are back need the user. */
+  snoozes?: readonly SnoozeRecord[];
 };
 
 export type NeedsItem = {
@@ -90,6 +94,7 @@ export type NeedsItem = {
    *             usageLimit, the failed ending and the reset time arrive at
    *             different moments and must not re-light it)
    * - held:     `<sessionId>|held|<holdReason or "paused">`
+   * - snooze:   `<sessionId>|snooze|<dueAt>`
    */
   key: string;
   sessionId: string;
@@ -114,6 +119,7 @@ export type NeedsItem = {
  *   `failureKey` not in `seenFailures`.
  * - held: runtime `queuePaused` with `heldCount > 0`; or, with no runtime,
  *   `queueStatus === "paused"` and at least one queued message.
+ * - snooze: a snoozed chat whose time has come, loaded here or not.
  */
 export function needsItems(input: NeedsInput): NeedsItem[] {
   const { sessions, runtimes, seenFailures, now } = input;
@@ -167,6 +173,14 @@ export function needsItems(input: NeedsInput): NeedsItem[] {
       : s.queueStatus === "paused" && (s.queuedMessages?.length ?? 0) > 0;
     if (held) {
       add("held", `${id}|held|${rt?.holdReason ?? "paused"}`);
+    }
+  }
+  const skipped = new Set(
+    sessions.filter((s) => s.inboxAsk || s.ephemeral || s.worktreeRemoved).map((s) => s.id),
+  );
+  for (const item of snoozeNeeds(input.snoozes ?? [], now)) {
+    if (!skipped.has(item.sessionId)) {
+      out.push(item);
     }
   }
   const rank = (k: NeedsKind) => NEEDS_KINDS.indexOf(k);

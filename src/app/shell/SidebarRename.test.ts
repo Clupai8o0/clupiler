@@ -1816,7 +1816,7 @@ describe("sidebar session GitHub links", () => {
   });
 });
 
-describe("sidebar session reminders", () => {
+describe("sidebar snoozed chats", () => {
   function openReminderMenu() {
     act(() =>
       card().dispatchEvent(
@@ -1825,12 +1825,12 @@ describe("sidebar session reminders", () => {
     );
     const trigger = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === "Remind me")!;
+    ).find((item) => item.textContent === "Snooze")!;
     act(() =>
       trigger.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })),
     );
     return document.querySelector<HTMLElement>(
-      '[role="menu"][aria-label="Remind me"]',
+      '[role="menu"][aria-label="Snooze"]',
     )!;
   }
 
@@ -1850,7 +1850,25 @@ describe("sidebar session reminders", () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
-  it("groups reminders first without a card clock and offers cancellation first", () => {
+  it("shows a snoozed chat in the list as soon as it needs you", () => {
+    props.busySessionIds = new Set();
+    props.reminders = [
+      { sessionId: "session-1", dueAt: Date.now() + 3600_000, firedAt: null, title: "", harness: "codex", cwd: props.cwd },
+    ];
+    act(() => render());
+    expect(container.querySelector('[data-session-card="session-1"]')).toBeNull();
+    props.busySessionIds = new Set(["session-1"]);
+    act(() => render());
+    expect(card()).not.toBeNull();
+    props.busySessionIds = new Set();
+    props.needsBySession = new Map([["session-1", "failed"]]);
+    act(() => render());
+    expect(card()).not.toBeNull();
+    expect(container.querySelector("[data-reminder-sessions]")).toBeNull();
+  });
+
+  it("keeps snoozed chats in a closed group and offers Unsnooze first", () => {
+    props.busySessionIds = new Set();
     props.onSetReminders = vi.fn();
     props.onCancelReminders = vi.fn();
     props.reminders = [
@@ -1872,13 +1890,17 @@ describe("sidebar session reminders", () => {
       "[data-reminder-sessions]",
     )!;
     expect(group.parentElement!.firstElementChild).toBe(group);
+    expect(group.querySelector('[data-session-card="session-1"]')).toBeNull();
+    act(() => group.querySelector<HTMLElement>('button[title="Snoozed"]')!.click());
+    expect(group.textContent).toContain(`Back ${formatReminderTime(props.reminders[0].dueAt)}`);
+    expect(group.querySelector("[data-unsnooze]")!.textContent).toBe("Unsnooze");
     expect(group.querySelector('[data-session-card="session-1"]')).toBe(card());
     expect(
       container.querySelectorAll('[data-session-card="session-1"]'),
     ).toHaveLength(1);
     expect(group.hasAttribute("data-session-folder")).toBe(false);
     expect(
-      group.querySelector('button[title="Reminders"]')!.className,
+      group.querySelector('button[title="Snoozed"]')!.className,
     ).not.toContain("cursor-grab");
     expect(card().querySelector('[aria-label^="Reminder:"]')).toBeNull();
     act(() =>
@@ -1890,7 +1912,7 @@ describe("sidebar session reminders", () => {
       '[aria-label="Session actions"] [role="menuitem"]',
     )!;
     expect(cancel.textContent).toBe(
-      `Cancel reminder${formatReminderTime(props.reminders[0].dueAt)}`,
+      `Unsnooze${formatReminderTime(props.reminders[0].dueAt)}`,
     );
     act(() => cancel.click());
     expect(props.onCancelReminders).toHaveBeenCalledExactlyOnceWith([

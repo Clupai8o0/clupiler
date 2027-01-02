@@ -24,6 +24,8 @@ import {
   type ReminderTarget,
   type SessionReminder,
 } from "../../sessions/model/sessionReminders";
+import { onEndSnooze, publishSnoozes } from "../../snooze/model/snoozeStore";
+import { overlaySnoozes, type SnoozeChanges } from "../../snooze/model/snoozeChanges";
 
 export function useSessionReminders(
   onOpenSession: (sessionId: string) => Promise<void>,
@@ -40,6 +42,8 @@ export function useSessionReminders(
   const configurationQueue = useRef<Promise<void>>(Promise.resolve());
   const remindersRef = useRef(reminders);
   remindersRef.current = reminders;
+  /** Changes on their way to the database; the list shows them at once. */
+  const changes = useRef<SnoozeChanges>(new Map());
   const callbacks = useRef({ onOpenSession, ensureSaved });
   callbacks.current = { onOpenSession, ensureSaved };
 
@@ -82,8 +86,9 @@ export function useSessionReminders(
   const refresh = useCallback(async () => {
     const request = ++revision.current;
     try {
-      const items = await listReminders();
+      const stored = await listReminders();
       if (request !== revision.current) return;
+      const items = overlaySnoozes(stored, changes.current);
       remindersRef.current = items;
       setItems(items);
       setNow(Date.now());
@@ -95,34 +100,51 @@ export function useSessionReminders(
   }, [configure]);
 
   const report = (error: unknown) => {
-    void message(String(error), { title: "Reminder", kind: "error" });
+    void message(String(error), { title: "Snooze", kind: "error" });
   };
+
+  /** Redraws with the change, then writes it. A failed write reads back. */
+  const apply = useCallback(
+    async (ids: readonly string[], dueAt: number | null, write: () => Promise<void>) => {
+      const change = { dueAt };
+      for (const id of ids) changes.current.set(id, change);
+      remindersRef.current = overlaySnoozes(remindersRef.current, changes.current);
+      setItems(remindersRef.current);
+      const settle = () => {
+        for (const id of ids) {
+          if (changes.current.get(id) === change) changes.current.delete(id);
+        }
+      };
+      try {
+        await write();
+        settle();
+        await refresh();
+      } catch (error) {
+        settle();
+        await refresh();
+        report(error);
+      }
+    },
+    [refresh],
+  );
 
   const schedule = useCallback(
     async (ids: readonly string[], dueAt: number) => {
       if (!enabled) return;
-      try {
+      await apply(ids, dueAt, async () => {
         await callbacks.current.ensureSaved(ids);
         await setReminders(ids, dueAt);
-        await refresh();
-      } catch (error) {
-        report(error);
-      }
+      });
     },
-    [enabled, refresh],
+    [apply, enabled],
   );
 
   const cancel = useCallback(
     async (ids: readonly string[], expectedDueAt?: number) => {
       if (!enabled) return;
-      try {
-        await clearReminders(ids, expectedDueAt);
-        await refresh();
-      } catch (error) {
-        report(error);
-      }
+      await apply(ids, null, () => clearReminders(ids, expectedDueAt));
     },
-    [enabled, refresh],
+    [apply, enabled],
   );
 
   const dismissDue = useCallback(
@@ -255,6 +277,9 @@ export function useSessionReminders(
       report(error);
     }
   }, []);
+
+  useEffect(() => publishSnoozes(enabled ? reminders : []), [enabled, reminders]);
+  useEffect(() => onEndSnooze((id, dueAt) => void cancel([id], dueAt)), [cancel]);
 
   return {
     reminders,

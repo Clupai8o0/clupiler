@@ -8,7 +8,8 @@ import { TAB_GROUP_COLORS } from "../../workspace/model/tabGroups";
 const KEY = "monocode.sessionFolders";
 const CHANGE_EVENT = "monocode:session-folders-change";
 const PINNED_COLLAPSED_KEY = "monocode.pinnedSessionsCollapsed";
-const REMINDERS_COLLAPSED_KEY = "monocode.reminderSessionsCollapsed";
+/** Holds the projects whose Snoozed group is open; it starts closed. */
+const SNOOZED_OPEN_KEY = "monocode.snoozedSessionsOpen";
 
 export type SessionFolder = {
   id: string;
@@ -104,8 +105,8 @@ export function mergeFolderSessionSummaries(
 }
 
 /**
- * Reminders always lead, followed by folders, pins, and loose sessions.
- * Reminder membership only changes this view, preserving saved folders/pins.
+ * Snoozed chats always lead, followed by folders, pins, and loose sessions.
+ * Snoozed membership only changes this view, preserving saved folders/pins.
  */
 export function buildSessionList(
   visible: SessionSummary[],
@@ -476,7 +477,7 @@ export function rebaseSessionFolderSettings(from: string, to: string): void {
       delete folders[oldKey];
       localStorage.setItem(KEY, JSON.stringify(folders));
     }
-    for (const storeKey of [PINNED_COLLAPSED_KEY, REMINDERS_COLLAPSED_KEY]) {
+    for (const storeKey of [PINNED_COLLAPSED_KEY, SNOOZED_OPEN_KEY]) {
       const raw = localStorage.getItem(storeKey);
       const parsed: unknown = raw ? JSON.parse(raw) : {};
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
@@ -496,7 +497,7 @@ export function loadPinnedSessionsCollapsed(cwd: string): boolean {
 }
 
 export function loadReminderSessionsCollapsed(cwd: string): boolean {
-  return loadGroupCollapsed(cwd, REMINDERS_COLLAPSED_KEY);
+  return !loadGroupCollapsed(cwd, SNOOZED_OPEN_KEY);
 }
 
 function loadGroupCollapsed(cwd: string, storeKey: string): boolean {
@@ -528,7 +529,7 @@ export function saveReminderSessionsCollapsed(
   cwd: string,
   collapsed: boolean,
 ): void {
-  saveGroupCollapsed(cwd, collapsed, REMINDERS_COLLAPSED_KEY);
+  saveGroupCollapsed(cwd, !collapsed, SNOOZED_OPEN_KEY);
 }
 
 function saveGroupCollapsed(

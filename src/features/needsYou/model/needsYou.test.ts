@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  BANNER_KINDS,
+  NEEDS_KINDS,
   NeedsLedger,
+  REALERT_KINDS,
   bannersDue,
   dueAgain,
   failureKey,
@@ -458,3 +461,22 @@ describe("bannersDue", () => {
   });
 });
 
+
+describe("snoozed chats that are back", () => {
+  const snooze = { sessionId: "gone", dueAt: 10, firedAt: null, cwd: "/p" };
+  const input = { sessions: [], runtimes: new Map(), seenFailures: new Set<string>(), now: 20 };
+
+  it("sorts snooze after every other kind", () => {
+    expect(NEEDS_KINDS[NEEDS_KINDS.length - 1]).toBe("snooze");
+    expect(needsItems({ ...input, snoozes: [snooze] }).map((item) => item.key)).toEqual(["gone|snooze|10"]);
+    expect(needsItems(input)).toEqual([]);
+  });
+
+  it("does not alert again and sends no banner of its own", () => {
+    expect(REALERT_KINDS.has("snooze")).toBe(false);
+    expect(BANNER_KINDS.has("snooze")).toBe(false);
+    const items = needsItems({ ...input, snoozes: [snooze] });
+    expect(dueAgain(items, new Map(), new Set(), 10_000_000)).toEqual([]);
+    expect(bannersDue(items, [], new Map(), () => true)).toEqual([]);
+  });
+});

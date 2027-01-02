@@ -9,12 +9,12 @@ import { projectName } from "../../../shared/lib/paths";
 import { sessionDisplayTitle } from "../model/session";
 import {
   formatReminderTime,
-  reminderTime,
   type SessionReminder,
 } from "../model/sessionReminders";
 import { ExplorerMenu } from "../../files/ui/ExplorerMenu";
 import { Clock } from "../../../shared/ui/icons";
-import { sessionReminderPresets } from "./sessionReminderPresets";
+import { runSnoozeChoice, snoozeChoices } from "../../snooze/ui/snoozeMenu";
+import { SnoozePicker } from "../../snooze/ui/SnoozePicker";
 
 function subscribeNotifications(callback: () => void) {
   window.addEventListener(NOTIFICATIONS_CHANGE_EVENT, callback);
@@ -67,20 +67,21 @@ export function ReminderNotices({
       onHeightChange(0);
     };
   }, [visible, onHeightChange]);
-  if (!visible) return null;
+  // The time picker lives here so it is there exactly when snoozing is on.
+  if (!visible) return <SnoozePicker />;
 
   return createPortal(
     <>
       <section
         ref={panelRef}
-        aria-label="Due reminders"
+        aria-label="Back from snooze"
         style={{ zIndex: LAYER.popover - 1 }}
         className="fixed top-3 right-3 w-[min(320px,calc(100vw-24px))] overflow-hidden rounded-xl border border-content/15 bg-background-base/95 text-content shadow-xl backdrop-blur-xl"
       >
         <div className="flex items-center gap-2 border-b border-stroke px-3 py-2.5">
           <Clock className="size-3.5 text-amber-400" strokeWidth={1.75} />
           <span className="flex-1 text-[12px] font-semibold">
-            Due reminders
+            Back from snooze
           </span>
           <span role="status" className="text-[11px] text-content/50">
             {reminders.length || ""}
@@ -88,7 +89,7 @@ export function ReminderNotices({
         </div>
         {error ? (
           <div role="alert" className="px-3 py-2 text-[12px] text-content/70">
-            Couldn’t load reminders.{" "}
+            Couldn’t load snoozed chats.{" "}
             <button className="underline" onClick={onRetry}>
               Retry
             </button>
@@ -162,16 +163,16 @@ export function ReminderNotices({
         <ExplorerMenu
           x={snooze.x}
           y={snooze.y}
-          items={sessionReminderPresets()}
-          ariaLabel="Snooze reminder"
+          items={snoozeChoices()}
+          ariaLabel="Snooze again"
           onClose={() => setSnooze(null)}
           onPick={(id) => {
-            const dueAt = reminderTime(id);
-            if (dueAt != null) onSnooze([snooze.reminder.sessionId], dueAt);
+            runSnoozeChoice(id, [snooze.reminder.sessionId], onSnooze);
             setSnooze(null);
           }}
         />
       ) : null}
+      <SnoozePicker />
     </>,
     document.body,
   );

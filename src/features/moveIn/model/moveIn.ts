@@ -51,7 +51,7 @@ const LABELS: Record<string, string> = {
   notes: "Notes",
   automations: "Automations",
   automationRuns: "Automation runs",
-  reminders: "Reminders",
+  reminders: "Snooze",
   orchestration: "Orchestration",
   accounts: "Accounts",
   settings: "Settings",

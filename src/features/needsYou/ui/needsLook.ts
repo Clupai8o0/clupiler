@@ -3,6 +3,7 @@ import {
   CircleAlert,
   CircleHelp,
   CircleX,
+  Clock,
   Gauge,
   Pause,
   type IconComponent,
@@ -30,5 +31,6 @@ export const NEEDS_LOOK: Record<
   failed: { label: "Turn failed", className: "text-red-400", Icon: CircleX },
   limit: { label: "Usage limit", className: "text-content/60", Icon: Gauge },
   held: { label: "Queue paused", className: "text-content/60", Icon: Pause },
+  snooze: { label: "Back from snooze", className: "text-amber-400", Icon: Clock },
   done: { label: "Done", className: "text-emerald-400", Icon: Check },
 };

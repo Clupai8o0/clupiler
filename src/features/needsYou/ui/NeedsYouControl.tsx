@@ -6,6 +6,7 @@ import {
 } from "../../sessions/model/session";
 import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 import type { NeedsItem } from "../model/needsYou";
+import { snoozes } from "../../snooze/model/snoozeStore";
 import { watchControlsMove } from "./MovableControls";
 import { NeedsYouButton } from "./NeedsYouButton";
 import { NeedsYouList, type NeedsListRow } from "./NeedsYouList";
@@ -81,16 +82,21 @@ export const NeedsYouControl = memo(function NeedsYouControl({
       // One row per session: its most urgent case (items come sorted).
       if (listed.has(item.sessionId)) continue;
       const session = lookup(item.sessionId);
-      if (!session) continue;
+      // A snoozed chat this window has not loaded: the snooze knows its name.
+      const snoozed = !session && item.kind === "snooze"
+        ? snoozes().find((entry) => entry.sessionId === item.sessionId)
+        : undefined;
+      const chat = session ?? snoozed;
+      if (!chat) continue;
       listed.add(item.sessionId);
       out.push({
         key: item.key,
         sessionId: item.sessionId,
-        title: sessionDisplayTitle(session.title, session.harness),
-        projectName: projectName(session.cwd),
+        title: sessionDisplayTitle(chat.title, chat.harness),
+        projectName: projectName(chat.cwd),
         kind: item.kind,
-        since: needsRowSince(session, item),
-        preview: needsRowPreview(session, item),
+        since: session && needsRowSince(session, item),
+        preview: session && needsRowPreview(session, item),
       });
     }
     for (const id of doneIds) {

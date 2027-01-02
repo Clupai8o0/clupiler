@@ -21,10 +21,11 @@ type ContentProps = {
   onClear?: () => void;
 };
 
-/** Rows Clear leaves: an agent is waiting on the answer. */
+/** Rows Clear leaves: an agent waits on the answer, or only opening ends it. */
 const KEPT_ON_CLEAR: ReadonlySet<NeedsLookKind> = new Set([
   "approval",
   "question",
+  "snooze",
 ]);
 
 type Props = ContentProps & { anchor: PopoverAnchor };

@@ -129,6 +129,7 @@ export const REBUILD_KEYS = [
   "monocode.recentModels",
   "monocode.recentProjects",
   "monocode.reminderSessionsCollapsed",
+  "monocode.snoozedSessionsOpen",
   "monocode.remote-pending-worktrees.v1",
   "monocode.remote-projects.v2",
   "monocode.remote-tabs.v2",

@@ -49,6 +49,8 @@ import { publishNeedsItems, publishProjectNeeds } from "../model/projectNeeds";
 import { AGAIN_MS_KEY, loadAgainDelay } from "../model/againDelay";
 import { usePreferenceValue } from "../../settings/hooks/usePreferenceValue";
 import { runtimeViews, subscribeRuntimeViews } from "./runtimeViews";
+import { useSnoozeOpened } from "../../snooze/hooks/useSnoozeOpened";
+import { snoozes, subscribeSnoozes } from "../../snooze/model/snoozeStore";
 
 /** A failed turn or limit older than this at launch is not news: no banner. */
 const FRESH_ENDING_MS = 60_000;
@@ -166,6 +168,8 @@ export function useNeedsYou(
   const seen = useSyncExternalStore(subscribeSeenFailures, seenFailures);
   const focused = useSyncExternalStore(subscribeWindowFocused, isWindowFocused);
   const [clock, setClock] = useState(() => Date.now());
+  const snoozed = useSyncExternalStore(subscribeSnoozes, snoozes);
+  useSnoozeOpened(activeSessionId, focused);
 
   const cleared = useSyncExternalStore(subscribeClearedNeeds, clearedNeeds);
 
@@ -176,14 +180,15 @@ export function useNeedsYou(
         runtimes,
         seenFailures: seen,
         now: Math.max(clock, Date.now()),
+        snoozes: snoozed,
       }).map((item) => {
         // Request ids start over in a later turn, so that one is a new case.
         // Without a request (-1) the turn is only the time of the last change.
-        const run = sharedIds.has(item.sessionId) && item.requestId !== -1
+        const run = item.kind !== "snooze" && sharedIds.has(item.sessionId) && item.requestId !== -1
           && engine.runs.get(item.sessionId);
         return run ? { ...item, key: `${item.key}|${run}` } : item;
       }),
-    [sessions, sharedIds, engine, runtimes, seen, clock],
+    [sessions, sharedIds, engine, runtimes, seen, clock, snoozed],
   );
   // A cleared case is forgotten once it ends, so the next one shows again.
   useEffect(() => {
@@ -381,7 +386,8 @@ export function useNeedsYou(
   const count = useMemo(() => needsCount(items), [items]);
   // The Dock adds up the windows' counts, so one window counts a shared chat.
   const dockCount = useMemo(
-    () => alerts ? count : needsCount(items.filter((item) => !sharedIds.has(item.sessionId))),
+    // Every window lists the snoozes too.
+    () => alerts ? count : needsCount(items.filter((item) => !sharedIds.has(item.sessionId) && item.kind !== "snooze")),
     [alerts, count, items, sharedIds],
   );
   useEffect(() => {
