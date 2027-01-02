@@ -4,6 +4,7 @@
 // node tests/smoke/runpod-control.mjs <port> settled <made>               wait until this many were made and none runs
 // node tests/smoke/runpod-control.mjs <port> gpu <id> <count>             check the GPU pod that actually started
 // node tests/smoke/runpod-control.mjs <port> no-volumes                   fail if a network volume was ever made
+// node tests/smoke/runpod-control.mjs <port> system-ends <text>           fail unless the last chat's one system message ended so
 const [, , port, what, ...rest] = process.argv;
 const at = `http://127.0.0.1:${port}/control`;
 
@@ -51,6 +52,11 @@ if (what === "set") {
   if (volumesMade !== 0) {
     throw new Error(`Expected no network volumes, saw ${volumesMade} created`);
   }
+} else if (what === "system-ends") {
+  const { systemEnds } = await (await fetch(at)).json();
+  if (!systemEnds.at(-1)?.endsWith(rest[0])) {
+    throw new Error(`Expected the system message to end with ${rest[0]}, saw ${JSON.stringify(systemEnds.at(-1))}`);
+  }
 } else {
-  throw new Error("Expected set, pods, settled, gpu or no-volumes");
+  throw new Error("Expected set, pods, settled, gpu, no-volumes or system-ends");
 }
