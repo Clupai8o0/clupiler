@@ -745,6 +745,55 @@ fn a_card_asked_for_while_its_chat_was_deleted_is_refused() {
 }
 
 #[test]
+fn a_price_check_that_outlives_its_chat_saves_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            store.has_key = true;
+            Ok(())
+        })
+        .unwrap();
+    let account = service.shared.get().account;
+    let save = |chat: &str| {
+        let mut quote = card(chat, 5.);
+        quote.chat = Some(chat.into());
+        crate::runpod::save_card(&service, &quote, 0, &account)
+    };
+    service.forget_chat("gone").unwrap();
+    assert!(save("gone").unwrap_err().contains("deleted"));
+    save("kept").unwrap();
+    assert_eq!(service.shared.get().quotes.len(), 1);
+}
+
+#[test]
+fn a_chat_deleted_a_moment_ago_can_still_cut_spending() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    service
+        .shared
+        .change(|store| {
+            *store = chat_store();
+            Ok(())
+        })
+        .unwrap();
+    service.forget_chat("gone").unwrap();
+    let ask = |amount: f64| {
+        crate::runpod::agent_ask(
+            &service,
+            "gone",
+            AskKind::Budget,
+            Some(amount),
+            None,
+            crate::runpod::unix_now,
+        )
+    };
+    assert!(ask(0.).unwrap().done);
+    assert!(service.shared.get().budget.is_none());
+}
+
+#[test]
 fn a_deleted_chat_takes_its_cards_along_and_leaves_its_run_on() {
     let now = 1_000;
     let mut store = chat_store();

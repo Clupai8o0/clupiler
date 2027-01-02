@@ -698,23 +698,28 @@ pub async fn runpod_quote(
         let account = service.shared.get().account;
         let mut quote = make_quote(service, setup, gpu_index)?;
         quote.chat = chat;
-        service.shared.change(|store| {
-            // An agent would start from this card without a click.
-            if quote.chat.is_some() && service.stops.load(Ordering::SeqCst) != stops {
-                return Err("Everything was turned off meanwhile. Ask for the card again.".into());
-            }
-            if !store.has_key || store.account != account {
-                return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
-            }
-            if let Some(chat) = &quote.chat {
-                service.check_chat_kept(chat)?;
-            }
-            store.put_quote(quote.clone());
-            Ok(())
-        })?;
+        save_card(service, &quote, stops, &account)?;
         Ok(quote)
     })
     .await
+}
+
+/// `stops` and `account` are from before the prices were read.
+fn save_card(service: &Service, quote: &Quote, stops: u64, account: &str) -> Result<(), String> {
+    service.shared.change(|store| {
+        // An agent would start from this card without a click.
+        if quote.chat.is_some() && service.stops.load(Ordering::SeqCst) != stops {
+            return Err("Everything was turned off meanwhile. Ask for the card again.".into());
+        }
+        if !store.has_key || store.account != account {
+            return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
+        }
+        if let Some(chat) = &quote.chat {
+            service.check_chat_kept(chat)?;
+        }
+        store.put_quote(quote.clone());
+        Ok(())
+    })
 }
 
 fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
@@ -1611,7 +1616,10 @@ fn agent_ask(
         service.saved_cloud()?;
     }
     service.shared.change(|store| {
-        service.check_chat_kept(chat)?;
+        // Spending less counts even from a chat that was just deleted.
+        if !less {
+            service.check_chat_kept(chat)?;
+        }
         store.agent_ask(chat, kind, amount_usd, volume_id, now())
     })
 }
@@ -1629,6 +1637,7 @@ pub async fn runpod_agent_extend(
             let run = store.select(run_id.as_deref())?;
             let id = run.id.clone();
             let limit = limit_usd.unwrap_or(run.limit_usd);
+            service.check_chat_kept(&chat)?;
             extend(store, &id, add_minutes, limit, Some(&chat), unix_now())
         })?;
         if answer.done {
