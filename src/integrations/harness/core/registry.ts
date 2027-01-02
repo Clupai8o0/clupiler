@@ -124,10 +124,12 @@ export type HarnessAdapter = {
     cwd: string,
     signal?: AbortSignal,
     paths?: readonly string[],
+    model?: string,
   ): Promise<string>;
   /** Optional LLM pull request title/body from branch diff context. */
   generatePrContent?(
     cwd: string,
+    model?: string,
   ): Promise<(PrContent & { base: string; head: string }) | null>;
   /** Optional LLM branch name from a user message. */
   generateBranchName?(cwd: string, message: string, model?: string): Promise<string | null>;
@@ -706,6 +708,7 @@ export async function generateHarnessCommitMessage(
   cwd: string,
   signal?: AbortSignal,
   paths?: readonly string[],
+  model?: string,
 ): Promise<string> {
   const adapter = requireHarness(harness);
   if (!adapter.generateCommitMessage) {
@@ -713,19 +716,18 @@ export async function generateHarnessCommitMessage(
   }
   await checkProjectWall(harness, cwd);
   signal?.throwIfAborted();
-  return paths === undefined
-    ? adapter.generateCommitMessage(cwd, signal)
-    : adapter.generateCommitMessage(cwd, signal, paths);
+  return adapter.generateCommitMessage(cwd, signal, paths, model);
 }
 
 export async function generateHarnessPrContent(
   harness: HarnessId,
   cwd: string,
+  model?: string,
 ): Promise<(PrContent & { base: string; head: string }) | null> {
   const adapter = getHarness(harness);
   if (!adapter?.generatePrContent) return null;
   await checkProjectWall(harness, cwd);
-  return adapter.generatePrContent(cwd);
+  return adapter.generatePrContent(cwd, model);
 }
 
 export async function generateHarnessBranchName(

@@ -112,6 +112,8 @@ type Props = {
   showGraph?: boolean;
   compactHeader?: boolean;
   textHarness?: HarnessId;
+  /** The open chat's model, for agents with no small model of their own. */
+  textModel?: string;
   selectedPath?: string;
   selectedKind?: GitFileDiffKind;
   selectedSha?: string;
@@ -126,6 +128,7 @@ export function GitChangesPanel({
   showGraph = true,
   compactHeader = false,
   textHarness,
+  textModel,
   selectedPath,
   selectedKind,
   selectedSha,
@@ -282,6 +285,7 @@ export function GitChangesPanel({
       <ChangedFiles
         cwd={cwd}
         textHarness={textHarness}
+        textModel={textModel}
         index={index}
         files={files}
         selected={selectedPath}
@@ -343,6 +347,7 @@ export function GitChangesPanel({
 function ChangedFiles({
   cwd,
   textHarness,
+  textModel,
   index,
   files,
   selected,
@@ -357,6 +362,8 @@ function ChangedFiles({
 }: {
   cwd: string;
   textHarness?: HarnessId;
+  /** The open chat's model, for agents with no small model of their own. */
+  textModel?: string;
   index: GitDiffIndex | null;
   files: GitChangedFile[];
   selected?: string;
@@ -568,6 +575,8 @@ function ChangedFiles({
         cwd,
         textHarness,
         controller.signal,
+        undefined,
+        textModel,
       );
       if (!controller.signal.aborted) setMessage(generated);
     } catch (error) {
@@ -664,7 +673,7 @@ function ChangedFiles({
   const openCreatedPr = async () => {
     const content = isRemoteProjectPath(cwd)
       ? await remotePrContent(cwd)
-      : await generatePrContent(cwd, textHarness);
+      : await generatePrContent(cwd, textHarness, textModel);
     if (!content) throw new Error("Could not prepare pull request content");
     const url = await gitPrCreate(
       cwd,

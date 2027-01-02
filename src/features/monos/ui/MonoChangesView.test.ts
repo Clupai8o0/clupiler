@@ -28,6 +28,7 @@ vi.mock("../../../platform/tauri/fs", () => ({
 vi.mock("../../../integrations/harness", () => ({
   generateCommitMessage: vi.fn(async () => "Generated message"),
   generatePrContent: vi.fn(),
+  projectTextModel: (harness: string, project: string) => `${harness}:picked-in${project}`,
 }));
 vi.mock("../../files/model/fileWatch", () => ({
   invalidateWatchedFiles: vi.fn(),
@@ -159,7 +160,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(attachedProjects: string[] = []) {
+async function render(attachedProjects: string[] = [], textModel: string | null = "opencode:mine/model") {
   await act(async () =>
     root.render(
       createElement(MonoChangesView, {
@@ -167,6 +168,8 @@ async function render(attachedProjects: string[] = []) {
         cwd: "/home",
         request: {},
         agentName: "Mono",
+        textHarness: "opencode",
+        textModel: textModel ?? undefined,
         attachedProjects,
       }),
     ),
@@ -260,8 +263,10 @@ it("generates from the active repo's staged changes", async () => {
   await click(active().querySelector('[aria-label="Generate commit message"]'));
   expect(generateCommitMessage).toHaveBeenCalledExactlyOnceWith(
     "/home/b",
-    undefined,
+    "opencode",
     expect.any(AbortSignal),
+    undefined,
+    "opencode:mine/model",
   );
   expect(gitCommit).not.toHaveBeenCalled();
   expect(active().querySelector("textarea")!.value).toBe("Generated message");
@@ -343,6 +348,20 @@ it("groups a worktree under its project and switches checkouts from the chevron"
   expect(
     active().querySelector("[data-mono-commit]")!.getAttribute("data-mono-commit"),
   ).toBe("/home/a-wt");
+});
+
+it("writes for a worktree with the model picked for its project", async () => {
+  vi.mocked(sessionCheckpointStatus).mockResolvedValue({ files: [] });
+  locateAs([], [{ root: "/home/a-wt", relative: ".monocode-probe" }]);
+  await render(["/home/a-wt"], null);
+  await click(active().querySelector('[aria-label="Generate commit message"]'));
+  expect(generateCommitMessage).toHaveBeenCalledExactlyOnceWith(
+    "/home/a-wt",
+    "opencode",
+    expect.any(AbortSignal),
+    undefined,
+    "opencode:picked-in/home/a",
+  );
 });
 
 it("reopens a session on its cached changes while they refresh", async () => {

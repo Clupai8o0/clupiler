@@ -132,6 +132,7 @@ export function MonoProjectCommit({
   index,
   reloadIndex,
   textHarness,
+  textModel,
   onOpenFile,
 }: {
   sessionId: string;
@@ -142,6 +143,8 @@ export function MonoProjectCommit({
   index: GitDiffIndex | null;
   reloadIndex: () => void;
   textHarness?: HarnessId;
+  /** The open chat's model, for agents with no small model of their own. */
+  textModel?: string;
   /** The file, opened with its changes over the list. */
   onOpenFile: (path: string) => void;
 }) {
@@ -302,7 +305,7 @@ export function MonoProjectCommit({
         );
 
   const openCreatedPr = async () => {
-    const content = await generatePrContent(root, textHarness);
+    const content = await generatePrContent(root, textHarness, textModel);
     if (!content) throw new Error("Could not prepare pull request content");
     const url = await gitPrCreate(
       root,
@@ -332,6 +335,8 @@ export function MonoProjectCommit({
         root,
         textHarness,
         controller.signal,
+        undefined,
+        textModel,
       );
       if (!controller.signal.aborted) setMessage(generated);
     } catch (error) {
