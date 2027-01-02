@@ -11,6 +11,7 @@ import {
   type Session,
 } from "../model/session";
 import { shouldPersistSession, type SessionSummary } from "./sessionStore";
+import { publishQueuedChats } from "../../tidy/model/settled";
 
 export type SessionGitHint = {
   repo?: string;
@@ -79,7 +80,7 @@ export function mergeProjectHistorySummary(
 }
 
 export function filterSessionsByArchive(
-  rows: SessionSummary[],
+  rows: readonly SessionSummary[],
   showArchived: boolean,
 ): SessionSummary[] {
   return rows.filter((row) => !!row.archived === showArchived);
@@ -181,6 +182,7 @@ export function historyWithLiveSessions(
   git?: SessionGitHint,
   runs: readonly OrchestrationRun[] = [],
 ): SessionSummary[] {
+  publishQueuedChats(sessions.flatMap((session) => session.queuedMessages?.length ? [session.id] : []));
   const workerIds = new Set([
     ...sessions
       .filter((session) => session.orchestrationLeadId)

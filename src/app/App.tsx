@@ -849,6 +849,7 @@ import {
   noteArchiveRefusalIfNone,
 } from "../features/tidy/model/archiveRefusals";
 import { folderBeingRemoved } from "../features/tidy/model/folderCleanup";
+import { noteArchiveMerged } from "../features/tidy/model/archiveUndo";
 import { mergeForTidy } from "../platform/tauri/worktreeTidy";
 import { TidyControl } from "../features/tidy/ui/TidyControl";
 import {
@@ -1471,7 +1472,6 @@ function Workspace({
     unusedWorktree: string;
     resolve: (choice: SessionDeleteChoice) => void;
   }>();
-  // Slot 3: closing or archiving a chat whose branch has unmerged work.
   const [unmergedDialog, setUnmergedDialog] = useState<
     | {
         branch: string;
@@ -6767,7 +6767,6 @@ function Workspace({
       let deleteWorktreePath: string | undefined;
       let discardWorktree = false;
       let offerWorktreeCleanup = mode === "delete" && !skipDeleteConfirm;
-      // Slot 3: never lose a chat's unmerged branch work silently.
       const quiet = tidy?.quiet ? tidy : undefined;
       const mergeChat = open ?? quiet?.saved;
       if (!skipDeleteConfirm && origin === "ui" && mergeChat && canMergeBack(mergeChat)) {
@@ -6844,6 +6843,7 @@ function Workspace({
               }
               return false;
             }
+            noteArchiveMerged(sessionId);
           }
           if (choice === "keep" || choice === "discard") {
             offerWorktreeCleanup = false;

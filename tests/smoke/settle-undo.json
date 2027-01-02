@@ -1,0 +1,160 @@
+{
+  "name": "settle-undo",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.sidebarDensity": "comfortable",
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply close=\"Safe to close: nothing left to do.\"]] settle-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: settle-one",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-settled-section]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[data-settled-toggle]"
+    },
+    {
+      "do": "click",
+      "selector": "[data-settled-settle]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Archived 1 chat",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[data-archive-undo-button]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-archive-undo]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-settled-section]",
+      "timeout": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] settle-two"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: settle-two",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Archive \"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-archive-undo]",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "may-fail-until-peek-piece-comfortable-row"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-preview]",
+      "timeout": 1000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:reply>> piece worker\",\"title\":\"Piece worker\",\"brief\":{\"goal\":\"Piece of the work\",\"branch\":\"feat/piece-1\",\"check\":\"fake-check-1\"}}']] settle-lead"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Piece worker",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "may-fail-until-peek-piece-worker-row"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-session-preview]",
+      "timeout": 1000
+    }
+  ]
+}

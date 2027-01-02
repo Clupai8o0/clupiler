@@ -115,7 +115,6 @@ export function TidyPanelContent({
   const [busy, setBusy] = useState<"archive" | "undo" | "decide" | null>(null);
   const [lastResult, setResult] = useState<TidyResult | null>(null);
   const result = batch === undefined ? lastResult : batch ?? (lastResult?.archived.length ? null : lastResult);
-  const pending = !!batch && !batch.retry;
   const [error, setError] = useState<string | null>(null);
   const [refusals, setKeptWhy] = useState<Readonly<Record<string, string>>>({});
   const keptWhy = { ...refusals, ...folderReasons };
@@ -127,8 +126,10 @@ export function TidyPanelContent({
 
   const shown = listed.filter((row) => inFilter(row, filter));
   const disk = filter === "disk";
+  const pointAtSettled = filter === "safe" && !disk && shown.length > 0;
+  const visible = pointAtSettled ? [] : shown;
   // Regrouping the Disk list by project would undo its global size order.
-  const groups = disk ? shown.map((row) => ({ cwd: row.cwd, rows: [row] })) : groupByProject(shown);
+  const groups = disk ? visible.map((row) => ({ cwd: row.cwd, rows: [row] })) : groupByProject(visible);
   // Off this tab counts too: a kept row can move to another tab or go.
   const shownIds = new Set(shown.map((row) => row.id));
   const keptOffList = Object.entries(keptWhy).filter(
@@ -138,7 +139,7 @@ export function TidyPanelContent({
     disk && (!row.folder?.removable || !!folderReasons?.[row.id]) ? false :
     ticks.get(row.id) ??
     tickedByDefault(row.close?.kind, filter, row.open, row.checked, row.folder?.removable);
-  const ticked = shown.filter(isTicked);
+  const ticked = visible.filter(isTicked);
   const tickedIds = ticked.map((row) => row.id);
 
   const chooseFilter = (next: CleanupFilter) => {
@@ -154,7 +155,7 @@ export function TidyPanelContent({
   };
 
   const archive = async () => {
-    if (tickedIds.length === 0 || busy || working || pending) {
+    if (tickedIds.length === 0 || busy || working) {
       return;
     }
     setBusy("archive");
@@ -259,7 +260,11 @@ export function TidyPanelContent({
         </p>
       </div>
 
-      {shown.length === 0 ? (
+      {pointAtSettled ? (
+        <p data-tidy-settled="" className="py-6 text-center text-[12px] text-content/50">
+          Safe to close chats are in Settled, at the bottom of the session list.
+        </p>
+      ) : visible.length === 0 ? (
         <p className="py-6 text-center text-[12px] text-content/50">
           {disk && loading ? "Checking folders…" : "Nothing here."}
         </p>
@@ -333,7 +338,7 @@ export function TidyPanelContent({
         <button
           type="button"
           data-tidy-archive=""
-          disabled={tickedIds.length === 0 || busy !== null || working || pending}
+          disabled={tickedIds.length === 0 || busy !== null || working}
           onClick={archive}
           className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:opacity-40 disabled:hover:brightness-100"
         >

@@ -1,0 +1,284 @@
+import type { SessionSummary } from "../../sessions/data/sessionStore";
+
+/**
+ * One Undo for every archive. A second archive joins this batch and the
+ * single wait starts again. This is one shot, not a poll: the wait is the
+ * same setTimeout Tidy used, now 10 seconds, and it is cleared on Undo.
+ */
+
+export const ARCHIVE_UNDO_MS = 10_000;
+
+export type ArchiveUndoRow = {
+  id: string;
+  index?: number;
+  merged?: boolean;
+  summary?: SessionSummary;
+  /** Remove the worktree only after this wait, and only when Undo was not used. */
+  deferFolder?: boolean;
+  keepFolder?: boolean;
+  /** A folder already archived. Undo cancels removal and leaves the chat archived. */
+  disk?: boolean;
+};
+
+export type ArchiveUndoSnapshot = {
+  rows: ArchiveUndoRow[];
+  endsAt: number;
+  merged: boolean;
+};
+
+type Batch = {
+  rows: Map<string, ArchiveUndoRow>;
+  endsAt: number;
+};
+
+type Restore = (row: ArchiveUndoRow) => Promise<boolean> | boolean;
+
+let batch: Batch | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let version = 0;
+let undoing = false;
+let restorer: Restore | null = null;
+const listeners = new Set<() => void>();
+const expireListeners = new Set<(rows: readonly ArchiveUndoRow[]) => void | Promise<void>>();
+const paint = new Map<string, boolean>();
+const places = new Map<string, number>();
+const pendingMerges = new Set<string>();
+
+function emit() {
+  version += 1;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function liveBatch(now: number): Batch | null {
+  if (!batch || batch.endsAt <= now) {
+    return null;
+  }
+  return batch;
+}
+
+function arm() {
+  if (timer) {
+    clearTimeout(timer);
+  }
+  timer = setTimeout(() => {
+    void expire();
+  }, ARCHIVE_UNDO_MS);
+  if (typeof timer === "object" && timer && "unref" in timer) {
+    timer.unref();
+  }
+}
+
+async function expire() {
+  timer = null;
+  if (!batch) {
+    return;
+  }
+  const rows = [...batch.rows.values()];
+  batch = null;
+  emit();
+  for (const listener of [...expireListeners]) {
+    await listener(rows);
+  }
+}
+
+function mergeRow(prev: ArchiveUndoRow | undefined, row: ArchiveUndoRow): ArchiveUndoRow {
+  const next: ArchiveUndoRow = {
+    id: row.id,
+    index: row.index ?? prev?.index ?? places.get(row.id) ?? 0,
+  };
+  const merged = row.merged ?? prev?.merged ?? (pendingMerges.has(row.id) ? true : undefined);
+  pendingMerges.delete(row.id);
+  if (merged !== undefined) {
+    next.merged = merged;
+  }
+  const summary = row.summary !== undefined ? row.summary : prev?.summary;
+  if (summary !== undefined) {
+    next.summary = summary;
+  }
+  const deferFolder = row.deferFolder !== undefined ? row.deferFolder : prev?.deferFolder;
+  if (deferFolder !== undefined) {
+    next.deferFolder = deferFolder;
+  }
+  const keepFolder = row.keepFolder !== undefined ? row.keepFolder : prev?.keepFolder;
+  if (keepFolder !== undefined) {
+    next.keepFolder = keepFolder;
+  }
+  const disk = row.disk !== undefined ? row.disk : prev?.disk;
+  if (disk !== undefined) {
+    next.disk = disk;
+  }
+  return next;
+}
+
+export function offerArchiveUndo(rows: readonly ArchiveUndoRow[]) {
+  if (!rows.length) {
+    return;
+  }
+  const now = Date.now();
+  const current = liveBatch(now) ?? { rows: new Map<string, ArchiveUndoRow>(), endsAt: now };
+  for (const row of rows) {
+    current.rows.set(row.id, mergeRow(current.rows.get(row.id), row));
+  }
+  current.endsAt = now + ARCHIVE_UNDO_MS;
+  batch = current;
+  arm();
+  emit();
+}
+
+export function archiveUndoSnapshot(): ArchiveUndoSnapshot | null {
+  const current = liveBatch(Date.now());
+  if (!current) {
+    return null;
+  }
+  const rows = [...current.rows.values()];
+  return {
+    rows,
+    endsAt: current.endsAt,
+    merged: rows.some((row) => row.merged === true),
+  };
+}
+
+export function subscribeArchiveUndo(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function archiveUndoVersion(): number {
+  return version;
+}
+
+export function onArchiveUndoExpire(
+  listener: (rows: readonly ArchiveUndoRow[]) => void | Promise<void>,
+): () => void {
+  expireListeners.add(listener);
+  return () => {
+    expireListeners.delete(listener);
+  };
+}
+
+/** Failed rows stay offered. Folder removal is not armed again for them. */
+export async function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> {
+  const current = liveBatch(Date.now());
+  if (!current || undoing) {
+    return current ? [...current.rows.values()] : [];
+  }
+  undoing = true;
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  const rows = [...current.rows.values()];
+  const fn = restore ?? restorer;
+  const failed: ArchiveUndoRow[] = [];
+  try {
+    for (const row of rows) {
+      let ok = false;
+      try {
+        ok = fn ? (await fn(row)) !== false : false;
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        failed.push({ ...row, deferFolder: false });
+      }
+    }
+  } finally {
+    undoing = false;
+  }
+  if (!failed.length) {
+    batch = null;
+  } else {
+    const now = Date.now();
+    batch = {
+      rows: new Map(failed.map((row) => [row.id, row])),
+      endsAt: now + ARCHIVE_UNDO_MS,
+    };
+    arm();
+  }
+  emit();
+  return failed;
+}
+
+export function paintArchive(ids: readonly string[], archived: boolean) {
+  let changed = false;
+  for (const id of ids) {
+    if (paint.get(id) !== archived) {
+      paint.set(id, archived);
+      changed = true;
+    }
+  }
+  if (changed) {
+    emit();
+  }
+}
+
+export function shownArchived(id: string, archived: boolean | undefined): boolean {
+  return paint.has(id) ? paint.get(id)! : !!archived;
+}
+
+export function withArchivePaint<T extends { id: string; archived?: boolean }>(
+  sessions: readonly T[],
+): readonly T[] {
+  let changed = false;
+  const next = sessions.map((session) => {
+    if (!paint.has(session.id)) {
+      return session;
+    }
+    const archived = paint.get(session.id)!;
+    if (!!session.archived === archived) {
+      return session;
+    }
+    changed = true;
+    return { ...session, archived };
+  });
+  return changed ? next : sessions;
+}
+
+/** List place, recorded without redrawing. Undo puts the chat back by unarchiving. */
+export function noteArchivePlace(id: string, index: number) {
+  places.set(id, index);
+}
+
+export function notedArchivePlace(id: string): number | undefined {
+  return places.get(id);
+}
+
+/** The next successful archive of this chat merged first. Undo does not undo that. */
+export function noteArchiveMerged(id: string) {
+  pendingMerges.add(id);
+}
+
+export function setArchiveRestorer(fn: Restore): () => void {
+  restorer = fn;
+  return () => {
+    if (restorer === fn) {
+      restorer = null;
+    }
+  };
+}
+
+export function resetArchiveUndo() {
+  if (timer) {
+    clearTimeout(timer);
+  }
+  timer = null;
+  batch = null;
+  undoing = false;
+  restorer = null;
+  paint.clear();
+  places.clear();
+  pendingMerges.clear();
+  listeners.clear();
+  expireListeners.clear();
+  version += 1;
+}
+
+export function archiveUndoMessage(count: number, merged: boolean): string {
+  const chats = count === 1 ? "1 chat" : `${count} chats`;
+  const line = `Archived ${chats}.`;
+  return merged ? `${line} The merge stays.` : line;
+}
