@@ -11,6 +11,25 @@ const note = (id: string, body: string): ReviewNote => ({
 const notes = [note("1", "first"), note("2", "second")];
 
 describe("withNotes", () => {
+  it("hides a key that sits in a note, in what is sent and in what goes to the message box", () => {
+    // Put together here so no key-shaped text sits in the file.
+    const key = ["sk", "abcdefghijklmnopqrstuvwx1234"].join("-");
+    const withKey: ReviewNote[] = [{
+      id: "k",
+      where: { kind: "diff", path: "env.ts", line: 3, side: "add", quote: `const token = "${key}";` },
+      body: `rotate ${key} please`,
+      at: 1,
+    }];
+    const sent = withNotes("Please fix", withKey, false);
+    expect(sent.ids).toEqual(["k"]);
+    expect(sent.text).toContain("Please fix");
+    expect(sent.text).toContain("rotate ");
+    expect(sent.text).not.toContain(key);
+    expect(textInBox("typed", withKey)).not.toContain(key);
+    // What the person typed themselves is the message box's own check.
+    expect(withNotes(`typed ${key}`, notes, false).text).toContain(key);
+  });
+
   it("adds the notes under the typed text and says which went", () => {
     expect(withNotes("Please fix", notes, false)).toEqual({
       text: `Please fix\n\n${formatReviewNotes(notes)}`,
