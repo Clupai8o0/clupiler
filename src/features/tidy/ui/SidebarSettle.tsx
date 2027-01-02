@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { hasFolder } from "../model/folderCleanup";
-import { forgetCleanupRows, restoreCleanupRows } from "../model/cleanupRows";
+import { forgetCleanupRows, freshCleanupCandidate, restoreCleanupRows } from "../model/cleanupRows";
 import { cleanupCandidates, type CleanupHeld } from "../model/cleanupModel";
 import {
   archiveSelected,
@@ -154,29 +154,32 @@ export function SidebarSettle({
     const presses = archiveUndoRuns();
     // The list can move to another project mid-batch. These chats still go.
     const clicked = new Map(latest.current.sessions.map((session) => [session.id, session]));
-    const offeredNow = (id: string) => {
-      const rule = latest.current;
-      const chat = clicked.get(id);
-      const sessions = rule.sessions.some((session) => session.id === id) || !chat
-        ? rule.sessions
-        : [chat];
-      return settled(offered({ ...rule, sessions }, false)).find((entry) => entry.id === id);
+    const offeredNow = async (id: string) => {
+      let rule = latest.current;
+      if (!rule.sessions.some((session) => session.id === id)) {
+        // Off the list: read its own project again, as Tidy does. A chat
+        // deleted, archived, pinned or changed since the click is refused.
+        const chat = clicked.get(id);
+        const fresh = chat && await freshCleanupCandidate(chat, () => latest.current.held);
+        rule = { ...latest.current, sessions: fresh ? [fresh] : [] };
+      }
+      return settled(offered(rule, false)).find((entry) => entry.id === id);
     };
     void (async () => {
-      const result = await archiveSelected(ids, async (id) => {
+      const one = async (id: string) => {
         // Undo was pressed while this batch ran: stop, do not archive more.
         if (archiveUndoRuns() !== presses) {
           noteArchiveRefusal(id, KEPT_UNDO);
           return false;
         }
-        const row = offeredNow(id);
+        const row = await offeredNow(id);
         // A closed tab can still have unmerged work. Its merge target is
         // only in the full record, not in the sidebar summary.
         const saved = row && hasFolder(row) ? await peekSession(id) : null;
         if (!row || (hasFolder(row) &&
             (!saved || saved.worktreeCwd !== row.worktreeCwd || saved.worktreeRemoved)) ||
             // It can be opened or start working during that read.
-            !offeredNow(id)) {
+            !(await offeredNow(id))) {
           noteArchiveRefusal(id, KEPT_CHANGED);
           return false;
         }
@@ -193,6 +196,14 @@ export function SidebarSettle({
           deferFolder: hasFolder(row),
         }]);
         return true;
+      };
+      const result = await archiveSelected(ids, async (id) => {
+        const done = await one(id);
+        if (!done) {
+          // Back in the list at once, not when the whole batch ends.
+          paintArchive([id], false);
+        }
+        return done;
       });
       const failed = ids.filter((id) => !result.archived.includes(id));
       if (failed.length) {

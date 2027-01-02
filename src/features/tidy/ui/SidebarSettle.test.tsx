@@ -7,7 +7,7 @@ import { peekSession, type SessionSummary } from "../../sessions/data/sessionSto
 import { parseSmokeScript } from "../../../platform/smoke/validate";
 import { offerArchiveUndo, paintArchive, resetArchiveUndo, shownArchived } from "../model/archiveUndo";
 import { requestCloseState, setCloseState } from "../model/closeState";
-import { forgetCleanupRows } from "../model/cleanupRows";
+import { forgetCleanupRows, freshCleanupCandidate } from "../model/cleanupRows";
 import { SidebarSettle } from "./SidebarSettle";
 
 vi.mock("../../sessions/data/sessionStore", () => ({
@@ -20,6 +20,7 @@ vi.mock("../model/closeState", async (original) => ({
 }));
 
 vi.mock("../model/cleanupRows", () => ({
+  freshCleanupCandidate: vi.fn(async (chat: unknown) => chat),
   forgetCleanupRows: vi.fn(),
   restoreCleanupRows: vi.fn(),
 }));
@@ -342,4 +343,35 @@ it("carries on with Settle all when the list moves to another project", async ()
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(archive.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+});
+
+it("reads a chat's own project again once the list has moved away from it", async () => {
+  for (const id of ["a", "gone", "c"]) {
+    setCloseState(id, 1, { kind: "safe", detail: "" });
+  }
+  // "gone" was deleted or changed meanwhile: its project no longer offers it.
+  vi.mocked(freshCleanupCandidate).mockImplementation(
+    async (chat) => (chat.id === "gone" ? undefined : chat),
+  );
+  const waiting = new Map<string, (value: boolean) => void>();
+  const archive = vi.fn((id: string) => new Promise<boolean>((resolve) => {
+    waiting.set(id, resolve);
+  }));
+  const props = { busyIds: new Set<string>(), onArchive: archive };
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [session("a"), session("gone"), session("c")] }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-all]")!.click();
+  });
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [session("other")] }));
+  });
+  await act(async () => {
+    waiting.get("a")!(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(archive.mock.calls.map(([id]) => id)).toEqual(["a", "c"]);
+  expect(shownArchived("gone", false)).toBe(false);
 });

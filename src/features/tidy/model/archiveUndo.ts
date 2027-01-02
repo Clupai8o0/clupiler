@@ -260,7 +260,8 @@ export function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> {
     const left = new Map(batch?.rows ?? []);
     for (const row of rows) {
       // A chat archived again meanwhile has a new row, with its own Undo.
-      if (left.get(row.id) === row) {
+      // A folder-only row is never unarchived, so nothing else drops it.
+      if (row.disk || left.get(row.id) === row) {
         left.delete(row.id);
       }
     }

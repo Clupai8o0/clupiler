@@ -278,3 +278,16 @@ it("keeps the Undo of a chat archived again while the first Undo runs", async ()
   expect(archiveUndoRunning()).toBe(false);
   expect(archiveUndoSnapshot()?.rows).toEqual([expect.objectContaining({ id: "a", deferFolder: true })]);
 });
+
+it("a folder-only row offered again during an Undo does not outlive it", async () => {
+  const expired = vi.fn();
+  onArchiveUndoExpire(expired);
+  offerArchiveUndo([{ id: "d", disk: true, deferFolder: true }]);
+  await undoArchive(async (row) => {
+    offerArchiveUndo([{ id: row.id, disk: true, deferFolder: true }]);
+    return true;
+  });
+  expect(archiveUndoSnapshot()).toBeNull();
+  await vi.advanceTimersByTimeAsync(ARCHIVE_UNDO_MS + 1);
+  expect(expired).not.toHaveBeenCalled();
+});
