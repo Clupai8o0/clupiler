@@ -45,9 +45,24 @@ export function NoteBox({
   const area = useRef<HTMLTextAreaElement>(null);
   const [before] = useState(() => document.activeElement);
 
-  // The popover is hidden until it is placed, and a hidden field takes no focus.
+  // The popover is hidden until it is placed, and a hidden field takes no focus:
+  // without this the keys go on to whatever had it, such as the editor's text.
   useEffect(() => {
-    area.current?.focus();
+    let frame = 0;
+    let tries = 0;
+    const focus = () => {
+      const field = area.current;
+      if (!field) {
+        return;
+      }
+      field.focus({ preventScroll: true });
+      if (document.activeElement !== field && tries < 10) {
+        tries += 1;
+        frame = requestAnimationFrame(focus);
+      }
+    };
+    focus();
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   const close = () => {
@@ -106,7 +121,6 @@ export function NoteBox({
         </div>
         <textarea
           ref={area}
-          autoFocus
           rows={3}
           aria-label="Note"
           value={text}

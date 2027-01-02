@@ -18,6 +18,7 @@ import { AttachmentChip } from "../../sessions/ui/AttachmentChip";
 import { PlanPreview } from "../../sessions/ui/PlanPreview";
 import { resetSavedChatState, setChatStateBackend } from "../../sessions/data/chatStateStore";
 import { addTrayNote, trayNotes } from "../model/noteTray";
+import { TranscriptVisibility } from "../../sessions/ui/transcriptVisibility";
 import { ReviewChatProvider } from "./ReviewChat";
 
 let container: HTMLDivElement;
@@ -133,29 +134,94 @@ describe("plan notes", () => {
     expect(find("[data-plan-note]")).toBeNull();
   });
 
-  it("notes the formatted plan in the plan tab, for the plan's own chat", async () => {
+  const planTab = (visible: boolean, sessions: unknown[]) => {
     const noop = () => {};
-    await render(
-      createElement(FilePane, {
-        pane: {
-          id: "pane",
-          activeFileId: "tab",
-          files: [{ id: "tab", path: "Plan", cwd: "/repo", plan: { sessionId: chatId, blockId: "b", title: "Ship it" } }],
-        },
-        focused: true,
-        dirtyFileIds: new Set<string>(),
-        fileErrorCounts: new Map<string, number>(),
-        sessions: [{ ...session(), blocks: [{ id: "b", role: "plan", text: plan }] } as never],
-        onFocus: noop, onSelectFile: noop, onCloseFile: noop, onCloseOtherFiles: noop,
-        onDirtyChange: noop, onErrorCountChange: noop, onReorderFiles: noop,
-        onOpenFile: noop, onUpdatePlan: noop, onBuildPlan: noop,
-      }),
-      false,
-    );
+    return createElement(FilePane, {
+      pane: {
+        id: "pane",
+        activeFileId: "tab",
+        files: [{ id: "tab", path: "Plan", cwd: "/repo", plan: { sessionId: chatId, blockId: "b", title: "Ship it" } }],
+      },
+      focused: true,
+      visible,
+      dirtyFileIds: new Set<string>(),
+      fileErrorCounts: new Map<string, number>(),
+      sessions: sessions as never,
+      onFocus: noop, onSelectFile: noop, onCloseFile: noop, onCloseOtherFiles: noop,
+      onDirtyChange: noop, onErrorCountChange: noop, onReorderFiles: noop,
+      onOpenFile: noop, onUpdatePlan: noop, onBuildPlan: noop,
+    });
+  };
+
+  it("notes the formatted plan in the plan tab, for the plan's own chat", async () => {
+    await render(planTab(true, [{ ...session(), blocks: [{ id: "b", role: "plan", text: plan }] }]), false);
     await select(find("[data-markdown-view-active] p")!);
     await click("[data-plan-note]");
     await write("From the tab");
     expect(wheres()).toMatchObject([{ kind: "plan", title: "Ship it", line: 3 }]);
+  });
+
+  it("closes the note box when the plan tab is hidden", async () => {
+    const sessions = [{ ...session(), blocks: [{ id: "b", role: "plan", text: plan }] }];
+    await render(planTab(true, sessions), false);
+    await select(find("[data-markdown-view-active] p")!);
+    await click("[data-plan-note]");
+    expect(find("[data-note-box]")).not.toBeNull();
+    await render(planTab(false, sessions), false);
+    expect(find("[data-note-box]")).toBeNull();
+    expect(find("[data-plan-note]")).toBeNull();
+  });
+
+  it("closes the menu and the note box when the plan card's chat is hidden", async () => {
+    const card = (visible: boolean) =>
+      createElement(TranscriptVisibility.Provider, { value: visible }, createElement(PlanPreview, { text: plan }));
+    await render(card(true));
+    await select(find("p")!);
+    expect(find("[data-plan-note]")).not.toBeNull();
+    await render(card(false));
+    expect(find("[data-plan-note]")).toBeNull();
+
+    await render(card(true));
+    await select(find("p")!);
+    await click("[data-plan-note]");
+    expect(find("[data-note-box]")).not.toBeNull();
+    await render(card(false));
+    expect(find("[data-note-box]")).toBeNull();
+  });
+
+  it("takes a selection that ends at the start of the buttons below, as a triple click does", async () => {
+    await render(createElement(PlanPreview, { text: plan, onOpen: () => {} }));
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 50, 12));
+    const summary = find("p")!;
+    const buttons = find('[title="Open in pane"]')!.parentElement!;
+    const range = document.createRange();
+    range.setStart(summary.firstChild!, 0);
+    range.setEnd(buttons, 0);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await click("[data-plan-note]");
+    await write("Whole summary");
+    expect(wheres()).toMatchObject([{ kind: "plan", quote: "First change the parser so it reads rows." }]);
+
+    // Text picked outside the plan is still not a plan note.
+    range.setEnd(buttons, buttons.childNodes.length);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(find("[data-plan-note]")).toBeNull();
+  });
+
+  it("files a note under Plan when the heading has no words", async () => {
+    await render(createElement(PlanPreview, { text: "# ![Flow](flow.png)\n\nFirst change the parser.\n" }));
+    await select(find("p")!);
+    await click("[data-plan-note]");
+    await write("Which one?");
+    expect(wheres()).toMatchObject([{ kind: "plan", title: "Plan" }]);
   });
 });
 
@@ -315,6 +381,32 @@ describe("editor notes", () => {
     await click("[data-editor-note]");
     await write("Keep it");
     expect(wheres()).toEqual([{ kind: "diff", path: "src/a.ts", line: 2, side: "del", quote: "old" }]);
+  });
+
+  it("marks a selection as added only when every line in it is", async () => {
+    const view = await editor("a\nnew\nc\n", "a\nold\nc\n");
+    await selectLines(view, 2, 3);
+    await click("[data-editor-note]");
+    await write("Mixed");
+    expect(wheres()).toEqual([{ kind: "diff", path: "src/a.ts", line: 2, side: "context", quote: "new\nc" }]);
+  });
+
+  it("leaves out a deleted line the selection only touches the start of", async () => {
+    await editor("a\nc\n", "a\nold one\nold two\nc\n");
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 50, 12));
+    const lines = [...document.querySelectorAll(".cm-gitDeletedLine")];
+    expect(lines).toHaveLength(2);
+    const range = document.createRange();
+    range.setStart(lines[0], 0);
+    range.setEnd(lines[1], 0);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await click("[data-editor-note]");
+    await write("Just this");
+    expect(wheres()).toEqual([{ kind: "diff", path: "src/a.ts", line: 2, side: "del", quote: "old one" }]);
   });
 
   it("offers nothing without a chat", async () => {

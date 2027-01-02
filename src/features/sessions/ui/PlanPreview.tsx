@@ -1,8 +1,10 @@
+import { useContext } from "react";
 import { AiIdea, CircleDashed, PanelRight, Play } from "../../../shared/ui/icons";
 import { planSummary, planTitle } from "../model/plan";
 import type { HarnessId, PlanBlockMeta, PlanBuildTarget } from "../model/session";
 import { BuildTargetButton } from "./SecondOpinionButton";
 import { PlanNotes } from "../../reviewNotes/ui/PlanNotes";
+import { TranscriptVisibility } from "./transcriptVisibility";
 
 type Props = {
   text: string;
@@ -29,6 +31,7 @@ export function PlanPreview({
 }: Props) {
   const title = planTitle(text);
   const summary = planSummary(text);
+  const visible = useContext(TranscriptVisibility);
   const buildDisabled =
     busy ||
     streaming ||
@@ -76,7 +79,7 @@ export function PlanPreview({
             </span>
           )}
           {summary ? (
-            <PlanNotes markdown={text}>
+            <PlanNotes markdown={text} visible={visible}>
               <p className="mt-0.5 line-clamp-3 select-text font-sans text-[12px] leading-4.5 text-content/50">
                 {summary}
               </p>

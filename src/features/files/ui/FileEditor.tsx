@@ -1387,8 +1387,9 @@ function editorNoteTarget(
   for (let line = startLine; line <= Math.min(endLine, startLine + 4); line += 1) {
     lines.push(view.state.doc.line(line).text);
   }
-  const side = showDiff && gitLineAdded(view.state, startLine) ? "add" : "context";
-  return { anchor, line: startLine, side, lines };
+  // The mark goes on every quoted line, so it has to be true of each of them.
+  const added = showDiff && lines.every((_, index) => gitLineAdded(view.state, startLine + index));
+  return { anchor, line: startLine, side: added ? "add" : "context", lines };
 }
 
 function editorSelectionTarget(

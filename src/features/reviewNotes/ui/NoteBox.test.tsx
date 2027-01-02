@@ -60,6 +60,27 @@ describe("the note box", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
+  it("takes the focus once it is shown, not while it is still hidden", async () => {
+    // A real browser gives no focus to a field that is not visible yet.
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, ...args) {
+      for (let node: HTMLElement | null = this; node; node = node.parentElement) {
+        if (node.style.visibility === "hidden") {
+          return;
+        }
+      }
+      focus.apply(this, args);
+    });
+    const field = render();
+    for (let frame = 0; frame < 3; frame += 1) {
+      await act(async () => {
+        await new Promise((done) => requestAnimationFrame(() => done(null)));
+      });
+    }
+    expect(document.activeElement).toBe(field);
+    vi.restoreAllMocks();
+  });
+
   it("takes any length where the text is not a note", () => {
     const field = render(Infinity);
     fill(field, "a".repeat(9_000));

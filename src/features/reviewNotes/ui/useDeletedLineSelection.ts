@@ -34,7 +34,19 @@ export function useDeletedLineSelection(
       const first = all.indexOf(from);
       const other = widget(selection.focusNode);
       const last = other ? all.indexOf(other) : first;
-      const picked = all.slice(Math.min(first, last), Math.max(first, last) + 1).slice(0, 5);
+      const picked = all.slice(Math.min(first, last), Math.max(first, last) + 1);
+      // A triple click, or a drag, can end at the very start of the next line.
+      const range = selection.getRangeAt(0);
+      const end = picked[picked.length - 1];
+      if (picked.length > 1 && end.contains(range.endContainer)) {
+        const reached = document.createRange();
+        reached.selectNodeContents(end);
+        reached.setEnd(range.endContainer, range.endOffset);
+        if (!reached.toString()) {
+          picked.pop();
+        }
+      }
+      picked.length = Math.min(picked.length, 5);
       const startLine = Number(picked[0]?.dataset.oldLine);
       if (!Number.isFinite(startLine)) {
         return;

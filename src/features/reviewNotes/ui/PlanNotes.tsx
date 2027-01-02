@@ -10,13 +10,31 @@ import { useReviewChat } from "./ReviewChat";
 
 type Picked = { text: string; rect: DOMRect };
 
-/** Selecting text inside offers a note on the plan. */
-export function PlanNotes({ markdown, children }: { markdown: string; children: ReactNode }) {
+/** Selecting text inside offers a note on the plan. `visible` is false while its tab or chat is hidden. */
+export function PlanNotes({
+  markdown,
+  visible = true,
+  children,
+}: {
+  markdown: string;
+  visible?: boolean;
+  children: ReactNode;
+}) {
   const chat = useReviewChat();
+  const chatId = chat?.chatId;
   const root = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [noting, setNoting] = useState<Picked | null>(null);
-  const enabled = !!chat;
+  const enabled = !!chat && visible;
+
+  // The menu and the box float over the whole window, so they would stay up
+  // over another tab or chat, and a note written there would go to this one.
+  useEffect(() => {
+    if (!enabled) {
+      setPicked(null);
+      setNoting(null);
+    }
+  }, [enabled, chatId]);
 
   useEffect(() => {
     if (!enabled) {
@@ -25,14 +43,28 @@ export function PlanNotes({ markdown, children }: { markdown: string; children: 
     let dragging = false;
     const read = () => {
       const selection = window.getSelection();
-      const inside = (node: Node | null) => !!node && !!root.current?.contains(node);
-      if (!selection?.rangeCount || selection.isCollapsed || !inside(selection.anchorNode) || !inside(selection.focusNode)) {
+      const plan = root.current;
+      const inside = (node: Node | null) => !!node && !!plan?.contains(node);
+      if (!plan || !selection?.rangeCount || selection.isCollapsed) {
         setPicked(null);
         return;
       }
-      const text = selection.toString().trim();
-      const rect = selection.getRangeAt(0).getBoundingClientRect();
-      setPicked(text && (rect.width || rect.height) ? { text, rect } : null);
+      // A triple click can end the selection at the start of what comes after
+      // the plan. That picks no text out there, so it still counts.
+      const range = selection.getRangeAt(0).cloneRange();
+      if (!inside(range.startContainer)) {
+        range.setStart(plan, 0);
+      }
+      if (!inside(range.endContainer)) {
+        range.setEnd(plan, plan.childNodes.length);
+      }
+      const text = range.toString().trim();
+      if (!text || text !== selection.toString().trim()) {
+        setPicked(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      setPicked(rect.width || rect.height ? { text, rect } : null);
     };
     const down = (event: PointerEvent) => {
       dragging = event.target instanceof Node && !!root.current?.contains(event.target);
@@ -66,11 +98,12 @@ export function PlanNotes({ markdown, children }: { markdown: string; children: 
     };
   }, [enabled]);
 
-  const title = planTitle(markdown);
+  // A heading with only a picture in it has no words.
+  const title = planTitle(markdown) || "Plan";
   return (
     <div ref={root} className="contents">
       {children}
-      {chat && picked && !noting ? (
+      {chat && visible && picked && !noting ? (
         <Popover
           anchor={picked.rect}
           side="top"
@@ -100,7 +133,7 @@ export function PlanNotes({ markdown, children }: { markdown: string; children: 
           </button>
         </Popover>
       ) : null}
-      {chat && noting ? (
+      {chat && visible && noting ? (
         <NoteBox
           anchor={noting.rect}
           side="bottom"

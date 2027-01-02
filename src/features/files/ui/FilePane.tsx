@@ -198,6 +198,7 @@ function FilePaneComponent({
               ) : isPlanTab(file) ? (
                 <PlanSurface
                   file={file}
+                  visible={active}
                   sessions={sessions}
                   onOpenFile={onOpenFile}
                   onUpdatePlan={onUpdatePlan}
@@ -304,12 +305,14 @@ export const FilePane = memo(FilePaneComponent, (previous, next) => {
 
 function PlanSurface({
   file,
+  visible,
   sessions,
   onOpenFile,
   onUpdatePlan,
   onBuildPlan,
 }: {
   file: FilePaneTab;
+  visible: boolean;
   sessions: Session[];
   onOpenFile: (path: string) => void;
   onUpdatePlan: (sessionId: string, blockId: string, text: string) => void;
@@ -360,7 +363,7 @@ function PlanSurface({
         preview={
           // The note goes to the chat that wrote the plan.
           <ReviewChatProvider session={session}>
-            <PlanNotes markdown={block.text}>
+            <PlanNotes markdown={block.text} visible={visible}>
               <MarkdownPreview
                 text={block.text}
                 streaming={block.streaming}
