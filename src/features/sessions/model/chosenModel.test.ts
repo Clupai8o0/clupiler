@@ -18,6 +18,7 @@ import {
   setHarnessModels,
   supportsExactModel,
 } from "./models";
+import { defaultModelRoleTable } from "../../orchestration/model/modelRoles";
 import { chatTextModel } from "../../../integrations/harness/core/textHarness";
 import { setHarnessAvailability } from "../../../integrations/harness/core/availabilityState";
 import { newDefaultSession, newSession, type Block } from "./session";
@@ -163,4 +164,27 @@ it("leaves a new OpenCode chat without a model until the user picks one", () => 
   localStorage.setItem("monocode.newChatModel", "default");
   expect(newDefaultSession("/repo").model).toBe("opencode:mine/default");
   expect(needsModelPick("opencode", "opencode:mine/default")).toBe(false);
+});
+
+it("gives OpenCode an automatic role only with the model that was picked", () => {
+  const installed = [
+    { harness: "opencode" as const, models: [{ id: "opencode:paid/first" }, { id: "opencode:mine/project" }] },
+    { harness: "grok" as const, models: [{ id: "grok:one" }] },
+  ];
+  const models = (cwd?: string) => defaultModelRoleTable(installed, cwd).backend.map(({ model }) => model);
+  expect(models("/repo")).toEqual(["grok:one"]);
+  setProjectDefaultModel("/repo", "opencode", "opencode:mine/project");
+  expect(models("/repo")).toEqual(["opencode:mine/project", "grok:one"]);
+  expect(models("/other")).toEqual(["grok:one"]);
+});
+
+it("fills in a saved pick for an empty OpenCode model only, never for another agent", () => {
+  saveDefaultModel("opencode", "opencode:mine/default");
+  expect(newSession("opencode", "/repo", "").model).toBe("opencode:mine/default");
+  const saved = "codex:test-saved";
+  setHarnessModels("codex", ["codex:test-first", saved].map((id) => ({ id, harness: "codex" as const, name: id })));
+  const plain = newSession("codex", "/repo", "").model;
+  expect(plain).not.toBe(saved);
+  saveDefaultModel("codex", saved);
+  expect(newSession("codex", "/repo", "").model).toBe(plain);
 });
