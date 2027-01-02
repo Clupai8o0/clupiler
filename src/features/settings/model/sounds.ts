@@ -8,6 +8,7 @@ import {
 } from "../../notifications/model/notificationPreferences";
 import { inboxNotificationProject } from "../../notifications/model/notificationProjects";
 import { ringAllowed } from "../../ringPlaces/model/ringPlaces";
+import { isMuted } from "../../mute/model/mute";
 
 export const SOUNDS_KEY = "monocode.sounds";
 const ENABLED_AT_KEY = "monocode.soundsEnabledAt";
@@ -164,6 +165,8 @@ export function announceLinkedActivity(
   ]);
   if (announcedLinkedActivities.has(key)) return;
   announcedLinkedActivities.add(key);
+  // Marked as heard first, so unmuting later does not replay it.
+  if (isMuted(sessionId)) return;
   playCue("linkedActivity", {
     projectId: inboxNotificationProject({ ...card, provider: "github" }).id,
     category: card.kind === "pr" ? "pullRequests" : "issues",

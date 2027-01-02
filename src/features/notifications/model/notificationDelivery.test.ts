@@ -3,12 +3,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 import {
   announceSessionFinished,
   announceSessionInput,
+  announceSessionNeeds,
   notifySession,
   saveNotificationsEnabled,
   setWindowFocused,
 } from "./notifications";
 import { updateNotificationPreferences } from "./notificationPreferences";
 import { newSession } from "../../sessions/model/session";
+import { setMuted } from "../../mute/model/mute";
 
 const { invoke, play } = vi.hoisted(() => ({ invoke: vi.fn(), play: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -99,4 +101,31 @@ it("plays the input cue only when the question banner is not sent", async () => 
   updateNotificationPreferences(["local:/work"], { mutedUntil: null });
   await announceSessionInput(session, event, false);
   expect(play).toHaveBeenCalledTimes(1);
+});
+
+const banners = () =>
+  invoke.mock.calls.filter(([command]) => command === "show_notification");
+
+it("gives a muted chat no banner or sound for needs you, a repeat or a finish", async () => {
+  const session = newSession("claude", "/work");
+  await setMuted(session.id, true, async () => {});
+  await announceSessionInput(session, { kind: "question", requestId: 1 }, false);
+  await announceSessionNeeds(session, { kind: "question", requestId: 1 }, false);
+  await announceSessionFinished(session, false);
+  expect(await notifySession(session, "finished", false)).toBe(false);
+  expect(banners()).toEqual([]);
+  expect(play).not.toHaveBeenCalled();
+});
+
+it("keeps an unmuted chat silent in a muted project", async () => {
+  updateNotificationPreferences(["local:/quiet"], { mutedUntil: null });
+  await announceSessionFinished(newSession("claude", "/quiet"), false);
+  expect(banners()).toEqual([]);
+  expect(play).not.toHaveBeenCalled();
+});
+
+it("still rings an unmuted chat beside a muted one", async () => {
+  await setMuted(newSession("claude", "/work").id, true, async () => {});
+  await announceSessionFinished(newSession("claude", "/work"), false);
+  expect(banners()).toHaveLength(1);
 });
