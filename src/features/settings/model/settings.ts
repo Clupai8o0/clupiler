@@ -1437,6 +1437,60 @@ export function subscribeGridArcadeEnabled(onStoreChange: () => void) {
     window.removeEventListener(GRID_ARCADE_ENABLED_CHANGE_EVENT, onStoreChange);
 }
 
+const DIFF_HIDE_KEY = "monocode.diffHide";
+
+export type DiffHide = { tests: boolean; generated: boolean };
+
+export const DIFF_HIDE_CHANGE_EVENT = "monocode:diff-hide-change";
+
+// The same object for the same saved text, so a subscriber does not redraw.
+let diffHide: { raw: string | null; value: DiffHide } = {
+  raw: null,
+  value: { tests: false, generated: false },
+};
+
+export function loadDiffHide(): DiffHide {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(DIFF_HIDE_KEY);
+  } catch {
+    // private mode
+  }
+  if (raw !== diffHide.raw) {
+    let saved: Partial<DiffHide> | null = null;
+    try {
+      saved = JSON.parse(raw ?? "null");
+    } catch {
+      // damaged: hide nothing
+    }
+    diffHide = {
+      raw,
+      value: { tests: saved?.tests === true, generated: saved?.generated === true },
+    };
+  }
+  return diffHide.value;
+}
+
+export function saveDiffHide(value: DiffHide) {
+  const next = { tests: value.tests === true, generated: value.generated === true };
+  try {
+    writePreference(DIFF_HIDE_KEY, JSON.stringify(next));
+  } catch {
+    // private mode / quota
+  }
+  if (typeof window === "undefined") return;
+  dispatchStoreEvent(
+    new CustomEvent<DiffHide>(DIFF_HIDE_CHANGE_EVENT, { detail: next }),
+  );
+}
+
+export function subscribeDiffHide(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(DIFF_HIDE_CHANGE_EVENT, onStoreChange);
+  return () =>
+    window.removeEventListener(DIFF_HIDE_CHANGE_EVENT, onStoreChange);
+}
+
 const DIFF_VIEWER_KEY = "monocode.diffViewer";
 
 export type DiffViewer = "editor" | "unified";

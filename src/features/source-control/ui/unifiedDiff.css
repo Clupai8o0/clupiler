@@ -202,6 +202,21 @@
 .diff-review-line:focus-within .diff-review-line-action {
   pointer-events: auto;
 }
+/* A line with a note keeps its comment button in sight; staging still waits
+   for the pointer. */
+.diff-review-line.has-note .diff-review-line-actions {
+  opacity: 1;
+}
+.diff-review-line.has-note .diff-review-line-action:first-child {
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+}
+.diff-review-line.has-note:not(:hover, .is-hovered, :focus-within)
+  .diff-review-line-action
+  + .diff-review-line-action {
+  opacity: 0;
+}
+.diff-review-line.has-note .diff-review-number-old,
 .diff-review-line:hover .diff-review-number-old,
 .diff-review-line.is-hovered .diff-review-number-old,
 .diff-review-line:focus-within .diff-review-number-old,
