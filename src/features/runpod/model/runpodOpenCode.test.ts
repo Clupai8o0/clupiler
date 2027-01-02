@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OwnEndpoint } from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
-import { syncRunpodModel, type RunpodEndpointInfo, type RunpodOpenCodeDeps } from "./runpodOpenCode";
+import { removeByHand, syncRunpodModel, type RunpodEndpointInfo, type RunpodOpenCodeDeps } from "./runpodOpenCode";
 
 const ID = "clupiler-runpod";
 const info: RunpodEndpointInfo = {
@@ -8,6 +8,7 @@ const info: RunpodEndpointInfo = {
   key: "run-key",
   model: "deepseek",
   contextTokens: 131072,
+  images: true,
   mine: true,
 };
 const wanted: OwnEndpoint = {
@@ -16,6 +17,7 @@ const wanted: OwnEndpoint = {
   url: info.url,
   models: ["deepseek"],
   limits: { deepseek: { context: 131072, output: 32000 } },
+  images: { deepseek: true },
 };
 
 function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpoint: RunpodEndpointInfo | null = info) {
@@ -30,6 +32,8 @@ function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpo
   };
   const deps: RunpodOpenCodeDeps = {
     endpoint: vi.fn(async () => endpoint),
+    saved: vi.fn(async () => current[0] ?? null),
+    listed: vi.fn(async () => true),
     open: vi.fn(async () => api),
     showNewModels: step("show"),
     dropModels: step("drop"),
@@ -40,13 +44,90 @@ function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpo
 
 describe("the rented model in OpenCode", () => {
   it("is added once per run, with its key and limits", async () => {
-    const f = fixture();
+    const current: OwnEndpoint[] = [];
+    const f = fixture(null, current);
     expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    current.push(wanted);
     expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", undefined);
     expect(f.log).toEqual(["save", "close", "show"]);
     expect(f.deps.showNewModels).toHaveBeenCalledWith("deepseek");
     await syncRunpodModel("run1", f.deps);
     expect(f.deps.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("comes back when something took it out while the model is on", async () => {
+    const f = fixture("run1", []);
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", undefined);
+    expect(f.log).toEqual(["save", "close", "show"]);
+    expect(f.added()).toBe("run1");
+    // Left to the window that added it.
+    const other = fixture("run1", [], { ...info, key: "", mine: false });
+    expect(await syncRunpodModel("run1", other.deps)).toBeUndefined();
+    expect(other.deps.open).not.toHaveBeenCalled();
+  });
+
+  it("stays out for the rest of the run when the user removes it", async () => {
+    const f = fixture("run1", []);
+    const remove = vi.fn(async () => {});
+    await removeByHand("my-server", remove, f.deps.added);
+    expect(f.added()).toBe("run1");
+    await expect(removeByHand(ID, async () => Promise.reject(new Error("no")), f.deps.added)).rejects.toThrow("no");
+    expect(f.added()).toBe("run1");
+    await removeByHand(ID, remove, f.deps.added);
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.deps.open).not.toHaveBeenCalled();
+    await syncRunpodModel("run2", f.deps);
+    expect(f.log).toEqual(["save", "close", "show"]);
+    expect(f.added()).toBe("run2");
+  });
+
+  it("is changed by one window at a time", async () => {
+    const request = vi.fn((_name: string, work: () => Promise<unknown>) => work());
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      const f = fixture("run1", [wanted]);
+      await syncRunpodModel("run1", f.deps);
+      await removeByHand(ID, async () => {}, f.deps.added);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(request.mock.calls.map(([name]) => name)).toEqual(Array(2).fill("monocode:runpod:opencode"));
+  });
+
+  it("is not put over an entry of another kind, or one put back meanwhile", async () => {
+    const other = fixture("run1", []);
+    vi.mocked(other.deps.saved).mockResolvedValue("other");
+    expect(await syncRunpodModel("run1", other.deps)).toBeUndefined();
+    expect(other.deps.open).not.toHaveBeenCalled();
+    const back = fixture("run1", [wanted]);
+    vi.mocked(back.deps.saved).mockResolvedValueOnce(null);
+    expect(await syncRunpodModel("run1", back.deps)).toBeUndefined();
+    expect(back.log).toEqual(["close"]);
+    expect(back.added()).toBe("run1");
+    // Removed by hand in another window meanwhile.
+    const removed = fixture("run1", []);
+    removed.api.endpoints.mockImplementationOnce(async () => {
+      removed.deps.added.set("off:run1");
+      return [];
+    });
+    expect(await syncRunpodModel("run1", removed.deps)).toBeUndefined();
+    expect(removed.log).toEqual(["close"]);
+    expect(removed.added()).toBe("off:run1");
+  });
+
+  it("gets a menu that missed it up to date, without touching the settings", async () => {
+    for (const mine of [true, false]) {
+      // The address was changed by hand: still ours, and left as it is.
+      const f = fixture("run1", [{ ...wanted, url: "http://127.0.0.1:43118/v1" }], { ...info, mine });
+      vi.mocked(f.deps.listed).mockResolvedValueOnce(false);
+      expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+      expect(f.deps.showNewModels).toHaveBeenCalledWith("deepseek");
+      await syncRunpodModel("run1", f.deps);
+      expect(f.log).toEqual(["show"]);
+      expect(f.deps.open).not.toHaveBeenCalled();
+    }
   });
 
   it("is tried again when the menu did not get it", async () => {

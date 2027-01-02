@@ -5,6 +5,7 @@ mod api;
 mod engine;
 mod link;
 mod pod;
+mod relay;
 mod rules;
 mod store;
 pub mod types;
@@ -266,7 +267,8 @@ impl Real {
         }
     }
     fn local(&self, path: &str) -> Option<String> {
-        let port = self.link.as_ref()?.port;
+        // Health and metrics must still work when every relay slot is busy.
+        let port = self.link.as_ref()?.inner_port;
         self.http
             .get(&format!("http://127.0.0.1:{port}{path}"))
             .call()
@@ -863,6 +865,7 @@ fn cost_card(
         stock,
         data_center: place_id,
         model_bytes: facts.bytes,
+        images: facts.images,
         volume_id: own.and_then(|v| v.id.clone()),
         needs_download,
         gpu_hour,
@@ -1718,6 +1721,7 @@ pub struct Endpoint {
     url: String,
     key: String,
     model: String,
+    images: bool,
     context_tokens: u32,
     mine: bool,
 }
@@ -1753,6 +1757,7 @@ pub async fn runpod_endpoint(
             // Only the window that does the update needs it.
             key: if taken { String::new() } else { key },
             model: pod::served_name(&run.quote.setup),
+            images: pod::accepts_images(&run.quote),
             context_tokens: run.quote.setup.context_tokens,
             mine: !taken,
         }))
@@ -1783,6 +1788,7 @@ mod tests {
             revision: setup.revision.clone(),
             bytes: 100_000_000_000,
             files: 20,
+            images: false,
             license: None,
         };
         let gpu = setup.gpus[0].id.clone();

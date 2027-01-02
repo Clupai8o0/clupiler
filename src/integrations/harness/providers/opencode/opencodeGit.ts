@@ -80,10 +80,13 @@ export async function generateOpenCodePrContent(
 export async function generateOpenCodeBranchName(
   cwd: string,
   message: string,
+  model?: string,
 ): Promise<string | null> {
   try {
     const output = await runOpenCodeTextPrompt({
       cwd,
+      // OpenCode also names branches for other agents' sessions, whose models it can't run.
+      model: model?.startsWith("opencode:") ? model : undefined,
       prompt: buildBranchNamePrompt(message),
       timeoutMs: GIT_TIMEOUT_MS,
     });

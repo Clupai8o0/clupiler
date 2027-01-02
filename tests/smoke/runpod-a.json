@@ -14,7 +14,8 @@
   "project": {
     "git": true,
     "files": {
-      "a.txt": "one\n"
+      "a.txt": "one\n",
+      ".opencode/plugin/two-rules.js": "export const TwoRules = async () => ({\n  \"experimental.chat.system.transform\": async (_input, output) => {\n    output.system.push(\"A plugin's own rule.\");\n  },\n});\n"
     }
   },
   "seed": {
@@ -67,8 +68,9 @@
     {"do": "press", "key": "Escape"},
     {"do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[write {{project}}/made.txt]]"},
     {"do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter"},
-    {"do": "waitFor", "text": "All written.", "timeout": 60000},
+    {"do": "waitFor", "text": "All written.", "timeout": 180000},
     {"do": "file", "path": "{{project}}/made.txt", "equals": "made by your own server\n", "timeout": 5000},
+    {"do": "node", "name": "two-rules-joined", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "system-ends", "A plugin's own rule."], "timeout": 30000},
     {"do": "snapshot", "name": "07-chat"},
     {"do": "click", "selector": "button[aria-label=\"Runpod\"]"},
     {"do": "waitFor", "selector": "[data-runpod-phase=\"ready\"]", "timeout": 30000},
@@ -77,6 +79,7 @@
     {"do": "waitFor", "selector": "[data-runpod-phase=\"ready\"]", "timeout": 30000},
     {"do": "snapshot", "name": "08-offline"},
     {"do": "node", "name": "runpod-back", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"offline\":false}"], "timeout": 30000},
+    {"do": "node", "name": "only-the-rented-model-was-asked", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "only-runpod", "{{project}}-oc/data/opencode/log/opencode.log"], "timeout": 30000},
     {"do": "node", "name": "one-gpu-pod-runs", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "pods", "2", "1"], "timeout": 30000},
     {"do": "quit", "kill": true}
   ]

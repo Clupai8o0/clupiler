@@ -428,6 +428,7 @@ fn a_run(needs_download: bool) -> Run {
             stock: Stock::High,
             data_center: "DC".into(),
             model_bytes: 1_000_000,
+            images: false,
             volume_id: (!needs_download).then(|| "vol0".into()),
             needs_download,
             gpu_hour: 4.0,

@@ -4,6 +4,10 @@
 // node tests/smoke/runpod-control.mjs <port> settled <made>               wait until this many were made and none runs
 // node tests/smoke/runpod-control.mjs <port> gpu <id> <count>             check the GPU pod that actually started
 // node tests/smoke/runpod-control.mjs <port> no-volumes                   fail if a network volume was ever made
+// node tests/smoke/runpod-control.mjs <port> system-ends <text>           fail unless the last chat's one system message ended so
+// node tests/smoke/runpod-control.mjs <port> only-runpod <log>            fail if OpenCode's log shows another provider was asked
+import { readFileSync } from "node:fs";
+
 const [, , port, what, ...rest] = process.argv;
 const at = `http://127.0.0.1:${port}/control`;
 
@@ -51,6 +55,17 @@ if (what === "set") {
   if (volumesMade !== 0) {
     throw new Error(`Expected no network volumes, saw ${volumesMade} created`);
   }
+} else if (what === "system-ends") {
+  const { systemEnds } = await (await fetch(at)).json();
+  if (!systemEnds.at(-1)?.endsWith(rest[0])) {
+    throw new Error(`Expected the system message to end with ${rest[0]}, saw ${JSON.stringify(systemEnds.at(-1))}`);
+  }
+} else if (what === "only-runpod") {
+  const asked = [...readFileSync(rest[0], "utf8").matchAll(/message=stream providerID=(\S+) modelID=(\S+)/g)];
+  const others = asked.filter(([, provider]) => provider !== "clupiler-runpod").map(([, ...model]) => model.join("/"));
+  if (asked.length === 0 || others.length > 0) {
+    throw new Error(`Expected only the rented model to be asked, saw ${asked.length} requests, others: ${others.join(", ")}`);
+  }
 } else {
-  throw new Error("Expected set, pods, settled, gpu or no-volumes");
+  throw new Error("Expected set, pods, settled, gpu, no-volumes, system-ends or only-runpod");
 }

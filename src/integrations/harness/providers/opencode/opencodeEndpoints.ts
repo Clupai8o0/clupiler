@@ -11,6 +11,8 @@ export type OwnEndpoint = {
   url: string;
   models: string[];
   limits?: Record<string, { context: number; output: number }>;
+  /** Only when it is known whether a model can see pictures; what the file says stays otherwise. */
+  images?: Record<string, boolean>;
 };
 
 export type ConfigEdit = {
@@ -171,6 +173,11 @@ function holds(text: string | null, id: string): boolean {
   );
 }
 
+/** Whether either file has an entry by this name, also one `readEndpoints` leaves out. */
+export function holdsEntry(files: OpenCodeConfigFiles, id: string): boolean {
+  return holds(files.json, id) || holds(files.jsonc, id);
+}
+
 function refuse(text: string): never {
   throw new Error(parseJsonc(text) ? HAS_COMMENTS : NOT_JSON);
 }
@@ -189,6 +196,17 @@ function fileFor(files: OpenCodeConfigFiles, id: string): keyof OpenCodeConfigFi
   }
   const strict = order.find((file) => files[file] !== null && parseStrict(files[file]!));
   return strict ?? order.find((file) => !files[file]?.trim()) ?? refuse(files.json!);
+}
+
+/** OpenCode sends pictures only to a model whose entry says it takes them. */
+function withImages(model: unknown, images: boolean | undefined): unknown {
+  if (images === undefined) {
+    return model;
+  }
+  const { attachment: _attachment, modalities: _modalities, ...rest } = asRecord(model) ?? {};
+  return images
+    ? { ...rest, attachment: true, modalities: { input: ["text", "image"], output: ["text"] } }
+    : rest;
 }
 
 /** Add or change an endpoint, keeping everything else in the file. */
@@ -212,10 +230,10 @@ export function saveEndpointEdit(
     [place]: { ...asRecord(old[place]), baseURL: endpoint.url },
     models: Object.fromEntries(
       endpoint.models.map((id) => {
-        const oldModel = oldModels[id];
+        const oldModel = withImages(oldModels[id] ?? { name: id }, endpoint.images?.[id]);
         const limit = endpoint.limits?.[id];
         if (!limit) {
-          return [id, oldModel ?? { name: id }];
+          return [id, oldModel];
         }
         return [
           id,
@@ -242,7 +260,7 @@ export function removeEndpointEdit(
   files: OpenCodeConfigFiles,
   id: string,
 ): ConfigEdit | null {
-  if (!holds(files.json, id) && !holds(files.jsonc, id)) {
+  if (!holdsEntry(files, id)) {
     return null;
   }
   const file = fileFor(files, id);

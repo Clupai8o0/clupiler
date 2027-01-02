@@ -621,13 +621,32 @@ impl Runpod {
             bytes = bytes.saturating_add(size);
             files += 1;
         }
+        let images = std::iter::once(&value["pipeline_tag"])
+            .chain(value["tags"].as_array().into_iter().flatten())
+            .any(|tag| matches!(tag.as_str(), Some("image-text-to-text" | "any-to-any")))
+            || self.vision_config(repo, &revision);
         Ok(ModelFacts {
             repo: repo.to_string(),
             revision,
             bytes,
             files,
+            images,
             license,
         })
+    }
+
+    // Optional, and served by the repo owner. Bound both the wait and the size.
+    fn vision_config(&self, repo: &str, revision: &str) -> bool {
+        if validate_id(revision).is_err() {
+            return false;
+        }
+        let url = format!("{}/{repo}/resolve/{revision}/config.json", self.hub);
+        let Ok(response) = self.agent.get(&url).timeout(Duration::from_secs(3)).call() else {
+            return false;
+        };
+        response.status() == 200
+            && serde_json::from_reader::<_, Value>(response.into_reader().take(1024 * 1024))
+                .is_ok_and(|config| config["vision_config"].is_object())
     }
 
     /// Every item of a list, over all its pages. Half a list is an error: a missing pod looks gone.
