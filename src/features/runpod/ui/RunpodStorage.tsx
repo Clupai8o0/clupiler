@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import {
   runpodBill, runpodDeleteVolume, type RunpodBill, type RunpodRun, type RunpodSnapshot, type RunpodVolume,
 } from "../model/runpodApi";
-import { isOn, money, stopText, useRunpodAction } from "../model/runpodView";
+import { money, stopText, useRunpodAction } from "../model/runpodView";
 
 export function Disclosure({ title, initial = false, children }: {
   title: string;
@@ -87,9 +87,7 @@ function PastRun({ run }: { run: RunpodRun }) {
 }
 
 export function RunpodStorage({ snapshot }: { snapshot: RunpodSnapshot }) {
-  const { volumes, unknown, run } = snapshot;
-  // The newest run stays the current one until the next Start.
-  const past = run && !isOn(run) ? [run, ...snapshot.past] : snapshot.past;
+  const { volumes, unknown, past } = snapshot;
   const running = unknown.some((pod) => pod.status === "RUNNING");
   return (
     <>

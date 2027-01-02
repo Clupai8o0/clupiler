@@ -1714,7 +1714,7 @@ it("queues one Runpod notice behind a busy chat, leaving closed tabs and the cur
       await act(async () => { void pane.mock.lastCall![0].onSubmit(chat.id, "first", []); });
       await vi.waitFor(() => expect(runtimes.runtimeFor(chat.id)?.snapshot().turn?.request.text).toBe("first"));
       setComposerDraft(chat.id, "Keep typing");
-      const state = { run, past: [{ ...run, id: "r2", phase: "failed" as const, chat: closed.id }] };
+      const state = { runs: [run], past: [{ ...run, id: "r2", phase: "failed" as const, chat: closed.id }] };
       await act(async () => {
         tellRunpodChats(state);
         tellRunpodChats(state);
@@ -1738,7 +1738,7 @@ it("queues one Runpod notice behind a busy chat, leaving closed tabs and the cur
       return new Promise(() => {});
     }, { tabs: [newTab(chat.id)] });
   } finally {
-    tellRunpodChats({ run: null, past: [] });
+    tellRunpodChats({ runs: [], past: [] });
     checkpoint.mockRestore();
     harness.mockRestore();
     clearComposerDraft(chat.id);
@@ -1764,7 +1764,7 @@ it("holds a Runpod notice while a chat waits to change agents, and sends it when
       const model = session().model;
       await act(async () => props().onModelChange(chat.id, "codex", "gpt-5.5"));
       expect(session().pendingSwitch).toBeTruthy();
-      await act(async () => tellRunpodChats({ run, past: [] }));
+      await act(async () => tellRunpodChats({ runs: [run], past: [] }));
       expect(told).toEqual([]);
       await act(async () => props().onModelChange(chat.id, "claude", model));
       expect(session().pendingSwitch).toBeUndefined();
@@ -1779,7 +1779,7 @@ it("holds a Runpod notice while a chat waits to change agents, and sends it when
       return new Promise(() => {});
     });
   } finally {
-    tellRunpodChats({ run: null, past: [] });
+    tellRunpodChats({ runs: [], past: [] });
     harness.mockRestore();
     void runtimes.disposeRuntime(chat.id, true);
   }

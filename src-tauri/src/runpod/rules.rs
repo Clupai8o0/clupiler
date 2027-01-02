@@ -502,6 +502,15 @@ pub fn settle(budget: &Budget, run: &Run) -> Result<f64, String> {
     dollars(budget_total(budget, [run])?)
 }
 
+/// As with the agent budget, round once, after adding any fractional overruns.
+pub fn reserved_cents(amounts: impl IntoIterator<Item = f64>) -> u128 {
+    let mut total = 0u128;
+    for amount in amounts {
+        total = total.saturating_add(units(amount).unwrap_or(u128::MAX));
+    }
+    total.div_ceil(UNITS_PER_CENT)
+}
+
 pub fn budget_view<'a>(
     budget: &Budget,
     runs: impl IntoIterator<Item = &'a Run>,

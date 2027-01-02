@@ -172,20 +172,23 @@ Actions:
                   Schedule steps with pack.days [{"date":"YYYY-MM-DD","steps":["step-id"]}]. Each date replaces that day's list.
                   Leave out notes, tutor prompts, exercise files and commands.
   runpod.guide   {}  How Runpod works and what the user has to click. Runpod is off in client projects.
-  runpod.status  {}  Run, balance, budget, setups, stored models, this chat's card or request and live numbers.
+  runpod.status  {}  Live runs (ids and models), together (limitUsd, usedUsd, leftUsd), balance, budget,
+                  setups, stored models and this chat's card or request. Omit run only with exactly one run on.
                   Pods started outside the app still cost money. Turn them off only where they were started.
   runpod.gpus    {"count":1}  Live GPU prices and stock.
   runpod.propose {"setup":{"name":"DeepSeek","model":"owner/model","contextTokens":131072,"gpus":[{"id":"NVIDIA H200","count":2}],"volumeGb":250,"maxMinutes":180,"quietMinutes":30,"limitUsd":5},"gpuIndex":0}
                   Check a setup or setupId and show a cost card in this chat and on the Runpod page.
   runpod.start   {"card":"<id>"}  Start from this chat's card, or pass setup or setupId with gpuIndex.
                   Needs a click if the budget does not cover it or it adds a monthly cost.
+                  Up to four runs including queued ones. No duplicate model of the same kind.
+                  Starts and raises must fit the together limit. Only the user can change it on the Runpod page.
   runpod.extend  {"run":"<id>","addMinutes":60,"limitUsd":6}  Ask for more time or a higher limit.
                   Leave out limitUsd to keep the limit. Needs a click if the budget does not cover it.
   runpod.stop    {"run":"<id>"}  Turn off a GPU Clupiler rented.
   runpod.bill    {"run":"<id>"}  Show Runpod's real bill beside the estimate.
   runpod.image   {"run":"<id>","prompt":"A goldfinch","width":1024,"height":1024,"count":1,"folder":"pictures","name":"bird"}
-                  Only prompt is required. Optional seed. Saves PNGs inside this chat's folder.
-  runpod.image.result {"job":"<id>"}  Wait again for a queued or running picture job.
+                  Give the picture run id when several runs are on. Optional seed. Saves PNGs inside this chat's folder.
+  runpod.image.result {"job":"<id>","run":"<id>"}  Wait again for a queued or running picture job.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.
                   Returns enabled:false and an empty list when Monos are off.
@@ -850,6 +853,10 @@ mod tests {
         assert!(app_help().contains("notes.read"));
         assert!(app_help().contains("notes.write"));
         assert!(app_help().contains("spentMinutes"));
+        assert!(app_help().contains("together (limitUsd, usedUsd, leftUsd)"));
+        for action in ["runpod.together", "runpod.stop_all"] {
+            assert!(parse_args_for(&args(&[action]), true).is_err());
+        }
         for action in [
             "checklist",
             "progress",

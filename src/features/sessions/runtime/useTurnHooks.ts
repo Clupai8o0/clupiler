@@ -41,6 +41,7 @@ import { emitEffortChange, endedForEffortRaise, withEffortChange } from "../mode
 import { withEffortStay } from "../model/effortNote";
 import { isPreparingHandoff, lastHandoffBlock, sessionChildHarnesses } from "../model/handoff";
 import { needsOwnTurn } from "../model/messageQueue";
+import { needsModelPick } from "../model/models";
 import { preparePrompt } from "../model/promptPreparation";
 import {
   sessionWorkCwd,
@@ -295,6 +296,13 @@ export function useTurnHooks(args: UseTurnHooksArgs) {
           throw new Error("This agent's login can't be used in this folder");
         }
         throw new TurnNotReadyError("This login can't be used in this folder");
+      }
+      // Kept the same way: its own turn says to pick another model.
+      if (needsModelPick(session.harness, session.model)) {
+        if (message.guidance) {
+          throw new Error("This agent's model is no longer available");
+        }
+        throw new TurnNotReadyError("The chat's model is gone");
       }
       await steerHarnessTurn({
         harness: session.harness,

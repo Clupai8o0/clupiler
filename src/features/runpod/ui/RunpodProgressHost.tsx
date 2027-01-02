@@ -1,8 +1,8 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { LAYER } from "../../../shared/lib/layers";
 import { minimiseRunpodProgress, openRunpodProgress, runpodDialog, subscribeRunpodProgress } from "../model/runpodProgressView";
 import { runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
-import { isOn, snapshotOffset } from "../model/runpodView";
+import { snapshotOffset } from "../model/runpodView";
 import { RunpodChip } from "./RunpodChip";
 import { RunpodModal } from "./RunpodModal";
 
@@ -13,11 +13,11 @@ type Props = {
 };
 
 export function RunpodProgressHost({ footerHidden, runpodViewOpen, onOpenRunpod }: Props) {
-  const { snapshot, menuProblem } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
+  const { snapshot, menuProblems } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
   const open = useSyncExternalStore(subscribeRunpodProgress, runpodDialog, runpodDialog);
-  const run = snapshot?.run ?? null;
-  const on = isOn(run);
-  const showing = open && "run" in open && on && run.id === open.run;
+  const previous = useRef<string[]>([]);
+  const runs = snapshot?.runs ?? [];
+  const run = open && "run" in open ? runs.find((item) => item.id === open.run) : undefined;
   const card = open && "chat" in open ? snapshot?.quotes.find((quote) => quote.chat === open.chat) : undefined;
 
   useEffect(() => {
@@ -29,25 +29,32 @@ export function RunpodProgressHost({ footerHidden, runpodViewOpen, onOpenRunpod 
     snapshotOffset(snapshot);
   }, [snapshot]);
   useEffect(() => {
+    const before = previous.current;
+    previous.current = runs.map(({ id }) => id);
     if (open && "starting" in open) {
-      if (run?.quote.id === open.starting) {
-        openRunpodProgress(run.id);
+      const started = runs.find((item) => item.quote.id === open.starting);
+      if (started) {
+        openRunpodProgress(started.id);
       } else if (!snapshot?.quotes.some((quote) => quote.id === open.starting)) {
         minimiseRunpodProgress();
       }
-    } else if (open && !showing && !card) {
+    } else if (open && "run" in open && !run && runs.length) {
+      const next = before.slice(before.indexOf(open.run) + 1).find((id) => runs.some((item) => item.id === id));
+      openRunpodProgress(next ?? runs[0].id);
+    } else if (open && !run && !card) {
       minimiseRunpodProgress();
     }
-  }, [open, showing, card, snapshot, run]);
+  }, [open, card, snapshot, run, runs]);
 
   if (snapshot && card) {
-    return <RunpodModal key={card.id} snapshot={snapshot} quote={card} menuProblem={menuProblem} onOpenRunpod={onOpenRunpod} />;
+    return <RunpodModal key={card.id} snapshot={snapshot} quote={card} menuProblem={null} onOpenRunpod={onOpenRunpod} />;
   }
-  if (!snapshot || !on) {
+  if (!snapshot || !runs.length) {
     return null;
   }
-  if (showing) {
-    return <RunpodModal key={run.id} snapshot={snapshot} run={run} menuProblem={menuProblem} onOpenRunpod={onOpenRunpod} />;
+  if (run) {
+    return <RunpodModal snapshot={snapshot} run={run} pageOpen={runpodViewOpen}
+      menuProblem={menuProblems.get(run.id) ?? null} onOpenRunpod={onOpenRunpod} />;
   }
   if (footerHidden && !runpodViewOpen) {
     return (

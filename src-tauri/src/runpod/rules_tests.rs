@@ -58,6 +58,7 @@ fn pod(
         paid: 0.0,
         rate_from: None,
         late: false,
+        confirmed: false,
     }
 }
 
@@ -155,11 +156,11 @@ fn old_saved_setups_and_runs_still_use_storage() {
         fields.remove("temporary");
         fields.remove("kind");
     }
-    let store: crate::runpod::store::Store = serde_json::from_value(saved).unwrap();
+    let store = crate::runpod::store::decode(&serde_json::to_vec(&saved).unwrap()).unwrap();
     assert!(!store.setups[0].temporary);
     assert_eq!(store.setups[0].kind, Kind::Text);
-    assert_eq!(store.run.as_ref().unwrap().quote.setup.kind, Kind::Text);
-    assert!(!store.run.unwrap().quote.setup.temporary);
+    assert_eq!(store.runs[0].quote.setup.kind, Kind::Text);
+    assert!(!store.runs[0].quote.setup.temporary);
 }
 
 #[test]
@@ -176,13 +177,13 @@ fn old_cards_and_runs_have_no_chat_or_loading_readings() {
         .remove("chat")
         .unwrap();
     let file = serde_json::json!({"quote": saved["quote"], "run": saved, "past": [saved]});
-    let store: crate::runpod::store::Store = serde_json::from_value(file).unwrap();
+    let store = crate::runpod::store::decode(&serde_json::to_vec(&file).unwrap()).unwrap();
     let saved = serde_json::to_value(&store).unwrap();
     assert!(saved.get("quote").is_none());
     assert_eq!(saved["quotes"], serde_json::json!([]));
     assert_eq!(saved["asks"], serde_json::json!([]));
     assert_eq!(saved["budget"], serde_json::Value::Null);
-    for run in [store.run.unwrap(), store.past[0].clone()] {
+    for run in [&store.runs[0], &store.past[0]] {
         assert_eq!(run.chat, None);
         assert_eq!(run.agent_usd, 0.0);
         assert_eq!(run.budget_id, None);

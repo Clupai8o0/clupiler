@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import { runpodAnswerAsk, type RunpodAsk, type RunpodQuote, type RunpodSnapshot } from "../model/runpodApi";
-import { runModelName } from "../model/runpodProgress";
+import { distinctModelName, modelOn } from "../model/runpodProgress";
 import { runpodView, subscribeRunpod } from "../model/runpodStore";
 import { gpuLabel, isOn, minutes, money, useCardGuard, useRunpodAction } from "../model/runpodView";
 import { QuoteControls } from "./CostCard";
@@ -8,12 +8,13 @@ import "./runpod.css";
 
 function ChatQuote({ quote, snapshot }: { quote: RunpodQuote; snapshot: RunpodSnapshot }) {
   const { setup, gpuIndex, readyMinutes: [low, high] } = quote;
+  const name = setup.model.split("/").pop();
   const storage = setup.temporary ? "Temporary storage"
     : `Storage ${money(quote.storageMonth)} a month ${quote.volumeId ? "(already there)" : "until you delete it"}`;
   return (
     <section className="runpod-ask" data-runpod-cost={quote.id} data-runpod-chat={quote.chat} aria-label="Runpod cost">
       <div>
-        <h3 className="font-semibold">Start {setup.model.split("/").pop()} for up to {money(quote.limitUsd)}?</h3>
+        <h3 className="font-semibold">{modelOn(snapshot.runs, setup) ? name : `Start ${name} for up to ${money(quote.limitUsd)}?`}</h3>
         <p className="runpod-muted">
           {gpuLabel(setup.gpus[gpuIndex], quote.gpuName)} · {money(quote.gpuHour + quote.diskHour)} an hour · Ready in {low} to {high} min
         </p>
@@ -33,23 +34,23 @@ export function ExtendCard({ ask, snapshot, active, from }: {
   active?: boolean;
   from?: string;
 }) {
-  const { run } = snapshot;
+  const run = snapshot.runs.find((item) => item.id === ask.runId) ?? null;
   const { armed, expired } = useCardGuard(ask.expiresAt, snapshot, active);
   const { pending, error, perform } = useRunpodAction();
   const [answered, setAnswered] = useState(false);
-  if (!isOn(run) || run.id !== ask.runId || run.phase === "stopping" || answered || expired()) {
+  if (!isOn(run) || run.stopWanted || run.phase === "stopping" || answered || expired()) {
     return null;
   }
   const busy = !armed || pending;
   const time = minutes(ask.addMinutes);
-  const model = runModelName(run);
+  const model = distinctModelName(run, snapshot.runs);
   const limit = money(ask.limitUsd);
   function answer(yes: boolean) {
     if (busy || expired()) {
       return;
     }
     void perform(async () => {
-      await runpodAnswerAsk(ask.id, yes);
+      await runpodAnswerAsk(ask.runId, ask.id, yes);
       setAnswered(true);
     });
   }
@@ -77,7 +78,7 @@ export function RunpodAskCard({ chat }: { chat: string }) {
     return null;
   }
   const quote = snapshot.quotes.find((item) => item.chat === chat);
-  const ask = snapshot.asks.find((item) => item.chat === chat);
+  const asks = snapshot.asks.filter((item) => item.chat === chat);
   return (
     <div className="runpod-surface runpod-chat-cards" onMouseDown={(event) => {
       if ((event.target as Element).closest("button")) {
@@ -85,7 +86,7 @@ export function RunpodAskCard({ chat }: { chat: string }) {
       }
     }}>
       {quote && <ChatQuote key={quote.id} quote={quote} snapshot={snapshot} />}
-      {ask && <ExtendCard key={ask.id} ask={ask} snapshot={snapshot} />}
+      {asks.map((ask) => <ExtendCard key={ask.id} ask={ask} snapshot={snapshot} />)}
     </div>
   );
 }

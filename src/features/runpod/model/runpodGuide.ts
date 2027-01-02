@@ -4,17 +4,23 @@ export const RUNPOD_GUIDE = `# Renting a GPU on Runpod in Clupiler
 Use the budget the user set. Only they can change it or delete storage.
 
 ## Steps
-1. Check runpod.status for a running model, balance, budget left, saved setups and this chat's waiting request. Don't replace a pending request unless asked.
+1. Check runpod.status for runs, balance, budget left, saved setups and this chat's waiting request. Don't replace a pending request unless asked.
 2. Ask only for missing details. Use runpod.gpus for live prices per GPU per hour and stock. For two GPUs use {"count":2}.
 3. Use runpod.propose with {"setupId":"saved-id"} or a new setup. Optional gpuIndex starts at 0. Report the cost, storage, ready time and warnings.
 4. If fitsBudget is true, call runpod.start yourself with {"card":"card-id"}. You can also start directly with setupId or setup. A new monthly cost always needs a click.
-5. Otherwise the Start button is in this chat. Cards last 30 minutes. The user can change the GPU, hours, limit and storage in See all details.
+5. If the budget falls short, the Start button is in this chat. If the model is already on or the total limit is too low, follow the advice in next. Cards last 30 minutes. The user can change the GPU, hours, limit and storage in See all details.
 6. Once started or waiting, stop. Don't poll. Clupiler writes here when the GPU is ready or fails.
 
+## Several runs at once
+Each item in runs has an id, model, kind and phase. startedByThisChat tells you which ones you started. Give the id as run whenever several runs are on. Pictures need it only when more than one picture GPU is on.
+Up to four runs can be on, including queued runs. Each model can be on once. Starts and higher limits must fit in together.leftUsd. Only the user can change that limit. Lowering it leaves running GPUs on.
+
+For example, keep one text model and one picture model on together. Pick the text model under OpenCode. From that chat, use \`monocode app runpod.image --json '{"run":"picture-run-id","prompt":"A wren"}'\` with the picture run's id. If you started the picture run, stop it when finished and keep writing with the text model.
+
 ## Pictures
-To make pictures, look for runKind "image" and phase "ready" in runpod.status. If no GPU is on, use runpod.start with the saved picture setup's id as setupId.
+To make pictures, look for kind "image" and phase "ready" in runs. If no picture GPU is on, use runpod.start with the saved picture setup's id as setupId.
 Try \`monocode app runpod.image --json '{"prompt":"A goldfinch on a pear branch","name":"bird"}'\`. It saves a 1024 by 1024 PNG in the pictures folder inside this chat's folder. You can set run, width, height, count, seed and folder.
-For a queued or running job, call runpod.image.result with its job id in this chat until it finishes. Turn off the GPU you started with runpod.stop when you're done.
+For a queued or running job, call runpod.image.result with its job id and the same run id in this chat until it finishes. Turn off the GPU you started with runpod.stop when you're done.
 
 ## Text model setup
 | Field | Meaning |

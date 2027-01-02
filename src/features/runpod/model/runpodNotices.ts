@@ -32,7 +32,7 @@ function wasReady(run: RunpodRun) {
 
 /** Rust has the last word, also on runs from long ago. */
 function due(run: RunpodRun) {
-  return run.phase === "ready" || run.phase === "failed" || run.phase === "stopped";
+  return (run.phase === "ready" && !run.stopWanted) || run.phase === "failed" || run.phase === "stopped";
 }
 
 // Rust gives one window a minute to tell the chat. Only once the chat has the
@@ -80,8 +80,8 @@ function tellOpenChats() {
   }
 }
 
-export function tellRunpodChats(snapshot: Pick<RunpodSnapshot, "run" | "past">) {
-  latest = snapshot.run ? [snapshot.run, ...snapshot.past] : snapshot.past;
+export function tellRunpodChats(snapshot: Pick<RunpodSnapshot, "runs" | "past">) {
+  latest = [...snapshot.runs, ...snapshot.past];
   for (const id of deliveries.keys()) {
     if (!latest.some((run) => run.id === id)) {
       deliveries.delete(id);

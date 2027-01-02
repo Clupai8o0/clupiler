@@ -23,6 +23,7 @@ import {
   applyHarnessModels,
   defaultSessionChoice,
   hasLiveCatalog,
+  needsModelPick,
   modelsFor,
   resolveModel,
   type AgentModel,
@@ -323,6 +324,7 @@ export function resolveQuickModel(choice: QuickChoice): AgentModel | null {
       (choice.model && models.length <= MAX_MODELS && !catalogFresh(choice.harness)))
   )
     return null;
+  if (needsModelPick(choice.harness, choice.model)) return null;
   const resolved = resolveModel(choice.harness, choice.model);
   return resolved.harness === choice.harness ? resolved : null;
 }

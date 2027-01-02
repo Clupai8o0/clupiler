@@ -3,7 +3,8 @@ import {
   runpodDropQuote, runpodQuote, runpodSaveSetup, runpodStart, type RunpodQuote, type RunpodSnapshot,
 } from "../model/runpodApi";
 import { openRunpodDetails, showStartedRun } from "../model/runpodProgressView";
-import { gpuLabel, isOn, minutes, money, setupSaved, useCardGuard, useRunpodAction } from "../model/runpodView";
+import { startProblem } from "../model/runpodProgress";
+import { gpuLabel, minutes, money, setupSaved, useCardGuard, useRunpodAction } from "../model/runpodView";
 import { SetupForm } from "./SetupForm";
 
 type Props = {
@@ -83,7 +84,8 @@ export function QuoteControls({ quote, snapshot, active, change }: Props & { cha
   const guard = useCardGuard(quote.expiresAt, snapshot, active);
   const busy = !guard.armed || starting || pending;
   const expired = guard.expired();
-  const blocked = isOn(snapshot.run) && snapshot.run.phase !== "noStock";
+  const blocked = startProblem(snapshot, quote);
+  const alreadyOn = blocked === "Already on";
   const saved = change && setupSaved(setup, snapshot.setups);
   const changed = snapshot.setups.some(({ id }) => id === setup.id);
   const check = (index: number) => perform(() => runpodQuote(setup, index, quote.chat));
@@ -110,7 +112,8 @@ export function QuoteControls({ quote, snapshot, active, change }: Props & { cha
     <>
       {error && <p className="runpod-error">{error}</p>}
       {expired && <p className="runpod-warning">This price is old</p>}
-      {blocked && <p className="runpod-muted">Turn off the current GPU before starting another.</p>}
+      {alreadyOn ? <p data-runpod-already-on="">Already on</p> :
+        blocked && <p className="runpod-muted">{blocked}</p>}
       <div className="runpod-actions">
         {(expired || error) && (
           <button type="button" className={expired ? "runpod-primary" : undefined}
@@ -118,10 +121,12 @@ export function QuoteControls({ quote, snapshot, active, change }: Props & { cha
             Check the price again
           </button>
         )}
-        <button type="button" className={expired ? undefined : "runpod-primary"} data-runpod-start=""
-          disabled={busy || expired || blocked} onClick={start}>
-          {starting ? "Starting…" : `Start for up to ${money(limitUsd)}`}
-        </button>
+        {!alreadyOn && (
+          <button type="button" className={expired ? undefined : "runpod-primary"} data-runpod-start=""
+            disabled={busy || expired || !!blocked} onClick={start}>
+            {starting ? "Starting…" : `Start for up to ${money(limitUsd)}`}
+          </button>
+        )}
         {change && <button type="button" data-runpod-change="" disabled={busy} onClick={change}>Change</button>}
         <button type="button" data-runpod-dismiss="" disabled={busy}
           onClick={() => perform(() => runpodDropQuote(quote.id))}>Not now</button>

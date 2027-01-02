@@ -132,7 +132,7 @@ describe("rankEntries", () => {
 });
 
 describe("defaultModelRoleTable", () => {
-  it("orders Claude then Codex then given order, skips empty harnesses, and assigns 60/55/50", () => {
+  it("orders Claude then Codex then given order, skips empty harnesses and OpenCode without a pick, and assigns 60/55/50", () => {
     const table = defaultModelRoleTable([
       { harness: "grok", models: [{ id: "grok-1" }, { id: "grok-2" }] },
       { harness: "pi", models: [] },
@@ -145,7 +145,6 @@ describe("defaultModelRoleTable", () => {
       { harness: "claude", model: "claude-opus", weight: 60 },
       { harness: "codex", model: "gpt-6", weight: 55 },
       { harness: "grok", model: "grok-1", weight: 50 },
-      { harness: "opencode", model: "glm-5", weight: 50 },
     ];
 
     expect(Object.keys(table)).toEqual([...MODEL_ROLES]);

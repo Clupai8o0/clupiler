@@ -457,11 +457,13 @@ pub fn run() {
             runpod::runpod_start,
             runpod::runpod_agent_start,
             runpod::runpod_set_budget,
+            runpod::runpod_together,
             runpod::runpod_clear_budget,
             runpod::runpod_told,
             runpod::runpod_queue,
             runpod::runpod_retry_gpu,
             runpod::runpod_stop,
+            runpod::runpod_stop_all,
             runpod::runpod_extend,
             runpod::runpod_agent_extend,
             runpod::runpod_answer_ask,
@@ -471,6 +473,7 @@ pub fn run() {
             runpod::runpod_delete_volume,
             runpod::runpod_refresh,
             runpod::runpod_watch,
+            runpod::runpod_chat_use,
             runpod::runpod_endpoint,
             local_engine::local_engine_status,
             local_engine::local_engine_restart,
@@ -960,7 +963,9 @@ pub fn run() {
             }
             window::request_quit(handle);
         }
+        tauri::RunEvent::Resumed => runpod::resume(handle),
         tauri::RunEvent::Exit => {
+            runpod::shutdown(handle);
             local_engine::shutdown(handle);
             handle.state::<remote::RemoteConnections>().shutdown();
             reap_harness_children(handle);
