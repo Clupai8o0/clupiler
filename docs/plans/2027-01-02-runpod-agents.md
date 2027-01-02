@@ -73,7 +73,7 @@ struct StartAnswer { started: bool, run_id: Option<String>, why: Option<String> 
 struct ExtendAnswer { done: bool, ask_id: Option<String>, why: Option<String> }
 ```
 
-An old file's `quote` is ignored (it lives 10 minutes). Old `run` and `past` must load.
+An old file's `quote` is ignored (cards live 30 minutes). Old `run` and `past` must load.
 
 | Command | Who | Does |
 |---|---|---|
@@ -81,7 +81,7 @@ An old file's `quote` is ignored (it lives 10 minutes). Old `run` and `past` mus
 | `runpod_drop_quote(quoteId)` | window click | drops that card |
 | `runpod_start(quoteId)` | **window click** | as before |
 | `runpod_agent_start(quoteId, chat) -> StartAnswer` | agents | rule 2. The card must belong to that chat. A refusal because of budget or storage is an answer (`started: false`, `why`), not an error. Price, balance and "already on" stay errors |
-| `runpod_agent_extend(runId, addMinutes, limitUsd, chat) -> ExtendAnswer` | agents | rule 4. Else an `Ask` (one per run, newest counts, 10 minutes) |
+| `runpod_agent_extend(runId, addMinutes, limitUsd, chat) -> ExtendAnswer` | agents | rule 4. Else an `Ask` (one per run, newest counts, 30 minutes) |
 | `runpod_answer_ask(askId, yes)` | **window click** | does it or drops it |
 | `runpod_set_budget(amountUsd)` | **window click** | 1 to 500 dollars and cents, new id, `settledUsd` 0. Runs of the old budget that are on keep their limit, and count as used in the new one |
 | `runpod_clear_budget()` | **window click** | agents can't start alone any more; runs that are on go on |
