@@ -159,13 +159,14 @@ async function balance(deps: RunpodAgentDeps, extraHour = 0) {
   const running = snapshot.unknown.filter((pod) => pod.status === "RUNNING");
   const hour = (run ? runRate(run) : 0) + running.reduce((sum, pod) => sum + pod.costHour, 0) + extraHour;
   // A pod Runpod hasn't confirmed, or one without a price, may cost anything.
-  const known = balanceUsd !== null && snapshot.now - snapshot.unknownAt <= 120 &&
+  const podsKnown = snapshot.now - snapshot.unknownAt <= 120;
+  const known = balanceUsd !== null && podsKnown &&
     !run?.pods.some((pod) => pod.endedAt === null && !pod.id) && running.every((pod) => pod.costHour > 0);
-  return { snapshot, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
+  return { snapshot, podsKnown, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
 }
 
 async function status(deps: RunpodAgentDeps, chat?: string) {
-  const { snapshot, money } = await balance(deps);
+  const { snapshot, podsKnown, money } = await balance(deps);
   const { run, budget, now } = snapshot;
   const own = chat && snapshot.quotes.find((card) => card.chat === chat && card.expiresAt > now);
   const ask = chat && isOn(run) && snapshot.asks.find((item) =>
@@ -186,7 +187,7 @@ async function status(deps: RunpodAgentDeps, chat?: string) {
     setups: snapshot.setups.map(({ id, name, model, temporary, limitUsd }) =>
       ({ id, name, model, temporary: !!temporary, limitUsd })),
     storedModels: [...new Set(stored)],
-    unknownPods: snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })),
+    unknownPods: podsKnown ? snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })) : null,
     phase: run?.phase ?? null,
     note: run?.note ?? snapshot.problem ?? null,
     spent: run?.spentUsd ?? 0,
@@ -268,8 +269,8 @@ export async function handleRunpodAction(
       const card = fields.card === undefined
         ? await makeCard(fields, deps, chat)
         : await existingCard(fields, deps, chat);
-      const { started, runId } = await deps.agentStart(card.id, chat);
-      return { started, run: runId, card, next: started ? STARTING : WAITING };
+      const { started, runId, why } = await deps.agentStart(card.id, chat);
+      return { started, run: runId, why, card, next: started ? STARTING : WAITING };
     }
     const id = text(fields.run, "run");
     const add = whole(fields.addMinutes, "addMinutes", 0);
@@ -281,9 +282,9 @@ export async function handleRunpodAction(
     if (!add && !(limit && limit > run.limitUsd)) {
       throw new Error("Add time or raise the limit.");
     }
-    const { done } = await deps.agentExtend(id, add, limit ?? run.limitUsd, chat);
-    return { done, next: done ? "The run was extended. Carry on with the work."
-      : "The request is in the chat. Stop now and wait for approval." };
+    const { done, why } = await deps.agentExtend(id, add, limit ?? run.limitUsd, chat);
+    return { done, why, next: done ? "The run was extended. Carry on with the work."
+      : "The request is in the chat for the user to click. Carry on with what fits in the time left. runpod.status shows when it was given." };
   }
   if (action === "runpod.bill" || action === "runpod.stop") {
     const id = text(fields.run, "run");

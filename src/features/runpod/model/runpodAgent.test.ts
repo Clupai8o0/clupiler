@@ -273,7 +273,7 @@ describe("runpod agent actions", () => {
     const switched = deps({ state: async () => ({ ...snapshot, balanceUsd: null }) });
     expect(await handleRunpodAction("runpod.status", {}, switched)).toMatchObject(unknown);
     const old = deps({ state: async () => ({ ...snapshot, unknownAt: snapshot.now - 121 }) });
-    expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null });
+    expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null, unknownPods: null });
     const unpriced = { ...snapshot, unknown: [{ id: "u", name: "new", status: "RUNNING", costHour: 0 }] };
     const unconfirmed = { ...snapshot, run: { ...snapshot.run!, phase: "starting" as const,
       pods: [{ ...snapshot.run!.pods[0], id: null, endedAt: null }] } };
@@ -490,7 +490,7 @@ describe("runpod agent actions", () => {
     const d = deps({ state: async () => state, quote: vi.fn(async () => card) });
     const start = (input: Record<string, unknown>) => handleRunpodAction("runpod.start", input, d, "chat-1");
     expect(await start({ card: card.id })).toEqual({
-      started: true, run: "run-1", card, next: "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.",
+      started: true, run: "run-1", why: null, card, next: "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.",
     });
     expect(d.quote).not.toHaveBeenCalled();
     expect(d.agentStart).toHaveBeenCalledExactlyOnceWith(card.id, "chat-1");
@@ -498,7 +498,7 @@ describe("runpod agent actions", () => {
     expect(d.quote).toHaveBeenCalledWith(quote.setup, 0, "chat-1");
     vi.mocked(d.agentStart).mockResolvedValueOnce({ started: false, runId: null, why: "Budget used up." });
     expect(await start({ setupId: "s" })).toEqual({
-      started: false, run: null, card, next: "A Start button is in the chat. Stop now; Clupiler writes here after the click.",
+      started: false, run: null, why: "Budget used up.", card, next: "A Start button is in the chat. Stop now; Clupiler writes here after the click.",
     });
     expect(d.quote).toHaveBeenLastCalledWith(saved, 0, "chat-1");
     vi.mocked(d.agentStart).mockRejectedValueOnce(new Error("Price went up"));
@@ -512,7 +512,7 @@ describe("runpod agent actions", () => {
     expect(await extend(add)).toMatchObject({ done: true });
     expect(d.agentExtend).toHaveBeenCalledExactlyOnceWith("run-1", 60, 5, "chat-1");
     vi.mocked(d.agentExtend).mockResolvedValueOnce({ done: false, askId: "a", why: "Outside budget" });
-    expect(await extend({ ...add, limitUsd: 6 })).toMatchObject({ done: false, next: expect.stringContaining("chat") });
+    expect(await extend({ ...add, limitUsd: 6 })).toMatchObject({ done: false, why: "Outside budget", next: expect.stringContaining("chat") });
     expect(d.agentExtend).toHaveBeenLastCalledWith("run-1", 60, 6, "chat-1");
     for (const input of [{ run: "r" }, { ...add, run: "old" }, { ...add, addMinutes: -1 },
       { ...add, limitUsd: null }, { ...add, yes: true }, { ...add, chat: "other" }]) {
