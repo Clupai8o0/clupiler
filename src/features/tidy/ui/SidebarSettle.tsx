@@ -183,6 +183,11 @@ export function SidebarSettle({
           noteArchiveRefusal(id, KEPT_CHANGED);
           return false;
         }
+        // Those reads take time. Undo can be pressed during them.
+        if (archiveUndoRuns() !== presses) {
+          noteArchiveRefusal(id, KEPT_UNDO);
+          return false;
+        }
         const done = await onArchive(id, true, { quiet: true, saved });
         if (done === false) {
           return false;
@@ -198,16 +203,19 @@ export function SidebarSettle({
         return true;
       };
       const result = await archiveSelected(ids, async (id) => {
-        const done = await one(id);
-        if (!done) {
-          // Back in the list at once, not when the whole batch ends.
-          paintArchive([id], false);
+        let done = false;
+        try {
+          done = await one(id);
+          return done;
+        } finally {
+          if (!done) {
+            // Back in the list at once, and only now: by the end of the
+            // batch the person may have archived it by hand.
+            paintArchive([id], false);
+          }
         }
-        return done;
       });
-      const failed = ids.filter((id) => !result.archived.includes(id));
-      if (failed.length) {
-        paintArchive(failed, false);
+      if (result.archived.length < ids.length) {
         setReasons(Object.fromEntries(
           Object.entries(result.reasons).filter(([, reason]) => reason !== KEPT_UNDO),
         ));

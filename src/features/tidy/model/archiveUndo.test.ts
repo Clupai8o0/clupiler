@@ -291,3 +291,16 @@ it("a folder-only row offered again during an Undo does not outlive it", async (
   await vi.advanceTimersByTimeAsync(ARCHIVE_UNDO_MS + 1);
   expect(expired).not.toHaveBeenCalled();
 });
+
+it("a folder-only chat archived again by hand during an Undo keeps its new Undo", async () => {
+  offerArchiveUndo([{ id: "d", disk: true, deferFolder: true }]);
+  await undoArchive(async (row) => {
+    // Unarchived, then archived again by hand while the Undo runs.
+    forgetArchiveUndo([row.id]);
+    offerArchiveUndo([{ id: row.id, index: 0 }]);
+    return true;
+  });
+  const rows = archiveUndoSnapshot()?.rows ?? [];
+  expect(rows.map((row) => row.id)).toEqual(["d"]);
+  expect(rows[0].disk).toBeFalsy();
+});

@@ -375,3 +375,80 @@ it("reads a chat's own project again once the list has moved away from it", asyn
   expect(archive.mock.calls.map(([id]) => id)).toEqual(["a", "c"]);
   expect(shownArchived("gone", false)).toBe(false);
 });
+
+it("stops when Undo is pressed while a chat's project is read again", async () => {
+  setCloseState("a", 1, { kind: "safe", detail: "" });
+  setCloseState("b", 1, { kind: "safe", detail: "" });
+  let read: () => void = () => {};
+  let held = false;
+  vi.mocked(freshCleanupCandidate).mockImplementation((chat) => {
+    if (chat.id !== "b" || held) {
+      return Promise.resolve(chat);
+    }
+    held = true;
+    return new Promise((resolve) => {
+      read = () => resolve(chat);
+    });
+  });
+  const waiting = new Map<string, (value: boolean) => void>();
+  const archive = vi.fn((id: string, archived: boolean) => (archived
+    ? new Promise<boolean>((resolve) => {
+        waiting.set(id, resolve);
+      })
+    : Promise.resolve(true)));
+  const props = { busyIds: new Set<string>(), onArchive: archive };
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [session("a"), session("b")] }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-all]")!.click();
+  });
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [session("other")] }));
+  });
+  await act(async () => {
+    waiting.get("a")!(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(held).toBe(true);
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-archive-undo-button]")!.click();
+  });
+  await act(async () => {
+    read();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  vi.mocked(freshCleanupCandidate).mockImplementation(async (chat) => chat);
+  expect(archive.mock.calls.filter(([, archived]) => archived).map(([id]) => id)).toEqual(["a"]);
+  expect(shownArchived("b", false)).toBe(false);
+});
+
+it("leaves a refused chat as the person set it when the batch ends", async () => {
+  setCloseState("w", 1, { kind: "safe", detail: "" });
+  setCloseState("b", 1, { kind: "safe", detail: "" });
+  // No saved record for its folder: refused.
+  const refused = { ...session("w"), worktreeCwd: "/wt/w" };
+  let finish: (value: boolean) => void = () => {};
+  const archive = vi.fn((_id: string) => new Promise<boolean>((resolve) => {
+    finish = resolve;
+  }));
+  const props = { busyIds: new Set<string>(), onArchive: archive };
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [refused, session("b")] }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-all]")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(shownArchived("w", false)).toBe(false);
+  // The person archives it by hand while the rest of the batch runs.
+  paintArchive(["w"], true);
+  await act(async () => {
+    finish(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(archive.mock.calls.map(([id]) => id)).toEqual(["b"]);
+  expect(shownArchived("w", false)).toBe(true);
+});
