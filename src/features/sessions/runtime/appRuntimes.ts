@@ -304,6 +304,33 @@ export function runtimeWorks(snapshot: RuntimeSnapshot): boolean {
   );
 }
 
+/** Work that goes on with nobody at the Mac. A turn waiting for an answer
+ * and a queue whose next message is open for editing wait for the person,
+ * as a held queue does. A Stop that was never confirmed is not work. */
+export function runtimeWorksUnattended(snapshot: RuntimeSnapshot): boolean {
+  if (snapshot.compacting || snapshot.jobs.length > 0) return true;
+  if (BUSY_PHASES.has(snapshot.phase)) {
+    // A turn that asked something goes nowhere until the answer comes, and
+    // neither does the queue behind it.
+    return !snapshot.requests.some((request) => request.status === "pending");
+  }
+  // The person pressed Stop. A kill that never confirms stays unconfirmed
+  // for good, and the queue waits behind it: neither may hold the Mac awake.
+  if (snapshot.stopUnconfirmed) return false;
+  if (snapshot.pendingSteers.length > 0 || snapshot.steeringIds.length > 0) return true;
+  const next = snapshot.queue.find((message) => !snapshot.heldIds.includes(message.id));
+  return next !== undefined && next.id !== snapshot.editingId;
+}
+
+/** The chats in this window that keep going with nobody at the Mac. */
+export function unattendedRuntimeIds(): string[] {
+  const ids: string[] = [];
+  for (const [id, runtime] of runtimes) {
+    if (runtimeWorksUnattended(runtime.snapshot())) ids.push(id);
+  }
+  return ids;
+}
+
 /** The chats whose runtime still works in this window, open or not. */
 export function workingRuntimeIds(): string[] {
   const ids: string[] = [];
@@ -531,7 +558,10 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
     const before = previous;
     previous = snapshot;
     hooks().changed(sessionId, snapshot, before);
-    if (!before || runtimeWorks(before) !== runtimeWorks(snapshot)) {
+    if (
+      !before || runtimeWorks(before) !== runtimeWorks(snapshot) ||
+      runtimeWorksUnattended(before) !== runtimeWorksUnattended(snapshot)
+    ) {
       workChanged();
     }
   });

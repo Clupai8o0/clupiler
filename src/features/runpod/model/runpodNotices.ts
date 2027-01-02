@@ -21,49 +21,51 @@ function notice(run: RunpodRun) {
     return `The GPU run for ${model} failed.${reason ? " " + reason : ""}`;
   }
   const reason = run.stopReason === "limit" ? " It reached its spending limit."
-    : run.stopReason === "time" ? " It ran out of time." : "";
-  return `The GPU for ${model} turned off before it was ready.${reason}`;
+    : run.stopReason === "time" ? " It ran out of time." : run.stopReason === "quiet" ? " Nothing used it." : "";
+  return wasReady(run) ? `The GPU for ${model} was ready and is off again.${reason}`
+    : `The GPU for ${model} turned off before it was ready.${reason}`;
 }
 
+function wasReady(run: RunpodRun) {
+  return run.readyAt !== null || run.steps.some(({ step }) => step === "ready");
+}
+
+/** Rust has the last word, also on runs from long ago. */
 function due(run: RunpodRun) {
-  return run.phase === "ready" || run.phase === "failed" ||
-    (run.phase === "stopped" && run.readyAt === null && !run.steps.some(({ step }) => step === "ready"));
+  return run.phase === "ready" || run.phase === "failed" || run.phase === "stopped";
 }
 
-// Rust chooses the window. Keep a successful claim here until the chat takes
-// the message, even if a snapshot with told=true arrives before the reply.
-const deliveries = new Map<string, "busy" | "claimed" | "done">();
+// Rust gives one window a minute to tell the chat. Only once the chat has the
+// message is the run marked, so a window that closes halfway loses nothing.
+const AGAIN_MS = 61_000;
+const deliveries = new Map<string, "busy" | "done">();
+let again: ReturnType<typeof setTimeout> | undefined;
 let chats: RunpodChats | undefined;
 let latest: RunpodRun[] = [];
 
-async function deliver(run: RunpodRun, chat: string, claimed: boolean) {
-  const { id } = run;
+async function deliver({ id }: RunpodRun, chat: string) {
   deliveries.set(id, "busy");
   try {
-    if (!claimed) {
-      claimed = await runpodTold(id);
-      if (!claimed) {
-        deliveries.set(id, "done");
-        return;
-      }
-    }
-    const current = latest.find((item) => item.id === id);
-    if (current && due(current) && current.chat === chat && chats?.open(chat)) {
-      const accepted = await chats.submit(chat, notice(current), [], {
+    const mine = await runpodTold(id, false);
+    const run = latest.find((item) => item.id === id);
+    if (mine && run && due(run) && run.chat === chat && chats?.open(chat)) {
+      const accepted = await chats.submit(chat, notice(run), [], {
         appRequestId: `runpod-${id}`, followsUp: true, followUpBehavior: "queue",
       });
       if (accepted) {
         deliveries.set(id, "done");
+        await runpodTold(id, true);
         return;
       }
     }
   } catch (error) {
     report(error, "runpod.tell-chat");
   }
-  if (claimed) {
-    deliveries.set(id, "claimed");
-  } else {
+  if (deliveries.get(id) === "busy") {
     deliveries.delete(id);
+    // The last update of a run may have passed already, so nothing else would try again.
+    clearTimeout(again);
+    again = setTimeout(tellOpenChats, AGAIN_MS);
   }
 }
 
@@ -72,12 +74,8 @@ function tellOpenChats() {
     return;
   }
   for (const run of latest) {
-    const state = deliveries.get(run.id);
-    if (!run.chat || state === "done" || state === "busy" || (run.told && state !== "claimed")) {
-      continue;
-    }
-    if (due(run) && chats.open(run.chat)) {
-      void deliver(run, run.chat, state === "claimed");
+    if (run.chat && !run.told && !deliveries.has(run.id) && due(run) && chats.open(run.chat)) {
+      void deliver(run, run.chat);
     }
   }
 }

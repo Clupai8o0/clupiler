@@ -27,7 +27,7 @@ import {
 import { KEPT_QUIT_HOLD } from "../model/queueHolds";
 import { sessionWorkCwd, type Session } from "../model/session";
 import type { HandbackMeta } from "../model/sessionHandback";
-import { leaveLimitForPickedAgent } from "../model/usageLimit";
+import { keepResetLookup, leaveLimitForPickedAgent } from "../model/usageLimit";
 import {
   disposeRuntime,
   monoQueueGoesOn,
@@ -120,7 +120,7 @@ export function useLocalTurnCancel(args: UseLocalTurnCancelArgs) {
           // for a move is not the user's.
           const held: Session = { ...ready, queueStatus: "paused", queueStopped: true };
           return ready.usageLimit && !movingChats.current.has(sessionId)
-            ? { ...held, usageLimit: { ...ready.usageLimit, queueWasPaused: true } }
+            ? { ...held, usageLimit: keepResetLookup(ready.usageLimit, { ...ready.usageLimit, queueWasPaused: true }) }
             : held;
         }),
       );

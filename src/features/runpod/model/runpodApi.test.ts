@@ -13,7 +13,7 @@ it("keeps chat-bound agent requests and window approvals distinct at the command
   await runpodAnswerAsk("ask", false);
   await runpodSetBudget(10.5);
   await runpodClearBudget();
-  await runpodTold("run");
+  await runpodTold("run", true);
   await runpodDropQuote("card");
   const request = { prompt: "A wren", width: 768, height: 1024, count: 2, seed: 0, folder: "art", name: "bird" };
   await runpodPicture("run", request, "/project/checkout");
@@ -24,7 +24,7 @@ it("keeps chat-bound agent requests and window approvals distinct at the command
     ["runpod_answer_ask", { askId: "ask", yes: false }],
     ["runpod_set_budget", { amountUsd: 10.5 }],
     ["runpod_clear_budget"],
-    ["runpod_told", { runId: "run" }],
+    ["runpod_told", { runId: "run", done: true }],
     ["runpod_drop_quote", { quoteId: "card" }],
     ["runpod_picture", { runId: "run", request, root: "/project/checkout" }],
     ["runpod_picture_result", { runId: "run", job: "job" }],

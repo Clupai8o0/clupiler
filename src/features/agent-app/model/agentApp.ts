@@ -105,6 +105,7 @@ import {
   nextHabitRunAt,
   type Habit,
 } from "../../monos/model/monoHabits";
+import { removeHabit } from "../../monos/model/habitPrecheck";
 import {
   memoryWithinBudget,
   MonoFileConflict,
@@ -1439,13 +1440,7 @@ async function handleHabits(
       };
     }
     case "habits.remove": {
-      const removed = await habits.update(monoId, (list) => {
-        const habit = find(list);
-        return {
-          habits: list.filter((entry) => entry.id !== habit.id),
-          result: habit,
-        };
-      });
+      const removed = await removeHabit(monoId, requiredString(input.id, "id", 128), habits.update);
       return { removed: removed.name };
     }
   }

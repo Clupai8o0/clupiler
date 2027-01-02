@@ -23,7 +23,7 @@
     },
     {
       "do": "expect",
-      "text": "Resuming at reset"
+      "text": "Continues automatically"
     },
     {
       "do": "expect",
@@ -43,7 +43,7 @@
     },
     {
       "do": "expectNot",
-      "text": "Resuming at reset",
+      "text": "Continues automatically",
       "timeout": 2000
     },
     {

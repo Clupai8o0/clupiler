@@ -1816,6 +1816,43 @@ describe("Composer question focus", () => {
     }
   });
 
+  it("shows the cache timer without a context reading", async () => {
+    await act(async () =>
+      root.render(
+        createElement(Composer, {
+          focused: false,
+          harness: "claude",
+          model: "claude-sonnet",
+          runtimeMode: "supervised",
+          executionCwd: "/repo",
+          hideProjectPicker: true,
+          hideBranchPicker: true,
+          statusSession: {
+            id: "chat",
+            cwd: "/repo",
+            harness: "claude",
+            model: "claude-sonnet",
+            modelSettings: {},
+            blocks: [{
+              id: "u",
+              role: "user",
+              text: "Hi",
+              startedAt: Date.now() - 70_000,
+              durationMs: 1_000,
+              turnMetrics: { cacheReadTokens: 20 },
+            }],
+          },
+          onFocus: vi.fn(),
+          onCwdChange: vi.fn(),
+          onModelChange: vi.fn(),
+          onRuntimeModeChange: vi.fn(),
+          onSubmit: vi.fn(),
+        }),
+      ),
+    );
+    expect(container.querySelector("[data-cache-timer]")?.textContent).toBe("cache 4 min");
+  });
+
   it("never runs or shows the local Claude status script for a remote chat", async () => {
     const statusSession = {
       id: "chat",

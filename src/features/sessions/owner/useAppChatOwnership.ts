@@ -10,6 +10,7 @@ import { broadcastTarget } from "../../messages/model/sendCandidates";
 import { isMonoSession } from "../../monos/model/mono";
 import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
 import { orchestrator } from "../../orchestration/model/orchestration";
+import { useKeepAwake } from "../../power/hooks/useKeepAwake";
 import { sameProjectPath } from "../../projects/model/recents";
 import type { ArchiveMode } from "../../tidy/model/archiveRefusals";
 import { restoreTidyFolder } from "../../tidy/model/folderCleanup";
@@ -91,6 +92,7 @@ type UseAppChatOwnershipArgs<PaneProps extends ChatOwnershipHost["handlers"]> = 
 export function useAppChatOwnership<PaneProps extends ChatOwnershipHost["handlers"]>(
   args: UseAppChatOwnershipArgs<PaneProps>,
 ) {
+  useKeepAwake();
   const {
     sessions,
     sessionState,

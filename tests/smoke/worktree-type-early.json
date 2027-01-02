@@ -1,0 +1,122 @@
+{
+  "name": "worktree-type-early",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "node",
+      "name": "slow-worktree",
+      "script": "tests/smoke/slow-worktree.mjs",
+      "args": [
+        "{{project}}",
+        "4"
+      ],
+      "expect": "slow worktree ready",
+      "timeout": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=early.txt text=\"hi\"]] first-early"
+    },
+    {
+      "do": "measure",
+      "name": "first-shown",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "in": "[data-transcript-content]",
+      "text": "first-early",
+      "timeout": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] second-early"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on early.txt",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "typed-while-preparing"
+    },
+    {
+      "do": "git",
+      "args": [
+        "branch",
+        "--list",
+        "mc/*"
+      ],
+      "expect": "mc/",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on early.txt",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: second-early",
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/early.txt",
+      "missing": true
+    },
+    {
+      "do": "snapshot",
+      "name": "both-in-the-worktree"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

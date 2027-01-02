@@ -244,7 +244,8 @@ export const runpodAnswerAsk = (askId: string, yes: boolean) =>
   invoke<void>("runpod_answer_ask", { askId, yes });
 export const runpodSetBudget = (amountUsd: number) => invoke<void>("runpod_set_budget", { amountUsd });
 export const runpodClearBudget = () => invoke<void>("runpod_clear_budget");
-export const runpodTold = (runId: string) => invoke<boolean>("runpod_told", { runId });
+/** First a claim for this window, then, once the chat has the message, `done`. */
+export const runpodTold = (runId: string, done: boolean) => invoke<boolean>("runpod_told", { runId, done });
 /** Size and newest version of a public Hugging Face model. An empty revision means the newest. */
 export const runpodModel = (model: string, revision: string) =>
   invoke<RunpodModelFacts>("runpod_model", { model, revision });

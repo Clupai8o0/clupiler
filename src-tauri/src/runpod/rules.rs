@@ -102,6 +102,9 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
     if setup.quiet_minutes > setup.max_minutes {
         return Err("The quiet time can't be longer than the longest time on.".into());
     }
+    if (setup.limit_usd * 100.0).round() / 100.0 != setup.limit_usd {
+        return Err(WHOLE_CENTS.into());
+    }
     if !setup.limit_usd.is_finite() || !(0.50..=500.0).contains(&setup.limit_usd) {
         return Err("The spending limit must be between $0.50 and $500.".into());
     }
@@ -403,6 +406,8 @@ pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Res
 // each pod first, even to billionths, charges an extra cent for three thirds.
 const UNITS_PER_USD: u128 = 10u128.pow(18);
 const UNITS_PER_CENT: u128 = UNITS_PER_USD / 100;
+// A button that says $4.00 must not stand for $4.004.
+const WHOLE_CENTS: &str = "The spending limit must be in whole cents.";
 const BAD_AMOUNT: &str = "The Runpod spending amounts are invalid. Check the budget and run.";
 
 fn units(usd: f64) -> Result<u128, String> {
@@ -1084,6 +1089,9 @@ pub fn apply_extend(
     check_run_amounts(run)?;
     if !limit_usd.is_finite() {
         return Err("The spending limit must be a number.".into());
+    }
+    if limit_usd != run.limit_usd && (limit_usd * 100.0).round() / 100.0 != limit_usd {
+        return Err(WHOLE_CENTS.into());
     }
     if limit_usd < run.limit_usd {
         return Err("The spending limit can only go up.".into());

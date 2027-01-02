@@ -31,7 +31,14 @@ import {
   resolveModel,
 } from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
-import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
+import {
+  armNewLimit,
+  keepResetLookup,
+  plausibleResetAt,
+  resumeAtResetDefault,
+  usageLimitFromError,
+  withResumeChoice,
+} from "../../../features/sessions/model/usageLimit";
 import {
   addTurnToTotals,
   countsTowardTotals,
@@ -47,7 +54,13 @@ export function applyHarnessEvents(
   for (let index = 0; index < events.length; index++) {
     const event = events[index];
     if (event.type !== "message.delta" && event.type !== "reasoning.delta") {
-      next = applyHarnessEvent(next, event);
+      // A placeholder date must not override a usable reset from a plain error.
+      next = applyHarnessEvent(
+        next,
+        event.type === "usage.limited" && !plausibleResetAt(event.resetsAt)
+          ? { type: "usage.limited" }
+          : event,
+      );
       continue;
     }
     const texts = [event.text];
@@ -64,15 +77,34 @@ export function applyHarnessEvents(
       true,
     );
   }
+  // Only desktop delivery schedules a reset. The host uses the single-event
+  // reducer below, and loading a saved notice never passes this boundary.
+  if (!session.usageLimit && next.usageLimit) {
+    // A rejected continue can itself report a limit, even with a new time.
+    // Leave that notice for a manual retry until a new turn starts.
+    const usageLimit = session.resumingFromLimit
+      ? withResumeChoice(next.usageLimit, false)
+      : armNewLimit(next.usageLimit, {
+          remote: next.cwd.startsWith("remote://"),
+          defaultOn: resumeAtResetDefault(),
+        });
+    if (usageLimit !== next.usageLimit) return { ...next, usageLimit };
+  }
   return next;
 }
 
 /** A provider can report the same limit as both an error and a usage event. */
-function limitWithQueueState(session: Session, limit: UsageLimit | undefined) {
-  const paused = session.usageLimit
-    ? session.usageLimit.queueWasPaused
-    : session.queueStatus === "paused";
-  return limit && paused ? { ...limit, queueWasPaused: true } : limit;
+function limitWithQueueState(session: Session, limit: UsageLimit | undefined, fromError = false) {
+  const previous = session.usageLimit;
+  if (previous) {
+    if (limit?.resetsAt == null || limit.resetsAt === previous.resetsAt) return previous;
+    // An estimate in an error may extend the wait. Only a provider timestamp
+    // can move a known reset earlier.
+    if (fromError && plausibleResetAt(previous.resetsAt) && limit.resetsAt < previous.resetsAt) return previous;
+    const updated = { ...previous, resetsAt: limit.resetsAt };
+    return fromError ? keepResetLookup(previous, updated) : updated;
+  }
+  return limit && session.queueStatus === "paused" ? { ...limit, queueWasPaused: true } : limit;
 }
 
 export function applyHarnessEvent(
@@ -192,9 +224,7 @@ export function applyHarnessEvent(
       return appendBlock(
         failStreaming({
           ...session,
-          usageLimit:
-            session.usageLimit ??
-            limitWithQueueState(session, usageLimitFromError(event.message)),
+          usageLimit: limitWithQueueState(session, usageLimitFromError(event.message), true),
           // Do not drain remaining messages into the same failed connection.
           queueStopped: session.queuedMessages?.length ? true : undefined,
           queueStatus: session.queuedMessages?.length
@@ -302,8 +332,12 @@ function isMidTurnMessage(block: Block): boolean {
   return block.role === "user" && block.sentAt != null && block.startedAt == null;
 }
 
-function turnPromptIndex(blocks: Block[]): number {
-  return lastMatchingBlock(blocks, block => block.role === "user" && !isMidTurnMessage(block));
+function turnPromptIndex(blocks: Block[], lastTurnBlockId?: string): number {
+  if (lastTurnBlockId) {
+    const index = lastMatchingBlock(blocks, block => block.id === lastTurnBlockId);
+    if (index >= 0) return index;
+  }
+  return lastMatchingBlock(blocks, block => block.role === "user" && !block.draft && !isMidTurnMessage(block));
 }
 
 function mergeTurnMetrics(
@@ -324,6 +358,9 @@ function mergeTurnMetrics(
     ...(event.cacheWriteTokens != null
       ? { cacheWriteTokens: event.cacheWriteTokens }
       : {}),
+    ...(event.cacheWrite1hTokens != null
+      ? { cacheWrite1hTokens: event.cacheWrite1hTokens }
+      : {}),
     ...(event.cacheHitPercent != null
       ? { cacheHitPercent: event.cacheHitPercent }
       : {}),
@@ -340,7 +377,7 @@ function mergeTurnMetrics(
  */
 function addLateCost(session: Session, costUsd: number | undefined): Session {
   if (costUsd == null || !Number.isFinite(costUsd) || costUsd <= 0) return session;
-  const userIndex = turnPromptIndex(session.blocks);
+  const userIndex = turnPromptIndex(session.blocks, session.lastTurnBlockId);
   const current = userIndex >= 0 ? session.blocks[userIndex] : undefined;
   const hadCost = current?.turnMetrics?.costUsd != null;
   const blocks = session.blocks.slice();
@@ -379,7 +416,7 @@ function addReportedTurn(
   session: Session,
   event: Extract<HarnessEvent, { type: "turn.metrics" }>,
 ): Session {
-  const index = turnPromptIndex(session.blocks);
+  const index = turnPromptIndex(session.blocks, session.lastTurnBlockId);
   const user = session.blocks[index];
   const next = addUsageTotals(mergeTurnMetrics(session, event, index), event);
   if (!user?.turnMetrics?.lateCounted || next === session || !countsTowardTotals(event)) return next;
@@ -592,6 +629,7 @@ function lastMatchingBlock(
 }
 
 type UserTurnExtra = {
+  resumeFromLimit?: boolean;
   secondOpinion?: Block["secondOpinion"];
   noteCard?: Block["noteCard"];
   ciContext?: string;
@@ -665,10 +703,17 @@ export function appendUser(
   extra?: UserTurnExtra,
 ): Session {
   session = settlePendingApprovals(session);
+  const id = crypto.randomUUID();
   return appendBlock(
-    { ...session, busy: true, turnReady: false },
     {
-      id: crypto.randomUUID(),
+      ...session,
+      busy: true,
+      turnReady: false,
+      lastTurnBlockId: id,
+      resumingFromLimit: extra?.resumeFromLimit,
+    },
+    {
+      id,
       role: "user",
       text,
       startedAt: Date.now(),
@@ -723,6 +768,7 @@ export function stopStreaming(session: Session, endedAt = Date.now()): Session {
         .filter((block) => !isBareProseStream(block) && !isWaitingLine(block))
         .map(stopBlockProgress),
       endedAt,
+      settled.lastTurnBlockId,
     ),
   };
 }
@@ -892,17 +938,9 @@ function stopBlockProgress(block: Block): Block {
   };
 }
 
-function stampTurnDuration(blocks: Block[], endedAt: number): Block[] {
-  let lastUser = -1;
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    // A message sent mid-turn joined it; the turn is timed from its start.
-    if (block.role === "user" && block.sentAt != null) continue;
-    if (block.role === "user") {
-      lastUser = i;
-      break;
-    }
-  }
+function stampTurnDuration(blocks: Block[], endedAt: number, lastTurnBlockId?: string): Block[] {
+  // A queued Mono bubble keeps its sentAt when it starts its own turn.
+  const lastUser = turnPromptIndex(blocks, lastTurnBlockId);
   if (lastUser < 0) return blocks;
   const user = blocks[lastUser];
   if (user.durationMs != null || user.startedAt == null) return blocks;

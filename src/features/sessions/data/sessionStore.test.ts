@@ -634,6 +634,33 @@ describe("sanitizeSessionForPersist", () => {
     });
   });
 
+  it("round-trips one-hour cache writes and discards invalid counts", () => {
+    const session = newSession("claude", "/tmp/project");
+    const turnMetrics = { cacheWriteTokens: 50, cacheWrite1hTokens: 20 };
+    session.blocks = [{ id: "u1", role: "user", text: "hello", turnMetrics }];
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.blocks[0].turnMetrics).toEqual(turnMetrics);
+
+    turnMetrics.cacheWrite1hTokens = -1;
+    expect(sanitizeSessionForPersist(session).blocks[0].turnMetrics).toEqual({ cacheWriteTokens: 50 });
+  });
+
+  it("preserves the latest prompt across a restart even if a Mono timestamp is newer", () => {
+    const session = appendUser(newSession("claude", "/tmp/project"), "Next");
+    session.blocks.unshift({
+      id: "old", role: "user", text: "Earlier", sentAt: 1,
+      startedAt: Date.now() + 60_000, durationMs: 1_000,
+    });
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.lastTurnBlockId).toBe(session.blocks[1].id);
+  });
+
   it("persists session usage totals and fingerprints cost-only updates", () => {
     const session = newSession("claude", "/tmp/project");
     session.blocks = [{ id: "u1", role: "user", text: "hello" }];
@@ -769,6 +796,18 @@ describe("sanitizeSessionForPersist", () => {
     expect(persistFingerprint(session)).not.toBe(
       persistFingerprint({ ...session, usageLimit: undefined }),
     );
+  });
+
+  it.each([
+    { resumeAtReset: true, armedByDefault: true },
+    { resumeAtReset: false },
+  ])("keeps the reset choice across restarts: %o", (usageLimit) => {
+    const session = newSession("codex", "/tmp/project");
+    const saved = sanitizeSessionForPersist({ ...session, usageLimit });
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.usageLimit).toEqual(usageLimit);
   });
 
   it("saves a limit whose reset time is not known yet", () => {

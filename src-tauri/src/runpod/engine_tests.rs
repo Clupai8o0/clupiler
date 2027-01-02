@@ -1,7 +1,7 @@
 //! Plays Runpod, the pod and the clock. Money rules are checked after every round.
 use super::*;
 use crate::runpod::types::Step as RunStep;
-use crate::runpod::{answer_ask, extend, start_run, told, QUOTE_LIFE};
+use crate::runpod::{answer_ask, claim_telling, extend, start_run, to_tell, told, QUOTE_LIFE};
 use std::collections::HashMap;
 use std::sync::MutexGuard;
 
@@ -965,7 +965,7 @@ fn no_start_or_approval_counts_if_its_reservation_cannot_be_saved() {
 }
 
 #[test]
-fn tell_the_chat_about_a_failed_start_but_not_a_normal_stop_after_ready() {
+fn tell_the_chat_about_a_failed_start_and_a_ready_it_missed() {
     let mut stage = Stage::cards();
     stage.budget(20.0);
     stage.start("one", Some("one"), 50.0).unwrap();
@@ -981,7 +981,13 @@ fn tell_the_chat_about_a_failed_start_but_not_a_normal_stop_after_ready() {
     want_stop(&stage);
     stage.until(Phase::Stopped);
     let id = stage.run().id;
-    assert!(!stage.engine.shared.change(|s| Ok(told(s, &id))).unwrap());
+    let shared = &stage.engine.shared;
+    let end = stage.run().ended_at.unwrap();
+    assert!(to_tell(&mut shared.get(), &id, end + 86_400).is_none());
+    assert!(to_tell(&mut shared.get(), &id, end).is_some());
+    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(to_tell(&mut shared.get(), &id, end).is_none());
 }
 
 #[test]
@@ -1711,6 +1717,26 @@ fn a_queued_pod_keeps_one_end_time_from_its_real_start() {
 }
 
 #[test]
+fn a_gpu_from_the_queue_that_vanished_is_not_followed_by_another() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    queue_up(&mut stage);
+    let granted = stage.run().agent_usd;
+    deliver(&stage);
+    stage.fake.play().pods.clear();
+    let asked = stage.fake.play().asked.len();
+    stage.until(Phase::Failed);
+    assert_eq!(stage.fake.play().asked.len(), asked);
+    // It may have run while no one looked, so its part of the budget stays used.
+    stage.fake.pass(2 * UNANSWERED);
+    stage.engine.step();
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0 - granted);
+}
+
+#[test]
 fn a_queue_call_without_an_answer_is_never_sent_again() {
     let mut stage = Stage::new(a_run(false));
     queue_up(&mut stage);
@@ -1829,12 +1855,71 @@ fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
 }
 
 #[test]
+fn a_window_that_closed_before_telling_leaves_it_to_another() {
+    let mut telling = std::collections::HashMap::new();
+    assert!(claim_telling(&mut telling, "run1", "main", 0));
+    assert!(claim_telling(&mut telling, "run1", "main", 1));
+    assert!(claim_telling(&mut telling, "run2", "two", 1));
+    assert!(!claim_telling(&mut telling, "run1", "two", 60));
+    assert!(claim_telling(&mut telling, "run1", "two", 61));
+    assert!(!claim_telling(&mut telling, "run1", "main", 62));
+}
+
+#[test]
+fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let left = |over: bool, loose: bool| {
+        stage
+            .engine
+            .shared
+            .change(|s| {
+                let run = s.run.as_mut().unwrap();
+                run.phase = if over {
+                    Phase::Stopped
+                } else {
+                    Phase::Starting
+                };
+                run.spent_usd = 0.0;
+                s.loose = vec![];
+                if loose {
+                    s.loose.push(Loose {
+                        name: "pod".into(),
+                        run: run.id.clone(),
+                        account: s.account.clone(),
+                        until: T0,
+                        nothing: false,
+                    });
+                }
+                Ok(s.budget_view()?.unwrap().left_usd)
+            })
+            .unwrap()
+    };
+    let granted = stage.run().limit_usd;
+    assert_eq!(left(false, false), 40.0 - granted);
+    assert_eq!(left(true, true), 40.0 - granted);
+    assert_eq!(left(true, false), 40.0);
+    // Nothing ever showed up, but it may have run while no one looked.
+    assert_eq!(left(true, true), 40.0 - granted);
+    let passed = T0 - stage.fake.now() + 61;
+    stage.fake.pass(passed);
+    stage.engine.step();
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(
+        store.budget_view().unwrap().unwrap().left_usd,
+        40.0 - granted
+    );
+}
+
+#[test]
 fn only_one_window_can_tell_a_chat_even_after_relaunch_and_failure() {
     let mut run = a_run(false);
     run.chat = Some("chat".into());
     let mut stage = Stage::new(run);
     let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1"))).unwrap();
-    assert!(!claim(&stage.engine.shared));
+    assert!(to_tell(&mut stage.engine.shared.get(), "run1", T0).is_none());
     stage.fake.play().healthy = true;
     stage.until(Phase::Ready);
     let shared = &stage.engine.shared;
@@ -1918,6 +2003,77 @@ fn stop_while_queued_leaves_the_queue() {
         .queue
         .values()
         .any(|q| q.status == "QUEUED"));
+}
+
+#[test]
+fn a_cancelled_place_in_the_queue_gives_its_budget_back() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let left = |stage: &Stage| {
+        let view = stage.engine.shared.get().budget_view();
+        view.unwrap().unwrap().left_usd
+    };
+    queue_up(&mut stage);
+    assert!(left(&stage) < 40.0);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    // Still looked for, but Runpod said that nothing came of it.
+    assert!(stage.engine.shared.get().loose[0].nothing);
+    assert_eq!(left(&stage), 40.0);
+    stage.fake.pass(2 * UNANSWERED);
+    stage.engine.step();
+    assert!(stage.engine.shared.get().loose.is_empty());
+    assert_eq!(left(&stage), 40.0);
+}
+
+#[test]
+fn a_pod_runpod_was_never_asked_for_costs_the_budget_nothing() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    // As after a crash between saving the record and the call itself.
+    let asked_at = stage.fake.now();
+    let edit = |s: &mut Store| {
+        let run = s.run.as_mut().unwrap();
+        run.set_phase(Phase::Starting, asked_at);
+        run.pods.push(PodRecord {
+            name: "clupiler-mac1-run1-gpu-1".into(),
+            id: None,
+            kind: PodKind::Gpu,
+            asked_at,
+            tried_at: asked_at,
+            ended_at: None,
+            rate: 1.0,
+            stop_at: None,
+            paid: 0.0,
+            rate_from: None,
+            late: false,
+        });
+        Ok(())
+    };
+    stage.engine.shared.change(edit).unwrap();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0);
+}
+
+#[test]
+fn a_chat_that_took_the_message_as_the_gpu_turned_off_is_not_told_twice() {
+    let mut run = a_run(false);
+    run.chat = Some("chat".into());
+    let mut stage = Stage::new(run);
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopping);
+    let shared = &stage.engine.shared;
+    assert!(shared.change(|s| Ok(told(s, "run1"))).unwrap());
+    stage.until(Phase::Stopped);
+    let now = stage.fake.now();
+    assert!(to_tell(&mut stage.engine.shared.get(), "run1", now).is_none());
 }
 
 #[test]
@@ -2715,6 +2871,7 @@ fn another_account_is_never_searched_for_loose_ends() {
             run: "run1".into(),
             account: "one".into(),
             until,
+            nothing: false,
         });
         Ok(())
     };

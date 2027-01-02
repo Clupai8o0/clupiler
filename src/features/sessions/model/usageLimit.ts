@@ -1,8 +1,49 @@
 import { formatResetDuration } from "../../providers/model/rateLimits";
+import { readFlag, writeFlag } from "../../settings/model/storageFlags";
 import type { Session, UsageLimit } from "./session";
+
+export const RESUME_AT_RESET_DEFAULT_KEY = "monocode.resumeAtResetDefault.v1";
+
+export function resumeAtResetDefault(): boolean {
+  return readFlag(RESUME_AT_RESET_DEFAULT_KEY) ?? true;
+}
+
+export function setResumeAtResetDefault(on: boolean): void {
+  writeFlag(RESUME_AT_RESET_DEFAULT_KEY, on);
+}
+
+export function armNewLimit(
+  limit: UsageLimit,
+  { remote, defaultOn }: { remote: boolean; defaultOn: boolean },
+): UsageLimit {
+  if (remote || !defaultOn || limit.resumeAtReset !== undefined) return limit;
+  return { ...limit, resumeAtReset: true, armedByDefault: true };
+}
+
+export function limitBlocksAutoHandoff(limit: UsageLimit | undefined): boolean {
+  return limit?.resumeAtReset === true && !limit.armedByDefault;
+}
+
+/** A lookup belongs to the limit, independent of queue or scheduling changes. */
+export const usageResetLookups = new WeakMap<UsageLimit, { pending: boolean }>();
+
+export function keepResetLookup(previous: UsageLimit, next: UsageLimit): UsageLimit {
+  const lookup = usageResetLookups.get(previous);
+  if (lookup) usageResetLookups.set(next, lookup);
+  return next;
+}
+
+export function withResumeChoice(limit: UsageLimit, enabled: boolean): UsageLimit {
+  const { armedByDefault: _default, ...rest } = limit;
+  return keepResetLookup(limit, { ...rest, resumeAtReset: enabled });
+}
 
 /** Anything further out than a billing month is treated as an unknown reset time. */
 export const MAX_USAGE_LIMIT_RESET_MS = 31 * 24 * 60 * 60 * 1000;
+
+export function plausibleResetAt(at: number | undefined | null, now = Date.now()): at is number {
+  return typeof at === "number" && at > 0 && Math.abs(at - now) <= MAX_USAGE_LIMIT_RESET_MS;
+}
 
 // "quota reached" alone is not a usage limit ("Requests per minute quota
 // reached", "Disk quota limit reached"), so only the account's own quotas are
@@ -123,13 +164,8 @@ export function formatUsageLimitReset(
   resetsAt: number,
   now: number,
 ): string | null {
-  if (!Number.isFinite(resetsAt) || !Number.isFinite(now) || resetsAt <= 0) {
-    return null;
-  }
+  if (!plausibleResetAt(resetsAt, now) || resetsAt <= now) return null;
   const remaining = resetsAt - now;
-  if (remaining <= 0 || remaining > MAX_USAGE_LIMIT_RESET_MS) {
-    return null;
-  }
   const reset = new Date(resetsAt);
   const sameDay = reset.toDateString() === new Date(now).toDateString();
   const when = reset.toLocaleString(undefined, {
@@ -161,27 +197,11 @@ export type MobileUsageLimit = {
 };
 
 export function usageLimitWaiting(limit: UsageLimit, now: number): boolean {
-  if (
-    limit.resetsAt == null ||
-    !Number.isFinite(limit.resetsAt) ||
-    limit.resetsAt <= 0
-  ) {
-    return false;
-  }
-  const remaining = limit.resetsAt - now;
-  return remaining > 0 && remaining <= MAX_USAGE_LIMIT_RESET_MS;
+  return plausibleResetAt(limit.resetsAt, now) && limit.resetsAt > now;
 }
 
 export function usageLimitHasReset(limit: UsageLimit, now: number): boolean {
-  if (
-    limit.resetsAt == null ||
-    !Number.isFinite(limit.resetsAt) ||
-    limit.resetsAt <= 0
-  ) {
-    return false;
-  }
-  const elapsed = now - limit.resetsAt;
-  return elapsed >= 0 && elapsed <= MAX_USAGE_LIMIT_RESET_MS;
+  return plausibleResetAt(limit.resetsAt, now) && limit.resetsAt <= now;
 }
 
 export function mobileUsageLimit(
@@ -206,7 +226,13 @@ export function mobileUsageLimit(
       session.providerSessionId,
       session.blocks.length,
       session.blocks[session.blocks.length - 1]?.id,
-      limit,
+      {
+        resetsAt: limit.resetsAt,
+        resumeAtReset: limit.resumeAtReset,
+        queueWasPaused: limit.queueWasPaused,
+      },
+      // A manual choice supersedes a phone command for the original schedule.
+      limitBlocksAutoHandoff(limit),
     ]),
     resetsAt: limit.resetsAt,
     resumeAtReset: !!limit.resumeAtReset,

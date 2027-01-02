@@ -33,6 +33,8 @@ export type TitleInput = {
   sessionId: string;
   cwd: string;
   message: string;
+  /** The session's own model, for harnesses with no small model of their own. */
+  model?: string;
   providerAccountId?: string;
 };
 
@@ -128,7 +130,7 @@ export type HarnessAdapter = {
     cwd: string,
   ): Promise<(PrContent & { base: string; head: string }) | null>;
   /** Optional LLM branch name from a user message. */
-  generateBranchName?(cwd: string, message: string): Promise<string | null>;
+  generateBranchName?(cwd: string, message: string, model?: string): Promise<string | null>;
   /** Optional warmup for text-generation backends. */
   warmupText?(cwd: string): Promise<void>;
   /** Run an isolated, read-only prompt without mutating the main session. */
@@ -730,11 +732,12 @@ export async function generateHarnessBranchName(
   harness: HarnessId,
   cwd: string,
   message: string,
+  model?: string,
 ): Promise<string | null> {
   const adapter = getHarness(harness);
   if (!adapter?.generateBranchName) return null;
   await checkProjectWall(harness, cwd);
-  return adapter.generateBranchName(cwd, message);
+  return adapter.generateBranchName(cwd, message, model);
 }
 
 export async function warmupHarnessText(

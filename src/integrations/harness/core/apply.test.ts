@@ -191,6 +191,47 @@ describe("turn duration", () => {
     expect(session.blocks[0]?.durationMs).toBe(25_000);
   });
 
+  it.each(["finished", "interrupted"])("times a queued Mono retry after another turn was %s", (state) => {
+    now = 1_000;
+    let session = enqueueMonoMessage(newSession("claude", "/tmp"), {
+      id: "queued",
+      text: "Hi",
+      attachments: [],
+    });
+    // The queue can hold this bubble while a later message runs first.
+    now = 1_500;
+    session = appendUser(session, "First to run");
+    session = state === "finished" ? stopStreaming(session, 2_000) : { ...session, busy: false };
+    now = 3_000;
+    session = acknowledgeMonoMessage(session, session.queuedMessages![0], {
+      mode: "new-turn",
+    });
+    session = applyHarnessEvent(session, { type: "turn.metrics", cacheReadTokens: 10 });
+    session = stopStreaming(session, 5_000);
+    expect(session.blocks[0]).toMatchObject({
+      sentAt: 1_000,
+      startedAt: 3_000,
+      durationMs: 2_000,
+      turnMetrics: { cacheReadTokens: 10 },
+    });
+    expect(session.blocks[1].turnMetrics).toBeUndefined();
+    expect(session.blocks[1].durationMs).toBe(state === "finished" ? 500 : undefined);
+  });
+
+  it("keeps metrics and timing on the new prompt if the clock moves back", () => {
+    now = 10_000;
+    let session = stopStreaming(appendUser(newSession("claude", "/tmp"), "First"), 12_000);
+    now = 1_000;
+    session = appendUser(session, "Next");
+    session = applyHarnessEvent(session, { type: "turn.metrics", cacheReadTokens: 10 });
+    session = stopStreaming(session, 4_000);
+    expect(session.blocks[0].turnMetrics).toBeUndefined();
+    expect(session.blocks[1]).toMatchObject({
+      durationMs: 3_000,
+      turnMetrics: { cacheReadTokens: 10 },
+    });
+  });
+
   it("does not overwrite a duration already recorded", () => {
     now = 1_000;
     let session = appendUser(newSession("cursor", "/tmp"), "hi");
@@ -1376,6 +1417,24 @@ describe("applyHarnessEvent context", () => {
 });
 
 describe("applyHarnessEvent turn metrics", () => {
+  it("keeps the one-hour part of a write when later metrics omit it", () => {
+    let session = appendUser(newSession("claude", "/repo"), "Explain this");
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      cacheWriteTokens: 50,
+      cacheWrite1hTokens: 20,
+      costUsd: 0.01,
+    });
+    session = applyHarnessEvent(session, { type: "turn.metrics", outputTokens: 12 });
+    expect(session.blocks[0].turnMetrics).toEqual({
+      outputTokens: 12,
+      cacheWriteTokens: 50,
+      cacheWrite1hTokens: 20,
+      costUsd: 0.01,
+    });
+    expect(session.usageTotals?.cacheWriteTokens).toBe(50);
+  });
+
   it("attaches provider metrics to the latest user turn", () => {
     let session = appendUser(newSession("claude", "/repo"), "Explain this");
     session = applyHarnessEvent(session, {

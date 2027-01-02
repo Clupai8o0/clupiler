@@ -1,16 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ChatStateBackend } from "./chatStateStore";
-
-type DraftRow = { text: string; attachmentsJson: string };
+import type { ChatStateBackend, SavedDraftRow } from "./chatStateStore";
 
 type AllRows = {
   runtimes: Record<string, string>;
-  drafts: Record<string, DraftRow>;
+  drafts: Record<string, SavedDraftRow>;
 };
 
 type OneRow = {
   runtime?: string | null;
-  draft?: DraftRow | null;
+  draft?: SavedDraftRow | null;
 };
 
 export const tauriChatStateBackend: ChatStateBackend = {
@@ -26,8 +24,8 @@ export const tauriChatStateBackend: ChatStateBackend = {
     invoke("chat_runtime_set", { sessionId, stateJson }),
   removeRuntime: (sessionId) =>
     invoke("chat_runtime_remove", { sessionId }),
-  setDraft: (key, text, attachmentsJson) =>
-    invoke("chat_draft_set", { key, text, attachmentsJson }),
+  setDraft: (key, text, attachmentsJson, stash) =>
+    invoke("chat_draft_set", { key, text, attachmentsJson, stash }),
   removeDraft: (key) => invoke("chat_draft_remove", { key }),
   storeAttachment: (key, name, data) =>
     invoke<string>("chat_attachment_store", { key, name, data }),

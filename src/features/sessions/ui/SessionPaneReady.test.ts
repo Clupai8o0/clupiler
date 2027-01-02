@@ -166,6 +166,17 @@ it("shows the Ready card and checklist pane in a Mono chat", () => {
   expect(container.querySelector("[data-test-checklist]")).not.toBeNull();
 });
 
+it("shows the cache timer by the Mono controls even without a context reading", () => {
+  const pane = props();
+  pane.monoComposerUsage = false;
+  pane.session.blocks = [{
+    id: "u", role: "user", text: "Hi", startedAt: Date.now() - 70_000,
+    durationMs: 1_000, turnMetrics: { cacheReadTokens: 10 },
+  }];
+  render(pane);
+  expect(container.querySelector("[data-cache-timer]")?.textContent).toBe("cache ~4 min");
+});
+
 it("keeps the docked split input and Ready card when focus changes", () => {
   const pane = props();
   pane.session = { ...pane.session, id: "split", blocks: [] };

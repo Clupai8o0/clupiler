@@ -2032,7 +2032,6 @@ function Workspace({
     loadingResumes,
     recoveredLimits,
     armedResumes,
-    usageResetLookups,
   } = useUsageLimitState({ sessions });
 
   useLayoutEffect(() => {
@@ -9214,6 +9213,7 @@ options?.monoBubble;
         ...(options?.appRequestId
           ? { appRequestId: options.appRequestId }
           : {}),
+        resumeFromLimit: options?.resumeFromLimit,
         // The orchestrator writes these turns, not the user; hide them.
         ...(options?.managed || options?.monoSessionCompletion
           ? { internal: true }
@@ -9382,6 +9382,7 @@ options?.monoBubble;
           sessionId,
           cwd: workCwd,
           message: titleMessage,
+          model: current.model,
           providerAccountId,
         })
           .then(async (generated) => {
@@ -9582,12 +9583,11 @@ options?.monoBubble;
           );
           notifyReviewChanged(sessionId);
 
-          const branchMessage =
-            harnessText || attachments.map((file) => file.name).join(", ");
           void generateHarnessBranchName(
             pickTextHarness(current.harness, current.cwd),
             workCwd,
-            branchMessage,
+            harnessText || attachments.map((file) => file.name).join(", "),
+            current.model,
           )
             .then(async (fragment) => {
               const branch = fragment ? namedWorktreeBranch(fragment) : null;
@@ -11622,7 +11622,6 @@ options?.monoBubble;
     openingSessionIds,
     recoveredLimits,
     usageResumingRef,
-    usageResetLookups,
   });
 
   const openSessionBeside = useCallback(
@@ -16324,7 +16323,8 @@ options?.monoBubble;
     open: (id) => (tidyOpenIds.has(id) || id === monoViewId || id === shownMonoSessionId) &&
       sessionsRef.current.some((s) => s.id === id && !isRemoteProjectPath(s.cwd) && !s.worktreeRemoved && !s.pendingSwitch),
     submit: (...args) => submitSessionRef.current(...args),
-  }), [tidyOpenIds, monoViewId, shownMonoSessionId, sessions.length]);
+  }), [tidyOpenIds, monoViewId, shownMonoSessionId, sessions.length,
+    sessions.filter((s) => s.pendingSwitch || s.worktreeRemoved).length]);
   const needsControls = useMemo(
     () => (
       <>

@@ -14,6 +14,9 @@ import {
   monoLook,
 } from "../../features/monos/model/mono";
 import { loadMonoFiles } from "../../features/monos/model/monoFiles";
+import { afterPrecheckSkip, checkHabit, precheckState } from "../../features/monos/model/habitPrecheck";
+import { isRemoteProjectPath } from "../../features/projects/model/recents";
+import { powerTimer } from "../../features/power/model/powerTimers";
 import { habitRunMode } from "../../features/sessions/model/guardLowered";
 import {
   artifactCards,
@@ -221,24 +224,30 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       onWaiting: () => void,
     ) => {
       const host = hostRef.current;
-      const mono = await host.open(monoSessionId);
-      if (!mono || stopped || !findMono(monoId)) return;
+      const opened = await host.open(monoSessionId);
+      if (!opened || stopped || !findMono(monoId)) return;
       const files = await loadMonoFiles(monoId);
       const record = findMono(monoId);
       if (stopped || !record) {
         return;
       }
       // The chat's own checkout counts too: a client can own just the worktree.
-      const chatFolders = [mono.cwd, ...(mono.worktreeCwd ? [mono.worktreeCwd] : [])];
-      const paths = [...chatFolders, ...record.projects];
-      let client: boolean;
+      const liveChat = () => hostRef.current.sessions().find((s) => s.id === monoSessionId) ?? opened;
+      const folders = (session: Session, projects: string[]) => [
+        session.cwd, ...(session.worktreeCwd ? [session.worktreeCwd] : []), ...projects, files.dir,
+      ];
+      const paths = folders(liveChat(), record.projects);
+      let client = false;
       let policyError: string | undefined;
-      try {
-        client = await host.clientToday(paths);
-      } catch (error) {
-        client = true;
-        policyError = errorText(error);
-      }
+      const readPolicy = async () => {
+        try {
+          client = await hostRef.current.clientToday(paths);
+        } catch (error) {
+          client = true;
+          policyError = errorText(error);
+        }
+      };
+      await readPolicy();
       if (stopped || !findMono(monoId)) {
         return;
       }
@@ -247,20 +256,71 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       // may have been removed, paused, rescheduled or claimed in another window.
       const habit = await claimHabit(monoId, habitId, now, ownsSchedule);
       if (!habit) return;
+      // The file has advanced, but claimHabit returns the definition it claimed.
+      const dueAt = habit.nextRunAt;
+      let skipReason: string | undefined;
       let runId: string | undefined;
       let result: { kind: HabitOutcome; report?: string; error?: string } = { kind: "quiet" };
       const fail = (error: unknown) => {
         const message = errorText(error);
         result = { kind: "failed", error: result.error ? `${result.error}\n${message}` : message };
       };
-      try {
+      const needsCheck = habit.precheck && !habit.runRequested;
+      const prepare = () => {
         const current = findMono(monoId);
-        if (!current) return;
-        if (!ownsSchedule()) throw new Error("The scheduler stopped before this habit could start.");
-        setHabitRunning(habit.id, now, monoId);
+        if (!current || current.sessionId !== monoSessionId || !ownsSchedule()) {
+          skipReason = "The habit stopped before it could run";
+          return;
+        }
+        const mono = liveChat();
         // Operator uses the live roster. A folder added during the read was never checked.
-        const unchecked = [...chatFolders, ...current.projects].some((path) => !paths.includes(path));
+        const currentPaths = folders(mono, current.projects);
+        const unchecked = currentPaths.some((path) => !paths.includes(path));
         const clientOnly = client || unchecked || habit.clientOnly;
+        if (needsCheck && currentPaths.some(isRemoteProjectPath)) {
+          skipReason = "Checks can't run on a remote host";
+          return;
+        }
+        if (clientOnly && !CLIENT_HARNESSES.includes(mono.harness)) {
+          const message = `This client habit requires ${clientHarnessNames("or")}.`;
+          throw new Error(policyError ? `${message} ${policyError}` : message);
+        }
+        return { current, clientOnly, mono };
+      };
+      const start = async () => {
+        setHabitRunning(habit.id, now, monoId);
+        // Another window may have held the claim lock during a policy change.
+        if (needsCheck && !client && !CLIENT_HARNESSES.includes(liveChat().harness)) {
+          await readPolicy();
+        }
+        let prepared = prepare();
+        if (!prepared) return;
+        if (needsCheck) {
+          skipReason = await checkHabit(monoId, habit, files.dir);
+          if (skipReason) return;
+          // A check can take 30 seconds. Keep any earlier restriction and
+          // pick up new ones before reloading the habit and its approval.
+          if (!client) await readPolicy();
+          const saved = await loadHabits(monoId).catch(() => undefined);
+          if (!saved) {
+            skipReason = "Could not reload the habit after the check";
+            return;
+          }
+          const latest = saved.find((entry) => entry.id === habit.id);
+          if (
+            !latest?.enabled ||
+            latest.precheck !== habit.precheck ||
+            latest.clientOnly !== habit.clientOnly ||
+            latest.runtimeMode !== habit.runtimeMode ||
+            precheckState(monoId, latest) !== "approved"
+          ) {
+            skipReason = "The habit or its check changed before it could run";
+            return;
+          }
+          prepared = prepare();
+          if (!prepared) return;
+        }
+        const { current, clientOnly, mono } = prepared;
         const look = monoLook(current);
         // Legacy habits keep their existing mode; approvals go to the user below.
         // A Mono moved to a provider without the full-access check has its
@@ -275,10 +335,6 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
         runId = run.id;
         markHabitRun(runId, monoId);
         host.add(run);
-        if (clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
-          const message = `This client habit requires ${clientHarnessNames("or")}.`;
-          throw new Error(policyError ? `${message} ${policyError}` : message);
-        }
         // /operator gives the run the same app access the Mono has.
         const prompt = `/operator ${habitRunPrompt(look, files, habit, now)}`;
         const outcome = await watchRun(host, mono.id, habit, runId, prompt, onWaiting)
@@ -306,19 +362,22 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
             launches,
           );
         if (report) result = { kind: "posted", report };
-      } catch (error) {
-        fail(error);
-      }
+      };
+      await start().catch(fail);
       // Deliver the reply and session links first. A cleanup failure still
       // belongs in history, but mustn't hide an earlier failure.
       const removed = !runId || await removeRun(host, runId, fail);
       const saveResult = (retry = false) =>
         updateHabits(monoId, (habits) => ({
-          habits: habits.map((entry) =>
-            entry.id === habit.id && !(retry && entry.runs?.[0]?.at === now)
-              ? afterRun(entry, Date.now(), { ...result, startedAt: now })
-              : entry,
-          ),
+          habits: habits.map((entry) => {
+            if (entry.id !== habit.id) return entry;
+            if (retry && entry.runs?.some((run) => skipReason
+              ? run.outcome === "skipped" && run.at === dueAt
+              : run.at === now)) return entry;
+            return skipReason
+              ? afterPrecheckSkip(entry, dueAt, skipReason)
+              : afterRun(entry, Date.now(), { ...result, startedAt: now });
+          }),
           result: undefined,
         }));
       try {
@@ -409,11 +468,11 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
     };
 
     void tick();
-    const timer = window.setInterval(() => void tick(), TICK_MS);
+    const stopTimer = powerTimer(() => void tick(), TICK_MS, "poll");
     const stopChecks = subscribeCheckHabitsNow(() => void tick());
     return () => {
       stop();
-      window.clearInterval(timer);
+      stopTimer();
       stopChecks();
       if ((window as OwnedWindow)[OWNER] === owner)
         delete (window as OwnedWindow)[OWNER];

@@ -114,14 +114,14 @@ it("only claims a notice with the chat open, even if the tab opens after the las
   publish({ ...snapshot(5), run: { ...run, told: true } });
   await vi.advanceTimersByTimeAsync(0);
   publish({ ...snapshot(6), run });
-  expect(mocks.told).toHaveBeenCalledExactlyOnceWith(run.id);
+  expect(mocks.told.mock.calls).toEqual([[run.id, false], [run.id, true]]);
   expect(submit).toHaveBeenCalledExactlyOnceWith("here",
     "The GPU you asked for is ready: Writer (run my-run). Carry on with what you needed it for.",
     [], { appRequestId: "runpod-my-run", followsUp: true, followUpBehavior: "queue" });
   disconnect();
 });
 
-it("ignores a lost claim, old snapshots, page starts, unfinished runs and a shutdown after ready", async () => {
+it("waits for another window's claim and ignores old snapshots, page starts and unfinished runs", async () => {
   const { connectRunpodChats } = await import("./runpodNotices");
   const submit = vi.fn(() => true);
   connectRunpodChats({ open: () => true, submit });
@@ -129,15 +129,18 @@ it("ignores a lost claim, old snapshots, page starts, unfinished runs and a shut
   await start(snapshot(2));
   publish({ ...snapshot(1), run });
   publish({ ...snapshot(3), run: { ...run, phase: "starting" }, past: [
-    { ...run, id: "off", phase: "stopped" },
     { ...run, id: "page", chat: null, phase: "failed" },
     { ...run, id: "already", told: true },
   ] });
   expect(mocks.told).not.toHaveBeenCalled();
   publish({ ...snapshot(4), run });
   await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.told).toHaveBeenCalledExactlyOnceWith(run.id);
+  expect(mocks.told).toHaveBeenCalledExactlyOnceWith(run.id, false);
   expect(submit).not.toHaveBeenCalled();
+  // That window closed before the chat had it.
+  mocks.told.mockResolvedValue(true);
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(submit).toHaveBeenCalledOnce();
 });
 
 it("tells a chat what failed or why a run stopped early, including a past run", async () => {
@@ -148,15 +151,17 @@ it("tells a chat what failed or why a run stopped early, including a past run", 
   await start({
     ...snapshot(1),
     run: { ...run, phase: "failed", note: "Out of memory.\nLog line", log: "More logs" },
-    past: [{ ...run, chat: "second", id: "earlier", readyAt: null, phase: "stopped", stopReason: "limit" }],
+    past: [{ ...run, chat: "second", id: "earlier", readyAt: null, phase: "stopped", stopReason: "limit" },
+      { ...run, chat: "third", id: "missed", phase: "stopped", stopReason: "quiet" }],
   });
-  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit).toHaveBeenCalledTimes(3);
+  expect(submit).toHaveBeenCalledWith("third", "The GPU for Writer was ready and is off again. Nothing used it.", [], expect.anything());
   expect(submit).toHaveBeenCalledWith("here", "The GPU run for Writer failed. Out of memory.", [], expect.anything());
   expect(submit).toHaveBeenCalledWith("second", "The GPU for Writer turned off before it was ready. It reached its spending limit.",
     [], expect.objectContaining({ appRequestId: "runpod-earlier" }));
 });
 
-it("keeps the winning window's claim if the chat closes during the reply", async () => {
+it("tries again if the chat closes or refuses during the claim, and marks it only after the chat has it", async () => {
   const { connectRunpodChats } = await import("./runpodNotices");
   const submit = vi.fn(() => true);
   await start(snapshot(1));
@@ -166,9 +171,13 @@ it("keeps the winning window's claim if the chat closes during the reply", async
   close();
   await vi.advanceTimersByTimeAsync(0);
   expect(submit).not.toHaveBeenCalled();
-  publish({ ...snapshot(3), run: { ...run, told: true } });
+  expect(mocks.told.mock.calls).toEqual([[run.id, false]]);
+  submit.mockReturnValueOnce(false);
   connectRunpodChats({ open: () => true, submit });
   await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.told).toHaveBeenCalledOnce();
-  expect(submit).toHaveBeenCalledOnce();
+  expect(mocks.told).not.toHaveBeenCalledWith(run.id, true);
+  // No later update comes for a run that is over.
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(mocks.told).toHaveBeenLastCalledWith(run.id, true);
 });

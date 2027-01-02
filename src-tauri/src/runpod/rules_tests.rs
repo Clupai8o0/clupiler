@@ -506,7 +506,7 @@ fn setup_rejects_bad_volume_and_times() {
 
 #[test]
 fn setup_rejects_bad_limits() {
-    for limit in [0.49, 500.01, -1.0, f64::NAN, f64::INFINITY] {
+    for limit in [4.004, 0.49, 500.01, -1.0, f64::NAN, f64::INFINITY] {
         let mut s = setup();
         s.limit_usd = limit;
         assert!(check_setup(&s).is_err(), "{limit}");
@@ -1419,6 +1419,7 @@ fn apply_extend_adds_time_and_raises_limit() {
     let run = run_with_phase(Phase::Ready);
     let now = 1000;
     assert_eq!(apply_extend(&run, 30, 20.0, now), Ok((3600 + 1800, 20.0)));
+    assert!(apply_extend(&run, 30, 20.004, now).is_err());
     assert_eq!(apply_extend(&run, 30, 10.0, now), Ok((3600 + 1800, 10.0)));
     assert_eq!(apply_extend(&run, 30, 500.0, now), Ok((3600 + 1800, 500.0)));
     assert_eq!(apply_extend(&run, 0, 10.0, now), Ok((3600, 10.0)));

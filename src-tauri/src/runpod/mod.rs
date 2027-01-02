@@ -17,7 +17,7 @@ use engine::{Engine, Shared, World, MIN_LEFT, QUEUE_WAIT};
 use link::{Keys, Link};
 use rules::Prices;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -57,6 +57,8 @@ struct Seen {
     refresh: bool,
     /// The window that puts the model in OpenCode for a run.
     menu_owner: Option<(String, String)>,
+    /// Which window is telling a chat about a run, and until when only it may.
+    telling: HashMap<String, (String, i64)>,
 }
 
 struct Service {
@@ -1061,8 +1063,13 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         service.secrets.set(ACCOUNT_KEY, &key)?;
         // Held over the change, so no snapshot shows one account with the other's balance.
         let mut seen = guard(&service.seen);
+        let other = old.as_ref() != Some(&key);
         let saved = service.shared.change(|store| {
             store.change_account(Some(account));
+            // The budget was a yes for the key it was set with.
+            if other {
+                store.clear_budget();
+            }
             Ok(())
         });
         if let Err(error) = saved {
@@ -1636,23 +1643,57 @@ pub async fn runpod_clear_budget(app: AppHandle) -> Result<(), String> {
     .await
 }
 
+/// A chat hears once that its GPU is ready, or how it ended if it was never told that. Not about
+/// something from days ago.
+fn to_tell<'a>(store: &'a mut Store, run_id: &str, now: i64) -> Option<&'a mut Run> {
+    let mut runs = store.run.iter_mut().chain(&mut store.past);
+    runs.find(|run| run.id == run_id).filter(|run| {
+        let due = run.phase == Phase::Ready
+            || (run.phase.over() && run.ended_at.is_none_or(|at| at + 86_400 > now));
+        due && !run.told && run.chat.is_some()
+    })
+}
+
+/// The chat has the message. That also counts when the GPU is turning off by now.
 fn told(store: &mut Store, run_id: &str) -> bool {
     let mut runs = store.run.iter_mut().chain(&mut store.past);
-    let Some(run) = runs.find(|run| run.id == run_id) else {
-        return false;
-    };
-    let was_ready = run.ready_at.is_some() || run.steps.iter().any(|s| s.step == Step::Ready);
-    let due = matches!(run.phase, Phase::Ready | Phase::Failed) || (run.phase.over() && !was_ready);
-    if !due || run.told || run.chat.is_none() {
+    runs.find(|run| run.id == run_id && run.chat.is_some() && !run.told)
+        .map(|run| run.told = true)
+        .is_some()
+}
+
+/// One window at a time. If it closes before the chat has the message, another one may after a minute.
+fn claim_telling(
+    telling: &mut HashMap<String, (String, i64)>,
+    run_id: &str,
+    window: &str,
+    now: i64,
+) -> bool {
+    telling.retain(|_, (_, until)| *until > now);
+    if telling
+        .get(run_id)
+        .is_some_and(|(owner, _)| owner != window)
+    {
         return false;
     }
-    run.told = true;
+    telling.insert(run_id.into(), (window.into(), now + 60));
     true
 }
 
 #[tauri::command]
-pub async fn runpod_told(app: AppHandle, run_id: String) -> Result<bool, String> {
+pub async fn runpod_told(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    run_id: String,
+    done: bool,
+) -> Result<bool, String> {
     blocking_quiet(app.clone(), move |service| {
+        let now = unix_now();
+        if !done {
+            let mut seen = guard(&service.seen);
+            return Ok(to_tell(&mut service.shared.get(), &run_id, now).is_some()
+                && claim_telling(&mut seen.telling, &run_id, window.label(), now));
+        }
         let first = service.shared.change(|store| Ok(told(store, &run_id)))?;
         if first {
             service.publish(&app);

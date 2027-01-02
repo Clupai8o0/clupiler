@@ -47,6 +47,7 @@ function discardCapturedPaste(paste: CapturedClipboardPaste) {
 export function useQuickAttachments(
   supported: boolean,
   onError: (message: string | null) => void,
+  insertMasked?: (text: string) => boolean,
 ) {
   const [files, setFiles] = useState<Attachment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -171,6 +172,14 @@ export function useQuickAttachments(
 
   const onPaste = (event: ClipboardEvent) => {
     const pasted = filesFromClipboard(event.clipboardData);
+    if (
+      (!pasted.length || !supported) &&
+      event.target instanceof HTMLTextAreaElement &&
+      insertMasked?.(event.clipboardData.getData("text/plain"))
+    ) {
+      event.preventDefault();
+      return;
+    }
     if (!pasted.length) {
       // A webview reports a paste as text only, so a screenshot or a file
       // copied in a file manager arrives with nothing to attach; both live on

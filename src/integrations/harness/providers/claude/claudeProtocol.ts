@@ -1194,6 +1194,17 @@ function numberField(
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
+function cacheCreationTokens(usage: Record<string, unknown>): number {
+  if (usage.cache_creation_input_tokens != null) {
+    return numberField(usage, "cache_creation_input_tokens");
+  }
+  const split = asRecord(usage.cache_creation);
+  return (
+    Math.max(0, numberField(split, "ephemeral_5m_input_tokens")) +
+    Math.max(0, numberField(split, "ephemeral_1h_input_tokens"))
+  );
+}
+
 /**
  * Tokens occupying the window for one request.
  *
@@ -1204,7 +1215,7 @@ function contextUsedFromUsage(usage: Record<string, unknown> | null): number {
   if (!usage) return 0;
   return (
     numberField(usage, "input_tokens") +
-    numberField(usage, "cache_creation_input_tokens") +
+    cacheCreationTokens(usage) +
     numberField(usage, "cache_read_input_tokens") +
     numberField(usage, "output_tokens")
   );
@@ -1219,17 +1230,26 @@ export function turnMetricsFromResult(
   const inputTokens = numberField(usage, "input_tokens");
   const outputTokens = numberField(usage, "output_tokens");
   const cacheReadTokens = numberField(usage, "cache_read_input_tokens");
-  const cacheWriteTokens = numberField(usage, "cache_creation_input_tokens");
+  const cacheWriteTokens = cacheCreationTokens(usage);
+  const longWrites = asRecord(usage.cache_creation)?.ephemeral_1h_input_tokens;
+  const cacheWrite1hTokens =
+    typeof longWrites === "number" && Number.isFinite(longWrites) && longWrites >= 0
+      ? longWrites
+      : undefined;
   const cacheReported =
     "cache_read_input_tokens" in usage ||
-    "cache_creation_input_tokens" in usage;
+    "cache_creation_input_tokens" in usage ||
+    cacheWriteTokens > 0;
   const cacheableInput = inputTokens + cacheReadTokens + cacheWriteTokens;
-  if (!inputTokens && !outputTokens && !cacheableInput) return undefined;
+  if (!inputTokens && !outputTokens && !cacheableInput && !cacheWrite1hTokens) {
+    return undefined;
+  }
   return {
     ...(inputTokens ? { inputTokens } : {}),
     ...(outputTokens ? { outputTokens } : {}),
     ...(cacheReadTokens ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens ? { cacheWriteTokens } : {}),
+    ...(cacheWrite1hTokens != null ? { cacheWrite1hTokens } : {}),
     ...(cacheReported && cacheableInput
       ? { cacheHitPercent: (cacheReadTokens / cacheableInput) * 100 }
       : {}),
