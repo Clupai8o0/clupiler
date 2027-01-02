@@ -2643,6 +2643,24 @@ fn a_repeat_that_is_refused_never_brings_a_second_pod() {
 }
 
 #[test]
+fn a_lost_answer_and_then_sold_out_ends_the_run() {
+    let mut stage = Stage::new(a_run(false));
+    stage.step();
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    stage.fake.play().pods.clear();
+    stage.fake.play().sold_out = true;
+    for _ in 0..40 {
+        stage.fake.pass(30);
+        stage.step();
+        assert_ne!(stage.run().phase, Phase::NoStock);
+    }
+    assert_eq!(stage.run().phase, Phase::Failed);
+    assert_eq!(stage.run().pods.len(), 1);
+    assert!(!stage.engine.shared.get().loose.is_empty());
+}
+
+#[test]
 fn a_pod_that_turns_up_after_the_stop_is_removed_and_counted() {
     let mut stage = Stage::new(a_run(false));
     stage.step();
