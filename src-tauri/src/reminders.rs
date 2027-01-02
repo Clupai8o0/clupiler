@@ -97,7 +97,7 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<Reminder>> {
 
 fn set(conn: &mut Connection, ids: &[String], due_at: i64, now: i64) -> Result<(), String> {
     if due_at <= now || due_at > 8_640_000_000_000_000 {
-        return Err("Choose a reminder time in the future.".into());
+        return Err("Choose a snooze time in the future.".into());
     }
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     for id in ids {
@@ -111,7 +111,7 @@ fn set(conn: &mut Connection, ids: &[String], due_at: i64, now: i64) -> Result<(
             )
             .map_err(|error| error.to_string())?;
         if !valid {
-            return Err("This conversation must be saved before adding a reminder.".into());
+            return Err("This conversation must be saved before snoozing it.".into());
         }
         tx.execute(
             "INSERT INTO session_reminders (session_id, due_at) VALUES (?1, ?2)
@@ -388,7 +388,7 @@ pub(crate) fn init(app: &AppHandle) {
                 identifier,
                 "Clupiler".into(),
                 reminder.title,
-                "Reminder: continue this conversation.".into(),
+                "Back from snooze: continue this conversation.".into(),
                 preferences.sound,
             ));
         }
@@ -558,6 +558,31 @@ mod tests {
             assert_eq!(due[0].session_id, "missed");
             assert_eq!(list(&conn).unwrap().len(), 2);
             assert!(take_due(&mut conn, 1000, |_| true).unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_snooze_that_came_due_while_nothing_ran_is_claimed_once_across_restarts() {
+        let path = std::env::temp_dir().join(format!(
+            "monocode-snooze-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let store = SessionStore::open(path.join("test.db")).unwrap();
+            let mut conn = store.lock_conn().unwrap();
+            seed(&conn, "session", "/one");
+            set(&mut conn, &["session".into()], 200, 100).unwrap();
+        }
+        for (at, claimed) in [(900, 1), (901, 0)] {
+            let store = SessionStore::open(path.join("test.db")).unwrap();
+            let mut conn = store.lock_conn().unwrap();
+            assert_eq!(take_due(&mut conn, at, |_| true).unwrap().len(), claimed);
+            assert_eq!(list(&conn).unwrap().len(), 1);
         }
         std::fs::remove_dir_all(path).unwrap();
     }
