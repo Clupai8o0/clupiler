@@ -87,6 +87,7 @@ import type {
   UserQuestionReply,
 } from "../model/userQuestion";
 import { isImeComposition } from "../../../shared/lib/keyboard";
+import { hideKeys } from "../../../shared/lib/pastedKeys";
 import {
   captureDraft,
   type CapturedDraft,
@@ -181,7 +182,6 @@ import {
   ORCHESTRATOR_COMMAND,
 } from "../model/orchestratorCommand";
 import { consumeDraftCommand, DRAFT_COMMAND } from "../model/draftCommand";
-import { hideSentKeys } from "../model/sentKeys";
 import { consumeStashCommand, STASH_COMMAND } from "../model/stashCommand";
 import { StashChip, useComposerStash } from "./ComposerStash";
 import { savedDraftRevision } from "../data/chatStateStore";
@@ -494,7 +494,7 @@ export function Composer({
   const keyGuard = useKeyGuard(ref, {
     scope: sessionId, enabled, resetToken: draftResetToken, onDraftChange: publishDraft,
   });
-  const { draftChanged: onDraftChange, keepFiles, maskRestored } = keyGuard;
+  const { draftChanged: onDraftChange, keepFiles, maskRestored, forget: forgetKeys } = keyGuard;
   const boxRef = useRef<HTMLDivElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -1455,6 +1455,8 @@ export function Composer({
   const recallLastTurn = useCallback(() => {
     if (!editLastTurnSupported || !lastTurnRecall) return;
     recall.reset();
+    // An Undo for the draft being replaced must not land in this message.
+    forgetKeys();
     replacementRef.current += 1;
     pasteOrigin.current = undefined;
     if (resendEdited) {
@@ -1471,7 +1473,7 @@ export function Composer({
       rememberAttachmentRead(retired.then(() => true));
     }
     restoreDraft(
-      hideSentKeys(lastTurnRecall.text),
+      hideKeys(lastTurnRecall.text).text,
       lastTurnRecall.attachments,
       new Set(lastTurnRecall.attachments.map((file) => file.id)),
     );
@@ -1480,6 +1482,7 @@ export function Composer({
   }, [
     editLastTurnSupported,
     exitEditMode,
+    forgetKeys,
     lastTurnRecall,
     onEditingLastTurnChange,
     recall.reset,

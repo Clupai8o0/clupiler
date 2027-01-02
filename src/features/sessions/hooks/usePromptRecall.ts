@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { hideKeys } from "../../../shared/lib/pastedKeys";
 import { recallStep } from "../model/promptRecall";
-import { hideSentKeys } from "../model/sentKeys";
 
 export function usePromptRecall(draft: string, getPrompts?: () => string[]) {
   // Keep the same history while stepping, even if a queued turn starts.
@@ -27,8 +27,9 @@ export function usePromptRecall(draft: string, getPrompts?: () => string[]) {
     const prompts = entry?.prompts ?? [...getPrompts()];
     const at = recallStep(prompts, entry?.at ?? null, older ? "older" : "newer");
     // The draft is saved to disk, so a key that was sent on purpose comes
-    // back as its marker. Only the prompt shown is scanned.
-    if (at !== null) prompts[at] = hideSentKeys(prompts[at]);
+    // back as its marker. Only the prompt shown is scanned. Send sets such
+    // a key apart from any word it touches, so this scan finds it.
+    if (at !== null) prompts[at] = hideKeys(prompts[at]).text;
     if (at === null && !entry) return false;
     event.preventDefault();
     current.current = at === null ? null : { prompts, at };

@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { findKeys, hideKeys, type KeyHit } from "../../../shared/lib/pastedKeys";
-import { rememberSentKeys } from "../model/sentKeys";
 
 export type KeyChoice = "hide" | "send";
 
@@ -42,6 +41,40 @@ function inlinePaste(input: HTMLTextAreaElement, original: string, hits: KeyHit[
   const duplicate = input.value.includes(masked) ||
     original.slice(0, from).includes(masked) || original.slice(to).includes(masked);
   return { original: range, hits: relative, masked, start: from, duplicate };
+}
+
+// A key that touches a word ("Bearersk-...", "sk-...Please") is known only
+// by the place it was pasted. Once the text leaves the box (sent, then
+// brought back by Up arrow or Edit, in another window or after a restart)
+// nothing knows that place, and a scan either misses the key or takes the
+// word with it. So a key that is put back or sent in plain text is set
+// apart by a space, and every later scan finds exactly it.
+function setApart(text: string, hits: KeyHit[]): { text: string; hits: KeyHit[] } {
+  let out = text;
+  const moved = hits.map((hit) => ({ ...hit }));
+  for (const hit of moved) {
+    const found = (value: string, by: number) => findKeys(value).some(
+      (key) => key.start === hit.start + by && key.end === hit.end + by,
+    );
+    if (found(out, 0)) continue;
+    const gap = (at: number[]) => at.reduceRight((value, i) => `${value.slice(0, i)} ${value.slice(i)}`, out);
+    const choice = [[hit.end], [hit.start], [hit.start, hit.end]].find(
+      (at) => found(gap(at), at[0] === hit.start ? 1 : 0),
+    );
+    if (!choice) continue;
+    out = gap(choice);
+    for (const at of [...choice].reverse()) {
+      for (const other of moved) {
+        if (other.start >= at) {
+          other.start += 1;
+          other.end += 1;
+        } else if (other.end > at) {
+          other.end += 1;
+        }
+      }
+    }
+  }
+  return { text: out, hits: moved };
 }
 
 type Options = {
@@ -238,11 +271,13 @@ export function useKeyGuard(
       if (start < 0 || start !== input.value.lastIndexOf(masked)) return;
       end = start + masked.length;
     }
-    const next = input.value.slice(0, start) + original + input.value.slice(end);
+    const joined = input.value.slice(0, start) + original + input.value.slice(end);
+    const apart = setApart(joined, last.file
+      ? pasteHits(joined, start, original, last.hits)
+      : last.hits.map((hit) => ({ ...hit, start: start + hit.start, end: start + hit.end })));
+    const { text: next, hits } = apart;
+    const restoredText = next.slice(start, next.length - (input.value.length - end));
     align(next);
-    const hits = last.file
-      ? pasteHits(next, start, original, last.hits)
-      : last.hits.map((hit) => ({ ...hit, start: start + hit.start, end: start + hit.end }));
     for (const hit of hits) {
       restored.current.push({
         ...hit,
@@ -250,7 +285,7 @@ export function useKeyGuard(
       });
     }
     restored.current.sort((a, b) => a.start - b.start);
-    replace(input, original, start, end);
+    replace(input, restoredText, start, end);
     input.focus();
   }
 
@@ -261,13 +296,8 @@ export function useKeyGuard(
       return null;
     }
     align(text);
+    const hits = findKeys(text, restored.current);
     const allowed = new Map(restored.current.map(({ start, end }) => [start, end]));
-    // A key put back by Undo keeps its known end. A rescan would take the
-    // word typed against it as part of the key.
-    const hits = findKeys(text, restored.current).map((hit) => {
-      const end = allowed.get(hit.start);
-      return end !== undefined && end < hit.end ? { ...hit, end } : hit;
-    });
     if (!choice && hits.some(({ start, end }) => allowed.get(start) !== end)) {
       paste.current = null;
       question.current = text;
@@ -276,11 +306,11 @@ export function useKeyGuard(
     }
     clear();
     if (!hits.length) return { text, masked: text };
-    const masked = hideKeys(text, hits).text;
+    const sent = choice === "hide" ? { text, hits } : setApart(text, hits);
+    const masked = hideKeys(sent.text, sent.hits).text;
     // Even a rejected send must leave a safe draft and no reusable approval.
     if (field.current) replace(field.current, masked);
-    if (choice !== "hide") rememberSentKeys(text, masked);
-    return { text: choice === "hide" ? masked : text, masked };
+    return { text: choice === "hide" ? masked : sent.text, masked };
   }
 
   return { notice, draftChanged, insert, prepareFile, insertFile, keepFiles, undo, dismiss, forget: clear, check, maskRestored };
