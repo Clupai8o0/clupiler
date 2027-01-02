@@ -58,6 +58,7 @@ fn pod(
         paid: 0.0,
         rate_from: None,
         late: false,
+        confirmed: false,
     }
 }
 

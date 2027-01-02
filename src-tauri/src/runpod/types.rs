@@ -249,6 +249,9 @@ pub struct PodRecord {
     /// Turned up after it was given up on: only counted and removed, never used.
     #[serde(default)]
     pub late: bool,
+    /// Runpod said it is gone. `ended_at` alone can also be a guess.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

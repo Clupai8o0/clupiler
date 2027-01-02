@@ -2252,6 +2252,7 @@ fn a_pod_runpod_was_never_asked_for_costs_the_budget_nothing() {
             paid: 0.0,
             rate_from: None,
             late: false,
+            confirmed: false,
         });
         Ok(())
     };
@@ -3073,6 +3074,54 @@ fn a_late_pod_gives_its_limit_back_once_it_is_gone_even_if_lists_or_answers_miss
     for listed in [true, false] {
         late_pod(listed);
     }
+}
+
+#[test]
+fn a_late_pod_with_the_name_of_one_that_is_gone_keeps_its_limit_until_it_is_gone_too() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    queue_up(&mut stage);
+    let name = stage.run().queued_name.unwrap();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    deliver(&stage);
+    {
+        let mut play = stage.fake.play();
+        play.pods.last_mut().unwrap().view.name = name;
+        play.delete_fails = true;
+    }
+    stage.fake.pass(61);
+    stage.tick();
+    // The first drops out of the list, and a second one is removed without trouble.
+    {
+        let mut play = stage.fake.play();
+        play.delete_fails = false;
+        play.queue.clear();
+        let mut second = play.pods.last().unwrap().clone();
+        second.view.id = "later".into();
+        play.slow_list = true;
+        play.pods.last_mut().unwrap().made = i64::MAX / 2;
+        play.pods.push(second);
+    }
+    let used = |stage: &Stage| stage.engine.shared.get().together().used_usd;
+    stage.fake.pass(61);
+    stage.tick();
+    let end = |stage: &Stage| {
+        let pods = &stage.engine.shared.get().past[0].pods;
+        let second = pods.iter().find(|p| p.id.as_deref() == Some("later"));
+        second.unwrap().ended_at
+    };
+    let ended = end(&stage);
+    assert_eq!(stage.fake.play().deleted, ["later", "late"]);
+    assert_eq!(used(&stage), 20.0);
+    for _ in 0..3 {
+        assert_eq!(used(&stage), 20.0);
+        stage.fake.pass(61);
+        stage.tick();
+    }
+    assert_eq!(used(&stage), 0.0);
+    assert_eq!(end(&stage), ended);
 }
 
 fn late_pod(listed: bool) {

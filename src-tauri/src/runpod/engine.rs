@@ -841,6 +841,7 @@ impl<W: World> Engine<W> {
                     paid: 0.0,
                     rate_from: None,
                     late: false,
+                    confirmed: false,
                 };
                 // Saved before asking: this is how a crash finds the pod again.
                 self.before_paying(&run.id, |store| {
@@ -1045,6 +1046,7 @@ impl<W: World> Engine<W> {
             let mut pods = run.pods.iter_mut();
             if let Some(record) = pods.find(|p| p.name == name && p.ended_at.is_none()) {
                 record.ended_at = Some(now);
+                record.confirmed = true;
             }
         })
     }
@@ -1496,6 +1498,7 @@ impl<W: World> Engine<W> {
             paid: 0.0,
             rate_from: None,
             late: false,
+            confirmed: false,
         }
     }
 
@@ -1569,9 +1572,13 @@ impl<W: World> Engine<W> {
         let Some(run) = store.past.iter().find(|r| r.id == run_id && held) else {
             return Ok(false);
         };
-        let late = run.pods.iter().filter(|p| p.late && p.name == name);
-        let ids: Vec<_> = late.filter_map(|p| p.id.as_ref()).collect();
-        if ids.is_empty() || ids.iter().any(|id| on.iter().any(|p| p.id == **id)) {
+        let late = |p: &PodRecord| p.late && p.name == name;
+        if !run.pods.iter().any(late) {
+            return Ok(false);
+        }
+        let open = run.pods.iter().filter(|p| late(p) && !p.confirmed);
+        let ids: Vec<_> = open.filter_map(|p| p.id.as_ref()).collect();
+        if ids.iter().any(|id| on.iter().any(|p| p.id == **id)) {
             return Ok(false);
         }
         for id in ids {
@@ -1593,10 +1600,11 @@ impl<W: World> Engine<W> {
             .hold(|store| {
                 // Nobody saw when it went, so count the longest it can have run.
                 if let Some(run) = store.past.iter_mut().find(|r| r.id == run_id) {
-                    for pod in run.pods.iter_mut().filter(|p| p.late && p.name == name) {
+                    for pod in run.pods.iter_mut().filter(|p| late(p) && !p.confirmed) {
                         let seen = pod.ended_at.unwrap_or(now);
-                        let last = pod.stop_at.map_or(now, |at| at.min(now));
+                        let last = pod.stop_at.map_or(now, |at| now.min(at + SETTLE));
                         pod.ended_at = Some(last.max(seen));
+                        pod.confirmed = true;
                     }
                     run.spent_usd = rules::spent(&run.pods, now);
                 }
@@ -1642,6 +1650,17 @@ impl<W: World> Engine<W> {
                 if let Some(record) = run.pods.iter_mut().find(|p| p.id.as_ref() == id) {
                     if ended.is_some() || over {
                         record.ended_at = Some(ended.unwrap_or(now));
+                    }
+                    record.confirmed = ended.is_some();
+                }
+                // Another with the same name may still be on.
+                if run
+                    .pods
+                    .iter()
+                    .any(|p| p.late && p.name == name && !p.confirmed)
+                {
+                    for loose in store.loose.iter_mut().filter(|l| l.name == name) {
+                        loose.nothing = false;
                     }
                 }
                 run.spent_usd = rules::spent(&run.pods, now);
