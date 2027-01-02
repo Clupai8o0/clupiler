@@ -1824,7 +1824,8 @@ export class HostEngine {
                 },
                 attachments: prepareAttachments(attachments),
               });
-              active.delivered = true;
+              // Claude can report a failed turn and still end the send quietly.
+              active.delivered ||= !error;
             }
           }
         } catch (reason) {
@@ -2141,7 +2142,8 @@ export class HostEngine {
       }
     }
     // Before the providers stop: their jobs go with them, and one may be slow to end.
-    for (const id of new Set([...this.work.ids, ...this.reports.keys()])) {
+    const activeWork = new Set([...this.work.ids, ...this.reports.keys()]);
+    for (const id of activeWork) {
       if (!this.running.has(id)) this.markBackgroundStopped(id);
     }
     this.control.stopping = true;
@@ -2163,7 +2165,8 @@ export class HostEngine {
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
-    const activeWork = new Set([...this.work.ids, ...this.reports.keys()]);
+    // A running turn can have started jobs since.
+    for (const id of [...this.work.ids, ...this.reports.keys()]) activeWork.add(id);
     await this.work.close();
     for (const id of activeWork) {
       this.clearReports(id);

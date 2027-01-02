@@ -418,6 +418,11 @@ describe("sessions.watch", () => {
         t.s.provider.send = async () => { throw new Error("Could not start"); };
         t.s.engine.command({ type: "send", commandId: "lost", sessionId: t.id, text: "Now build" });
         await vi.waitFor(() => expect(t.s.store.session(t.id).status).toBe("idle"));
+        // Claude reports a failed turn, and then ends the send without an error.
+        t.s.provider.send = async (input) => { input.onTurnResult?.({ status: "failed", error: "No write" }); };
+        t.s.engine.command({ type: "send", commandId: "lost-2", sessionId: t.id, text: "Now build" });
+        await vi.waitFor(() => expect(t.prompts()).toHaveLength(3));
+        await vi.waitFor(() => expect(t.s.store.session(t.id).status).toBe("idle"));
         t.s.provider.send = send;
         await t.restart();
         expect(t.s.store.session(t.id).continueOnStart).toEqual({ intent: "plan", wake: { held: false } });
@@ -489,6 +494,7 @@ describe("sessions.watch", () => {
         t.watcher().turnStarted("follow-up", 9);
         await closing;
         expect(t.s.store.session(t.id).continueOnStart).toEqual({ wake: { held: false } });
+        expect(t.s.engine.sync(t.id)).not.toHaveProperty("value.session.running");
         const broken = await idle();
         const save = broken.s.store.save.bind(broken.s.store);
         vi.spyOn(broken.s.store, "save").mockImplementation((value, event) => {
