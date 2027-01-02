@@ -27,6 +27,7 @@ import { requestRunpodChat } from "../features/runpod/model/setupChat";
 import { RUNPOD_NOTE } from "../features/runpod/model/runpodGuide";
 import type { RunpodRun } from "../features/runpod/model/runpodApi";
 import { createMono, monoLook, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
+import { getHarness } from "../integrations/harness/core/registry";
 import { clearComposerDraft, getComposerDraft, setComposerAttachments, setComposerDraft, setComposerStash } from "../features/sessions/model/draftCache";
 import { forceAllFeaturesOn } from "../features/switches/model/featureSwitches";
 import { loadInsetLayout, saveInsetLayout } from "../features/settings/model/appearance";
