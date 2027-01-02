@@ -94,13 +94,14 @@ function useFacts(model: string, revision: string) {
 
 type Props = {
   setup: RunpodSetup;
+  chat?: string | null;
   gpuIndex?: number;
   /** Off on a cost card: its next card saves, and the old one must not stay startable after a save. */
   canSave?: boolean;
   close: () => void;
 };
 
-export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props) {
+export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: Props) {
   const first = setup.gpus[gpuIndex] as RunpodSetup["gpus"][number] | undefined;
   // Gives each GPU its own split flags, so the common ones below fit every GPU.
   const [start] = useState(() => first ? withGpu(setup, first) : setup);
@@ -207,7 +208,7 @@ export function SetupForm({ setup, gpuIndex = 0, canSave = true, close }: Props)
   return (
     <form ref={form} className="runpod-form" data-runpod-form="" onSubmit={(event) => {
       event.preventDefault();
-      void perform(() => runpodQuote(build(), 0));
+      void perform(() => runpodQuote(build(), 0, chat));
     }}>
       <label>Model on Hugging Face
         <input name="model" required spellCheck={false} autoComplete="off" placeholder="owner/name"

@@ -1,6 +1,7 @@
 import { GripVertical, X } from "../../../shared/ui/icons";
 import { ChecklistPane } from "../../checklist/ui/ChecklistPane";
 import { ReadyCard } from "../../projectHome/ui/ReadyCard";
+import { RunpodStripSlot } from "../../runpod/ui/RunpodStripSlot";
 import { openProjectHome } from "../../projectHome/model/homeOpen";
 import { useSessionSnapshot } from "../model/sessionStateStore";
 import {
@@ -854,6 +855,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       }
     />
   );
+  const runpodStrip = visible && !remoteSession ? <RunpodStripSlot chat={session.id} /> : null;
   const progressBar = progressVisible(session.progress, session.blocks) ? (
     <ProgressBar
       progress={session.progress}
@@ -1051,6 +1053,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
         />
       ) : null}
       {jobsStrip}
+      {runpodStrip}
       {progressBar}
       {freshHandoffStrips(session, freshHandoff)}
     </Composer>
@@ -1487,6 +1490,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {jobsStrip}
+                  {runpodStrip}
                   {progressBar}
                   {!session.inboxAsk && !remoteSession ? (
                     <ReadyCard

@@ -51,6 +51,8 @@ describe("Clupiler CLI tool calls", () => {
       ["runpod.status", "Check Runpod status"],
       ["runpod.gpus", "Check GPU prices"],
       ["runpod.propose", "Propose a GPU setup"],
+      ["runpod.stop", "Turn off a Runpod GPU"],
+      ["runpod.bill", "Check the Runpod bill"],
     ]) {
       expect(
         monoCodeToolCall(shell(`monocode app ${action} --json '{}'`))?.label,

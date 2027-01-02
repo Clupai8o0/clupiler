@@ -21,6 +21,7 @@ const setupInput = {
 
 const quote: RunpodQuote = {
   id: "quote-1",
+  chat: "chat-1",
   madeAt: 100,
   expiresAt: 700,
   setup: {
@@ -66,6 +67,10 @@ const snapshot: RunpodSnapshot = {
   quote: null,
   run: {
     id: "run-1",
+    chat: quote.chat,
+    steps: [],
+    loaded: null,
+    warming: false,
     quote,
     phase: "ready",
     since: 100,
@@ -121,6 +126,9 @@ function deps(overrides: Partial<RunpodAgentDeps> = {}): RunpodAgentDeps {
     state: vi.fn(async () => snapshot),
     gpus: vi.fn(async () => [offer]),
     quote: vi.fn(async () => quote),
+    balance: vi.fn(async () => 40),
+    stop: vi.fn(async () => {}),
+    bill: vi.fn(async (runId: string) => ({ runId, estimateUsd: 1, billedUsd: 1.1, note: "" })),
     ...overrides,
   };
 }
@@ -137,6 +145,8 @@ describe("runpod agent actions", () => {
     expect(RUNPOD_GUIDE).toContain("several days");
     expect(RUNPOD_GUIDE).toContain("AMD");
     expect(RUNPOD_GUIDE).toContain("GPU, hours, limit and storage");
+    expect(RUNPOD_GUIDE).toContain("runpod.stop");
+    expect(RUNPOD_GUIDE).toContain("runpod.bill");
   });
 
   it("does not expose a model lookup action", async () => {
@@ -151,6 +161,14 @@ describe("runpod agent actions", () => {
       deps({ state: vi.fn(async () => secret) }),
     );
     expect(result).toEqual({
+      run: "run-1",
+      runModelName: "model",
+      balanceUsd: 40,
+      coversHours: 20,
+      progress: { headline: "Ready", percent: null, minutesLeft: null },
+      setups: [],
+      storedModels: [],
+      unknownPods: [],
       phase: "ready",
       note: "Ready to use",
       spent: 1.25,
@@ -191,6 +209,7 @@ describe("runpod agent actions", () => {
         }),
       ),
     ).toMatchObject({
+      run: null, runModelName: null, progress: null, coversHours: null,
       phase: null,
       note: "No key saved",
       spent: 0,
@@ -199,6 +218,67 @@ describe("runpod agent actions", () => {
       model: "owner/model",
       live: null,
     });
+  });
+
+  it("counts live pods, reports measurements and only lists models on this account", async () => {
+    const volume = { id: "v", name: "v", sizeGb: 80, dataCenter: "us", monthUsd: 9, elsewhere: false };
+    const state = {
+      ...snapshot,
+      run: { ...snapshot.run!, phase: "loading" as const, progress: null, loaded: 0.6,
+        quote: { ...quote, modelBytes: 60e9 } },
+      setups: [quote.setup],
+      volumes: [
+        { ...volume, models: ["org/one@abc", "org/one@def"] },
+        { ...volume, elsewhere: true, models: ["org/another@abc"] },
+      ],
+      unknown: [
+        { id: "u1", name: "one", status: "RUNNING", costHour: 3 },
+        { id: "u2", name: "two", status: "EXITED", costHour: 7 },
+      ],
+    };
+    const d = deps({ state: async () => state });
+    expect(await handleRunpodAction("runpod.status", {}, d)).toMatchObject({
+      balanceUsd: 40, coversHours: 8,
+      progress: { headline: "Loading the model 60%", percent: 60, minutesLeft: { min: 1, max: 2 } },
+      storedModels: ["org/one"],
+      setups: [{ name: "DeepSeek", id: "", model: "owner/model", temporary: false, limitUsd: 5 }],
+      unknownPods: [{ name: "one", status: "RUNNING", costHour: 3 }, { name: "two", status: "EXITED", costHour: 7 }],
+    });
+    expect(JSON.stringify(await handleRunpodAction("runpod.status", {}, d))).not.toContain("u1");
+    const proposed = await handleRunpodAction("runpod.propose", { setup: setupInput }, d);
+    expect(proposed).toMatchObject({ coversHours: 40 / 9.1 });
+  });
+
+  it.each([50, null])("uses a saved balance of %s when a fresh read fails", async (balanceUsd) => {
+    const d = deps({
+      balance: vi.fn().mockRejectedValue("Offline"),
+      state: async () => ({ ...snapshot, balanceUsd }),
+    });
+    expect(await handleRunpodAction("runpod.status", {}, d)).toMatchObject({
+      balanceUsd, coversHours: balanceUsd === null ? null : 25,
+    });
+    expect(await handleRunpodAction("runpod.propose", { setup: setupInput }, d)).toMatchObject({ balanceUsd });
+    expect(d.balance).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops only the current run and can read an older bill", async () => {
+    const d = deps();
+    for (const action of ["runpod.stop", "runpod.bill"]) {
+      await expect(handleRunpodAction(action, {}, d)).rejects.toThrow(/run/);
+      await expect(handleRunpodAction(action, { run: "", other: 1 }, d)).rejects.toThrow(/Unknown/);
+    }
+    await expect(handleRunpodAction("runpod.stop", { run: "old" }, d)).rejects.toThrow("That GPU is not on");
+    expect(d.stop).not.toHaveBeenCalled();
+    expect(await handleRunpodAction("runpod.stop", { run: "run-1" }, d)).toEqual({ stopping: true });
+    expect(d.stop).toHaveBeenCalledExactlyOnceWith("run-1");
+    expect(await handleRunpodAction("runpod.bill", { run: "old" }, d))
+      .toEqual({ runId: "old", estimateUsd: 1, billedUsd: 1.1, note: "" });
+    expect(d.bill).toHaveBeenCalledExactlyOnceWith("old");
+    for (const phase of ["stopped", "failed", null] as const) {
+      const off = deps({ state: async () => ({ ...snapshot, run: phase && { ...snapshot.run!, phase } }) });
+      await expect(handleRunpodAction("runpod.stop", { run: "run-1" }, off)).rejects.toThrow("That GPU is not on");
+      expect(off.stop).not.toHaveBeenCalled();
+    }
   });
 
   it("asks for live GPU offers with an optional count", async () => {
@@ -222,6 +302,7 @@ describe("runpod agent actions", () => {
       "runpod.propose",
       { setup: setupInput, gpuIndex: 0 },
       d,
+      "chat-1",
     );
     expect(d.quote).toHaveBeenCalledWith(
       {
@@ -231,9 +312,12 @@ describe("runpod agent actions", () => {
         args: [],
       },
       0,
+      "chat-1",
     );
     expect(result).toEqual({
       card: quote,
+      balanceUsd: 40,
+      coversHours: 40 / 6.1,
       next: "The cost card is on the Runpod page. Only the user can click Start.",
     });
   });
@@ -242,13 +326,13 @@ describe("runpod agent actions", () => {
     const d = deps();
     const { volumeGb: _size, ...rest } = setupInput;
     await handleRunpodAction("runpod.propose", { setup: { ...rest, temporary } }, d);
-    expect(d.quote).toHaveBeenCalledWith({ ...quote.setup, volumeGb: 0, temporary }, 0);
+    expect(d.quote).toHaveBeenCalledWith({ ...quote.setup, volumeGb: 0, temporary }, 0, undefined);
   });
 
   it("accepts an explicit zero for automatic sizing", async () => {
     const d = deps();
     await handleRunpodAction("runpod.propose", { setup: { ...setupInput, volumeGb: 0 } }, d);
-    expect(d.quote).toHaveBeenCalledWith({ ...quote.setup, volumeGb: 0 }, 0);
+    expect(d.quote).toHaveBeenCalledWith({ ...quote.setup, volumeGb: 0 }, 0, undefined);
   });
 
   it("refuses non-boolean storage choices and invalid sizes before asking for a quote", async () => {
@@ -287,6 +371,7 @@ describe("runpod agent actions", () => {
         revision: "",
       },
       0,
+      undefined,
     );
   });
 
@@ -354,7 +439,11 @@ describe("runpod agent actions", () => {
       "runpodStart",
       "runpodQueue",
       "runpodRetryGpu",
-      "runpodStop",
+      "runpodSaveSetup",
+      "runpodRemoveSetup",
+      "runpodDropQuote",
+      "runpodWatch",
+      "runpodRefresh",
       "runpodExtend",
       "runpodDeleteVolume",
       "runpodSaveKey",

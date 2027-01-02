@@ -1,7 +1,9 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "../../../app/shell/UsageProviderChip";
-import { runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
-import { isOn, money, offText, stageText, timeLeft, useRunpodClock } from "../model/runpodView";
+import { aboutLeft, runProgress } from "../model/runpodProgress";
+import { openRunpodProgress } from "../model/runpodProgressView";
+import { runpodView, subscribeRunpod } from "../model/runpodStore";
+import { isOn, money, offText, timeLeft, useRunpodClock } from "../model/runpodView";
 import "./runpod.css";
 
 export function RunpodChip({ variant = "footer", onOpen }: {
@@ -10,10 +12,6 @@ export function RunpodChip({ variant = "footer", onOpen }: {
 }) {
   const { snapshot } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
   const { now, spent } = useRunpodClock(snapshot, true, 15_000);
-  useEffect(() => {
-    const timer = setTimeout(startRunpod, 2000);
-    return () => clearTimeout(timer);
-  }, []);
 
   const run = snapshot?.run ?? null;
   let label = "Runpod cost ready";
@@ -21,14 +19,19 @@ export function RunpodChip({ variant = "footer", onOpen }: {
   let title = "Review the cost on the Runpod page before starting.";
   if (isOn(run)) {
     const { phase } = run;
-    const stage = stageText(phase, run.progress);
+    const { headline, stages, percent, left } = runProgress(run, now);
     label = phase === "noStock" ? "GPU sold out" : `GPU ${money(spent)}`;
     if (phase === "ready") {
       detail = `${timeLeft(run, now)} left`;
     } else if (phase !== "noStock") {
-      detail = phase === "stopping" ? "turning off" : phase === "queued" ? "queued" : "loading";
+      const stage = stages.find((stage) => stage.state === "current");
+      const name = phase === "storage" ? "making storage" : phase === "queued" ? "queued"
+        : phase === "stopping" ? "turning off" : run.warming ? "warming up"
+        : stage?.id === "waitingGpu" ? "waiting for a GPU" : stage?.id;
+      label = percent === null ? "GPU" : `GPU ${percent}%`;
+      detail = [name, aboutLeft(left)].filter(Boolean).join(", ");
     }
-    title = `Runpod · ${stage} · Spent ${money(spent)} of ${money(run.limitUsd)}`;
+    title = `Runpod · ${headline} · Spent ${money(spent)} of ${money(run.limitUsd)}`;
     if (phase === "ready") {
       title += ` · ${offText(run, now)}`;
     }
@@ -38,7 +41,8 @@ export function RunpodChip({ variant = "footer", onOpen }: {
 
   return (
     <button type="button" className={`${USAGE_CHIP_CLASSES[variant]} runpod-chip`}
-      data-runpod-chip="" title={title} onClick={onOpen}>
+      data-runpod-chip="" title={title} aria-haspopup={isOn(run) ? "dialog" : undefined}
+      onClick={isOn(run) ? () => openRunpodProgress(run.id) : onOpen}>
       <span>{label}</span>
       {detail && <span> · {detail}</span>}
     </button>

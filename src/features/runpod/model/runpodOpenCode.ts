@@ -1,10 +1,5 @@
 import type { OwnEndpoint } from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
-import { OpenCodeProviders } from "../../../integrations/harness/providers/opencode/opencodeProviders";
-import { modelsFor } from "../../sessions/model/models";
-import {
-  dropModels,
-  showNewModels,
-} from "../../providers/model/modelProviders";
+import type { OpenCodeProviders } from "../../../integrations/harness/providers/opencode/opencodeProviders";
 import { runpodEndpoint } from "./runpodApi";
 
 /** Not plain "runpod": that could be a server the user added themselves. */
@@ -37,15 +32,20 @@ const ADDED_KEY = "monocode.runpod.opencode";
 
 export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
   endpoint: runpodEndpoint,
-  open: () => OpenCodeProviders.open(),
+  open: async () => {
+    const { OpenCodeProviders } = await import("../../../integrations/harness/providers/opencode/opencodeProviders");
+    return OpenCodeProviders.open();
+  },
   showNewModels: async (model) => {
+    const { showNewModels } = await import("../../providers/model/modelProviders");
+    const { modelsFor } = await import("../../sessions/model/models");
     await showNewModels();
     // A failed look leaves the old list without a word, while the GPU is being paid for.
     if (!modelsFor("opencode").some(({ nativeId }) => nativeId === `${ENDPOINT_ID}/${model}`)) {
       throw new Error("OpenCode doesn't list the model yet. Clupiler tries again in a minute.");
     }
   },
-  dropModels,
+  dropModels: async (id) => (await import("../../providers/model/modelProviders")).dropModels(id),
   added: {
     get: () => localStorage.getItem(ADDED_KEY),
     set: (runId) =>

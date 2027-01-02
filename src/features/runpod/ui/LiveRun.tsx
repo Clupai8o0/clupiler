@@ -5,6 +5,7 @@ import {
 import {
   gpuLabel, isOn, minutes, money, offText, percent, stageText, steps, stopText, useRunpodAction, validLimit,
 } from "../model/runpodView";
+import { RunProgress } from "./RunProgress";
 
 function Bar({ fraction }: { fraction: number }) {
   return (
@@ -108,7 +109,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
       await runpodStop(id);
       setStopSent(true);
       if (index !== undefined) {
-        await runpodQuote(quote.setup, index);
+        await runpodQuote(quote.setup, index, quote.chat);
       }
     });
   }
@@ -128,7 +129,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
               </details>
             )}
             <button data-runpod-quote="" disabled={pending}
-              onClick={() => perform(() => runpodQuote(quote.setup, quote.gpuIndex))}>
+              onClick={() => perform(() => runpodQuote(quote.setup, quote.gpuIndex, quote.chat))}>
               See cost again
             </button>
           </>
@@ -140,21 +141,24 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
 
   const phase = stop.pending || stopSent ? "stopping" : run.phase;
   const stopping = phase === "stopping";
-  const onPodDownload = phase === "loading" && run.progress !== null;
-  const temporary = quote.setup.temporary ? { downloading: onPodDownload } : undefined;
   return (
     <section className="runpod-card" data-runpod-phase={phase}>
       <header className="space-y-2">
-        <h2 className="runpod-title" aria-live="polite">{stageText(phase, run.progress)}</h2>
-        <ol className="runpod-steps">
-          {steps(phase, quote.needsDownload, temporary).map((step) => (
-            <li key={step.id} aria-current={step.current ? "step" : undefined}
-              className={step.done ? "runpod-done" : undefined}>
-              {step.label}
-            </li>
-          ))}
-        </ol>
-        {(phase === "downloading" || onPodDownload) && <Bar fraction={run.progress ?? 0} />}
+        {phase === "ready" ? (
+          <>
+            <h2 className="runpod-title" aria-live="polite">Ready</h2>
+            <ol className="runpod-steps">
+              {steps(phase, quote.needsDownload, quote.setup.temporary ? { downloading: false } : undefined).map((step) => (
+                <li key={step.id} aria-current={step.current ? "step" : undefined}
+                  className={step.done ? "runpod-done" : undefined}>
+                  {step.label}
+                </li>
+              ))}
+            </ol>
+          </>
+        ) : (
+          <RunProgress run={phase === run.phase ? run : { ...run, phase }} now={now} />
+        )}
         {run.note && <p className="runpod-muted">{run.note}</p>}
       </header>
 

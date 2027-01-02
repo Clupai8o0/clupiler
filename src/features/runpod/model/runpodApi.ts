@@ -47,6 +47,7 @@ export type RunpodModelFacts = {
 
 export type RunpodQuote = {
   id: string;
+  chat: string | null;
   madeAt: number;
   expiresAt: number;
   setup: RunpodSetup;
@@ -84,6 +85,7 @@ export type RunpodPhase =
   | "failed";
 
 export type RunpodStopReason = "user" | "quiet" | "time" | "limit" | "runpod" | "failed";
+export type RunpodStep = Exclude<RunpodPhase, "noStock" | "stopped" | "failed">;
 
 export type RunpodPod = {
   name: string;
@@ -108,8 +110,12 @@ export type RunpodLive = {
 
 export type RunpodRun = {
   id: string;
+  chat: string | null;
   quote: RunpodQuote;
   phase: RunpodPhase;
+  steps: { step: RunpodStep; at: number }[];
+  loaded: number | null;
+  warming: boolean;
   since: number;
   startedAt: number;
   readyAt: number | null;
@@ -166,15 +172,17 @@ export type RunpodBill = { runId: string; estimateUsd: number; billedUsd: number
 
 export const RUNPOD_CHANGED = "runpod-changed";
 
-// Reads and proposals: agents may reach these through `monocode app runpod.*`.
+// Agents may read, propose and stop a run by id through `monocode app runpod.*`.
 export const runpodState = () => invoke<RunpodSnapshot>("runpod_state");
+export const runpodBalance = () => invoke<number>("runpod_balance");
 export const runpodGpus = (count: number) => invoke<RunpodGpuOffer[]>("runpod_gpus", { count });
 /** Size and newest version of a public Hugging Face model. An empty revision means the newest. */
 export const runpodModel = (model: string, revision: string) =>
   invoke<RunpodModelFacts>("runpod_model", { model, revision });
-export const runpodQuote = (setup: RunpodSetup, gpuIndex: number) =>
-  invoke<RunpodQuote>("runpod_quote", { setup, gpuIndex });
+export const runpodQuote = (setup: RunpodSetup, gpuIndex: number, chat?: string | null) =>
+  invoke<RunpodQuote>("runpod_quote", { setup, gpuIndex, chat });
 export const runpodBill = (runId: string) => invoke<RunpodBill>("runpod_bill", { runId });
+export const runpodStop = (runId: string) => invoke<void>("runpod_stop", { runId });
 
 // Only a click in the window may call these. `runpodAgent.test.ts` checks that no agent action does.
 export const runpodSaveKey = (key: string) => invoke<void>("runpod_save_key", { key });
@@ -182,7 +190,6 @@ export const runpodForgetKey = () => invoke<void>("runpod_forget_key");
 export const runpodStart = (quoteId: string) => invoke<void>("runpod_start", { quoteId });
 export const runpodQueue = (runId: string) => invoke<void>("runpod_queue", { runId });
 export const runpodRetryGpu = (runId: string) => invoke<void>("runpod_retry_gpu", { runId });
-export const runpodStop = (runId: string) => invoke<void>("runpod_stop", { runId });
 export const runpodExtend = (runId: string, addMinutes: number, limitUsd: number) =>
   invoke<void>("runpod_extend", { runId, addMinutes, limitUsd });
 export const runpodDropQuote = () => invoke<void>("runpod_drop_quote");

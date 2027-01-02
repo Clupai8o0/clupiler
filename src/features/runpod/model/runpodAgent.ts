@@ -1,11 +1,14 @@
 import { RUNPOD_GUIDE } from "./runpodGuide";
+import { isOn, runModelName, runProgress, runRate } from "./runpodProgress";
 import {
+  runpodBalance,
+  runpodBill,
   runpodGpus,
   runpodQuote,
   runpodState,
+  runpodStop,
   type RunpodGpuChoice,
   type RunpodGpuOffer,
-  type RunpodQuote,
   type RunpodSetup,
   type RunpodSnapshot,
 } from "./runpodApi";
@@ -13,13 +16,19 @@ import {
 export type RunpodAgentDeps = {
   state: () => Promise<RunpodSnapshot>;
   gpus: (count: number) => Promise<RunpodGpuOffer[]>;
-  quote: (setup: RunpodSetup, gpuIndex: number) => Promise<RunpodQuote>;
+  quote: typeof runpodQuote;
+  balance: typeof runpodBalance;
+  bill: typeof runpodBill;
+  stop: typeof runpodStop;
 };
 
 export const appRunpodDeps: RunpodAgentDeps = {
   state: runpodState,
   gpus: runpodGpus,
   quote: runpodQuote,
+  balance: runpodBalance,
+  bill: runpodBill,
+  stop: runpodStop,
 };
 
 const ACTION_FIELDS: Record<string, readonly string[]> = {
@@ -27,6 +36,8 @@ const ACTION_FIELDS: Record<string, readonly string[]> = {
   "runpod.status": [],
   "runpod.gpus": ["count"],
   "runpod.propose": ["setup", "gpuIndex"],
+  "runpod.stop": ["run"],
+  "runpod.bill": ["run"],
 };
 
 const PROPOSAL_FIELDS = [
@@ -136,10 +147,33 @@ function proposal(value: unknown): RunpodSetup {
   };
 }
 
-function status(snapshot: RunpodSnapshot) {
+async function balance(deps: RunpodAgentDeps, snapshot: RunpodSnapshot, extraHour = 0) {
+  const balanceUsd = await deps.balance().catch(() => snapshot.balanceUsd ?? null);
+  const ours = isOn(snapshot.run) ? runRate(snapshot.run) : 0;
+  const others = snapshot.unknown.reduce((sum, pod) =>
+    pod.status === "RUNNING" ? sum + pod.costHour : sum, 0);
+  const hour = ours + others + extraHour;
+  return { balanceUsd, coversHours: balanceUsd !== null && hour > 0 ? balanceUsd / hour : null };
+}
+
+async function status(deps: RunpodAgentDeps) {
+  const snapshot = await deps.state();
   const run = snapshot.run;
   const quote = run?.quote ?? snapshot.quote;
+  const progress = run && runProgress(run, snapshot.now);
+  const stored = snapshot.volumes.filter((volume) => !volume.elsewhere)
+    .flatMap((volume) => volume.models.map((key) => key.split("@")[0]));
   return {
+    run: run?.id ?? null,
+    runModelName: run ? runModelName(run) : null,
+    ...await balance(deps, snapshot),
+    progress: progress && {
+      headline: progress.headline, percent: progress.percent, minutesLeft: progress.left,
+    },
+    setups: snapshot.setups.map(({ id, name, model, temporary, limitUsd }) =>
+      ({ id, name, model, temporary: !!temporary, limitUsd })),
+    storedModels: [...new Set(stored)],
+    unknownPods: snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })),
     phase: run?.phase ?? null,
     note: run?.note ?? snapshot.problem ?? null,
     spent: run?.spentUsd ?? 0,
@@ -166,9 +200,10 @@ export async function handleRunpodAction(
   action: string,
   input: Record<string, unknown>,
   deps: RunpodAgentDeps,
+  chat?: string,
 ): Promise<unknown> {
   const allowed = ACTION_FIELDS[action];
-  if (!allowed) {
+  if (!Array.isArray(allowed)) {
     throw new Error(`Unknown runpod action: ${action}`);
   }
   const fields = asObject(input, action);
@@ -177,7 +212,19 @@ export async function handleRunpodAction(
     return { text: RUNPOD_GUIDE };
   }
   if (action === "runpod.status") {
-    return status(await deps.state());
+    return status(deps);
+  }
+  if (action === "runpod.bill" || action === "runpod.stop") {
+    const id = text(fields.run, "run");
+    if (action === "runpod.bill") {
+      return deps.bill(id);
+    }
+    const { run } = await deps.state();
+    if (!isOn(run) || run.id !== id) {
+      throw new Error("That GPU is not on");
+    }
+    await deps.stop(id);
+    return { stopping: true };
   }
   if (action === "runpod.gpus") {
     const count =
@@ -190,9 +237,10 @@ export async function handleRunpodAction(
   if (gpuIndex >= setup.gpus.length) {
     throw new Error("gpuIndex must point to one of setup.gpus.");
   }
-  const card = await deps.quote(setup, gpuIndex);
+  const card = await deps.quote(setup, gpuIndex, chat);
   return {
     card,
+    ...await balance(deps, await deps.state(), card.gpuHour + card.diskHour),
     next: "The cost card is on the Runpod page. Only the user can click Start.",
   };
 }

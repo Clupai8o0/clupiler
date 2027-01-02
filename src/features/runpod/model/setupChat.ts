@@ -39,7 +39,8 @@ export function setupPrompt(
     need
       ? "Only ask what I left open. Don't ask again about anything I already told you."
       : "Only ask what you can't work out: the job, the model, fast or cheap, how many hours, the most I want to spend, and when it should turn itself off.",
-    "Then run `monocode app runpod.propose`. It puts a cost card on the Runpod page. I click Start there myself.",
+    "Check the balance in status. Use `monocode app runpod.propose` for the cost card. I click Start on the Runpod page and see progress here.",
+    "Use runpod.bill to check the bill. Only use runpod.stop for a run this chat started or when I ask. Both take the run id from status.",
   ].join("\n");
 }
 

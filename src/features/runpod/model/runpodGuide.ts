@@ -1,14 +1,14 @@
 /** What `monocode app runpod.guide` returns. Agents read it before they ask the user anything. */
 export const RUNPOD_GUIDE = `# Renting a GPU on Runpod in Clupiler
 
-You help the user choose. The app rents, watches the cost and turns it off. You never see the Runpod key and you can't start, stop, extend or delete anything.
+You help the user choose. Only the user can start a run, extend it or delete storage. You never see the Runpod key.
 
 ## Steps
-1. \`runpod.status\`: see whether something is already on. Only one model runs at a time. If one is on, tell the user and stop.
+1. \`runpod.status\` shows the balance, how long it covers and what's on. If a model is on, tell the user and wait.
 2. \`runpod.gpus\`: live prices and stock. \`{"count":2}\` shows prices and stock for two GPUs in one pod. Price is per GPU per hour.
 3. If the user already said what they need, don't ask again. Ask only about missing details like the job, model, speed, hours, spending limit, storage and when to turn it off.
 4. \`runpod.propose\` with one setup. The reply is the cost card: GPU, price per hour, storage per month, time until ready, estimated total and limit.
-5. Tell the user in two or three short lines: what it costs, how long until it is ready, and any warning on the card. Then say: "Open Runpod and click Start if the price is right." Then stop. Don't poll.
+5. Give the cost, time until ready and any warning. Say "Open Runpod and click Start if the price is right." This chat shows progress after Start. Don't poll.
 
 The user can change the GPU, hours, limit and storage themselves on the cost card. If they ask you to change it, propose again. The new card replaces the old one.
 
@@ -42,6 +42,8 @@ For use on several days, suggest keeping the model. A cheap CPU machine download
 - Cheaper per hour is not always cheaper: a slow GPU runs longer.
 
 ## What happens after Start
+Use \`runpod.stop\` with \`{"run":"id"}\` only for a run this chat started or when the user asks. Use the run id from \`runpod.status\`. Only runs Clupiler made can be stopped. With the same id, \`runpod.bill\` compares the bill with the estimate.
+
 The app rents the GPU, loads the model and adds it to the model menu under OpenCode. Chats with it work on this Mac's files with the usual permission prompts. Only the conversation goes to Runpod.
 
 It turns itself off when it is not used, when the time is up or at the spending limit, whichever comes first. Runpod enforces the turn-off time itself, so it also works when this Mac is asleep or offline.

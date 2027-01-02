@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { runpodForgetKey, runpodSaveKey, runpodWatch, type RunpodSnapshot } from "../model/runpodApi";
+import { runpodForgetKey, runpodSaveKey, type RunpodSnapshot } from "../model/runpodApi";
 import { refreshRunpod, runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
-import { isOn, setupSaved, useRunpodAction, useRunpodClock } from "../model/runpodView";
+import { isOn, setupSaved, useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
 import { CostCard } from "./CostCard";
 import { LiveRun } from "./LiveRun";
 import { RunpodSetups, SetupChat } from "./RunpodSetups";
@@ -13,16 +13,6 @@ type Props = {
   projectCwd: string;
   clientProject: boolean;
 };
-
-async function watch(active: boolean) {
-  try {
-    await runpodWatch(active);
-  } catch {
-    if (active) {
-      await refreshRunpod();
-    }
-  }
-}
 
 function KeyForm({ close }: { close?: () => void }) {
   const [key, setKey] = useState("");
@@ -119,19 +109,16 @@ function Account({ snapshot, active, projectCwd, menuProblem }: {
 export function RunpodView({ active, projectCwd, clientProject }: Props) {
   const { snapshot, error, menuProblem } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
 
+  useEffect(startRunpod, []);
+  useRunpodWatch(active);
   useEffect(() => {
-    startRunpod();
-    return () => { void watch(false); };
-  }, []);
-  useEffect(() => {
-    void watch(active);
     if (active && runpodView().snapshot) {
       void refreshRunpod();
     }
   }, [active]);
 
   return (
-    <div className="runpod-view" data-runpod-view="" role="region" aria-label="Runpod">
+    <div className="runpod-view runpod-surface" data-runpod-view="" role="region" aria-label="Runpod">
       <div className="runpod-column">
         {clientProject && (
           <p className="runpod-muted">Client and private projects can't use rented models. Chats there won't see it.</p>

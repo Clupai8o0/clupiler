@@ -381,6 +381,8 @@ const FIELDS = new Map<string, readonly string[]>([
   ["runpod.status", []],
   ["runpod.gpus", ["count"]],
   ["runpod.propose", ["setup", "gpuIndex"]],
+  ["runpod.stop", ["run"]],
+  ["runpod.bill", ["run"]],
   [
     "monos.configure",
     ["id", "name", "job", "asks", "instructions", "expectedSoulHash", "habit"],
@@ -1675,7 +1677,7 @@ export async function handleAgentApp(
     if (host.clientOnlyReason || await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
       throw new Error("Runpod is unavailable in a client project.");
     const { handleRunpodAction, appRunpodDeps } = await import("../../runpod/model/runpodAgent");
-    return handleRunpodAction(action, input, appRunpodDeps);
+    return handleRunpodAction(action, input, appRunpodDeps, source.id.startsWith("mcp-") ? undefined : source.id);
   }
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {

@@ -1191,6 +1191,11 @@ const LearnView = lazySurface(
   },
   { suspense: false },
 );
+const RunpodProgressHost = lazy(async () => {
+  const module = await import("../features/runpod/ui/RunpodProgressHost");
+  return { default: module.RunpodProgressHost };
+});
+
 const RunpodView = lazySurface(
   async () => {
     const module = await import("../features/runpod/ui/RunpodView");
@@ -13170,6 +13175,7 @@ options?.monoBubble;
           payload.action === "learn.pack.read" ||
           payload.action === "runpod.status" ||
           payload.action === "runpod.gpus" ||
+          payload.action === "runpod.bill" ||
           payload.action === "bugs.list";
         const previous = appReceipts.current.get(key);
         if (previous) {
@@ -17263,6 +17269,13 @@ options?.monoBubble;
               }}
             />
           )}
+          <Suspense fallback={null}>
+            <RunpodProgressHost
+              footerHidden={usageFooter === null}
+              runpodViewOpen={runpodViewOpen}
+              onOpenRunpod={onOpenRunpod}
+            />
+          </Suspense>
           <HarnessUpdateNotice onHeightChange={setHarnessUpdateHeight} />
           <AccountHealthNotice
             bottomOffset={42 + (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)}

@@ -161,6 +161,8 @@ describe("agent app commands", () => {
     "runpod.status",
     "runpod.gpus",
     "runpod.propose",
+    "runpod.stop",
+    "runpod.bill",
   ])(
     "keeps %s out of client projects and linked checkouts",
     async (action) => {
@@ -186,6 +188,11 @@ describe("agent app commands", () => {
       "runpod.guide",
       {},
       runpodAgent.appRunpodDeps,
+      source.id,
+    );
+    await handleAgentApp({ ...source, id: "mcp-123" }, "ok", "runpod.propose", {}, host);
+    expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+      "runpod.propose", {}, runpodAgent.appRunpodDeps, undefined,
     );
     await expect(
       handleAgentApp(source, "bad", "runpod.gpus", { count: 1, extra: true }, host),

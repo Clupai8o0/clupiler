@@ -23,7 +23,7 @@ export function CostCard({ quote, saved, changed, offset }: Props) {
   const [changing, setChanging] = useState(false);
   const busy = starting || pending;
   const expired = Date.now() / 1000 - offset >= quote.expiresAt;
-  const check = (index: number) => perform(() => runpodQuote(setup, index));
+  const check = (index: number) => perform(() => runpodQuote(setup, index, quote.chat));
 
   function start() {
     if (busy || Date.now() / 1000 - offset >= quote.expiresAt) {
@@ -44,7 +44,7 @@ export function CostCard({ quote, saved, changed, offset }: Props) {
     return (
       <section className="space-y-4" aria-label="Change the setup">
         <h2 className="runpod-title">Change the setup</h2>
-        <SetupForm setup={setup} gpuIndex={gpuIndex} canSave={false} close={() => setChanging(false)} />
+        <SetupForm setup={setup} gpuIndex={gpuIndex} chat={quote.chat} canSave={false} close={() => setChanging(false)} />
       </section>
     );
   }

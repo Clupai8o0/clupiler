@@ -1,8 +1,13 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { powerTimer } from "../../power/model/powerTimers";
+import { runpodWatch } from "./runpodApi";
+import { refreshRunpod } from "./runpodStore";
+import { isOn, runRate, stageOrder } from "./runpodProgress";
 import type {
   RunpodGpuChoice, RunpodPhase, RunpodRun, RunpodSetup, RunpodSnapshot,
 } from "./runpodApi";
+
+export { isOn };
 
 export function money(usd: number) {
   return `$${usd.toFixed(2)}`;
@@ -33,12 +38,6 @@ export function setupSaved(setup: RunpodSetup, saved: RunpodSetup[]) {
   return saved.some((item) => (!setup.id || item.id === setup.id) && content(item) === content(setup));
 }
 
-type ActiveRun = RunpodRun & { phase: Exclude<RunpodPhase, "stopped" | "failed"> };
-
-export function isOn(run: RunpodRun | null): run is ActiveRun {
-  return !!run && run.phase !== "stopped" && run.phase !== "failed";
-}
-
 const stages: Record<RunpodPhase, string> = {
   storage: "Making storage",
   downloading: "Downloading the model",
@@ -63,18 +62,15 @@ export function stageText(phase: RunpodPhase, progress: number | null = null) {
 }
 
 const stepLabels = { ...stages, downloading: "Downloading", loading: "Loading" };
-const sequence = ["downloading", "waitingGpu", "starting", "loading", "ready"] as const;
-const temporarySequence = ["waitingGpu", "starting", "downloading", "loading", "ready"] as const;
 
 export function steps(phase: RunpodPhase, needsDownload: boolean, temporary?: { downloading: boolean }) {
   let current = phase === "noStock" || phase === "queued" ? "waitingGpu" : phase;
   if (phase === "loading" && temporary?.downloading) {
     current = "downloading";
   }
-  const order = temporary ? temporarySequence : sequence;
+  const order = [...stageOrder(needsDownload, !!temporary), "ready"] as const;
   const at = order.findIndex((id) => id === current);
-  return order.map((id, i) => ({ id, label: stepLabels[id], current: i === at, done: i < at }))
-    .filter(({ id }) => temporary || needsDownload || id !== "downloading");
+  return order.map((id, i) => ({ id, label: stepLabels[id], current: i === at, done: i < at }));
 }
 
 export function stopText(run: RunpodRun) {
@@ -107,8 +103,7 @@ export function offText(run: RunpodRun, now: number) {
 type Reading = Pick<RunpodRun, "id" | "spentUsd">;
 
 export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previous?: Reading) {
-  const rate = run.pods.reduce((sum, pod) =>
-    pod.endedAt === null && pod.id ? sum + pod.rate : sum, 0);
+  const rate = runRate(run);
   const estimate = run.spentUsd + Math.max(0, now - snapshotNow) * rate / 3600;
   // A late snapshot can lag the display by some seconds. Hold the reading until the estimate catches up.
   // A bigger step back is real: a pod that was asked for did not come.
@@ -119,7 +114,7 @@ export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previ
 // Opening the page from the chip must not restart the lifetime of a cached quote.
 const offsets = new WeakMap<RunpodSnapshot, number>();
 
-function snapshotOffset(snapshot: RunpodSnapshot | null) {
+export function snapshotOffset(snapshot: RunpodSnapshot | null) {
   if (!snapshot) {
     return 0;
   }
@@ -129,6 +124,29 @@ function snapshotOffset(snapshot: RunpodSnapshot | null) {
     offsets.set(snapshot, offset);
   }
   return offset;
+}
+
+// Rust keeps one switch per window. The page and dialog may both be open.
+let watchers = 0;
+export function useRunpodWatch(active: boolean) {
+  useEffect(() => {
+    if (!active) {
+      if (!watchers) {
+        void runpodWatch(false).catch(() => {});
+      }
+      return;
+    }
+    watchers++;
+    if (watchers === 1) {
+      void runpodWatch(true).catch(refreshRunpod);
+    }
+    return () => {
+      watchers--;
+      if (watchers === 0) {
+        void runpodWatch(false).catch(() => {});
+      }
+    };
+  }, [active]);
 }
 
 export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean, interval: number) {
