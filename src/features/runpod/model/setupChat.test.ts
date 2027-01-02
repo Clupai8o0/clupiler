@@ -6,6 +6,10 @@ it("opens the app's actions to the chat and asks the way the agent can", () => {
     const prompt = setupPrompt(cards);
     expect(prompt.startsWith("/operator ")).toBe(true);
     expect(prompt).toContain("runpod.propose");
+    expect(prompt).toContain("runpod.start");
+    expect(prompt).toContain("I click Start here");
+    expect(prompt).toContain("runpod.stop");
+    expect(prompt).toContain("runpod.bill");
     expect(prompt.includes("- [ ]")).toBe(!cards);
   }
 });

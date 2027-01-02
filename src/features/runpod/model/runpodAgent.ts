@@ -1,6 +1,9 @@
 import { RUNPOD_GUIDE } from "./runpodGuide";
+import { RUNPOD_FIELDS } from "./runpodActions";
 import { isOn, runModelName, runProgress, runRate } from "./runpodProgress";
 import {
+  runpodAgentExtend,
+  runpodAgentStart,
   runpodBalance,
   runpodBill,
   runpodGpus,
@@ -20,6 +23,8 @@ export type RunpodAgentDeps = {
   balance: typeof runpodBalance;
   bill: typeof runpodBill;
   stop: typeof runpodStop;
+  agentStart: typeof runpodAgentStart;
+  agentExtend: typeof runpodAgentExtend;
 };
 
 export const appRunpodDeps: RunpodAgentDeps = {
@@ -29,16 +34,12 @@ export const appRunpodDeps: RunpodAgentDeps = {
   balance: runpodBalance,
   bill: runpodBill,
   stop: runpodStop,
+  agentStart: runpodAgentStart,
+  agentExtend: runpodAgentExtend,
 };
 
-const ACTION_FIELDS: Record<string, readonly string[]> = {
-  "runpod.guide": [],
-  "runpod.status": [],
-  "runpod.gpus": ["count"],
-  "runpod.propose": ["setup", "gpuIndex"],
-  "runpod.stop": ["run"],
-  "runpod.bill": ["run"],
-};
+const WAITING = "A Start button is in the chat. Stop now; Clupiler writes here after the click.";
+const STARTING = "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.";
 
 const PROPOSAL_FIELDS = [
   "name",
@@ -164,16 +165,21 @@ async function balance(deps: RunpodAgentDeps, extraHour = 0) {
   return { snapshot, podsKnown, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
 }
 
-async function status(deps: RunpodAgentDeps) {
+async function status(deps: RunpodAgentDeps, chat?: string) {
   const { snapshot, podsKnown, money } = await balance(deps);
-  const run = snapshot.run;
-  const quote = run?.quote ?? snapshot.quote;
+  const { run, budget, now } = snapshot;
+  const own = chat && snapshot.quotes.find((card) => card.chat === chat && card.expiresAt > now);
+  const ask = chat && isOn(run) && snapshot.asks.find((item) =>
+    item.chat === chat && item.runId === run.id && item.expiresAt > now);
+  const quote = run?.quote ?? (own || undefined);
   const progress = run && runProgress(run, snapshot.now);
   const stored = snapshot.volumes.filter((volume) => !volume.elsewhere)
     .flatMap((volume) => volume.models.map((key) => key.split("@")[0]));
   return {
     run: run?.id ?? null,
     runModelName: run ? runModelName(run) : null,
+    budget: budget && { amountUsd: budget.amountUsd, usedUsd: budget.usedUsd, leftUsd: budget.leftUsd },
+    waiting: ask || own || null,
     ...money,
     progress: progress && {
       headline: progress.headline, percent: progress.percent, minutesLeft: progress.left,
@@ -204,14 +210,47 @@ async function status(deps: RunpodAgentDeps) {
   };
 }
 
+async function makeCard(fields: Record<string, unknown>, deps: RunpodAgentDeps, chat?: string) {
+  if (fields.setup !== undefined && fields.setupId !== undefined) {
+    throw new Error("Give either setup or setupId.");
+  }
+  const gpuIndex = fields.gpuIndex === undefined ? 0 : whole(fields.gpuIndex, "gpuIndex", 0);
+  let setup: RunpodSetup;
+  if (fields.setupId !== undefined) {
+    const id = text(fields.setupId, "setupId");
+    const saved = (await deps.state()).setups.find((item) => item.id === id);
+    if (!saved) {
+      throw new Error("No saved setup has that id. Check runpod.status.");
+    }
+    setup = saved;
+  } else {
+    setup = proposal(fields.setup);
+  }
+  if (gpuIndex >= setup.gpus.length) {
+    throw new Error("gpuIndex must point to one of setup.gpus.");
+  }
+  return deps.quote(setup, gpuIndex, chat);
+}
+
+async function existingCard(fields: Record<string, unknown>, deps: RunpodAgentDeps, chat: string) {
+  refuseUnknown(fields, ["card"], "runpod.start with a card");
+  const id = text(fields.card, "card");
+  const { quotes, now } = await deps.state();
+  const card = quotes.find((item) => item.chat === chat && item.id === id);
+  if (!card || card.expiresAt <= now) {
+    throw new Error("That cost card is no longer available in this chat. Check the price again.");
+  }
+  return card;
+}
+
 export async function handleRunpodAction(
   action: string,
   input: Record<string, unknown>,
   deps: RunpodAgentDeps,
   chat?: string,
 ): Promise<unknown> {
-  const allowed = ACTION_FIELDS[action];
-  if (!Array.isArray(allowed)) {
+  const allowed = RUNPOD_FIELDS.get(action);
+  if (!allowed) {
     throw new Error(`Unknown runpod action: ${action}`);
   }
   const fields = asObject(input, action);
@@ -220,7 +259,32 @@ export async function handleRunpodAction(
     return { text: RUNPOD_GUIDE };
   }
   if (action === "runpod.status") {
-    return status(deps);
+    return status(deps, chat);
+  }
+  if (action === "runpod.start" || action === "runpod.extend") {
+    if (!chat?.trim()) {
+      throw new Error("Start or extend a GPU from a Clupiler chat so you can approve the cost there.");
+    }
+    if (action === "runpod.start") {
+      const card = fields.card === undefined
+        ? await makeCard(fields, deps, chat)
+        : await existingCard(fields, deps, chat);
+      const { started, runId, why } = await deps.agentStart(card.id, chat);
+      return { started, run: runId, why, card, next: started ? STARTING : WAITING };
+    }
+    const id = text(fields.run, "run");
+    const add = whole(fields.addMinutes, "addMinutes", 0);
+    const limit = fields.limitUsd === undefined ? undefined : positive(fields.limitUsd, "limitUsd");
+    const { run } = await deps.state();
+    if (!isOn(run) || run.id !== id) {
+      throw new Error("That GPU is not on");
+    }
+    if (!add && !(limit && limit > run.limitUsd)) {
+      throw new Error("Add time or raise the limit.");
+    }
+    const { done, why } = await deps.agentExtend(id, add, limit ?? run.limitUsd, chat);
+    return { done, why, next: done ? "The run was extended. Carry on with the work."
+      : "The request is in the chat for the user to click. Carry on with what fits in the time left. runpod.status shows when it was given." };
   }
   if (action === "runpod.bill" || action === "runpod.stop") {
     const id = text(fields.run, "run");
@@ -239,16 +303,16 @@ export async function handleRunpodAction(
       fields.count === undefined ? 1 : whole(fields.count, "count", 1);
     return await deps.gpus(count);
   }
-  const setup = proposal(fields.setup);
-  const gpuIndex =
-    fields.gpuIndex === undefined ? 0 : whole(fields.gpuIndex, "gpuIndex", 0);
-  if (gpuIndex >= setup.gpus.length) {
-    throw new Error("gpuIndex must point to one of setup.gpus.");
-  }
-  const card = await deps.quote(setup, gpuIndex, chat);
+  const card = await makeCard(fields, deps, chat);
+  const { snapshot, money } = await balance(deps, card.gpuHour + card.diskHour);
+  // Advice only. Rust rechecks the balance, price and budget under the lock.
+  const fitsBudget = !!snapshot.budget && card.limitUsd <= snapshot.budget.leftUsd &&
+    card.expiresAt > snapshot.now && (!!card.setup.temporary || !!card.volumeId);
   return {
     card,
-    ...(await balance(deps, card.gpuHour + card.diskHour)).money,
-    next: "The cost card is on the Runpod page. Only the user can click Start.",
+    ...money,
+    fitsBudget,
+    next: !chat ? "Review the cost and click Start on the Runpod page."
+      : fitsBudget ? "Use runpod.start with this card's id to start within the budget." : WAITING,
   };
 }

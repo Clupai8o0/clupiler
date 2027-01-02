@@ -1,0 +1,12 @@
+// Shared by the app dispatcher and the lazy Runpod handler. A chat id is
+// never an input: the window supplies the authenticated caller.
+export const RUNPOD_FIELDS = new Map<string, readonly string[]>([
+  ["runpod.guide", []],
+  ["runpod.status", []],
+  ["runpod.gpus", ["count"]],
+  ["runpod.propose", ["setup", "setupId", "gpuIndex"]],
+  ["runpod.start", ["card", "setup", "setupId", "gpuIndex"]],
+  ["runpod.extend", ["run", "addMinutes", "limitUsd"]],
+  ["runpod.stop", ["run"]],
+  ["runpod.bill", ["run"]],
+]);

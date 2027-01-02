@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { RUNPOD_GUIDE } from "./runpodGuide";
-import { handleRunpodAction, type RunpodAgentDeps } from "./runpodAgent";
+import { appRunpodDeps, handleRunpodAction, type RunpodAgentDeps } from "./runpodAgent";
 import type {
   RunpodGpuOffer,
   RunpodQuote,
@@ -23,7 +23,7 @@ const quote: RunpodQuote = {
   id: "quote-1",
   chat: "chat-1",
   madeAt: 100,
-  expiresAt: 700,
+  expiresAt: 1900,
   setup: {
     ...setupInput,
     id: "",
@@ -64,9 +64,14 @@ const snapshot: RunpodSnapshot = {
   rev: 1,
   hasKey: true,
   balanceUsd: 40,
-  quote: null,
+  quotes: [],
+  asks: [],
+  budget: null,
   run: {
     id: "run-1",
+    agentUsd: 0,
+    budgetId: null,
+    told: false,
     chat: quote.chat,
     steps: [],
     loaded: null,
@@ -130,6 +135,8 @@ function deps(overrides: Partial<RunpodAgentDeps> = {}): RunpodAgentDeps {
     quote: vi.fn(async () => quote),
     balance: vi.fn(async () => 40),
     stop: vi.fn(async () => {}),
+    agentStart: vi.fn(async () => ({ started: true, runId: "run-1", why: null })),
+    agentExtend: vi.fn(async () => ({ done: true, askId: null, why: null })),
     bill: vi.fn(async (runId: string) => ({ runId, estimateUsd: 1, billedUsd: 1.1, note: "" })),
     ...overrides,
   };
@@ -149,6 +156,9 @@ describe("runpod agent actions", () => {
     expect(RUNPOD_GUIDE).toContain("GPU, hours, limit and storage");
     expect(RUNPOD_GUIDE).toContain("runpod.stop");
     expect(RUNPOD_GUIDE).toContain("runpod.bill");
+    expect(RUNPOD_GUIDE).toContain("runpod.start");
+    expect(RUNPOD_GUIDE).toContain("runpod.extend");
+    expect(RUNPOD_GUIDE).toContain("30 minutes");
   });
 
   it("does not expose a model lookup action", async () => {
@@ -165,6 +175,8 @@ describe("runpod agent actions", () => {
     expect(result).toEqual({
       run: "run-1",
       runModelName: "model",
+      budget: null,
+      waiting: null,
       balanceUsd: 40,
       coversHours: 20,
       progress: { headline: "Ready", percent: null, minutesLeft: null },
@@ -205,10 +217,11 @@ describe("runpod agent actions", () => {
           state: vi.fn(async () => ({
             ...snapshot,
             run: null,
-            quote,
+            quotes: [quote],
             problem: "No key saved",
           })),
         }),
+        "chat-1",
       ),
     ).toMatchObject({
       run: null, runModelName: null, progress: null, coversHours: null,
@@ -327,7 +340,8 @@ describe("runpod agent actions", () => {
       card: quote,
       balanceUsd: 40,
       coversHours: 40 / 6.1,
-      next: "The cost card is on the Runpod page. Only the user can click Start.",
+      fitsBudget: false,
+      next: "A Start button is in the chat. Stop now; Clupiler writes here after the click.",
     });
   });
 
@@ -442,9 +456,100 @@ describe("runpod agent actions", () => {
     expect(d.quote).not.toHaveBeenCalled();
   });
 
+  const budget = { amountUsd: 10, usedUsd: 5, leftUsd: 5, setAt: 123 };
+  const saved = { ...quote.setup, id: "s", revision: "abc", temporary: true };
+  const card = { ...quote, setup: saved };
+  const state = { ...snapshot, budget, setups: [saved], quotes: [card] };
+
+  it("shows only this chat's live request and the budget totals", async () => {
+    const ask = { id: "a", runId: "run-1", addMinutes: 60, limitUsd: 6, chat: "chat-2", madeAt: 100, expiresAt: 1900 };
+    const d = deps({ state: async () => ({ ...state, asks: [ask] }) });
+    const read = (chat?: string) => handleRunpodAction("runpod.status", {}, d, chat);
+    expect(await read("chat-1")).toMatchObject({ waiting: card });
+    expect(await read("chat-2")).toMatchObject({ waiting: ask });
+    expect(await read("chat-3")).toMatchObject({ waiting: null });
+    expect(await read()).toMatchObject({ waiting: null });
+    expect((await read() as { budget: unknown }).budget).toEqual({ amountUsd: 10, usedUsd: 5, leftUsd: 5 });
+    d.state = async () => ({ ...state, asks: [ask], now: 1900, run: null });
+    expect(await read("chat-1")).toMatchObject({ waiting: null, model: null });
+    expect(await read("chat-2")).toMatchObject({ waiting: null });
+  });
+
+  it.each([
+    [card, 5, true], [{ ...quote, volumeId: "here" }, 5, true], [quote, 5, false],
+    [card, 4.99, false], [{ ...card, expiresAt: 120 }, 5, false],
+  ] as const)("checks the limit, expiry and new storage for a saved setup %#", async (price, leftUsd, fitsBudget) => {
+    const d = deps({ state: async () => ({ ...state, budget: { ...budget, leftUsd } }), quote: vi.fn(async () => price) });
+    const result = await handleRunpodAction("runpod.propose", { setupId: "s" }, d, "chat-1");
+    expect(d.quote).toHaveBeenCalledExactlyOnceWith(saved, 0, "chat-1");
+    expect(result).toMatchObject({ fitsBudget, next: expect.stringContaining(fitsBudget ? "runpod.start" : "Start button") });
+    expect(d.agentStart).not.toHaveBeenCalled();
+  });
+
+  it("starts from a saved setup, a new setup or its own card, leaving the decision to Rust", async () => {
+    const d = deps({ state: async () => state, quote: vi.fn(async () => card) });
+    const start = (input: Record<string, unknown>) => handleRunpodAction("runpod.start", input, d, "chat-1");
+    expect(await start({ card: card.id })).toEqual({
+      started: true, run: "run-1", why: null, card, next: "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.",
+    });
+    expect(d.quote).not.toHaveBeenCalled();
+    expect(d.agentStart).toHaveBeenCalledExactlyOnceWith(card.id, "chat-1");
+    await start({ setup: setupInput });
+    expect(d.quote).toHaveBeenCalledWith(quote.setup, 0, "chat-1");
+    vi.mocked(d.agentStart).mockResolvedValueOnce({ started: false, runId: null, why: "Budget used up." });
+    expect(await start({ setupId: "s" })).toEqual({
+      started: false, run: null, why: "Budget used up.", card, next: "A Start button is in the chat. Stop now; Clupiler writes here after the click.",
+    });
+    expect(d.quote).toHaveBeenLastCalledWith(saved, 0, "chat-1");
+    vi.mocked(d.agentStart).mockRejectedValueOnce(new Error("Price went up"));
+    await expect(start({ card: card.id })).rejects.toThrow("Price went up");
+  });
+
+  it("extends the named run with its current limit by default, or requests approval", async () => {
+    const d = deps();
+    const extend = (input: Record<string, unknown>) => handleRunpodAction("runpod.extend", input, d, "chat-1");
+    const add = { run: "run-1", addMinutes: 60 };
+    expect(await extend(add)).toMatchObject({ done: true });
+    expect(d.agentExtend).toHaveBeenCalledExactlyOnceWith("run-1", 60, 5, "chat-1");
+    vi.mocked(d.agentExtend).mockResolvedValueOnce({ done: false, askId: "a", why: "Outside budget" });
+    expect(await extend({ ...add, limitUsd: 6 })).toMatchObject({ done: false, why: "Outside budget", next: expect.stringContaining("chat") });
+    expect(d.agentExtend).toHaveBeenLastCalledWith("run-1", 60, 6, "chat-1");
+    for (const input of [{ run: "r" }, { ...add, run: "old" }, { ...add, addMinutes: -1 },
+      { ...add, limitUsd: null }, { ...add, yes: true }, { ...add, chat: "other" }]) {
+      await expect(extend(input)).rejects.toThrow();
+    }
+    expect(d.agentExtend).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses missing source chats, conflicting inputs and foreign or expired cards before spending", async () => {
+    const d = deps({ state: async () => state });
+    for (const name of ["runpod.start", "runpod.extend"]) {
+      await expect(handleRunpodAction(name, {}, d)).rejects.toThrow(/Clupiler chat/);
+    }
+    for (const input of [{ setupId: "s", setup: setupInput }, { setupId: "missing" }, { setupId: "s", gpuIndex: 2 },
+      { card: card.id, setupId: "s" }, { card: card.id, gpuIndex: 0 }, { chat: "other" }, { card: 42 }]) {
+      await expect(handleRunpodAction("runpod.start", input, d, "chat-1")).rejects.toThrow();
+    }
+    await expect(handleRunpodAction("runpod.start", { card: card.id }, d, "chat-2")).rejects.toThrow(/card/);
+    d.state = async () => ({ ...state, now: card.expiresAt });
+    await expect(handleRunpodAction("runpod.start", { card: card.id }, d, "chat-1")).rejects.toThrow(/card/);
+    expect(d.agentStart).not.toHaveBeenCalled();
+    expect(d.agentExtend).not.toHaveBeenCalled();
+    expect(d.quote).not.toHaveBeenCalled();
+  });
+
   it("uses no window-only action calls", () => {
+    expect(Object.keys(appRunpodDeps).sort()).toEqual([
+      "agentExtend", "agentStart", "balance", "bill", "gpus", "quote", "state", "stop",
+    ]);
     const source = readFileSync(new URL("./runpodAgent.ts", import.meta.url), "utf8");
     for (const name of [
+      "invoke(",
+      "runpodAnswerAsk",
+      "runpodSetBudget",
+      "runpodClearBudget",
+      "runpodTold",
+      "runpodModel",
       "runpodStart",
       "runpodQueue",
       "runpodRetryGpu",

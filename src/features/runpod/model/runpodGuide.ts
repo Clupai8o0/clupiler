@@ -1,18 +1,15 @@
 /** What `monocode app runpod.guide` returns. Agents read it before they ask the user anything. */
 export const RUNPOD_GUIDE = `# Renting a GPU on Runpod in Clupiler
 
-You help the user choose. Only the user can start a run, extend it or delete storage. You never see the Runpod key.
+Use the budget the user set. Only they can change it or delete storage.
 
 ## Steps
-1. \`runpod.status\` shows the balance, how long it covers and what's on. If a model is on, tell the user and wait.
-2. \`runpod.gpus\`: live prices and stock. \`{"count":2}\` shows prices and stock for two GPUs in one pod. Price is per GPU per hour.
-3. If the user already said what they need, don't ask again. Ask only about missing details like the job, model, speed, hours, spending limit, storage and when to turn it off.
-4. \`runpod.propose\` with one setup. The reply is the cost card: GPU, price per hour, storage per month, time until ready, estimated total and limit.
-5. Give the cost, time until ready and any warning. Say "Open Runpod and click Start if the price is right." This chat shows progress after Start. Don't poll.
-
-The user can change the GPU, hours, limit and storage themselves on the cost card. If they ask you to change it, propose again. The new card replaces the old one.
-
-If propose refuses, the message says why. Fix that one thing and try again.
+1. Check runpod.status for a running model, balance, budget left, saved setups and this chat's waiting request. Don't replace a pending request unless asked.
+2. Ask only for missing details. Use runpod.gpus for live prices per GPU per hour and stock. For two GPUs use {"count":2}.
+3. Use runpod.propose with {"setupId":"saved-id"} or a new setup. Optional gpuIndex starts at 0. Report the cost, storage, ready time and warnings.
+4. If fitsBudget is true, call runpod.start yourself with {"card":"card-id"}. You can also start directly with setupId or setup. A new monthly cost always needs a click.
+5. Otherwise the Start button is in this chat. Cards last 30 minutes. The user can change the GPU, hours, limit and storage in See all details.
+6. Once started or waiting, stop. Don't poll. Clupiler writes here when the GPU is ready or fails.
 
 ## The setup
 | Field | Meaning |
@@ -41,15 +38,10 @@ For use on several days, suggest keeping the model. A cheap CPU machine download
 - Look up the model's own page for its recommended vLLM flags. Don't guess a flag.
 - Cheaper per hour is not always cheaper: a slow GPU runs longer.
 
-## What happens after Start
-Use \`runpod.stop\` with \`{"run":"id"}\` only for a run this chat started or when the user asks. Use the run id from \`runpod.status\`. Only runs Clupiler made can be stopped. With the same id, \`runpod.bill\` compares the bill with the estimate.
+## After Start
+Use the run id from runpod.status. For more time use runpod.extend with {"run":"id","addMinutes":60}. Add limitUsd for a higher total limit. Outside the budget, wait for the button in chat.
 
-The app rents the GPU, loads the model and adds it to the model menu under OpenCode. Chats with it work on this Mac's files with the usual permission prompts. Only the conversation goes to Runpod.
-
-It turns itself off when it is not used, when the time is up or at the spending limit, whichever comes first. Runpod enforces the turn-off time itself, so it also works when this Mac is asleep or offline.
-
-## The setup that is already saved
-"DeepSeek V4 Flash (abliterated)" is ready on the Runpod page. If the user wants that one, tell them to open it there: they don't need you to build it again.
+When the work is done, turn it off with runpod.stop and {"run":"id"}. Stop only your own run unless asked. Use runpod.bill with that id and report what it cost. Label an estimate as such.
 
 ## Rules
 - Never ask for the Runpod key. The user types it on the Runpod page.

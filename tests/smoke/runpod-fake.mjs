@@ -120,6 +120,8 @@ const queuedPods = new Map();
 const volumes = new Map();
 const deletedVolumes = [];
 const violations = [];
+// The end of each answered chat's system message, newest last.
+const systemEnds = [];
 const requests = [];
 const metrics = { activeRequests: 0, promptTokens: 0, generationTokens: 0, chatCalls: 0 };
 let nextPodId = 1;
@@ -329,6 +331,10 @@ function queuedJson(queued) {
   };
 }
 
+function textOf(content) {
+  return typeof content === "string" ? content : (content ?? []).map((part) => part?.text ?? "").join("");
+}
+
 function controlSnapshot() {
   const podList = activePodsSorted().map((pod) => serializePod(pod));
   const queuedList = [...queuedPods.values()].map((queued) => queuedJson(queued));
@@ -341,6 +347,7 @@ function controlSnapshot() {
     volumes: volumeList,
     deletedVolumes: [...deletedVolumes],
     violations: [...violations],
+    systemEnds: [...systemEnds],
   };
   return {
     ...controls,
@@ -1562,8 +1569,8 @@ function huggingFaceModel(repo) {
     disabled: false,
     downloads: 12345,
     likes: 67,
-    tags: ["text-generation", "transformers", "license:apache-2.0"],
-    pipeline_tag: "text-generation",
+    tags: ["image-text-to-text", "transformers", "license:apache-2.0"],
+    pipeline_tag: "image-text-to-text",
     library_name: "safetensors",
     license: "apache-2.0",
     cardData: { license: "apache-2.0" },
@@ -1785,6 +1792,10 @@ async function vllmHandler(req, res) {
       return problem(res, 400, "Bad Request", "request body must be a JSON object");
     }
     const messages = Array.isArray(body.messages) ? body.messages : [];
+    // As strict as Qwen's own chat template.
+    if (messages.some((message, index) => index > 0 && ["system", "developer"].includes(message?.role))) {
+      return problem(res, 400, "Bad Request", "System message must be at the beginning.");
+    }
     const promptTokens = Math.max(
       1,
       messages.reduce((sum, message) => {
@@ -1796,6 +1807,10 @@ async function vllmHandler(req, res) {
     metrics.promptTokens += promptTokens;
     metrics.generationTokens += completionTokens;
     metrics.chatCalls += 1;
+    if (messages[0]?.role === "system") {
+      systemEnds.push(textOf(messages[0].content).slice(-300));
+      systemEnds.splice(0, systemEnds.length - 20);
+    }
     const completionId = `chatcmpl-${nextCompletionId++}`;
     const created = Math.floor(Date.now() / 1000);
     const model = typeof body.model === "string" && body.model ? body.model : modelIdFor(pod);
@@ -1933,6 +1948,7 @@ function resetWorld() {
   volumes.clear();
   deletedVolumes.length = 0;
   violations.length = 0;
+  systemEnds.length = 0;
   requests.length = 0;
   nextPodId = nextQueuedId = nextVolumeId = nextCompletionId = 1;
   Object.assign(controls, DEFAULT_CONTROLS);

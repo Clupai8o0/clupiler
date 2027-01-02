@@ -1,9 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { runpodForgetKey, runpodSaveKey, type RunpodSnapshot } from "../model/runpodApi";
+import { lookupSessionRefTitle, subscribeSessionRefs } from "../../sessions/model/sessionRefs";
+import { runpodForgetKey, runpodSaveKey, type RunpodAsk, type RunpodQuote, type RunpodSnapshot } from "../model/runpodApi";
 import { refreshRunpod, runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
-import { isOn, setupSaved, useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
+import { isOn, useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
 import { CostCard } from "./CostCard";
 import { LiveRun } from "./LiveRun";
+import { ExtendCard } from "./RunpodAskCard";
+import { RunpodBudget } from "./RunpodBudget";
 import { RunpodSetups, SetupChat } from "./RunpodSetups";
 import { Disclosure, RunpodStorage } from "./RunpodStorage";
 import "./runpod.css";
@@ -71,32 +74,50 @@ function KeyOptions() {
   );
 }
 
+function PageCard({ card, snapshot, active }: {
+  card: RunpodQuote | RunpodAsk;
+  snapshot: RunpodSnapshot;
+  active: boolean;
+}) {
+  const title = useSyncExternalStore(subscribeSessionRefs, () => card.chat && lookupSessionRefTitle(card.chat));
+  const from = title || "From a chat";
+  if ("runId" in card) {
+    return <ExtendCard ask={card} snapshot={snapshot} active={active} from={from} />;
+  }
+  return (
+    <div className="space-y-2">
+      {card.chat && <h3 className="font-semibold">{from}</h3>}
+      <CostCard quote={card} snapshot={snapshot} active={active} />
+    </div>
+  );
+}
+
 function Account({ snapshot, active, projectCwd, menuProblem }: {
   snapshot: RunpodSnapshot;
   active: boolean;
   projectCwd: string;
   menuProblem: string | null;
 }) {
-  const { run, quote, setups } = snapshot;
-  const { now, offset, spent } = useRunpodClock(snapshot, active, 1000);
+  const { run, quotes, asks, setups, budget } = snapshot;
+  const { now, spent } = useRunpodClock(snapshot, active, 1000);
   const on = isOn(run);
-  const idle = !on && !quote;
+  const idle = !on && !quotes.some((quote) => !quote.chat);
 
   return (
     <>
-      {run && (on || !quote) && (
+      {run && (on || !quotes.length) && (
         <LiveRun key={run.id} run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
           unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
       )}
-      {!on && quote && (
-        <CostCard key={quote.id} quote={quote} saved={setupSaved(quote.setup, setups)}
-          changed={setups.some(({ id }) => id === quote.setup.id)} offset={offset} />
-      )}
-      {idle && <SetupChat projectCwd={projectCwd} secondary={run?.phase === "failed"} />}
+      {[...asks, ...quotes].map((card) => (
+        <PageCard key={card.id} card={card} snapshot={snapshot} active={active} />
+      ))}
       {snapshot.problem && <p className="runpod-warning">{snapshot.problem}</p>}
       {menuProblem && run?.phase !== "ready" && (
         <p className="runpod-warning">Couldn't update the OpenCode model menu. {menuProblem}</p>
       )}
+      <RunpodBudget key={budget?.setAt ?? "off"} budget={budget} />
+      {idle && <SetupChat projectCwd={projectCwd} secondary={run?.phase === "failed"} />}
       {idle && <RunpodSetups setups={setups} />}
       <div>
         <RunpodStorage snapshot={snapshot} />

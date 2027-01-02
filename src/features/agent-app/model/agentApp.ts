@@ -1,5 +1,6 @@
 import { recordMessage, type MessageParty } from "../../messages/model/messageLog";
 import { isMcpSource, mcpCeiling } from "./mcpAccess";
+import { RUNPOD_FIELDS } from "../../runpod/model/runpodActions";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { dangerGuarded } from "../../../integrations/harness/core/dangerGuard";
 import { IS_WIN } from "../../../platform/tauri/platform";
@@ -378,12 +379,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ["learn.status", []],
   ["learn.pack.read", ["pack", "cards"]],
   ["learn.roadmap.save", ["pack", "mode"]],
-  ["runpod.guide", []],
-  ["runpod.status", []],
-  ["runpod.gpus", ["count"]],
-  ["runpod.propose", ["setup", "gpuIndex"]],
-  ["runpod.stop", ["run"]],
-  ["runpod.bill", ["run"]],
+  ...RUNPOD_FIELDS,
   [
     "monos.configure",
     ["id", "name", "job", "asks", "instructions", "expectedSoulHash", "habit"],
@@ -1649,7 +1645,7 @@ function listRouting(
 
 // A Learn read runs again too: the project may now be a client's.
 const FRESH_READS = new Set([
-  "learn.status", "learn.pack.read", "runpod.status", "runpod.gpus", "runpod.bill", "bugs.list",
+  "learn.status", "learn.pack.read", "runpod.guide", "runpod.status", "runpod.gpus", "runpod.bill", "bugs.list",
 ]);
 
 /** A repeated request gets today's answer, not the one saved for its request ID. */
@@ -1681,7 +1677,7 @@ export async function handleAgentApp(
     if (host.clientOnlyReason || await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
       throw new Error("Runpod is unavailable in a client project.");
     const { handleRunpodAction, appRunpodDeps } = await import("../../runpod/model/runpodAgent");
-    return handleRunpodAction(action, input, appRunpodDeps, source.id.startsWith("mcp-") ? undefined : source.id);
+    return handleRunpodAction(action, input, appRunpodDeps, isMcpSource(source.id) ? undefined : source.id);
   }
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {

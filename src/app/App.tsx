@@ -195,7 +195,8 @@ import {
 import type { LearnChatRequest } from "../features/learning/model/types";
 import { RunpodProgressSlot } from "../features/runpod/ui/RunpodProgressSlot";
 import { chooseRunpodSetupAgent } from "../features/runpod/model/setupAgent";
-import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt, type RunpodChatRequest } from "../features/runpod/model/setupChat";
+import { RUNPOD_CHAT_TITLE, setupPrompt, useRunpodSetupChat } from "../features/runpod/model/setupChat";
+import { connectRunpodChats } from "../features/runpod/model/runpodNotices";
 import { usePrivateProject } from "../features/projects/hooks/usePrivateProject";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
@@ -9381,6 +9382,7 @@ options?.monoBubble;
           sessionId,
           cwd: workCwd,
           message: titleMessage,
+          model: current.model,
           providerAccountId,
         })
           .then(async (generated) => {
@@ -9581,12 +9583,11 @@ options?.monoBubble;
           );
           notifyReviewChanged(sessionId);
 
-          const branchMessage =
-            harnessText || attachments.map((file) => file.name).join(", ");
           void generateHarnessBranchName(
             pickTextHarness(current.harness, current.cwd),
             workCwd,
-            branchMessage,
+            harnessText || attachments.map((file) => file.name).join(", "),
+            current.model,
           )
             .then(async (fragment) => {
               const branch = fragment ? namedWorktreeBranch(fragment) : null;
@@ -11147,13 +11148,8 @@ options?.monoBubble;
   });
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
-  const lastRunpodChatAtRef = useRef<number | null>(null);
-  useEffect(() => {
-    const openRunpodChat = (event: Event) => {
-      const now = Date.now();
-      if (lastRunpodChatAtRef.current !== null && now - lastRunpodChatAtRef.current < 2_000) return;
-      lastRunpodChatAtRef.current = now;
-      const request = (event as CustomEvent<RunpodChatRequest>).detail ?? {};
+  useRunpodSetupChat(
+    useCallback((request) => {
       const rail = projectRailItems(recents, localFolderFor(projectCwd));
       void (async () => {
         const { cwd, harness, model, ...account } = await chooseRunpodSetupAgent({
@@ -11189,10 +11185,8 @@ options?.monoBubble;
         report(error, "runpod.setup-chat");
         void message(String(error), { title: "Could not start Runpod setup", kind: "error" });
       });
-    };
-    window.addEventListener(RUNPOD_CHAT_EVENT, openRunpodChat);
-    return () => window.removeEventListener(RUNPOD_CHAT_EVENT, openRunpodChat);
-  }, [projectCwd, recents]);
+    }, [projectCwd, recents]),
+  );
   // Slot 13: Start picked on project home or a chat's Ready card opens each
   // item as a background tab, exactly as sessions.start would have.
   useEffect(() => {
@@ -16325,6 +16319,12 @@ options?.monoBubble;
   );
   const liveChats = useMemo(() => chatsInUse(sessions, tabs), [sessions, tabs]);
   const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
+  useEffect(() => connectRunpodChats({
+    open: (id) => (tidyOpenIds.has(id) || id === monoViewId || id === shownMonoSessionId) &&
+      sessionsRef.current.some((s) => s.id === id && !isRemoteProjectPath(s.cwd) && !s.worktreeRemoved && !s.pendingSwitch),
+    submit: (...args) => submitSessionRef.current(...args),
+  }), [tidyOpenIds, monoViewId, shownMonoSessionId, sessions.length,
+    sessions.filter((s) => s.pendingSwitch || s.worktreeRemoved).length]);
   const needsControls = useMemo(
     () => (
       <>

@@ -113,6 +113,7 @@ pub struct ModelFacts {
     pub revision: String,
     pub bytes: u64,
     pub files: u32,
+    pub images: bool,
     pub license: Option<String>,
 }
 
@@ -135,6 +136,8 @@ pub struct Quote {
     /// Empty for a temporary run: nothing ties it to a place, so Runpod picks one.
     pub data_center: String,
     pub model_bytes: u64,
+    #[serde(default)]
+    pub images: bool,
     /// Our volume that already holds this model, when there is one.
     pub volume_id: Option<String>,
     pub needs_download: bool,
@@ -260,13 +263,71 @@ pub struct Live {
     pub linked: bool,
 }
 
-/// One start of a setup, from the click to the end.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Budget {
+    pub id: String,
+    pub account: String,
+    pub amount_usd: f64,
+    pub set_at: i64,
+    /// The part already spent by runs no longer in the history.
+    pub settled_usd: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetView {
+    pub amount_usd: f64,
+    pub used_usd: f64,
+    pub left_usd: f64,
+    pub set_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    pub id: String,
+    pub chat: String,
+    pub made_at: i64,
+    pub expires_at: i64,
+    pub run_id: String,
+    pub add_minutes: u32,
+    pub limit_usd: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartAnswer {
+    pub started: bool,
+    pub run_id: Option<String>,
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtendAnswer {
+    pub done: bool,
+    pub ask_id: Option<String>,
+    pub why: Option<String>,
+}
+
+/// One start of a setup, from the cost card to the end.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
     #[serde(default)]
     pub chat: Option<String>,
+    /// The part of the limit granted by the agent budget.
+    #[serde(default)]
+    pub agent_usd: f64,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+    /// A pod was asked for and never seen, so what it cost is not known.
+    #[serde(default)]
+    pub unseen: bool,
+    #[serde(default)]
+    pub told: bool,
     pub quote: Quote,
     pub phase: Phase,
     #[serde(default)]
@@ -276,7 +337,7 @@ pub struct Run {
     pub started_at: i64,
     pub ready_at: Option<i64>,
     pub ended_at: Option<i64>,
-    /// The time the user allowed, moved only by their click.
+    /// The time allowed by a click or the budget.
     pub end_by: i64,
     pub limit_usd: f64,
     /// Last use or loading step seen.
@@ -321,6 +382,10 @@ impl Run {
         let mut run = Self {
             id,
             chat: quote.chat.clone(),
+            agent_usd: 0.0,
+            budget_id: None,
+            unseen: false,
+            told: false,
             phase: Phase::Storage,
             steps: vec![],
             since: now,
@@ -421,7 +486,9 @@ pub struct Snapshot {
     pub rev: u64,
     pub has_key: bool,
     pub balance_usd: Option<f64>,
-    pub quote: Option<Quote>,
+    pub quotes: Vec<Quote>,
+    pub asks: Vec<Ask>,
+    pub budget: Option<BudgetView>,
     pub run: Option<Run>,
     /// Newest first, at most 20.
     pub past: Vec<Run>,

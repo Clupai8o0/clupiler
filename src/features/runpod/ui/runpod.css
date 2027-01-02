@@ -69,6 +69,25 @@
 .runpod-card .runpod-title { font-size: 26px; }
 .runpod-modal .runpod-card { padding: 0; background: transparent; }
 
+.runpod-ask {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-content) 5%, transparent);
+}
+
+.runpod-chat-cards {
+  max-height: 35vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+}
+
+.runpod-chat-cards .runpod-ask { margin-bottom: 8px; }
+.runpod-ask .runpod-link { padding-inline: 4px; }
+.runpod-ask .runpod-warning { font-size: 12.5px; }
+
 .runpod-row {
   gap: 12px;
   padding: 16px;

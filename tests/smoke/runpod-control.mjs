@@ -4,6 +4,10 @@
 // node tests/smoke/runpod-control.mjs <port> settled <made>               wait until this many were made and none runs
 // node tests/smoke/runpod-control.mjs <port> gpu <id> <count>             check the GPU pod that actually started
 // node tests/smoke/runpod-control.mjs <port> no-volumes                   fail if a network volume was ever made
+// node tests/smoke/runpod-control.mjs <port> system-ends <text>           fail unless the last chat's one system message ended so
+// node tests/smoke/runpod-control.mjs <port> only-runpod <log>            fail if OpenCode's log shows another provider was asked
+import { readFileSync } from "node:fs";
+
 const [, , port, what, ...rest] = process.argv;
 const at = `http://127.0.0.1:${port}/control`;
 
@@ -25,7 +29,13 @@ if (what === "set") {
     throw new Error(`The fake refused ${rest[0]}: ${await reply.text()}`);
   }
 } else if (what === "pods") {
-  const seen = await ours();
+  // The run shows a moment before its pod is asked for.
+  const until = Date.now() + 10_000;
+  let seen = await ours();
+  while (seen.made < Number(rest[0]) && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    seen = await ours();
+  }
   if (seen.made !== Number(rest[0]) || seen.running !== Number(rest[1])) {
     throw new Error(`Expected ${rest[0]} pods made and ${rest[1]} running, saw ${JSON.stringify(seen)}`);
   }
@@ -51,6 +61,17 @@ if (what === "set") {
   if (volumesMade !== 0) {
     throw new Error(`Expected no network volumes, saw ${volumesMade} created`);
   }
+} else if (what === "system-ends") {
+  const { systemEnds } = await (await fetch(at)).json();
+  if (!systemEnds.at(-1)?.endsWith(rest[0])) {
+    throw new Error(`Expected the system message to end with ${rest[0]}, saw ${JSON.stringify(systemEnds.at(-1))}`);
+  }
+} else if (what === "only-runpod") {
+  const asked = [...readFileSync(rest[0], "utf8").matchAll(/message=stream providerID=(\S+) modelID=(\S+)/g)];
+  const others = asked.filter(([, provider]) => provider !== "clupiler-runpod").map(([, ...model]) => model.join("/"));
+  if (asked.length === 0 || others.length > 0) {
+    throw new Error(`Expected only the rented model to be asked, saw ${asked.length} requests, others: ${others.join(", ")}`);
+  }
 } else {
-  throw new Error("Expected set, pods, settled, gpu or no-volumes");
+  throw new Error("Expected set, pods, settled, gpu, no-volumes, system-ends or only-runpod");
 }

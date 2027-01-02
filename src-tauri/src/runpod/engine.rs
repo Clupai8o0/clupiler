@@ -68,7 +68,8 @@ pub struct Shared {
 
 impl Shared {
     pub fn open(path: PathBuf) -> Result<Self, String> {
-        let store = store::read(&path)?;
+        let mut store = store::read(&path)?;
+        store.prune(super::unix_now());
         Ok(Self {
             path,
             inner: Arc::new(Mutex::new(store)),
@@ -99,6 +100,7 @@ impl Shared {
         let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = store.clone();
         let value = edit(&mut next)?;
+        next.prune(super::unix_now());
         if next != *store {
             if let Err(error) = store::write(&self.path, &next) {
                 if !hold {
@@ -371,6 +373,10 @@ impl<W: World> Engine<W> {
                 Ok(false) if loose.until < now => {
                     let _ = self.shared.change(|store| {
                         store.loose.retain(|l| l.name != loose.name);
+                        let mut runs = store.run.iter_mut().chain(&mut store.past);
+                        if let Some(run) = runs.find(|run| run.id == loose.run) {
+                            run.unseen |= !loose.nothing;
+                        }
                         Ok(())
                     });
                 }
@@ -390,6 +396,11 @@ impl<W: World> Engine<W> {
 
     /// Given up on, but looked for until nothing can come from it any more.
     fn watch_for(&self, run: &Run, name: &str, until: i64) -> Step {
+        self.watch(run, name, until, false)
+    }
+
+    /// `nothing`: Runpod said that nothing came of it, so only a pod that turns up costs money.
+    fn watch(&self, run: &Run, name: &str, until: i64, nothing: bool) -> Step {
         self.shared
             .hold(|store| {
                 if !store.loose.iter().any(|l| l.name == name) {
@@ -398,6 +409,7 @@ impl<W: World> Engine<W> {
                         run: run.id.clone(),
                         account: store.account.clone(),
                         until,
+                        nothing,
                     });
                 }
                 Ok(())
@@ -407,9 +419,12 @@ impl<W: World> Engine<W> {
 
     /// As `watch_for`, for a pod that was asked for without an answer.
     fn give_up(&self, run: &Run, record: &PodRecord) -> Step {
-        let now = self.world.now();
+        // The stop time is saved right before the call, so without one Runpod was never asked.
+        let Some(stop_at) = record.stop_at else {
+            return self.drop_record(run, &record.name);
+        };
         // Its own stop time holds even if no one ever sees it.
-        let until = record.stop_at.unwrap_or(now).max(now) + UNANSWERED;
+        let until = stop_at.max(self.world.now()) + UNANSWERED;
         self.watch_for(run, &record.name, until)?;
         self.mark_ended(run, &record.name)
     }
@@ -864,7 +879,6 @@ impl<W: World> Engine<W> {
             if first < now + 2 * rules::STOP_DELAY {
                 // Too late to repeat it word for word. Once that stop time is over, its pod is too.
                 if first + SETTLE < now {
-                    self.give_up(run, record)?;
                     // It may have cost money unseen, so this run does not rent another one.
                     return Err(Halt::Fail(
                         "Runpod never said whether it started the pod".into(),
@@ -912,14 +926,14 @@ impl<W: World> Engine<W> {
                 // Else its pod is somewhere, so no second one until it is found or its time is over.
                 Ok(None)
             }
+            // An earlier call got no answer, so its pod may still turn up, and this run does not
+            // rent another one. Turning off looks for it.
+            Err(error) if record.stop_at.is_some() => Err(Halt::Fail(format!(
+                "Runpod never said whether it started the pod, then said no: {error}"
+            ))),
             Err(error) => {
-                if record.stop_at.is_none() {
-                    // A clear no to the first call: nothing was made.
-                    self.drop_record(run, &record.name)?;
-                } else {
-                    // An earlier call got no answer, so its pod may still turn up.
-                    self.give_up(run, record)?;
-                }
+                // A clear no to the first call: nothing was made.
+                self.drop_record(run, &record.name)?;
                 match error {
                     ApiError::NoCapacity(_) if record.kind == PodKind::Gpu => {
                         self.enter(run, Phase::NoStock, None)?;
@@ -1312,7 +1326,8 @@ impl<W: World> Engine<W> {
                 }
                 // The list may be behind: looked for a while longer, so it can't stay on unseen.
                 self.watch_for(run, &name, self.world.now() + UNANSWERED)?;
-                return self.leave_queue(run, "The wait in the queue ended".into());
+                // A GPU may have come and gone unseen, so this run does not rent another one.
+                return Err(Halt::Fail("Runpod lost the place in the queue".into()));
             }
             let waited = self.world.now() - run.queue_asked.unwrap_or(run.since);
             if waited > SETTLE && run.note.is_none() {
@@ -1330,8 +1345,8 @@ impl<W: World> Engine<W> {
                         // Maybe only the reading is behind, and another Start would pay twice.
                         return Err(save("Waiting for the GPU from the queue".into()));
                     }
-                    self.watch_for(run, &name, self.world.now() + UNANSWERED)?;
-                    self.leave_queue(run, "The GPU came and was gone again".into())
+                    // It may have cost money unseen, so this run does not rent another one.
+                    Err(Halt::Fail("The GPU came and was gone again".into()))
                 }
                 Err(error) => Err(error.into()),
             },
@@ -1895,7 +1910,17 @@ impl<W: World> Engine<W> {
                 Some(_) => now,
                 None => run.end_by,
             };
-            self.watch_for(run, name, until + UNANSWERED)?;
+            let nothing = match &run.queued_id {
+                Some(id) => match self.world.queued(id) {
+                    Ok(place) => {
+                        place.pod_id.is_none()
+                            && matches!(place.status.as_str(), "CANCELLED" | "EXPIRED" | "FAILED")
+                    }
+                    Err(_) => false,
+                },
+                None => false,
+            };
+            self.watch(run, name, until + UNANSWERED, nothing)?;
         }
         self.edit(&run.id, |run| {
             run.queued_name = None;

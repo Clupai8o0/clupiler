@@ -1,23 +1,23 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { Modal } from "../../../shared/ui/Modal";
-import type { RunpodRun, RunpodSnapshot } from "../model/runpodApi";
+import type { RunpodQuote, RunpodRun, RunpodSnapshot } from "../model/runpodApi";
 import { minimiseRunpodProgress } from "../model/runpodProgressView";
 import { useRunpodClock, useRunpodWatch } from "../model/runpodView";
 import { LiveRun } from "./LiveRun";
+import { CostCard } from "./CostCard";
 import "./runpod.css";
 
 type Props = {
   snapshot: RunpodSnapshot;
-  run: RunpodRun;
   menuProblem: string | null;
   onOpenRunpod: () => void;
-};
+} & ({ run: RunpodRun; quote?: never } | { run?: never; quote: RunpodQuote });
 
 function keepTabInside(event: KeyboardEvent<HTMLDivElement>) {
   if (event.key !== "Tab") {
     return;
   }
-  const items = event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)");
+  const items = event.currentTarget.querySelectorAll<HTMLElement>(":is(button, input, textarea, select):not(:disabled)");
   const first = items[0];
   const last = items[items.length - 1];
   if (event.target === (event.shiftKey ? first : last)) {
@@ -26,7 +26,7 @@ function keepTabInside(event: KeyboardEvent<HTMLDivElement>) {
   }
 }
 
-export function RunpodModal({ snapshot, run, menuProblem, onOpenRunpod }: Props) {
+export function RunpodModal({ snapshot, run, quote, menuProblem, onOpenRunpod }: Props) {
   const [opener] = useState(() => document.activeElement);
   const { now, spent } = useRunpodClock(snapshot, true, 1000);
   useRunpodWatch(true);
@@ -50,8 +50,10 @@ export function RunpodModal({ snapshot, run, menuProblem, onOpenRunpod }: Props)
           <button type="button" className="runpod-link" onClick={openPage}>Open Runpod page</button>
           <button type="button" autoFocus onClick={minimiseRunpodProgress}>Minimise</button>
         </header>
-        <LiveRun run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
-          unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
+        {quote ? <CostCard quote={quote} snapshot={snapshot} /> : (
+          <LiveRun run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
+            unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
+        )}
         {snapshot.problem && <p className="runpod-warning">{snapshot.problem}</p>}
       </div>
     </Modal>
