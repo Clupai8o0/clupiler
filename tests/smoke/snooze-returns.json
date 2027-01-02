@@ -50,6 +50,11 @@
       "timeout": 15000
     },
     {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
       "do": "wait",
       "ms": 600
     },

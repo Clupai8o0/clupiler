@@ -54,6 +54,14 @@
       "timeout": 15000
     },
     {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
       "do": "waitFor",
       "selector": "[data-settled-section]",
       "timeout": 15000
