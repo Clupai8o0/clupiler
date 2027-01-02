@@ -72,6 +72,21 @@ function sshOptions(argv) {
   return values;
 }
 
+function sshPort(argv) {
+  let port = 2222;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--") {
+      break;
+    }
+    if (argv[i] === "-p") {
+      port = Number(argv[++i]);
+    } else if (argv[i].startsWith("-p") && argv[i].length > 2) {
+      port = Number(argv[i].slice(2));
+    }
+  }
+  return port;
+}
+
 function invalidArguments() {
   const options = sshOptions(args);
   const strict = options.get("stricthostkeychecking");
@@ -139,9 +154,15 @@ if (!forward && realSsh) {
     console.error("runpod-fake-ssh: forwarding ports must be from 1 to 65535");
     process.exit(255);
   }
-  const targetPort = Number(process.env.RUNPOD_FAKE_VLLM_PORT);
-  if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+  const basePort = Number(process.env.RUNPOD_FAKE_VLLM_PORT);
+  if (!Number.isInteger(basePort) || basePort < 1 || basePort > 65535) {
     console.error("runpod-fake-ssh: RUNPOD_FAKE_VLLM_PORT must be a port number");
+    process.exit(255);
+  }
+  const podPort = sshPort(args);
+  const targetPort = basePort + (podPort - 2222);
+  if (!Number.isInteger(podPort) || podPort < 2222 || podPort > 2225 || targetPort > 65535) {
+    console.error("runpod-fake-ssh: -p must select a fake pod port from 2222 to 2225 with a valid target port");
     process.exit(255);
   }
   const allSockets = new Set();
