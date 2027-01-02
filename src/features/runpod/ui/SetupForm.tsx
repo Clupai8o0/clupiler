@@ -49,7 +49,7 @@ function shortName(model: string) {
   return (model.split("/")[1] ?? "").slice(0, 60);
 }
 
-function useOffers() {
+function useOffers(image: boolean) {
   const [offers, setOffers] = useState<Partial<Record<number, RunpodGpuOffer[]>>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -58,10 +58,12 @@ function useOffers() {
     let gone = false;
     setLoading(true);
     setError("");
-    void Promise.allSettled(COUNTS.map(async (count) => {
+    const counts = image ? [1] : COUNTS;
+    void Promise.allSettled(counts.map(async (count) => {
       const list = await runpodGpus(count);
       if (!gone) {
-        setOffers((old) => ({ ...old, [count]: list }));
+        const choices = image ? list.filter((offer) => offer.memoryGb >= 16) : list;
+        setOffers((old) => ({ ...old, [count]: choices }));
       }
     })).then((results) => {
       if (!gone) {
@@ -71,7 +73,7 @@ function useOffers() {
       }
     });
     return () => { gone = true; };
-  }, [round]);
+  }, [round, image]);
   return { offers, loading, error, again: () => setRound((n) => n + 1) };
 }
 
@@ -102,6 +104,7 @@ type Props = {
 };
 
 export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: Props) {
+  const image = setup.kind === "image";
   const first = setup.gpus[gpuIndex] as RunpodSetup["gpus"][number] | undefined;
   // Gives each GPU its own split flags, so the common ones below fit every GPU.
   const [start] = useState(() => first ? withGpu(setup, first) : setup);
@@ -123,9 +126,10 @@ export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: 
 
   const form = useRef<HTMLFormElement>(null);
   const { pending, error, perform } = useRunpodAction();
-  const prices = useOffers();
+  const prices = useOffers(image);
   const sameModel = model === setup.model;
-  const known = useFacts(model, sameModel ? setup.revision : "");
+  // Rust pins just three picture files. A lookup of the whole repo gives the wrong size.
+  const known = useFacts(image ? "" : model, sameModel ? setup.revision : "");
   const bytes = known?.facts?.bytes ?? null;
 
   const options = gpuOptions(prices.offers, bytes, count);
@@ -168,8 +172,18 @@ export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: 
     if (!validLimit(limitUsd, 0.5)) {
       throw new Error("Enter an amount from $0.50 to $500.00 in dollars and cents.");
     }
-    return withGpuArgs({
+    const terms = {
       ...base,
+      temporary,
+      maxMinutes: Math.round(total),
+      quietMinutes: Number(quiet),
+      limitUsd,
+    };
+    if (image) {
+      return withGpu(terms, pick);
+    }
+    return withGpuArgs({
+      ...terms,
       gpus: base.gpus.map((gpu) => {
         const typed = typedFlags[gpuKey(gpu)];
         return typed === undefined ? gpu : { ...gpu, args: readFlags(typed) };
@@ -181,10 +195,6 @@ export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: 
       args: readFlags(flags),
       // The storage field is hidden on a temporary run, so what it holds doesn't count.
       volumeGb: (temporary ? sameModel && setup.volumeGb : Number(storage)) || (bytes ? roomFor(bytes) : 0),
-      temporary,
-      maxMinutes: Math.round(total),
-      quietMinutes: Number(quiet),
-      limitUsd,
     }, pick, readFlags(gpuFlags));
   }
 
@@ -193,10 +203,10 @@ export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: 
       void perform(async () => {
         const next = build();
         // Without its version, a saved setup would follow whatever the model's owner uploads next.
-        if (!next.revision || !bytes) {
+        if (!next.revision || (!image && !bytes)) {
           throw new Error(known?.error || "Still reading the model's size. Try again in a moment.");
         }
-        if (!temporary && next.volumeGb < Math.ceil(bytes / 1e9 * 1.05)) {
+        if (bytes && !temporary && next.volumeGb < Math.ceil(bytes / 1e9 * 1.05)) {
           throw new Error(`The model needs at least ${Math.ceil(bytes / 1e9 * 1.05)} GB of storage.`);
         }
         await runpodSaveSetup({ ...next, id });
@@ -210,35 +220,42 @@ export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: 
       event.preventDefault();
       void perform(() => runpodQuote(build(), 0, chat));
     }}>
-      <label>Model on Hugging Face
-        <input name="model" required spellCheck={false} autoComplete="off" placeholder="owner/name"
-          value={typedModel} onChange={(event) => setTypedModel(event.target.value)} onBlur={commitModel}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commitModel();
-            }
-          }} />
-      </label>
-      {known?.error ? <p className="runpod-error">{known.error}</p> : bytes !== null && (
-        <p className="runpod-muted">{Math.ceil(bytes / 1e9)} GB to download</p>
+      {!image && (
+        <>
+          <label>Model on Hugging Face
+            <input name="model" required spellCheck={false} autoComplete="off" placeholder="owner/name"
+              value={typedModel} onChange={(event) => setTypedModel(event.target.value)} onBlur={commitModel}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitModel();
+                }
+              }} />
+          </label>
+          {known?.error ? <p className="runpod-error">{known.error}</p> : bytes !== null && (
+            <p className="runpod-muted">{Math.ceil(bytes / 1e9)} GB to download</p>
+          )}
+        </>
       )}
 
       <KeepChoice value={temporary} onChange={(value) => setTemporary(value ?? temporary)} />
 
       <fieldset className="space-y-2">
         <legend>GPU</legend>
-        <div className="runpod-actions" role="group" aria-label="How many GPUs">
-          {[null, ...COUNTS].map((value) => (
-            <button key={value ?? "any"} type="button" aria-pressed={count === value}
-              onClick={() => setCount(value)}>
-              {value === null ? "Any" : `${value}x`}
-            </button>
-          ))}
-        </div>
+        {!image && (
+          <div className="runpod-actions" role="group" aria-label="How many GPUs">
+            {[null, ...COUNTS].map((value) => (
+              <button key={value ?? "any"} type="button" aria-pressed={count === value}
+                onClick={() => setCount(value)}>
+                {value === null ? "Any" : `${value}x`}
+              </button>
+            ))}
+          </div>
+        )}
         {!options.length && prices.loading && <p className="runpod-muted">Reading live prices…</p>}
         {!options.length && !prices.loading && !prices.error && (
-          <p className="runpod-muted">No GPU fits this model here. Try another number of GPUs.</p>
+          <p className="runpod-muted">{image ? "No GPU with at least 16 GB is available."
+            : "No GPU fits this model here. Try another number of GPUs."}</p>
         )}
         <div className="runpod-options" role="group" aria-label="GPU">
           {shown.map((option) => (
@@ -284,34 +301,36 @@ export function SetupForm({ setup, chat, gpuIndex = 0, canSave = true, close }: 
         </p>
       )}
 
-      <Disclosure title="More settings">
-        <div className="runpod-fields">
-          <label>Name
-            <input name="name" maxLength={60} value={name} onChange={(event) => setName(event.target.value)} />
+      {!image && (
+        <Disclosure title="More settings">
+          <div className="runpod-fields">
+            <label>Name
+              <input name="name" maxLength={60} value={name} onChange={(event) => setName(event.target.value)} />
+            </label>
+            <label>Context (tokens)
+              <input name="context" type="number" required min="2048" max="1048576"
+                value={context} onChange={(event) => setContext(event.target.value)} />
+            </label>
+            {!temporary && (
+              <label>Storage (GB)
+                <input name="storage" type="number" min="10" max="4000" placeholder="Auto"
+                  value={storage} onChange={(event) => setStorage(event.target.value)} />
+              </label>
+            )}
+          </div>
+          <label className="block">vLLM settings, one per line
+            <textarea name="flags" rows={4} spellCheck={false} value={flags}
+              onChange={(event) => setFlags(event.target.value)} />
           </label>
-          <label>Context (tokens)
-            <input name="context" type="number" required min="2048" max="1048576"
-              value={context} onChange={(event) => setContext(event.target.value)} />
-          </label>
-          {!temporary && (
-            <label>Storage (GB)
-              <input name="storage" type="number" min="10" max="4000" placeholder="Auto"
-                value={storage} onChange={(event) => setStorage(event.target.value)} />
+          {pick && (
+            <label className="block">Only on {gpuLabel(pick, picked?.name)}
+              <textarea name="gpu-flags" rows={2} spellCheck={false} value={gpuFlags}
+                onChange={(event) => setTypedFlags({ ...typedFlags, [gpuKey(pick)]: event.target.value })} />
             </label>
           )}
-        </div>
-        <label className="block">vLLM settings, one per line
-          <textarea name="flags" rows={4} spellCheck={false} value={flags}
-            onChange={(event) => setFlags(event.target.value)} />
-        </label>
-        {pick && (
-          <label className="block">Only on {gpuLabel(pick, picked?.name)}
-            <textarea name="gpu-flags" rows={2} spellCheck={false} value={gpuFlags}
-              onChange={(event) => setTypedFlags({ ...typedFlags, [gpuKey(pick)]: event.target.value })} />
-          </label>
-        )}
-      </Disclosure>
-      {!/--tool[-_]call[-_]parser/.test(`${flags}\n${gpuFlags}`) && model && (
+        </Disclosure>
+      )}
+      {!image && !/--tool[-_]call[-_]parser/.test(`${flags}\n${gpuFlags}`) && model && (
         <p className="runpod-muted">
           No tool call parser is set, so agents can't edit files with this model. The setup chat can find the right one.
         </p>

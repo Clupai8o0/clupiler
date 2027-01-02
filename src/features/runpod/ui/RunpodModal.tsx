@@ -52,7 +52,7 @@ export function RunpodModal({ snapshot, run, quote, menuProblem, onOpenRunpod }:
         </header>
         {quote ? <CostCard quote={quote} snapshot={snapshot} /> : (
           <LiveRun run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
-            unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} />
+            unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} localUrl={snapshot.localUrl} />
         )}
         {snapshot.problem && <p className="runpod-warning">{snapshot.problem}</p>}
       </div>

@@ -11,7 +11,12 @@ Use the budget the user set. Only they can change it or delete storage.
 5. Otherwise the Start button is in this chat. Cards last 30 minutes. The user can change the GPU, hours, limit and storage in See all details.
 6. Once started or waiting, stop. Don't poll. Clupiler writes here when the GPU is ready or fails.
 
-## The setup
+## Pictures
+To make pictures, look for runKind "image" and phase "ready" in runpod.status. If no GPU is on, use runpod.start with the saved picture setup's id as setupId.
+Try \`monocode app runpod.image --json '{"prompt":"A goldfinch on a pear branch","name":"bird"}'\`. It saves a 1024 by 1024 PNG in the pictures folder inside this chat's folder. You can set run, width, height, count, seed and folder.
+For a queued or running job, call runpod.image.result with its job id in this chat until it finishes. Turn off the GPU you started with runpod.stop when you're done.
+
+## Text model setup
 | Field | Meaning |
 |---|---|
 | name | Short name for the saved setup |
@@ -30,7 +35,7 @@ Suggest a temporary run for a one-off job or a try-out. It can run in any data c
 
 For use on several days, suggest keeping the model. A cheap CPU machine downloads it once before the GPU starts. Later starts skip the download.
 
-## Choosing the GPU
+## Choosing a GPU for text
 - Use NVIDIA only. AMD GPUs can't run this image.
 - The model's files must fit in the memory of all its GPUs together, with about 20% left for the conversation. Less room is a risk: say so.
 - For several GPUs, put \`--tensor-parallel-size\` in each choice's args. Use the GPU count unless you split the work further. Tensor, pipeline and data parallel sizes must multiply to the count.

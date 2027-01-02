@@ -22,7 +22,8 @@ export function RunpodChip({ variant = "footer", onOpen }: {
     const { headline, stages, percent, left } = runProgress(run, now);
     label = phase === "noStock" ? "GPU sold out" : `GPU ${money(spent)}`;
     if (phase === "ready") {
-      detail = `${timeLeft(run, now)} left`;
+      const left = `${timeLeft(run, now)} left`;
+      detail = run.quote.setup.kind === "image" ? `${headline} · ${left}` : left;
     } else if (phase !== "noStock") {
       const stage = stages.find((stage) => stage.state === "current");
       const name = phase === "storage" ? "making storage" : phase === "queued" ? "queued"

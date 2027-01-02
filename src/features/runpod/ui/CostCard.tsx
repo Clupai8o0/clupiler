@@ -33,7 +33,9 @@ export function CostCard({ quote, snapshot, active }: Props) {
           About {money(quote.estimateUsd)}{" "}
           <span className="runpod-subtitle">for up to {duration}</span>
         </h2>
-        <p className="runpod-muted mt-1">{setup.model}</p>
+        <p className="runpod-muted mt-1">
+          {setup.kind === "image" ? `${setup.model.split("/").pop()} (pictures)` : setup.model}
+        </p>
       </header>
       <dl className="runpod-prices">
         <dt>GPU</dt>

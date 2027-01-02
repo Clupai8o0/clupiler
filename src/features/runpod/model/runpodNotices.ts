@@ -1,7 +1,7 @@
 import { report } from "../../../platform/errors/report";
 import type { Submit } from "../../sessions/runtime/chatTurns";
 import { runpodTold, type RunpodRun, type RunpodSnapshot } from "./runpodApi";
-import { runModelName } from "./runpodProgress";
+import { readyMessage, runModelName } from "./runpodProgress";
 
 export type RunpodChats = {
   open: (id: string) => boolean;
@@ -11,6 +11,9 @@ export type RunpodChats = {
 function notice(run: RunpodRun) {
   const model = runModelName(run);
   if (run.phase === "ready") {
+    if (run.quote.setup.kind === "image") {
+      return `${readyMessage(run)} (run ${run.id}). Use runpod.image to make them.`;
+    }
     return `The GPU you asked for is ready: ${model} (run ${run.id}). Carry on with what you needed it for.`;
   }
   if (run.phase === "failed") {

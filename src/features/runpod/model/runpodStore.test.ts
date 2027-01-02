@@ -6,7 +6,7 @@ vi.mock("./runpodApi", () => ({ onRunpodChanged: mocks.changed, runpodState: moc
 vi.mock("./runpodOpenCode", () => ({ syncRunpodModel: mocks.sync }));
 
 const snapshot = (rev: number, ready: string | null = null, now = rev) =>
-  ({ rev, now, past: [], run: ready && { id: ready, phase: "ready" } }) as RunpodSnapshot;
+  ({ rev, now, past: [], run: ready && { id: ready, phase: "ready", quote: { setup: { kind: "text" } } } }) as RunpodSnapshot;
 
 let publish: (next: RunpodSnapshot) => void;
 let store: typeof import("./runpodStore");
@@ -80,6 +80,24 @@ const run = {
   id: "my-run", chat: "here", quote: { setup: { model: "owner/Writer" } },
   phase: "ready", readyAt: 5, steps: [], told: false,
 } as RunpodRun;
+
+it("announces pictures only in the asking chat and clears any old text model from OpenCode", async () => {
+  const { connectRunpodChats } = await import("./runpodNotices");
+  const submit = vi.fn(() => true);
+  const disconnect = connectRunpodChats({ open: () => true, submit });
+  mocks.told.mockResolvedValue(true);
+  await start(snapshot(1, "old-text"));
+  const setup = { ...run.quote.setup, kind: "image" as const, model: "Comfy-Org/Z-Image-Turbo" };
+  const picture = { ...run, quote: { ...run.quote, setup } };
+  publish({ ...snapshot(2), run: picture });
+  await vi.advanceTimersByTimeAsync(120_000);
+  publish({ ...snapshot(3), run: picture });
+  expect(submit).toHaveBeenCalledExactlyOnceWith("here",
+    "Z-Image-Turbo is ready to make pictures (run my-run). Use runpod.image to make them.",
+    [], expect.objectContaining({ appRequestId: "runpod-my-run" }));
+  expect(mocks.sync.mock.calls).toEqual([["old-text"], [null]]);
+  disconnect();
+});
 
 it("only claims a notice with the chat open, even if the tab opens after the last reading", async () => {
   const { connectRunpodChats } = await import("./runpodNotices");

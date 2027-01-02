@@ -6,6 +6,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 export type RunpodGpuChoice = { id: string; count: number; args?: string[] };
 
 export type RunpodSetup = {
+  /** Rust defaults older setups and proposals to text. */
+  kind?: "text" | "image";
   id: string;
   name: string;
   model: string;
@@ -176,6 +178,24 @@ export type RunpodAsk = {
 export type RunpodStartAnswer = { started: boolean; runId: string | null; why: string | null };
 export type RunpodExtendAnswer = { done: boolean; askId: string | null; why: string | null };
 
+export type RunpodPictureRequest = {
+  prompt: string;
+  width?: number;
+  height?: number;
+  count?: number;
+  seed?: number;
+  name?: string;
+  folder?: string;
+};
+
+export type RunpodPictureAnswer = {
+  job: string;
+  state: "queued" | "running" | "done" | "failed";
+  files: string[];
+  ahead: number;
+  why: string | null;
+};
+
 export type RunpodSnapshot = {
   /** Goes up with every snapshot, so a late one is never shown over a newer one. */
   rev: number;
@@ -201,8 +221,7 @@ export type RunpodBill = { runId: string; estimateUsd: number; billedUsd: number
 
 export const RUNPOD_CHANGED = "runpod-changed";
 
-// The complete agent allowlist: state, GPUs, quote, balance, stop, bill and the
-// two budget-checked agent commands. The source chat comes from the app.
+// Agent commands. Only the app supplies the source chat and its working folder.
 export const runpodState = () => invoke<RunpodSnapshot>("runpod_state");
 export const runpodBalance = () => invoke<number>("runpod_balance");
 export const runpodGpus = (count: number) => invoke<RunpodGpuOffer[]>("runpod_gpus", { count });
@@ -214,6 +233,10 @@ export const runpodAgentStart = (quoteId: string, chat: string) =>
   invoke<RunpodStartAnswer>("runpod_agent_start", { quoteId, chat });
 export const runpodAgentExtend = (runId: string, addMinutes: number, limitUsd: number, chat: string) =>
   invoke<RunpodExtendAnswer>("runpod_agent_extend", { runId, addMinutes, limitUsd, chat });
+export const runpodPicture = (runId: string, request: RunpodPictureRequest, root: string) =>
+  invoke<RunpodPictureAnswer>("runpod_picture", { runId, request, root });
+export const runpodPictureResult = (runId: string, job: string) =>
+  invoke<RunpodPictureAnswer>("runpod_picture_result", { runId, job });
 
 // Window only. Spending outside the budget, approving requests, changing the
 // budget, keys and saved data require a click. runpodAgent.test.ts checks this boundary.
