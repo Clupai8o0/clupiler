@@ -242,8 +242,11 @@ export type HostSession = {
   blockRevisions?: Record<string, number>;
   /** A crash before acknowledgement must leave these messages for manual retry. */
   unconfirmedSteers?: string[];
-  /** A clean stop cut the turn short. The next start takes this off and continues it once. */
-  continueOnStart?: true;
+  /**
+   * A clean stop cut the turn short. The next start takes this off and continues
+   * it once, with the same intent: a planning turn must not come back able to edit.
+   */
+  continueOnStart?: { intent?: "default" | "plan" | "build" };
   /** Slot 7: the named host account this session runs on; missing = default login. */
   accountId?: string;
   /** A background lead; configuration survives host restarts, credentials do not. */

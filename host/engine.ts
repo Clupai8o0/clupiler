@@ -400,7 +400,11 @@ function queuedSend(sessionId: string, message: QueuedMessage, commandId: string
 
 type ActiveTurn = {
   runId: string;
+  /** The agent ended its turn; what is left is settling it. */
   sendEnded?: boolean;
+  intent?: "default" | "plan" | "build";
+  /** The host began to stop while the agent still worked. */
+  cutShort?: boolean;
   /** First transcript index for a turn that has no user prompt. */
   providerStart?: number;
   joined: ProviderTurn[];
@@ -438,8 +442,12 @@ function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folde
  */
 function continuable(value: HostSession): boolean {
   const { session } = value;
-  const prompt = session.blocks.findLast((block) => block.role === "user" && !block.draft);
-  return !!session.providerSessionId && !!prompt && !prompt.compaction && !session.usageLimit &&
+  const { blocks } = session;
+  const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
+  // Without any work after it, the agent may never have got the message:
+  // "continue" would then go on with the turn before, and lose this one.
+  const begun = start >= 0 && blocks.slice(start + 1).some((block) => block.role !== "user" && block.role !== "system");
+  return begun && !blocks[start].compaction && !!session.providerSessionId && !session.usageLimit &&
     !value.archived && !value.movedTo && !value.orchestrate && !session.orchestrationLeadId;
 }
 
@@ -1740,7 +1748,7 @@ export class HostEngine {
     const agent = addedAgent(session.harness);
     const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
-      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
+      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false, intent,
       providerStart: providerStarted ? session.blocks.length : undefined, joined: [],
       acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
@@ -1813,6 +1821,7 @@ export class HostEngine {
           if (i === active.joined.length) this.work.carryRequests(session.id);
           const joined = active.joined[i];
           if (!joined) break;
+          active.sendEnded = false;
           onTurnResult(await joined.done);
         }
         error ??= active.error;
@@ -1830,7 +1839,7 @@ export class HostEngine {
         this.live.delete(session.id);
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
-          const continues = this.closing && !active.cancelled && !active.persistenceFailed && continuable(latest);
+          const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed && continuable(latest);
           const message = this.closing
             ? hostInterruptedMessage(this.closeReason, continues)
             : active.persistenceFailed
@@ -1848,7 +1857,7 @@ export class HostEngine {
             undefined,
             active.cancelled,
           );
-          if (continues) next.continueOnStart = true;
+          if (continues) next.continueOnStart = active.intent ? { intent: active.intent } : {};
           // A clean turn after an error or usage limit (a retry) shows the
           // provider works again, so it releases the queue that was held.
           const queue = next.session.queuedMessages;
@@ -1898,6 +1907,8 @@ export class HostEngine {
       ...(error ? { error } : {}),
     });
     if (!startedBy || startedBy === id) return;
+    // It goes on at the next start and hands back then.
+    if (worker.continueOnStart) return;
     try {
       const lead = this.session(startedBy);
       if (!lead || lead.movedTo || !this.control.canHandBack(lead, worker)) return;
@@ -2029,16 +2040,27 @@ export class HostEngine {
    */
   continueCutOff(): void {
     for (const id of this.revisions.keys()) {
-      const value = this.session(id);
-      if (!value?.continueOnStart) continue;
-      // Off before the send: whatever happens next, it is tried once.
-      this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
-      if (value.status !== "interrupted" || !continuable(value)) continue;
+      // One chat that cannot be read or saved must not hold up the others.
       try {
-        this.command({ type: "send", commandId: randomUUID(), sessionId: id, text: CONTINUE_PROMPT, keepDraft: true });
+        const value = this.session(id);
+        if (!value?.continueOnStart) continue;
+        const { intent } = value.continueOnStart;
+        // Off before the send: whatever happens next, it is tried once.
+        this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
+        if (value.status !== "interrupted" || !continuable(value)) continue;
+        try {
+          this.command({
+            type: "send", commandId: randomUUID(), sessionId: id, text: CONTINUE_PROMPT, keepDraft: true,
+            ...(intent ? { intent } : {}),
+          });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.addRunLoadNotice(id, `Could not continue this turn by itself: ${reason}`);
+          // Its starter was not told of the stop, as the turn was to go on.
+          this.notifyCompletion(id, undefined, "failed", reason);
+        }
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        this.addRunLoadNotice(id, `Could not continue this turn by itself: ${reason}`);
+        console.error("Could not continue a chat:", error instanceof Error ? error.message : error);
       }
     }
   }
@@ -2046,6 +2068,7 @@ export class HostEngine {
   async close(reason: HostStopReason = "stopped"): Promise<void> {
     this.closeReason = reason;
     this.closing = true;
+    for (const active of this.running.values()) active.cutShort = !active.sendEnded;
     this.control.stopping = true;
     this.control.orchestrator.suspend();
     this.secrets.clear();
