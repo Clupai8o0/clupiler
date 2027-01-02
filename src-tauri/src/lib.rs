@@ -870,6 +870,7 @@ pub fn run() {
             window_transfer::take_window_transfer,
             chat_background::save_chat_background,
             resources::resource_usage,
+            resources::resource_app_usage,
             resources::resource_processes,
             resources::resource_stop_tool,
             resources::resource_idle_sessions,

@@ -34,6 +34,8 @@ type Props = {
   className?: string;
   /** Keep taller dialogs inside the viewport, scrolling their content. */
   fitViewport?: boolean;
+  /** Asked on Escape. False leaves the key to a dialog opened above this one. */
+  ownsEscape?: () => boolean;
   children: ReactNode;
 };
 
@@ -46,6 +48,7 @@ export function ModalPanel({
   hideClose = false,
   className,
   fitViewport = false,
+  ownsEscape,
   children,
 }: Props) {
   const popupHost = useContext(NativePopupHost);
@@ -67,7 +70,8 @@ export function ModalPanel({
         (event.target instanceof Element &&
           event.target.closest("[data-dialog-popover]")) ||
         // A popover open from its controls takes Escape first.
-        document.querySelector("[data-dialog-popover]")
+        document.querySelector("[data-dialog-popover]") ||
+        ownsEscape?.() === false
       )
         return;
       event.preventDefault();
@@ -76,7 +80,7 @@ export function ModalPanel({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  }, [onClose, ownsEscape]);
 
   return (
     <div

@@ -1,4 +1,5 @@
-import { RefreshCw, Terminal } from "../../shared/ui/icons";
+import { Gauge, RefreshCw, Terminal } from "../../shared/ui/icons";
+import { openHealthPanel } from "../../features/machineHealth/model/healthPanelStore";
 import {
   lazy,
   Suspense,
@@ -207,10 +208,22 @@ export function UsageFooter({
         {showTerminals || showTerminalButton || pressureSlot ? (
           <>
             {pressureSlot ? (
-              <span
-                ref={pressureSlot}
-                className="flex items-center empty:hidden"
-              />
+              <>
+                <button
+                  type="button"
+                  aria-label="Machine health"
+                  aria-haspopup="dialog"
+                  title="Machine health"
+                  className={USAGE_REFRESH_CLASSES[inset ? "inset" : "footer"]}
+                  onClick={openHealthPanel}
+                >
+                  <Gauge className="size-3.5" strokeWidth={1.75} aria-hidden />
+                </button>
+                <span
+                  ref={pressureSlot}
+                  className="flex items-center empty:hidden"
+                />
+              </>
             ) : null}
             {showTerminals ? (
               <RunningTerminalChip

@@ -42,14 +42,7 @@ export function formatIdleDuration(idleMs: number): string {
   return `${Math.max(1, totalMinutes)}m`;
 }
 
-export function formatMemoryBytes(bytes: number): string {
-  const mb = bytes / 1024 / 1024;
-  return mb >= 1024
-    ? `${(mb / 1024).toFixed(1)} GB`
-    : mb < 1
-      ? "<1 MB"
-      : `${Math.round(mb)} MB`;
-}
+export { formatMemoryBytes } from "../../machineHealth/model/formatUsage";
 
 export type PressureState = {
   active: boolean;

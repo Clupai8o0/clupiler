@@ -220,6 +220,41 @@ pub fn resource_usage(state: State<'_, SmokeUsage>) -> ResourceUsage {
     state.sample(system_usage)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUsage {
+    memory_bytes: u64,
+    cpu_percent: f64,
+}
+
+#[tauri::command]
+pub async fn resource_app_usage() -> Result<Option<AppUsage>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        // Use the same units as the agents, even when none are running.
+        crate::background_work::read(|| {
+            let pid = std::process::id();
+            let output = Command::new("/bin/ps")
+                .env("LC_ALL", "C")
+                .args(["-p", &pid.to_string(), "-o", "pid=,ppid=,%cpu=,rss="])
+                .output()
+                .map_err(|error| error.to_string())?;
+            let process = parse_process(&String::from_utf8_lossy(&output.stdout))
+                .filter(|row| output.status.success() && row.pid == pid)
+                .ok_or("Could not read app usage")?;
+            Ok(Some(AppUsage {
+                memory_bytes: process.memory,
+                cpu_percent: process.cpu,
+            }))
+        })
+        .await?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
 fn system_usage() -> ResourceUsage {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -1455,6 +1490,16 @@ fn close_idle_sessions_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_usage_reads_this_process_in_bytes_and_percent() {
+        let usage = tauri::async_runtime::block_on(resource_app_usage()).unwrap().unwrap();
+        let row = serde_json::to_value(usage).unwrap();
+        let bytes = row["memoryBytes"].as_u64().unwrap();
+        assert!(bytes > 0 && bytes % 1024 == 0);
+        assert!(row["cpuPercent"].as_f64().unwrap() >= 0.0);
+    }
 
     #[test]
     fn smoke_usage_replaces_every_poll_until_cleared() {
