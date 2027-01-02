@@ -1,7 +1,7 @@
 //! Plays Runpod, the pod and the clock. Money rules are checked after every round.
 use super::*;
 use crate::runpod::types::Step as RunStep;
-use crate::runpod::{answer_ask, extend, start_run, told, QUOTE_LIFE};
+use crate::runpod::{answer_ask, claim_telling, extend, start_run, told, QUOTE_LIFE};
 use std::collections::HashMap;
 use std::sync::MutexGuard;
 
@@ -929,8 +929,12 @@ fn a_sold_out_run_can_only_be_replaced_by_a_click() {
     stage.start("two", None, 50.0).unwrap();
     let shared = &stage.engine.shared;
     assert_eq!(shared.get().past[0].phase, Phase::Stopped);
-    assert!(shared.change(|s| Ok(told(s, &old.id))).unwrap());
-    assert!(!shared.change(|s| Ok(told(s, &old.id))).unwrap());
+    assert!(shared
+        .change(|s| Ok(told(s, &old.id, stage.fake.now())))
+        .unwrap());
+    assert!(!shared
+        .change(|s| Ok(told(s, &old.id, stage.fake.now())))
+        .unwrap());
     assert_eq!(stage.run().agent_usd, 0.0);
 }
 
@@ -958,7 +962,7 @@ fn no_start_or_approval_counts_if_its_reservation_cannot_be_saved() {
 }
 
 #[test]
-fn tell_the_chat_about_a_failed_start_but_not_a_normal_stop_after_ready() {
+fn tell_the_chat_about_a_failed_start_and_a_ready_it_missed() {
     let mut stage = Stage::cards();
     stage.budget(20.0);
     stage.start("one", Some("one"), 50.0).unwrap();
@@ -966,15 +970,23 @@ fn tell_the_chat_about_a_failed_start_but_not_a_normal_stop_after_ready() {
     stage.until(Phase::Failed);
     let shared = &stage.engine.shared;
     let id = stage.run().id;
-    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
-    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(shared
+        .change(|s| Ok(told(s, &id, stage.fake.now())))
+        .unwrap());
+    assert!(!shared
+        .change(|s| Ok(told(s, &id, stage.fake.now())))
+        .unwrap());
     stage.start("two", Some("two"), 50.0).unwrap();
     stage.fake.play().healthy = true;
     stage.until(Phase::Ready);
     want_stop(&stage);
     stage.until(Phase::Stopped);
     let id = stage.run().id;
-    assert!(!stage.engine.shared.change(|s| Ok(told(s, &id))).unwrap());
+    let shared = &stage.engine.shared;
+    let end = stage.run().ended_at.unwrap();
+    assert!(!shared.change(|s| Ok(told(s, &id, end + 86_400))).unwrap());
+    assert!(shared.change(|s| Ok(told(s, &id, end))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id, end))).unwrap());
 }
 
 #[test]
@@ -1709,11 +1721,58 @@ fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
 }
 
 #[test]
+fn a_window_that_closed_before_telling_leaves_it_to_another() {
+    let mut telling = std::collections::HashMap::new();
+    assert!(claim_telling(&mut telling, "run1", "main", 0));
+    assert!(claim_telling(&mut telling, "run1", "main", 1));
+    assert!(claim_telling(&mut telling, "run2", "two", 1));
+    assert!(!claim_telling(&mut telling, "run1", "two", 60));
+    assert!(claim_telling(&mut telling, "run1", "two", 61));
+    assert!(!claim_telling(&mut telling, "run1", "main", 62));
+}
+
+#[test]
+fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
+    let stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let left = |over: bool, loose: bool| {
+        stage
+            .engine
+            .shared
+            .change(|s| {
+                let run = s.run.as_mut().unwrap();
+                run.phase = if over {
+                    Phase::Stopped
+                } else {
+                    Phase::Starting
+                };
+                run.spent_usd = 0.0;
+                s.loose = vec![];
+                if loose {
+                    s.loose.push(Loose {
+                        name: "pod".into(),
+                        run: run.id.clone(),
+                        account: s.account.clone(),
+                        until: T0,
+                    });
+                }
+                Ok(s.budget_view()?.unwrap().left_usd)
+            })
+            .unwrap()
+    };
+    let granted = stage.run().limit_usd;
+    assert_eq!(left(false, false), 40.0 - granted);
+    assert_eq!(left(true, true), 40.0 - granted);
+    assert_eq!(left(true, false), 40.0);
+}
+
+#[test]
 fn only_one_window_can_tell_a_chat_even_after_relaunch_and_failure() {
     let mut run = a_run(false);
     run.chat = Some("chat".into());
     let mut stage = Stage::new(run);
-    let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1"))).unwrap();
+    let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1", T0))).unwrap();
     assert!(!claim(&stage.engine.shared));
     stage.fake.play().healthy = true;
     stage.until(Phase::Ready);

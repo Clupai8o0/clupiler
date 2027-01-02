@@ -140,16 +140,34 @@ impl Store {
             .filter(|b| {
                 self.has_key && !self.account.trim().is_empty() && b.account == self.account
             })
-            .map(|b| rules::budget_view(b, self.run.iter().chain(&self.past)))
+            .map(|b| {
+                let runs: Vec<Run> = self
+                    .run
+                    .iter()
+                    .chain(&self.past)
+                    .map(|r| self.worst(r))
+                    .collect();
+                rules::budget_view(b, &runs)
+            })
             .transpose()
+    }
+
+    /// A pod that never answered may still run up a bill, so until Runpod is known to have
+    /// nothing, its run counts as if it used all it was allowed.
+    fn worst(&self, run: &Run) -> Run {
+        let mut run = run.clone();
+        if self.loose.iter().any(|l| l.run == run.id) {
+            run.spent_usd = run.spent_usd.max(run.limit_usd);
+        }
+        run
     }
 
     pub fn archive(&mut self, run: Run) -> Result<(), String> {
         self.past.insert(0, run);
         while self.past.len() > PAST_RUNS {
-            let oldest = self.past.last().unwrap();
+            let oldest = self.worst(self.past.last().unwrap());
             if let Some(budget) = self.budget.as_mut() {
-                budget.settled_usd = rules::settle(budget, oldest)?;
+                budget.settled_usd = rules::settle(budget, &oldest)?;
             }
             self.past.pop();
         }

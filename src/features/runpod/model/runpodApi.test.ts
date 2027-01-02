@@ -13,7 +13,7 @@ it("keeps chat-bound agent requests and window approvals distinct at the command
   await runpodAnswerAsk("ask", false);
   await runpodSetBudget(10.5);
   await runpodClearBudget();
-  await runpodTold("run");
+  await runpodTold("run", true);
   await runpodDropQuote("card");
   expect(vi.mocked(invoke).mock.calls).toEqual([
     ["runpod_agent_start", { quoteId: "card", chat: "chat" }],
@@ -21,7 +21,7 @@ it("keeps chat-bound agent requests and window approvals distinct at the command
     ["runpod_answer_ask", { askId: "ask", yes: false }],
     ["runpod_set_budget", { amountUsd: 10.5 }],
     ["runpod_clear_budget"],
-    ["runpod_told", { runId: "run" }],
+    ["runpod_told", { runId: "run", done: true }],
     ["runpod_drop_quote", { quoteId: "card" }],
   ]);
 });
