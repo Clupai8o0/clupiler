@@ -26,6 +26,8 @@ type Hold = { key: string; timer: ReturnType<typeof setTimeout> };
 export type StartGateOptions = {
   /** Asked each time a place frees: a waiting start it picks goes first. */
   first?: (key: string) => boolean;
+  /** Asked when a start asks for a place: one it names ends as a stopped start. */
+  refuse?: (key: string) => boolean;
 };
 
 export function createStartGate(limit = START_GATE_LIMIT, options: StartGateOptions = {}): StartGate {
@@ -35,6 +37,7 @@ export function createStartGate(limit = START_GATE_LIMIT, options: StartGateOpti
   let draining = false;
   let active = 0;
   const held = new Set<Hold>();
+  const { refuse } = options;
 
   function drain() {
     // Several starts can throw in a row. Avoid recursing for each one.
@@ -77,6 +80,10 @@ export function createStartGate(limit = START_GATE_LIMIT, options: StartGateOpti
       return new Promise((resolve, reject) => {
         if (options?.exempt) {
           resolve(start());
+          return;
+        }
+        if (refuse?.(key)) {
+          reject(new StartCancelled());
           return;
         }
 

@@ -46,14 +46,35 @@ impl CheckpointStore {
             // A folder that cannot be read is reported by the start below.
             Ok(store.interrupted_turn(session_id, cwd).ok().flatten())
         })?;
-        if let Some(old) = &interrupted {
-            self.capture_held(session_id, old, Snapshot::After, |store| {
-                store.prepare_finish(session_id, cwd, old)
-            })?;
-        }
-        self.capture_held(session_id, id, Snapshot::Before, |store| {
-            store.prepare_begin(session_id, cwd, id, interrupted.as_deref())
-        })
+        let ending = match &interrupted {
+            Some(old) => self
+                .exclusive(|store| store.prepare_finish(session_id, cwd, old))?
+                .map(|ending| (old, ending)),
+            None => None,
+        };
+        let prepared = match ending {
+            Some((old, ending)) => {
+                // The new turn is published in the same hold that saves the
+                // old one's end. With a gap between the two, another chat's
+                // whole turn could fit in and neither would be marked shared.
+                let next = self.snapshot_prepared(session_id, old, Snapshot::After, ending, |store| {
+                    store.prepare_begin(session_id, cwd, id, Some(old))
+                })?;
+                #[cfg(test)]
+                {
+                    let hook = self.capture_hook.lock().unwrap().clone();
+                    if let Some(hook) = hook {
+                        hook(session_id, "ended");
+                    }
+                }
+                next
+            }
+            None => self.exclusive(|store| store.prepare_begin(session_id, cwd, id, None))?,
+        };
+        let Some(pending) = prepared else {
+            return Ok(());
+        };
+        self.snapshot_prepared(session_id, id, Snapshot::Before, pending, |_| Ok(()))
     }
 
     /// The turn a reload left with a start snapshot and no end, if any.
@@ -106,6 +127,20 @@ impl CheckpointStore {
         let Some(pending) = self.exclusive(prepare)? else {
             return Ok(());
         };
+        self.snapshot_prepared(session_id, id, snapshot, pending, |_| Ok(()))
+    }
+
+    /// Takes the snapshot a prepared turn waits for: Git outside the store's
+    /// lock, the result recorded inside it. `then` runs in that same hold, so
+    /// no other chat can act between the record and what follows it.
+    fn snapshot_prepared<T>(
+        &self,
+        session_id: &str,
+        id: &str,
+        snapshot: Snapshot,
+        pending: TurnReview,
+        then: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
         let started_at = pending.active.ok_or("Missing active turn")?.started_at;
         let side = match snapshot {
             Snapshot::Before => "before",
@@ -122,36 +157,39 @@ impl CheckpointStore {
         }
         let capture = capture_workspace(root, &reference);
         let dir = self.session_dir(session_id);
-        let stale = self.exclusive(|_| {
-            // Other chats can set shared and tool events can add paths while
-            // Git runs. Only the matching active turn may take this result.
-            let mut keep = None;
-            if let Some(review) = read_review(&dir)? {
-                let active = review.active.as_ref().filter(|turn| turn.id == id);
-                if review.cwd == pending.cwd
-                    && active.is_some_and(|turn| turn.started_at == started_at)
-                {
-                    record_snapshot(&dir, review, snapshot, capture)?;
+        let (stale, out) = self.exclusive(|store| {
+            let stale = (|| {
+                // Other chats can set shared and tool events can add paths while
+                // Git runs. Only the matching active turn may take this result.
+                let mut keep = None;
+                if let Some(review) = read_review(&dir)? {
+                    let active = review.active.as_ref().filter(|turn| turn.id == id);
+                    if review.cwd == pending.cwd
+                        && active.is_some_and(|turn| turn.started_at == started_at)
+                    {
+                        record_snapshot(&dir, review, snapshot, capture)?;
+                        return Ok(None);
+                    }
+                    keep = review
+                        .active
+                        .filter(|turn| turn.id == id)
+                        .and_then(|turn| snapshot.saved_ref(review.repo, turn));
+                }
+                let Ok(oid) = capture else {
                     return Ok(None);
+                };
+                // Continue may already have saved this turn with a different
+                // snapshot. Keep that commit pinned when discarding the late one.
+                let path = dir.join("turns").join(format!("{id}.json"));
+                if keep.is_none() && path.try_exists().map_err(|e| e.to_string())? {
+                    let saved: SavedTurn = read_json(&path)?;
+                    if saved.turn.id == id {
+                        keep = snapshot.saved_ref(saved.repo, saved.turn);
+                    }
                 }
-                keep = review
-                    .active
-                    .filter(|turn| turn.id == id)
-                    .and_then(|turn| snapshot.saved_ref(review.repo, turn));
-            }
-            let Ok(oid) = capture else {
-                return Ok(None);
-            };
-            // Continue may already have saved this turn with a different
-            // snapshot. Keep that commit pinned when discarding the late one.
-            let path = dir.join("turns").join(format!("{id}.json"));
-            if keep.is_none() && path.try_exists().map_err(|e| e.to_string())? {
-                let saved: SavedTurn = read_json(&path)?;
-                if saved.turn.id == id {
-                    keep = snapshot.saved_ref(saved.repo, saved.turn);
-                }
-            }
-            Ok(Some((oid, keep)))
+                Ok::<_, String>(Some((oid, keep)))
+            })()?;
+            Ok((stale, then(store)))
         })?;
         if let Some((oid, keep)) = stale {
             let saved = match keep {
@@ -161,7 +199,7 @@ impl CheckpointStore {
             };
             discard_snapshot(root, &reference, &oid, saved.as_deref())?;
         }
-        Ok(())
+        out
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

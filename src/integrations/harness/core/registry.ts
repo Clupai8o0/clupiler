@@ -9,7 +9,7 @@ import type {
 import { RUNTIME_MODES } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasHeadlessChildBackend, pidForSession, stopAndWaitForSessionExit, transferProviderSession } from "./child";
-import { cancelWaitingStarts, setStartFirst } from "./childStarts";
+import { allowStarts, refuseStarts, setStartFirst } from "./childStarts";
 import { abortTextPromptRace, btwTextCancelled } from "./abortTextPrompt";
 import { isAsleep, markAsleep, markAwake } from "./asleep";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
@@ -216,6 +216,7 @@ function queueSessionTurn(
     } finally {
       queuedTurns.delete(turn);
       sessionTurns.delete(sessionId);
+      allowStarts(sessionId);
     }
   });
 }
@@ -451,6 +452,8 @@ export function sendHarnessTurn(
       }
       turn.handedOver = true;
       wakeSession(input.sessionId);
+      // A helper the agent could not start does not undo a turn that finished.
+      let completed = false;
       try {
         await adapter.sendTurn({
           ...input,
@@ -462,16 +465,19 @@ export function sendHarnessTurn(
             input.onAccepted?.();
           },
           // The agent ends a start taken out of the line as a stop. The person did not stop it.
-          onTurnResult: (result) => input.onTurnResult?.(
-            turn.refused ? { status: "failed", error: ACCESS_CHANGED } : result,
-          ),
+          onTurnResult: (result) => {
+            completed = result.status === "completed";
+            input.onTurnResult?.(
+              turn.refused && !completed ? { status: "failed", error: ACCESS_CHANGED } : result,
+            );
+          },
         });
       } catch (error) {
-        if (!turn.refused) {
+        if (!turn.refused || completed) {
           throw error;
         }
       }
-      if (turn.refused) {
+      if (turn.refused && !completed) {
         throw new Error(ACCESS_CHANGED);
       }
     } finally {
@@ -620,12 +626,13 @@ export async function applyHarnessSettings(input: HarnessSessionInput & { harnes
       turn.runtimeMode = limitAccess(turn.runtimeMode, input.runtimeMode);
     }
   }
-  // A handed-over turn can still wait for a start place. Its agent would start
-  // with the access the message was sent with, so the message is given back.
+  // A handed-over turn's agent can still be looking for its program or waiting
+  // for a start place. It would start with the access the message was sent with,
+  // so the message is given back. An agent that is already running keeps its turn.
   const current = sessionTurns.get(input.sessionId);
   if (current?.handedOver && current.harness === input.harness &&
     limitAccess(current.runtimeMode, input.runtimeMode) !== current.runtimeMode) {
-    current.refused = cancelWaitingStarts(input.sessionId) || current.refused;
+    refuseStarts(input.sessionId, () => { current.refused = true; });
   }
   if (adapter.applySettings) {
     const apply = () => {

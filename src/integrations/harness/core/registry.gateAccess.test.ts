@@ -123,6 +123,86 @@ it("reaches the agent as a stopped start, and still tells the person why", async
   ]);
 });
 
+/** An agent that looks for its program before it asks for a start place. */
+function registerSlowFinder(started: () => void) {
+  let found!: () => void;
+  const finding = new Promise<void>((resolve) => { found = resolve; });
+  const sendTurn = vi.fn(async (input: { sessionId: string; onAccepted?: () => void }) => {
+    await finding;
+    await gate.run(input.sessionId, async () => {
+      started();
+      queueMicrotask(() => gate.ready(input.sessionId));
+      return 1;
+    });
+    input.onAccepted?.();
+  });
+  registerHarness({
+    id: chat.harness, live: true, sendTurn,
+    async stopSession() {}, async steerTurn() {}, async cancelTurn() {},
+    async forgetSession() {}, bindSession() {}, respondApproval() {},
+  });
+  return { found, sendTurn };
+}
+
+it("turns away a start that asks for its place after access was narrowed", async () => {
+  const started = vi.fn();
+  const agent = registerSlowFinder(started);
+  const turn = sendHarnessTurn(chat);
+  const failed = expect(turn).rejects.toThrow("Access changed. Send the message again.");
+  await vi.waitFor(() => expect(agent.sendTurn).toHaveBeenCalledOnce());
+
+  await applyHarnessSettings({ ...chat, runtimeMode: "supervised" });
+  agent.found();
+
+  await failed;
+  expect(started).not.toHaveBeenCalled();
+
+  // The message sent again starts as usual.
+  await sendHarnessTurn({ ...chat, runtimeMode: "supervised" });
+  expect(started).toHaveBeenCalledOnce();
+});
+
+it("lets a turn go on when its agent needed no start", async () => {
+  let end!: () => void;
+  const sendTurn = vi.fn(() => new Promise<void>((resolve) => { end = resolve; }));
+  registerHarness({
+    id: chat.harness, live: true, sendTurn,
+    async stopSession() {}, async steerTurn() {}, async cancelTurn() {},
+    async forgetSession() {}, bindSession() {}, respondApproval() {},
+  });
+  const turn = sendHarnessTurn(chat);
+  await vi.waitFor(() => expect(sendTurn).toHaveBeenCalledOnce());
+
+  await applyHarnessSettings({ ...chat, runtimeMode: "supervised" });
+  end();
+
+  await expect(turn).resolves.toBeUndefined();
+});
+
+it("keeps a turn that finished though a later helper of its agent was turned away", async () => {
+  const results: unknown[] = [];
+  let go!: () => void;
+  const waiting = new Promise<void>((resolve) => { go = resolve; });
+  const sendTurn = vi.fn(async (input: { sessionId: string; onTurnResult?: (result: { status: "completed" }) => void }) => {
+    await waiting;
+    await gate.run(`${input.sessionId}#1`, async () => 1).catch(() => undefined);
+    input.onTurnResult?.({ status: "completed" });
+  });
+  registerHarness({
+    id: chat.harness, live: true, sendTurn,
+    async stopSession() {}, async steerTurn() {}, async cancelTurn() {},
+    async forgetSession() {}, bindSession() {}, respondApproval() {},
+  });
+  const turn = sendHarnessTurn({ ...chat, onTurnResult: (result) => results.push(result) });
+  await vi.waitFor(() => expect(sendTurn).toHaveBeenCalledOnce());
+
+  await applyHarnessSettings({ ...chat, runtimeMode: "supervised" });
+  go();
+
+  await expect(turn).resolves.toBeUndefined();
+  expect(results).toEqual([{ status: "completed" }]);
+});
+
 it("keeps a waiting start when access is unchanged or widened", async () => {
   fillPlaces();
   const started = vi.fn();

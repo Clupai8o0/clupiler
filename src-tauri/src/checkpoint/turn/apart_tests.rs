@@ -191,6 +191,31 @@ fn a_chat_forgotten_while_it_continues_is_not_brought_back() {
 }
 
 #[test]
+fn a_turn_run_while_another_chat_continues_is_seen_by_it() {
+    let f = Fixture::new();
+    f.store.begin_turn("a", f.cwd(), "one").unwrap();
+    // Right after the interrupted turn's end is saved, another chat runs a whole turn.
+    let (entered, release) = hold(&f, "a", "ended");
+    let slow = begin(&f, "a", "two");
+    entered
+        .recv_timeout(WAIT)
+        .expect("the interrupted turn's end was never saved");
+
+    begin(&f, "b", "one").recv_timeout(WAIT).unwrap().unwrap();
+    f.write("b.txt", "b's work\n");
+    finish(&f, "b", "one").recv_timeout(WAIT).unwrap().unwrap();
+
+    release.send(()).unwrap();
+    slow.recv_timeout(WAIT).unwrap().unwrap();
+    let two = review(&f, "a").active.expect("the continued turn is not running");
+    assert!(
+        two.shared,
+        "an Undo of the continued turn would take the other chat's work with it",
+    );
+    assert!(review(&f, "b").latest.unwrap().shared);
+}
+
+#[test]
 fn a_rewind_waits_for_a_running_snapshot() {
     let f = Fixture::new();
     f.store.begin_turn("a", f.cwd(), "one").unwrap();
