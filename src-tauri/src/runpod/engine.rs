@@ -879,7 +879,6 @@ impl<W: World> Engine<W> {
             if first < now + 2 * rules::STOP_DELAY {
                 // Too late to repeat it word for word. Once that stop time is over, its pod is too.
                 if first + SETTLE < now {
-                    self.give_up(run, record)?;
                     // It may have cost money unseen, so this run does not rent another one.
                     return Err(Halt::Fail(
                         "Runpod never said whether it started the pod".into(),
