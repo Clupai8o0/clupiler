@@ -3057,6 +3057,8 @@ fn a_pod_from_a_cancelled_place_holds_the_budget_until_it_is_gone() {
     stage.fake.pass(61);
     stage.tick();
     assert_eq!(used(&stage), 20.0);
+    // No run is on, so the page lists the pod itself.
+    assert_eq!(stage.engine.unknown().unwrap().len(), 1);
     stage.fake.play().delete_fails = false;
     for _ in 0..2 {
         stage.fake.pass(61);
@@ -3064,6 +3066,34 @@ fn a_pod_from_a_cancelled_place_holds_the_budget_until_it_is_gone() {
     }
     assert_eq!(stage.fake.play().running(), 0);
     assert_eq!(used(&stage), 0.0);
+}
+
+#[test]
+fn a_late_pod_that_went_without_an_answer_gives_its_limit_back() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    queue_up(&mut stage);
+    let name = stage.run().queued_name.unwrap();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    deliver(&stage);
+    {
+        let mut play = stage.fake.play();
+        play.pods.last_mut().unwrap().view.name = name;
+        play.delete_fails = true;
+    }
+    stage.fake.pass(61);
+    stage.tick();
+    let used = |stage: &Stage| stage.engine.shared.get().together().used_usd;
+    assert_eq!(used(&stage), 20.0);
+    // It did go, but only this pod's own address still says so.
+    stage.fake.play().delete_fails = false;
+    stage.fake.play().pods.clear();
+    stage.fake.pass(61);
+    stage.tick();
+    assert_eq!(used(&stage), 0.0);
+    assert!(stage.engine.unknown().unwrap().is_empty());
 }
 
 #[test]

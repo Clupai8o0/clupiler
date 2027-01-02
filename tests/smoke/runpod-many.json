@@ -480,6 +480,10 @@
       "timeout": 120000
     },
     {
+      "do": "wait",
+      "ms": 4000
+    },
+    {
       "do": "node",
       "name": "text-asked-again",
       "script": "tests/smoke/runpod-control.mjs",
@@ -487,7 +491,7 @@
         "43871",
         "chats",
         "prem-research/DeepSeek-V4-Flash-0731-abliterated",
-        "2"
+        "4"
       ],
       "timeout": 30000
     },

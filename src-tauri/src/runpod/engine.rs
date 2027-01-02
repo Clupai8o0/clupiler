@@ -1546,10 +1546,41 @@ impl<W: World> Engine<W> {
                 }
             }
         }
+        self.settle_late(run_id, name, &pods)?;
         match halted {
             Some(error) => Err(error.into()),
             None => Ok(coming || !pods.is_empty() || places.iter().any(|p| p.status == "QUEUED")),
         }
+    }
+
+    /// As above, for a run that is over: once its late pods are gone, nothing is held for them.
+    fn settle_late(&self, run_id: &str, name: &str, on: &[PodView]) -> Step {
+        let store = self.shared.get();
+        let held = store.loose.iter().any(|l| l.name == name && !l.nothing);
+        let Some(run) = store.past.iter().find(|r| r.id == run_id && held) else {
+            return Ok(());
+        };
+        let late = run.pods.iter().filter(|p| p.late && p.name == name);
+        let ids: Vec<_> = late.filter_map(|p| p.id.as_ref()).collect();
+        if ids.is_empty() || ids.iter().any(|id| on.iter().any(|p| p.id == **id)) {
+            return Ok(());
+        }
+        for id in ids {
+            match self.world.pod(id) {
+                Err(ApiError::NotFound) => {}
+                Ok(view) if view.status == "TERMINATED" => {}
+                Ok(_) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.shared
+            .hold(|store| {
+                for loose in store.loose.iter_mut().filter(|l| l.name == name) {
+                    loose.nothing = true;
+                }
+                Ok(())
+            })
+            .map_err(save)
     }
 
     /// Puts a pod that was found by its name in the run it belongs to, also when that run is over.
@@ -2082,6 +2113,19 @@ impl<W: World> Engine<W> {
                 )
                 .any(|name| *name == pod.name);
             if waiting {
+                // No run shows this one any more, and it costs money until it is gone.
+                if store.past.iter().any(|run| {
+                    run.pods
+                        .iter()
+                        .any(|p| p.late && p.id.as_deref() == Some(&pod.id))
+                }) {
+                    unknown.push(UnknownPod {
+                        id: pod.id,
+                        name: pod.name,
+                        status: pod.status,
+                        cost_hour: pod.cost_hour,
+                    });
+                }
                 continue;
             }
             if !rules::is_ours(&pod.id, &pod.name, &runs) {

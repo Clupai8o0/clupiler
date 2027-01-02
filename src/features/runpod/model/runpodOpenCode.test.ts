@@ -154,7 +154,7 @@ describe("the rented model in OpenCode", () => {
     expect(f.api.saveEndpoint).toHaveBeenCalledWith(named, "run-key", undefined);
     const off = fixture("run1", [named], null);
     await removeRunpodModel(ID, "run1", off.deps);
-    expect(off.api.removeEndpoint).toHaveBeenCalledWith(ID);
+    expect(off.api.removeEndpoint).toHaveBeenCalledWith(ID, expect.any(Function));
   });
 
   it("gets the new key on a new run, though the address is the same", async () => {
@@ -168,7 +168,7 @@ describe("the rented model in OpenCode", () => {
     for (const before of ["run1", "adding:run1"]) {
       const f = fixture(before, [], null);
       await removeRunpodModel(ID, "run1", f.deps);
-      expect(f.api.removeEndpoint).toHaveBeenCalledWith(ID);
+      expect(f.api.removeEndpoint).toHaveBeenCalledWith(ID, expect.any(Function));
       expect(f.log).toEqual(["remove", "close", "drop"]);
       expect(f.added()).toBeNull();
     }
@@ -219,7 +219,7 @@ describe("the rented model in OpenCode", () => {
     await first;
     vi.mocked(f.deps.endpoint).mockResolvedValue(null);
     await removeRunpodModel(ID, "run1", f.deps);
-    expect(f.api.removeEndpoint).toHaveBeenCalledExactlyOnceWith(ID);
+    expect(f.api.removeEndpoint).toHaveBeenCalledExactlyOnceWith(ID, expect.any(Function));
     expect(f.deps.dropModels).toHaveBeenCalledExactlyOnceWith(ID);
     expect(f.deps.added.get(otherId)).toBe("two");
   });
@@ -269,7 +269,7 @@ it("waits for the new provider before retiring the old one and carries forward a
   await syncRunpodModel("run1", f.deps);
   expect(f.api.removeEndpoint).not.toHaveBeenCalled();
   await syncRunpodModel("run1", f.deps);
-  expect(f.api.removeEndpoint).toHaveBeenCalledExactlyOnceWith(old);
+  expect(f.api.removeEndpoint).toHaveBeenCalledExactlyOnceWith(old, expect.any(Function));
   expect(f.deps.added.get(old)).toBeNull();
   expect(f.added()).toBe("run1");
   const removed = fixture();

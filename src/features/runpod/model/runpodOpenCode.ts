@@ -249,7 +249,7 @@ export async function removeRunpodModel(
           deps.added.set(id, null);
           return;
         }
-        await api.removeEndpoint(id);
+        await api.removeEndpoint(id, isOurs);
       } finally {
         await api.close();
       }

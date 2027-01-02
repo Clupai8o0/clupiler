@@ -674,10 +674,15 @@ pub async fn runpod_quote(
 ) -> Result<Quote, String> {
     rules::check_chat(chat.as_deref())?;
     blocking(app, move |service| {
+        let stops = service.stops.load(Ordering::SeqCst);
         let account = service.shared.get().account;
         let mut quote = make_quote(service, setup, gpu_index)?;
         quote.chat = chat;
         service.shared.change(|store| {
+            // An agent would start from this card without a click.
+            if quote.chat.is_some() && service.stops.load(Ordering::SeqCst) != stops {
+                return Err("Everything was turned off meanwhile. Ask for the card again.".into());
+            }
             if !store.has_key || store.account != account {
                 return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
             }
