@@ -18,6 +18,7 @@ use engine::{Engine, Shared, World, MIN_LEFT, QUEUE_WAIT};
 use link::{Keys, Link};
 use rules::Prices;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -1946,6 +1947,18 @@ pub async fn runpod_endpoint(
     .await
 }
 
+/// By model, not by run: a chat goes on with the same model when it is rented again.
+/// The same model can't be on twice. The short hash keeps "a-b/c" apart from "a/b-c".
+fn provider_id(model: &str) -> String {
+    let model = model.to_ascii_lowercase();
+    let name: String = model
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let hash = Sha256::digest(model.as_bytes());
+    format!("clupiler-runpod-{name}-{:02x}{:02x}", hash[0], hash[1])
+}
+
 fn endpoint(
     service: &Service,
     id: &str,
@@ -1980,7 +1993,7 @@ fn endpoint(
         return Ok(None);
     }
     Ok(Some(Endpoint {
-        id: format!("clupiler-runpod-{id}"),
+        id: provider_id(&run.quote.setup.model),
         run_id: id.into(),
         url: local_url(port),
         key,

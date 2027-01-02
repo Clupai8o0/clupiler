@@ -1,8 +1,8 @@
 //! Several paid runs sharing the real store, dispatcher and command handlers.
 use super::*;
 use crate::runpod::{
-    chat_use, endpoint, guard, no_run, reserve, stop, stop_all, supervisor, tests::test_service,
-    Service,
+    chat_use, endpoint, guard, no_run, provider_id, reserve, stop, stop_all, supervisor,
+    tests::test_service, Service,
 };
 use std::sync::{mpsc, Barrier};
 use std::time::{Duration, Instant};
@@ -335,7 +335,9 @@ fn endpoints_keys_ports_use_and_chat_notifications_belong_to_one_run() {
     let first = entry(a, "main").unwrap();
     let second = entry(b, "second").unwrap();
     assert!(first.mine && second.mine);
-    assert_eq!(first.id, format!("clupiler-runpod-{a}"));
+    assert!(first.id.starts_with("clupiler-runpod-one-model-"));
+    assert_eq!(first.id, provider_id("One/Model"));
+    assert_ne!(provider_id("a-b/c"), provider_id("a/b-c"));
     assert_ne!(first.id, second.id);
     assert_ne!(first.url, second.url);
     assert_ne!(first.key, second.key);
