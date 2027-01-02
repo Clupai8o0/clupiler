@@ -21,6 +21,8 @@ pub struct Reminder {
     title: String,
     harness: String,
     cwd: String,
+    #[serde(skip)]
+    muted: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -41,6 +43,7 @@ pub struct ProjectDeliveryRule {
 impl DeliveryPreferences {
     fn allows(&self, reminder: &Reminder) -> bool {
         self.notifications_enabled
+            && !reminder.muted
             && self
                 .project_rules
                 .get(&reminder.session_id)
@@ -78,7 +81,7 @@ pub(crate) fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
 
 fn list(conn: &Connection) -> rusqlite::Result<Vec<Reminder>> {
     let mut statement = conn.prepare(
-        "SELECT r.session_id, r.due_at, r.fired_at, s.title, s.harness, s.cwd
+        "SELECT r.session_id, r.due_at, r.fired_at, s.title, s.harness, s.cwd, s.muted
          FROM session_reminders r JOIN sessions s ON s.id = r.session_id
          ORDER BY r.due_at, r.session_id",
     )?;
@@ -90,6 +93,7 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<Reminder>> {
             title: row.get(3)?,
             harness: row.get(4)?,
             cwd: row.get(5)?,
+            muted: row.get(6)?,
         })
     })?;
     rows.collect()
@@ -373,7 +377,8 @@ pub(crate) fn init(app: &AppHandle) {
             // Cancellation or rescheduling may happen while another banner is
             // being delivered. Do not announce a stale snapshot of the queue.
             let current = store.lock_conn().and_then(|conn| conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_reminders WHERE session_id = ?1 AND due_at = ?2 AND fired_at IS NOT NULL)",
+                "SELECT EXISTS(SELECT 1 FROM session_reminders r JOIN sessions s ON s.id = r.session_id
+                 WHERE r.session_id = ?1 AND r.due_at = ?2 AND r.fired_at IS NOT NULL AND s.muted = 0)",
                 params![reminder.session_id, reminder.due_at], |row| row.get::<_, bool>(0),
             ).map_err(|error| error.to_string())).unwrap_or(false);
             if !current {
@@ -407,6 +412,37 @@ mod tests {
             params![id, cwd],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_muted_chats_due_reminder_is_claimed_without_a_banner() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        seed(&conn, "quiet", "/one");
+        seed(&conn, "loud", "/one");
+        set(&mut conn, &["quiet".into(), "loud".into()], 200, 100).unwrap();
+        conn.execute("UPDATE sessions SET muted = 1 WHERE id = 'quiet'", [])
+            .unwrap();
+        let due = take_due(&mut conn, 300, |_| true).unwrap();
+        assert_eq!(due.len(), 2);
+        let rule = ProjectDeliveryRule {
+            enabled: true,
+            after: 0,
+        };
+        let preferences = DeliveryPreferences {
+            notifications_enabled: true,
+            sound: true,
+            project_rules: HashMap::from([
+                ("quiet".to_string(), rule.clone()),
+                ("loud".to_string(), rule),
+            ]),
+        };
+        let banners: Vec<_> = due
+            .iter()
+            .filter(|reminder| preferences.allows(reminder))
+            .map(|reminder| reminder.session_id.as_str())
+            .collect();
+        assert_eq!(banners, ["loud"]);
     }
 
     #[test]

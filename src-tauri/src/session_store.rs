@@ -198,6 +198,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
     pub draft: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked_work_item: Option<Value>,
@@ -661,6 +663,17 @@ pub fn session_set_pinned(
     validate_id(&session_id, "session")?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     set_pinned(&conn, &session_id, pinned).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn session_set_muted(
+    store: State<'_, SessionStore>,
+    session_id: String,
+    muted: bool,
+) -> Result<(), String> {
+    validate_id(&session_id, "session")?;
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    set_muted(&conn, &session_id, muted).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1271,6 +1284,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ("queued_messages_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("queue_status", "TEXT"),
         ("sidebar_hidden", "INTEGER NOT NULL DEFAULT 0"),
+        ("muted", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_session_column(conn, column, decl)?;
     }
@@ -1434,6 +1448,22 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             params![now_millis()],
         )?;
     }
+    if current < 20 {
+        // A muted chat never rings; listings read the flag from the covering index.
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS sessions_cwd_cover_idx;
+             CREATE INDEX sessions_cwd_cover_idx
+               ON sessions (cwd, has_user_message, updated_at DESC, id, harness,
+                            model, runtime_mode, title, provider_session_id,
+                            created_at, branch, archived, pinned,
+                            linked_work_item_json, worktree_cwd, worktree_removed,
+                            is_draft, automation_id, sidebar_hidden, muted);",
+        )?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (20, ?1)",
+            params![now_millis()],
+        )?;
+    }
     // Create even when a version row already exists (another build may have
     // used the same numbers, or a previous run recorded the version without
     // the table). Restore writes into these; missing tables look like a
@@ -1514,7 +1544,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                         model, runtime_mode, title, provider_session_id,
                         created_at, branch, archived, pinned,
                         linked_work_item_json, worktree_cwd, worktree_removed,
-                        is_draft, automation_id, sidebar_hidden);",
+                        is_draft, automation_id, sidebar_hidden, muted);",
     )?;
     crate::notes::ensure_notes_table(conn)?;
     crate::reminders::ensure_table(conn)?;
@@ -1690,15 +1720,17 @@ pub(crate) fn upsert_session(
     let model_settings = serde_json::to_string(&session.model_settings)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let mut removed: Option<(String, Option<String>, Option<String>)> = None;
+    let mut muted = false;
     let existing: Option<(i64, i64, String, i64, i64, String)> = conn
         .query_row(
             "SELECT created_at, updated_at, blocks_json, archived, pinned, queued_messages_json,
-                    worktree_removed, cwd, worktree_cwd, branch FROM sessions WHERE id = ?1",
+                    worktree_removed, cwd, worktree_cwd, branch, muted FROM sessions WHERE id = ?1",
             params![session.id],
             |row| {
                 if !session.worktree_removed && row.get::<_, bool>(6)? {
                     removed = Some((row.get(7)?, row.get(8)?, row.get(9)?));
                 }
+                muted = row.get(10)?;
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
@@ -1946,6 +1978,7 @@ pub(crate) fn upsert_session(
         updated_at,
         archived,
         pinned,
+        muted,
         draft: is_draft,
         linked_work_item: session.linked_work_item.clone(),
         automation_id: automation_id.map(str::to_owned),
@@ -2446,7 +2479,7 @@ fn list_by_project(conn: &Connection, cwd: &str) -> rusqlite::Result<Vec<Session
                 created_at, updated_at, branch, archived, pinned,
                 linked_work_item_json,
                 (SELECT summary FROM orchestration_sidebar WHERE lead_id = sessions.id), worktree_cwd,
-                worktree_removed, is_draft, automation_id, sidebar_hidden
+                worktree_removed, is_draft, automation_id, sidebar_hidden, muted
          FROM sessions
          WHERE cwd = ?1
            AND has_user_message = 1
@@ -2484,6 +2517,7 @@ fn list_by_project(conn: &Connection, cwd: &str) -> rusqlite::Result<Vec<Session
             deletions: 0,
             archived: archived != 0,
             pinned: pinned != 0,
+            muted: row.get::<_, i64>(19)? != 0,
             draft: row.get::<_, i64>(16)? != 0,
             linked_work_item,
             automation_id: nonempty(row.get(17)?),
@@ -2498,7 +2532,7 @@ fn list_linked(conn: &Connection) -> rusqlite::Result<Vec<SessionSummary>> {
                 created_at, updated_at, branch, archived, pinned,
                 linked_work_item_json,
                 (SELECT summary FROM orchestration_sidebar WHERE lead_id = sessions.id), worktree_cwd,
-                worktree_removed, is_draft, automation_id, sidebar_hidden
+                worktree_removed, is_draft, automation_id, sidebar_hidden, muted
          FROM sessions
          WHERE has_user_message = 1
            AND linked_work_item_json IS NOT NULL
@@ -2530,6 +2564,7 @@ fn list_linked(conn: &Connection) -> rusqlite::Result<Vec<SessionSummary>> {
             deletions: 0,
             archived: archived != 0,
             pinned: pinned != 0,
+            muted: row.get::<_, i64>(19)? != 0,
             draft: row.get::<_, i64>(16)? != 0,
             linked_work_item: optional_json(row.get(12)?),
             automation_id: nonempty(row.get(17)?),
@@ -2709,6 +2744,14 @@ fn set_pinned(conn: &Connection, session_id: &str, pinned: bool) -> rusqlite::Re
     conn.execute(
         "UPDATE sessions SET pinned = ?1 WHERE id = ?2",
         params![if pinned { 1 } else { 0 }, session_id],
+    )?;
+    Ok(())
+}
+
+fn set_muted(conn: &Connection, session_id: &str, muted: bool) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE sessions SET muted = ?1 WHERE id = ?2",
+        params![if muted { 1 } else { 0 }, session_id],
     )?;
     Ok(())
 }
@@ -3299,7 +3342,7 @@ mod tests {
                        ON sessions (cwd, has_user_message, updated_at DESC, id, harness,
                                     model, runtime_mode, title, provider_session_id,
                                     created_at, branch, archived, pinned, linked_work_item_json);
-                     DELETE FROM schema_migrations WHERE version IN (16, 17, 18, 19);",
+                     DELETE FROM schema_migrations WHERE version IN (16, 17, 18, 19, 20);",
                 )
                 .unwrap();
                 migrate(&conn).unwrap();
@@ -3310,7 +3353,7 @@ mod tests {
                  SELECT id, cwd, harness, model, runtime_mode, title, provider_session_id,
                         created_at, updated_at, branch, archived, pinned,
                         linked_work_item_json, worktree_cwd, worktree_removed, is_draft,
-                        automation_id, sidebar_hidden,
+                        automation_id, sidebar_hidden, muted,
                         (SELECT summary FROM orchestration_sidebar WHERE lead_id = sessions.id)
                  FROM sessions
                  WHERE cwd = ?1
@@ -4571,6 +4614,34 @@ mod tests {
         set_pinned(&conn, "s1", false).unwrap();
         let listed = list_by_project(&conn, "/tmp/a").unwrap();
         assert!(!listed[0].pinned);
+    }
+
+    #[test]
+    fn migration_v20_adds_muted_column_defaulting_to_off() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        let (count, default): (i64, String) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(dflt_value) FROM pragma_table_info('sessions')
+                 WHERE name = 'muted'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((count, default.as_str()), (1, "0"));
+    }
+
+    #[test]
+    fn mute_round_trips_and_survives_upsert() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
+        set_muted(&conn, "s1", true).unwrap();
+        assert!(list_by_project(&conn, "/tmp/a").unwrap()[0].muted);
+        let summary = upsert_session(&conn, &sample("s1", "/tmp/a", "Updated")).unwrap();
+        assert!(summary.muted);
+        set_muted(&conn, "s1", false).unwrap();
+        assert!(!list_by_project(&conn, "/tmp/a").unwrap()[0].muted);
     }
 
     #[test]
