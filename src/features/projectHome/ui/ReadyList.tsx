@@ -230,7 +230,7 @@ function ReadyRow({
   const [briefOpen, setBriefOpen] = useState(false);
   const launchMeta = [
     item.launch.harness,
-    item.launch.model?.trim() || "default",
+    item.launch.model?.trim() || (item.launch.harness === "opencode" ? "no model picked" : "default"),
   ].join(" · ");
   const prompt = item.launch.prompt;
   const hasBrief = prompt.trim().length > 0;

@@ -799,7 +799,7 @@ export function newSession(
   runtimeMode: RuntimeMode = DEFAULT_RUNTIME_MODE,
   modelSettings?: Record<string, string>,
 ): Session {
-  const resolved = resolveModel(harness, model ?? preferredModelId(harness));
+  const resolved = resolveModel(harness, model || preferredModelId(harness));
   return {
     id: crypto.randomUUID(),
     harness,
@@ -884,7 +884,7 @@ export function retargetSessionToProject(
   cwd: string,
 ): Session {
   const { harness, model } = projectSessionChoice(session, cwd);
-  const resolved = resolveModel(harness, model ?? preferredModelId(harness));
+  const resolved = resolveModel(harness, model || preferredModelId(harness));
   const carriesSeed =
     model != null && model === session.model && harness === session.harness;
   return {

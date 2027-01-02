@@ -7,9 +7,12 @@ import {
   isModelGone,
   keepModelSettings,
   loadLastUsedModel,
+  loadRecentModelChoices,
+  needsModelPick,
   resetHarnessModelOverlays,
   resolveModel,
   saveDefaultModel,
+  saveLastModelChoice,
   saveLastUsedModel,
   saveRecentModelChoice,
   setHarnessModels,
@@ -17,7 +20,7 @@ import {
 } from "./models";
 import { chatTextModel } from "../../../integrations/harness/core/textHarness";
 import { setHarnessAvailability } from "../../../integrations/harness/core/availabilityState";
-import type { Block } from "./session";
+import { newDefaultSession, newSession, type Block } from "./session";
 import { MAX_MODELS, saveCatalog } from "./catalogCache";
 import { setProjectDefaultModel } from "./projectProviders";
 
@@ -135,4 +138,29 @@ it("doesn't call a model gone after a provider left a list that was cut short", 
   dropHarnessModels("opencode", (item) => item.id.startsWith("opencode:many/"));
   expect(isModelGone("opencode", "opencode:mine/late")).toBe(false);
   expect(isModelGone("opencode", "opencode:many/3")).toBe(true);
+});
+
+it("leaves a new OpenCode chat without a model until the user picks one", () => {
+  setHarnessAvailability("opencode", true);
+  saveLastUsedModel("opencode", "opencode:paid/first", false);
+  const blank = newDefaultSession("/repo");
+  expect(blank).toMatchObject({ harness: "opencode", model: "" });
+  expect(resolveModel("opencode", blank.model).name).toBe("Pick a model");
+  expect(needsModelPick("opencode", blank.model)).toBe(true);
+  expect(newSession("opencode", "/repo").model).toBe("");
+  // The name the app used before it had read a list is no pick either.
+  expect(resolveModel("opencode", "opencode:glm-5").id).toBe("");
+  saveRecentModelChoice("opencode", "");
+  expect(loadRecentModelChoices()).toEqual([]);
+  // OpenCode stays the agent for new chats, also with no model yet.
+  saveLastUsedModel("opencode", "", false);
+  expect(newDefaultSession("/repo")).toMatchObject({ harness: "opencode", model: "" });
+
+  saveLastUsedModel("opencode", "opencode:mine/used");
+  expect(newDefaultSession("/repo").model).toBe("opencode:mine/used");
+  expect(newSession("opencode", "/repo", blank.model).model).toBe("opencode:mine/used");
+  saveLastModelChoice("opencode", "opencode:mine/default");
+  localStorage.setItem("monocode.newChatModel", "default");
+  expect(newDefaultSession("/repo").model).toBe("opencode:mine/default");
+  expect(needsModelPick("opencode", "opencode:mine/default")).toBe(false);
 });

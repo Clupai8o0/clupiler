@@ -3,7 +3,7 @@ import { refreshHarnessCatalogs } from "../../../integrations/harness/core/regis
 import { projectName } from "../../../shared/lib/paths";
 import { isMonoSession } from "../../monos/model/mono";
 import { isAddedHarness } from "./addedAgents";
-import { isModelGone, resolveModel } from "./models";
+import { isModelGone, needsModelPick, resolveModel } from "./models";
 import { consumeOperatorCommand } from "./operatorCommand";
 import { harnessTitle, type Session, type TurnIntent } from "./session";
 
@@ -35,6 +35,12 @@ export function sendRefusal(input: {
     return {
       type: "session.error",
       message: `${resolveModel(session.harness, session.model).name} is no longer in ${harnessTitle(session.harness)}'s list of models. Pick another model, then send again.`,
+    };
+  }
+  if (needsModelPick(session.harness, session.model)) {
+    return {
+      type: "session.error",
+      message: `Pick a model for ${harnessTitle(session.harness)} first, then send again.`,
     };
   }
   const submitted = intent === "build" ? "Build approved plan" : input.text;

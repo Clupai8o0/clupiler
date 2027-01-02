@@ -595,6 +595,21 @@ describe("agent app commands", () => {
     );
   });
 
+  it("starts an OpenCode chat only on a model that was asked for or picked", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("opencode");
+    setHarnessModels("opencode", [{ harness: "opencode", id: "opencode:paid/first", name: "First" }]);
+    try {
+      const input = { prompt: "Review", harness: "opencode" };
+      await expect(handleAgentApp(source, "no-pick", "sessions.start", input, host)).rejects.toThrow(/picked an OpenCode model/);
+      await handleAgentApp(source, "asked", "sessions.start", { ...input, model: "opencode:paid/first" }, host);
+      expect(host.start).toHaveBeenCalledOnce();
+    } finally {
+      availableHarnesses.delete("opencode");
+      resetHarnessModelOverlays();
+    }
+  });
+
   it("does not monitor a Mono's unsent draft by default", async () => {
     const { source, host } = fixture();
     host.isMono = (id) => id === source.id;

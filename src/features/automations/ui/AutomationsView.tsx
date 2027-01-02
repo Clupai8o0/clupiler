@@ -321,7 +321,7 @@ function AutomationsContent({
     const model =
       (selected?.harness === harness ? selected.model : undefined) ??
       (preferred.harness === harness ? preferred.model : undefined) ??
-      modelsFor(harness)[0]?.id ??
+      (harness === "opencode" ? undefined : modelsFor(harness)[0]?.id) ??
       preferredModelId(harness);
     return { project, harness, model };
   };

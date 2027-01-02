@@ -38,7 +38,7 @@ import {
   loadLastModelSettings,
   saveLastModelSettings,
   chosenModelId,
-  isModelGone,
+  needsModelPick,
   saveLastUsedModel,
   saveRecentModelChoice,
 } from "../../sessions/model/models";
@@ -280,7 +280,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
   const model = resolvedModel ?? {
     ...choice,
     id: choice.model,
-    name: isModelGone(choice.harness, choice.model) ? "Pick a model" : "Loading model…",
+    name: needsModelPick(choice.harness, choice.model) ? "Pick a model" : "Loading model…",
   };
   const settings = mergeModelSettings(model, modelSettings);
   const optionCount =

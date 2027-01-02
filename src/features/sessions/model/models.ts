@@ -388,7 +388,9 @@ export function resetHarnessModelOverlays() {
   emit();
 }
 
+/** Empty for OpenCode: it lists models from many companies, so only the user picks one. */
 export function defaultModelId(harness: HarnessId): string {
+  if (harness === "opencode") return "";
   return overlayDefaults[harness] ?? fallbackModelId(harness);
 }
 
@@ -483,6 +485,14 @@ export function isModelGone(harness: HarnessId, id: string): boolean {
     !findModel(resolveModel(harness, id).id);
 }
 
+/** What an OpenCode chat shows until the user picks a model. */
+const UNPICKED_MODEL: AgentModel = { id: "", harness: "opencode", name: "Pick a model", nativeId: "" };
+
+/** An OpenCode chat that can't run until the user picks a model. */
+export function needsModelPick(harness: HarnessId, id: string): boolean {
+  return harness === "opencode" && (!resolveModel(harness, id).id || isModelGone(harness, id));
+}
+
 export function resolveModel(harness: HarnessId, id?: string): AgentModel {
   const available = modelsFor(harness);
   if (id) {
@@ -502,6 +512,7 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
     if (harness === "opencode" && slug.includes("/")) {
       return { id: `opencode:${slug}`, harness, name: slug.slice(slug.lastIndexOf("/") + 1), nativeId: slug };
     }
+    if (harness === "opencode") return UNPICKED_MODEL;
     // Keep moving Claude aliases as aliases until the CLI advertises them.
     if (harness === "claude" && CLAUDE_ALIAS.test(slug)) {
       return {
@@ -563,6 +574,7 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
       );
     }
   }
+  if (harness === "opencode") return UNPICKED_MODEL;
   // Codex has no built-in catalog. During startup, retain the saved model
   // until discovery finishes instead of borrowing another provider's model.
   if (available.length === 0) {
@@ -1055,12 +1067,14 @@ export function chosenModelId(harness: HarnessId, cwd?: string): string | undefi
     : picks[0];
 }
 
-/** User-picked model for a provider, else the catalog default. */
+/** User-picked model for a provider, else the catalog default. OpenCode has none: then it is empty. */
 export function preferredModelId(harness: HarnessId): string {
   const saved = loadDefaultModels()[harness];
   if (saved) return saved;
   const last = loadLastModelChoice();
-  if (last?.harness === harness) return last.model;
+  if (last?.harness === harness && last.model) return last.model;
+  const lastUsed = loadLastUsedModel();
+  if (harness === "opencode" && lastUsed?.harness === harness && lastUsed.picked) return lastUsed.model;
   return defaultModelId(harness);
 }
 
@@ -1104,7 +1118,7 @@ export function defaultSessionChoice(cwd?: string): LastModelChoice {
   const model =
     project.models?.[harness] ??
     (project.defaultHarness === harness ? project.defaultModel : undefined) ??
-    (lastUsed?.harness === harness ? lastUsed.model : undefined) ??
+    (lastUsed?.harness === harness && (lastUsed.picked || harness !== "opencode") ? lastUsed.model : undefined) ??
     preferredModelId(harness);
   return { harness, model };
 }
@@ -1168,10 +1182,11 @@ export function saveLastModelChoice(harness: HarnessId, model: string) {
 
 export function loadLastUsedModel(): LastModelChoice | null {
   const choice = loadStoredModelChoice(LAST_USED_MODEL_KEY);
-  return choice?.model.trim() ? choice : null;
+  // OpenCode can be the last agent used before a model was picked for it.
+  return choice?.model.trim() || choice?.harness === "opencode" ? choice : null;
 }
 
-/** Not `picked` when the app filled the model in: new chats follow it, private text doesn't. */
+/** Not `picked` when the app filled the model in: new chats follow it (not in OpenCode), private text doesn't. */
 export function saveLastUsedModel(harness: HarnessId, model: string, picked = true) {
   saveStoredModelChoice(LAST_USED_MODEL_KEY, harness, model, picked);
 }
@@ -1213,6 +1228,7 @@ export function saveRecentModelChoice(
   harness: HarnessId,
   model: string,
 ): LastModelChoice[] {
+  if (!model) return loadRecentModelChoices();
   const next = [
     { harness, model },
     ...loadRecentModelChoices().filter(

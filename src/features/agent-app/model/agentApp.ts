@@ -29,6 +29,7 @@ import {
   modelsFor,
   preferredModelId,
   resolveModel,
+  needsModelPick,
 } from "../../sessions/model/models";
 import {
   isKnownHarness,
@@ -1001,6 +1002,8 @@ async function startLaunch(
       );
   if (!model || model.harness !== chosenHarness)
     throw new Error("Unknown model; run models.list for exact model IDs");
+  if (needsModelPick(chosenHarness, model.id))
+    throw new Error("The user hasn't picked an OpenCode model that is still offered; ask which one to use, then pass it as model");
   const rawSettings = input.modelSettings;
   if (
     rawSettings !== undefined &&
