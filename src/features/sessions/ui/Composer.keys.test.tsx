@@ -367,6 +367,24 @@ it.each(["main", "Mono"])("hides an undone key without the word typed against it
   expect(onSubmit.mock.calls[0][0]).toBe(marker + "Please explain this [key hidden ····Zx7q]");
 });
 
+it.each(["main", "Mono"])("hides a whole key block written around an undone key in %s", async (which) => {
+  await render(which);
+  paste(key);
+  await click("Undo");
+  const other = "sk-" + "Zx7q".repeat(8);
+  const dashes = "-".repeat(5);
+  // Typed after it, then in front of it, so the undone key keeps its place.
+  const after = `${key} ${other}\n${dashes}END PRIVATE KEY${dashes} done`;
+  type(after);
+  type(`${dashes}BEGIN PRIVATE KEY${dashes}\n${after}`);
+  await enter();
+  await click("Hide and send");
+  const sent = onSubmit.mock.calls[0][0];
+  expect(sent).not.toContain(key);
+  expect(sent).not.toContain(other);
+  expect(sent).toMatch(/ done$/);
+});
+
 it.each(["main", "Mono"])("sets an undone key apart from the word it touches, in the box and when sent, in %s", async (which) => {
   await render(which);
   type("Bearer");

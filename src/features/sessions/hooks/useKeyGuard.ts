@@ -305,7 +305,18 @@ export function useKeyGuard(
       text,
     );
     const others = findKeys(rest);
-    const hits = [...known, ...others].sort((a, b) => a.start - b.start);
+    // A key block written around a known key covers it: one range, so the
+    // mask never steps back over text it has already passed.
+    const hits: KeyHit[] = [];
+    for (const hit of [...known, ...others].sort((a, b) => a.start - b.start)) {
+      const last = hits[hits.length - 1];
+      if (last && hit.start < last.end) {
+        last.end = Math.max(last.end, hit.end);
+        if (hit.kind === "private key") last.kind = hit.kind;
+      } else {
+        hits.push({ ...hit });
+      }
+    }
     if (!choice && others.length) {
       paste.current = null;
       question.current = text;
