@@ -777,7 +777,7 @@ export function savedDraft(key: string): SavedDraft | undefined {
   if (!typed) return draftMemory.get(key);
   // Closed here since it was typed: it waits, unsaved, for the chat to be
   // opened again. The saved text may be another window's to write.
-  if (!runsChat(key)) return typed;
+  if (!runsChat(key)) return notesOver(typed, draftMemory.get(key));
   // The chat became this window's: what was typed here goes on as its text.
   reading = true;
   try {
@@ -786,6 +786,26 @@ export function savedDraft(key: string): SavedDraft | undefined {
     reading = false;
   }
   return draftMemory.get(key);
+}
+
+const shownOver = new WeakMap<SavedDraft, { saved: SavedDraft; shown: SavedDraft }>();
+
+/** Notes alone, waiting here for a closed chat, do not stand in front of its
+ * saved text: the text shows with them. Nothing is stored, so no copy of that
+ * text can come back later as if it had been typed here. */
+function notesOver(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraft {
+  if (!saved || !nothingTyped(typed) || nothingTyped(saved)) return typed;
+  const held = shownOver.get(typed);
+  if (held?.saved === saved) return held.shown;
+  const shown = withReview(saved, typed.review);
+  shownOver.set(typed, { saved, shown });
+  return shown;
+}
+
+/** What a move takes from the chat: only what is this window's to move. */
+export function draftToMove(key: string): SavedDraft | undefined {
+  const typed = viewerDrafts.get(key);
+  return viewsChat(key) || (typed && !runsChat(key)) ? typed : savedDraft(key);
 }
 
 /** The window that ran the chat had text typed for it as well: neither is
@@ -845,11 +865,7 @@ function saveTyped(key: string, typed: SavedDraft): void {
     saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
     return;
   }
-  // Notes alone must not stand in front of the text saved for a chat that is
-  // closed here: they wait together with that text.
-  const kept = viewerDrafts.get(key) ??
-    (nothingTyped(typed) && !viewsChat(key) ? draftMemory.get(key) : undefined);
-  viewerDrafts.set(key, movedOnto(typed, kept));
+  viewerDrafts.set(key, movedOnto(typed, viewerDrafts.get(key)));
   reviewChanged(key);
 }
 

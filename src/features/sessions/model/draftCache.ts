@@ -7,6 +7,7 @@
  * across an app restart (through the chat state store).
  */
 import {
+  draftToMove,
   forgetDraft,
   moveDraft,
   saveDraft,
@@ -160,7 +161,7 @@ export function moveComposerDraft(from: string, to: string): void {
   const tags = mcpTags.get(from);
   const heldTags = stashedMcpTags.get(from);
   // Review notes alone move without the text: the other chat's text and its owners stay.
-  const source = savedDraft(from);
+  const source = draftToMove(from);
   const moved = source !== undefined &&
     (source.text !== "" || source.stash !== undefined || source.attachments.length > 0);
   drafts.delete(from);

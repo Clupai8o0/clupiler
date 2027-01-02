@@ -17,6 +17,7 @@ import {
   setComposerDraft,
 } from "../model/draftCache";
 import {
+  dropUnsavedChatState,
   flushChatState,
   refreshSavedChatState,
   resetSavedChatState,
@@ -157,6 +158,32 @@ describe("notes and typed text in one row", () => {
     moveComposerDraft("s1", "s2");
     expect(getComposerDraft("s2")).toBe("saved words");
     expect(bodies("s2")).toEqual(["made while looking"]);
+
+    // Another window changes that text before the chat is opened here again:
+    // no copy of the old text was kept here to come back as typed.
+    rows.set("s2", { text: "saved words, longer", attachmentsJson: "[]" });
+    closed.delete("s2");
+    dropUnsavedChatState("s2");
+    await refreshSavedChatState("s2");
+    expect(getComposerDraft("s2")).toBe("saved words, longer");
+    expect(bodies("s2")).toEqual(["made while looking"]);
+  });
+
+  it("still shows the saved text of a chat that was closed here with a note made while looking", async () => {
+    rows.set("s1", { text: "theirs", attachmentsJson: "[]" });
+    await refreshSavedChatState("s1");
+    watched.add("s1");
+    addTrayNote("s1", page, "made while looking");
+    watched.delete("s1");
+    closed.add("s1");
+
+    expect(getComposerDraft("s1")).toBe("theirs");
+    expect(bodies("s1")).toEqual(["made while looking"]);
+    // Notes alone are still not text to move.
+    moveComposerDraft("s1", "s3");
+    expect(getComposerDraft("s3")).toBeUndefined();
+    expect(bodies("s3")).toEqual(["made while looking"]);
+    expect(getComposerDraft("s1")).toBe("theirs");
   });
 
   it("does not count a note as typing when a listener ticks a file in answer", () => {

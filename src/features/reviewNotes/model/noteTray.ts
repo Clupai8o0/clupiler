@@ -38,9 +38,11 @@ function read(chatId: string): SavedReview {
   cache.set(chatId, { raw, tray });
   if (cache.size > MAX_CACHED_TRAYS) {
     for (const id of cache.keys()) {
+      if (cache.size <= MAX_CACHED_TRAYS) {
+        break;
+      }
       if (id !== chatId && !watched.has(id)) {
         cache.delete(id);
-        break;
       }
     }
   }
