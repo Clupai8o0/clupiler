@@ -62,6 +62,7 @@ import { defaultModelId } from "../model/models";
 import { isProviderHidden } from "../model/projectProviders";
 import { userPaused as userPausedHolds } from "../model/queueHolds";
 import { harnessTitle, type HarnessId, type Session } from "../model/session";
+import { limitBlocksAutoHandoff } from "../model/usageLimit";
 import { chatRuntime } from "../runtime/chatTurns";
 import type { SessionRuntime } from "../runtime/runtimeTypes";
 import type { FreshHandoffControls } from "../ui/freshHandoffControls";
@@ -302,7 +303,7 @@ export function useFreshHandoff(args: UseFreshHandoffArgs) {
         const current = sessionsRef.current.find((s) => s.id === sessionId);
         if (
           !current ||
-          (auto && current.usageLimit?.resumeAtReset) ||
+          (auto && limitBlocksAutoHandoff(current.usageLimit)) ||
           turnGen.current.get(sessionId) !== originalTurn ||
           !handoffStillValid(initial, current, offer)
         ) return;
@@ -486,7 +487,7 @@ export function useFreshHandoff(args: UseFreshHandoffArgs) {
     for (const session of sessions) {
       if (
         !session.usageLimit ||
-        session.usageLimit.resumeAtReset ||
+        limitBlocksAutoHandoff(session.usageLimit) ||
         autoHandoffTried.current.has(session.id) ||
         pendingContinue.current.has(session.id)
       ) {

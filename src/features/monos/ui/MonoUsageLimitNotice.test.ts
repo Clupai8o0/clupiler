@@ -182,6 +182,22 @@ it("supports cancelling and selecting accounts with the keyboard", () => {
   expect(container.querySelector('[role="menu"]')).toBeNull();
 });
 
+it("shows when the chat will continue and lets the user cancel even before the time is known", () => {
+  const onResumeAtReset = vi.fn();
+  const automatic = { resumeAtReset: true, armedByDefault: true };
+  for (const resetsAt of [Date.now() + 3600_000, undefined]) {
+    render({ usageLimit: { ...automatic, resetsAt } }, { onResumeAtReset });
+    expect(container.textContent).toContain(
+      resetsAt ? "Continues automatically ·" : "Waiting for a reset time",
+    );
+    const cancel = container.querySelector<HTMLButtonElement>('[title="Cancel the automatic resume"]')!;
+    expect(cancel.textContent).toContain("Cancel auto-resume");
+    act(() => cancel.click());
+    expect(onResumeAtReset).toHaveBeenLastCalledWith(false);
+  }
+  expect(onResumeAtReset).toHaveBeenCalledTimes(2);
+});
+
 it("supports arming and cancelling reset recovery, and resuming without a known reset", () => {
   const onResumeAtReset = vi.fn();
   const onResume = vi.fn();

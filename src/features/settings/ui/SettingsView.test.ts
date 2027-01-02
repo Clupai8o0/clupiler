@@ -36,6 +36,7 @@ import {
   readStoredOverrides,
 } from "../../switches/model/featureSwitches";
 import { handoffContextMark } from "../../sessions/model/freshHandoff";
+import { resumeAtResetDefault } from "../../sessions/model/usageLimit";
 import {
   HARNESSES,
   HARNESS_TITLE,
@@ -272,6 +273,23 @@ describe("settings pages", () => {
     expect(
       container.querySelectorAll('[aria-label="Reveal email"]'),
     ).toHaveLength(2);
+  });
+
+  it("saves the reset default and follows changes from another window", async () => {
+    await render("providers");
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Continue limited chats at reset"]',
+    )!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(resumeAtResetDefault()).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    const key = "monocode.resumeAtResetDefault.v1";
+    localStorage.setItem(key, "1");
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
 
   it("shows used usage and plain emails until the options are turned on", async () => {

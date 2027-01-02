@@ -61,6 +61,11 @@ import {
   handoffContextMark,
   saveHandoffContextMark,
 } from "../../sessions/model/freshHandoff";
+import {
+  RESUME_AT_RESET_DEFAULT_KEY,
+  resumeAtResetDefault,
+  setResumeAtResetDefault,
+} from "../../sessions/model/usageLimit";
 import { InboxProviderMark } from "../../inbox/ui/InboxProviderMark";
 import { RemoveProjectDialog } from "../../projects/ui/RemoveProjectDialog";
 import { WindowControls } from "../../../app/shell/WindowControls";
@@ -323,6 +328,7 @@ import {
   usePowerState,
   type PowerMode,
 } from "../../power/model/powerMode";
+import { KeepAwakeRow } from "./KeepAwakeRow";
 import {
   filterKeybindings,
   currentKeybindings,
@@ -1133,6 +1139,7 @@ function GeneralPage({
           <SecondaryButton onClick={onShowSetup}>Show again</SecondaryButton>
         </Row>
         <PowerSavingRow />
+        {IS_MAC && <KeepAwakeRow />}
         <Row
           id="tab-animations"
           label="Tab animations"
@@ -3399,6 +3406,7 @@ function AutoAccountRow() {
 
 function UsageDisplaySettings() {
   const showRemainingUsage = useShowRemainingUsage();
+  const resume = usePreferenceValue(RESUME_AT_RESET_DEFAULT_KEY, resumeAtResetDefault);
   const maskEmails = useMaskEmails();
   return (
     <Group title="Usage and privacy">
@@ -3411,6 +3419,17 @@ function UsageDisplaySettings() {
           label="Show remaining usage"
           on={showRemainingUsage}
           onChange={saveShowRemainingUsage}
+        />
+      </Row>
+      <Row
+        id="resume-at-reset"
+        label="Continue limited chats at reset"
+        description="When a chat hits a usage limit, try again once after it resets. You can cancel in the chat."
+      >
+        <Toggle
+          label="Continue limited chats at reset"
+          on={resume}
+          onChange={setResumeAtResetDefault}
         />
       </Row>
       <Row

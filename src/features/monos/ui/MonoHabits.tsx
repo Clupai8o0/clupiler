@@ -3,6 +3,7 @@ import { Clock, Pause, Play, Trash2, Zap } from "../../../shared/ui/icons";
 import { mascotPath } from "../../projects/model/projectMascots";
 import type { MonoState } from "../model/mono";
 import { subscribeMonoFiles } from "../model/monoFiles";
+import { removeHabit } from "../model/habitPrecheck";
 import {
   checkHabitsNow,
   habitRunningSince,
@@ -68,15 +69,11 @@ export type HabitActions = {
 export function habitActions(monoId: string): HabitActions {
   const change = (
     id: string,
-    edit: (habit: Habit) => Habit | null,
+    edit: (habit: Habit) => Habit,
     then?: () => void,
   ) =>
     void updateHabits(monoId, (list) => ({
-      habits: list.flatMap((habit) => {
-        if (habit.id !== id) return [habit];
-        const next = edit(habit);
-        return next ? [next] : [];
-      }),
+      habits: list.map((habit) => habit.id === id ? edit(habit) : habit),
       result: undefined,
     }))
       .then(then)
@@ -99,7 +96,8 @@ export function habitActions(monoId: string): HabitActions {
               }
             : { ...habit, enabled },
       ),
-    remove: (id) => change(id, () => null),
+    remove: (id) => void removeHabit(monoId, id)
+      .catch((error) => console.warn("Could not remove the habit", error)),
   };
 }
 

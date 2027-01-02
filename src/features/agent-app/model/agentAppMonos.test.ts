@@ -14,6 +14,7 @@ import {
   updateMono,
 } from "../../monos/model/mono";
 import { type Habit } from "../../monos/model/monoHabits";
+import { approvePrecheck, precheckState } from "../../monos/model/habitPrecheck";
 import { MonoFileConflict } from "../../monos/model/monoFiles";
 import { rememberPastChat } from "../../monos/model/monoPastChats";
 import { KICKOFF_MONO } from "../../monos/starters/kickoffMono";
@@ -119,6 +120,23 @@ function mono(name: string, projects = ["/project"]) {
 }
 
 describe("project Mono configuration", () => {
+  it("rejects check commands and preserves the person's approval on other edits", async () => {
+    const { call, habits } = fixture();
+    const id = mono("Reviewer");
+    await expect(
+      call("monos.configure", { id, habit: { ...review, precheck: "exit 0" } }),
+    ).rejects.toThrow("Unknown habit fields: precheck");
+    await call("monos.configure", { id, habit: review });
+    const habit = habits.get(id)![0];
+    habit.precheck = "test -f ready";
+    approvePrecheck(id, habit);
+
+    await call("monos.configure", { id, habit: { id: habit.id, name: "PRs" } });
+    const saved = habits.get(id)![0];
+    expect(saved).toMatchObject({ name: "PRs", precheck: "test -f ready" });
+    expect(precheckState(id, saved)).toBe("approved");
+  });
+
   it("keeps client project work on approved providers, including a linked checkout", async () => {
     const { call, host, source, habits } = fixture("full-access");
     host.policy.mockResolvedValue({

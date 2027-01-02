@@ -28,6 +28,9 @@ import {
   setComposerDraft,
 } from "../../sessions/model/draftCache";
 import { useFileDrop } from "../../sessions/hooks/useFileDrop";
+import { useKeyGuard, type KeyChoice } from "../../sessions/hooks/useKeyGuard";
+import { KeyNotice } from "../../sessions/ui/KeyNotice";
+import { usePromptRecall } from "../../sessions/hooks/usePromptRecall";
 import { resizeComposer } from "../../sessions/model/composerResize";
 import { MonoAskBubbles } from "../suggest/MonoAskBubbles";
 import type { MonoAsk } from "../suggest/monoAsks";
@@ -57,6 +60,7 @@ const FIELD_CLASSES =
 
 type Props = {
   sessionId: string;
+  getPrompts?: () => string[];
   name: string;
   enabled?: boolean;
   focusToken?: number;
@@ -90,6 +94,7 @@ type Props = {
  */
 export function MonoComposer({
   sessionId,
+  getPrompts,
   name,
   enabled = true,
   focusToken,
@@ -103,6 +108,7 @@ export function MonoComposer({
   tools,
 }: Props) {
   const [text, setText] = useState(() => getComposerDraft(sessionId) ?? "");
+  const recall = usePromptRecall(text, getPrompts);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const autocorrect = useComposerAutocorrect();
   const textRef = useRef(text);
@@ -113,6 +119,15 @@ export function MonoComposer({
   const [pendingReads, setPendingReads] = useState(0);
   const [multiline, setMultiline] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const keyGuard = useKeyGuard(field, {
+    scope: sessionId,
+    enabled,
+    onEdit: (next) => update(next),
+    onDraftChange: (draft) => {
+      setComposerDraft(sessionId, draft);
+      onDraftChange?.(draft);
+    },
+  });
   const inlineMeasure = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [dropError, setDropError] = useState<string | null>(null);
@@ -191,8 +206,7 @@ export function MonoComposer({
   const update = (next: string) => {
     textRef.current = next;
     setText(next);
-    setComposerDraft(sessionId, next);
-    onDraftChange?.(next);
+    keyGuard.draftChanged(next);
   };
   const pickAsk = (prompt: string) => {
     update(prompt);
@@ -328,11 +342,13 @@ export function MonoComposer({
     read: readDropped,
     onError: setDropError,
   });
-  const send = () => {
+  const send = (choice?: KeyChoice) => {
     if (!enabled || submittingRef.current || pendingReadsRef.current > 0)
       return;
-    const message = textRef.current.trim();
-    const draft = textRef.current;
+    const checked = keyGuard.check(textRef.current, choice);
+    if (checked === null) return;
+    const message = checked.text.trim();
+    const draft = checked.masked;
     const files = attachmentsRef.current;
     if (!message && !files.length) return;
     const generation = readGeneration.current;
@@ -404,21 +420,22 @@ export function MonoComposer({
       disabled={!enabled || submitting}
       value={text}
       onFocus={onFocus}
-      onChange={(event) => update(event.target.value)}
+      onChange={(event) => {
+        recall.reset();
+        update(event.target.value);
+      }}
       onKeyDown={(event) => {
-        if (
-          event.key !== "Enter" ||
-          event.shiftKey ||
-          isImeComposition(event.nativeEvent)
-        ) {
-          return;
-        }
+        if (isImeComposition(event.nativeEvent) || recall.step(event, update)) return;
+        if (event.key !== "Enter" || event.shiftKey) return;
         event.preventDefault();
         send();
       }}
       onPaste={(event) => {
         const files = filesFromClipboard(event.clipboardData);
-        if (files.length === 0) return;
+        if (files.length === 0) {
+          if (keyGuard.insert(event.clipboardData.getData("text/plain"))) event.preventDefault();
+          return;
+        }
         event.preventDefault();
         readAttachments(() => attachmentsFromFiles(files));
       }}
@@ -461,6 +478,7 @@ export function MonoComposer({
             Drop files to attach
           </div>
         ) : null}
+        <KeyNotice guard={keyGuard} onSend={send} />
         {dropError ? (
           <p role="alert" className="px-3 pt-2 text-xs text-red-400">
             {dropError}

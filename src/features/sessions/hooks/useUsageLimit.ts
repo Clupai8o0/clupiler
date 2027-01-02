@@ -27,7 +27,10 @@ import { CONTINUE_PROMPT } from "../model/inFlight";
 import { sessionWorkCwd, type Session, type UsageLimit } from "../model/session";
 import {
   USAGE_LIMIT_RESUME_GRACE_MS,
+  plausibleResetAt,
   usageLimitResumeDue,
+  usageResetLookups,
+  withResumeChoice,
   withUsageLimitAccount,
 } from "../model/usageLimit";
 import {
@@ -56,7 +59,6 @@ export function useUsageLimitState(args: UseUsageLimitStateArgs) {
   const loadingResumes = useRef(new Set<string>());
   const recoveredLimits = useRef(new WeakSet<UsageLimit>());
   const [armedResumes] = useState(createArmedResumeStore);
-  const usageResetLookups = useRef(new WeakSet<UsageLimit>());
 
   // Slot 11c: remember when each harness last hit a usage limit, for meters
   // that have no usage source ("last limit 5m ago").
@@ -81,7 +83,6 @@ export function useUsageLimitState(args: UseUsageLimitStateArgs) {
     loadingResumes,
     recoveredLimits,
     armedResumes,
-    usageResetLookups,
   };
 }
 
@@ -138,7 +139,7 @@ export function useUsageLimitNotice(args: UseUsageLimitNoticeArgs) {
           session.id === sessionId && session.usageLimit
             ? {
                 ...session,
-                usageLimit: { ...session.usageLimit, resumeAtReset: enabled },
+                usageLimit: withResumeChoice(session.usageLimit, enabled),
               }
             : session,
         ),
@@ -235,14 +236,15 @@ export function useUsageLimit(args: UseUsageLimitArgs) {
         })) return true;
       } catch { /* The submission path reports its desktop error. */ }
       // A rejected continuation previously cleared the limit entirely. Keep
-      // that one-attempt scheduler behavior, but retain a manual retry notice.
+      // that one-attempt behavior for either kind of schedule: no automatic
+      // handoff after a failed resume, just a manual retry notice.
       if (!mono && session.usageLimit.resumeAtReset && continueElsewhereAuto()) {
         late().autoHandoffTried.current.add(sessionId);
         saveAutoHandoffTried(late().autoHandoffTried.current);
       }
       updateSessionState(sessionsRef, setSessions, (prev) => prev.map((entry) =>
         entry.id === sessionId && !entry.busy && (!entry.usageLimit || entry.usageLimit === session.usageLimit)
-          ? { ...entry, usageLimit: { ...session.usageLimit!, resumeAtReset: false } } : entry));
+          ? { ...entry, usageLimit: withResumeChoice(session.usageLimit!, false) } : entry));
       return false;
     },
     [armedResumes, submitSession, onUsageLimitDismiss, queueRuntime],
@@ -332,7 +334,6 @@ type UseUsageLimitEffectsArgs = {
   openingSessionIds: RefObject<Set<string>>;
   recoveredLimits: RefObject<WeakSet<UsageLimit>>;
   usageResumingRef: RefObject<Set<string>>;
-  usageResetLookups: RefObject<WeakSet<UsageLimit>>;
 };
 
 export function useUsageLimitEffects(args: UseUsageLimitEffectsArgs) {
@@ -355,7 +356,6 @@ export function useUsageLimitEffects(args: UseUsageLimitEffectsArgs) {
     openingSessionIds,
     recoveredLimits,
     usageResumingRef,
-    usageResetLookups,
   } = args;
 
   const onUsageLimitAccountChange = useCallback(
@@ -528,6 +528,9 @@ export function useUsageLimitEffects(args: UseUsageLimitEffectsArgs) {
     for (const session of sessions) {
       const limit = session.usageLimit;
       if (!limit?.resumeAtReset || limit.resetsAt == null) continue;
+      // An error's estimate can arrive before the provider's answer.
+      // The lookup publishes a fresh snapshot on both success and failure.
+      if (usageResetLookups.get(limit)?.pending) continue;
       if (!usageLimitResumeDue(session, now)) {
         nextCheck = Math.min(
           nextCheck,
@@ -570,7 +573,7 @@ export function useUsageLimitEffects(args: UseUsageLimitEffectsArgs) {
     for (const session of sessions) {
       const limit = session.usageLimit;
       if (!limit || limit.resetsAt != null) continue;
-      if (usageResetLookups.current.has(limit)) continue;
+      if (usageResetLookups.has(limit)) continue;
       const fetchLimits =
         session.harness === "claude"
           ? fetchClaudeRateLimits
@@ -578,18 +581,24 @@ export function useUsageLimitEffects(args: UseUsageLimitEffectsArgs) {
             ? fetchCodexRateLimits
             : undefined;
       if (!fetchLimits) continue;
-      usageResetLookups.current.add(limit);
-      void fetchLimits(session.providerAccountId).then((limits) => {
-        const resetsAt = exhaustedWindowResetAt(limits);
-        if (resetsAt == null) return;
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === session.id && entry.usageLimit === limit
-              ? { ...entry, usageLimit: { ...limit, resetsAt } }
-              : entry,
-          ),
-        );
-      });
+      const lookup = { pending: true };
+      usageResetLookups.set(limit, lookup);
+      const finish = (resetsAt: number | null) => {
+        lookup.pending = false;
+        // Publish a fresh snapshot even without a time so idle detach can
+        // release a closed chat that was waiting for this request.
+        setSessions((prev) => prev.map((entry) => {
+          const current = entry.usageLimit;
+          if (entry.id !== session.id || !current || usageResetLookups.get(current) !== lookup) return entry;
+          // A plain error might have supplied an estimate while we waited.
+          if (!plausibleResetAt(resetsAt) || (current.resetsAt ?? 0) >= resetsAt) return entry;
+          return { ...entry, usageLimit: { ...current, resetsAt } };
+        }));
+      };
+      void fetchLimits(session.providerAccountId).then(
+        (limits) => finish(exhaustedWindowResetAt(limits)),
+        () => finish(null),
+      );
     }
   }, [sessions]);
 

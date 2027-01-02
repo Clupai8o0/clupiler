@@ -225,6 +225,91 @@ it("does not send until the kept files are back", async () => {
   expect(files.map((file) => file.id)).toEqual(["shot"]);
 });
 
+it("does not send a swapped-in stash when a picture finishes loading", async () => {
+  let answer: ((data: string) => void) | undefined;
+  readPicture = () => new Promise<string>((resolve) => { answer = resolve; });
+  draw({ initialDraft: "for later", initialAttachments: [picture] });
+  await settleUntil(() => answer !== undefined, "the picture read to start");
+  const field = container.querySelector("textarea")!;
+  const swap = () => act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+  });
+  swap();
+  act(() => {
+    field.value = "send this";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await send();
+  swap();
+  await act(async () => answer!("QUJDRA=="));
+  expect(submit).not.toHaveBeenCalled();
+  expect(field.value).toBe("for later");
+  expect(chips()).toEqual(["shot.png"]);
+  expect(container.textContent).toContain("Stashed: send this");
+});
+
+it("cancels a pending recall send when Edit takes over", async () => {
+  let answer: ((data: string) => void) | undefined;
+  let edit: (() => void) | undefined;
+  readPicture = () => new Promise<string>((resolve) => { answer = resolve; });
+  draw({
+    initialAttachments: [picture],
+    getPrompts: () => ["recalled"],
+    editLastTurnSupported: true,
+    lastTurnRecall: { text: "edited", attachments: [note] },
+    onRecallLastTurnReady: (recall: () => void) => { edit = recall; },
+  });
+  await settleUntil(() => answer !== undefined, "the picture read to start");
+  const field = container.querySelector("textarea")!;
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  });
+  await send();
+  act(() => edit?.());
+  await act(async () => answer!("QUJDRA=="));
+  expect(submit).not.toHaveBeenCalled();
+  expect(field.value).toBe("edited");
+  expect(chips()).toEqual(["note.txt"]);
+});
+
+it("takes /stash immediately even while a picture is loading", async () => {
+  let answer: ((data: string) => void) | undefined;
+  readPicture = () => new Promise<string>((resolve) => { answer = resolve; });
+  draw({ initialDraft: "/stash private", initialAttachments: [picture] });
+  await settleUntil(() => answer !== undefined, "the picture read to start");
+  await send();
+  const field = container.querySelector("textarea")!;
+  expect(field.value).toBe("");
+  act(() => {
+    field.value = "still typing";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => answer!("QUJDRA=="));
+  expect(submit).not.toHaveBeenCalled();
+  expect(field.value).toBe("still typing");
+  expect(chips()).toEqual(["shot.png"]);
+  expect(container.textContent).toContain("Stashed: private");
+});
+
+it("can send the replacement while the first send is still waiting for a file", async () => {
+  let answer: ((data: string) => void) | undefined;
+  readPicture = () => new Promise<string>((resolve) => { answer = resolve; });
+  draw({ initialDraft: "for later", initialAttachments: [picture] });
+  await settleUntil(() => answer !== undefined, "the picture read to start");
+  await send();
+  const field = container.querySelector("textarea")!;
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    field.value = "replacement";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await send();
+  await act(async () => answer!("QUJDRA=="));
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0][0]).toBe("replacement");
+  expect(field.value).toBe("for later");
+});
+
 it("drops a kept picture whose file is gone", async () => {
   draw({ initialDraft: "look", initialAttachments: [picture, note] });
   await settleUntil(() => chips().length === 1, "the file that is left");

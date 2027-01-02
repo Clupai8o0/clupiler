@@ -7,16 +7,19 @@ export type PowerPace = "poll" | "clock";
  * A repeating timer whose gap follows power saving: `powerInterval` for polls,
  * `powerClock` for clocks. A power change re-arms the pending wait at once (it
  * does not run `run`), so leaving power saving never waits out a long gap.
+ * A countdown can cap the gap at its next display change with `maxGapMs`.
  * Returns a disposer.
  */
 export function powerTimer(
   run: () => void,
   ms: number,
   pace: PowerPace,
+  maxGapMs = Infinity,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
-  const gap = () => (pace === "poll" ? powerInterval(ms) : powerClock(ms));
+  const gap = () =>
+    Math.min(maxGapMs, pace === "poll" ? powerInterval(ms) : powerClock(ms));
   const arm = () => {
     if (timer !== null) {
       clearTimeout(timer);

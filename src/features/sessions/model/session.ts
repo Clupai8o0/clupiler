@@ -319,6 +319,8 @@ export type UsageLimit = {
   resetsAt?: number;
   /** Send a continue turn once the window resets. */
   resumeAtReset?: boolean;
+  /** The default set this schedule. A manual choice takes priority over handoff. */
+  armedByDefault?: boolean;
 };
 
 /** Slot 6: one end of a handoff between two sessions. */
@@ -348,6 +350,8 @@ export type TurnMetrics = {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** The part of cacheWriteTokens written for one hour. */
+  cacheWrite1hTokens?: number;
   /** Provider-normalized share of input served from cache, as a percentage. */
   cacheHitPercent?: number;
   /** What this turn cost in US dollars, when the provider reports it. */
@@ -613,9 +617,16 @@ export type Session = {
   cwd: string;
   blocks: Block[];
   /** Mono-only database window. Older blocks are fetched separately by the viewer. */
-  monoTranscript?: { before: number | null; firstBlockId: string | null };
+  monoTranscript?: {
+    before: number | null;
+    firstBlockId: string | null;
+    /** Only the timing and usage of a retry outside the loaded page. */
+    cacheTurn?: Pick<Block, "id" | "startedAt" | "durationMs" | "turnMetrics" | "turnModel">;
+  };
   /** True while a harness turn is in flight. */
   busy?: boolean;
+  /** A Mono may start the latest turn from an earlier queued bubble. */
+  lastTurnBlockId?: string;
   /** In memory only. The runtime can still be settling a turn after a
    * provider error has stopped the transcript and cleared busy. */
   runtimeBusy?: boolean;
@@ -646,8 +657,10 @@ export type Session = {
   editingQueuedMessageId?: string;
   /** Pending delivery locks this row against edits and deletion. Not persisted. */
   sendingQueuedMessageId?: string;
-  /** Last turn hit a provider usage limit; cleared by the next send. In-memory only. */
+  /** Last turn hit a provider usage limit. Saved until the next send. */
   usageLimit?: UsageLimit;
+  /** This turn is already a retry of a limited turn. In-memory only. */
+  resumingFromLimit?: boolean;
   /**
    * Lives only in memory: never saved, never listed with the project's chats.
    * A Mono's habit runs are, and disappear when the run ends.

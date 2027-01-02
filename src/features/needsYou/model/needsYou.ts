@@ -107,9 +107,9 @@ export type NeedsItem = {
  * - approval: each block whose `approval` is not `decided` (one item each).
  * - question: `pendingQuestion` (one item).
  * - limit: `usageLimit` set, or runtime phase `failed` with failure kind
- *   `limit`; but not when `usageLimit.resumeAtReset` is true, not once
- *   `now` >= the known reset time (`usageLimit.resetsAt` or
- *   `failure.resetsAt`), and not once the work was handed off (`handedOffTo`).
+ *   `limit`. A manual schedule or a default with a known time clears it.
+ *   It also clears after a reset (`usageLimit.resetsAt` or `failure.resetsAt`)
+ *   or a handoff (`handedOffTo`).
  * - failed: runtime phase `failed` with failure kind `start` or `crash`, and
  *   `failureKey` not in `seenFailures`.
  * - held: runtime `queuePaused` with `heldCount > 0`; or, with no runtime,
@@ -148,7 +148,8 @@ export function needsItems(input: NeedsInput): NeedsItem[] {
       const expired =
         (ul?.resetsAt !== undefined && now >= ul.resetsAt) ||
         (failed?.resetsAt !== undefined && now >= failed.resetsAt);
-      if (!ul?.resumeAtReset && !expired) {
+      const scheduled = ul?.resumeAtReset && (!ul.armedByDefault || ul.resetsAt != null);
+      if (!scheduled && !expired) {
         // One key per limit: usageLimit, the failed ending and the reset time
         // arrive separately, and none of them may clear and re-light it.
         add("limit", `${id}|limit`);

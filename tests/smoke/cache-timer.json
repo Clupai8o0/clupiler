@@ -1,0 +1,25 @@
+{
+  "name": "cache-timer",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    { "do": "expect", "text": "Sonnet 5" },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "remember-alpha" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: remember-alpha", "timeout": 15000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "expect", "text": "cache 5 min", "in": "[data-composer] [data-cache-timer]" },
+    { "do": "expect", "selector": "[data-composer] [data-cache-timer] + div [aria-label*=\"context used\"]" },
+    { "do": "snapshot", "name": "01-cache-timer" },
+    { "do": "quit" }
+  ]
+}

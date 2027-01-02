@@ -8,6 +8,7 @@ import {
 import { Pause, Play, Trash2, Zap } from "../../../shared/ui/icons";
 import { IconButton } from "../../../app/shell/TitleBar";
 import { PageHeader } from "./monoPanelParts";
+import { HabitPrecheck } from "./HabitPrecheck";
 import { AgentMarkdown } from "../../sessions/ui/AgentMarkdown";
 import {
   habitRunningSince,
@@ -132,6 +133,7 @@ export function HabitPage({
           <p className="whitespace-pre-wrap px-2 text-[12px] leading-5 text-content/75">
             {habit.instructions}
           </p>
+          {monoId ? <HabitPrecheck monoId={monoId} habit={habit} /> : null}
         </Section>
 
         <Section title="Recent runs">

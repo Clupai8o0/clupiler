@@ -33,6 +33,8 @@ pub struct VerifyLease {
     runs: VerifyRuns,
     id: String,
     control: Arc<VerifyControl>,
+    /// Some callers need a byte tail, including a possible partial first line.
+    pub(crate) raw_tail_bytes: Option<usize>,
 }
 
 impl VerifyRuns {
@@ -59,6 +61,7 @@ impl VerifyRuns {
             runs: self.clone(),
             id,
             control,
+            raw_tail_bytes: None,
         })
     }
 
@@ -264,18 +267,25 @@ pub fn command_at(path: &Path, project: &str) -> Result<(std::path::PathBuf, Str
 struct OutputTail {
     bytes: VecDeque<u8>,
     clipped: bool,
+    raw_tail_bytes: Option<usize>,
 }
 
 impl OutputTail {
     fn append(&mut self, bytes: &[u8]) {
         self.bytes.extend(bytes);
-        let remove = self.bytes.len().saturating_sub(65_536);
+        let remove = self.bytes.len().saturating_sub(self.raw_tail_bytes.unwrap_or(65_536));
         self.clipped |= remove > 0;
         self.bytes.drain(..remove);
     }
 
     fn text(mut self) -> String {
         let bytes = self.bytes.make_contiguous();
+        if let Some(limit) = self.raw_tail_bytes {
+            // Replacing a partial or invalid character can grow the decoded tail.
+            let text = String::from_utf8_lossy(bytes);
+            let start = text.ceil_char_boundary(text.len().saturating_sub(limit));
+            return text[start..].to_owned();
+        }
         let start = if self.clipped {
             bytes
                 .iter()
@@ -428,8 +438,11 @@ pub fn run_command(
     }
     drop(group);
     let output_control = lease.control.clone();
+    let mut tail = OutputTail {
+        raw_tail_bytes: lease.raw_tail_bytes,
+        ..OutputTail::default()
+    };
     let output = std::thread::spawn(move || {
-        let mut tail = OutputTail::default();
         let mut bytes = [0; 4096];
         loop {
             if started.elapsed() >= timeout || output_control.cancelled.load(Ordering::SeqCst) {

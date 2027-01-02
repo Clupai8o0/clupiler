@@ -56,6 +56,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("leaves undelivered Mono bubbles out of recall", () => {
+  const value: Session = {
+    ...session,
+    queueStatus: "paused",
+    queuedMessages: [{ id: "outbox", blockId: "u29", text: "Question 29", attachments: [] }],
+  };
+  act(() => root.render(createElement(Probe, { value })));
+  expect(current.getPrompts()[0]).toBe("Question 28");
+});
+
 it("loads ten older turns at each cursor without changing the writable session", async () => {
   vi.mocked(getMonoTranscriptPage)
     .mockResolvedValueOnce({
@@ -125,6 +135,10 @@ it("jumps directly to an old page instead of loading every intervening turn", as
   });
   expect(current.blocks).toHaveLength(10);
   expect(current.viewingOlderPage).toBe(true);
+  expect(current.getPrompts()).toEqual([
+    ...turns(20, 10).reverse().map((block) => block.text),
+    ...turns(0, 10).reverse().map((block) => block.text),
+  ]);
   expect(current.historicalBlockIds).toEqual(
     new Set(current.blocks.map((block) => block.id)),
   );

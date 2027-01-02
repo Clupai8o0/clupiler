@@ -73,21 +73,12 @@
     },
     {
       "do": "waitFor",
-      "text": "Resume at reset",
+      "text": "Continues automatically",
       "timeout": 10000
     },
     {
       "do": "expect",
       "text": "after-reset"
-    },
-    {
-      "do": "click",
-      "text": "Resume at reset"
-    },
-    {
-      "do": "waitFor",
-      "text": "Resuming at reset",
-      "timeout": 5000
     },
     {
       "do": "snapshot",
@@ -103,7 +94,7 @@
     },
     {
       "do": "expectNot",
-      "text": "Resuming at reset",
+      "text": "Continues automatically",
       "timeout": 2000
     },
     {

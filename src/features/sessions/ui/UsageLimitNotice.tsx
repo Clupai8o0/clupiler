@@ -44,11 +44,14 @@ export function UsageLimitNotice({
     waiting && limit.resetsAt != null
       ? formatUsageLimitReset(limit.resetsAt, now)
       : null;
+  const automatic = limit.resumeAtReset && limit.armedByDefault && !!onResumeAtReset;
   const resetText = formattedReset
-    ? `Resets ${formattedReset}`
+    ? `${automatic ? "Continues automatically ·" : "Resets"} ${formattedReset}`
     : usageLimitHasReset(limit, now)
       ? "Limit has reset"
-      : "";
+      : automatic
+        ? "Waiting for a reset time"
+        : "";
   // Tick the countdown, and flip to "Resume" once the window resets.
   useEffect(() => {
     if (!waiting) return;
@@ -69,7 +72,7 @@ export function UsageLimitNotice({
         className={
           variant === "mono"
             ? "flex items-center gap-2"
-            : `relative z-0 flex items-center gap-x-2 rounded-t-[10px] border border-b-0 border-amber-400/25 bg-amber-400/10 px-2 text-[12px] ${onHandOff ? "flex-wrap py-1" : "h-8"}`
+            : `relative z-0 flex items-center gap-x-2 rounded-t-[10px] border border-b-0 border-amber-400/25 bg-amber-400/10 px-2 text-[12px] ${onHandOff || automatic ? "flex-wrap py-1" : "h-8"}`
         }
       >
         <Gauge className="size-3.5 shrink-0 text-amber-400" />
@@ -79,7 +82,9 @@ export function UsageLimitNotice({
             : "Usage limit reached"}
         </span>
         {variant === "mono" ? null : (
-          <span className="min-w-0 flex-1 truncate">{resetText}</span>
+          <span className={automatic ? "flex-auto" : "min-w-0 flex-1 truncate"}>
+            {resetText}
+          </span>
         )}
         {variant === "mono" ? null : modelPicker}
         {variant === "mono" || !onHandOff ? null : (
@@ -162,7 +167,8 @@ function ResumeControls({
           <Play className="size-3.5" />
           Resume
         </button>
-      ) : !onResumeAtReset ? null : limit.resumeAtReset ? (
+      ) : null}
+      {!onResumeAtReset || (!waiting && !limit.armedByDefault) ? null : limit.resumeAtReset ? (
         <button
           type="button"
           title="Cancel the automatic resume"
@@ -170,7 +176,7 @@ function ResumeControls({
           className={`${BUTTON} text-amber-400`}
         >
           <Clock className="size-3.5" />
-          Resuming at reset
+          {limit.armedByDefault ? "Cancel auto-resume" : "Resuming at reset"}
         </button>
       ) : (
         <button

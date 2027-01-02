@@ -60,6 +60,8 @@ import { OPERATOR_COMMAND } from "../../sessions/model/operatorCommand";
 import { ORCHESTRATOR_COMMAND } from "../../sessions/model/orchestratorCommand";
 import { PLAN_COMMAND } from "../../sessions/model/plan";
 import { DRAFT_COMMAND } from "../../sessions/model/draftCommand";
+import { useKeyGuard, type KeyChoice } from "../../sessions/hooks/useKeyGuard";
+import { KeyNotice } from "../../sessions/ui/KeyNotice";
 import {
   leadingModeCommand,
   MODE_COMMAND_STYLES,
@@ -152,15 +154,27 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
   const [highlight, setHighlight] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const keyGuard = useKeyGuard(promptRef, {
+    scope: cwd ?? undefined,
+    onEdit: (next) => {
+      setPrompt(next);
+      if (promptRef.current) syncPromptCommand(promptRef.current);
+    },
+  });
+  const dismissKeys = keyGuard.dismiss;
+  const draftChanged = keyGuard.draftChanged;
+  useLayoutEffect(() => draftChanged(prompt), [draftChanged, prompt]);
+  const revealOnConfirm = useRef(false);
   const attachmentsSupported = harnessSupportsAttachments(choice.harness);
   const attachments = useQuickAttachments(
     attachmentsSupported && !busy,
     setError,
+    keyGuard.insert,
   );
   const frameRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const plusRef = useRef<HTMLButtonElement>(null);
-  const promptRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   const queryRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -180,6 +194,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen(QUICK_COMPOSER_SHOWN_EVENT, () => {
+      dismissKeys();
       onShown();
       const nextProjects = loadQuickProjects();
       const current = cwdRef.current;
@@ -209,7 +224,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       disposed = true;
       unlisten?.();
     };
-  }, [focusPrompt, onShown]);
+  }, [dismissKeys, focusPrompt, onShown]);
 
   // Model lists come from the CLIs, which only workspace windows talk to.
   useEffect(() => {
@@ -367,14 +382,14 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
   };
 
   const dismiss = () => {
+    dismissKeys();
     void invoke("quick_composer_dismiss");
   };
 
-  const submit = async (reveal: boolean) => {
+  const submit = async (reveal: boolean, decision?: KeyChoice) => {
     const launchMode = quickPromptMode(prompt.trim());
-    const text = launchMode.prompt.trim();
     if (
-      (!text && !attachments.files.length) ||
+      (!launchMode.prompt.trim() && !attachments.files.length) ||
       !cwd ||
       busy ||
       attachments.loading ||
@@ -383,6 +398,11 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       (attachments.files.length > 0 && !attachmentsSupported)
     )
       return;
+    revealOnConfirm.current = reveal;
+    const checked = keyGuard.check(prompt, decision);
+    if (checked === null) return;
+    const value = launchMode.mode === DRAFT_COMMAND.name ? checked.masked : checked.text;
+    const text = quickPromptMode(value.trim()).prompt.trim();
     setBusy(true);
     setError(null);
     const picked = { harness: model.harness, model: model.id };
@@ -591,6 +611,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
           ))}
         </div>
       ) : null}
+      <KeyNotice guard={keyGuard} onSend={(decision) => void submit(revealOnConfirm.current, decision)} />
       <div className="relative shrink-0">
         <div
           ref={highlightRef}

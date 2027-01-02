@@ -41,21 +41,25 @@ function tooBig(text: string, limit: number): boolean {
   );
 }
 
+export function draftTextFits(text: string): boolean {
+  return !tooBig(text, DRAFT_TEXT_MAX_BYTES);
+}
+
 function checkKey(key: string): void {
   if (!KEY_OK.test(key)) {
     throw new Unsavable(`Chat state has an id the database cannot take: ${JSON.stringify(key.slice(0, 80))}`);
   }
 }
 
-export type SavedDraft = { text: string; attachments: Attachment[] };
-export type SavedDraftRow = { text: string; attachmentsJson: string };
+export type SavedDraft = { text: string; attachments: Attachment[]; stash?: string };
+export type SavedDraftRow = { text: string; attachmentsJson: string; stash?: string };
 
 export type ChatStateBackend = {
   loadAll(): Promise<{ runtimes: Record<string, string>; drafts: Record<string, SavedDraftRow> }>;
   loadOne(key: string): Promise<{ runtime?: string; draft?: SavedDraftRow }>;
   setRuntime(sessionId: string, stateJson: string): Promise<void>;
   removeRuntime(sessionId: string): Promise<void>;
-  setDraft(key: string, text: string, attachmentsJson: string): Promise<void>;
+  setDraft(key: string, text: string, attachmentsJson: string, stash?: string): Promise<void>;
   removeDraft(key: string): Promise<void>;
   storeAttachment(key: string, name: string, data: string): Promise<string>;
 };
@@ -153,7 +157,7 @@ function forgetPartial<T>(table: Table<T>, key: string): void {
 }
 
 function draftRowText(row: SavedDraftRow | undefined): string | undefined {
-  return row ? JSON.stringify([row.text, row.attachmentsJson]) : undefined;
+  return row ? JSON.stringify([row.text, row.attachmentsJson, row.stash]) : undefined;
 }
 
 /** A write is on its way or due; a failed one waiting for its next try does not count. */
@@ -320,12 +324,13 @@ const draftTable: Table<SavedDraft> = {
   chains: new Map(),
   async set(key, draft) {
     checkKey(key);
-    if (tooBig(draft.text, DRAFT_TEXT_MAX_BYTES)) {
+    if (!draftTextFits(draft.text) || !draftTextFits(draft.stash ?? "")) {
       throw new Unsavable("Typed text is too long to save.");
     }
     const loss: Loss = { partial: false };
     const row = await serializeDraft(key, draft, loss);
-    await backend!.setDraft(key, row.text, row.attachmentsJson);
+    if (row.stash) await backend!.setDraft(key, row.text, row.attachmentsJson, row.stash);
+    else await backend!.setDraft(key, row.text, row.attachmentsJson);
     return loss.partial ? draftRowText(row) : undefined;
   },
   async remove(key) {
@@ -379,20 +384,21 @@ function parseRuntime(key: string, raw: string): PersistedRuntime | undefined {
 }
 
 function parseDraftRow(row: SavedDraftRow): SavedDraft {
+  const draft = { text: row.text, ...(row.stash ? { stash: row.stash } : {}) };
   try {
     const attachments = JSON.parse(row.attachmentsJson) as Attachment[];
     if (!Array.isArray(attachments)) {
       throw new Error("attachments not an array");
     }
-    return { text: row.text, attachments };
+    return { ...draft, attachments };
   } catch (error) {
     report(error, "chatState.load");
-    return { text: row.text, attachments: [] };
+    return { ...draft, attachments: [] };
   }
 }
 
 function draftEmpty(draft: SavedDraft): boolean {
-  return !draft.text && draft.attachments.length === 0;
+  return !draft.text && !draft.stash && draft.attachments.length === 0;
 }
 
 /** Set when a row is written without bytes that memory still holds. */
@@ -454,7 +460,7 @@ async function serializeDraft(
   key: string,
   draft: SavedDraft,
   loss: Loss,
-): Promise<{ text: string; attachmentsJson: string }> {
+): Promise<SavedDraftRow> {
   const attachments = await persistAttachments(key, draft.attachments, loss);
   let attachmentsJson = JSON.stringify(attachments);
   if (tooBig(attachmentsJson, DRAFT_FILES_MAX_BYTES)) {
@@ -462,7 +468,7 @@ async function serializeDraft(
     loss.partial = true;
     attachmentsJson = JSON.stringify(attachments.map(({ data: _drop, ...rest }) => rest));
   }
-  return { text: draft.text, attachmentsJson };
+  return { text: draft.text, attachmentsJson, stash: draft.stash };
 }
 
 function clearLsAfterWrite(sessionId: string): void {
@@ -572,7 +578,7 @@ export type ChatStateRefresh = {
 function sameDraft(a: SavedDraft | undefined, b: SavedDraft | undefined): boolean {
   const ids = (draft: SavedDraft | undefined) =>
     (draft?.attachments ?? []).map((file) => file.id).join("\n");
-  return (a?.text ?? "") === (b?.text ?? "") && ids(a) === ids(b);
+  return (a?.text ?? "") === (b?.text ?? "") && a?.stash === b?.stash && ids(a) === ids(b);
 }
 
 /** Read one chat's rows again. Memory that is newer than the database is left alone. */
@@ -653,7 +659,12 @@ export function forgetRuntime(sessionId: string): void {
 }
 
 function normalDraft(draft: SavedDraft): SavedDraft {
-  return { text: draft.text, attachments: stripCopyFromPath(draft.attachments) };
+  return { ...draft, attachments: stripCopyFromPath(draft.attachments) };
+}
+
+/** A send can be rejected after a different composer took over this chat. */
+export function savedDraftRevision(key: string): number {
+  return changeCount(draftTable, key);
 }
 
 export function savedDraft(key: string): SavedDraft | undefined {
@@ -675,6 +686,9 @@ export function savedDraft(key: string): SavedDraft | undefined {
  * dropped. What was typed here comes first, as it is what this window shows. */
 function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraft {
   if (!saved || draftEmpty(saved)) return typed;
+  const stash = typed.stash && saved.stash && typed.stash !== saved.stash
+    ? `${typed.stash}\n\n${saved.stash}`
+    : typed.stash || saved.stash;
   const text =
     !saved.text.trim() || saved.text === typed.text
       ? typed.text
@@ -684,6 +698,7 @@ function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraf
   const have = new Set(typed.attachments.map((attachment) => attachment.id));
   return {
     text,
+    ...(stash ? { stash } : {}),
     attachments: [
       ...typed.attachments,
       ...saved.attachments.filter((attachment) => !have.has(attachment.id)),
