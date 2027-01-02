@@ -185,7 +185,7 @@ import {
 import { consumeDraftCommand, DRAFT_COMMAND } from "../model/draftCommand";
 import { consumeStashCommand, STASH_COMMAND } from "../model/stashCommand";
 import { StashChip, useComposerStash } from "./ComposerStash";
-import { isCommandText, textInBox, withNotes } from "../../reviewNotes/model/noteSend";
+import { textInBox, withNotes } from "../../reviewNotes/model/noteSend";
 import { notesSent, trayNotes } from "../../reviewNotes/model/noteTray";
 import type { ReviewNote } from "../../reviewNotes/model/reviewNotes";
 import { NotesChip } from "../../reviewNotes/ui/NotesChip";
@@ -1386,7 +1386,7 @@ export function Composer({
     // composer's own DOM subtree — check the whole document for those.
     if (
       document.querySelector(
-        "[data-model-picker], [data-access-picker], [data-model-settings], [data-file-picker], [data-branch-picker], [data-notes-tray]",
+        "[data-model-picker], [data-access-picker], [data-model-settings], [data-file-picker], [data-branch-picker], [data-notes-tray], [data-note-box]",
       )
     )
       return;
@@ -1729,8 +1729,8 @@ export function Composer({
     const files = attachmentsRef.current;
     // Read now, not from the last render. Commands are judged on what was typed.
     const typedMessage = consumeOperatorCommand(orchestratorCommand.text).text;
-    const sent = notesChat && !resendEdited && !isCommandText(typedMessage)
-      ? withNotes(submittedText, trayNotes(notesChat), notesHeld(notesChat))
+    const sent = notesChat && !resendEdited
+      ? withNotes(submittedText, trayNotes(notesChat), notesHeld(notesChat), typedMessage)
       : { text: submittedText, ids: [] };
     if (!text && files.length === 0 && !noteCard && !handoffCard && !sent.ids.length) return;
     // Prepare the next draft before onSubmit. The app can synchronously remount

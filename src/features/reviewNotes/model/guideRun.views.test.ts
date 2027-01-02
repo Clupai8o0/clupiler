@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { dropGuide, guideState, resetGuides, startGuide } from "./guideRun";
+import { dropGuide, guideSnapshot, guideState, resetGuides, startGuide } from "./guideRun";
 
 const files = (...paths: string[]) => paths.map((path) => ({ path, additions: 1, deletions: 0 }));
 const answer = (...paths: string[]) => JSON.stringify(paths.map((path) => ({ path, why: "read it" })));
@@ -10,7 +10,7 @@ beforeEach(() => {
 });
 
 describe("one chat's guide in more than one diff", () => {
-  it("hands each list of files the same state again while nothing changed", async () => {
+  it("keeps one guide for the chat and works out each list of files from it", async () => {
     const one = ["a.ts", "b.ts"];
     const two = ["a.ts", "b.ts", "c.ts"];
     startGuide("chat", files(...one), async () => answer(...one));
@@ -20,10 +20,11 @@ describe("one chat's guide in more than one diff", () => {
     const second = guideState("chat", two);
     expect(first.status).toBe("ready");
     expect(second).toMatchObject({ status: "ready", added: 1 });
-    // Two mounted diffs read in turn: neither may see a new object each time.
-    expect(guideState("chat", one)).toBe(first);
-    expect(guideState("chat", two)).toBe(second);
-    expect(guideState("chat", one)).toBe(first);
+    // Two mounted diffs read in turn: what they subscribe to is one object.
+    const kept = guideSnapshot("chat");
+    expect(guideState("chat", one)).toEqual(first);
+    expect(guideState("chat", two)).toEqual(second);
+    expect(guideSnapshot("chat")).toBe(kept);
   });
 
   it("says it failed when the answer is not text, instead of writing forever", async () => {

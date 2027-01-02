@@ -1,6 +1,12 @@
 {
   "name": "reading-guide",
   "timeoutMs": 180000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
   "env": {
     "FAKE_AGENT_SCENARIO": "say text='[{\"path\":\"src/f7.ts\",\"why\":\"the entry point\"},{\"path\":\"src/f2.ts\",\"why\":\"its helper\"}]'"
   },
@@ -159,7 +165,7 @@
     },
     {
       "do": "click",
-      "text": "Close"
+      "selector": "[data-guide-close]"
     },
     {
       "do": "expectNot",

@@ -50,19 +50,29 @@ export function NoteBox({
   useEffect(() => {
     let frame = 0;
     let tries = 0;
+    let gone = false;
     const focus = () => {
       const field = area.current;
-      if (!field) {
+      if (gone || !field) {
         return;
       }
       field.focus({ preventScroll: true });
-      if (document.activeElement !== field && tries < 10) {
-        tries += 1;
+      if (document.activeElement === field) {
+        return;
+      }
+      tries += 1;
+      if (tries === 1) {
+        // It is placed right after this effect, before the next frame is drawn.
+        queueMicrotask(focus);
+      } else if (tries <= 10) {
         frame = requestAnimationFrame(focus);
       }
     };
     focus();
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      gone = true;
+      cancelAnimationFrame(frame);
+    };
   }, []);
 
   const close = () => {

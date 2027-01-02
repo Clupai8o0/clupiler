@@ -15,13 +15,16 @@ function notesText(notes: readonly ReviewNote[]): string {
   return hideKeys(formatReviewNotes(notes)).text;
 }
 
-/** What goes to the agent, and which notes went with it. */
+/** What goes to the agent, and which notes went with it. A command takes no
+ * notes, judged on `typed`: the text before a mode word such as /operator was
+ * put in front of it. */
 export function withNotes(
   text: string,
   notes: readonly ReviewNote[],
   held: boolean,
+  typed = text,
 ): { text: string; ids: string[] } {
-  if (held || !notes.length || isCommandText(text)) {
+  if (held || !notes.length || isCommandText(typed)) {
     return { text, ids: [] };
   }
   return {

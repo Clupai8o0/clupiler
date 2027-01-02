@@ -1,6 +1,12 @@
 {
   "name": "review-notes",
   "timeoutMs": 180000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
   "project": {
     "git": true,
     "files": {

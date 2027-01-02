@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dropGuide,
+  guideSnapshot,
   guideState,
   resetGuides,
   startGuide,
@@ -124,12 +125,12 @@ describe("a guide and a diff that moves on", () => {
     expect(state.added).toBe(1);
   });
 
-  it("hands back the same state while nothing changed, so a list does not redraw", async () => {
+  it("hands back the same kept guide while nothing changed, so a list does not redraw", async () => {
     const a = agent();
     startGuide("chat", files, a.ask);
     await a.answer(reply);
-    expect(guideState("chat", paths)).toBe(guideState("chat", paths));
-    expect(guideState("chat", [...paths])).toBe(guideState("chat", paths));
+    expect(guideSnapshot("chat")).toBe(guideSnapshot("chat"));
+    expect(guideState("chat", [...paths])).toEqual(guideState("chat", paths));
   });
 });
 

@@ -13,7 +13,7 @@ export function diffFingerprint(text: string): string {
 
 // One path can be ticked in more than one diff of a chat (two commits, or the
 // working tree and a commit): its ticks sit side by side, newest last.
-const MAX_MARKS = 4;
+export const MAX_MARKS = 4;
 
 function marksOf(viewed: ViewedFiles, path: string): string[] {
   return Object.prototype.hasOwnProperty.call(viewed, path) ? viewed[path].split(" ").filter(Boolean) : [];

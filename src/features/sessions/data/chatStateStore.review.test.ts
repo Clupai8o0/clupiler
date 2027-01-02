@@ -27,7 +27,8 @@ import {
   type ChatStateBackend,
   type SavedDraftRow,
 } from "./chatStateStore";
-import { MAX_SAVED_NOTES, mergeReviews } from "./reviewMerge";
+import { MAX_SAVED_MARKS, MAX_SAVED_NOTES, mergeReviews } from "./reviewMerge";
+import { MAX_MARKS } from "../../reviewNotes/model/viewedFiles";
 
 /** Chats another window runs; this window only shows them. */
 const watched = new Set<string>();
@@ -315,6 +316,16 @@ describe("joining two saved trays", () => {
     expect(MAX_SAVED_NOTES).toBe(MAX_NOTES);
   });
 
+  it("keeps both windows' ticks on one file, the newest four, mine last", () => {
+    const ticks = (viewed: Record<string, string>) => JSON.stringify({ viewed });
+    const joined = (mine: Record<string, string>, theirs: Record<string, string>) =>
+      JSON.parse(mergeReviews(ticks(mine), ticks(theirs), fits)!).viewed;
+    expect(joined({ "a.ts": "F1" }, { "a.ts": "F2", "b.ts": "G1" })).toEqual({ "a.ts": "F2 F1", "b.ts": "G1" });
+    expect(joined({ "a.ts": "F1 F2" }, { "a.ts": "F2 F3" })).toEqual({ "a.ts": "F3 F1 F2" });
+    expect(joined({ "a.ts": "M1 M2 M3" }, { "a.ts": "T1 T2 T3" })).toEqual({ "a.ts": "T3 M1 M2 M3" });
+    expect(MAX_SAVED_MARKS).toBe(MAX_MARKS);
+  });
+
   it("is the other one when one is missing or both are the same", () => {
     const one = saved(note("a", 1));
     expect(mergeReviews(one, undefined, fits)).toBe(one);
@@ -331,11 +342,11 @@ describe("joining two saved trays", () => {
     ]);
   });
 
-  it("joins viewed ticks, mine where both ticked a file", () => {
+  it("joins viewed ticks, mine last where both ticked a file", () => {
     const mine = JSON.stringify({ viewed: { "a.ts": "new", "b.ts": "1" } });
     const theirs = JSON.stringify({ viewed: { "a.ts": "old", "c.ts": "2" } });
     expect(JSON.parse(mergeReviews(mine, theirs, fits)!)).toEqual({
-      viewed: { "a.ts": "new", "b.ts": "1", "c.ts": "2" },
+      viewed: { "a.ts": "old new", "b.ts": "1", "c.ts": "2" },
     });
   });
 

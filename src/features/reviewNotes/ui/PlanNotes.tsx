@@ -52,14 +52,21 @@ export function PlanNotes({
       // A triple click can end the selection at the start of what comes after
       // the plan. That picks no text out there, so it still counts.
       const range = selection.getRangeAt(0).cloneRange();
+      if (!inside(range.startContainer) && !inside(range.endContainer)) {
+        // All of it is somewhere else, even if it reads the same as this plan.
+        setPicked(null);
+        return;
+      }
       if (!inside(range.startContainer)) {
         range.setStart(plan, 0);
       }
       if (!inside(range.endContainer)) {
         range.setEnd(plan, plan.childNodes.length);
       }
-      const text = range.toString().trim();
-      if (!text || text !== selection.toString().trim()) {
+      // The two write line breaks differently, so only their letters are compared.
+      const letters = (value: string) => value.replace(/\s+/g, "");
+      const text = selection.toString().trim();
+      if (!text || letters(text) !== letters(range.toString())) {
         setPicked(null);
         return;
       }

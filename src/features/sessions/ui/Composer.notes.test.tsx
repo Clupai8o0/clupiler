@@ -97,6 +97,35 @@ describe("Composer review notes", () => {
     expect(box.querySelector("[data-notes-chip]")).toBeNull();
   });
 
+  it("sends the notes with a message for the Operator or for Runpod", async () => {
+    await render();
+    for (const word of ["/operator", "/runpod"]) {
+      onSubmit.mockClear();
+      add("shorter");
+      const expected = `${word} fix it\n\n${block()}`;
+      type(`${word} fix it`);
+      await enter();
+      expect(onSubmit.mock.calls[0][0]).toBe(expected);
+      expect(trayNotes("chat")).toHaveLength(0);
+    }
+  });
+
+  it("leaves the focus in an open note box when the agent's turn ends", async () => {
+    await render({ focused: true, busy: true });
+    // The note box of a plan, picture or diff: drawn outside the composer.
+    const noteBox = document.createElement("div");
+    noteBox.setAttribute("data-note-box", "");
+    const note = document.createElement("textarea");
+    noteBox.append(note);
+    document.body.append(noteBox);
+    note.focus();
+    expect(document.activeElement).toBe(note);
+
+    await render({ focused: true, busy: false });
+    expect(document.activeElement).toBe(note);
+    noteBox.remove();
+  });
+
   it("enables Send for notes alone and sends them", async () => {
     await render();
     expect(send()!.disabled).toBe(true);

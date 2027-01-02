@@ -6,6 +6,9 @@
 /** The notes tray's own limit (`MAX_NOTES`); a test keeps the two the same. */
 export const MAX_SAVED_NOTES = 200;
 
+/** How many ticks one path keeps (`MAX_MARKS`); a test keeps the two the same. */
+export const MAX_SAVED_MARKS = 4;
+
 type Note = { id: string; at: number };
 type Review = { notes: Note[]; viewed: Record<string, unknown> };
 
@@ -37,9 +40,9 @@ function write({ notes, viewed }: Review): string | undefined {
 
 /**
  * Two windows each kept notes for one chat, or one chat's notes move to
- * another. Every note stays, one per id, and where both have a note or a tick
- * `mine` wins. Past the limits the oldest notes go: the newest are the ones
- * still being written.
+ * another. Every note stays, one per id, and where both have a note `mine`
+ * wins. A file's ticks from both stay, mine last. Past the limits the oldest
+ * notes go: the newest are the ones still being written.
  */
 export function mergeReviews(
   mine: string | undefined,
@@ -57,6 +60,15 @@ export function mergeReviews(
   }
   let notes = [...byId.values()].sort((left, right) => left.at - right.at).slice(-MAX_SAVED_NOTES);
   const viewed = { ...b.viewed, ...a.viewed };
+  // One path can be ticked in more than one diff: both sides' ticks stay, mine last.
+  for (const [path, mark] of Object.entries(a.viewed)) {
+    const other = b.viewed[path];
+    if (typeof mark === "string" && typeof other === "string" && mark !== other) {
+      const marks = `${other} ${mark}`.split(" ").filter(Boolean);
+      const mineLast = marks.filter((one, index) => marks.lastIndexOf(one) === index);
+      viewed[path] = mineLast.slice(-MAX_SAVED_MARKS).join(" ");
+    }
+  }
   let text = write({ notes, viewed });
   while (text && !fits(text) && notes.length) {
     notes = notes.slice(1);

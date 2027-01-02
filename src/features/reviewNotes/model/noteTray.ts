@@ -59,6 +59,32 @@ function write(chatId: string, tray: SavedReview): boolean {
   return true;
 }
 
+const emptied = new Set<(chatId: string) => void>();
+
+/** Told when a chat's last note is deleted or sent from this window. A tray
+ * that only reads empty for a moment, while its saved rows are read again, is
+ * not that. */
+export function onTrayEmptied(listener: (chatId: string) => void): () => void {
+  emptied.add(listener);
+  return () => {
+    emptied.delete(listener);
+  };
+}
+
+/** The tray with some notes edited or taken out. */
+function keep(chatId: string, tray: SavedReview, notes: readonly ReviewNote[]): boolean {
+  if (notes === tray.notes) {
+    return true;
+  }
+  if (!write(chatId, { ...tray, notes })) {
+    return false;
+  }
+  if (!notes.length) {
+    emptied.forEach((listener) => listener(chatId));
+  }
+  return true;
+}
+
 export function trayNotes(chatId: string): readonly ReviewNote[] {
   return read(chatId).notes;
 }
@@ -80,16 +106,12 @@ export function addTrayNote(chatId: string, where: ReviewNoteWhere, body: string
 /** False when the longer note would make the tray too large to save: it is left as it was. */
 export function editTrayNote(chatId: string, id: string, body: string): boolean {
   const tray = read(chatId);
-  const notes = editNote(tray.notes, id, body);
-  return notes === tray.notes || write(chatId, { ...tray, notes });
+  return keep(chatId, tray, editNote(tray.notes, id, body));
 }
 
 export function removeTrayNote(chatId: string, id: string): void {
   const tray = read(chatId);
-  const notes = removeNote(tray.notes, id);
-  if (notes !== tray.notes) {
-    write(chatId, { ...tray, notes });
-  }
+  keep(chatId, tray, removeNote(tray.notes, id));
 }
 
 /** The message that carried these notes was taken. Notes added since stay. */
@@ -98,7 +120,7 @@ export function notesSent(chatId: string, ids: readonly string[]): void {
   const sent = new Set(ids);
   const notes = tray.notes.filter((note) => !sent.has(note.id));
   if (notes.length !== tray.notes.length) {
-    write(chatId, { ...tray, notes });
+    keep(chatId, tray, notes);
   }
 }
 

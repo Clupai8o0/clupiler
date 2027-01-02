@@ -216,6 +216,43 @@ describe("plan notes", () => {
     expect(find("[data-plan-note]")).toBeNull();
   });
 
+  it("offers a note on a selection across two paragraphs, which a browser writes two ways", async () => {
+    const { PlanNotes } = await import("./PlanNotes");
+    await render(
+      createElement(PlanNotes, {
+        markdown: "# Ship it\n\nFirst part.\n\nSecond part.\n",
+        children: [createElement("p", { key: 1 }, "First part."), createElement("p", { key: 2 }, "Second part.")],
+      }),
+    );
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 50, 12));
+    // The selection's own text has a blank line between paragraphs; a range's has not.
+    vi.spyOn(Selection.prototype, "toString").mockReturnValue("First part.\n\nSecond part.");
+    vi.spyOn(Range.prototype, "toString").mockReturnValue("First part.\nSecond part.");
+    const paragraphs = document.querySelectorAll("p");
+    const range = document.createRange();
+    range.setStart(paragraphs[0].firstChild!, 0);
+    range.setEnd(paragraphs[1].firstChild!, 12);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await click("[data-plan-note]");
+    await write("Both");
+    expect(wheres()).toMatchObject([{ kind: "plan", quote: "First part.\n\nSecond part." }]);
+  });
+
+  it("offers nothing on a second plan card with the same words, when the selection is in the first", async () => {
+    await render(
+      createElement("div", null,
+        createElement(PlanPreview, { text: plan }),
+        createElement(PlanPreview, { text: plan }),
+      ),
+    );
+    await select(document.querySelectorAll("p")[1]);
+    expect(document.querySelectorAll("[data-plan-note]")).toHaveLength(1);
+  });
+
   it("files a note under Plan when the heading has no words", async () => {
     await render(createElement(PlanPreview, { text: "# ![Flow](flow.png)\n\nFirst change the parser.\n" }));
     await select(find("p")!);

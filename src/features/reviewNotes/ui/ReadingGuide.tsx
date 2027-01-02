@@ -6,12 +6,12 @@ import { remoteProjectFor } from "../../connections/model/remoteProjects";
 import { accountStartError } from "../../providers/model/autoAccount";
 import { DEFAULT_PROVIDER_ACCOUNT_ID, supportsProviderAccounts } from "../../providers/model/providerAccounts";
 import type { UnifiedDiffFileModel } from "../../source-control/model/unifiedDiffDocument";
-import { dropGuide, guideState, startGuide, subscribeGuide, type GuideState } from "../model/guideRun";
+import { dropGuide, guideFor, guideSnapshot, startGuide, subscribeGuide, type GuideSnapshot } from "../model/guideRun";
 import { canOfferGuide, type GuideFile } from "../model/readingGuide";
 import { diffRelativePath } from "../model/viewTicks";
 import type { ReviewChat } from "./ReviewChat";
 
-const IDLE: GuideState = { status: "idle" };
+const IDLE: GuideSnapshot = { status: "idle" };
 
 function askAgent(chat: ReviewChat) {
   return async (prompt: string, signal: AbortSignal) => {
@@ -61,7 +61,10 @@ export function useReadingGuide(chat: ReviewChat | undefined, shown: readonly Un
     (listener: () => void) => (chatId ? subscribeGuide(chatId, listener) : () => {}),
     [chatId],
   );
-  const state = useSyncExternalStore(subscribe, () => (chatId ? guideState(chatId, paths) : IDLE));
+  // The chat's guide is one object for every diff view of the chat. Each view
+  // works out its own order from it here, so no view hands another a new one.
+  const snapshot = useSyncExternalStore(subscribe, () => (chatId ? guideSnapshot(chatId) : IDLE));
+  const state = useMemo(() => guideFor(snapshot, paths), [snapshot, paths]);
   const offered =
     !!chat && !!chat.cwd && chat.cwd !== "~" && canOfferGuide(files.length) && canRunHarnessTextPrompt(chat.harness);
   return {
@@ -127,7 +130,7 @@ export function ReadingGuidePanel({ guide, fill, onJump }: { guide: Guide; fill:
         <button type="button" className={quiet} onClick={guide.ask}>
           {state.status === "failed" ? "Try again" : "Refresh"}
         </button>
-        <button type="button" className={quiet} onClick={guide.close}>
+        <button type="button" data-guide-close="" className={quiet} onClick={guide.close}>
           Close
         </button>
       </div>

@@ -8,19 +8,20 @@ export type GuideState =
   | { status: "ready"; guide: ReadingGuide; order: string[]; added: number }
   | { status: "failed"; error: string };
 
+/** A chat's guide as it is kept: the same object until the guide changes. */
+export type GuideSnapshot =
+  | Exclude<GuideState, { status: "ready" }>
+  | { status: "answered"; guide: ReadingGuide; asked: ReadonlySet<string> };
+
 type Entry = {
   controller: AbortController;
   asked: ReadonlySet<string>;
-  state: GuideState | { status: "answered"; guide: ReadingGuide };
-  // The ready states handed out, one per list of files, so each diff view of
-  // the chat gets the same one back while its own list is unchanged.
-  seen: Map<string, GuideState>;
+  state: GuideSnapshot;
 };
 
-const MAX_SEEN = 8;
 const MAX_GUIDES = 16;
 
-const IDLE: GuideState = { status: "idle" };
+const IDLE: GuideSnapshot = { status: "idle" };
 const NO_LIST = "The agent did not send a reading order. Try again.";
 
 // In memory only: a guide costs little to ask for again and goes stale fast.
@@ -33,31 +34,27 @@ function tell(key: string): void {
   }
 }
 
-export function guideState(key: string, paths: readonly string[]): GuideState {
-  const entry = entries.get(key);
-  if (!entry) {
-    return IDLE;
+/** What a view subscribes to. Any number of diff views can read one chat's. */
+export function guideSnapshot(key: string): GuideSnapshot {
+  return entries.get(key)?.state ?? IDLE;
+}
+
+/** The guide for one view's own list of files. A new object each time: keep it with a memo. */
+export function guideFor(snapshot: GuideSnapshot, paths: readonly string[]): GuideState {
+  if (snapshot.status !== "answered") {
+    return snapshot;
   }
-  if (entry.state.status !== "answered") {
-    return entry.state;
-  }
-  const joined = paths.join("\n");
-  const held = entry.seen.get(joined);
-  if (held) {
-    return held;
-  }
-  const { guide } = entry.state;
-  const state: GuideState = {
+  const { guide, asked } = snapshot;
+  return {
     status: "ready",
     guide,
     order: guideOrder(guide, paths),
-    added: paths.filter((path) => !entry.asked.has(path)).length,
+    added: paths.filter((path) => !asked.has(path)).length,
   };
-  if (entry.seen.size >= MAX_SEEN) {
-    entry.seen.delete(entry.seen.keys().next().value!);
-  }
-  entry.seen.set(joined, state);
-  return state;
+}
+
+export function guideState(key: string, paths: readonly string[]): GuideState {
+  return guideFor(guideSnapshot(key), paths);
 }
 
 export function startGuide(key: string, files: readonly GuideFile[], ask: GuideAsk): void {
@@ -69,7 +66,6 @@ export function startGuide(key: string, files: readonly GuideFile[], ask: GuideA
     controller: new AbortController(),
     asked: new Set(paths),
     state: { status: "writing" },
-    seen: new Map(),
   };
   // Newest last. Past the limit the oldest goes, and its run with it.
   entries.delete(key);
@@ -100,7 +96,10 @@ export function startGuide(key: string, files: readonly GuideFile[], ask: GuideA
   // Reading the answer is its own step, so a fault in it is a failed guide too.
   answer
     .then((reply) => parseGuide(reply, paths))
-    .then((guide) => land(guide ? { status: "answered", guide } : { status: "failed", error: NO_LIST }), failed);
+    .then(
+      (guide) => land(guide ? { status: "answered", guide, asked: entry.asked } : { status: "failed", error: NO_LIST }),
+      failed,
+    );
 }
 
 export function dropGuide(key: string): void {

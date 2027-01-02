@@ -71,12 +71,10 @@ describe("the note box", () => {
       }
       focus.apply(this, args);
     });
+    // Before the next frame: keys typed in between would go to the editor.
+    vi.stubGlobal("requestAnimationFrame", () => 0);
     const field = render();
-    for (let frame = 0; frame < 3; frame += 1) {
-      await act(async () => {
-        await new Promise((done) => requestAnimationFrame(() => done(null)));
-      });
-    }
+    await act(async () => {});
     expect(document.activeElement).toBe(field);
     vi.restoreAllMocks();
   });

@@ -171,7 +171,10 @@ export function moveComposerDraft(from: string, to: string): void {
   mcpTags.delete(from);
   stashedMcpTags.delete(from);
   moveDraft(from, to);
-  if (held) setNotesHeld(to, true);
+  if (held) {
+    setNotesHeld(from, false);
+    setNotesHeld(to, true);
+  }
   if (moved) {
     // The line owners travel with the text they belong to.
     drafts.delete(to);

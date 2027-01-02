@@ -46,6 +46,14 @@ describe("withNotes", () => {
     expect(withNotes(" hi ", [], false)).toEqual({ text: " hi ", ids: [] });
   });
 
+  it("judges a command on what was typed, not on a mode word put in front", () => {
+    expect(withNotes("/operator fix it", notes, false, "fix it")).toEqual({
+      text: `/operator fix it\n\n${formatReviewNotes(notes)}`,
+      ids: ["1", "2"],
+    });
+    expect(withNotes("/operator /review", notes, false, "/review").ids).toEqual([]);
+  });
+
   it("keeps notes away from slash and shell commands", () => {
     for (const text of ["/review", "/compact now", " /skill:name arg", "!ls -la"]) {
       expect(isCommandText(text)).toBe(true);
