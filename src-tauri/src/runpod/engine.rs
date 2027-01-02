@@ -926,14 +926,14 @@ impl<W: World> Engine<W> {
                 // Else its pod is somewhere, so no second one until it is found or its time is over.
                 Ok(None)
             }
+            // An earlier call got no answer, so its pod may still turn up, and this run does not
+            // rent another one. Turning off looks for it.
+            Err(error) if record.stop_at.is_some() => Err(Halt::Fail(format!(
+                "Runpod never said whether it started the pod, then said no: {error}"
+            ))),
             Err(error) => {
-                if record.stop_at.is_none() {
-                    // A clear no to the first call: nothing was made.
-                    self.drop_record(run, &record.name)?;
-                } else {
-                    // An earlier call got no answer, so its pod may still turn up.
-                    self.give_up(run, record)?;
-                }
+                // A clear no to the first call: nothing was made.
+                self.drop_record(run, &record.name)?;
                 match error {
                     ApiError::NoCapacity(_) if record.kind == PodKind::Gpu => {
                         self.enter(run, Phase::NoStock, None)?;
