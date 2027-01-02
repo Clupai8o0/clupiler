@@ -1437,7 +1437,7 @@ it("queues one Runpod notice behind a busy chat, leaving closed tabs and the cur
     .mockResolvedValue(undefined);
   const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
     .mockReturnValue(new Promise(() => {}));
-  const claimed: string[] = [];
+  const told: [string, boolean][] = [];
   const run = { id: "r1", chat: chat.id, phase: "ready", told: false, quote: { setup: { model: "owner/Writer" } } } as RunpodRun;
   try {
     await withWorkspace([chat, closed], async () => {
@@ -1449,7 +1449,8 @@ it("queues one Runpod notice behind a busy chat, leaving closed tabs and the cur
         tellRunpodChats(state);
         tellRunpodChats(state);
       });
-      expect(claimed).toEqual(["r1"]);
+      // Claimed once, and marked once the chat has it.
+      expect(told).toEqual([["r1", false], ["r1", true]]);
       const runtime = runtimes.runtimeFor(chat.id)!.snapshot();
       expect(runtime.turn?.request.text).toBe("first");
       expect(runtime.pendingSteers).toHaveLength(0);
@@ -1459,7 +1460,8 @@ it("queues one Runpod notice behind a busy chat, leaving closed tabs and the cur
       expect(getComposerDraft(chat.id)).toBe("Keep typing");
     }, [], (cmd, args) => {
       if (cmd === "runpod_told") {
-        claimed.push((args as { runId: string }).runId);
+        const { runId, done } = args as { runId: string; done: boolean };
+        told.push([runId, done]);
         return true;
       }
       if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
@@ -1470,6 +1472,45 @@ it("queues one Runpod notice behind a busy chat, leaving closed tabs and the cur
     checkpoint.mockRestore();
     harness.mockRestore();
     clearComposerDraft(chat.id);
+    void runtimes.disposeRuntime(chat.id, true);
+  }
+}, 30_000);
+
+it("holds a Runpod notice while a chat waits to change agents, and sends it when that is undone", async () => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  const props = () => pane.mock.lastCall![0];
+  const session = () => props().sessions.find((s) => s.id === chat.id)!;
+  const runtimes = await import("../features/sessions/runtime/appRuntimes");
+  const { tellRunpodChats } = await import("../features/runpod/model/runpodNotices");
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockReturnValue(new Promise(() => {}));
+  const told: boolean[] = [];
+  const run = { id: "r1", chat: chat.id, phase: "ready", told: false, quote: { setup: { model: "owner/Writer" } } } as RunpodRun;
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => { void props().onSubmit(chat.id, "first", []); });
+      await vi.waitFor(() => expect(runtimes.runtimeFor(chat.id)?.snapshot().turn?.request.text).toBe("first"));
+      const model = session().model;
+      await act(async () => props().onModelChange(chat.id, "codex", "gpt-5.5"));
+      expect(session().pendingSwitch).toBeTruthy();
+      await act(async () => tellRunpodChats({ run, past: [] }));
+      expect(told).toEqual([]);
+      await act(async () => props().onModelChange(chat.id, "claude", model));
+      expect(session().pendingSwitch).toBeUndefined();
+      await vi.waitFor(() => expect(told).toEqual([false, true]));
+    }, [], (cmd, args) => {
+      if (cmd === "runpod_told") {
+        told.push((args as { done: boolean }).done);
+        return true;
+      }
+      if (cmd === "resolve_project_location") return { path: chat.cwd, identity: "repo" };
+      if (cmd === "session_checkpoint_begin_turn") return;
+      return new Promise(() => {});
+    });
+  } finally {
+    tellRunpodChats({ run: null, past: [] });
+    harness.mockRestore();
     void runtimes.disposeRuntime(chat.id, true);
   }
 }, 30_000);

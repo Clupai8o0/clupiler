@@ -16323,7 +16323,8 @@ options?.monoBubble;
     open: (id) => (tidyOpenIds.has(id) || id === monoViewId || id === shownMonoSessionId) &&
       sessionsRef.current.some((s) => s.id === id && !isRemoteProjectPath(s.cwd) && !s.worktreeRemoved && !s.pendingSwitch),
     submit: (...args) => submitSessionRef.current(...args),
-  }), [tidyOpenIds, monoViewId, shownMonoSessionId, sessions.length]);
+  }), [tidyOpenIds, monoViewId, shownMonoSessionId, sessions.length,
+    sessions.filter((s) => s.pendingSwitch || s.worktreeRemoved).length]);
   const needsControls = useMemo(
     () => (
       <>
