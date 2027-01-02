@@ -6,7 +6,7 @@ use crate::runpod::{
 };
 use std::fs;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsample";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsampleIEND\xaeB`\x82";
 
 fn request(value: Value) -> Request {
     serde_json::from_value(value).unwrap()
@@ -80,6 +80,7 @@ fn destinations_are_checked_and_png_names_are_clean_and_never_reused() {
     fs::write(&first, b"old").unwrap();
     assert!(Target::new(&first, "pictures", "x").is_err());
     assert!(target.save(b"not a png").is_err());
+    assert!(target.save(&PNG[..PNG.len() - 1]).is_err());
     assert_eq!(target.save(PNG).unwrap(), folder.join("bird-2.png"));
     assert_eq!(fs::read(&first).unwrap(), b"old");
     assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
@@ -403,6 +404,18 @@ mod http {
                 ]
             );
             assert!(done.why.is_none());
+        });
+    }
+
+    #[test]
+    fn a_picture_removed_on_the_comfyui_page_stops_waiting() {
+        with_server(|service, fake, root| {
+            guard(fake).history = json!({});
+            let jobs = &service.pictures;
+            let input = request(json!({"prompt":"a bird"}));
+            let answer = jobs.submit(service, "one", input, root).unwrap();
+            assert_eq!(answer.state, State::Failed);
+            assert!(answer.why.unwrap().contains("removed"));
         });
     }
 

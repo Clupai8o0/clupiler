@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 const OUTSIDE: &str = "Save pictures inside the chat folder and outside .git.";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const END: &[u8] = b"IEND\xaeB`\x82";
 
 pub(super) struct Target {
     root: PathBuf,
@@ -76,8 +77,8 @@ impl Target {
     }
 
     pub fn save(&self, bytes: &[u8]) -> Result<PathBuf, String> {
-        if !bytes.starts_with(PNG) {
-            return Err("ComfyUI did not return a PNG picture.".into());
+        if !bytes.starts_with(PNG) || !bytes.ends_with(END) {
+            return Err("ComfyUI did not return a whole PNG picture.".into());
         }
         if checked(&self.root, &self.dir)? != self.dir {
             return Err(OUTSIDE.into());

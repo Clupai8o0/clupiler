@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-const JSON_LIMIT: u64 = 4 * 1024 * 1024;
+// Every waiting job comes with its whole graph, also those made on the ComfyUI page.
+const JSON_LIMIT: u64 = 32 * 1024 * 1024;
 const IMAGE_LIMIT: u64 = 64 * 1024 * 1024;
 const CHECK: Duration = Duration::from_secs(4);
 
@@ -174,9 +175,19 @@ impl<'a> Client<'a> {
             if running.iter().any(ours) {
                 answer.state = State::Running;
                 answer.ahead = 0;
+                answer.missing = 0;
             } else if let Some(at) = pending.iter().position(ours) {
                 answer.state = State::Queued;
                 answer.ahead = running.len() + at;
+                answer.missing = 0;
+            } else {
+                // Once can mean it finished between the two reads.
+                answer.missing += 1;
+                if answer.missing == 3 {
+                    return Err(
+                        "It was removed on the ComfyUI page. Ask for the picture again.".into(),
+                    );
+                }
             }
         }
         Ok(None)

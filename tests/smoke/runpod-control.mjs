@@ -6,7 +6,9 @@
 // node tests/smoke/runpod-control.mjs <port> no-volumes                   fail if a network volume was ever made
 // node tests/smoke/runpod-control.mjs <port> system-ends <text>           fail unless the last chat's one system message ended so
 // node tests/smoke/runpod-control.mjs <port> only-runpod <log>            fail if OpenCode's log shows another provider was asked
-import { readFileSync } from "node:fs";
+// node tests/smoke/runpod-control.mjs <port> pictures <dir> <n> <w> <h>   fail unless the folder holds exactly these PNGs
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const [, , port, what, ...rest] = process.argv;
 const at = `http://127.0.0.1:${port}/control`;
@@ -66,6 +68,17 @@ if (what === "set") {
   if (asked.length === 0 || others.length > 0) {
     throw new Error(`Expected only the rented model to be asked, saw ${asked.length} requests, others: ${others.join(", ")}`);
   }
+} else if (what === "pictures") {
+  const [dir, count, width, height] = rest;
+  const files = readdirSync(dir);
+  const sizes = files.map((file) => {
+    const bytes = readFileSync(join(dir, file));
+    const png = bytes.subarray(0, 8).toString("latin1") === "\x89PNG\r\n\x1a\n";
+    return png ? `${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}` : "not a PNG";
+  });
+  if (files.length !== Number(count) || sizes.some((size) => size !== `${width}x${height}`)) {
+    throw new Error(`Expected ${count} pictures of ${width}x${height} in ${dir}, saw ${JSON.stringify({ files, sizes })}`);
+  }
 } else {
-  throw new Error("Expected set, pods, settled, gpu, no-volumes, system-ends or only-runpod");
+  throw new Error("Expected set, pods, settled, gpu, no-volumes, system-ends, only-runpod or pictures");
 }

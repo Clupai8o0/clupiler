@@ -173,6 +173,9 @@ pub struct Answer {
     files: Vec<PathBuf>,
     ahead: usize,
     why: Option<String>,
+    /// How often in a row ComfyUI had it neither waiting nor done.
+    #[serde(skip)]
+    missing: u8,
 }
 
 impl Answer {
@@ -183,6 +186,7 @@ impl Answer {
             files: vec![],
             ahead: 0,
             why: None,
+            missing: 0,
         }
     }
 
