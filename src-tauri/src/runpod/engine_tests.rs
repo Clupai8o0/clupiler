@@ -1598,6 +1598,26 @@ fn a_queued_pod_keeps_one_end_time_from_its_real_start() {
 }
 
 #[test]
+fn a_gpu_from_the_queue_that_vanished_is_not_followed_by_another() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    queue_up(&mut stage);
+    let granted = stage.run().agent_usd;
+    deliver(&stage);
+    stage.fake.play().pods.clear();
+    let asked = stage.fake.play().asked.len();
+    stage.until(Phase::Failed);
+    assert_eq!(stage.fake.play().asked.len(), asked);
+    // It may have run while no one looked, so its part of the budget stays used.
+    stage.fake.pass(2 * UNANSWERED);
+    stage.engine.step();
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0 - granted);
+}
+
+#[test]
 fn a_queue_call_without_an_answer_is_never_sent_again() {
     let mut stage = Stage::new(a_run(false));
     queue_up(&mut stage);

@@ -1345,8 +1345,8 @@ impl<W: World> Engine<W> {
                         // Maybe only the reading is behind, and another Start would pay twice.
                         return Err(save("Waiting for the GPU from the queue".into()));
                     }
-                    self.watch_for(run, &name, self.world.now() + UNANSWERED)?;
-                    self.leave_queue(run, "The GPU came and was gone again".into())
+                    // It may have cost money unseen, so this run does not rent another one.
+                    Err(Halt::Fail("The GPU came and was gone again".into()))
                 }
                 Err(error) => Err(error.into()),
             },

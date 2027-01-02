@@ -981,8 +981,13 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         service.secrets.set(ACCOUNT_KEY, &key)?;
         // Held over the change, so no snapshot shows one account with the other's balance.
         let mut seen = guard(&service.seen);
+        let other = old.as_ref() != Some(&key);
         let saved = service.shared.change(|store| {
             store.change_account(Some(account));
+            // The budget was a yes for the key it was set with.
+            if other {
+                store.clear_budget();
+            }
             Ok(())
         });
         if let Err(error) = saved {
