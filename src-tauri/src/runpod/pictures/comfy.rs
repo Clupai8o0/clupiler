@@ -127,9 +127,11 @@ impl<'a> Client<'a> {
             Err(_) => return Ok(id),
         };
         let success = (200..300).contains(&response.status());
-        let bytes = read(response, JSON_LIMIT).map_err(|e| match e {
-            PollError::Failed(why) | PollError::Retry(why) => why,
-        })?;
+        let bytes = match read(response, JSON_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(PollError::Retry(_)) if success => return Ok(id),
+            Err(PollError::Failed(why) | PollError::Retry(why)) => return Err(why),
+        };
         let value: Value =
             serde_json::from_slice(&bytes).map_err(|_| "ComfyUI did not return a prompt id.")?;
         if !success

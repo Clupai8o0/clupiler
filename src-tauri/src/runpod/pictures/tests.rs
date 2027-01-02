@@ -168,6 +168,7 @@ mod http {
         reject: bool,
         oversized: bool,
         lost: bool,
+        cut: bool,
     }
 
     impl Fake {
@@ -205,6 +206,10 @@ mod http {
                         let images = self.history["p"].take();
                         self.history = json!({});
                         self.history[self.posted["prompt_id"].as_str().unwrap()] = images;
+                        if self.cut {
+                            let _ =
+                                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{");
+                        }
                         return;
                     }
                     if self.reject {
@@ -425,17 +430,20 @@ mod http {
 
     #[test]
     fn a_lost_reply_still_finds_the_picture_and_is_asked_for_once() {
-        with_server(|service, fake, root| {
-            guard(fake).lost = true;
-            let input = request(json!({"prompt":"a bird"}));
-            let answer = service
-                .pictures
-                .submit(service, "one", input, root)
-                .unwrap();
-            assert_eq!(answer.state, State::Done, "{answer:?}");
-            let hits = &guard(fake).hits;
-            assert_eq!(hits.iter().filter(|p| *p == "/prompt").count(), 1);
-        });
+        for cut in [false, true] {
+            with_server(|service, fake, root| {
+                guard(fake).lost = true;
+                guard(fake).cut = cut;
+                let input = request(json!({"prompt":"a bird"}));
+                let answer = service
+                    .pictures
+                    .submit(service, "one", input, root)
+                    .unwrap();
+                assert_eq!(answer.state, State::Done, "{answer:?}");
+                let hits = &guard(fake).hits;
+                assert_eq!(hits.iter().filter(|p| *p == "/prompt").count(), 1);
+            });
+        }
     }
 
     #[test]
