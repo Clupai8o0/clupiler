@@ -116,7 +116,6 @@ type UseFreshHandoffArgs = {
   notesViewOpenRef: RefObject<boolean>;
   automationsViewOpenRef: RefObject<boolean>;
   learnViewOpenRef: RefObject<boolean>;
-  runpodViewOpenRef: RefObject<boolean>;
   playViewOpenRef: RefObject<boolean>;
   enqueueHarnessEvent: (sessionId: string, event: HarnessEvent) => void;
   flushHarnessEvents: () => void;
@@ -146,7 +145,6 @@ export function useFreshHandoff(args: UseFreshHandoffArgs) {
     notesViewOpenRef,
     automationsViewOpenRef,
     learnViewOpenRef,
-    runpodViewOpenRef,
     playViewOpenRef,
     enqueueHarnessEvent,
     flushHarnessEvents,
@@ -377,7 +375,6 @@ export function useFreshHandoff(args: UseFreshHandoffArgs) {
                 !notesViewOpenRef.current &&
                 !automationsViewOpenRef.current &&
                 !learnViewOpenRef.current &&
-                !runpodViewOpenRef.current &&
                 !playViewOpenRef.current),
             sessionPatch: {
               title,

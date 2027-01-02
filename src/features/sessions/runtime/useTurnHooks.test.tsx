@@ -6,6 +6,7 @@ import type { SubmissionAcceptance } from "../../../app/model/submissionAcceptan
 import * as harness from "../../../integrations/harness";
 import { pendingPhoneSend } from "../../mobile/model/phoneRequest";
 import * as mono from "../../monos/model/mono";
+import { clearHarnessModels, resetHarnessModelOverlays } from "../model/models";
 import { newSession } from "../model/session";
 import { ensureRuntime, resetRuntimes, type AppTurnHooks } from "./appRuntimes";
 import type { Submit, SubmitOptions } from "./chatTurns";
@@ -77,6 +78,21 @@ describe("useTurnHooks", () => {
     expect(app.submitSession.mock.calls[0][3]).toMatchObject({ appTarget, appRequestId: request.id });
   });
 
+  it("drops a Stop left for a message the app never sent before it starts the next one", async () => {
+    const app = mount();
+    const order: string[] = [];
+    const forget = vi.spyOn(harness, "forgetHarnessEarlyStop").mockImplementation(() => {
+      order.push("forget");
+    });
+    app.submitSession.mockImplementation(() => {
+      order.push("submit");
+      return false;
+    });
+    await app.hooks.startTurn(app.session.id, request, sink);
+    expect(forget).toHaveBeenCalledWith("codex", app.session.id);
+    expect(order).toEqual(["forget", "submit"]);
+  });
+
   it("shares the actual acceptance while a phone submission waits for its project", async () => {
     const app = mount();
     const id = app.session.id;
@@ -102,6 +118,23 @@ describe("useTurnHooks", () => {
       preparing: vi.fn(), beginDelivery: () => true, waiting: () => true,
     });
     expect(app.sessionsRef.current[0].blocks).toMatchObject([{ appRequestId: row.id }]);
+  });
+
+  it("keeps a follow-up for its own turn when the chat's OpenCode model has gone", async () => {
+    const app = mount();
+    Object.assign(app.session, { harness: "opencode", model: "opencode:clupiler-runpod/Qwen" });
+    vi.spyOn(harness, "canSteerHarness").mockReturnValue(true);
+    const steer = vi.spyOn(harness, "steerHarnessTurn").mockResolvedValue(undefined);
+    const guard = { preparing: vi.fn(), beginDelivery: () => true, waiting: () => true };
+    clearHarnessModels("opencode");
+    try {
+      await expect(app.hooks.steerTurn(app.session.id, request, guard)).rejects.toThrow("The chat's model is gone");
+      await expect(app.hooks.steerTurn(app.session.id, { ...request, guidance: true }, guard))
+        .rejects.toThrow("This agent's model is no longer available");
+    } finally {
+      resetHarnessModelOverlays();
+    }
+    expect(steer).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("keeps a phone request id after a steer, with a Mono bubble %s", async (bubble) => {

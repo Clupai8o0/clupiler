@@ -101,7 +101,7 @@ export function UsageFooter({
   projectTerminalOpen = false,
   onSelectAccount,
   onManageAccounts,
-  onOpenRunpod,
+  onOpenRunpodChat,
   accountPicker,
   inset = false,
   pressureSlot,
@@ -122,7 +122,7 @@ export function UsageFooter({
     accountId: string,
   ) => void;
   onManageAccounts?: (provider: ProviderAccountProvider) => void;
-  onOpenRunpod?: () => void;
+  onOpenRunpodChat?: (id: string) => void;
   /** Off for a chat whose account is not switched from here. */
   accountPicker?: boolean;
   /** Sits on the inset layout's outer glass, below the card. */
@@ -179,9 +179,9 @@ export function UsageFooter({
     >
       <AllUsageChip variant={inset ? "inset" : "footer"} />
       {costOn ? <CostChip variant={inset ? "inset" : "footer"} /> : null}
-      {onOpenRunpod ? (
+      {onOpenRunpodChat ? (
         <Suspense fallback={null}>
-          <RunpodChip variant={inset ? "inset" : "footer"} onOpen={onOpenRunpod} />
+          <RunpodChip variant={inset ? "inset" : "footer"} onOpenChat={onOpenRunpodChat} />
         </Suspense>
       ) : null}
       <UsageChips

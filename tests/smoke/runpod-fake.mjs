@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --serve    serve until killed or 20 minutes pass
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --detach   start that in the background
-// node tests/smoke/runpod-fake.mjs <requests.json> <port> --check    fail if the run left a problem, then stop the fake
-// Runpod API v2 is under /v2, Hugging Face under /hub, vLLM or ComfyUI on port + 1 while a GPU pod runs.
+// node tests/smoke/runpod-fake.mjs <requests.json> <port> --check [deletes]    fail if the run left a problem, then stop the fake
+//   deletes: how many network volumes the run deleted with a click on Delete (none unless given)
+// Runpod API v2 is under /v2, Hugging Face under /hub, GPU model servers on ports + 1 through + 4.
 // The reply shapes follow docs.runpod.io (API v2).
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,13 +14,13 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { reply } from "../fake-agent/model-server.mjs";
 
-const [, , logPath, portArg, modeArg = "--serve"] = process.argv;
+const [, , logPath, portArg, modeArg = "--serve", deletesArg = "0"] = process.argv;
 if (!logPath || !portArg) {
   throw new Error("Expected a request log path and a port");
 }
 const port = Number(portArg);
-if (!Number.isInteger(port) || port < 1 || port > 65534) {
-  throw new Error(`Expected a port from 1 to 65534, got ${portArg}`);
+if (!Number.isInteger(port) || port < 1 || port > 65531) {
+  throw new Error(`Expected a port from 1 to 65531, got ${portArg}`);
 }
 const mode = modeArg;
 const statePath = `${logPath}.state.json`;
@@ -133,7 +134,6 @@ const violations = [];
 // The end of each answered chat's system message, newest last.
 const systemEnds = [];
 const requests = [];
-const metrics = { activeRequests: 0, promptTokens: 0, generationTokens: 0, chatCalls: 0 };
 let nextPodId = 1;
 let nextQueuedId = 1;
 let nextVolumeId = 1;
@@ -230,7 +230,8 @@ function directEndpoint(pod) {
   if (!pod.gpu || pod.status !== "RUNNING") {
     return null;
   }
-  return { host: "127.0.0.1", port: 2222, username: "root", command: "ssh root@127.0.0.1 -p 2222" };
+  const sshPort = 2222 + (pod.slot ?? 0);
+  return { host: "127.0.0.1", port: sshPort, username: "root", command: `ssh root@127.0.0.1 -p ${sshPort}` };
 }
 
 function runtimeFor(pod, forList) {
@@ -248,7 +249,7 @@ function runtimeFor(pod, forList) {
       gpus,
       cpu: { util: 10 },
       memory: { util: 60 },
-      ports: [{ private: 22, public: 2222, type: "tcp", ip: "127.0.0.1" }],
+      ports: [{ private: 22, public: directEndpoint(pod).port, type: "tcp", ip: "127.0.0.1" }],
     };
   }
   return {
@@ -346,7 +347,11 @@ function textOf(content) {
 }
 
 function controlSnapshot() {
-  const podList = activePodsSorted().map((pod) => serializePod(pod));
+  const podList = activePodsSorted().map((pod) => ({
+    ...serializePod(pod),
+    model: pod.env.CL_MODEL ?? modelIdFor(pod),
+    chatCalls: pod.metrics?.chatCalls ?? 0,
+  }));
   const queuedList = [...queuedPods.values()].map((queued) => queuedJson(queued));
   const volumeList = [...volumes.values()].map((volume) => volumeJson(volume));
   const extra = {
@@ -376,10 +381,6 @@ const modelBytes = (pod) => pod.env.CL_MODEL === PICTURE_REPO ? PICTURE_BYTES : 
 
 function runningGpuPod() {
   return activePodsSorted().find((pod) => !isForeignPod(pod) && pod.gpu && pod.status === "RUNNING");
-}
-
-function hasRunningGpuPod() {
-  return Boolean(runningGpuPod());
 }
 
 function gpuStatus(pod) {
@@ -453,7 +454,22 @@ function modelIdFor(pod) {
   if (model) {
     return model[1];
   }
-  return "fake-model";
+  return env.CL_MODEL || "fake-model";
+}
+
+function checkSharedVolumes(pod) {
+  const mounted = new Set((pod.mounts.network ?? []).map((mount) => mount.volumeId));
+  for (const other of pods.values()) {
+    if (other === pod || isForeignPod(other) || other.status !== "RUNNING") {
+      continue;
+    }
+    const shared = new Set((other.mounts.network ?? []).map((mount) => mount.volumeId).filter((id) => mounted.has(id)));
+    for (const volumeId of shared) {
+      addViolation("shared-network-volume", `running pods ${other.id} and ${pod.id} share network volume ${volumeId}`, {
+        podIds: [other.id, pod.id], volumeId,
+      });
+    }
+  }
 }
 
 function scheduleBoot(pod, delay = scaled(controls.bootMs)) {
@@ -464,6 +480,18 @@ function scheduleBoot(pod, delay = scaled(controls.bootMs)) {
     pod.bootTimer = null;
     if (pod.deleted || pod.status !== "PROVISIONING") {
       return;
+    }
+    if (pod.gpu) {
+      const slot = gpuSlots.find((slot) => !slot.pod);
+      if (!slot) {
+        pod.status = "ERROR";
+        pod.lastExitCode = 1;
+        pod.logs.push("all four fake GPU slots are in use");
+        persistState();
+        return;
+      }
+      slot.pod = pod;
+      pod.slot = slot.index;
     }
     pod.status = "RUNNING";
     pod.startedAtMs = pod.startedAtMs ?? Date.now();
@@ -479,6 +507,7 @@ function scheduleBoot(pod, delay = scaled(controls.bootMs)) {
     }
     scheduleDownload(pod);
     pod.logs.push("container is running");
+    checkSharedVolumes(pod);
     syncVllm();
     persistState();
   }, Math.max(0, delay));
@@ -817,6 +846,8 @@ function createPodFromBody(body, { fromQueue = false } = {}) {
       lastExitCode: null,
       deleted: false,
       logs: ["clupiler starting", "waiting for GPU container"],
+      metrics: { activeRequests: 0, promptTokens: 0, generationTokens: 0, chatCalls: 0 },
+      pictures: [],
     };
     pods.set(id, pod);
     podHistory.push(pod);
@@ -1444,6 +1475,7 @@ function handleV2(req, res, method, pathname, urlObj, body) {
         pod.status = "PROVISIONING";
         pod.phaseStartedMs = Date.now();
         pod.runningAtMs = null;
+        syncVllm();
         scheduleBoot(pod);
         persistState();
         return json(res, 200, serializePod(pod));
@@ -1706,7 +1738,7 @@ function handleControl(res, method, body) {
   return json(res, 405, { error: "method not allowed" });
 }
 
-function vllmMetricsText() {
+function vllmMetricsText(metrics) {
   const running = controls.idle ? 0 : metrics.activeRequests;
   const kv = controls.idle ? 0 : metrics.activeRequests > 0 ? 0.42 : 0;
   return [
@@ -1755,8 +1787,6 @@ function parseBody(raw) {
   }
 }
 
-const pictures = [];
-
 function crc32(bytes) {
   let crc = ~0;
   for (const byte of bytes) {
@@ -1796,6 +1826,7 @@ function png(width, height, seed) {
 }
 
 function comfyHandler(res, method, urlObj, body, pod) {
+  const pictures = pod.pictures;
   const { pathname, searchParams } = urlObj;
   if (!isVllmLoaded(pod)) {
     return problem(res, 503, "Service Unavailable", "ComfyUI is not up yet");
@@ -1851,14 +1882,13 @@ function comfyHandler(res, method, urlObj, body, pod) {
   return problem(res, 404, "Not Found", `ComfyUI has no ${method} ${pathname}`);
 }
 
-async function vllmHandler(req, res) {
+async function vllmHandler(req, res, pod) {
   const method = req.method ?? "GET";
   const url = req.url ?? "/";
   const urlObj = new URL(url, "http://127.0.0.1");
   const pathname = urlObj.pathname;
   const raw = await readBody(req);
   const body = parseBody(raw);
-  const pod = runningGpuPod();
   const needsAuth = pathname.startsWith("/v1/");
   const authOk = vllmAuthOk(req, pod);
   recordRequest({
@@ -1867,8 +1897,9 @@ async function vllmHandler(req, res) {
     path: url,
     body,
     authorized: needsAuth ? authOk : true,
+    podId: pod?.id,
   });
-  if (!pod) {
+  if (!pod || pod.deleted || pod.status !== "RUNNING" || gpuSlots[pod.slot]?.pod !== pod) {
     return problem(res, 503, "Service Unavailable", "no GPU pod is running");
   }
   if (isPicturePod(pod)) {
@@ -1884,7 +1915,7 @@ async function vllmHandler(req, res) {
   }
   if (pathname === "/metrics" && method === "GET") {
     res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8" });
-    res.end(vllmMetricsText());
+    res.end(vllmMetricsText(pod.metrics));
     return;
   }
   if (needsAuth && !authOk) {
@@ -1907,6 +1938,7 @@ async function vllmHandler(req, res) {
     });
   }
   if (pathname === "/v1/chat/completions" && method === "POST") {
+    const metrics = pod.metrics;
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return problem(res, 400, "Bad Request", "request body must be a JSON object");
     }
@@ -1926,6 +1958,7 @@ async function vllmHandler(req, res) {
     metrics.promptTokens += promptTokens;
     metrics.generationTokens += completionTokens;
     metrics.chatCalls += 1;
+    persistState();
     if (messages[0]?.role === "system") {
       systemEnds.push(textOf(messages[0].content).slice(-300));
       systemEnds.splice(0, systemEnds.length - 20);
@@ -1969,7 +2002,6 @@ async function vllmHandler(req, res) {
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
-      Connection: "keep-alive",
     });
     const writeChunk = (delta, finishReason = null) =>
       res.write(
@@ -2005,49 +2037,49 @@ async function vllmHandler(req, res) {
   return problem(res, 404, "Not Found", "resource not found");
 }
 
-let vllmServer = null;
-let vllmWanted = false;
-let vllmMode = "stopped";
-let vllmPort = port + 1;
-const vllmSockets = new Set();
+const gpuSlots = Array.from({ length: 4 }, (_, index) => ({
+  index, port: port + index + 1, pod: null, server: null, mode: "stopped", sockets: new Set(),
+}));
 
-function closeVllm() {
-  if (vllmMode !== "listening" || !vllmServer) {
+function closeVllm(slot) {
+  if (slot.mode !== "listening" || !slot.server) {
     return;
   }
-  vllmMode = "closing";
-  for (const socket of vllmSockets) {
+  slot.mode = "closing";
+  for (const socket of slot.sockets) {
     try {
       socket.destroy();
     } catch {
       // Already closed.
     }
   }
-  vllmSockets.clear();
-  vllmServer.close(() => {
-    vllmMode = "stopped";
+  slot.sockets.clear();
+  slot.server.close(() => {
+    slot.mode = "stopped";
     syncVllm();
   });
 }
 
 function syncVllm() {
-  if (!vllmServer) {
-    return;
-  }
-  const wanted = hasRunningGpuPod();
-  vllmWanted = wanted;
-  if (wanted) {
-    if (vllmMode === "stopped") {
-      vllmMode = "starting";
-      vllmServer.listen(vllmPort, "127.0.0.1", () => {
-        vllmMode = "listening";
-        if (!vllmWanted) {
-          syncVllm();
-        }
-      });
+  for (const slot of gpuSlots) {
+    if (slot.pod && (slot.pod.deleted || slot.pod.status !== "RUNNING")) {
+      slot.pod.slot = null;
+      slot.pod = null;
     }
-  } else if (vllmMode === "listening") {
-    closeVllm();
+    if (!slot.server) {
+      continue;
+    }
+    if (slot.pod) {
+      if (slot.mode === "stopped") {
+        slot.mode = "starting";
+        slot.server.listen(slot.port, "127.0.0.1", () => {
+          slot.mode = "listening";
+          syncVllm();
+        });
+      }
+    } else if (slot.mode === "listening") {
+      closeVllm(slot);
+    }
   }
 }
 
@@ -2056,6 +2088,7 @@ function resetWorld() {
     clearTimeout(pod.bootTimer);
     clearTimeout(pod.stopTimer);
     clearTimeout(pod.downloadTimer);
+    pod.deleted = true;
   }
   for (const queued of queuedPods.values()) {
     clearTimeout(queued.timer);
@@ -2069,10 +2102,8 @@ function resetWorld() {
   violations.length = 0;
   systemEnds.length = 0;
   requests.length = 0;
-  pictures.length = 0;
   nextPodId = nextQueuedId = nextVolumeId = nextCompletionId = 1;
   Object.assign(controls, DEFAULT_CONTROLS);
-  Object.assign(metrics, { activeRequests: 0, promptTokens: 0, generationTokens: 0, chatCalls: 0 });
   writeLog();
   const foreign = {
     id: FOREIGN_POD_ID,
@@ -2149,7 +2180,9 @@ function startServer() {
         json(res, 200, { stopped: true });
         setImmediate(() => {
           server.closeAllConnections();
-          closeVllm();
+          for (const slot of gpuSlots) {
+            closeVllm(slot);
+          }
           process.exit(0);
         });
         return;
@@ -2180,23 +2213,25 @@ function startServer() {
     console.log(server.address().port);
   });
 
-  vllmServer = createServer((req, res) => {
-    vllmHandler(req, res).catch((error) => {
-      if (!res.headersSent) {
-        problem(res, 500, "Internal Server Error", String(error?.message ?? error));
-      }
+  for (const slot of gpuSlots) {
+    slot.server = createServer((req, res) => {
+      vllmHandler(req, res, slot.pod).catch((error) => {
+        if (!res.headersSent) {
+          problem(res, 500, "Internal Server Error", String(error?.message ?? error));
+        }
+      });
     });
-  });
-  vllmServer.on("connection", (socket) => {
-    vllmSockets.add(socket);
-    socket.on("close", () => vllmSockets.delete(socket));
-  });
-  vllmServer.on("error", (error) => {
-    if (vllmMode === "starting") {
-      vllmMode = "stopped";
-    }
-    console.error(`runpod-fake: vLLM listener on port ${vllmPort} failed: ${error.message}`);
-  });
+    slot.server.on("connection", (socket) => {
+      slot.sockets.add(socket);
+      socket.on("close", () => slot.sockets.delete(socket));
+    });
+    slot.server.on("error", (error) => {
+      if (slot.mode === "starting") {
+        slot.mode = "stopped";
+      }
+      console.error(`runpod-fake: model listener on port ${slot.port} failed: ${error.message}`);
+    });
+  }
 
   setTimeout(() => process.exit(0), 20 * 60_000).unref();
 }
@@ -2212,19 +2247,25 @@ function answers(targetPort) {
   });
 }
 
+async function listenersAnswer() {
+  return (await Promise.all([port, ...gpuSlots.map((slot) => slot.port)].map(answers))).some(Boolean);
+}
+
 async function runDetach() {
   // A run that failed halfway never reaches --check: end the fake it left behind.
   if ((await fetchControl(port))?.fake?.logPath === resolve(logPath)) {
     await fetchControl(port, true);
-    for (let tries = 0; tries < 40 && ((await answers(port)) || (await answers(port + 1))); tries += 1) {
+    for (let tries = 0; tries < 40 && (await listenersAnswer()); tries += 1) {
       await sleep(50);
     }
   }
   if (await answers(port)) {
     throw new Error(`port ${port} is already taken, maybe by an earlier run's fake Runpod server`);
   }
-  if (await answers(port + 1)) {
-    throw new Error(`vLLM port ${port + 1} is already taken`);
+  for (const slot of gpuSlots) {
+    if (await answers(slot.port)) {
+      throw new Error(`model port ${slot.port} is already taken`);
+    }
   }
   mkdirSync(dirname(logPath), { recursive: true });
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), logPath, String(port), "--serve"], {
@@ -2322,8 +2363,9 @@ async function runCheck() {
     reasons.push("pods are still queued");
   }
   const deletedList = root?.deletedVolumes ?? [];
-  for (const volume of deletedList) {
-    reasons.push(`network volume deleted: ${volume.name ?? volume.id} (${volume.id})`);
+  if (deletedList.length !== Number(deletesArg)) {
+    const names = deletedList.map((volume) => `${volume.name ?? volume.id} (${volume.id})`);
+    reasons.push(`network volumes deleted: ${names.join(", ") || "none"}; expected ${deletesArg}`);
   }
   let keyLeaks = 0;
   for (const entry of seen) {
@@ -2338,6 +2380,12 @@ async function runCheck() {
   }
   if (live) {
     await fetchControl(port, true);
+    for (let tries = 0; tries < 40 && (await listenersAnswer()); tries += 1) {
+      await sleep(50);
+    }
+    if (await listenersAnswer()) {
+      reasons.push("fake listeners did not stop");
+    }
   }
   const podsMade = root?.podsMade ?? 0;
   console.log(`pods made: ${podsMade}, still running: ${stillRunning.length}, volumes deleted: ${deletedList.length}, violations: ${violationsList.length}, key leaks: ${keyLeaks}`);

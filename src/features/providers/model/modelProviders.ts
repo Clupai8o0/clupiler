@@ -132,6 +132,5 @@ export async function showNewModels(): Promise<void> {
 
 /** Take a provider that is gone out of the model menu. */
 export async function dropModels(providerId: string): Promise<void> {
-  dropOpenCodeProviderModels(providerId);
-  await reloadOpenCodeCatalog();
+  await dropOpenCodeProviderModels(providerId);
 }

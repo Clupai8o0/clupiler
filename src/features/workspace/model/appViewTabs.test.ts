@@ -2,17 +2,31 @@ import { describe, expect, it } from "vitest";
 import {
   APP_VIEW_LABELS,
   appViewForTab,
-  appViewTabId,
   isViewTab,
   nextDisplayedTabAfterClose,
   reconcileTitleTabOrder,
 } from "./appViewTabs";
+import { newTab } from "./layout";
+import { parseWorkspaceSnapshot } from "./workspaceSnapshot";
 
-it("recognizes Runpod as a titled app view", () => {
-  expect(APP_VIEW_LABELS.runpod).toBe("Runpod");
-  expect(appViewTabId("runpod")).toBe("app-view:runpod");
-  expect(appViewForTab("app-view:runpod")).toBe("runpod");
-  expect(isViewTab("app-view:runpod")).toBe(true);
+it("drops a retired Runpod view from the open views, title order and last selection", () => {
+  const chat = newTab("session");
+  const saved = {
+    tabs: [chat, { id: "app-view:runpod", appView: "runpod" }],
+    activeTabId: "app-view:runpod",
+    openAppViews: ["runpod", "notes"],
+    titleTabOrder: ["app-view:notes", "app-view:runpod", chat.id],
+    lastView: "runpod",
+  };
+  const restored = parseWorkspaceSnapshot(saved);
+  expect(restored?.activeTabId).toBe(chat.id);
+  expect(restored?.tabs.map((tab) => tab.id)).toEqual([chat.id]);
+  const open = saved.openAppViews.map((view) => `app-view:${view}`);
+  expect(APP_VIEW_LABELS).not.toHaveProperty("runpod");
+  expect(reconcileTitleTabOrder(saved.titleTabOrder, [chat.id, ...open]))
+    .toEqual(["app-view:notes", chat.id]);
+  expect(appViewForTab(`app-view:${saved.lastView}`)).toBeUndefined();
+  expect(isViewTab(saved.activeTabId)).toBe(false);
 });
 
 describe("shared tab opening order", () => {

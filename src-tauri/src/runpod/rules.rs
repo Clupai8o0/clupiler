@@ -341,6 +341,7 @@ pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
     Ok(choice)
 }
 
+#[cfg(test)]
 pub fn check_choices(setup: &Setup) -> Result<(), String> {
     for (index, gpu) in setup.gpus.iter().enumerate() {
         check_choice(setup, index)
@@ -500,6 +501,15 @@ fn budget_total<'a>(
 
 pub fn settle(budget: &Budget, run: &Run) -> Result<f64, String> {
     dollars(budget_total(budget, [run])?)
+}
+
+/// As with the agent budget, round once, after adding any fractional overruns.
+pub fn reserved_cents(amounts: impl IntoIterator<Item = f64>) -> u128 {
+    let mut total = 0u128;
+    for amount in amounts {
+        total = total.saturating_add(units(amount).unwrap_or(u128::MAX));
+    }
+    total.div_ceil(UNITS_PER_CENT)
 }
 
 pub fn budget_view<'a>(

@@ -1,6 +1,7 @@
 import {
   AiIdea,
   CircleDashed,
+  CloudServer,
   CursorMagicSelection,
   MessageSquare,
   Share,
@@ -8,7 +9,7 @@ import {
 } from "../../../shared/ui/icons";
 import { BTW_COMMAND } from "../model/btw";
 import { DRAFT_COMMAND } from "../model/draftCommand";
-import { OPERATOR_COMMAND } from "../model/operatorCommand";
+import { OPERATOR_COMMAND, RUNPOD_COMMAND } from "../model/operatorCommand";
 import { ORCHESTRATOR_COMMAND } from "../model/orchestratorCommand";
 import { PLAN_COMMAND } from "../model/plan";
 
@@ -51,6 +52,16 @@ export const MODE_COMMAND_STYLES: Record<string, ModeCommandStyle> = {
       label: "Operator",
       description: "Give this thread access to Clupiler",
       iconClassName: "text-sky-300/80",
+    },
+  },
+  [RUNPOD_COMMAND.name]: {
+    Icon: CloudServer,
+    className: "text-violet-700 dark:text-violet-200/90",
+    pill: {
+      label: "Runpod",
+      title: "Runpod",
+      className:
+        "bg-violet-500/15 font-medium text-violet-700 hover:bg-violet-500/20 dark:bg-violet-400/10 dark:text-violet-200/90 dark:hover:bg-violet-400/15",
     },
   },
   [ORCHESTRATOR_COMMAND.name]: {

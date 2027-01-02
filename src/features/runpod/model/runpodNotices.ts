@@ -32,7 +32,7 @@ function wasReady(run: RunpodRun) {
 
 /** Rust has the last word, also on runs from long ago. */
 function due(run: RunpodRun) {
-  return run.phase === "ready" || run.phase === "failed" || run.phase === "stopped";
+  return (run.phase === "ready" && !run.stopWanted) || run.phase === "failed" || run.phase === "stopped";
 }
 
 // Rust gives one window a minute to tell the chat. Only once the chat has the
@@ -80,8 +80,21 @@ function tellOpenChats() {
   }
 }
 
-export function tellRunpodChats(snapshot: Pick<RunpodSnapshot, "run" | "past">) {
-  latest = snapshot.run ? [snapshot.run, ...snapshot.past] : snapshot.past;
+/** After a click on a card, so the agent that asked carries on. A closed chat needs nothing. */
+export async function tellRunpodChat(chat: string, text: string) {
+  try {
+    if (chats?.open(chat)) {
+      await chats.submit(chat, text, [], {
+        appRequestId: `runpod-${crypto.randomUUID()}`, followsUp: true, followUpBehavior: "queue",
+      });
+    }
+  } catch (error) {
+    report(error, "runpod.tell-chat");
+  }
+}
+
+export function tellRunpodChats(snapshot: Pick<RunpodSnapshot, "runs" | "past">) {
+  latest = [...snapshot.runs, ...snapshot.past];
   for (const id of deliveries.keys()) {
     if (!latest.some((run) => run.id === id)) {
       deliveries.delete(id);

@@ -138,6 +138,7 @@ import {
   setComposerAttachments,
   setComposerDraft,
 } from "../model/draftCache";
+import { savedDraftRevision } from "../data/chatStateStore";
 import { resolveModel } from "../model/models";
 import { isAstraModel } from "../model/astraWelcome";
 import { isOpus55Model } from "../model/opusWelcome";
@@ -832,6 +833,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
   const composerDockMotion = useComposerDockMotion(dockComposer);
   const draftRef = useRef<string | undefined>(getComposerDraft(session.id));
   const draftSavedForRef = useRef(session.id);
+  // A cleared draft has no saved text, but the seed was already used.
+  const unusedSeed = session.composerSeed && savedDraftRevision(session.id) === 0
+    ? session.composerSeed
+    : undefined;
   const suggestion = useMonoSuggestion({
     place: "chat",
     session,
@@ -903,7 +908,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
         draftRef.current ??
         (session.inboxCard || session.noteCard || session.handoffCard
           ? undefined
-          : session.composerSeed)
+          : unusedSeed)
       }
       initialAttachments={getComposerAttachments(session.id)}
       onAttachmentsChange={(files) => setComposerAttachments(session.id, files)}

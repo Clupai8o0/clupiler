@@ -8,9 +8,13 @@ export const RUNPOD_FIELDS = new Map<string, readonly string[]>([
   ["runpod.start", ["card", "setup", "setupId", "gpuIndex"]],
   ["runpod.extend", ["run", "addMinutes", "limitUsd"]],
   ["runpod.stop", ["run"]],
+  ["runpod.key", ["forget"]],
+  ["runpod.budget", ["amountUsd"]],
+  ["runpod.limit", ["amountUsd"]],
+  ["runpod.delete", ["storage"]],
   ["runpod.bill", ["run"]],
   ["runpod.image", ["run", "prompt", "width", "height", "count", "seed", "folder", "name"]],
-  ["runpod.image.result", ["job"]],
+  ["runpod.image.result", ["job", "run"]],
 ]);
 
 export function isPictureAction(action: string) {

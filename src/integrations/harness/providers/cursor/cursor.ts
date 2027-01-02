@@ -251,6 +251,11 @@ export async function cancelCursorTurn(sessionId: string): Promise<void> {
   live.acp.rejectPending(new Error("cancelled"));
 }
 
+/** A message the app dropped leaves a stale Stop. A send already starting still needs it. */
+export function forgetCursorEarlyStop(sessionId: string): void {
+  if (!startingByThread.has(sessionId)) cancelledThreads.delete(sessionId);
+}
+
 /** Kill the Cursor process but keep the ACP session id so we can session/load. */
 export async function stopCursorSession(sessionId: string): Promise<void> {
   cancelledThreads.delete(sessionId);

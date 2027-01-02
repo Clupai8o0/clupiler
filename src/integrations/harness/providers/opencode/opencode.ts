@@ -1,4 +1,6 @@
 import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
+import { runpodChatUse } from "../../../../features/runpod/model/runpodApi";
+import { rentedRun } from "../../../../features/runpod/model/runpodEntries";
 import { habitAppRead } from "../../core/habitAppRead";
 import { TurnNotReadyError } from "../../core/types";
 import {
@@ -384,6 +386,13 @@ async function latestOpenCodeUserMessageId(live: Live): Promise<string> {
   return latest.id;
 }
 
+// Capture the run before sending. A later rental can reuse this provider id.
+function noteUse(runId: string | undefined) {
+  if (runId) {
+    void runpodChatUse(runId).catch(() => {});
+  }
+}
+
 export async function steerOpenCodeTurn(input: SteerTurnInput): Promise<void> {
   const live = liveByThread.get(input.sessionId);
   if (!live?.activeTurn) throw new TurnNotReadyError("No active turn to steer");
@@ -398,6 +407,7 @@ export async function steerOpenCodeTurn(input: SteerTurnInput): Promise<void> {
   const parts = toOpenCodePromptParts(input.text, input.attachments);
   if (parts.length === 0) return;
 
+  const runId = rentedRun(parsed.providerID);
   await live.client.promptAsync({
     sessionID: live.openCodeSessionId,
     model: parsed,
@@ -406,6 +416,7 @@ export async function steerOpenCodeTurn(input: SteerTurnInput): Promise<void> {
     parts,
     delivery: "steer",
   });
+  noteUse(runId);
 }
 
 export function respondOpenCodeApproval(
@@ -867,6 +878,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   settlePendingTurn(live);
 
   try {
+    const runId = rentedRun(parsed.providerID);
     const inboxID = await live.client.promptAsync({
       sessionID: live.openCodeSessionId,
       model: parsed,
@@ -874,6 +886,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
       variant: input.modelSettings?.variant,
       parts,
     });
+    noteUse(runId);
     input.onAccepted?.();
     if (v2) {
       admitAwaitedInbox(live, inboxID);
@@ -898,11 +911,13 @@ async function runCompaction(
   live: Live,
   model: { providerID: string; modelID: string },
 ): Promise<void> {
+  const runId = rentedRun(model.providerID);
   if (live.client.generation !== "v2") {
     // Unlike prompt_async, summarize responds only after the compaction pass.
     // Keep this outside the normal turn latch: its eventual session.status=idle
     // must not become a pending completion for the next user turn.
     await live.client.summarizeSession(live.openCodeSessionId, model);
+    noteUse(runId);
     return;
   }
   // v2 only queues the compaction. Hold the turn chain until it actually
@@ -923,6 +938,7 @@ async function runCompaction(
       live.openCodeSessionId,
       model,
     );
+    noteUse(runId);
     admitAwaitedInbox(live, inboxID);
     await finished;
   } finally {

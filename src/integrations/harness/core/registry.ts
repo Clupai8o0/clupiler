@@ -9,7 +9,7 @@ import type {
 import { RUNTIME_MODES } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasHeadlessChildBackend, pidForSession, stopAndWaitForSessionExit, transferProviderSession } from "./child";
-import { setStartFirst } from "./childStarts";
+import { allowStarts, refuseStarts, setStartFirst } from "./childStarts";
 import { abortTextPromptRace, btwTextCancelled } from "./abortTextPrompt";
 import { isAsleep, markAsleep, markAwake } from "./asleep";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
@@ -86,6 +86,8 @@ export type HarnessAdapter = {
    * provider, or the app has not sent it yet.
    */
   cancelTurn(sessionId: string, options?: { heldBack?: boolean }): Promise<void>;
+  /** The app starts a new message: a Stop kept for one it never sent is dropped. */
+  forgetEarlyStop?(sessionId: string): void;
   respondApproval(
     sessionId: string,
     requestId: number,
@@ -195,7 +197,7 @@ type TurnStart = Pick<HarnessSessionInput, "sessionId" | "cwd" | "runtimeMode"> 
   harness: HarnessId;
   onHeldBack?: () => void;
 };
-type SessionTurn = TurnStart & { stopped: boolean; handedOver?: boolean };
+type SessionTurn = TurnStart & { stopped: boolean; handedOver?: boolean; refused?: boolean };
 const sessionTurns = new Map<string, SessionTurn>();
 const queuedTurns = new Set<SessionTurn>();
 
@@ -216,6 +218,7 @@ function queueSessionTurn(
     } finally {
       queuedTurns.delete(turn);
       sessionTurns.delete(sessionId);
+      allowStarts(sessionId);
     }
   });
 }
@@ -406,6 +409,8 @@ export function listHarnesses(): HarnessAdapter[] {
   return [...adapters.values()];
 }
 
+const ACCESS_CHANGED = "Access changed. Send the message again.";
+
 function limitAccess(original: RuntimeMode, latest?: RuntimeMode): RuntimeMode {
   return latest && RUNTIME_MODES.indexOf(latest) < RUNTIME_MODES.indexOf(original) ? latest : original;
 }
@@ -445,20 +450,40 @@ export function sendHarnessTurn(
       if (turn.stopped) return;
       if (appAccess && !allowApp()) {
         parkWhenDone.delete(input.sessionId);
-        throw new Error("Access changed. Send the message again.");
+        throw new Error(ACCESS_CHANGED);
       }
       turn.handedOver = true;
       wakeSession(input.sessionId);
-      await adapter.sendTurn({
-        ...input,
-        appAccess,
-        runtimeMode: turn.runtimeMode,
-        onAccepted: () => {
-          turn.onHeldBack = undefined;
-          input.onEvent({ type: "turn.ready" });
-          input.onAccepted?.();
-        },
+      // A helper the agent could not start does not undo a turn that finished.
+      let completed = false;
+      // The agent ends a start taken out of the line as a stop. The person did not stop it.
+      // Only a caller that watches the result gets a watcher: an agent reads one as
+      // "the caller owns the wait after Stop" and gives up its own.
+      const watch = input.onTurnResult;
+      const onTurnResult: SendTurnInput["onTurnResult"] = watch && ((result) => {
+        completed = result.status === "completed";
+        watch(turn.refused && !completed ? { status: "failed", error: ACCESS_CHANGED } : result);
       });
+      try {
+        await adapter.sendTurn({
+          ...input,
+          appAccess,
+          runtimeMode: turn.runtimeMode,
+          onAccepted: () => {
+            turn.onHeldBack = undefined;
+            input.onEvent({ type: "turn.ready" });
+            input.onAccepted?.();
+          },
+          onTurnResult,
+        });
+      } catch (error) {
+        if (!turn.refused || completed) {
+          throw error;
+        }
+      }
+      if (turn.refused && !completed) {
+        throw new Error(ACCESS_CHANGED);
+      }
     } finally {
       activeTurnSessions.delete(input.sessionId);
       if (controlled)
@@ -575,6 +600,12 @@ export async function cancelHarnessTurn(
   }
 }
 
+/** The app drops a message it was still preparing when Stop came. An agent that keeps
+ * that Stop for the message would stop the next one with it. */
+export function forgetHarnessEarlyStop(harness: HarnessId, sessionId: string): void {
+  getHarness(harness)?.forgetEarlyStop?.(sessionId);
+}
+
 export function watchHarnessSession(harness: HarnessId, sessionId: string, watcher: ProviderSessionWatcher): () => void {
   const adapter = getHarness(harness);
   if (!adapter?.watchSession) { return () => undefined; }
@@ -604,6 +635,14 @@ export async function applyHarnessSettings(input: HarnessSessionInput & { harnes
     if (!turn.handedOver && turn.sessionId === input.sessionId && turn.harness === input.harness) {
       turn.runtimeMode = limitAccess(turn.runtimeMode, input.runtimeMode);
     }
+  }
+  // A handed-over turn's agent can still be looking for its program or waiting
+  // for a start place. It would start with the access the message was sent with,
+  // so the message is given back. An agent that is already running keeps its turn.
+  const current = sessionTurns.get(input.sessionId);
+  if (current?.handedOver && current.harness === input.harness &&
+    limitAccess(current.runtimeMode, input.runtimeMode) !== current.runtimeMode) {
+    refuseStarts(input.sessionId, () => { current.refused = true; });
   }
   if (adapter.applySettings) {
     const apply = () => {

@@ -32,6 +32,7 @@ const {
   sendCursorTurn,
   steerCursorTurn,
   cancelCursorTurn,
+  forgetCursorEarlyStop,
   stopCursorSession,
   __cursorTestReset,
 } = await import("./cursor");
@@ -663,26 +664,24 @@ describe("cursor background subagents", () => {
 });
 
 describe("cursor stop while starting", () => {
-  it("sends no prompt when Stop and the kill land while Cursor is still starting", async () => {
-    let settled = false;
-    const turn = sendCursorTurn({
+  function send(text: string) {
+    return sendCursorTurn({
       sessionId: "cursor-live",
       cwd: "/repo",
       model: "cursor:composer-2.5",
       modelSettings: {},
       runtimeMode: "supervised",
-      text: "stopped before it began",
+      text,
       attachments: [],
       onEvent: () => undefined,
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        settled = true;
-      });
-    // Stop on the runtime: the interrupt, then the kill, with no session yet.
-    await cancelCursorTurn("cursor-live");
-    await stopCursorSession("cursor-live");
-    // Answer whatever part of the start-up still goes on.
+    });
+  }
+
+  async function finishTurn(turn: Promise<void>) {
+    let settled = false;
+    const done = turn.finally(() => {
+      settled = true;
+    });
     const answered = new Set<string>();
     const answers: Record<string, unknown> = {
       initialize: {},
@@ -692,10 +691,10 @@ describe("cursor stop while starting", () => {
         configOptions: [{ id: "model", category: "model", currentValue: "composer-2.5" }],
       },
       "session/set_config_option": {},
-      // Answered only so a wrongly sent prompt fails the check below, not a timeout.
+      // Reply even to an unexpected prompt so the test can check what was sent.
       "session/prompt": { stopReason: "end_turn" },
     };
-    for (let i = 0; i < 200 && !settled; i++) {
+    const replies = waitFor(() => {
       for (const m of parse()) {
         const method = m.method as string | undefined;
         if (method && method in answers && !answered.has(method)) {
@@ -703,10 +702,39 @@ describe("cursor stop while starting", () => {
           reply(m.id as number, answers[method]);
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await turn;
-    expect(settled).toBe(true);
+      return settled;
+    }, "turn to finish");
+    await Promise.all([done, replies]);
+  }
+
+  it("skips a turn that Stop reached while the app was still preparing it", async () => {
+    await cancelCursorTurn("cursor-live");
+    await finishTurn(send("cancel me"));
+    expect(outboundRequest("session/prompt")).toBeUndefined();
+  });
+
+  it("forgets an early Stop once the app starts the next message", async () => {
+    await cancelCursorTurn("cursor-live");
+    forgetCursorEarlyStop("cursor-live");
+    await finishTurn(send("next"));
+    expect(outboundRequest("session/prompt")).toBeDefined();
+  });
+
+  it("keeps an early Stop for a message that is already on its way", async () => {
+    const turn = send("cancel me");
+    await waitFor(() => !!outboundRequest("initialize"), "initialize");
+    await cancelCursorTurn("cursor-live");
+    forgetCursorEarlyStop("cursor-live");
+    await finishTurn(turn);
+    expect(outboundRequest("session/prompt")).toBeUndefined();
+  });
+
+  it("sends no prompt when Stop and the kill land while Cursor is still starting", async () => {
+    const turn = send("stopped before it began").catch(() => undefined);
+    // Stop on the runtime: the interrupt, then the kill, with no session yet.
+    await cancelCursorTurn("cursor-live");
+    await stopCursorSession("cursor-live");
+    await finishTurn(turn);
     expect(outboundRequest("session/prompt")).toBeUndefined();
 
     // The stop is spent: the next message starts as usual, with no stop in between.

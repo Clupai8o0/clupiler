@@ -165,6 +165,10 @@ describe("agent app commands", () => {
     "runpod.extend",
     "runpod.stop",
     "runpod.bill",
+    "runpod.key",
+    "runpod.budget",
+    "runpod.limit",
+    "runpod.delete",
     "runpod.image",
     "runpod.image.result",
   ])(
@@ -221,6 +225,7 @@ describe("agent app commands", () => {
   it.each([
     ["runpod.image", { prompt: "A wren", folder: "art" }, false],
     ["runpod.image.result", { job: "job" }, true],
+    ["runpod.image.result", { job: "job", run: "pictures" }, true],
   ] as const)("uses the working folder and checks private projects for %s", async (action, input, fresh) => {
     const { source, host } = fixture();
     const dispatch = () => handleAgentApp(source, "id", action, input, host);
@@ -640,6 +645,21 @@ describe("agent app commands", () => {
       expect.anything(),
       "app-lead-ordinary",
     );
+  });
+
+  it("starts an OpenCode chat only on a model that was asked for or picked", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("opencode");
+    setHarnessModels("opencode", [{ harness: "opencode", id: "opencode:paid/first", name: "First" }]);
+    try {
+      const input = { prompt: "Review", harness: "opencode" };
+      await expect(handleAgentApp(source, "no-pick", "sessions.start", input, host)).rejects.toThrow(/picked an OpenCode model/);
+      await handleAgentApp(source, "asked", "sessions.start", { ...input, model: "opencode:paid/first" }, host);
+      expect(host.start).toHaveBeenCalledOnce();
+    } finally {
+      availableHarnesses.delete("opencode");
+      resetHarnessModelOverlays();
+    }
   });
 
   it("does not monitor a Mono's unsent draft by default", async () => {

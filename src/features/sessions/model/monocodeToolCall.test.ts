@@ -55,6 +55,10 @@ describe("Clupiler CLI tool calls", () => {
       ["runpod.extend", "Give a Runpod GPU more time"],
       ["runpod.stop", "Turn off a Runpod GPU"],
       ["runpod.bill", "Check the Runpod bill"],
+      ["runpod.key", "Ask for the Runpod key"],
+      ["runpod.budget", "Ask for a Runpod budget"],
+      ["runpod.limit", "Change the Runpod limit"],
+      ["runpod.delete", "Ask to delete Runpod storage"],
       ["runpod.image", "Make pictures on Runpod"],
       ["runpod.image.result", "Check Runpod pictures"],
     ]) {

@@ -25,295 +25,62 @@
     }
   },
   "steps": [
-    {
-      "do": "node",
-      "name": "fake-runpod-detach",
-      "script": "tests/smoke/runpod-fake.mjs",
-      "args": [
-        "{{appData}}/runpod-requests.json",
-        "43871",
-        "--detach"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "waitFor",
-      "text": "New session",
-      "timeout": 20000
-    },
-    {
-      "do": "measure",
-      "name": "runpod-page-open",
-      "action": {
-        "do": "click",
-        "selector": "button[aria-label=\"Runpod\"]"
-      },
-      "timeout": 300,
-      "selector": "[data-runpod-view] [data-runpod-key-input]"
-    },
-    {
-      "do": "type",
-      "selector": "[data-runpod-key-input]",
-      "text": "rpa_smoke_key"
-    },
-    {
-      "do": "click",
-      "selector": "[data-runpod-key-save]"
-    },
-    {
-      "do": "waitFor",
-      "selector": "[data-runpod-setup=\"z-image-turbo\"]",
-      "timeout": 5000
-    },
-    {
-      "do": "click",
-      "selector": "[data-runpod-setup=\"z-image-turbo\"] [data-runpod-change]"
-    },
-    {
-      "do": "waitFor",
-      "selector": "[data-runpod-form] [data-runpod-gpu]",
-      "timeout": 15000
-    },
-    {
-      "do": "scroll",
-      "selector": "[data-runpod-form]",
-      "to": "bottom"
-    },
-    {
-      "do": "wait",
-      "ms": 600
-    },
-    {
-      "do": "snapshot",
-      "name": "01-picture-form"
-    },
-    {
-      "do": "click",
-      "selector": "[data-runpod-setup=\"z-image-turbo\"] .runpod-more"
-    },
-    {
-      "do": "type",
-      "selector": "[data-runpod-budget-amount]",
-      "text": "5"
-    },
-    {
-      "do": "click",
-      "selector": "[data-runpod-budget-set]"
-    },
-    {
-      "do": "waitFor",
-      "in": "[data-runpod-budget]",
-      "text": "$0.00 of $5.00 used",
-      "timeout": 30000
-    },
-    {
-      "do": "click",
-      "selector": "[data-runpod-choose-agent]"
-    },
-    {
-      "do": "wait",
-      "ms": 500
-    },
-    {
-      "do": "type",
-      "selector": "textarea[name=\"need\"]",
-      "text": "Draw birds for my notes"
-    },
-    {
-      "do": "measure",
-      "name": "runpod-chat-open",
-      "action": {
-        "do": "click",
-        "text": "Start setup chat"
-      },
-      "timeout": 1000,
-      "selector": "textarea.composer-field"
-    },
-    {
-      "do": "waitFor",
-      "text": "Set up a Runpod model",
-      "timeout": 10000
-    },
-    {
-      "do": "waitFor",
-      "text": "Help me rent a GPU on Runpod",
-      "timeout": 10000
-    },
-    {
-      "do": "waitFor",
-      "text": "Draw birds for my notes",
-      "timeout": 10000
-    },
-    {
-      "do": "waitFor",
-      "text": "Full access",
-      "timeout": 10000
-    },
-    {
-      "do": "wait",
-      "ms": 2500
-    },
-    {
-      "do": "node",
-      "name": "steps",
-      "script": "tests/smoke/runpod-control.mjs",
-      "args": [
-        "43871",
-        "set",
-        "{\"bootMs\":3000,\"downloadMs\":5000,\"loadMs\":4000,\"pictureMs\":2500}"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "type",
-      "selector": "textarea.composer-field",
-      "text": "/operator [[fake:app action=runpod.start json='{\"setupId\":\"z-image-turbo\"}']]"
-    },
-    {
-      "do": "press",
-      "selector": "textarea.composer-field",
-      "key": "Enter"
-    },
-    {
-      "do": "waitFor",
-      "selector": "[data-runpod-strip] button[aria-haspopup=\"dialog\"]",
-      "timeout": 30000
-    },
-    {
-      "do": "node",
-      "name": "budget-starts-one",
-      "script": "tests/smoke/runpod-control.mjs",
-      "args": [
-        "43871",
-        "pods",
-        "1",
-        "1"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "wait",
-      "ms": 1000
-    },
-    {
-      "do": "snapshot",
-      "name": "02-starting"
-    },
-    {
-      "do": "waitFor",
-      "text": "Z-Image-Turbo is ready to make pictures (run",
-      "timeout": 60000
-    },
-    {
-      "do": "waitFor",
-      "in": "[data-runpod-strip]",
-      "text": "is ready to make pictures",
-      "timeout": 10000
-    },
-    {
-      "do": "wait",
-      "ms": 1500
-    },
-    {
-      "do": "type",
-      "selector": "textarea.composer-field",
-      "text": "/operator [[fake:app action=runpod.image json='{\"prompt\":\"A goldfinch on a pear branch\",\"name\":\"bird\",\"count\":2,\"width\":768,\"height\":512}']]"
-    },
-    {
-      "do": "press",
-      "selector": "textarea.composer-field",
-      "key": "Enter"
-    },
-    {
-      "do": "waitFor",
-      "text": "App CLI runpod.image exit 0",
-      "timeout": 60000
-    },
-    {
-      "do": "wait",
-      "ms": 1000
-    },
-    {
-      "do": "snapshot",
-      "name": "03-pictures"
-    },
-    {
-      "do": "node",
-      "name": "pictures-saved",
-      "script": "tests/smoke/runpod-control.mjs",
-      "args": [
-        "43871",
-        "pictures",
-        "{{worktree}}/pictures",
-        "2",
-        "768",
-        "512"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "click",
-      "selector": "button[aria-label=\"Runpod\"]"
-    },
-    {
-      "do": "waitFor",
-      "selector": "[data-runpod-view] [data-runpod-comfy]:not(:disabled)",
-      "timeout": 10000
-    },
-    {
-      "do": "wait",
-      "ms": 600
-    },
-    {
-      "do": "snapshot",
-      "name": "04-comfyui"
-    },
-    {
-      "do": "click",
-      "selector": "[data-runpod-view] [data-runpod-stop]"
-    },
-    {
-      "do": "node",
-      "name": "pod-gone",
-      "script": "tests/smoke/runpod-control.mjs",
-      "args": [
-        "43871",
-        "settled",
-        "1"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "node",
-      "name": "no-storage",
-      "script": "tests/smoke/runpod-control.mjs",
-      "args": [
-        "43871",
-        "no-volumes"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "wait",
-      "ms": 1500
-    },
-    {
-      "do": "snapshot",
-      "name": "05-off"
-    },
-    {
-      "do": "node",
-      "name": "fake-runpod-check",
-      "script": "tests/smoke/runpod-fake.mjs",
-      "args": [
-        "{{appData}}/runpod-requests.json",
-        "43871",
-        "--check"
-      ],
-      "timeout": 30000
-    },
-    {
-      "do": "quit"
-    }
+    {"do": "node", "name": "fake-runpod-detach", "script": "tests/smoke/runpod-fake.mjs", "args": ["{{appData}}/runpod-requests.json", "43871", "--detach"], "timeout": 30000},
+    {"do": "waitFor", "text": "New session", "timeout": 20000},
+    {"do": "measure", "name": "runpod-chat-open", "action": {"do": "click", "selector": "button[aria-label=\"Runpod\"]"}, "timeout": 1000, "selector": "textarea.composer-field", "value": "/runpod"},
+    {"do": "waitFor", "text": "Full access", "timeout": 10000},
+    {"do": "type", "selector": "textarea.composer-field", "text": "/runpod [[fake:app action=runpod.gpus json='{}']]"},
+    {"do": "press", "selector": "textarea.composer-field", "key": "Enter"},
+    {"do": "waitFor", "text": "App CLI runpod.gpus exit 0", "timeout": 30000},
+    {"do": "waitFor", "selector": "[data-runpod-ask-kind=\"key\"] [data-runpod-key-input]", "timeout": 10000},
+    {"do": "wait", "ms": 600},
+    {"do": "type", "selector": "[data-runpod-key-input]", "text": "rpa_smoke_key"},
+    {"do": "waitFor", "selector": "[data-runpod-key-save]:not(:disabled)", "timeout": 10000},
+    {"do": "click", "selector": "[data-runpod-key-save]"},
+    {"do": "waitFor", "text": "The Runpod key is saved. Carry on.", "timeout": 15000},
+    {"do": "expectNot", "selector": "[data-runpod-key-input]", "timeout": 5000},
+    {"do": "wait", "ms": 2500},
+    {"do": "node", "name": "steps", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "set", "{\"bootMs\":3000,\"downloadMs\":5000,\"loadMs\":4000,\"pictureMs\":2500}"], "timeout": 30000},
+    {"do": "type", "selector": "textarea.composer-field", "text": "[[fake:app action=runpod.propose json='{\"setupId\":\"z-image-turbo\"}']]"},
+    {"do": "press", "selector": "textarea.composer-field", "key": "Enter"},
+    {"do": "waitFor", "text": "App CLI runpod.propose exit 0", "timeout": 30000},
+    {"do": "waitFor", "in": "[data-runpod-cost]", "text": "Make pictures with", "timeout": 10000},
+    {"do": "wait", "ms": 600},
+    {"do": "snapshot", "name": "01-picture-cost"},
+    {"do": "type", "selector": "textarea.composer-field", "text": "[[fake:app action=runpod.budget json='{\"amountUsd\":5}']]"},
+    {"do": "press", "selector": "textarea.composer-field", "key": "Enter"},
+    {"do": "waitFor", "text": "App CLI runpod.budget exit 0", "timeout": 30000},
+    {"do": "waitFor", "selector": "[data-runpod-ask-kind=\"budget\"]", "timeout": 10000},
+    {"do": "wait", "ms": 800},
+    {"do": "click", "selector": "[data-runpod-yes]"},
+    {"do": "waitFor", "text": "You can spend up to $5.00 on Runpod now. Carry on.", "timeout": 15000},
+    {"do": "wait", "ms": 2500},
+    {"do": "type", "selector": "textarea.composer-field", "text": "[[fake:app action=runpod.start json='{\"setupId\":\"z-image-turbo\"}']]"},
+    {"do": "press", "selector": "textarea.composer-field", "key": "Enter"},
+    {"do": "waitFor", "selector": "[data-runpod-strip] button[aria-haspopup=\"dialog\"]", "timeout": 30000},
+    {"do": "node", "name": "budget-starts-one", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "pods", "1", "1"], "timeout": 30000},
+    {"do": "wait", "ms": 1000},
+    {"do": "snapshot", "name": "02-starting"},
+    {"do": "waitFor", "text": "Z-Image-Turbo is ready to make pictures (run", "timeout": 60000},
+    {"do": "waitFor", "in": "[data-runpod-strip]", "text": "is ready to make pictures", "timeout": 10000},
+    {"do": "wait", "ms": 1500},
+    {"do": "type", "selector": "textarea.composer-field", "text": "[[fake:app action=runpod.image json='{\"prompt\":\"A goldfinch on a pear branch\",\"name\":\"bird\",\"count\":2,\"width\":768,\"height\":512}']]"},
+    {"do": "press", "selector": "textarea.composer-field", "key": "Enter"},
+    {"do": "waitFor", "text": "App CLI runpod.image exit 0", "timeout": 30000},
+    {"do": "wait", "ms": 1000},
+    {"do": "snapshot", "name": "03-pictures"},
+    {"do": "node", "name": "pictures-saved", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "pictures", "{{worktree}}/pictures", "2", "768", "512"], "timeout": 30000},
+    {"do": "click", "selector": "[data-runpod-chip]"},
+    {"do": "waitFor", "selector": "[data-runpod-modal]", "timeout": 5000},
+    {"do": "waitFor", "selector": "[data-runpod-modal] [data-runpod-comfy]:not(:disabled)", "timeout": 10000},
+    {"do": "wait", "ms": 600},
+    {"do": "snapshot", "name": "04-comfyui"},
+    {"do": "click", "selector": "[data-runpod-modal] [data-runpod-stop]"},
+    {"do": "node", "name": "pod-gone", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "settled", "1"], "timeout": 30000},
+    {"do": "node", "name": "no-storage", "script": "tests/smoke/runpod-control.mjs", "args": ["43871", "no-volumes"], "timeout": 30000},
+    {"do": "wait", "ms": 1500},
+    {"do": "snapshot", "name": "05-off"},
+    {"do": "node", "name": "fake-runpod-check", "script": "tests/smoke/runpod-fake.mjs", "args": ["{{appData}}/runpod-requests.json", "43871", "--check"], "timeout": 30000},
+    {"do": "quit"}
   ]
 }

@@ -1,28 +1,29 @@
 import { onRunpodChanged, runpodState, type RunpodSnapshot } from "./runpodApi";
+import { LEGACY_PROVIDER, rememberLegacyProvider } from "./runpodEntries";
 import { tellRunpodChats } from "./runpodNotices";
-import { syncRunpodModel } from "./runpodOpenCode";
+import { removeRunpodModel, savedRunpodModels, syncRunpodModel, type RunpodSyncResult } from "./runpodOpenCode";
 
 export type RunpodView = {
   snapshot: RunpodSnapshot | null;
   /** Why the app could not be asked at all. Runpod's own problems are in `snapshot.problem`. */
   error: string | null;
   /** The model is up, but could not be added to or taken out of the model menu. */
-  menuProblem: string | null;
+  menuProblems: ReadonlyMap<string, string>;
 };
 
-const EMPTY: RunpodView = { snapshot: null, error: null, menuProblem: null };
+const EMPTY: RunpodView = { snapshot: null, error: null, menuProblems: new Map() };
 
 let view = EMPTY;
 let started = false;
-/** The run OpenCode should have now. Undefined: not asked yet. */
-let wanted: string | null | undefined;
-/** OpenCode is started for each try, so a failing one waits. */
-const RETRY_MS = 60_000;
-/** Another window does it. Asking costs nothing, and that window may close first. */
-const LATER_MS = 5_000;
-/** While a model is on: whether it is still in OpenCode's settings and the menu. */
-const CHECK_MS = 60_000;
-let retry: ReturnType<typeof setTimeout> | undefined;
+let again: ReturnType<typeof setTimeout> | undefined;
+type MenuTask = {
+  runId: string;
+  remove?: string;
+  provider?: string;
+  timer?: ReturnType<typeof setTimeout>;
+};
+const tasks = new Map<string, MenuTask>();
+let ready: Set<string> | undefined;
 const listeners = new Set<() => void>();
 
 function set(next: Partial<RunpodView>) {
@@ -30,28 +31,91 @@ function set(next: Partial<RunpodView>) {
   listeners.forEach((listener) => listener());
 }
 
-function readyRun(snapshot: RunpodSnapshot): string | null {
-  const { run } = snapshot;
-  return run?.phase === "ready" && run.quote.setup.kind !== "image" ? run.id : null;
-}
-
-async function sync(run: string | null) {
-  wanted = run;
-  clearTimeout(retry);
-  const result = await syncRunpodModel(run);
-  if (wanted !== run) {
+function menuProblem(key: string, problem?: string) {
+  if (view.menuProblems.get(key) === problem) {
     return;
   }
-  const problem = result && "problem" in result ? result.problem : null;
-  if (result) {
-    clearTimeout(retry);
-    retry = setTimeout(() => void sync(run), problem === null ? LATER_MS : RETRY_MS);
-  } else if (run !== null) {
-    clearTimeout(retry);
-    retry = setTimeout(() => void sync(run), CHECK_MS);
+  const menuProblems = new Map(view.menuProblems);
+  if (problem) {
+    menuProblems.set(key, problem);
+  } else {
+    menuProblems.delete(key);
   }
-  if (view.menuProblem !== problem) {
-    set({ menuProblem: problem });
+  set({ menuProblems });
+}
+
+async function sync(key: string, task: MenuTask) {
+  const current = () => tasks.get(key) === task;
+  const result: RunpodSyncResult = task.remove
+    ? await removeRunpodModel(task.remove, task.runId)
+    : await syncRunpodModel(task.runId, undefined, current, (id) => {
+      task.provider = id;
+      const snapshot = view.snapshot;
+      const run = snapshot?.runs.find((item) => item.id === task.runId);
+      if (snapshot && run) {
+        rememberLegacyProvider(id, run, snapshot.past);
+      }
+    });
+  if (!current()) {
+    return;
+  }
+  menuProblem(key, result && "problem" in result ? result.problem : undefined);
+  if (task.remove && !result) {
+    tasks.delete(key);
+    return;
+  }
+  // Another window may close before it adds this model. Otherwise check
+  // the menu (or retry a failure) once a minute, separately for each run.
+  const delay = result && "later" in result ? 5_000 : 60_000;
+  task.timer = setTimeout(() => void sync(key, task), delay);
+}
+
+function schedule(key: string, task: MenuTask) {
+  const old = tasks.get(key);
+  if (old?.runId === task.runId) {
+    return;
+  }
+  clearTimeout(old?.timer);
+  tasks.set(key, task);
+  void sync(key, task);
+}
+
+// Never touch settings before the first successful snapshot. In particular,
+// a failed state read at startup doesn't mean the previous runs are over.
+function syncMenu(snapshot: RunpodSnapshot) {
+  const next = new Set(snapshot.runs.filter((run) => run.phase === "ready" &&
+    !run.stopWanted && run.quote.setup.kind !== "image").map((run) => run.id));
+  if (ready && ready.size === next.size && [...next].every((id) => ready?.has(id))) {
+    return;
+  }
+  ready = next;
+  for (const [key, task] of tasks) {
+    if (!task.remove && !next.has(task.runId)) {
+      clearTimeout(task.timer);
+      tasks.delete(key);
+      menuProblem(key);
+      // Each window has its own picker. The shared mark might be gone already.
+      if (task.provider) {
+        schedule("remove:" + task.provider, { remove: task.provider, runId: task.runId });
+      }
+    }
+  }
+  for (const runId of next) {
+    schedule(runId, { runId });
+  }
+  try {
+    for (const { id, runId } of savedRunpodModels()) {
+      const live = tasks.get(runId);
+      if (!live) {
+        schedule("remove:" + id, { remove: id, runId });
+      } else if (id !== LEGACY_PROVIDER) {
+        live.provider = id;
+      }
+    }
+    menuProblem("storage");
+  } catch (error) {
+    ready = undefined;
+    menuProblem("storage", String(error));
   }
 }
 
@@ -61,10 +125,7 @@ function apply(snapshot: RunpodSnapshot) {
   }
   set({ snapshot, error: null });
   tellRunpodChats(snapshot);
-  const run = readyRun(snapshot);
-  if (run !== wanted) {
-    void sync(run);
-  }
+  syncMenu(snapshot);
 }
 
 export async function refreshRunpod(): Promise<void> {
@@ -72,6 +133,8 @@ export async function refreshRunpod(): Promise<void> {
     apply(await runpodState());
   } catch (cause) {
     set({ error: cause instanceof Error ? cause.message : String(cause) });
+    clearTimeout(again);
+    again = setTimeout(() => void refreshRunpod(), 60_000);
   }
 }
 
@@ -82,8 +145,9 @@ export function startRunpod(): void {
   }
   started = true;
   onRunpodChanged(apply).then(refreshRunpod, () => {
-    // The page then tries again when it is opened, and shows what there is until then.
+    // Show what there is, and try again for the updates.
     started = false;
+    setTimeout(startRunpod, 60_000);
     return refreshRunpod();
   });
 }

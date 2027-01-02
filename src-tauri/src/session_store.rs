@@ -624,6 +624,9 @@ pub fn session_delete(
             format!("{FLOATING_CHAT_KEY_PREFIX}{session_id}"),
         ]
     };
+    if !keep_typed {
+        crate::runpod::chat_deleted(&app, &session_id);
+    }
     for key in typed_keys {
         if let Err(error) = crate::fs::remove_chat_attachments_dir(&app, &key) {
             eprintln!("Chat attachment cleanup will need a retry: {error}");

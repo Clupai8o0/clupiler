@@ -1,8 +1,9 @@
 import { RUNPOD_GUIDE } from "./runpodGuide";
 import { isPictureAction, RUNPOD_FIELDS } from "./runpodActions";
 import { checkPictureJob, rememberPictureJob } from "./runpodPictureJobs";
-import { isOn, runModelName, runProgress, runRate } from "./runpodProgress";
+import { isOn, modelRun, runModelName, runProgress, runRate, startProblem } from "./runpodProgress";
 import {
+  runpodAgentAsk,
   runpodAgentExtend,
   runpodAgentStart,
   runpodBalance,
@@ -13,9 +14,11 @@ import {
   runpodQuote,
   runpodState,
   runpodStop,
+  type RunpodAskRequest,
   type RunpodGpuChoice,
   type RunpodGpuOffer,
   type RunpodPictureRequest,
+  type RunpodRun,
   type RunpodSetup,
   type RunpodSnapshot,
 } from "./runpodApi";
@@ -29,6 +32,7 @@ export type RunpodAgentDeps = {
   stop: typeof runpodStop;
   agentStart: typeof runpodAgentStart;
   agentExtend: typeof runpodAgentExtend;
+  agentAsk: typeof runpodAgentAsk;
   picture: typeof runpodPicture;
   pictureResult: typeof runpodPictureResult;
 };
@@ -42,12 +46,19 @@ export const appRunpodDeps: RunpodAgentDeps = {
   stop: runpodStop,
   agentStart: runpodAgentStart,
   agentExtend: runpodAgentExtend,
+  agentAsk: runpodAgentAsk,
   picture: runpodPicture,
   pictureResult: runpodPictureResult,
 };
 
 const WAITING = "A Start button is in the chat. Stop now; Clupiler writes here after the click.";
 const STARTING = "It is starting. Clupiler writes here when it is ready. Stop now; don't poll.";
+
+const ASKED = "A card with the buttons is in the chat. Say so in one sentence, then stop; Clupiler writes here after a Yes.";
+const KEY_ASKED = "A card in the chat now takes the Runpod key. Say so in one sentence, then stop; Clupiler writes here once it is saved. Never take the key yourself.";
+
+/** These reach Runpod with the key, so without one the key card comes first. */
+const NEEDS_KEY = new Set(["runpod.gpus", "runpod.propose", "runpod.start", "runpod.budget", "runpod.limit", "runpod.delete"]);
 
 const PROPOSAL_FIELDS = [
   "kind",
@@ -174,61 +185,75 @@ async function balance(deps: RunpodAgentDeps, extraHour = 0) {
   const snapshot = await deps.state();
   // From the snapshot, so the balance and the pods are of the same account.
   const balanceUsd = read ? snapshot.balanceUsd : null;
-  const run = isOn(snapshot.run) ? snapshot.run : null;
+  const runs = snapshot.runs.filter(isOn);
   const running = snapshot.unknown.filter((pod) => pod.status === "RUNNING");
-  const hour = (run ? runRate(run) : 0) + running.reduce((sum, pod) => sum + pod.costHour, 0) + extraHour;
+  const hour = runs.reduce((sum, run) => sum + runRate(run), 0) + running.reduce((sum, pod) => sum + pod.costHour, 0) + extraHour;
   // A pod Runpod hasn't confirmed, or one without a price, may cost anything.
   const podsKnown = snapshot.now - snapshot.unknownAt <= 120;
   const known = balanceUsd !== null && podsKnown &&
-    !run?.pods.some((pod) => pod.endedAt === null && !pod.id) && running.every((pod) => pod.costHour > 0);
+    !runs.some((run) => run.pods.some((pod) => pod.endedAt === null && !pod.id)) && running.every((pod) => pod.costHour > 0);
   return { snapshot, podsKnown, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
+}
+
+function runStatus(run: RunpodRun, now: number, chat?: string) {
+  const { quote, live } = run;
+  const progress = runProgress(run, now);
+  const kind = quote.setup.kind ?? "text";
+  return {
+    id: run.id, model: quote.setup.model, modelName: runModelName(run), kind,
+    startedByThisChat: !!chat && run.chat === chat,
+    phase: run.stopWanted ? "stopping" : run.phase,
+    note: run.note,
+    spent: run.spentUsd, limit: run.limitUsd, offAt: run.offAt, gpu: quote.gpuName,
+    progress: { headline: progress.headline, percent: progress.percent, minutesLeft: progress.left },
+    live: {
+      at: live.at, running: live.running, waiting: live.waiting,
+      ...(kind !== "image" && { tokensPerSecond: live.tokensPerSecond, cacheUse: live.cacheUse }),
+      gpuUse: [...live.gpuUse], gpuMemory: [...live.gpuMemory], linked: live.linked,
+    },
+  };
+}
+
+/** What ran before, ready to hand back to runpod.propose. */
+function recentRun({ id, quote, spentUsd, endedAt, stopReason }: RunpodRun) {
+  const { id: _id, revision: _revision, ...setup } = quote.setup;
+  return { run: id, endedAt, spentUsd, why: stopReason, gpuIndex: quote.gpuIndex, setup };
 }
 
 async function status(deps: RunpodAgentDeps, chat?: string) {
   const { snapshot, podsKnown, money } = await balance(deps);
-  const { run, budget, now } = snapshot;
+  const { runs, budget, together, now } = snapshot;
   const own = chat && snapshot.quotes.find((card) => card.chat === chat && card.expiresAt > now);
-  const ask = chat && isOn(run) && snapshot.asks.find((item) =>
-    item.chat === chat && item.runId === run.id && item.expiresAt > now);
-  const quote = run?.quote ?? (own || undefined);
-  const progress = run && runProgress(run, snapshot.now);
-  const stored = snapshot.volumes.filter((volume) => !volume.elsewhere)
-    .flatMap((volume) => volume.models.map((key) => key.split("@")[0]));
+  const asks = snapshot.asks.filter((item) => item.chat === chat && item.expiresAt > now &&
+    (item.kind !== "extend" || runs.some((run) => run.id === item.runId && !run.stopWanted && run.phase !== "stopping")));
   return {
-    run: run?.id ?? null,
-    runKind: run ? run.quote.setup.kind ?? "text" : null,
-    runModelName: run ? runModelName(run) : null,
+    hasKey: snapshot.hasKey,
+    runs: runs.map((run) => runStatus(run, now, chat)),
+    together,
     budget: budget && { amountUsd: budget.amountUsd, usedUsd: budget.usedUsd, leftUsd: budget.leftUsd },
-    waiting: ask || own || null,
+    waiting: asks[0] ?? own ?? null,
+    ...(asks.length > 1 || (asks.length && own) ? { requests: own ? [...asks, own] : asks } : {}),
     ...money,
-    progress: progress && {
-      headline: progress.headline, percent: progress.percent, minutesLeft: progress.left,
-    },
     setups: snapshot.setups.map(({ id, name, kind = "text", model, temporary, limitUsd }) =>
       ({ id, name, kind, model, temporary: !!temporary, limitUsd })),
-    storedModels: [...new Set(stored)],
+    recent: snapshot.past.slice(0, 5).map(recentRun),
+    storage: snapshot.volumes.filter((volume) => !volume.elsewhere).map(({ id, name, sizeGb, monthUsd, models }) =>
+      ({ id, name, sizeGb, monthUsd, models: models.map((key) => key.split("@")[0]) })),
     unknownPods: podsKnown ? snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })) : null,
-    phase: run?.phase ?? null,
-    note: run?.note ?? snapshot.problem ?? null,
-    spent: run?.spentUsd ?? 0,
-    limit: run?.limitUsd ?? quote?.limitUsd ?? null,
-    offAt: run?.offAt ?? null,
-    gpu: quote?.gpuName ?? null,
-    model: quote?.setup.model ?? null,
-    live: run
-      ? {
-          at: run.live.at,
-          running: run.live.running,
-          waiting: run.live.waiting,
-          ...(run.quote.setup.kind !== "image" && {
-            tokensPerSecond: run.live.tokensPerSecond, cacheUse: run.live.cacheUse,
-          }),
-          gpuUse: [...run.live.gpuUse],
-          gpuMemory: [...run.live.gpuMemory],
-          linked: run.live.linked,
-        }
-      : null,
+    note: snapshot.problem,
   };
+}
+
+// Resolve an omitted id once. A concurrent start must never redirect the command.
+function selectedRun(runs: RunpodRun[], id: string | undefined) {
+  if (id === undefined && runs.length > 1) {
+    throw new Error("Choose a run by id. Check runpod.status.");
+  }
+  const run = id === undefined ? runs[0] : runs.find((item) => item.id === id);
+  if (!run || !isOn(run)) {
+    throw new Error("That GPU is not on");
+  }
+  return run;
 }
 
 async function makeCard(fields: Record<string, unknown>, deps: RunpodAgentDeps, chat?: string) {
@@ -313,17 +338,21 @@ async function pictureAction(
   }
   const request = action === "runpod.image.result" ? text(fields.job, "job") : pictureRequest(fields);
   const id = fields.run === undefined ? undefined : text(fields.run, "run");
-  const { run, setups } = await deps.state();
-  if (!isOn(run) || run.quote.setup.kind !== "image" || run.phase === "stopping") {
+  const { runs, setups } = await deps.state();
+  const on = runs.filter((run) => isOn(run) && run.quote.setup.kind === "image" &&
+    !run.stopWanted && run.phase !== "stopping");
+  if (id === undefined && !on.length) {
     const pictures = setups.filter((setup) => setup.kind === "image");
     const saved = pictures.find((setup) => setup.id === "z-image-turbo") ?? pictures[0];
     const setupId = saved?.id;
     const next = setupId
-      ? `${isOn(run) ? "Wait for the current run to end. " : ""}Use runpod.start ${JSON.stringify({ setupId })}.`
+      ? `Use runpod.start ${JSON.stringify({ setupId })}.`
       : "There is no saved picture setup. Check runpod.status.";
     return { setupId, next: `No picture GPU is on. ${next}` };
   }
-  if (id !== undefined && id !== run.id) {
+  // A text model beside the only picture GPU leaves no doubt about which one is meant.
+  const run = selectedRun(id === undefined ? on : runs, id);
+  if (run.quote.setup.kind !== "image" || run.phase === "stopping" || run.stopWanted) {
     throw new Error("That picture GPU is not on. Check runpod.status.");
   }
   if (run.phase !== "ready") {
@@ -338,6 +367,40 @@ async function pictureAction(
     : await deps.picture(run.id, request, root);
   rememberPictureJob(answer, owner);
   return answer;
+}
+
+/** Puts a card in the chat. Only the click on it changes anything that costs money or can't be undone. */
+async function ask(request: RunpodAskRequest, deps: RunpodAgentDeps, chat?: string) {
+  if (!chat?.trim()) {
+    throw new Error("Ask for this from a Clupiler chat, so the card can show there.");
+  }
+  return deps.agentAsk(chat, request);
+}
+
+function amount(value: unknown, min: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min) {
+    throw new Error("amountUsd must be an amount in dollars.");
+  }
+  return value;
+}
+
+async function askAction(action: string, fields: Record<string, unknown>, deps: RunpodAgentDeps, chat?: string) {
+  if (action === "runpod.key") {
+    if (fields.forget !== undefined && typeof fields.forget !== "boolean") {
+      throw new Error("forget must be a boolean.");
+    }
+    const answer = await ask({ kind: fields.forget ? "forget" : "key" }, deps, chat);
+    return { ...answer, next: fields.forget ? ASKED : KEY_ASKED };
+  }
+  if (action === "runpod.delete") {
+    const answer = await ask({ kind: "delete", volumeId: text(fields.storage, "storage") }, deps, chat);
+    return { ...answer, next: ASKED };
+  }
+  const budget = action === "runpod.budget";
+  const amountUsd = amount(fields.amountUsd, budget ? 0 : 0.5);
+  const answer = await ask({ kind: budget ? "budget" : "together", amountUsd }, deps, chat);
+  const now = budget ? "The budget is off. Every start needs a click now." : "The limit is set.";
+  return { ...answer, next: answer.done ? now : ASKED };
 }
 
 export async function handleRunpodAction(
@@ -359,6 +422,16 @@ export async function handleRunpodAction(
   if (action === "runpod.status") {
     return status(deps, chat);
   }
+  if (NEEDS_KEY.has(action) && !(await deps.state()).hasKey) {
+    if (action === "runpod.budget" && fields.amountUsd === 0) {
+      return { done: true, next: "No budget is set." };
+    }
+    await ask({ kind: "key" }, deps, chat);
+    return { needsKey: true, next: KEY_ASKED };
+  }
+  if (["runpod.key", "runpod.budget", "runpod.limit", "runpod.delete"].includes(action)) {
+    return askAction(action, fields, deps, chat);
+  }
   if (isPictureAction(action)) {
     return pictureAction(action, fields, deps, chat, root);
   }
@@ -370,33 +443,27 @@ export async function handleRunpodAction(
       const card = fields.card === undefined
         ? await makeCard(fields, deps, chat)
         : await existingCard(fields, deps, chat);
-      const { started, runId, why } = await deps.agentStart(card.id, chat);
-      return { started, run: runId, why, card, next: started ? STARTING : WAITING };
+      const answer = await deps.agentStart(card.id, chat);
+      return { ...answer, run: answer.runId, card, next: answer.started ? STARTING : WAITING };
     }
-    const id = text(fields.run, "run");
+    const id = fields.run === undefined ? undefined : text(fields.run, "run");
     const add = whole(fields.addMinutes, "addMinutes", 0);
     const limit = fields.limitUsd === undefined ? undefined : positive(fields.limitUsd, "limitUsd");
-    const { run } = await deps.state();
-    if (!isOn(run) || run.id !== id) {
-      throw new Error("That GPU is not on");
-    }
+    const run = selectedRun((await deps.state()).runs, id);
     if (!add && !(limit && limit > run.limitUsd)) {
       throw new Error("Add time or raise the limit.");
     }
-    const { done, why } = await deps.agentExtend(id, add, limit ?? run.limitUsd, chat);
-    return { done, why, next: done ? "The run was extended. Carry on with the work."
+    const answer = await deps.agentExtend(run.id, add, limit, chat);
+    return { ...answer, next: answer.done ? "The run was extended. Carry on with the work."
       : "The request is in the chat for the user to click. Carry on with what fits in the time left. runpod.status shows when it was given." };
   }
   if (action === "runpod.bill" || action === "runpod.stop") {
-    const id = text(fields.run, "run");
+    const id = fields.run === undefined ? undefined : text(fields.run, "run");
     if (action === "runpod.bill") {
-      return deps.bill(id);
+      return deps.bill(id ?? selectedRun((await deps.state()).runs, id).id);
     }
-    const { run } = await deps.state();
-    if (!isOn(run) || run.id !== id) {
-      throw new Error("That GPU is not on");
-    }
-    await deps.stop(id);
+    const run = selectedRun((await deps.state()).runs, id);
+    await deps.stop(run.id);
     return { stopping: true };
   }
   if (action === "runpod.gpus") {
@@ -407,13 +474,14 @@ export async function handleRunpodAction(
   const card = await makeCard(fields, deps, chat);
   const { snapshot, money } = await balance(deps, card.gpuHour + card.diskHour);
   // Advice only. Rust rechecks the balance, price and budget under the lock.
-  const fitsBudget = !!snapshot.budget && card.limitUsd <= snapshot.budget.leftUsd &&
+  const blocked = startProblem(snapshot, card);
+  const fitsBudget = !blocked && !modelRun(snapshot.runs, card.setup) && !!snapshot.budget && card.limitUsd <= snapshot.budget.leftUsd &&
     card.expiresAt > snapshot.now && (!!card.setup.temporary || !!card.volumeId);
   return {
     card,
     ...money,
     fitsBudget,
-    next: !chat ? "Review the cost and click Start on the Runpod page."
-      : fitsBudget ? "Use runpod.start with this card's id to start within the budget." : WAITING,
+    next: blocked ?? (!chat ? "This is the price only. Ask from a Clupiler chat to start it."
+      : fitsBudget ? "Use runpod.start with this card's id to start within the budget." : WAITING),
   };
 }

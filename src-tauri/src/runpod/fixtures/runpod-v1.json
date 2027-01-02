@@ -1,0 +1,203 @@
+{
+  "install": "mac1",
+  "hasKey": true,
+  "account": "mine",
+  "setups": [],
+  "seeded": false,
+  "picturesSeeded": false,
+  "quotes": [
+    {
+      "id": "two",
+      "chat": "two",
+      "madeAt": 1798862971,
+      "expiresAt": 1798864771,
+      "setup": {
+        "kind": "text",
+        "id": "s",
+        "name": "Test",
+        "model": "another/repo",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "contextTokens": 8192,
+        "args": [],
+        "gpus": [
+          {
+            "id": "GPU",
+            "count": 2,
+            "args": []
+          }
+        ],
+        "volumeGb": 100,
+        "temporary": true,
+        "maxMinutes": 120,
+        "quietMinutes": 15,
+        "limitUsd": 20
+      },
+      "gpuIndex": 0,
+      "gpuName": "GPU",
+      "gpuMemoryGb": 96,
+      "stock": "high",
+      "dataCenter": "",
+      "modelBytes": 100000000000,
+      "images": false,
+      "volumeId": null,
+      "needsDownload": true,
+      "gpuHour": 4,
+      "diskHour": 0.01,
+      "downloadHour": 0,
+      "storageMonth": 0,
+      "readyMinutes": [
+        5,
+        10
+      ],
+      "estimateUsd": 8.1,
+      "limitUsd": 20,
+      "limitMinutes": 120,
+      "warnings": []
+    }
+  ],
+  "asks": [],
+  "budget": {
+    "id": "f8d3d60ed3de48698090ef91d0d0b9c1",
+    "account": "mine",
+    "amountUsd": 40,
+    "setAt": 1798862971,
+    "settledUsd": 0
+  },
+  "startedByBudget": "d9a02423",
+  "run": {
+    "id": "d9a02423",
+    "chat": "one",
+    "agentUsd": 20,
+    "budgetId": "f8d3d60ed3de48698090ef91d0d0b9c1",
+    "unseen": false,
+    "told": false,
+    "quote": {
+      "id": "one",
+      "chat": "one",
+      "madeAt": 1798862971,
+      "expiresAt": 1798864771,
+      "setup": {
+        "kind": "text",
+        "id": "s",
+        "name": "Test",
+        "model": "org/model",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "contextTokens": 8192,
+        "args": [],
+        "gpus": [
+          {
+            "id": "GPU",
+            "count": 2,
+            "args": []
+          }
+        ],
+        "volumeGb": 100,
+        "temporary": true,
+        "maxMinutes": 120,
+        "quietMinutes": 15,
+        "limitUsd": 20
+      },
+      "gpuIndex": 0,
+      "gpuName": "GPU",
+      "gpuMemoryGb": 96,
+      "stock": "high",
+      "dataCenter": "",
+      "modelBytes": 100000000000,
+      "images": false,
+      "volumeId": null,
+      "needsDownload": true,
+      "gpuHour": 4,
+      "diskHour": 0.01,
+      "downloadHour": 0,
+      "storageMonth": 0,
+      "readyMinutes": [
+        5,
+        10
+      ],
+      "estimateUsd": 8.1,
+      "limitUsd": 20,
+      "limitMinutes": 120,
+      "warnings": []
+    },
+    "phase": "ready",
+    "steps": [
+      {
+        "step": "storage",
+        "at": 1798862971
+      },
+      {
+        "step": "waitingGpu",
+        "at": 1798862971
+      },
+      {
+        "step": "starting",
+        "at": 1798862976
+      },
+      {
+        "step": "loading",
+        "at": 1798862981
+      },
+      {
+        "step": "ready",
+        "at": 1798862986
+      }
+    ],
+    "since": 1798862986,
+    "startedAt": 1798862971,
+    "readyAt": 1798862986,
+    "endedAt": null,
+    "endBy": 1798870171,
+    "limitUsd": 20,
+    "lastActive": 1798862986,
+    "pods": [
+      {
+        "name": "clupiler-mac1-d9a02423-gpu-1",
+        "id": "pod1",
+        "kind": "gpu",
+        "askedAt": 1798862976,
+        "triedAt": 1798862976,
+        "endedAt": null,
+        "rate": 4.01,
+        "stopAt": 1798863876,
+        "paid": 0,
+        "rateFrom": null,
+        "late": false
+      }
+    ],
+    "queuedId": null,
+    "queuedName": null,
+    "stopWanted": null,
+    "progress": null,
+    "loaded": null,
+    "warming": false,
+    "stopReason": null,
+    "note": null,
+    "log": null,
+    "live": {
+      "at": 0,
+      "running": 0,
+      "waiting": 0,
+      "tokensPerSecond": 0,
+      "gpuUse": [
+        50,
+        50
+      ],
+      "gpuMemory": [
+        90,
+        90
+      ],
+      "cacheUse": null,
+      "linked": false
+    },
+    "spentUsd": 0.35087499999999994,
+    "limitAt": null,
+    "offAt": 1798863876,
+    "offWhy": "quiet",
+    "queueAsked": null
+  },
+  "past": [],
+  "volumes": [],
+  "loose": [],
+  "selfStopProven": false,
+  "localPort": 43117
+}

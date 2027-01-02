@@ -7,12 +7,15 @@ import { clearComposerDraft } from "../model/draftCache";
 
 const probes = vi.hoisted(() => ({
   pick: vi.fn(),
+  composer: vi.fn(),
   transcript: vi.fn(),
   runs: [],
 }));
 vi.mock("./Composer", () => ({
-  Composer: ({ children }: { children?: ReactNode }) =>
-    createElement("div", null, children, createElement("textarea")),
+  Composer: (props: { children?: ReactNode }) => {
+    probes.composer(props);
+    return createElement("div", null, props.children, createElement("textarea"));
+  },
 }));
 vi.mock("../../projectHome/ui/ProjectHomeSections", () => ({ ProjectHomeSections: () => null }));
 vi.mock("../../runpod/ui/RunpodStripSlot", () => ({
@@ -175,6 +178,27 @@ it("shows the cache timer by the Mono controls even without a context reading", 
   }];
   render(pane);
   expect(container.querySelector("[data-cache-timer]")?.textContent).toBe("cache ~4 min");
+});
+
+it("does not restore a cleared Runpod seed after the pane remounts", () => {
+  const pane = props();
+  const id = crypto.randomUUID();
+  pane.session = { ...pane.session, id, blocks: [], composerSeed: "/runpod " };
+  pane.inSplit = true;
+  try {
+    render(pane);
+    const composer = probes.composer.mock.lastCall![0];
+    expect(composer.initialDraft).toBe("/runpod ");
+    act(() => {
+      composer.onDraftChange(composer.initialDraft);
+      composer.onDraftChange("");
+      root.render(null);
+    });
+    render(pane);
+    expect(probes.composer.mock.lastCall![0].initialDraft).toBeFalsy();
+  } finally {
+    clearComposerDraft(id);
+  }
 });
 
 it("keeps the docked split input and Ready card when focus changes", () => {

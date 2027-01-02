@@ -14,6 +14,7 @@ import {
   type OpenCodeConfigFiles,
 } from "../../core/child";
 import {
+  holdsEntry,
   readEndpoints,
   removeEndpointEdit,
   sameEndpoint,
@@ -37,7 +38,6 @@ import { resolveOpenCodeV2Service } from "./opencodeService";
  * keeps, logs or returns one. */
 
 const CHILD_ID = "monocode-opencode-providers";
-let opened = 0;
 const PAGE_CLOSED = "The Providers page was closed.";
 const SERVER_START_TIMEOUT_MS = 30_000;
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
@@ -297,7 +297,7 @@ export class OpenCodeProviders {
   /** The servers as this page last saved them, for a second try after a failed key. */
   private readonly written = new Map<string, OwnEndpoint>();
   /** Its own name, so an old page that is still closing can't stop a new page's server. */
-  private readonly childId = `${CHILD_ID}-${(opened += 1)}`;
+  private readonly childId = `${CHILD_ID}-${crypto.randomUUID()}`;
 
   private constructor(
     readonly generation: OpenCodeApiGeneration,
@@ -507,9 +507,19 @@ export class OpenCodeProviders {
     await this.settle(endpoint.id, true);
   }
 
-  async removeEndpoint(id: string): Promise<void> {
+  /** `mine` looks at the entry again right before each write, so one that was
+   * swapped for another meanwhile stays, with its key. */
+  async removeEndpoint(id: string, mine?: (entry: OwnEndpoint) => boolean): Promise<void> {
     // Both settings files can hold it, and the one left would bring it back.
-    while (await this.edit((files) => removeEndpointEdit(files, id))) {
+    while (await this.edit((files) => {
+      if (mine && holdsEntry(files, id)) {
+        const entry = readEndpoints(files).find((item) => item.id === id);
+        if (!entry || !mine(entry)) {
+          throw new Error(`The OpenCode provider ${id} changed while it was being removed.`);
+        }
+      }
+      return removeEndpointEdit(files, id);
+    })) {
       continue;
     }
     await this.forgetKey(id);

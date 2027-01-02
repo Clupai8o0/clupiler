@@ -232,6 +232,11 @@ export async function cancelGrokTurn(sessionId: string): Promise<void> {
   live.acp.rejectPending(new Error("cancelled"));
 }
 
+/** A message the app dropped leaves a stale Stop. A send already starting still needs it. */
+export function forgetGrokEarlyStop(sessionId: string): void {
+  if (!startingByThread.has(sessionId)) cancelledThreads.delete(sessionId);
+}
+
 export async function stopGrokSession(sessionId: string): Promise<void> {
   cancelledThreads.delete(sessionId);
   const start = startingByThread.get(sessionId);

@@ -195,6 +195,7 @@ export {
   configureHarnessIdlePark,
   enforceHarnessIdleLimit,
   forgetHarnessSession,
+  forgetHarnessEarlyStop,
   bindHarnessSession,
   transferHarnessSessionAccount,
   refreshHarnessCatalogs,

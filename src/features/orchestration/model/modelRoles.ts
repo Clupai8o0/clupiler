@@ -13,6 +13,7 @@ import {
   type HarnessId,
 } from "../../sessions/model/session";
 import { isAddedHarness } from "../../sessions/model/addedAgents";
+import { chosenModelId } from "../../sessions/model/models";
 import { firstText, rankForRole, type ModelRouting } from "./routingPolicy";
 
 export const MODEL_ROLES = [
@@ -155,17 +156,23 @@ export function rankEntries(entries: readonly ModelRoleEntry[]): ModelRoleEntry[
  */
 export function defaultModelRoleTable(
   installed: ModelAvailability["installed"],
+  cwd?: string,
 ): Record<ModelRole, ModelRoleEntry[]> {
   const order = (harness: HarnessId) =>
     harness === "claude" ? 0 : harness === "codex" ? 1 : 2;
-  const usable = installed.filter((item) => item.models.length > 0);
+  const usable = installed.flatMap((item) => {
+    // OpenCode's first model can be any company's, so only the user's pick counts.
+    const picked = item.harness === "opencode" ? chosenModelId(item.harness, cwd) : undefined;
+    const model = item.harness === "opencode" ? item.models.find(({ id }) => id === picked) : item.models[0];
+    return model ? [{ harness: item.harness, model: model.id }] : [];
+  });
   const builtIn = usable.filter((item) => !isAddedHarness(item.harness));
   const firsts = (builtIn.length > 0 ? builtIn : usable)
     .map((item, index) => ({ item, index }))
     .sort((a, b) => order(a.item.harness) - order(b.item.harness) || a.index - b.index)
     .map(({ item }, position) => ({
       harness: item.harness,
-      model: item.models[0].id,
+      model: item.model,
       weight: position === 0 ? 60 : position === 1 ? 55 : 50,
     }));
   return Object.fromEntries(

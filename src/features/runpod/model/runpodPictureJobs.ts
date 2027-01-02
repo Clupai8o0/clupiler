@@ -34,7 +34,7 @@ export function rememberPictureJob({ job, state }: RunpodPictureAnswer, owner: O
   jobs.set(job, { ...owner, finished });
   // Rust keeps up to 64 jobs and evicts finished jobs first.
   if (jobs.size > 64) {
-    const oldest = [...jobs].find(([, item]) => item.run !== owner.run || item.finished);
+    const oldest = [...jobs].find(([, item]) => item.finished) ?? [...jobs][0];
     if (oldest) {
       jobs.delete(oldest[0]);
     }

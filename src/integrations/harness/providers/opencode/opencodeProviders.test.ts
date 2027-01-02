@@ -455,6 +455,20 @@ describe.each(["v1", "v2"])("OpenCode %s providers", (version) => {
     expect(JSON.parse(server.files.json!)).toEqual({ theme: "dark" });
   });
 
+  it("leaves an entry and its key alone when it was swapped during the removal", async () => {
+    await page.list();
+    await page.saveEndpoint(endpoint, "lab-key");
+    const swapped = { ...endpoint, url: "http://theirs.local/v1" };
+    const mine = (entry: { url: string }) => entry.url === endpoint.url;
+    writeOpenCodeConfig.mockImplementationOnce(async () => {
+      server.files.json = server.files.json!.replace(endpoint.url, swapped.url);
+      return false;
+    });
+    await expect(page.removeEndpoint("lab", mine)).rejects.toThrow("changed while");
+    expect(await page.endpoints()).toEqual([swapped]);
+    expect(server.keys.get("lab")).toBe("lab-key");
+  });
+
   it("drops the old key before a changed address is written, and keeps it while the address stays", async () => {
     await page.list();
     await page.saveEndpoint(endpoint, "old-key");

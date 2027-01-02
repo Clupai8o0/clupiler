@@ -1,4 +1,4 @@
-import type { RunpodPhase, RunpodRun } from "./runpodApi";
+import type { RunpodPhase, RunpodQuote, RunpodRun, RunpodSetup, RunpodSnapshot } from "./runpodApi";
 
 const labels = {
   downloading: "Downloading",
@@ -34,6 +34,12 @@ export function runModelName(run: RunpodRun) {
   return run.quote.setup.model.split("/").pop()!;
 }
 
+export function distinctModelName(run: RunpodRun, runs: RunpodRun[]) {
+  const name = runModelName(run);
+  return runs.some((other) => other.id !== run.id && runModelName(other) === name)
+    ? run.quote.setup.model : name;
+}
+
 export function readyMessage(run: RunpodRun) {
   return `${runModelName(run)} is ready${run.quote.setup.kind === "image" ? " to make pictures" : ""}`;
 }
@@ -42,6 +48,37 @@ type ActiveRun = RunpodRun & { phase: Exclude<RunpodPhase, "stopped" | "failed">
 
 export function isOn(run: RunpodRun | null): run is ActiveRun {
   return !!run && run.phase !== "stopped" && run.phase !== "failed";
+}
+
+export function modelRun(runs: RunpodRun[], setup: RunpodSetup) {
+  return runs.find(({ quote }) =>
+    (quote.setup.kind ?? "text") === (setup.kind ?? "text") &&
+    quote.setup.model.toLowerCase() === setup.model.toLowerCase());
+}
+
+// A user can replace a sold-out run with a fresh offer. Agents cannot.
+function replaceable(run: RunpodRun) {
+  return run.phase === "noStock" && !run.stopWanted && !run.pods.some((pod) => pod.endedAt === null);
+}
+
+export function modelOn(runs: RunpodRun[], setup: RunpodSetup) {
+  const run = modelRun(runs, setup);
+  return !!run && !replaceable(run);
+}
+
+export function startProblem({ runs, together }: RunpodSnapshot, quote: RunpodQuote) {
+  const existing = modelRun(runs, quote.setup);
+  if (existing && !replaceable(existing)) {
+    return "Already on";
+  }
+  if (!existing && runs.length >= 4) {
+    return "Four runs are on. Turn one off first.";
+  }
+  const released = existing && !existing.unseen ? existing.limitUsd : 0;
+  const used = Math.max(0, Math.round(together.usedUsd * 100) - Math.round(released * 100));
+  if (used + Math.round(quote.limitUsd * 100) > Math.round(together.limitUsd * 100)) {
+    return "This would go over the limit for all GPUs together.";
+  }
 }
 
 export function runRate(run: RunpodRun) {
@@ -126,7 +163,8 @@ export function runProgress(run: RunpodRun, now: number): Progress {
   const { quote } = run;
   const order = stageOrder(quote.needsDownload, !!quote.setup.temporary);
 
-  const phase = run.phase === "loading" && run.progress !== null ? "downloading" : run.phase;
+  const phase = run.stopWanted && isOn(run) ? "stopping"
+    : run.phase === "loading" && run.progress !== null ? "downloading" : run.phase;
   const current = stageId(phase, order[0]);
   const at = current ? order.indexOf(current) : phase === "ready" ? order.length : -1;
   const times = timings(run);

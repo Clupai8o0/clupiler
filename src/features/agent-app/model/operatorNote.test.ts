@@ -67,6 +67,13 @@ describe("operatorNote", () => {
     }
   });
 
+  it("sends GPU requests to the Runpod guide, except in client projects", () => {
+    for (const reason of ["default", "command", "mono"] as const) {
+      expect(operatorNote({ cli, reason })).toContain("read `runpod.guide` first");
+    }
+    expect(operatorNote({ cli, reason: "default", client: true })).not.toContain("runpod");
+  });
+
   it("keeps the Mono and command openings", () => {
     expect(operatorNote({ cli, reason: "mono" })).toContain(
       "App access is always enabled in this thread.",

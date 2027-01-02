@@ -583,10 +583,11 @@ async function playApp(scenario, driver) {
   // `<<fake:...>>` in the JSON becomes `[[fake:...]]`, so a started session
   // can get its own scenario without closing this token early.
   json = json.replaceAll("<<fake:", "[[fake:").replaceAll(">>", "]]");
-  // %run% in the JSON is the rented GPU that is on, as a real agent reads it first.
-  if (json.includes("%run%")) {
-    const status = parseJson((await run("runpod.status", "{}")).stdout);
-    json = json.replaceAll("%run%", (status?.result ?? status)?.run ?? "");
+  // %run% is the rented GPU that is on and %storage% the newest storage, as a real agent reads them first.
+  if (/%(run|storage)%/.test(json)) {
+    const answer = parseJson((await run("runpod.status", "{}")).stdout);
+    const { runs = [], storage = [] } = answer?.result ?? answer ?? {};
+    json = json.replaceAll("%run%", runs.at(-1)?.id ?? "").replaceAll("%storage%", storage.at(-1)?.id ?? "");
   }
   // repeat=N runs the action N times in one turn; %n% in the JSON is 1..N.
   const times = Math.max(1, Math.min(10, Number(scenario.repeat ?? 1) || 1));

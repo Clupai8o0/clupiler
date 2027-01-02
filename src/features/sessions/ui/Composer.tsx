@@ -176,6 +176,7 @@ import { consumePlanCommand, PLAN_COMMAND } from "../model/plan";
 import {
   consumeOperatorCommand,
   OPERATOR_COMMAND,
+  RUNPOD_COMMAND,
 } from "../model/operatorCommand";
 import {
   consumeOrchestratorCommand,
@@ -702,7 +703,7 @@ export function Composer({
         : [
             SESSION_FOLDER_COMMAND,
             MCP_COMMAND,
-            ...(operatorAvailable ? [OPERATOR_COMMAND] : []),
+            ...(operatorAvailable ? [OPERATOR_COMMAND, RUNPOD_COMMAND] : []),
             ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
             ...(planAvailable ? [PLAN_COMMAND] : []),
             ...(canSaveDraft && onSaveDraft ? [DRAFT_COMMAND] : []),
@@ -712,9 +713,12 @@ export function Composer({
             ...skills.filter(
               (skill) =>
                 (textOnly || skill.name !== STASH_COMMAND.name) &&
-                ![OPERATOR_COMMAND.name, "mono", "monocode"].includes(
-                  skill.name,
-                ) &&
+                ![
+                  OPERATOR_COMMAND.name,
+                  RUNPOD_COMMAND.name,
+                  "mono",
+                  "monocode",
+                ].includes(skill.name) &&
                 (skill.kind === "native" ||
                   (skill.name !== PLAN_COMMAND.name &&
                     skill.name !== COMPACT_COMMAND.name &&
@@ -802,6 +806,12 @@ export function Composer({
   const operatorActive =
     operatorAvailable &&
     (operatorSelected || leadingMode?.name === OPERATOR_COMMAND.name);
+  const operatorPill =
+    operatorAvailable && leadingMode?.name === RUNPOD_COMMAND.name
+      ? RUNPOD_COMMAND.name
+      : operatorActive
+        ? OPERATOR_COMMAND.name
+        : null;
   const orchestrationActive =
     orchestrateAvailable &&
     (orchestrationSelected || leadingMode?.name === ORCHESTRATOR_COMMAND.name);
@@ -1626,7 +1636,7 @@ export function Composer({
       const text = draftCommand.text;
       if (!text.trim() && files.length === 0) return;
       const accepted = onSaveDraft(
-        mcpContextText(taggedMcpServers(text, selectedMcp), text),
+        withMcpContext(text, selectedMcp),
         files,
       );
       if (accepted === false || !ref.current) return;
@@ -1705,11 +1715,15 @@ export function Composer({
       canOrchestrate && !command.planning
         ? consumeOrchestratorCommand(command.text)
         : { text: command.text, matched: false };
-    const text = isNativeCommandPrompt(orchestratorCommand.text, harness)
-      ? orchestratorCommand.text
-      : composeInboxMessage(inboxCard, orchestratorCommand.text);
+    const prompt = orchestratorCommand.text;
+    const appCommand = consumeOperatorCommand(prompt).matched;
+    const text = appCommand
+      ? [prompt.trim(), inboxCard?.prompt.trim()].filter(Boolean).join("\n\n")
+      : isNativeCommandPrompt(prompt, harness)
+        ? prompt
+        : composeInboxMessage(inboxCard, prompt);
     const submittedText =
-      operatorSelected && !consumeOperatorCommand(text).matched
+      operatorSelected && !appCommand
         ? `/operator ${text}`
         : text;
     const files = attachmentsRef.current;
@@ -1728,7 +1742,8 @@ export function Composer({
       borrowedAttachmentIdsRef.current,
     );
     const resendSelectedMcp = selectedMcp;
-    const retryText = checked.masked === value ? text : checked.masked;
+    // Generated card text and MCP instructions are added again on retry.
+    const retryText = checked.masked;
     const returned = stash.prepareSend();
     const nextDraft = returned.text;
     onDraftChange?.(nextDraft);
@@ -1737,10 +1752,8 @@ export function Composer({
     onAttachmentsChange?.([]);
     const savedRevision = resendEdited && sessionId ? savedDraftRevision(sessionId) : undefined;
     const accepted = onSubmit(
-      mcpContextText(
-        taggedMcpServers(submittedText, selectedMcp),
-        sent.text,
-      ),
+      // Tags are judged on what was typed: a note's text is not a tag.
+      withMcpContext(sent.text, selectedMcp, submittedText),
       files,
       {
         intent:
@@ -2794,12 +2807,12 @@ export function Composer({
                 </Popover>
               ) : null}
             </div>
-            {!compact && operatorActive ? (
+            {!compact && operatorPill ? (
               <ModeCommandPill
-                name={OPERATOR_COMMAND.name}
+                name={operatorPill}
                 onClear={() => {
                   setOperatorSelected(false);
-                  clearLeadingMode(OPERATOR_COMMAND.name);
+                  clearLeadingMode(operatorPill);
                   ref.current?.focus();
                 }}
               />
@@ -2935,6 +2948,15 @@ export function Composer({
   );
 }
 
+/** Keep the app command and the user's title line ahead of MCP instructions. */
+function withMcpContext(text: string, tags: McpTag[], typed = text): string {
+  const servers = taggedMcpServers(typed, tags);
+  if (!servers.length) return text;
+  return consumeOperatorCommand(text).matched
+    ? `${text.trimEnd()}\n\n${mcpContextText(servers, "").trimEnd()}`
+    : mcpContextText(servers, text);
+}
+
 function ComposerHighlight({
   text,
   mode,
@@ -2969,7 +2991,11 @@ function ComposerHighlight({
           />
         ),
       )}
-      {text.endsWith("\n") ? "\n" : null}
+      {mode?.name === RUNPOD_COMMAND.name && !rest.trim() ? (
+        <span className="whitespace-pre text-content/45">
+          {rest ? "" : " "}Say what you want to run or make
+        </span>
+      ) : text.endsWith("\n") ? "\n" : null}
     </>
   );
 }

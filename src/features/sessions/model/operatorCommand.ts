@@ -11,15 +11,30 @@ export const OPERATOR_COMMAND: BuiltinSkill = {
   source: "monocode",
 };
 
+/** Operator with one job: rent a GPU by talking about it. */
+export const RUNPOD_COMMAND: BuiltinSkill = {
+  kind: "builtin",
+  name: "runpod",
+  invocation: "runpod",
+  description: "Rent a GPU: say what you want to run or make.",
+  scope: "builtin",
+  source: "monocode",
+};
+
 /** Activate app access with a leading composer command. */
 export function consumeOperatorCommand(text: string): {
   text: string;
   matched: boolean;
+  runpod?: true;
 } {
   // Keep the old spellings as unlisted aliases for existing drafts and threads.
-  const match = text.match(/^\s*\/(?:operator|mono|monocode)(?=\s|$)\s*/i);
+  const match = text.match(/^\s*\/(operator|mono|monocode|runpod)(?=\s|$)\s*/i);
   if (!match) return { text, matched: false };
-  return { text: text.slice(match[0].length), matched: true };
+  return {
+    text: text.slice(match[0].length),
+    matched: true,
+    ...(match[1].toLowerCase() === RUNPOD_COMMAND.name ? { runpod: true as const } : {}),
+  };
 }
 
 const LEGACY_COMMAND = /^\s*\/(?:mono|monocode)(?=\s|$)\s*/i;
