@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   chosenModelId,
+  hydrateCachedCatalogs,
   loadLastUsedModel,
   resetHarnessModelOverlays,
   saveDefaultModel,
@@ -11,6 +12,7 @@ import {
 import { chatTextModel } from "../../../integrations/harness/core/textHarness";
 import { setHarnessAvailability } from "../../../integrations/harness/core/availabilityState";
 import type { Block } from "./session";
+import { MAX_MODELS, saveCatalog } from "./catalogCache";
 import { setProjectDefaultModel } from "./projectProviders";
 
 const model = (id: string) => ({ id: `opencode:${id}`, harness: "opencode" as const, name: id, nativeId: id });
@@ -66,6 +68,10 @@ it("hands over a chat's model only when a message was sent with it", () => {
   // The chat's own model went, and the app put the first listed one in its place.
   expect(chatTextModel(chat("opencode:paid/first", mine))).toBeUndefined();
   expect(chatTextModel(chat(mine, mine))).toBe(mine);
+  // A turn the app wrote itself is no pick.
+  const own = chat(mine, mine);
+  own.blocks[0].internal = true;
+  expect(chatTextModel(own)).toBeUndefined();
   // Without one, the project's own setting, also when the text is for a worktree.
   setHarnessAvailability("opencode", true);
   setProjectDefaultModel("/repo", "opencode", "opencode:mine/project");
@@ -74,9 +80,23 @@ it("hands over a chat's model only when a message was sent with it", () => {
 });
 
 it("doesn't count a model the app filled in as picked, until the user picks it", () => {
-  saveLastUsedModel("opencode", "opencode:paid/first", true);
+  saveLastUsedModel("opencode", "opencode:paid/first", false);
   expect(loadLastUsedModel()).toMatchObject({ harness: "opencode", model: "opencode:paid/first" });
+  expect(chosenModelId("opencode", "/repo")).toBeUndefined();
+  // Older versions saved both kinds alike, so those don't count either.
+  localStorage.setItem("monocode.lastUsedModel", JSON.stringify({ harness: "opencode", model: "opencode:paid/first" }));
   expect(chosenModelId("opencode", "/repo")).toBeUndefined();
   saveLastUsedModel("opencode", "opencode:paid/first");
   expect(chosenModelId("opencode", "/repo")).toBe("opencode:paid/first");
+});
+
+it("keeps a pick beyond a list that was cut short at startup", () => {
+  setProjectDefaultModel("/repo", "opencode", "opencode:mine/late");
+  saveDefaultModel("opencode", "opencode:mine/default");
+  expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/default");
+  const long = [...Array.from({ length: MAX_MODELS }, (_, i) => model(`many/${i}`)), model("mine/late")];
+  saveCatalog("opencode", long);
+  resetHarnessModelOverlays();
+  hydrateCachedCatalogs();
+  expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/late");
 });

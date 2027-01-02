@@ -411,7 +411,9 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       saveLastUsedModel(
         picked.harness,
         picked.model,
-        !pickedModel.current && picked.model !== chosenModelId(picked.harness, cwd),
+        // A pick that left the list was swapped for another model.
+        (pickedModel.current && picked.model === choice.model) ||
+          picked.model === chosenModelId(picked.harness, cwd),
       );
       setPrompt("");
       setPicker(null);

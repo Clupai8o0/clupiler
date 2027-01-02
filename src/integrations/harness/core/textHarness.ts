@@ -30,8 +30,8 @@ export function pickTextHarness(preferred?: HarnessId, cwd?: string): HarnessId 
 }
 
 /**
- * The chat's model, for text written on its behalf. Only when a message was sent
- * with it: a new chat, or one whose model has gone from the list, can show a
+ * The chat's model, for text written on its behalf. Only when the user sent a
+ * message with it: a new chat, or one whose model has gone from the list, can show a
  * model the user never picked. `project` is the folder whose settings decide
  * otherwise; the text itself may be for a worktree, which has none of its own.
  */
@@ -40,7 +40,11 @@ export function chatTextModel(
   project?: string,
 ): string | undefined {
   // Only OpenCode is told which model to write with.
-  if (session?.harness === "opencode" && session.blocks.some((block) => block.turnModel?.id === session.model)) {
+  if (
+    session?.harness === "opencode" &&
+    session.blocks.some((block) =>
+      block.role === "user" && !block.internal && !block.monoSessionCompletion && block.turnModel?.id === session.model)
+  ) {
     return session.model;
   }
   return project ? projectTextModel(session?.harness, project) : undefined;

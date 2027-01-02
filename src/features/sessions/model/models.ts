@@ -1,5 +1,5 @@
 import { cappedStartSettings } from "./effortCap";
-import { loadCachedCatalogs, saveCatalog } from "./catalogCache";
+import { catalogFresh, loadCachedCatalogs, MAX_MODELS, saveCatalog } from "./catalogCache";
 import type { BuiltInHarness, HarnessId } from "./session";
 import { everyHarness, isKnownHarness } from "./session";
 import { addedAgent, isAddedHarness, subscribeAddedAgents, type AgentAbility } from "./addedAgents";
@@ -285,8 +285,8 @@ export type NewChatModelMode = "last-used" | "default";
 export type LastModelChoice = {
   harness: HarnessId;
   model: string;
-  /** The app filled this one in; the user never picked it. */
-  auto?: boolean;
+  /** The user chose it. Absent when the app filled it in, or an older version saved it. */
+  picked?: boolean;
 };
 
 const EMPTY_MODELS: AgentModel[] = [];
@@ -980,8 +980,8 @@ export function saveDefaultModel(harness: HarnessId, model: string) {
  * The model the user picked for this provider: the project's, then the last one
  * picked and the saved default. Undefined when they never picked one, and never a
  * guess from the catalog. Recent models don't count: sending adds to those, also
- * with a model the app filled in. Once the live list is known, a pick it no
- * longer has is passed over.
+ * with a model the app filled in. Once the full live list is known, a pick
+ * it no longer has is passed over.
  */
 export function chosenModelId(harness: HarnessId, cwd?: string): string | undefined {
   const project = loadProjectProviderSettings(cwd);
@@ -990,11 +990,12 @@ export function chosenModelId(harness: HarnessId, cwd?: string): string | undefi
   const picks = [
     project.models?.[harness],
     project.defaultHarness === harness ? project.defaultModel : undefined,
-    lastUsed?.harness === harness && !lastUsed.auto ? lastUsed.model : undefined,
+    lastUsed?.harness === harness && lastUsed.picked ? lastUsed.model : undefined,
     loadDefaultModels()[harness],
     last?.harness === harness ? last.model : undefined,
   ].filter((model): model is string => Boolean(model?.trim()));
-  return hasLiveCatalog(harness)
+  // A list restored at startup can be cut short, so it can't rule a pick out.
+  return hasLiveCatalog(harness) && (modelsFor(harness).length > MAX_MODELS || catalogFresh(harness))
     ? picks.find((model) => supportsExactModel(harness, model))
     : picks[0];
 }
@@ -1093,9 +1094,9 @@ function loadStoredModelChoice(key: string): LastModelChoice | null {
   }
 }
 
-function saveStoredModelChoice(key: string, harness: HarnessId, model: string, auto = false) {
+function saveStoredModelChoice(key: string, harness: HarnessId, model: string, picked = false) {
   try {
-    localStorage.setItem(key, JSON.stringify({ harness, model, ...(auto ? { auto } : {}) }));
+    localStorage.setItem(key, JSON.stringify({ harness, model, ...(picked ? { picked } : {}) }));
   } catch {
     // private mode / quota
   }
@@ -1115,9 +1116,9 @@ export function loadLastUsedModel(): LastModelChoice | null {
   return choice?.model.trim() ? choice : null;
 }
 
-/** `auto` when the app filled the model in: new chats follow it, private text doesn't. */
-export function saveLastUsedModel(harness: HarnessId, model: string, auto = false) {
-  saveStoredModelChoice(LAST_USED_MODEL_KEY, harness, model, auto);
+/** Not `picked` when the app filled the model in: new chats follow it, private text doesn't. */
+export function saveLastUsedModel(harness: HarnessId, model: string, picked = true) {
+  saveStoredModelChoice(LAST_USED_MODEL_KEY, harness, model, picked);
 }
 
 export function loadRecentModelChoices(): LastModelChoice[] {

@@ -8450,7 +8450,7 @@ function Workspace({
   );
 
   const onModelChange = useCallback(
-    (sessionId: string, harness: HarnessId, model: string, auto = false) => {
+    (sessionId: string, harness: HarnessId, model: string, picked = true) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
       if (isPreparingHandoff(current)) return;
@@ -8462,7 +8462,7 @@ function Workspace({
       }
       const resolved = resolveModel(harness, model);
       saveRecentModelChoice(resolved.harness, resolved.id);
-      saveLastUsedModel(resolved.harness, resolved.id, auto);
+      saveLastUsedModel(resolved.harness, resolved.id, picked && resolved.id === model);
       if (current.modelSettings) {
         saveLastModelSettings(current.modelSettings, "fill");
       }
@@ -17345,7 +17345,7 @@ options?.monoBubble;
                 accountId={active?.providerAccountId}
                 onPickProject={pickProject}
                 onRuntimeModeChange={mode => active && onRuntimeModeChange(active.id, mode)}
-                onChoose={(id, model) => active && onModelChange(active.id, id, model, model !== chosenModelId(id, active.cwd))}
+                onChoose={(id, model) => active && onModelChange(active.id, id, model, model === chosenModelId(id, active.cwd))}
                 onFocusComposer={() => {
                   setProjectTerminalFocused(false);
                   setComposerFocused(true);
