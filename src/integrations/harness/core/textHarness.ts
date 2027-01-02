@@ -1,4 +1,4 @@
-import type { HarnessId } from "../../../features/sessions/model/session";
+import type { HarnessId, Session } from "../../../features/sessions/model/session";
 import { isHarnessAvailable } from "./availability";
 import { projectWallBlocks } from "./projectWall";
 import type { PrContent } from "../../../features/source-control/model/gitText";
@@ -26,6 +26,17 @@ export function pickTextHarness(preferred?: HarnessId, cwd?: string): HarnessId 
     if (isHarnessAvailable(id) && !projectWallBlocks(id, cwd)) return id;
   }
   return preferred && TEXT_HARNESSES.includes(preferred) ? preferred : "cursor";
+}
+
+/**
+ * The chat's model, for text written on its behalf. Only when a message was sent
+ * with it: a new chat, or one whose model has gone from the list, can show a
+ * model the user never picked.
+ */
+export function chatTextModel(session?: Pick<Session, "model" | "blocks">): string | undefined {
+  return session?.blocks.some((block) => block.turnModel?.id === session.model)
+    ? session.model
+    : undefined;
 }
 
 export function warmupText(cwd: string, preferred?: HarnessId): Promise<void> {

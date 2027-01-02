@@ -7,6 +7,8 @@ import {
   saveRecentModelChoice,
   setHarnessModels,
 } from "./models";
+import { chatTextModel } from "../../../integrations/harness/core/textHarness";
+import type { Block } from "./session";
 import { setProjectDefaultModel } from "./projectProviders";
 
 const model = (id: string) => ({ id: `opencode:${id}`, harness: "opencode" as const, name: id, nativeId: id });
@@ -46,4 +48,15 @@ it("passes over a pick that is gone, and stays empty when all are", () => {
   expect(chosenModelId("opencode", "/repo")).toBeUndefined();
   saveDefaultModel("opencode", "opencode:mine/default");
   expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/default");
+});
+
+it("hands over a chat's model only when a message was sent with it", () => {
+  const sent = (id: string) =>
+    ({ id: "1", role: "user", text: "hi", turnModel: { harness: "opencode", id, name: id } }) as Block;
+  const mine = "opencode:mine/used";
+  expect(chatTextModel(undefined)).toBeUndefined();
+  expect(chatTextModel({ model: "opencode:paid/first", blocks: [] })).toBeUndefined();
+  // The chat's own model went, and the app put the first listed one in its place.
+  expect(chatTextModel({ model: "opencode:paid/first", blocks: [sent(mine)] })).toBeUndefined();
+  expect(chatTextModel({ model: mine, blocks: [sent(mine)] })).toBe(mine);
 });

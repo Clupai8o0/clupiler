@@ -143,6 +143,7 @@ export {
   generateCommitMessage,
   generatePrContent,
   pickTextHarness,
+  chatTextModel,
   warmupText,
 } from "./core/textHarness";
 export { warmupCursorText } from "./providers/cursor/cursorText";

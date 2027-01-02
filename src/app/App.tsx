@@ -486,7 +486,7 @@ import {
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
-  pickTextHarness,
+  pickTextHarness, chatTextModel,
   type HarnessEvent,
 } from "../integrations/harness";
 import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
@@ -15994,7 +15994,7 @@ options?.monoBubble;
           totals: monoChangeTotals,
           request: monoChangesRequest,
           textHarness: monoViewSession.harness,
-          textModel: monoViewSession.model,
+          textModel: chatTextModel(monoViewSession),
           projects: monoViewMono.projects,
         }}
         tab={monoOverviewTab}
@@ -16468,7 +16468,7 @@ options?.monoBubble;
       selectedDiffKind={activeTab ? selectedChangeKind(activeTab) : undefined}
       selectedCommitSha={activeTab ? selectedCommitSha(activeTab) : undefined}
       textHarness={pickTextHarness(active?.harness)}
-      textModel={active?.model}
+      textModel={chatTextModel(active)}
       recents={recents}
       busyProjectPaths={busyProjectPaths}
       onSelectProject={onSelectProject}
