@@ -1,4 +1,5 @@
 import type { HarnessId, Session } from "../../../features/sessions/model/session";
+import { chosenModelId } from "../../../features/sessions/model/models";
 import { isHarnessAvailable } from "./availability";
 import { projectWallBlocks } from "./projectWall";
 import type { PrContent } from "../../../features/source-control/model/gitText";
@@ -31,11 +32,19 @@ export function pickTextHarness(preferred?: HarnessId, cwd?: string): HarnessId 
 /**
  * The chat's model, for text written on its behalf. Only when a message was sent
  * with it: a new chat, or one whose model has gone from the list, can show a
- * model the user never picked.
+ * model the user never picked. `project` is the folder whose settings decide
+ * otherwise; the text itself may be for a worktree, which has none of its own.
  */
-export function chatTextModel(session?: Pick<Session, "model" | "blocks">): string | undefined {
-  return session?.blocks.some((block) => block.turnModel?.id === session.model)
-    ? session.model
+export function chatTextModel(
+  session?: Pick<Session, "harness" | "model" | "blocks">,
+  project?: string,
+): string | undefined {
+  // Only OpenCode is told which model to write with.
+  if (session?.harness === "opencode" && session.blocks.some((block) => block.turnModel?.id === session.model)) {
+    return session.model;
+  }
+  return project && pickTextHarness(session?.harness, project) === "opencode"
+    ? chosenModelId("opencode", project)
     : undefined;
 }
 

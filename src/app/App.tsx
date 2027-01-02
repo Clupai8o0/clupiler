@@ -16468,7 +16468,7 @@ options?.monoBubble;
       selectedDiffKind={activeTab ? selectedChangeKind(activeTab) : undefined}
       selectedCommitSha={activeTab ? selectedCommitSha(activeTab) : undefined}
       textHarness={pickTextHarness(active?.harness)}
-      textModel={chatTextModel(active)}
+      textModel={chatTextModel(active, active?.cwd)}
       recents={recents}
       busyProjectPaths={busyProjectPaths}
       onSelectProject={onSelectProject}

@@ -8,6 +8,7 @@ import {
   setHarnessModels,
 } from "./models";
 import { chatTextModel } from "../../../integrations/harness/core/textHarness";
+import { setHarnessAvailability } from "../../../integrations/harness/core/availabilityState";
 import type { Block } from "./session";
 import { setProjectDefaultModel } from "./projectProviders";
 
@@ -32,9 +33,10 @@ it("never falls back to the list when nothing was picked", () => {
   expect(chosenModelId("opencode", "/repo")).toBeUndefined();
 });
 
-it("prefers the project's model, then the last used, the default and a recent one", () => {
+it("prefers the project's model, then the last one picked and the default", () => {
   saveRecentModelChoice("opencode", "opencode:mine/recent");
-  expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/recent");
+  // Sending adds to the recent ones, also with a model the app filled in.
+  expect(chosenModelId("opencode", "/repo")).toBeUndefined();
   saveDefaultModel("opencode", "opencode:mine/default");
   expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/default");
   saveLastUsedModel("opencode", "opencode:mine/used");
@@ -51,12 +53,21 @@ it("passes over a pick that is gone, and stays empty when all are", () => {
 });
 
 it("hands over a chat's model only when a message was sent with it", () => {
-  const sent = (id: string) =>
-    ({ id: "1", role: "user", text: "hi", turnModel: { harness: "opencode", id, name: id } }) as Block;
+  const chat = (model: string, ...sent: string[]) => ({
+    harness: "opencode" as const,
+    model,
+    blocks: sent.map((id) =>
+      ({ id, role: "user", text: "hi", turnModel: { harness: "opencode", id, name: id } }) as Block),
+  });
   const mine = "opencode:mine/used";
   expect(chatTextModel(undefined)).toBeUndefined();
-  expect(chatTextModel({ model: "opencode:paid/first", blocks: [] })).toBeUndefined();
+  expect(chatTextModel(chat("opencode:paid/first"))).toBeUndefined();
   // The chat's own model went, and the app put the first listed one in its place.
-  expect(chatTextModel({ model: "opencode:paid/first", blocks: [sent(mine)] })).toBeUndefined();
-  expect(chatTextModel({ model: mine, blocks: [sent(mine)] })).toBe(mine);
+  expect(chatTextModel(chat("opencode:paid/first", mine))).toBeUndefined();
+  expect(chatTextModel(chat(mine, mine))).toBe(mine);
+  // Without one, the project's own setting, also when the text is for a worktree.
+  setHarnessAvailability("opencode", true);
+  setProjectDefaultModel("/repo", "opencode", "opencode:mine/project");
+  expect(chatTextModel(chat("opencode:paid/first"), "/repo")).toBe("opencode:mine/project");
+  expect(chatTextModel(chat(mine, mine), "/repo")).toBe(mine);
 });

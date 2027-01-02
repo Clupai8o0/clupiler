@@ -976,9 +976,10 @@ export function saveDefaultModel(harness: HarnessId, model: string) {
 
 /**
  * The model the user picked for this provider: the project's, then the last one
- * used, the saved default, and the latest recent one. Undefined when they never
- * picked one, and never a guess from the catalog. Once the live list is known, a
- * pick it no longer has is passed over.
+ * picked and the saved default. Undefined when they never picked one, and never a
+ * guess from the catalog. Recent models don't count: sending adds to those, also
+ * with a model the app filled in. Once the live list is known, a pick it no
+ * longer has is passed over.
  */
 export function chosenModelId(harness: HarnessId, cwd?: string): string | undefined {
   const project = loadProjectProviderSettings(cwd);
@@ -990,7 +991,6 @@ export function chosenModelId(harness: HarnessId, cwd?: string): string | undefi
     lastUsed?.harness === harness ? lastUsed.model : undefined,
     loadDefaultModels()[harness],
     last?.harness === harness ? last.model : undefined,
-    ...loadRecentModelChoices().filter((choice) => choice.harness === harness).map((choice) => choice.model),
   ].filter((model): model is string => Boolean(model?.trim()));
   return hasLiveCatalog(harness)
     ? picks.find((model) => supportsExactModel(harness, model))
