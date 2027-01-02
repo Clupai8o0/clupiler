@@ -1,6 +1,9 @@
 //! One HTTP request per connection. Only the request may need changing.
+use serde::Deserialize;
+use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +12,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tauri::http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
 
-const CONNECTIONS: usize = 16;
+/// More than this wait their turn, as they would in the model's own queue.
+const CONNECTIONS: usize = 64;
 const HEAD_LIMIT: usize = 64 * 1024;
 const BODY_LIMIT: usize = 128 * 1024 * 1024;
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
@@ -33,15 +37,12 @@ impl Relay {
         let handle = thread::Builder::new().spawn(move || {
             let mut workers: Vec<(Weak<TcpStream>, JoinHandle<()>)> = Vec::new();
             while !stopping.load(Ordering::Relaxed) {
-                let Ok((client, _)) = listener.accept() else {
+                workers.retain(|(_, worker)| !worker.is_finished());
+                let next = (workers.len() < CONNECTIONS).then(|| listener.accept());
+                let Some(Ok((client, _))) = next else {
                     thread::park_timeout(Duration::from_millis(10));
                     continue;
                 };
-                workers.retain(|(_, worker)| !worker.is_finished());
-                if workers.len() >= CONNECTIONS {
-                    error(&client, StatusCode::SERVICE_UNAVAILABLE);
-                    continue;
-                }
                 let client = Arc::new(client);
                 let socket = Arc::downgrade(&client);
                 let alive = alive.clone();
@@ -82,6 +83,10 @@ fn error(mut client: &TcpStream, status: StatusCode) {
     let message = status.canonical_reason().unwrap_or("Request failed");
     let body = json!({"error":{"message":message}}).to_string();
     let _ = write!(client, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    // Closing with unread bytes resets the connection, and the answer can be lost.
+    let _ = client.shutdown(Shutdown::Write);
+    let _ = client.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = io::copy(&mut Read::take(client, BODY_LIMIT as u64), &mut io::sink());
 }
 
 fn serve(mut client: &TcpStream, inner: u16, alive: &dyn Fn() -> bool) {
@@ -102,6 +107,8 @@ fn serve(mut client: &TcpStream, inner: u16, alive: &dyn Fn() -> bool) {
     }
     thread::scope(|scope| {
         // A client can cancel while vLLM is silent, even before the first token.
+        // Closing only its sending side looks the same from here, so that ends
+        // the answer too, as it does behind nginx. OpenCode never does it.
         let mut peer = client;
         let tunnel = &upstream;
         scope.spawn(move || {
@@ -294,23 +301,34 @@ fn read_body(
     }
 }
 
+#[derive(Deserialize)]
+struct Role<'a> {
+    #[serde(borrow)]
+    role: Cow<'a, str>,
+}
+
+/// Everything but the system messages keeps its own bytes: the order of a tool's
+/// fields is part of what the model reads.
 fn rewrite(body: &[u8]) -> Option<Vec<u8>> {
-    let mut request: Value = serde_json::from_slice(body).ok()?;
-    let messages = request.get_mut("messages")?.as_array_mut()?;
+    let mut request: BTreeMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
+    let messages: Vec<&RawValue> = serde_json::from_str(request.get("messages")?.get()).ok()?;
     let mut texts = Vec::new();
+    let mut others = Vec::new();
     let mut change = false;
-    for (i, message) in messages.iter().enumerate() {
-        let role = message["role"].as_str()?;
-        if !matches!(role, "system" | "developer") {
+    for (i, message) in messages.into_iter().enumerate() {
+        let Role { role } = serde_json::from_str(message.get()).ok()?;
+        if !matches!(&*role, "system" | "developer") {
+            others.push(message);
             continue;
         }
         change |= i != 0 || role == "developer";
+        let message: Value = serde_json::from_str(message.get()).ok()?;
         match &message["content"] {
-            Value::String(text) => texts.push(text.as_str()),
+            Value::String(text) => texts.push(text.clone()),
             Value::Array(parts) => {
                 for part in parts {
                     if part["type"].as_str()? == "text" {
-                        texts.push(part["text"].as_str()?);
+                        texts.push(part["text"].as_str()?.to_string());
                     }
                 }
             }
@@ -320,10 +338,11 @@ fn rewrite(body: &[u8]) -> Option<Vec<u8>> {
     if !change {
         return None;
     }
-    texts.retain(|s| !s.is_empty());
-    let content = texts.join("\n\n");
-    messages.retain(|m| !matches!(m["role"].as_str(), Some("system" | "developer")));
-    messages.insert(0, json!({"role":"system","content":content}));
+    texts.retain(|text| !text.is_empty());
+    let system = to_raw_value(&json!({"role":"system","content":texts.join("\n\n")})).ok()?;
+    others.insert(0, &system);
+    let messages = to_raw_value(&others).ok()?;
+    request.insert("messages".into(), &messages);
     serde_json::to_vec(&request).ok()
 }
 

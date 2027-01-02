@@ -47,6 +47,7 @@ import {
   type LocalApp,
   type ProvidersApi,
 } from "../model/modelProviders";
+import { removeByHand } from "../../runpod/model/runpodOpenCode";
 import { errorText, Line, Note, Warning } from "../../settings/ui/settingsForms";
 import { EndpointForm, SignInForm, SlowNote } from "./ProviderForms";
 
@@ -270,7 +271,7 @@ function Providers({
       if (!sure) {
         return;
       }
-      await api.removeEndpoint(endpoint.id);
+      await removeByHand(endpoint.id, () => api.removeEndpoint(endpoint.id));
       await reload();
       void dropModels(endpoint.id);
     });

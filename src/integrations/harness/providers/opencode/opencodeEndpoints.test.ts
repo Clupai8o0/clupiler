@@ -3,6 +3,7 @@ import {
   endpointId,
   endpointUrl,
   HAS_COMMENTS,
+  holdsEntry,
   NOT_JSON,
   readEndpoints,
   removeEndpointEdit,
@@ -45,6 +46,8 @@ it("lists compatible servers from both settings files, even with comments and tr
   }`;
   const desk = { id: "desk", name: "desk", url: "https://desk.local/v1", models: ["mini"] };
   expect(readEndpoints({ json, jsonc })).toEqual([desk, server]);
+  // Another kind of entry is not listed, but its name is taken.
+  expect(["lab", "desk", "native", "missing"].map((id) => holdsEntry({ json, jsonc }, id))).toEqual([true, true, true, false]);
   const both = jsonc.replace("{", `{"provider": ${JSON.stringify({ lab: entry })},`);
   expect(readEndpoints({ json: null, jsonc: both })).toEqual([desk, server]);
   expect(readEndpoints({ json: "{broken", jsonc })).toEqual([desk]);

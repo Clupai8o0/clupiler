@@ -173,6 +173,11 @@ function holds(text: string | null, id: string): boolean {
   );
 }
 
+/** Whether either file has an entry by this name, also one `readEndpoints` leaves out. */
+export function holdsEntry(files: OpenCodeConfigFiles, id: string): boolean {
+  return holds(files.json, id) || holds(files.jsonc, id);
+}
+
 function refuse(text: string): never {
   throw new Error(parseJsonc(text) ? HAS_COMMENTS : NOT_JSON);
 }
@@ -255,7 +260,7 @@ export function removeEndpointEdit(
   files: OpenCodeConfigFiles,
   id: string,
 ): ConfigEdit | null {
-  if (!holds(files.json, id) && !holds(files.jsonc, id)) {
+  if (!holdsEntry(files, id)) {
     return null;
   }
   const file = fileFor(files, id);

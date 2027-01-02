@@ -22,15 +22,21 @@ export type RunpodOpenCodeApi = Pick<
 
 export type RunpodOpenCodeDeps = {
   endpoint: () => Promise<RunpodEndpointInfo | null>;
-  /** What the settings file holds now. Only reads it, so it can be asked every minute. */
-  saved: () => Promise<OwnEndpoint[]>;
+  /**
+   * The entry in the settings file now: null when there is none, "other" when
+   * it is of another kind. Only reads the file, so it can be asked every minute.
+   */
+  saved: () => Promise<OwnEndpoint | "other" | null>;
   /** Whether this window's model menu has the model. */
   listed: (model: string) => Promise<boolean>;
   open: () => Promise<RunpodOpenCodeApi>;
   /** Fails when the menu does not list this model afterwards. */
   showNewModels: (model: string) => Promise<void>;
   dropModels: (id: string) => Promise<void>;
-  /** The run whose model and key are in OpenCode now. Kept over restarts, so a crash still cleans up. */
+  /**
+   * The run whose model and key are in OpenCode now, or "off:" and the run the
+   * user took out themselves. Kept over restarts, so a crash still cleans up.
+   */
   added: { get: () => string | null; set: (runId: string | null) => void };
 };
 
@@ -45,8 +51,9 @@ export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
   endpoint: runpodEndpoint,
   saved: async () => {
     const { readOpenCodeConfig } = await import("../../../integrations/harness/core/child");
-    const { readEndpoints } = await import("../../../integrations/harness/providers/opencode/opencodeEndpoints");
-    return readEndpoints(await readOpenCodeConfig());
+    const { holdsEntry, readEndpoints } = await import("../../../integrations/harness/providers/opencode/opencodeEndpoints");
+    const files = await readOpenCodeConfig();
+    return readEndpoints(files).find(({ id }) => id === ENDPOINT_ID) ?? (holdsEntry(files, ENDPOINT_ID) ? "other" : null);
   },
   listed,
   open: async () => {
@@ -97,7 +104,6 @@ function problemText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** `readyRun` is the run whose model answers now, or null when none does. */
 /**
  * True when the model of this run is still where it was put, or someone put
  * their own there. Another program can rewrite OpenCode's settings, and the
@@ -108,23 +114,27 @@ async function stillThere(deps: RunpodOpenCodeDeps): Promise<boolean> {
   if (!info) {
     return true;
   }
-  const entry = (await deps.saved()).find(({ id }) => id === ENDPOINT_ID);
+  const entry = await deps.saved();
   if (!entry) {
     // The window that added it puts it back.
     return !info.mine;
   }
-  if (isOurs(entry) && entry.models.includes(info.model) && !(await deps.listed(info.model))) {
+  if (entry !== "other" && isOurs(entry) && entry.models.includes(info.model) && !(await deps.listed(info.model))) {
     await deps.showNewModels(info.model);
   }
   return true;
 }
 
+/** `readyRun` is the run whose model answers now, or null when none does. */
 async function sync(
   readyRun: string | null,
   deps: RunpodOpenCodeDeps,
 ): Promise<RunpodSyncResult> {
   try {
     const added = deps.added.get();
+    if (readyRun !== null && added === `off:${readyRun}`) {
+      return;
+    }
     // The common case, so an ordinary app start never launches OpenCode for this.
     if (readyRun === added && (readyRun === null || (await stillThere(deps)))) {
       return;
@@ -136,6 +146,10 @@ async function sync(
       }
       const api = await deps.open();
       try {
+        // Put back by hand while OpenCode was starting: theirs to keep.
+        if (readyRun === added && (await deps.saved())) {
+          return;
+        }
         const before = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
         if (before && !isOurs(before)) {
           return { problem: `OpenCode already has a provider called ${ENDPOINT_ID} that Clupiler didn't add. Rename or remove it first.` };
@@ -171,6 +185,23 @@ async function sync(
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+
+/** The user removes an entry in Settings. The rented model then stays out until the next run. */
+export function removeByHand(
+  id: string,
+  remove: () => Promise<void>,
+  added: RunpodOpenCodeDeps["added"] = appRunpodOpenCodeDeps.added,
+): Promise<void> {
+  const result = queue.then(async () => {
+    await remove();
+    const run = id === ENDPOINT_ID ? added.get() : null;
+    if (run) {
+      added.set(`off:${run.replace(/^(adding|off):/, "")}`);
+    }
+  });
+  queue = result.catch(() => {});
+  return result;
+}
 
 export function syncRunpodModel(
   readyRun: string | null,

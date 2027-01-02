@@ -145,14 +145,13 @@ fn preserves_unrelated_or_unrecognized_bodies_byte_for_byte() {
 
 #[test]
 fn capacity_is_per_link_and_a_late_system_message_moves_first() {
-    let (_busy, full, _) = pair();
-    let _pending: Vec<_> = (0..super::CONNECTIONS)
+    let (_busy, full, busy_upstream) = pair();
+    let mut pending: Vec<_> = (0..super::CONNECTIONS)
         .map(|_| send(full, "GET / HTTP/1.1\r\n"))
         .collect();
-    let mut excess = send(full, "");
-    let mut status = [0; 12];
-    excess.read_exact(&mut status).unwrap();
-    assert_eq!(&status, b"HTTP/1.1 503");
+    let _excess = send(full, "GET /excess HTTP/1.1\r\nHost: local\r\n\r\n");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(busy_upstream.accept().is_err());
 
     let (_relay, addr, upstream) = pair();
     let body =
@@ -175,6 +174,40 @@ fn capacity_is_per_link_and_a_late_system_message_moves_first() {
     let mut actual = Vec::new();
     client.read_to_end(&mut actual).unwrap();
     assert_eq!(actual, reply);
+
+    // The one that had to wait gets its turn.
+    drop(pending.pop());
+    assert!(received(&busy_upstream).1.starts_with("GET /excess "));
+}
+
+#[test]
+fn a_rewritten_request_keeps_the_order_of_everything_else() {
+    let user = r#"{"role":"user", "content":"z \u00e9"}"#;
+    let tools = r#"[{"type":"function","function":{"name":"edit","parameters":{"oldString":1.0,"newString":2}}}]"#;
+    let body = format!(
+        r#"{{"tools":{tools},"messages":[{{"role":"system","content":"a"}},{user},{{"role":"system","content":"b"}}]}}"#
+    );
+    let sent = String::from_utf8(super::rewrite(body.as_bytes()).unwrap()).unwrap();
+    assert!(sent.contains(tools), "{sent}");
+    assert!(sent.contains(user), "{sent}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent).unwrap()["messages"][0],
+        json!({"role":"system","content":"a\n\nb"})
+    );
+}
+
+#[test]
+fn a_refused_upload_still_gets_its_answer() {
+    let (_relay, addr, _upstream) = pair();
+    let mut client = send(
+        addr,
+        "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 134217729\r\n\r\n",
+    );
+    client.write_all(&vec![b'x'; 4 * 1024 * 1024]).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 413 "), "{answer}");
 }
 
 #[test]

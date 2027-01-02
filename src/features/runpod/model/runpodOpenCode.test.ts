@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OwnEndpoint } from "../../../integrations/harness/providers/opencode/opencodeEndpoints";
-import { syncRunpodModel, type RunpodEndpointInfo, type RunpodOpenCodeDeps } from "./runpodOpenCode";
+import { removeByHand, syncRunpodModel, type RunpodEndpointInfo, type RunpodOpenCodeDeps } from "./runpodOpenCode";
 
 const ID = "clupiler-runpod";
 const info: RunpodEndpointInfo = {
@@ -32,7 +32,7 @@ function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpo
   };
   const deps: RunpodOpenCodeDeps = {
     endpoint: vi.fn(async () => endpoint),
-    saved: vi.fn(async () => current),
+    saved: vi.fn(async () => current[0] ?? null),
     listed: vi.fn(async () => true),
     open: vi.fn(async () => api),
     showNewModels: step("show"),
@@ -65,6 +65,34 @@ describe("the rented model in OpenCode", () => {
     const other = fixture("run1", [], { ...info, key: "", mine: false });
     expect(await syncRunpodModel("run1", other.deps)).toBeUndefined();
     expect(other.deps.open).not.toHaveBeenCalled();
+  });
+
+  it("stays out for the rest of the run when the user removes it", async () => {
+    const f = fixture("run1", []);
+    const remove = vi.fn(async () => {});
+    await removeByHand("my-server", remove, f.deps.added);
+    expect(f.added()).toBe("run1");
+    await expect(removeByHand(ID, async () => Promise.reject(new Error("no")), f.deps.added)).rejects.toThrow("no");
+    expect(f.added()).toBe("run1");
+    await removeByHand(ID, remove, f.deps.added);
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.deps.open).not.toHaveBeenCalled();
+    await syncRunpodModel("run2", f.deps);
+    expect(f.log).toEqual(["save", "close", "show"]);
+    expect(f.added()).toBe("run2");
+  });
+
+  it("is not put over an entry of another kind, or one put back meanwhile", async () => {
+    const other = fixture("run1", []);
+    vi.mocked(other.deps.saved).mockResolvedValue("other");
+    expect(await syncRunpodModel("run1", other.deps)).toBeUndefined();
+    expect(other.deps.open).not.toHaveBeenCalled();
+    const back = fixture("run1", [wanted]);
+    vi.mocked(back.deps.saved).mockResolvedValueOnce(null);
+    expect(await syncRunpodModel("run1", back.deps)).toBeUndefined();
+    expect(back.log).toEqual(["close"]);
+    expect(back.added()).toBe("run1");
   });
 
   it("gets a menu that missed it up to date, without touching the settings", async () => {
