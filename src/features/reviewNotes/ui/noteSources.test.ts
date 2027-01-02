@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../../../platform/tauri/trackpadZoom", () => ({ claimTrackpadMagnify: () => () => {} }));
 
+import { gitCommentFacet } from "../../files/editor/editorGit";
 import { CodeMirrorEditor } from "../../files/ui/FileEditor";
 import { HtmlPreview } from "../../files/ui/HtmlPreview";
 import { FilePane } from "../../files/ui/FilePane";
@@ -398,12 +399,12 @@ describe("preview page notes", () => {
   });
 });
 
-async function editor(value: string, original: string | null, known = true) {
+async function editor(value: string, original: string | null, known = true, active = true) {
   vi.spyOn(EditorView.prototype, "coordsAtPos").mockReturnValue({ left: 0, right: 0, top: 0, bottom: 0 });
   await render(
     createElement(CodeMirrorEditor, {
       path: "/repo/src/a.ts", commentPath: "src/a.ts", value,
-      showDiff: original !== null, gitOriginal: original, active: true,
+      showDiff: original !== null, gitOriginal: original, active,
       onDirtyChange: () => {}, onErrorCountChange: () => {},
       onSave: async () => {}, canAutosave: () => false,
     }),
@@ -445,6 +446,27 @@ describe("editor notes", () => {
     await click("[data-editor-note]");
     await write("Keep it");
     expect(wheres()).toEqual([{ kind: "diff", path: "src/a.ts", line: 2, side: "del", quote: "old" }]);
+  });
+
+  it("closes the diff gutter's comment box and the note box when the editor's tab is hidden", async () => {
+    const view = await editor("a\nnew\nc\n", "a\nold\nc\n");
+    await act(async () => {
+      view.state.facet(gitCommentFacet)!({
+        line: { kind: "add", text: "new", oldNumber: null, newNumber: 2 },
+        anchor: new DOMRect(10, 10, 20, 12),
+      });
+    });
+    expect(find("[data-note-box]")).not.toBeNull();
+    await editor("a\nnew\nc\n", "a\nold\nc\n", true, false);
+    expect(find("[data-note-box]")).toBeNull();
+
+    const again = await editor("a\nnew\nc\n", "a\nold\nc\n");
+    expect(find("[data-note-box]")).toBeNull();
+    await selectLines(again, 2, 2);
+    await click("[data-editor-note]");
+    expect(find("[data-note-box]")).not.toBeNull();
+    await editor("a\nnew\nc\n", "a\nold\nc\n", true, false);
+    expect(find("[data-note-box]")).toBeNull();
   });
 
   it("marks a selection as added only when every line in it is", async () => {

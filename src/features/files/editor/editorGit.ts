@@ -49,7 +49,7 @@ const gitStageFacet = Facet.define<GitStageHandler, GitStageHandler | null>({
   combine: (values) => values[0] ?? null,
 });
 
-const gitCommentFacet = Facet.define<
+export const gitCommentFacet = Facet.define<
   GitCommentHandler,
   GitCommentHandler | null
 >({

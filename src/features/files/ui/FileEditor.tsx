@@ -1323,6 +1323,7 @@ export function CodeMirrorEditor({
     if (!active) {
       setSelectionTarget(null);
       setNoteTarget(null);
+      setCommentTarget(null);
     }
   }, [active]);
 
@@ -1341,7 +1342,7 @@ export function CodeMirrorEditor({
         ) : null}
         <div ref={hostRef} className="min-h-0 flex-1" />
       </div>
-      {commentTarget ? (
+      {commentTarget && active ? (
         <DiffCommentComposer
           path={commentPath}
           target={commentTarget}
