@@ -38,6 +38,8 @@ struct Play {
     busy: bool,
     /// Stop is clicked while the next lookup of a pod is under way.
     click_stop: Option<Shared>,
+    /// Hold one request outside the world's lock until the test releases it.
+    hang: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     /// Runpod refuses every new stop time.
     no_stop_at: bool,
     /// The queue's own list fails.
@@ -125,11 +127,18 @@ impl World for Fake {
             .collect())
     }
     fn pod(&self, id: &str) -> Result<PodView, ApiError> {
+        let hang = self.play().hang.take();
+        if let Some((entered, release)) = hang {
+            entered.send(()).unwrap();
+            release
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
         let mut play = self.play();
         play.net()?;
         if let Some(shared) = play.click_stop.take() {
             let click = |store: &mut Store| {
-                store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+                store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
                 Ok(())
             };
             shared.change(click).unwrap();
@@ -346,7 +355,7 @@ impl World for Fake {
     fn public_key(&self, _: &str) -> Result<String, String> {
         Ok("ssh-ed25519 AAAA".into())
     }
-    fn model_secret(&self) -> Result<String, String> {
+    fn model_secret(&self, _: &Run) -> Result<String, String> {
         Ok("clp-secret".into())
     }
     fn open_link(&mut self, _: &Run, _: &(String, u16, String), _: &str) -> Result<(), String> {
@@ -381,8 +390,12 @@ impl World for Fake {
     fn forget_run(&self, _: &Run) {}
 }
 
+#[path = "many_tests.rs"]
+mod many;
+
 struct Stage {
     engine: Engine<Fake>,
+    cleanup: Engine<Fake>,
     fake: Fake,
     dir: PathBuf,
 }
@@ -473,7 +486,7 @@ impl Stage {
             .shared
             .change(|store| {
                 store.change_account(Some("mine".into()));
-                let mut card = store.run.take().unwrap().quote;
+                let mut card = store.runs.pop().unwrap().quote;
                 card.made_at = now;
                 card.expires_at = now + QUOTE_LIFE;
                 for chat in ["one", "two"] {
@@ -498,9 +511,17 @@ impl Stage {
         let store = self.engine.shared.get();
         let card = store.quotes.iter().find(|q| q.id == id).unwrap();
         let prices = self.fake.prices(card).unwrap();
-        self.engine
-            .shared
-            .change(|s| start_run(s, card, chat, &prices, balance, self.fake.now()))
+        self.engine.shared.change(|s| {
+            start_run(
+                s,
+                card,
+                chat,
+                &prices,
+                balance,
+                self.fake.now(),
+                &crate::runpod::short_id(),
+            )
+        })
     }
 
     fn extend(&self, minutes: u32, limit: f64, chat: Option<&str>) -> Result<ExtendAnswer, String> {
@@ -516,7 +537,7 @@ impl Stage {
         shared
             .change(|store| {
                 store.install = "mac1".into();
-                store.run = Some(run);
+                store.runs.push(run);
                 Ok(())
             })
             .unwrap();
@@ -527,7 +548,8 @@ impl Stage {
             ..Play::default()
         })));
         Self {
-            engine: Engine::new(fake.clone(), shared),
+            engine: Engine::new(fake.clone(), shared.clone(), Some("run1".into())),
+            cleanup: Engine::new(fake.clone(), shared, None),
             fake,
             dir,
         }
@@ -537,15 +559,41 @@ impl Stage {
     fn relaunch(&mut self) {
         self.fake.play().linked = false;
         let shared = Shared::open(self.dir.join("runpod.json")).unwrap();
-        self.engine = Engine::new(self.fake.clone(), shared);
+        self.engine = Engine::new(
+            self.fake.clone(),
+            shared.clone(),
+            shared.get().runs.first().map(|r| r.id.clone()),
+        );
+        self.cleanup = Engine::new(self.fake.clone(), shared, None);
     }
 
     fn run(&self) -> Run {
-        self.engine.shared.get().run.unwrap()
+        let store = self.engine.shared.get();
+        store
+            .runs
+            .first()
+            .or_else(|| store.past.first())
+            .unwrap()
+            .clone()
+    }
+
+    fn tick(&mut self) -> Option<u64> {
+        let shared = &self.engine.shared;
+        let id = shared.get().runs.first().map(|r| r.id.clone());
+        if id != self.engine.run_id {
+            self.engine = Engine::new(self.fake.clone(), shared.clone(), id.clone());
+        }
+        let cleanup = self.cleanup.step();
+        if id.is_some() {
+            // The worker wakes account cleanup as soon as its run is archived.
+            self.engine.step().or_else(|| self.cleanup.step())
+        } else {
+            cleanup
+        }
     }
 
     fn step(&mut self) {
-        self.engine.step();
+        self.tick();
         let run = self.run();
         let play = self.fake.play();
         for pod in &play.pods {
@@ -584,6 +632,119 @@ impl Stage {
 }
 
 #[test]
+fn the_old_file_keeps_its_live_pod_key_and_budget_until_the_stop_is_confirmed() {
+    // Written by the single-run app's store::write, after five minutes on a fake GPU.
+    let mut stage = Stage::ready();
+    let path = stage.engine.shared.path.clone();
+    std::fs::write(&path, include_bytes!("fixtures/runpod-v1.json")).unwrap();
+    stage.relaunch();
+    let run = stage.run();
+    let record = &run.pods[0];
+    assert_eq!(run.id, "d9a02423");
+    assert_eq!(run.local_port, Some(43117));
+    assert_eq!(run.model_key_name(), store::MODEL_KEY);
+    assert!(run.started_by_budget);
+    assert_eq!(stage.engine.shared.get().together_usd, 40.);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .used_usd,
+        20.
+    );
+    {
+        let mut play = stage.fake.play();
+        play.now = record.asked_at + 320;
+        let pod = &mut play.pods[0];
+        assert_eq!(Some(&pod.view.id), record.id.as_ref());
+        pod.view.name = record.name.clone();
+        pod.view.stop_at = record.stop_at;
+        pod.made = record.asked_at;
+    }
+    stage.step();
+    assert!(stage.fake.play().linked);
+    assert!(stage.run().spent_usd > run.spent_usd);
+    want_stop(&stage);
+    // Old builds deserialize run as Option<Run> and refuse an unreadable file.
+    #[derive(serde::Deserialize)]
+    struct OldStore {
+        #[serde(rename = "run")]
+        _run: Option<Run>,
+    }
+    assert!(serde_json::from_slice::<OldStore>(include_bytes!("fixtures/runpod-v1.json")).is_ok());
+    assert!(serde_json::from_slice::<OldStore>(&std::fs::read(&path).unwrap()).is_err());
+    stage.relaunch();
+    assert_eq!(stage.run().model_key_name(), store::MODEL_KEY);
+    stage.until(Phase::Stopped);
+    let store = store::read(&path).unwrap();
+    assert!(store.runs.is_empty());
+    assert_eq!(stage.fake.play().deleted, ["pod1"]);
+    assert_eq!(store.past[0].id, run.id);
+    let paid = store.budget_view().unwrap().unwrap().used_usd;
+    assert!(paid >= store.past[0].spent_usd && paid < 0.40);
+}
+
+#[test]
+fn two_models_reserve_together_and_keep_their_own_budget_rights() {
+    let mut stage = Stage::cards();
+    stage.budget(40.);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            s.quotes[1].setup.model = "another/repo".into();
+            Ok(())
+        })
+        .unwrap();
+    let first = stage
+        .start("one", Some("one"), 50.)
+        .unwrap()
+        .run_id
+        .unwrap();
+    assert!(stage
+        .start("two", Some("two"), 23.99)
+        .unwrap_err()
+        .contains("balance"));
+    let second = stage
+        .start("two", Some("two"), 24.)
+        .unwrap()
+        .run_id
+        .unwrap();
+    stage.relaunch();
+    let shared = &stage.engine.shared;
+    let store = shared.get();
+    assert_eq!(
+        store.runs.iter().map(|r| &r.id).collect::<Vec<_>>(),
+        [&first, &second]
+    );
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 0.);
+    assert_eq!(store.together().used_usd, 40.);
+    for id in [&first, &second] {
+        assert!(
+            shared
+                .change(|s| extend(s, id, 10, 20., Some("one"), stage.fake.now()))
+                .unwrap()
+                .done
+        );
+        for chat in [None, Some("one")] {
+            let err = shared
+                .change(|s| extend(s, id, 10, 20.01, chat, stage.fake.now()))
+                .unwrap_err();
+            assert!(
+                err.contains("$40.00") && err.contains("in use") && err.contains("Runpod page")
+            );
+        }
+    }
+    stage.budget(45.);
+    assert_eq!(shared.get().budget_view().unwrap().unwrap().left_usd, 5.);
+    assert!(shared.get().runs.iter().all(|r| !r.started_by_budget));
+}
+
+#[test]
 fn agents_need_their_own_live_card_and_a_budget_for_this_account() {
     let stage = Stage::cards();
     let shared = &stage.engine.shared;
@@ -608,7 +769,7 @@ fn agents_need_their_own_live_card_and_a_budget_for_this_account() {
     stage.fake.pass(1800);
     assert!(start().unwrap_err().contains("30 minutes"));
     assert!(stage.start("one", None, 50.0).is_err());
-    assert!(shared.get().run.is_none());
+    assert!(shared.get().runs.is_empty());
     assert!(stage.fake.play().asked.is_empty());
 }
 
@@ -633,10 +794,28 @@ fn a_click_and_an_agent_both_check_the_key_price_balance_and_newest_card() {
         let quote = store.quotes[0].clone();
         let prices = stage.fake.prices(&quote).unwrap();
         store.has_key = false;
-        assert!(start_run(&mut store, &quote, chat, &prices, 50.0, stage.fake.now()).is_err());
+        assert!(start_run(
+            &mut store,
+            &quote,
+            chat,
+            &prices,
+            50.0,
+            stage.fake.now(),
+            "test"
+        )
+        .is_err());
         store.has_key = true;
         store.quotes[0].id = "new".into();
-        assert!(start_run(&mut store, &quote, chat, &prices, 50.0, stage.fake.now()).is_err());
+        assert!(start_run(
+            &mut store,
+            &quote,
+            chat,
+            &prices,
+            50.0,
+            stage.fake.now(),
+            "test"
+        )
+        .is_err());
     }
     assert_eq!(shared.get().quotes.len(), 2);
     let answer = stage.start("one", None, 50.0).unwrap();
@@ -671,6 +850,7 @@ fn two_starts_at_the_exact_limit_leave_one_reservation_and_one_card() {
                 &prices,
                 4.0,
                 stage.fake.now(),
+                &crate::runpod::short_id(),
             )
         })
     };
@@ -830,14 +1010,14 @@ fn agent_raises_on_a_clicked_run_never_buy_permission_for_time_alone() {
     stage
         .engine
         .shared
-        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .change(|s| answer_ask(s, &s.runs[0].id.clone(), &ask, true, stage.fake.now()))
         .unwrap();
     assert_eq!(stage.run().agent_usd, 1.0);
     let ask = stage.extend(0, 24.0, chat).unwrap().ask_id.unwrap();
     stage
         .engine
         .shared
-        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .change(|s| answer_ask(s, &s.runs[0].id.clone(), &ask, true, stage.fake.now()))
         .unwrap();
     assert_eq!(stage.run().agent_usd, 1.0);
     assert_eq!(stage.run().limit_usd, 24.0);
@@ -847,7 +1027,7 @@ fn agent_raises_on_a_clicked_run_never_buy_permission_for_time_alone() {
         .engine
         .shared
         .change(|s| {
-            s.run.as_mut().unwrap().budget_id = Some("different".into());
+            s.runs.first_mut().unwrap().budget_id = Some("different".into());
             Ok(())
         })
         .unwrap();
@@ -877,7 +1057,7 @@ fn refused_extensions_are_errors_for_clicks_and_agents_without_asking() {
             Phase::Queued,
         ] {
             let mut store = stage.engine.shared.get();
-            store.run.as_mut().unwrap().set_phase(phase, T0);
+            store.runs.first_mut().unwrap().set_phase(phase, T0);
             assert!(extend(&mut store, &old.id, 1, 21.0, chat, T0).is_err());
         }
     }
@@ -888,7 +1068,7 @@ fn refused_extensions_are_errors_for_clicks_and_agents_without_asking() {
 }
 
 #[test]
-fn history_eviction_settles_the_oldest_run_in_the_same_save_as_the_start() {
+fn history_eviction_settles_the_oldest_run_in_the_same_save_as_the_stop() {
     let mut stage = Stage::cards();
     stage.budget(22.0);
     let shared = &stage.engine.shared;
@@ -896,7 +1076,6 @@ fn history_eviction_settles_the_oldest_run_in_the_same_save_as_the_start() {
         .change(|s| {
             let mut run = temporary_run();
             run.set_phase(Phase::Stopped, T0);
-            s.run = Some(run.clone());
             for i in 0..store::PAST_RUNS {
                 run.id = format!("old{i}");
                 s.past.push(run.clone());
@@ -917,10 +1096,13 @@ fn history_eviction_settles_the_oldest_run_in_the_same_save_as_the_start() {
         })
         .unwrap();
     assert!(stage.start("one", Some("one"), 50.0).unwrap().started);
+    assert_eq!(shared.get().budget_view().unwrap().unwrap().left_usd, 0.0);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
     stage.relaunch();
     let store = stage.engine.shared.get();
     assert_eq!(store.past.len(), store::PAST_RUNS);
-    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 0.0);
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 20.0);
     assert_eq!(store.budget.unwrap().settled_usd, 2.0);
 }
 
@@ -958,7 +1140,7 @@ fn no_start_or_approval_counts_if_its_reservation_cannot_be_saved() {
     std::fs::remove_dir_all(&stage.dir).unwrap();
     std::fs::write(&stage.dir, "full").unwrap();
     assert!(shared
-        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .change(|s| answer_ask(s, &s.runs[0].id.clone(), &ask, true, stage.fake.now()))
         .is_err());
     assert_eq!(shared.get(), before);
     std::fs::remove_file(&stage.dir).unwrap();
@@ -1066,7 +1248,7 @@ fn loading_reads_the_log_sparingly_and_never_goes_backwards() {
     assert_eq!(stage.run().loaded, Some(0.63));
     assert!(!stage.run().warming);
     let saved = store::read(&stage.engine.shared.path).unwrap();
-    assert_eq!(saved.run.unwrap().loaded, None);
+    assert_eq!(saved.runs[0].loaded, None);
     stage.fake.pass(14);
     stage.step();
     assert_eq!(stage.fake.play().log_reads, 1);
@@ -1517,8 +1699,8 @@ fn a_temporary_gpu_can_be_retried_or_queued_without_storage() {
         .shared
         .change(|store| {
             store
-                .run
-                .as_mut()
+                .runs
+                .first_mut()
                 .unwrap()
                 .set_phase(Phase::WaitingGpu, stage.fake.now());
             Ok(())
@@ -1660,7 +1842,7 @@ fn queue_up(stage: &mut Stage) -> String {
         .engine
         .shared
         .change(|store| {
-            let run = store.run.as_mut().unwrap();
+            let run = store.runs.first_mut().unwrap();
             run.set_phase(Phase::Queued, now);
             run.queued_name = Some("clupiler-mac1-run1-gpu-1-q1".into());
             run.end_by = now + QUEUE_WAIT;
@@ -1706,7 +1888,7 @@ fn a_queued_pod_keeps_one_end_time_from_its_real_start() {
     let made = stage.fake.now();
     // Found late, and its first stop time can't be set yet.
     stage.fake.pass(600);
-    stage.engine.step();
+    stage.tick();
     assert_eq!(stage.run().end_by, made + 120 * 60);
     for _ in 0..10 {
         stage.fake.pass(30);
@@ -1742,10 +1924,13 @@ fn vanished(place_too: bool) {
     assert_eq!(stage.fake.play().asked.len(), asked);
     // It may have run while no one looked, so its part of the budget stays used.
     stage.fake.pass(2 * UNANSWERED);
-    stage.engine.step();
+    stage.tick();
     let store = stage.engine.shared.get();
     assert!(store.loose.is_empty());
-    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0 - granted);
+    assert_eq!(
+        store.budget_view().unwrap().unwrap().left_usd,
+        40.0 - granted
+    );
 }
 
 #[test]
@@ -1767,7 +1952,7 @@ fn a_queue_call_without_an_answer_is_never_sent_again() {
     stage.until(Phase::Stopped);
     deliver(&stage);
     stage.fake.pass(61);
-    assert_eq!(stage.engine.step(), Some(60));
+    assert_eq!(stage.tick(), Some(60));
     assert_eq!(stage.fake.play().running(), 0);
     let run = stage.run();
     assert_eq!(run.pods.last().unwrap().id.as_deref(), Some("late"));
@@ -1775,8 +1960,8 @@ fn a_queue_call_without_an_answer_is_never_sent_again() {
     assert!(stage.engine.unknown().unwrap().is_empty());
     // Nothing is looked for after the place has run out.
     stage.fake.pass(QUEUE_WAIT + UNANSWERED);
-    stage.engine.step();
-    assert!(stage.engine.step().is_none());
+    stage.tick();
+    assert!(stage.tick().is_none());
 }
 
 #[test]
@@ -1786,7 +1971,7 @@ fn a_pod_that_comes_while_stopping_still_counts_as_spent() {
     deliver(&stage);
     stage.fake.pass(360);
     want_stop(&stage);
-    stage.engine.step();
+    stage.tick();
     stage.until(Phase::Stopped);
     let run = stage.run();
     assert_eq!(stage.fake.play().running(), 0);
@@ -1810,7 +1995,7 @@ fn want_stop(stage: &Stage) {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
             Ok(())
         })
         .unwrap();
@@ -1837,7 +2022,7 @@ fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
     assert_eq!(asks.len(), 1);
     assert_eq!(asks[0].chat, "two");
     assert_eq!(asks[0].expires_at, now + 1800);
-    let answer = |id: &str, yes, at| shared.change(|s| answer_ask(s, id, yes, at));
+    let answer = |id: &str, yes, at| shared.change(|s| answer_ask(s, "run1", id, yes, at));
     assert!(answer(&first, true, now).is_err());
     assert!(answer(&second, true, now + 1800).is_err());
     answer(&second, false, now).unwrap();
@@ -1862,7 +2047,7 @@ fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
     assert!(stage
         .engine
         .shared
-        .change(|s| answer_ask(s, &stale, true, now))
+        .change(|s| answer_ask(s, "run1", &stale, true, now))
         .is_err());
 }
 
@@ -1887,21 +2072,20 @@ fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
             .engine
             .shared
             .change(|s| {
-                let run = s.run.as_mut().unwrap();
-                run.phase = if over {
-                    Phase::Stopped
-                } else {
-                    Phase::Starting
-                };
-                run.spent_usd = 0.0;
+                if over && !s.runs.is_empty() {
+                    let mut run = s.runs.remove(0);
+                    run.phase = Phase::Stopped;
+                    s.archive(run)?;
+                }
                 s.loose = vec![];
                 if loose {
                     s.loose.push(Loose {
                         name: "pod".into(),
-                        run: run.id.clone(),
+                        run: s.past[0].id.clone(),
                         account: s.account.clone(),
                         until: T0,
                         nothing: false,
+                        ..Loose::default()
                     });
                 }
                 Ok(s.budget_view()?.unwrap().left_usd)
@@ -1916,7 +2100,7 @@ fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
     assert_eq!(left(true, true), 40.0 - granted);
     let passed = T0 - stage.fake.now() + 61;
     stage.fake.pass(passed);
-    stage.engine.step();
+    stage.tick();
     let store = stage.engine.shared.get();
     assert!(store.loose.is_empty());
     assert_eq!(
@@ -1974,7 +2158,7 @@ fn forget_place(stage: &Stage) {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().queued_id = None;
+            store.runs.first_mut().unwrap().queued_id = None;
             Ok(())
         })
         .unwrap();
@@ -2004,7 +2188,7 @@ fn stop_while_queued_leaves_the_queue() {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
             Ok(())
         })
         .unwrap();
@@ -2034,7 +2218,7 @@ fn a_cancelled_place_in_the_queue_gives_its_budget_back() {
     assert!(stage.engine.shared.get().loose[0].nothing);
     assert_eq!(left(&stage), 40.0);
     stage.fake.pass(2 * UNANSWERED);
-    stage.engine.step();
+    stage.tick();
     assert!(stage.engine.shared.get().loose.is_empty());
     assert_eq!(left(&stage), 40.0);
 }
@@ -2047,7 +2231,7 @@ fn a_pod_runpod_was_never_asked_for_costs_the_budget_nothing() {
     // As after a crash between saving the record and the call itself.
     let asked_at = stage.fake.now();
     let edit = |s: &mut Store| {
-        let run = s.run.as_mut().unwrap();
+        let run = s.runs.first_mut().unwrap();
         run.set_phase(Phase::Starting, asked_at);
         run.pods.push(PodRecord {
             name: "clupiler-mac1-run1-gpu-1".into(),
@@ -2259,12 +2443,12 @@ fn storage_without_an_answer_is_asked_for_once_and_looked_for_a_day() {
     // It turns up after all, so it is in the list.
     stage.fake.play().volumes = hidden;
     stage.fake.pass(61);
-    stage.engine.step();
+    stage.tick();
     assert_eq!(
         stage.engine.shared.get().volumes[0].id.as_deref(),
         Some("vol1")
     );
-    assert!(stage.engine.step().is_none());
+    assert!(stage.tick().is_none());
 }
 
 #[test]
@@ -2282,7 +2466,7 @@ fn earlier_storage_can_still_turn_up_during_a_temporary_run() {
         .change(|store| {
             let mut next = temporary_run();
             next.id = "temporary".into();
-            store.run = Some(next);
+            store.runs.push(next);
             Ok(())
         })
         .unwrap();
@@ -2309,7 +2493,7 @@ fn storage_that_never_turns_up_is_forgotten_after_a_day() {
     stage.until(Phase::Stopped);
     assert_eq!(stage.engine.shared.get().volumes.len(), 1);
     stage.fake.pass(DAY + 1);
-    stage.engine.step();
+    stage.tick();
     assert!(stage.engine.shared.get().volumes.is_empty());
 }
 
@@ -2353,7 +2537,7 @@ fn a_known_pod_is_turned_off_even_when_the_lists_fail() {
         .engine
         .shared
         .change(|store| {
-            let run = store.run.as_mut().unwrap();
+            let run = store.runs.first_mut().unwrap();
             let mut lost = run.pods[0].clone();
             lost.name = "lost".into();
             lost.id = None;
@@ -2365,7 +2549,7 @@ fn a_known_pod_is_turned_off_even_when_the_lists_fail() {
     want_stop(&stage);
     stage.step();
     // Runpod said to wait 40 seconds, so that is what it does.
-    assert_eq!(stage.engine.step(), Some(40));
+    assert_eq!(stage.tick(), Some(40));
     assert_eq!(stage.fake.play().running(), 0);
     assert_eq!(stage.run().phase, Phase::Stopping);
     stage.fake.play().lists_down = false;
@@ -2383,7 +2567,7 @@ fn a_stop_click_holds_when_the_disk_is_full() {
         .engine
         .shared
         .hold(|store| {
-            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
             Ok(())
         })
         .unwrap();
@@ -2512,7 +2696,7 @@ fn stop_after_a_lost_answer_still_removes_the_pod() {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
             Ok(())
         })
         .unwrap();
@@ -2558,7 +2742,7 @@ fn off_is_said_only_after_runpod_confirms() {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
             Ok(())
         })
         .unwrap();
@@ -2589,7 +2773,7 @@ fn strange_pods_are_listed_and_never_touched() {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().stop_wanted = Some(StopReason::User);
+            store.runs.first_mut().unwrap().stop_wanted = Some(StopReason::User);
             Ok(())
         })
         .unwrap();
@@ -2615,7 +2799,7 @@ fn a_refused_repeat_takes_a_new_name_and_a_late_pod_is_removed() {
     }
     assert!(stage.engine.unknown().unwrap().is_empty());
     stage.fake.pass(61);
-    stage.engine.step();
+    stage.tick();
     let play = stage.fake.play();
     assert_eq!(play.deleted, ["late"]);
     assert_eq!(play.running(), 1);
@@ -2653,17 +2837,17 @@ fn a_pod_that_turns_up_after_the_stop_is_removed_and_counted() {
     stage.fake.pass(SETTLE + 1);
     stage.until(Phase::Stopped);
     // Another round is asked for while it may still come.
-    assert_eq!(stage.engine.step(), Some(60));
+    assert_eq!(stage.tick(), Some(60));
     {
         let mut play = stage.fake.play();
         play.pods.push(late);
         play.delete_fails = true;
     }
     stage.fake.pass(61);
-    stage.engine.step();
+    stage.tick();
     stage.fake.play().delete_fails = false;
     stage.fake.pass(120);
-    stage.engine.step();
+    stage.tick();
     assert_eq!(stage.fake.play().running(), 0);
     let run = stage.run();
     assert_eq!(run.pods.len(), 1);
@@ -2671,9 +2855,9 @@ fn a_pod_that_turns_up_after_the_stop_is_removed_and_counted() {
     assert_eq!(run.pods[0].ended_at, Some(stage.fake.now()));
     assert!(run.spent_usd > 0.3, "{}", run.spent_usd);
     stage.fake.pass(DAY);
-    stage.engine.step();
+    stage.tick();
     assert!(stage.engine.shared.get().loose.is_empty());
-    assert!(stage.engine.step().is_none());
+    assert!(stage.tick().is_none());
 }
 
 #[test]
@@ -2702,8 +2886,8 @@ fn a_late_pod_is_removed_while_the_queue_list_is_down() {
     stage.fake.play().queue_down = true;
     forget_place(&stage);
     want_stop(&stage);
-    stage.engine.step();
-    stage.engine.step();
+    stage.tick();
+    stage.tick();
     assert_eq!(stage.fake.play().running(), 0);
     stage.fake.play().queue_down = false;
     stage.until(Phase::Stopped);
@@ -2768,7 +2952,7 @@ fn a_late_pod_counts_as_running_until_it_is_deleted() {
         play.delete_fails = true;
     }
     stage.fake.pass(61);
-    stage.engine.step();
+    stage.tick();
     let open = |run: &Run| run.pods.iter().filter(|p| p.ended_at.is_none()).count();
     assert_eq!(open(&stage.run()), 2);
     stage.until(Phase::Ready);
@@ -2782,7 +2966,7 @@ fn a_late_pod_counts_as_running_until_it_is_deleted() {
     }
     for _ in 0..2 {
         stage.fake.pass(61);
-        stage.engine.step();
+        stage.tick();
     }
     assert_eq!(open(&stage.run()), 1);
     assert_eq!(stage.fake.play().running(), 1);
@@ -2800,7 +2984,7 @@ fn a_pod_that_was_never_seen_is_not_followed_by_another() {
     for _ in 0..30 {
         stage.fake.play().conflict = true;
         stage.fake.pass(60);
-        stage.engine.step();
+        stage.tick();
     }
     assert_eq!(stage.run().phase, Phase::Failed);
     let play = stage.fake.play();
@@ -2834,7 +3018,7 @@ fn a_pod_from_the_queue_that_is_off_already_is_removed() {
     }
     for _ in 0..8 {
         stage.fake.pass(15);
-        stage.engine.step();
+        stage.tick();
     }
     assert!(stage.run().phase.over());
     assert!(stage.fake.play().pods.is_empty());
@@ -2849,7 +3033,7 @@ fn a_refused_shorter_stop_time_turns_it_off() {
     stage.fake.play().pods[0].view.cost_hour = limit * 10.0;
     for _ in 0..6 {
         stage.fake.pass(15);
-        stage.engine.step();
+        stage.tick();
     }
     assert!(stage.run().phase.over());
     assert_eq!(stage.fake.play().running(), 0);
@@ -2861,7 +3045,7 @@ fn a_gpu_from_the_queue_that_can_not_be_read_yet_is_waited_for() {
     queue_up(&mut stage);
     deliver(&stage);
     let pod = stage.fake.play().pods.pop().unwrap();
-    stage.engine.step();
+    stage.tick();
     assert_eq!(stage.run().phase, Phase::Queued);
     stage.fake.pass(30);
     stage.fake.play().pods.push(pod);
@@ -2884,12 +3068,13 @@ fn another_account_is_never_searched_for_loose_ends() {
             account: "one".into(),
             until,
             nothing: false,
+            ..Loose::default()
         });
         Ok(())
     };
     stage.engine.shared.change(edit).unwrap();
     stage.fake.pass(61);
-    assert!(stage.engine.step().is_none());
+    assert!(stage.tick().is_none());
     assert_eq!(stage.engine.shared.get().loose.len(), 1);
 }
 
@@ -2903,14 +3088,14 @@ fn a_pod_that_stopped_itself_is_open_until_it_is_deleted() {
     }
     for _ in 0..10 {
         stage.fake.pass(15);
-        stage.engine.step();
+        stage.tick();
     }
     assert_eq!(stage.run().phase, Phase::Stopping);
     assert!(stage.run().pods[0].ended_at.is_none());
     stage.fake.play().delete_fails = false;
     for _ in 0..5 {
         stage.fake.pass(15);
-        stage.engine.step();
+        stage.tick();
     }
     assert!(stage.run().phase.over());
     assert!(stage.fake.play().pods.is_empty());
@@ -2924,7 +3109,7 @@ fn a_higher_price_shortens_the_stop_time_on_a_full_disk() {
     std::fs::write(&stage.dir, "full").unwrap();
     stage.fake.play().pods[0].view.cost_hour = limit * 6.0;
     stage.fake.pass(20);
-    stage.engine.step();
+    stage.tick();
     let now = stage.fake.now();
     let run = stage.run();
     assert!(run.pods[0].rate >= limit * 6.0);
@@ -2961,7 +3146,7 @@ fn a_dear_pod_from_the_queue_is_turned_off_even_if_its_stop_time_fails() {
     queue_up(&mut stage);
     deliver(&stage);
     stage.fake.play().pods[0].view.cost_hour = 9.0;
-    stage.engine.step();
+    stage.tick();
     assert_eq!(stage.run().phase, Phase::Stopping);
     stage.until(Phase::Failed);
     assert_eq!(stage.fake.play().running(), 0);
@@ -3017,7 +3202,7 @@ fn a_new_place_that_is_not_shown_yet_is_not_called_off() {
     assert_eq!(stage.run().phase, Phase::Stopping);
     stage.fake.play().queue = places;
     deliver(&stage);
-    stage.engine.step();
+    stage.tick();
     stage.until(Phase::Stopped);
     assert_eq!(stage.fake.play().running(), 0);
 }
@@ -3047,7 +3232,7 @@ fn a_known_place_that_can_not_be_read_yet_is_waited_for() {
     let mut stage = Stage::new(a_run(false));
     queue_up(&mut stage);
     let places = std::mem::take(&mut stage.fake.play().queue);
-    stage.engine.step();
+    stage.tick();
     assert_eq!(stage.run().phase, Phase::Queued);
     stage.fake.pass(30);
     stage.fake.play().queue = places;
@@ -3096,7 +3281,7 @@ fn storage_with_half_a_model_is_used_again() {
     again.started_at = stage.fake.now();
     again.end_by = stage.fake.now() + 120 * 60;
     let edit = |store: &mut Store| {
-        store.run = Some(again);
+        store.runs.push(again);
         Ok(())
     };
     stage.engine.shared.change(edit).unwrap();
@@ -3120,7 +3305,7 @@ fn a_gpu_that_comes_from_the_queue_just_at_the_stop_is_waited_for() {
     }
     assert_eq!(stage.run().phase, Phase::Stopping);
     stage.fake.play().pods.push(pod);
-    stage.engine.step();
+    stage.tick();
     stage.step();
     stage.until(Phase::Stopped);
     assert_eq!(stage.fake.play().running(), 0);

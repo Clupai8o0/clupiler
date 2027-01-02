@@ -237,8 +237,8 @@ mod http {
         service
             .shared
             .change(|s| {
-                s.run = Some(run);
-                s.local_port = Some(port);
+                run.local_port = Some(port);
+                s.runs.push(run);
                 Ok(())
             })
             .unwrap();
@@ -253,7 +253,11 @@ mod http {
         );
         service.pictures.connect("one", &link);
         assert_eq!(
-            service.snapshot().local_url.unwrap(),
+            service.snapshot().runs[0]
+                .local_url
+                .as_ref()
+                .unwrap()
+                .as_str(),
             format!("http://127.0.0.1:{port}")
         );
         let fake = Mutex::new(Fake {
@@ -293,16 +297,29 @@ mod http {
     #[test]
     fn a_prompt_marks_use_saves_at_the_requested_root_and_returns_the_cached_answer() {
         with_server(|service, fake, root| {
+            service
+                .shared
+                .change(|s| {
+                    let mut text = s.runs[0].clone();
+                    text.id = "text".into();
+                    text.quote.setup.kind = Kind::Text;
+                    text.last_active = 1;
+                    s.runs.insert(0, text);
+                    Ok(())
+                })
+                .unwrap();
             let jobs = &service.pictures;
             let before = unix_now();
             let input = request(json!({"prompt":"a bird","name":"jay","seed":123}));
             let answer = jobs.submit(service, "one", input, root).unwrap();
             assert_eq!(answer.state, State::Done, "{answer:?}");
-            assert!(service.shared.get().run.unwrap().last_active >= before);
+            assert!(service.shared.get().runs[1].last_active >= before);
+            assert_eq!(service.shared.get().runs[0].last_active, 1);
             assert_eq!(answer.files, [root.join("pictures/jay-1.png")]);
             assert_eq!(fs::read(&answer.files[0]).unwrap(), PNG);
             let again = jobs.result(service, "one", &answer.job).unwrap();
             assert_eq!(again.files, answer.files);
+            assert!(jobs.result(service, "text", &answer.job).is_err());
             assert!(jobs.result(service, "other", &answer.job).is_err());
             assert!(jobs
                 .result(service, "one", "unknown")
@@ -328,7 +345,7 @@ mod http {
                 service
                     .shared
                     .change(|s| {
-                        let run = s.run.as_mut().unwrap();
+                        let run = &mut s.runs[0];
                         run.set_phase(phase, unix_now());
                         run.quote.setup.kind = kind;
                         Ok(())

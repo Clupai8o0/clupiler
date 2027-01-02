@@ -45,7 +45,7 @@ pub trait World: Send {
     fn create_volume(&self, name: &str, gb: u32, place: &str) -> Result<VolumeView, ApiError>;
     fn prices(&self, quote: &Quote) -> Result<Prices, ApiError>;
     fn public_key(&self, run: &str) -> Result<String, String>;
-    fn model_secret(&self) -> Result<String, String>;
+    fn model_secret(&self, run: &Run) -> Result<String, String>;
     fn open_link(
         &mut self,
         run: &Run,
@@ -78,6 +78,10 @@ impl Shared {
 
     pub fn get(&self) -> Store {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn same_account(&self, account: &str) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).account == account
     }
 
     pub fn change<T>(
@@ -115,13 +119,15 @@ impl Shared {
     /// For readings that change every few seconds and may be lost in a crash.
     fn note_live(&self, run_id: &str, edit: impl FnOnce(&mut Run)) {
         let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(run) = store.run.as_mut().filter(|run| run.id == run_id) {
+        if let Some(run) = store.live_mut(run_id) {
             edit(run);
         }
     }
 }
 
 pub struct Engine<W: World> {
+    /// Fixed for the life of a worker. None is the account cleanup worker.
+    run_id: Option<String>,
     pub world: W,
     pub shared: Shared,
     pub problem: Option<String>,
@@ -200,8 +206,9 @@ fn gone(status: &str) -> bool {
 }
 
 impl<W: World> Engine<W> {
-    pub fn new(world: W, shared: Shared) -> Self {
+    pub fn new(world: W, shared: Shared, run_id: Option<String>) -> Self {
         Self {
+            run_id,
             world,
             shared,
             problem: None,
@@ -239,18 +246,20 @@ impl<W: World> Engine<W> {
     /// A pod whose end was already written down.
     fn known_gone(&self, id: &str) -> bool {
         let store = self.shared.get();
-        let mut pods = store.run.iter().chain(&store.past).flat_map(|r| &r.pods);
+        let mut pods = store.runs.iter().chain(&store.past).flat_map(|r| &r.pods);
         pods.any(|p| p.id.as_deref() == Some(id) && p.ended_at.is_some())
     }
 
     fn run(&self) -> Option<Run> {
-        self.shared.get().run.filter(|run| !run.phase.over())
+        let id = self.run_id.as_deref()?;
+        let store = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        store.live(id).cloned()
     }
 
     /// Holds on a full disk too: what is known about a paid pod must count for the limits.
     fn edit(&self, run_id: &str, edit: impl FnOnce(&mut Run)) -> Step {
         let change = |store: &mut Store| {
-            let run = store.run.as_mut().filter(|run| run.id == run_id);
+            let run = store.live_mut(run_id);
             edit(run.ok_or("The run is no longer there")?);
             Ok(())
         };
@@ -260,7 +269,7 @@ impl<W: World> Engine<W> {
     /// Before a paid call: it must be on the disk, and a stop that was just clicked wins.
     fn before_paying(&self, run_id: &str, edit: impl FnOnce(&mut Store)) -> Step {
         let change = |store: &mut Store| {
-            let run = store.run.as_ref().filter(|run| run.id == run_id);
+            let run = store.live(run_id);
             if run
                 .ok_or("The run is no longer there")?
                 .stop_wanted
@@ -286,14 +295,17 @@ impl<W: World> Engine<W> {
 
     /// One round. Returns the seconds until the next one, or None when there is nothing to watch.
     pub fn step(&mut self) -> Option<u64> {
-        self.tidy();
+        if self.run_id.is_none() {
+            self.tidy();
+            return self.unsettled().then_some(60);
+        }
         self.refused = false;
         let Some(run) = self.run() else {
             self.world.close_link();
             self.metrics = None;
             self.view = None;
             self.problem = None;
-            return self.unsettled().then_some(60);
+            return None;
         };
         let before = run.phase;
         let mut pause = 0;
@@ -314,9 +326,7 @@ impl<W: World> Engine<W> {
                 }
             }
         }
-        let Some(run) = self.run() else {
-            return self.unsettled().then_some(60);
-        };
+        let run = self.run()?;
         let now = self.world.now();
         self.shared.note_live(&run.id, |run| {
             run.spent_usd = rules::spent(&run.pods, now);
@@ -330,21 +340,33 @@ impl<W: World> Engine<W> {
             Phase::Storage | Phase::Stopping => 3,
             _ => 8,
         };
-        Some(next.max(pause))
+        let delay = next.max(pause);
+        if run.phase == Phase::Stopping {
+            return Some(delay);
+        }
+        // Don't sleep through a deadline, even when Runpod asks us to back off.
+        let end = match run.phase {
+            Phase::NoStock | Phase::Queued => end_of(&run),
+            _ => rules::hard_end(
+                end_of(&run),
+                rules::limit_time(&run.pods, run.limit_usd, now),
+            ),
+        };
+        Some(delay.min(end.saturating_sub(now).max(0) as u64))
     }
 
     /// Paid things from calls that never got an answer, apart from the current run's own storage.
     fn open_ends(&self) -> (Vec<Loose>, Vec<OwnVolume>) {
         let store = self.shared.get();
-        let busy = store
-            .run
-            .as_ref()
+        let busy: Vec<_> = store
+            .runs
+            .iter()
             .filter(|run| !run.phase.over() && !run.quote.setup.temporary)
-            .map(|run| volume_name(&store.install, &run.id));
+            .map(|run| volume_name(&store.install, &run.id))
+            .collect();
         let account = store.account;
         let mut volumes = store.volumes;
-        volumes
-            .retain(|v| v.id.is_none() && v.account == account && Some(&v.name) != busy.as_ref());
+        volumes.retain(|v| v.id.is_none() && v.account == account && !busy.contains(&v.name));
         let mut loose = store.loose;
         loose.retain(|l| l.account == account);
         (loose, volumes)
@@ -373,7 +395,7 @@ impl<W: World> Engine<W> {
                 Ok(false) if loose.until < now => {
                     let _ = self.shared.change(|store| {
                         store.loose.retain(|l| l.name != loose.name);
-                        let mut runs = store.run.iter_mut().chain(&mut store.past);
+                        let mut runs = store.runs.iter_mut().chain(&mut store.past);
                         if let Some(run) = runs.find(|run| run.id == loose.run) {
                             run.unseen |= !loose.nothing;
                         }
@@ -410,6 +432,7 @@ impl<W: World> Engine<W> {
                         account: store.account.clone(),
                         until,
                         nothing,
+                        ..Loose::default()
                     });
                 }
                 Ok(())
@@ -454,8 +477,15 @@ impl<W: World> Engine<W> {
     }
 
     fn round(&mut self, run: &Run) -> Step {
-        // The newest use counts before any limit is judged.
-        if run.phase == Phase::Ready {
+        // Fresh use can prevent a quiet stop. Never wait for it past a hard deadline.
+        let now = self.world.now();
+        if run.phase == Phase::Ready
+            && run.stop_wanted.is_none()
+            && rules::hard_end(
+                end_of(run),
+                rules::limit_time(&run.pods, run.limit_usd, now),
+            ) > now
+        {
             self.read_metrics(run)?;
         }
         let run = &self.run().ok_or_else(|| save("The run ended".into()))?;
@@ -587,7 +617,7 @@ impl<W: World> Engine<W> {
                 if let Some(volume) = store.volumes.iter_mut().find(|v| v.name == name) {
                     volume.id = Some(found.clone());
                 }
-                if let Some(run) = store.run.as_mut() {
+                if let Some(run) = store.live_mut(&run.id) {
                     run.quote.volume_id = Some(found);
                 }
                 Ok(())
@@ -745,7 +775,7 @@ impl<W: World> Engine<W> {
                     Kind::Text => (
                         pod::SERVE_IMAGE,
                         pod::serve_command(),
-                        Some(self.world.model_secret().map_err(Halt::Fail)?),
+                        Some(self.world.model_secret(run).map_err(Halt::Fail)?),
                     ),
                     Kind::Image => (pod::COMFY_IMAGE, pod::comfy_command(), None),
                 };
@@ -809,7 +839,7 @@ impl<W: World> Engine<W> {
                 };
                 // Saved before asking: this is how a crash finds the pod again.
                 self.before_paying(&run.id, |store| {
-                    if let Some(run) = &mut store.run {
+                    if let Some(run) = store.live_mut(&run.id) {
                         run.pods.push(record.clone());
                     }
                 })?;
@@ -906,7 +936,10 @@ impl<W: World> Engine<W> {
             return Err(halt);
         }
         self.before_paying(&run.id, |store| {
-            let mut pods = store.run.iter_mut().flat_map(|run| &mut run.pods);
+            let mut pods = store
+                .live_mut(&run.id)
+                .into_iter()
+                .flat_map(|run| &mut run.pods);
             if let Some(record) = pods.find(|p| p.name == record.name) {
                 record.stop_at = plan.stop_at;
                 record.tried_at = now;
@@ -1060,7 +1093,7 @@ impl<W: World> Engine<W> {
         if run.pods.iter().any(|p| ours(p) && rate > p.rate + 1e-6) {
             // Holds on a full disk too, or the stop time would stay where the old price put it.
             let raise = |store: &mut Store| {
-                let pods = store.run.iter_mut().filter(|other| other.id == run.id);
+                let pods = store.live_mut(&run.id).into_iter();
                 if let Some(record) = pods.flat_map(|run| &mut run.pods).find(|p| ours(p)) {
                     // Since when is not known, so it counts from the last time the old price was seen.
                     let from = record.rate_from.unwrap_or(record.asked_at);
@@ -1138,7 +1171,10 @@ impl<W: World> Engine<W> {
         if status["selfStop"] == true {
             self.shared
                 .hold(|store| {
-                    store.self_stop_proven = true;
+                    if let Some(run) = self.run_id.as_deref().and_then(|id| store.live_mut(id)) {
+                        run.self_stop_proven = true;
+                        store.self_stop_proven = true;
+                    }
                     Ok(())
                 })
                 .map_err(save)?;
@@ -1383,7 +1419,7 @@ impl<W: World> Engine<W> {
         self.may_pay(run)?;
         let now = self.world.now();
         self.before_paying(&run.id, |store| {
-            if let Some(run) = &mut store.run {
+            if let Some(run) = store.live_mut(&run.id) {
                 run.queue_asked = Some(now);
             }
         })?;
@@ -1496,7 +1532,7 @@ impl<W: World> Engine<W> {
             }
         }
         // Deleted earlier, but the answer to that was lost.
-        if let Some(run) = self.run().filter(|run| run.id == run_id) {
+        if let Some(run) = self.shared.get().live(run_id).cloned() {
             let open = |p: &&PodRecord| p.late && p.name == name && p.ended_at.is_none();
             for id in run.pods.iter().filter(open).filter_map(|p| p.id.as_ref()) {
                 if !pods.iter().any(|p| p.id == *id) {
@@ -1515,7 +1551,7 @@ impl<W: World> Engine<W> {
         let now = self.world.now();
         self.shared
             .hold(|store| {
-                let mut runs = store.run.iter_mut().chain(&mut store.past);
+                let mut runs = store.runs.iter_mut().chain(&mut store.past);
                 let Some(run) = runs.find(|run| run.id == run_id) else {
                     return Ok(());
                 };
@@ -1865,23 +1901,31 @@ impl<W: World> Engine<W> {
         if !run.quote.setup.temporary {
             self.settle_volume(run)?;
         }
-        // Before the run counts as over: the next Start puts its own key in the same place.
         self.world.forget_run(run);
-        self.edit(&run.id, |run| {
-            run.spent_usd = rules::spent(&run.pods, now);
-            let phase = if run.stop_reason == Some(StopReason::Failed) {
-                Phase::Failed
-            } else {
-                Phase::Stopped
-            };
-            run.set_phase(phase, now);
-            run.ended_at = Some(now);
-            run.stop_wanted = None;
-            run.off_at = None;
-            run.off_why = None;
-            run.live = Live::default();
-            run.progress = None;
-        })?;
+        self.shared
+            .hold(|store| {
+                let at = store
+                    .runs
+                    .iter()
+                    .position(|r| r.id == run.id)
+                    .ok_or("The run is no longer there")?;
+                let mut run = store.runs.remove(at);
+                run.spent_usd = rules::spent(&run.pods, now);
+                let phase = if run.stop_reason == Some(StopReason::Failed) {
+                    Phase::Failed
+                } else {
+                    Phase::Stopped
+                };
+                run.set_phase(phase, now);
+                run.ended_at = Some(now);
+                run.stop_wanted = None;
+                run.off_at = None;
+                run.off_why = None;
+                run.live = Live::default();
+                run.progress = None;
+                store.archive(run)
+            })
+            .map_err(save)?;
         self.metrics = None;
         self.view = None;
         self.download = None;
@@ -2008,13 +2052,19 @@ impl<W: World> Engine<W> {
     pub fn unknown(&self) -> Result<Vec<UnknownPod>, ApiError> {
         let pods = self.world.pods()?;
         let store = self.shared.get();
-        let runs: Vec<Run> = store.run.iter().chain(&store.past).cloned().collect();
+        let runs: Vec<Run> = store.runs.iter().chain(&store.past).cloned().collect();
         let mut unknown = Vec::new();
         for pod in pods.into_iter().filter(|p| p.status != "TERMINATED") {
             let waiting = runs
                 .iter()
                 .filter_map(|run| run.queued_name.as_ref())
-                .chain(store.loose.iter().map(|loose| &loose.name))
+                .chain(
+                    store
+                        .loose
+                        .iter()
+                        .filter(|l| l.account == store.account)
+                        .map(|l| &l.name),
+                )
                 .any(|name| *name == pod.name);
             if waiting {
                 continue;
@@ -2026,6 +2076,15 @@ impl<W: World> Engine<W> {
                     status: pod.status,
                     cost_hour: pod.cost_hour,
                 });
+                continue;
+            }
+            // A current worker owns its live pods, even if an old record has
+            // the same name. Only the worker may change their stop times.
+            if store.runs.iter().any(|run| {
+                run.pods
+                    .iter()
+                    .any(|p| p.ended_at.is_none() && p.id.as_deref() == Some(&pod.id))
+            }) {
                 continue;
             }
             let over = runs.iter().any(|run| {
