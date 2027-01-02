@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { HostEngine } from "./engine";
 import { HostStore } from "./store";
 import type { HostProvider } from "./providers";
-import type { SendTurnInput } from "../src/integrations/harness/core/types";
+import { CONTINUE_PROMPT } from "../src/features/sessions/model/inFlight";
+import type { ProviderSessionWatcher, SendTurnInput } from "../src/integrations/harness/core/types";
 import {
   hostInterruptedMessage,
   SESSION_WATCH_MAX_MS,
@@ -213,6 +214,142 @@ describe("sessions.watch", () => {
     expect(s.store.session(id).session.blocks.filter((block) => block.role === "system"))
       .toEqual([expect.objectContaining({ text: hostInterruptedMessage("update") })]);
     await recovered.close();
+  });
+
+  describe("a turn cut short by a clean stop", () => {
+    const works = (s: ReturnType<typeof setup>) => s.turn().onEvent({ type: "message.delta", text: "On it." });
+    async function cut(prepare: (s: ReturnType<typeof setup>, id: string) => void = works, intent?: "plan") {
+      const s = setup();
+      const lead = s.create("lead");
+      const id = s.create();
+      const made = s.store.session(id);
+      s.store.save({ ...made, revision: made.revision + 1, session: { ...made.session, providerSessionId: "thread", startedBy: lead } },
+        { type: "test" });
+      s.engine.command({ type: "send", commandId: "cut-send", sessionId: id, text: "Work",
+        ...(intent ? { intent } : {}) });
+      await vi.waitFor(() => expect(s.turn()).toBeDefined());
+      prepare(s, id);
+      await s.engine.close();
+      const next = new HostEngine(s.store, { codex: s.provider }, {
+        bootId: "next", startedAt: 20_000, lastStop: { at: 15_000, reason: "stopped" },
+      });
+      cleanups.push(() => next.close());
+      const prompts = () => s.store.session(id).session.blocks.filter((block) => block.role === "user" && !block.draft)
+        .map((block) => block.text);
+      return { s, id, lead, next, prompts };
+    }
+
+    it("goes on once the host serves, one time only, before the messages waiting behind it", async () => {
+      const { s, id, next, prompts } = await cut((s, id) => {
+        works(s);
+        s.engine.command({ type: "send", commandId: "waiting", sessionId: id, text: "Then this" });
+      });
+      expect(s.store.session(id).status).toBe("interrupted");
+      expect(prompts()).toEqual(["Work"]);
+      next.continueCutOff();
+      next.continueCutOff();
+      expect(prompts()).toEqual(["Work", CONTINUE_PROMPT]);
+      await vi.waitFor(() => expect(s.turn().text).toContain(CONTINUE_PROMPT));
+      s.finish();
+      await vi.waitFor(() => expect(prompts()).toEqual(["Work", CONTINUE_PROMPT, "Then this"]));
+    });
+
+    it("keeps waiting when the owner wrote first, stopped it, or archived it", async () => {
+      const wrote = await cut();
+      wrote.next.command({ type: "send", commandId: "own", sessionId: wrote.id, text: "Mine" });
+      wrote.next.continueCutOff();
+      expect(wrote.prompts()).toEqual(["Work", "Mine"]);
+      const stopped = await cut((s, id) => {
+        works(s);
+        s.engine.command({ type: "cancel", commandId: "cancel", sessionId: id, runId: s.store.session(id).runId! });
+      });
+      stopped.next.continueCutOff();
+      expect(stopped.prompts()).toEqual(["Work"]);
+      const archived = await cut();
+      const kept = archived.s.store.session(archived.id);
+      archived.s.store.save({ ...kept, revision: kept.revision + 1, archived: true }, { type: "test" });
+      archived.next.continueCutOff();
+      expect(archived.prompts()).toEqual(["Work"]);
+    });
+
+    it("keeps a planning turn planning", async () => {
+      const { s, next, prompts } = await cut(works, "plan");
+      next.continueCutOff();
+      expect(prompts()).toEqual(["Work", CONTINUE_PROMPT]);
+      await vi.waitFor(() => expect(s.turn()).toMatchObject({ text: expect.stringContaining(CONTINUE_PROMPT), intent: "plan" }));
+    });
+
+    it("leaves a message the agent may never have got, and a turn that had already ended", async () => {
+      const unheard = await cut(() => {});
+      unheard.next.continueCutOff();
+      expect(unheard.prompts()).toEqual(["Work"]);
+      const ended = await cut((s) => {
+        works(s);
+        s.turn().onTurnResult?.({ status: "completed" });
+      });
+      ended.next.continueCutOff();
+      expect(ended.prompts()).toEqual(["Work"]);
+      const mark = await cut((s) => s.turn().onEvent({ type: "message.delta", text: "." }));
+      expect(mark.s.store.session(mark.id).continueOnStart).toBeUndefined();
+    });
+
+    it("leaves a turn a background job woke", async () => {
+      const s = setup();
+      let watcher!: ProviderSessionWatcher;
+      s.provider.watchSession = (_, watch) => { watcher = watch; return () => {}; };
+      const id = s.create();
+      const job = { id: "job", kind: "shell" as const, description: "Build", startedAt: 1 };
+      s.engine.command({ type: "send", commandId: "job-send", sessionId: id, text: "Work" });
+      await vi.waitFor(() => expect(s.turn()).toBeDefined());
+      s.turn().onEvent({ type: "session.providerBound", providerSessionId: "thread" });
+      works(s);
+      watcher.jobs([job]);
+      s.finish();
+      await vi.waitFor(() => expect(s.store.session(id).status).toBe("idle"));
+      const emit = watcher.turnStarted("job");
+      emit({ type: "message.delta", text: "The build passed." });
+      const closing = s.engine.close();
+      watcher.turnEnded({ status: "interrupted" });
+      await closing;
+      expect(s.store.session(id)).toMatchObject({ status: "interrupted" });
+      expect(s.store.session(id).continueOnStart).toBeUndefined();
+    });
+
+    it("leaves a message that a woken turn joined before it went out", async () => {
+      const s = setup();
+      let watcher!: ProviderSessionWatcher;
+      s.provider.watchSession = (_, watch) => { watcher = watch; return () => {}; };
+      const made = s.store.session(s.create());
+      s.store.save({ ...made, revision: made.revision + 1, session: { ...made.session, providerSessionId: "thread" } },
+        { type: "test" });
+      const id = made.session.id;
+      s.engine.command({ type: "send", commandId: "joined-send", sessionId: id, text: "Work" });
+      await vi.waitFor(() => expect(s.turn()).toBeDefined());
+      watcher.turnStarted("job")({ type: "message.delta", text: "The build passed." });
+      await s.engine.close();
+      expect(s.store.session(id)).toMatchObject({ status: "interrupted" });
+      expect(s.store.session(id).continueOnStart).toBeUndefined();
+    });
+
+    it("hands back to the chat that started it once it has really finished", async () => {
+      const { s, lead, next } = await cut();
+      const cards = () => s.store.session(lead).session.blocks.length;
+      expect(cards()).toBe(0);
+      next.continueCutOff();
+      await vi.waitFor(() => expect(s.turn().text).toContain(CONTINUE_PROMPT));
+      s.finish();
+      await vi.waitFor(() => expect(cards()).toBe(1));
+    });
+
+    it("says so in the chat when the message cannot go out", async () => {
+      const { s, id, next } = await cut();
+      vi.spyOn(next, "command").mockImplementation(() => { throw new Error("no agent"); });
+      next.continueCutOff();
+      const value = s.store.session(id);
+      expect(value.session.blocks.at(-1)).toMatchObject({ role: "system", notice: "error",
+        text: expect.stringContaining("Could not continue this turn by itself") });
+      expect(value.continueOnStart).toBeUndefined();
+    });
   });
 
   it.each([null, [], { known: null }, { known: [] }, { known: { id: 1.5 } },
