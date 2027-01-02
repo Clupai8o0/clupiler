@@ -31,38 +31,68 @@ export function startedSessionCaller(
   return undefined;
 }
 
-export const NO_STARTED_SESSIONS: {
-  byParent: ReadonlyMap<string, SessionSummary[]>;
-  childIds: ReadonlySet<string>;
-} = { byParent: new Map(), childIds: new Set() };
+export type StartedNode<T> = { session: T; children: StartedNode<T>[] };
+
+/** The top chat is level one; anything deeper than this shows at this level. */
+const STARTED_DEPTH = 4;
 
 /**
  * Sessions started through the app CLI are named `app-<caller>-<request>`, so
- * each finds its caller among the listed sessions. One a started session
- * started in turn joins the same top-level session. Sessions whose caller is
- * not listed, such as a Mono's, stay where they are.
+ * each finds its caller among the listed sessions. `roots` holds the tree under
+ * each top-level session that started any. Sessions whose caller is not listed,
+ * such as a Mono's, and sessions in a loop of callers stay at the top.
  */
 export function groupStartedSessions<T extends { id: string }>(
   sessions: readonly T[],
-): { byParent: ReadonlyMap<string, T[]>; childIds: ReadonlySet<string> } {
+  callerOf: (
+    id: string,
+    ids: ReadonlySet<string>,
+  ) => string | undefined = startedSessionCaller,
+): {
+  roots: ReadonlyMap<string, StartedNode<T>>;
+  childIds: ReadonlySet<string>;
+} {
   const ids = new Set(sessions.map((session) => session.id));
-  const callerOf = (id: string) => startedSessionCaller(id, ids);
-  const byParent = new Map<string, T[]>();
+  const callers = new Map<string, string>();
+  for (const { id } of sessions) {
+    const caller = callerOf(id, ids);
+    if (caller && ids.has(caller)) {
+      callers.set(id, caller);
+    }
+  }
+  const looped = [...callers.keys()].filter((id) => {
+    const seen = new Set<string>();
+    for (let up = callers.get(id); up && !seen.has(up); up = callers.get(up)) {
+      if (up === id) {
+        return true;
+      }
+      seen.add(up);
+    }
+    return false;
+  });
+  for (const id of looped) {
+    callers.delete(id);
+  }
+  const nodes = new Map<string, StartedNode<T>>(
+    sessions.map((session) => [session.id, { session, children: [] }]),
+  );
+  const roots = new Map<string, StartedNode<T>>();
   const childIds = new Set<string>();
   for (const session of sessions) {
-    let root = callerOf(session.id);
-    if (!root) continue;
-    const seen = new Set([session.id]);
-    for (let up = callerOf(root); up && !seen.has(up); up = callerOf(up)) {
-      seen.add(root);
-      root = up;
+    // Callers from the top chat down.
+    const above: string[] = [];
+    for (let up = callers.get(session.id); up; up = callers.get(up)) {
+      above.unshift(up);
     }
+    if (!above.length) {
+      continue;
+    }
+    const parent = above[Math.min(above.length, STARTED_DEPTH - 1) - 1]!;
     childIds.add(session.id);
-    const list = byParent.get(root);
-    if (list) list.push(session);
-    else byParent.set(root, [session]);
+    nodes.get(parent)!.children.push(nodes.get(session.id)!);
+    roots.set(above[0]!, nodes.get(above[0]!)!);
   }
-  return { byParent, childIds };
+  return { roots, childIds };
 }
 
 export function sessionListDropFromPoint(

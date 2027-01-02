@@ -8,7 +8,7 @@ const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 
 describe("groupStartedSessions", () => {
   it("hangs a session started through the app CLI under its caller", () => {
-    const { byParent, childIds } = groupStartedSessions(
+    const { roots, childIds } = groupStartedSessions(
       rows(
         "4f1c-9a2b",
         "app-4f1c-9a2b-review-ui",
@@ -16,7 +16,7 @@ describe("groupStartedSessions", () => {
         "other",
       ),
     );
-    expect(byParent.get("4f1c-9a2b")?.map((row) => row.id)).toEqual([
+    expect(roots.get("4f1c-9a2b")?.children.map((node) => node.session.id)).toEqual([
       "app-4f1c-9a2b-review-ui",
       "app-4f1c-9a2b-review_api-2",
     ]);
@@ -26,22 +26,23 @@ describe("groupStartedSessions", () => {
     ]);
   });
 
-  it("joins a launch's own launches to the top-level session", () => {
-    const { byParent } = groupStartedSessions(
+  it("keeps a launch's own launches under it", () => {
+    const { roots } = groupStartedSessions(
       rows("lead", "app-lead-a", "app-app-lead-a-b"),
     );
-    expect(byParent.get("lead")?.map((row) => row.id)).toEqual([
-      "app-lead-a",
+    const [child] = roots.get("lead")!.children;
+    expect(child!.session.id).toBe("app-lead-a");
+    expect(child!.children.map((node) => node.session.id)).toEqual([
       "app-app-lead-a-b",
     ]);
-    expect(byParent.has("app-lead-a")).toBe(false);
+    expect(roots.has("app-lead-a")).toBe(false);
   });
 
   it("leaves a launch whose caller is not listed where it is", () => {
-    const { byParent, childIds } = groupStartedSessions(
+    const { roots, childIds } = groupStartedSessions(
       rows("app-mono-session-1-task", "plain"),
     );
-    expect(byParent.size).toBe(0);
+    expect(roots.size).toBe(0);
     expect(childIds.size).toBe(0);
   });
 

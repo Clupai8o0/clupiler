@@ -69,7 +69,6 @@ import type { PaneEdge } from "../../features/workspace/model/layout";
 import { useLocalEngineSessions } from "../../features/connections/model/localEngineSessions";
 import type { HostSessionSummary } from "../../features/connections/model/protocol";
 import { LAYER } from "../../shared/lib/layers";
-import { RevealHeight } from "../../shared/ui/RevealHeight";
 import {
   compareSessionSummaries,
   filterSessionsByArchive,
@@ -122,7 +121,6 @@ import type { SessionSummary } from "../../features/sessions/data/sessionStore";
 import {
   groupStartedSessions,
   hostSessionSummary,
-  NO_STARTED_SESSIONS,
   sessionAgeLabel,
   startedSessionCaller,
 } from "../../features/sessions/model/sessionListHelpers";
@@ -138,6 +136,10 @@ import {
   SessionRenameRow,
   type SessionInsertMotion,
 } from "../../features/sessions/ui/SessionCard";
+import {
+  StartedTree,
+  type StartedRowOptions,
+} from "../../features/sessions/ui/StartedTree";
 import type { SettingsSectionId } from "../../features/settings/model/settings";
 import type { InstalledUpdate } from "../model/updateNotice";
 import { useDragResize } from "../../shared/hooks/useDragResize";
@@ -860,11 +862,8 @@ function SidebarComponent({
       searchQuery,
     ),
   ].sort(compareSessionSummaries);
-  // The inset list hangs the sessions an /operator thread started under it,
-  // like an orchestrator's agents, rather than listing them on their own.
-  const startedSessions = inset
-    ? groupStartedSessions(visibleSessions)
-    : NO_STARTED_SESSIONS;
+  // Sessions an /operator thread started hang under it, not on their own.
+  const startedSessions = groupStartedSessions(visibleSessions);
   // Launches the sidebar has already shown for this project. Anything newer
   // grows in under its caller; what is there when a project opens does not.
   const knownStarted = useRef<{ cwd: string; ids: Set<string> } | null>(null);
@@ -1908,56 +1907,20 @@ function SidebarComponent({
     for (const session of listedSessions) motion.seen.add(session.id);
   });
 
-  // A session row, with the sessions it started hanging off a rail below it.
-  const renderSessionCard = (session: SessionSummary, compact = false) => {
-    const started = startedSessions.byParent.get(session.id);
-    if (!started?.length) return renderSessionRow(session, compact);
-    // Open while the thread or one of its sessions is the one in view, chosen
-    // or working, as an orchestrator's agents are.
-    const inPlay = (id: string) =>
-      id === highlightedSessionId ||
-      selectedSessionIds.has(id) ||
-      listedBusySessionIds.has(id);
-    const open =
-      inPlay(session.id) || started.some((child) => inPlay(child.id));
-    const card = renderSessionRow(session, compact, {
-      startedCount: started.length,
-      startedOpen: open,
-      startedInView: started.some(
-        (child) =>
-          child.id === highlightedSessionId || selectedSessionIds.has(child.id),
-      ),
-    });
-    return (
-      <>
-        {card}
-        {/* The rail drops from under the row's mark, as an orchestrator's
-            agents do. New launches grow in under it; the whole rail does
-            when it is the first. */}
-        <RevealHeight
-          className="ml-2.5"
-          data-started-sessions={session.id}
-          open={open}
-          animateIn={started.every((child) => freshStarted.has(child.id))}
-        >
-          <div className="pt-1">
-            {started.map((child) => (
-              <RevealHeight
-                key={child.id}
-                className="zen-phase-step orchestration-tree-step"
-                animateIn={
-                  freshStarted.has(child.id) &&
-                  !started.every((other) => freshStarted.has(other.id))
-                }
-              >
-                {renderSessionRow(child, compact, { nested: true })}
-              </RevealHeight>
-            ))}
-          </div>
-        </RevealHeight>
-      </>
-    );
-  };
+  const renderSessionCard = (session: SessionSummary, compact = false) => (
+    <StartedTree
+      node={startedSessions.roots.get(session.id) ?? { session, children: [] }}
+      rail={dense}
+      fresh={freshStarted}
+      inPlay={(id) =>
+        id === highlightedSessionId ||
+        selectedSessionIds.has(id) ||
+        listedBusySessionIds.has(id)
+      }
+      inView={(id) => id === highlightedSessionId || selectedSessionIds.has(id)}
+      renderRow={(row, options) => renderSessionRow(row, compact, options)}
+    />
+  );
 
   const renderSessionRow = (
     session: SessionSummary,
@@ -1967,12 +1930,7 @@ function SidebarComponent({
       startedCount = 0,
       startedOpen = false,
       startedInView = false,
-    }: {
-      nested?: boolean;
-      startedCount?: number;
-      startedOpen?: boolean;
-      startedInView?: boolean;
-    } = {},
+    }: Partial<StartedRowOptions> = {},
   ) =>
     renamingSessionId === session.id && onRenameSession ? (
       <SessionRenameRow
@@ -2004,6 +1962,7 @@ function SidebarComponent({
         startedCount={startedCount}
         startedOpen={startedOpen}
         startedInView={startedInView}
+        menuOpen={sessionMenu?.sessionId === session.id}
         now={now}
         onSelect={cardActions.select}
         onOpenWorkItem={

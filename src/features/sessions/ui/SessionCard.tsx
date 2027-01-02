@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -50,6 +51,7 @@ import {
 } from "../../workspace/model/paneDrop";
 import type { SessionSummary } from "../data/sessionStore";
 import { resolveModel } from "../model/models";
+import { rowStatus, subscribeRowStatus } from "../model/rowStatus";
 import { OPERATOR_COMMAND } from "../model/operatorCommand";
 import { ORCHESTRATOR_COMMAND } from "../model/orchestratorCommand";
 import { sessionDisplayTitle, type LinkedWorkItem } from "../model/session";
@@ -61,7 +63,7 @@ import {
 } from "../model/sessionListHelpers";
 import { HarnessIcon } from "./HarnessIcon";
 import { MODE_COMMAND_STYLES } from "./modeCommands";
-import { SessionCardPreview } from "./SessionCardPreview";
+import { SessionPeek, useSessionPeek } from "./SessionPeek";
 import { TerminalSpinner } from "./TerminalSpinner";
 import { WaitingMark } from "./WaitingMark";
 
@@ -160,6 +162,7 @@ export const SessionCard = memo(function SessionCard({
   startedCount = 0,
   startedOpen = false,
   startedInView = false,
+  menuOpen = false,
   modelInFooter = false,
   statusLabel,
   project,
@@ -202,6 +205,8 @@ export const SessionCard = memo(function SessionCard({
   /** One of those sessions is the one in view or chosen, so this row keeps
    * its hover fill as the group's head. */
   startedInView?: boolean;
+  /** This row's own menu is showing, which keeps the peek shut. */
+  menuOpen?: boolean;
   /** Shows the model as its provider's mark beside the branch, so the title
    * shares its row with the time and the card is a line shorter. */
   modelInFooter?: boolean;
@@ -229,35 +234,19 @@ export const SessionCard = memo(function SessionCard({
 }) {
   const skipClickUntil = useRef(0);
   const prefetchTimer = useRef<number | null>(null);
-  const previewAnchor = useRef<HTMLDivElement>(null);
-  const previewCloseTimer = useRef<number | null>(null);
-  const previewId = useId();
-  const [previewOpen, setPreviewOpen] = useState(false);
   const orchestrationTooltipRootRef = useRef<HTMLDivElement>(null);
   const orchestrationTooltipId = useId();
   const [dragging, setDragging] = useState(false);
   const [orchestrationTooltipOpen, setOrchestrationTooltipOpen] =
     useState(false);
-  const cancelPreviewClose = useCallback(() => {
-    if (previewCloseTimer.current != null) {
-      window.clearTimeout(previewCloseTimer.current);
-      previewCloseTimer.current = null;
-    }
-  }, []);
-  const closePreview = useCallback(() => {
-    cancelPreviewClose();
-    setPreviewOpen(false);
-  }, [cancelPreviewClose]);
-  const showPreview = () => {
-    cancelPreviewClose();
-    if (dense && !dragging) setPreviewOpen(true);
-  };
-  const schedulePreviewClose = () => {
-    cancelPreviewClose();
-    // Let the pointer cross the gap into the preview without closing it.
-    previewCloseTimer.current = window.setTimeout(closePreview, 120);
-  };
-  useEffect(() => cancelPreviewClose, [cancelPreviewClose]);
+  const peek = useSessionPeek(menuOpen || dragging);
+  const activity = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => subscribeRowStatus(session.id, listener),
+      [session.id],
+    ),
+    () => rowStatus(session.id),
+  );
   const orchestration = session.orchestration;
   const live = busy || waiting;
   const draft = !!session.draft;
@@ -266,8 +255,7 @@ export const SessionCard = memo(function SessionCard({
   // An orchestrator or /operator thread opens a rail of work below it.
   const expandable =
     dense &&
-    !nested &&
-    ((!!orchestration && !orchestrationExpanded) ||
+    ((!nested && !!orchestration && !orchestrationExpanded) ||
       (startedCount > 0 && !startedOpen));
   const markHover = expandable ? " group-hover:hidden" : "";
   // Marked on the right like a linked issue or PR, in its mode's colour.
@@ -284,7 +272,7 @@ export const SessionCard = memo(function SessionCard({
         startedCount === 1 ? "session" : "sessions"
       }`;
   const modeBadge =
-    dense && !nested && modeStyle ? (
+    dense && (!nested || startedCount > 0) && modeStyle ? (
       <span
         role="img"
         title={modeLabel}
@@ -326,6 +314,22 @@ export const SessionCard = memo(function SessionCard({
     closeBadge && !live && !needsKind && !draft,
   );
   const asleep = useAsleep(session.id);
+  const activityLine =
+    activity &&
+    (busy ||
+      needsApproval ||
+      needsKind === "approval" ||
+      needsKind === "question") ? (
+      <span
+        data-session-status
+        title={activity}
+        className={`block min-w-0 truncate text-[11px] leading-4 text-content/50 ${
+          dense ? (nested ? "pl-5" : "pl-6") : ""
+        }`}
+      >
+        {activity}
+      </span>
+    ) : null;
   const statusClass = needsLook
     ? needsLook.className
     : busy
@@ -424,7 +428,7 @@ export const SessionCard = memo(function SessionCard({
     if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      closePreview();
+      peek.close();
       onSelect(session.id, e);
       return;
     }
@@ -590,8 +594,7 @@ export const SessionCard = memo(function SessionCard({
     <>
       <div className="group relative">
         <div
-          ref={previewAnchor}
-          title={dense ? undefined : title}
+          ref={peek.anchor}
           data-session-card={session.id}
           data-session-working={busy ? "true" : undefined}
           data-session-waiting={waiting ? "true" : undefined}
@@ -599,22 +602,24 @@ export const SessionCard = memo(function SessionCard({
           data-session-selected={isSelected ? "true" : undefined}
           data-tauri-drag-region="false"
           onPointerDown={onPointerDown}
-          onPointerDownCapture={closePreview}
+          onPointerDownCapture={peek.close}
           onPointerEnter={(event) => {
             schedulePrefetch();
-            if (event.pointerType !== "touch") showPreview();
+            if (event.pointerType !== "touch" && !event.buttons) {
+              peek.show();
+            }
           }}
           onPointerLeave={() => {
             cancelScheduledPrefetch();
-            if (previewOpen) schedulePreviewClose();
+            peek.leave();
           }}
           onClick={(event) => {
-            closePreview();
+            peek.close();
             if (performance.now() < skipClickUntil.current) return;
             onSelect(session.id, event);
           }}
           onContextMenu={(event) => {
-            closePreview();
+            peek.close();
             onContextMenu?.(session.id, event);
           }}
           className={`relative border flex w-full cursor-default select-none touch-none flex-col rounded-md ${nested ? "px-1.5" : dense ? "px-2" : "px-2.5"} text-left ${cardPaddingY} ${
@@ -648,11 +653,11 @@ export const SessionCard = memo(function SessionCard({
             aria-current={isActive ? "true" : undefined}
             aria-pressed={isSelected}
             data-session-select={session.id}
-            aria-describedby={dense && previewOpen ? previewId : undefined}
+            aria-describedby={peek.open ? peek.id : undefined}
             onFocus={(event) => {
-              if (event.currentTarget.matches(":focus-visible")) showPreview();
+              if (event.currentTarget.matches(":focus-visible")) peek.show();
             }}
-            onBlur={closePreview}
+            onBlur={peek.close}
             onKeyDown={onKeyDown}
             onMouseDown={(event) => {
               if (event.button !== 0) return;
@@ -791,6 +796,7 @@ export const SessionCard = memo(function SessionCard({
                 </span>
               </span>
             ) : null}
+            {dense ? activityLine : null}
             {!dense && headerRow ? (
               <span className="relative flex items-center gap-2">
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -836,12 +842,17 @@ export const SessionCard = memo(function SessionCard({
                 )}
               </span>
             )}
+            {dense ? null : activityLine}
           </div>
           {orchestrationExpanded && !dense ? (
-            <OrchestrationSidebarAgents
-              leadId={session.id}
-              summary={orchestration!}
-            />
+            // Each agent has its own peek, so the lead's steps aside.
+            <div onPointerEnter={peek.close} onPointerLeave={peek.show}>
+              <OrchestrationSidebarAgents
+                leadId={session.id}
+                summary={orchestration!}
+                menuOpen={menuOpen}
+              />
+            </div>
           ) : null}
           {dense ? null : (
             <span className="relative mt-1 flex items-center gap-2">
@@ -956,17 +967,7 @@ export const SessionCard = memo(function SessionCard({
             </span>
           )}
         </div>
-        {dense && previewOpen && previewAnchor.current ? (
-          <SessionCardPreview
-            anchor={previewAnchor.current}
-            id={previewId}
-            session={session}
-            status={status}
-            onClose={closePreview}
-            onPointerEnter={cancelPreviewClose}
-            onPointerLeave={schedulePreviewClose}
-          />
-        ) : null}
+        <SessionPeek peek={peek} session={session} status={status} />
         {orchestration && orchestrationTooltipOpen ? (
           <Popover
             anchor={orchestrationTooltipRootRef}
@@ -1038,6 +1039,7 @@ export const SessionCard = memo(function SessionCard({
             <OrchestrationSidebarAgents
               leadId={session.id}
               summary={orchestration}
+              menuOpen={menuOpen}
               variant="tree"
             />
           </div>

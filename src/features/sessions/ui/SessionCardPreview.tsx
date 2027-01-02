@@ -13,6 +13,7 @@ export function SessionCardPreview({
   id,
   session,
   status,
+  modelName,
   onClose,
   onPointerEnter,
   onPointerLeave,
@@ -21,6 +22,8 @@ export function SessionCardPreview({
   id: string;
   session: SessionSummary;
   status: ReactNode;
+  /** For a saved model this window does not list, such as a worker's. */
+  modelName?: string;
   onClose: () => void;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
@@ -37,9 +40,15 @@ export function SessionCardPreview({
       }
     };
     const onOtherCard = (event: PointerEvent) => {
+      // A worker's row sits inside its lead's card.
+      if (event.target instanceof Node && anchor.contains(event.target)) {
+        return;
+      }
       const card =
         event.target instanceof Element
-          ? event.target.closest<HTMLElement>("[data-session-card]")
+          ? event.target.closest<HTMLElement>(
+              "[data-session-card], [data-orchestration-agent]",
+            )
           : null;
       if (card && card.dataset.sessionCard !== session.id) onClose();
     };
@@ -52,6 +61,7 @@ export function SessionCardPreview({
       window.removeEventListener("pointerover", onOtherCard, true);
     };
   }, [anchor, onClose, session.id]);
+  const directory = session.worktreeCwd || session.cwd;
 
   const additions = session.additions ?? 0;
   const deletions = session.deletions ?? 0;
@@ -79,7 +89,7 @@ export function SessionCardPreview({
             className="size-3.5 shrink-0"
           />
           <span className="min-w-0 truncate">
-            {resolveModel(session.harness, session.model).name}
+            {modelName ?? resolveModel(session.harness, session.model).name}
           </span>
         </span>
         {status}
@@ -93,26 +103,28 @@ export function SessionCardPreview({
             {session.worktreeRemoved ? NO_BRANCH_LABEL : session.branch}
           </Detail>
         ) : null}
-        <Detail
-          label={
-            session.worktreeCwd || session.worktreeRemoved
-              ? "Worktree"
-              : "Directory"
-          }
-        >
-          {session.worktreeRemoved ? (
-            <>
-              <span className="text-content/50">Removed</span>
-              {session.worktreeCwd ? (
-                <span className="mt-0.5 block text-content/40">
-                  {prettyCwd(session.worktreeCwd)}
-                </span>
-              ) : null}
-            </>
-          ) : (
-            prettyCwd(session.worktreeCwd || session.cwd)
-          )}
-        </Detail>
+        {directory || session.worktreeRemoved ? (
+          <Detail
+            label={
+              session.worktreeCwd || session.worktreeRemoved
+                ? "Worktree"
+                : "Directory"
+            }
+          >
+            {session.worktreeRemoved ? (
+              <>
+                <span className="text-content/50">Removed</span>
+                {session.worktreeCwd ? (
+                  <span className="mt-0.5 block text-content/40">
+                    {prettyCwd(session.worktreeCwd)}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              prettyCwd(directory)
+            )}
+          </Detail>
+        ) : null}
         {additions > 0 || deletions > 0 ? (
           <Detail label="Changes">
             <span className="flex gap-2 font-medium tabular-nums">

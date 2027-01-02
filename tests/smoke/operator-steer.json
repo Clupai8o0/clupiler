@@ -68,7 +68,7 @@
     },
     {
       "do": "waitFor",
-      "selector": "[aria-label=\"Agent details: slow-worker\"][title$=\"Working\"]",
+      "selector": "[aria-label=\"Agent details: slow-worker\"][data-agent-summary$=\"Working\"]",
       "timeout": 30000
     },
     {

@@ -7,6 +7,7 @@ import {
 } from "../model/orchestrationSummary";
 import { harnessTitle } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
+import { PeekRow } from "../../sessions/ui/SessionPeek";
 import {
   OrchestrationActions,
   OrchestrationWorkers,
@@ -23,6 +24,7 @@ export function OrchestrationSidebarAgents({
   leadId,
   summary,
   variant = "card",
+  menuOpen = false,
 }: {
   leadId: string;
   summary: OrchestrationSummary;
@@ -31,6 +33,8 @@ export function OrchestrationSidebarAgents({
    * transcript's tool steps use, instead of listing them inside its card.
    */
   variant?: "card" | "tree";
+  /** The lead row's menu is showing, which keeps every peek shut. */
+  menuOpen?: boolean;
 }) {
   const tree = variant === "tree";
   const actions = useContext(OrchestrationActions);
@@ -133,6 +137,17 @@ export function OrchestrationSidebarAgents({
           // A saved provider model may not be in this window's catalog yet.
           // Keep its identity instead of substituting the harness default.
           const model = findModel(task.model)?.name ?? task.model;
+          const tone =
+            task.needsInput ||
+            task.status === "failed" ||
+            task.status === "blocked" ||
+            task.status === "interrupted"
+              ? "text-amber-400"
+              : working
+                ? "text-accent"
+                : task.status === "completed"
+                  ? "text-emerald-400"
+                  : "text-content/45";
           return (
             <div
               key={task.sessionId}
@@ -145,84 +160,95 @@ export function OrchestrationSidebarAgents({
                   : `rounded-md ${open ? "bg-selection" : ""}`
               }
             >
-              <button
-                type="button"
-                title={`${task.title} · ${harnessTitle(task.harness)} · ${model} · ${label}`}
-                aria-label={`Agent details: ${task.title}`}
-                aria-expanded={open}
-                onClick={() => toggle(task.sessionId, open)}
-                // Named, because the whole session card is already a `group`.
-                className={
-                  tree
-                    ? `group/agent flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left ${
-                        open ? "bg-selection" : "hover:bg-content/10"
-                      }`
-                    : `group/agent flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left ${
-                        open ? "" : "hover:bg-content/10"
-                      }`
-                }
+              <PeekRow
+                blocked={menuOpen}
+                modelName={model}
+                status={<span className={`text-[11px] ${tone}`}>{label}</span>}
+                session={{
+                  id: task.sessionId,
+                  // Only a running run knows a worker's folder and branch.
+                  cwd: live?.workspace?.checkoutCwd ?? "",
+                  worktreeCwd:
+                    live?.workspace?.kind === "worktree"
+                      ? live.workspace.checkoutCwd
+                      : undefined,
+                  branch: live?.workspace?.branch,
+                  harness: task.harness,
+                  model: task.model,
+                  runtimeMode: "auto",
+                  title: task.title,
+                  createdAt: 0,
+                  updatedAt: 0,
+                }}
               >
-                {/* One slot: the chevron stands in for the harness mark
-                    whenever this row is open or under the pointer. On the
-                    rail the mark stays: the curve already shows the nesting. */}
-                <span className="grid size-3.5 shrink-0 place-items-center text-content/45">
-                  {tree ? (
-                    <HarnessIcon
-                      harness={task.harness}
-                      className="size-3.5 opacity-75"
-                    />
-                  ) : open ? (
-                    <ChevronDown className="size-3" strokeWidth={1.75} />
-                  ) : (
-                    <>
+                <button
+                  type="button"
+                  data-agent-summary={`${task.title} · ${harnessTitle(task.harness)} · ${model} · ${label}`}
+                  aria-label={`Agent details: ${task.title}`}
+                  aria-expanded={open}
+                  onClick={() => toggle(task.sessionId, open)}
+                  // Named, because the whole session card is already a `group`.
+                  className={
+                    tree
+                      ? `group/agent flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left ${
+                          open ? "bg-selection" : "hover:bg-content/10"
+                        }`
+                      : `group/agent flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left ${
+                          open ? "" : "hover:bg-content/10"
+                        }`
+                  }
+                >
+                  {/* One slot: the chevron stands in for the harness mark
+                      whenever this row is open or under the pointer. On the
+                      rail the mark stays: the curve already shows the nesting. */}
+                  <span className="grid size-3.5 shrink-0 place-items-center text-content/45">
+                    {tree ? (
                       <HarnessIcon
                         harness={task.harness}
-                        className="size-3.5 opacity-75 group-focus-visible/agent:hidden group-hover/agent:hidden"
+                        className="size-3.5 opacity-75"
                       />
-                      <ChevronRight
-                        className="hidden size-3 group-focus-visible/agent:block group-hover/agent:block"
-                        strokeWidth={1.75}
-                      />
-                    </>
-                  )}
-                </span>
-                <span
-                  className={`min-w-0 flex-1 truncate leading-snug ${
-                    tree
-                      ? `text-[13px] ${open ? "text-content" : "text-content/55 group-hover/agent:text-content/80"}`
-                      : "text-[12px] text-content/80"
-                  }`}
-                >
-                  {task.title}
-                </span>
-                <span
-                  className={`flex shrink-0 items-center gap-1 text-[11px] ${
-                    task.needsInput ||
+                    ) : open ? (
+                      <ChevronDown className="size-3" strokeWidth={1.75} />
+                    ) : (
+                      <>
+                        <HarnessIcon
+                          harness={task.harness}
+                          className="size-3.5 opacity-75 group-focus-visible/agent:hidden group-hover/agent:hidden"
+                        />
+                        <ChevronRight
+                          className="hidden size-3 group-focus-visible/agent:block group-hover/agent:block"
+                          strokeWidth={1.75}
+                        />
+                      </>
+                    )}
+                  </span>
+                  <span
+                    className={`min-w-0 flex-1 truncate leading-snug ${
+                      tree
+                        ? `text-[13px] ${open ? "text-content" : "text-content/55 group-hover/agent:text-content/80"}`
+                        : "text-[12px] text-content/80"
+                    }`}
+                  >
+                    {task.title}
+                  </span>
+                  <span
+                    className={`flex shrink-0 items-center gap-1 text-[11px] ${tone}`}
+                  >
+                    {task.needsInput ||
                     task.status === "failed" ||
                     task.status === "blocked" ||
-                    task.status === "interrupted"
-                      ? "text-amber-400"
-                      : working
-                        ? "text-accent"
-                        : task.status === "completed"
-                          ? "text-emerald-400"
-                          : "text-content/45"
-                  }`}
-                >
-                  {task.needsInput ||
-                  task.status === "failed" ||
-                  task.status === "blocked" ||
-                  task.status === "interrupted" ? (
-                    <CircleAlert className="size-3" strokeWidth={1.75} />
-                  ) : working ? (
-                    <TerminalSpinner className="inline-block w-3 select-none text-center text-[11px] leading-none text-accent" />
-                  ) : task.status === "completed" ? (
-                    <Check className="size-3" strokeWidth={2.25} />
-                  ) : null}
-                  {/* On the rail the spinner says it on its own. */}
-                  {tree && working ? null : <span>{label}</span>}
-                </span>
-              </button>
+                    task.status === "interrupted" ? (
+                      <CircleAlert className="size-3" strokeWidth={1.75} />
+                    ) : working ? (
+                      <TerminalSpinner className="inline-block w-3 select-none text-center text-[11px] leading-none text-accent" />
+                    ) : task.status === "completed" ? (
+                      <Check className="size-3" strokeWidth={2.25} />
+                    ) : null}
+                    {/* On the rail the spinner says it on its own. */}
+                    {tree && working ? null : <span>{label}</span>}
+                  </span>
+                </button>
+              </PeekRow>
               {/* Indented to the title's column: the icon slot and its gap. */}
               {open && (
                 <div

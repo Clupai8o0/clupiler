@@ -285,7 +285,6 @@ describe("dense session previews", () => {
 
     act(() => saveSidebarDensity("comfortable"));
     expect(card().children.length).toBeGreaterThan(1);
-    expect(preview()).toBeNull();
   });
 
   it("keeps the provider's mark while a chat works or is done, with its state in the time's place", () => {
@@ -1445,11 +1444,11 @@ describe("comfortable sidebar orchestration card", () => {
         true,
       );
       expect(props.onSelectSession).not.toHaveBeenCalled();
-      // A collapsed row stays one line; the model rides along in the tooltip.
+      // A collapsed row stays one line; the model rides along in its peek.
       expect(
         card()
           .querySelector('[data-orchestration-agent="worker-a"] button')
-          ?.getAttribute("title"),
+          ?.getAttribute("data-agent-summary"),
       ).toContain("codex:worker-a");
       expect(
         card().querySelectorAll("[data-orchestration-agent]"),
