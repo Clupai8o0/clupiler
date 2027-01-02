@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MAX_MODELS, saveCatalog } from "../../sessions/model/catalogCache";
-import { hydrateCachedCatalogs, resetHarnessModelOverlays, resolveModel, setHarnessModels } from "../../sessions/model/models";
+import { findModel, hydrateCachedCatalogs, resetHarnessModelOverlays, resolveModel, saveLastUsedModel, setHarnessModels } from "../../sessions/model/models";
 import { createMono, removeMonoProject } from "../../monos/model/mono";
 import { setProjectFullAccess, setProjectProviderHidden } from "../../sessions/model/projectProviders";
 import { __resetReadyCache, addReadyItem, markReadyStarted, readyItems } from "./readyList";
@@ -92,7 +92,7 @@ it("loads the exact restored OpenCode model beyond the cached prefix or refuses 
   addReadyItem({ ...item, launch: { ...item.launch, harness: "opencode", model } });
   __resetReadyCache();
   const [restored] = readyItems(item.project);
-  expect(resolveModel("opencode", model).id).not.toBe(model);
+  expect(findModel(model)).toBeUndefined();
   await expect(checkedReadyLaunch(restored, "/link")).rejects.toThrow(/model/i);
   refresh.mockImplementationOnce(async () => {
     await Promise.resolve();
@@ -230,6 +230,10 @@ it("starts a bug report on today's default when the model it was saved with is g
   expect(launch.modelSettings).not.toEqual({ effort: "x" });
   // Also when the last chat used the rented model itself.
   localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "opencode", model: "opencode:clupiler-runpod/Qwen" }));
+  // Then it takes another model the user picked, and never just the first listed one.
+  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/pick another one/i);
+  saveLastUsedModel("opencode", "opencode:example/current");
+  localStorage.setItem("monocode.newChatModel", "default");
   await expect(checkedReadyLaunch(bug)).resolves.toMatchObject({ model: "opencode:example/current" });
   // A provider that is gone altogether is no dead end either.
   available.mockImplementation((id: string) => id !== "opencode");

@@ -2,12 +2,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   chosenModelId,
   hydrateCachedCatalogs,
+  keepModelSettings,
   loadLastUsedModel,
   resetHarnessModelOverlays,
+  resolveModel,
   saveDefaultModel,
   saveLastUsedModel,
   saveRecentModelChoice,
   setHarnessModels,
+  supportsExactModel,
 } from "./models";
 import { chatTextModel } from "../../../integrations/harness/core/textHarness";
 import { setHarnessAvailability } from "../../../integrations/harness/core/availabilityState";
@@ -99,4 +102,14 @@ it("keeps a pick beyond a list that was cut short at startup", () => {
   resetHarnessModelOverlays();
   hydrateCachedCatalogs();
   expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/late");
+});
+
+it("keeps a chat on its model and settings when that model has gone", () => {
+  const gone = "opencode:clupiler-runpod/org/off-now";
+  const kept = resolveModel("opencode", gone);
+  expect(kept).toMatchObject({ id: gone, name: "off-now", nativeId: "clupiler-runpod/org/off-now" });
+  expect(supportsExactModel("opencode", gone)).toBe(false);
+  expect(keepModelSettings(kept, { variant: "high" })).toEqual({ variant: "high" });
+  // A longer name that starts the same is still another model.
+  expect(resolveModel("opencode", "opencode:mine/def").id).toBe("opencode:mine/def");
 });
