@@ -271,6 +271,9 @@ pub(super) struct RecordedTurn {
     pub(super) continued_from: Option<String>,
     #[serde(default)]
     pub(super) started_at: Option<u64>,
+    /// A shared baseline can include edits from chats that started as Git read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) baseline_finished_at: Option<u64>,
     #[serde(default)]
     pub(super) finished_at: Option<u64>,
     pub(super) shared: bool,

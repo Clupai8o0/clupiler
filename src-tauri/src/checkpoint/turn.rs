@@ -7,8 +7,140 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy)]
+enum Snapshot {
+    Before,
+    After,
+}
+
+impl Snapshot {
+    fn saved_ref(self, repo: String, turn: RecordedTurn) -> Option<(String, String)> {
+        let oid = match self {
+            Self::Before => turn.before,
+            Self::After => turn.after,
+        };
+        oid.map(|oid| (repo, oid))
+    }
+}
+
 impl CheckpointStore {
+    pub(super) fn begin_turn_apart(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        id: &str,
+        edited_paths: Option<&[String]>,
+    ) -> Result<(), String> {
+        self.capture_apart(session_id, id, Snapshot::Before, |store| {
+            if let Some(paths) = edited_paths {
+                store.capture_turn_paths(session_id, cwd, paths)?;
+            }
+            store.prepare_begin(session_id, cwd, id)
+        })
+    }
+
+    pub(super) fn finish_turn_apart(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        id: &str,
+    ) -> Result<(), String> {
+        self.capture_apart(session_id, id, Snapshot::After, |store| {
+            store.prepare_finish(session_id, cwd, id)
+        })
+    }
+
+    fn capture_apart(
+        &self,
+        session_id: &str,
+        id: &str,
+        snapshot: Snapshot,
+        prepare: impl FnOnce(&Self) -> Result<Option<TurnReview>, String>,
+    ) -> Result<(), String> {
+        validate_id(session_id, "session")?;
+        validate_id(id, "turn")?;
+        // A retry or Continue in this chat can write the very same Git ref.
+        // Wait for it without holding either the workspace or the store lock.
+        let chat = self.chat_lock(session_id)?;
+        let _chat = chat.lock().map_err(|_| "Chat checkpoint lock poisoned")?;
+        let _files = self.workspace.read().map_err(|_| "Workspace lock poisoned")?;
+        let Some(pending) = self.exclusive(prepare)? else {
+            return Ok(());
+        };
+        let started_at = pending.active.ok_or("Missing active turn")?.started_at;
+        let side = match snapshot {
+            Snapshot::Before => "before",
+            Snapshot::After => "after",
+        };
+        let reference = turn_ref(session_id, id, side);
+        let root = Path::new(&pending.cwd);
+        #[cfg(test)]
+        {
+            let hook = self.capture_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook(session_id, side);
+            }
+        }
+        let capture = capture_workspace(root, &reference);
+        let dir = self.session_dir(session_id);
+        let stale = self.exclusive(|_| {
+            // Other chats can set shared and tool events can add paths while
+            // Git runs. Only the matching active turn may take this result.
+            let mut keep = None;
+            if let Some(review) = read_review(&dir)? {
+                let active = review.active.as_ref().filter(|turn| turn.id == id);
+                if review.cwd == pending.cwd
+                    && active.is_some_and(|turn| turn.started_at == started_at)
+                {
+                    record_snapshot(&dir, review, snapshot, capture)?;
+                    return Ok(None);
+                }
+                keep = review
+                    .active
+                    .filter(|turn| turn.id == id)
+                    .and_then(|turn| snapshot.saved_ref(review.repo, turn));
+            }
+            let Ok(oid) = capture else {
+                return Ok(None);
+            };
+            // Continue may already have saved this turn with a different
+            // snapshot. Keep that commit pinned when discarding the late one.
+            let path = dir.join("turns").join(format!("{id}.json"));
+            if keep.is_none() && path.try_exists().map_err(|e| e.to_string())? {
+                let saved: SavedTurn = read_json(&path)?;
+                if saved.turn.id == id {
+                    keep = snapshot.saved_ref(saved.repo, saved.turn);
+                }
+            }
+            Ok(Some((oid, keep)))
+        })?;
+        if let Some((oid, keep)) = stale {
+            let saved = match keep {
+                Some((repo, saved)) if repo == pending.repo
+                    || common_git_dir(root)? == common_git_dir(Path::new(&repo))? => Some(saved),
+                _ => None,
+            };
+            discard_snapshot(root, &reference, &oid, saved.as_deref())?;
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn begin_turn(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
+        let Some(review) = self.prepare_begin(session_id, cwd, id)? else {
+            return Ok(());
+        };
+        let reference = turn_ref(session_id, id, "before");
+        let capture = capture_workspace(Path::new(&review.cwd), &reference);
+        record_snapshot(&self.session_dir(session_id), review, Snapshot::Before, capture)
+    }
+
+    fn prepare_begin(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        id: &str,
+    ) -> Result<Option<TurnReview>, String> {
         validate_id(session_id, "session")?;
         validate_id(id, "turn")?;
         let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
@@ -18,7 +150,8 @@ impl CheckpointStore {
                 && read_review(&self.session_dir(session_id))?.is_none()
             {
                 // Preserve structured-edit review for folders without Git.
-                return self.ensure(session_id, cwd);
+                self.ensure(session_id, cwd)?;
+                return Ok(None);
             }
         }
         let dir = self.session_dir(session_id);
@@ -51,6 +184,7 @@ impl CheckpointStore {
                 .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string()),
             continued_from: pending.as_ref().map(|turn| turn.id.clone()),
             started_at: Some(unix_ms()?),
+            baseline_finished_at: None,
             finished_at: None,
             shared: pending.as_ref().is_some_and(|turn| turn.shared),
             error: None,
@@ -60,11 +194,7 @@ impl CheckpointStore {
                 .map(|turn| turn.edited.clone())
                 .unwrap_or_default(),
         };
-        // Publish the pending state first. A failed baseline must not leave the
-        // previous turn's card underneath the new response.
-        review.active = Some(turn.clone());
-        write_review(&dir, &review)?;
-        let capture = (|| {
+        let prepared = (|| {
             review.repo = String::from_utf8(discovered?)
                 .map_err(|e| e.to_string())?
                 .trim_end_matches(['\r', '\n'])
@@ -74,63 +204,59 @@ impl CheckpointStore {
             for (other_dir, mut other) in self.active_turns(&root, session_id)? {
                 turn.shared = true;
                 if let Some(active) = other.active.as_mut() {
+                    if active.shared {
+                        continue;
+                    }
                     active.shared = true;
                 }
                 write_review(&other_dir, &other)?;
             }
-            let reference = turn_ref(session_id, id, "before");
             if let Some(before) = &turn.before {
+                let reference = turn_ref(session_id, id, "before");
                 run_git(&root, &["update-ref", &reference, before])?;
-                Ok(before.clone())
-            } else {
-                capture_workspace(&root, &reference)
             }
+            Ok(())
         })();
-        match capture {
-            Ok(oid) => turn.before = Some(oid),
-            Err(error) => turn.error = Some(error),
-        }
-        review.active = Some(turn.clone());
+        // Publish sharing and the pending turn together, even if setup failed.
+        turn.error = prepared.as_ref().err().cloned();
+        review.active = Some(turn);
         write_review(&dir, &review)?;
-        match turn.error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        prepared?;
+        Ok(pending.is_none().then_some(review))
     }
 
     pub(super) fn finish_turn(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
+        let Some(review) = self.prepare_finish(session_id, cwd, id)? else {
+            return Ok(());
+        };
+        let reference = turn_ref(session_id, id, "after");
+        let capture = capture_workspace(Path::new(&review.cwd), &reference);
+        record_snapshot(&self.session_dir(session_id), review, Snapshot::After, capture)
+    }
+
+    fn prepare_finish(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        id: &str,
+    ) -> Result<Option<TurnReview>, String> {
         validate_id(session_id, "session")?;
         validate_id(id, "turn")?;
-        let dir = self.session_dir(session_id);
-        let Some(mut review) = self.matching_turn_review(session_id, cwd)? else {
-            return Ok(());
+        let Some(review) = self.matching_turn_review(session_id, cwd)? else {
+            return Ok(None);
         };
-        let Some(mut turn) = review.active.take().filter(|turn| turn.id == id) else {
-            return Ok(());
+        let Some(turn) = review.active.as_ref().filter(|turn| turn.id == id) else {
+            return Ok(None);
         };
-        if turn.before.is_some() {
-            match capture_workspace(Path::new(&review.cwd), &turn_ref(session_id, id, "after")) {
-                Ok(oid) => turn.after = Some(oid),
-                Err(error) => turn.error = Some(error),
+        if turn.before.is_none() {
+            // A synchronous finish must leave a pending baseline in place.
+            if turn.error.is_none() {
+                return Err("The starting workspace checkpoint is not ready.".into());
             }
+            save_finished(&self.session_dir(session_id), review)?;
+            return Ok(None);
         }
-        turn.finished_at = Some(unix_ms()?);
-        let error = turn.error.clone();
-        write_json(
-            &dir.join("turns").join(format!("{id}.json")),
-            &SavedTurn {
-                cwd: review.cwd.clone(),
-                repo: review.repo.clone(),
-                turn: turn.clone(),
-                stats: None,
-            },
-        )?;
-        review.latest = Some(turn);
-        write_review(&dir, &review)?;
-        match error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        Ok(Some(review))
     }
 
     pub(super) fn has_turn_review(&self, session_id: &str, cwd: &str) -> Result<bool, String> {
@@ -490,6 +616,77 @@ impl CheckpointStore {
         }
         Ok(())
     }
+}
+
+// Linked worktrees share the checkpoint refs despite having different roots.
+fn common_git_dir(root: &Path) -> Result<PathBuf, String> {
+    let bytes = run_git(root, &["rev-parse", "--git-common-dir"])?;
+    let path = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    std::fs::canonicalize(root.join(path.trim_end_matches(['\r', '\n']))).map_err(|e| e.to_string())
+}
+
+fn discard_snapshot(
+    root: &Path,
+    reference: &str,
+    oid: &str,
+    keep: Option<&str>,
+) -> Result<(), String> {
+    let result = if let Some(saved) = keep {
+        run_git(root, &["update-ref", reference, saved, oid])
+    } else {
+        run_git(root, &["update-ref", "-d", reference, oid])
+    };
+    if let Err(error) = result {
+        // Continue or Forget may already have put the ref in its final state.
+        let current = run_git(root, &["for-each-ref", "--format=%(objectname)", reference])?;
+        if String::from_utf8_lossy(&current).trim() != keep.unwrap_or_default() {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn record_snapshot(
+    dir: &Path,
+    mut review: TurnReview,
+    snapshot: Snapshot,
+    capture: Result<String, String>,
+) -> Result<(), String> {
+    let turn = review.active.as_mut().ok_or("Missing active turn")?;
+    match (snapshot, capture) {
+        (Snapshot::Before, Ok(oid)) => {
+            if turn.shared {
+                turn.baseline_finished_at = Some(unix_ms()?);
+            }
+            turn.before = Some(oid);
+        }
+        (Snapshot::After, Ok(oid)) => turn.after = Some(oid),
+        (_, Err(error)) => turn.error = Some(error),
+    }
+    if matches!(snapshot, Snapshot::After) {
+        return save_finished(dir, review);
+    }
+    let error = turn.error.clone();
+    write_review(dir, &review)?;
+    error.map_or(Ok(()), Err)
+}
+
+fn save_finished(dir: &Path, mut review: TurnReview) -> Result<(), String> {
+    let mut turn = review.active.take().ok_or("Missing active turn")?;
+    turn.finished_at = Some(unix_ms()?);
+    let error = turn.error.clone();
+    write_json(
+        &dir.join("turns").join(format!("{}.json", turn.id)),
+        &SavedTurn {
+            cwd: review.cwd.clone(),
+            repo: review.repo.clone(),
+            turn: turn.clone(),
+            stats: None,
+        },
+    )?;
+    review.latest = Some(turn);
+    write_review(dir, &review)?;
+    error.map_or(Ok(()), Err)
 }
 
 pub(super) fn review_comparison_path(path: &Path) -> PathBuf {
