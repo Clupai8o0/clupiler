@@ -785,6 +785,8 @@ test("fake ssh forwards bytes, releases sockets on stdin EOF and SIGTERM, and re
     const taken = await command(ssh, sshArgs(local), { env });
     assert.equal(taken.code, 255);
     assert.match(taken.stderr, /port is already taken/);
+    child.stdin.write("\u0001");
+    await eventually(() => output, (value) => value === "\u0001");
     const disconnected = once(socket, "close");
     if (end === "eof") {
       child.stdin.end();
@@ -793,7 +795,7 @@ test("fake ssh forwards bytes, releases sockets on stdin EOF and SIGTERM, and re
     }
     assert.equal((await closed)[0], 0);
     await disconnected;
-    assert.equal(output, "");
+    assert.equal(output, "\u0001");
     await assert.rejects(http(local, "/"));
   }
 });
