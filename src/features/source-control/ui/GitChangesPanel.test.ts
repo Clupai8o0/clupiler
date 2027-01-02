@@ -148,6 +148,7 @@ describe("GitChangesPanel commit message generation", () => {
     });
     const signal = vi.mocked(generateCommitMessage).mock.calls[0]?.[2];
     expect(signal?.aborted).toBe(false);
+    expect(vi.mocked(generateCommitMessage).mock.calls[0]?.[4]).toBe("opencode:mine/model");
 
     await act(async () => {
       container
@@ -193,6 +194,8 @@ async function renderPanel(cwd = "/repo") {
   act(() =>
     root.render(
       createElement(GitChangesPanel, {
+        textHarness: "opencode",
+        textModel: "opencode:mine/model",
         cwd,
         enabled: true,
         onOpenFile: vi.fn(),

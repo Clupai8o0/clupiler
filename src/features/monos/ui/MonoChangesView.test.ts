@@ -167,6 +167,8 @@ async function render(attachedProjects: string[] = []) {
         cwd: "/home",
         request: {},
         agentName: "Mono",
+        textHarness: "opencode",
+        textModel: "opencode:mine/model",
         attachedProjects,
       }),
     ),
@@ -260,8 +262,10 @@ it("generates from the active repo's staged changes", async () => {
   await click(active().querySelector('[aria-label="Generate commit message"]'));
   expect(generateCommitMessage).toHaveBeenCalledExactlyOnceWith(
     "/home/b",
-    undefined,
+    "opencode",
     expect.any(AbortSignal),
+    undefined,
+    "opencode:mine/model",
   );
   expect(gitCommit).not.toHaveBeenCalled();
   expect(active().querySelector("textarea")!.value).toBe("Generated message");

@@ -37,13 +37,15 @@ export function generateCommitMessage(
   preferred?: HarnessId,
   signal?: AbortSignal,
   paths?: readonly string[],
+  model?: string,
 ): Promise<string> {
-  return generateHarnessCommitMessage(pickTextHarness(preferred, cwd), cwd, signal, paths);
+  return generateHarnessCommitMessage(pickTextHarness(preferred, cwd), cwd, signal, paths, model);
 }
 
 export function generatePrContent(
   cwd: string,
   preferred?: HarnessId,
+  model?: string,
 ): Promise<(PrContent & { base: string; head: string }) | null> {
-  return generateHarnessPrContent(pickTextHarness(preferred, cwd), cwd);
+  return generateHarnessPrContent(pickTextHarness(preferred, cwd), cwd, model);
 }

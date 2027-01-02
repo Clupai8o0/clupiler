@@ -16,16 +16,23 @@ import { runOpenCodeTextPrompt } from "./opencodeText";
 
 const GIT_TIMEOUT_MS = 90_000;
 
+/** OpenCode also writes for other agents' sessions, whose models it can't run. */
+function openCodeModel(model?: string): string | undefined {
+  return model?.startsWith("opencode:") ? model : undefined;
+}
+
 export async function generateOpenCodeCommitMessage(
   cwd: string,
   signal?: AbortSignal,
   paths?: readonly string[],
+  model?: string,
 ): Promise<string> {
   signal?.throwIfAborted();
   const context = await gitStagedContext(cwd, paths);
   signal?.throwIfAborted();
   const output = await runOpenCodeTextPrompt({
     cwd,
+    model: openCodeModel(model),
     prompt: buildCommitMessagePrompt({
       branch: context.branch,
       stagedSummary: context.summary,
@@ -46,12 +53,14 @@ export async function generateOpenCodeCommitMessage(
 
 export async function generateOpenCodePrContent(
   cwd: string,
+  model?: string,
 ): Promise<(PrContent & { base: string; head: string }) | null> {
   const range = await gitRangeContext(cwd);
   let parsed: PrContent | null = null;
   try {
     const output = await runOpenCodeTextPrompt({
       cwd,
+      model: openCodeModel(model),
       prompt: buildPrContentPrompt({
         baseBranch: range.base,
         headBranch: range.head,
@@ -85,8 +94,7 @@ export async function generateOpenCodeBranchName(
   try {
     const output = await runOpenCodeTextPrompt({
       cwd,
-      // OpenCode also names branches for other agents' sessions, whose models it can't run.
-      model: model?.startsWith("opencode:") ? model : undefined,
+      model: openCodeModel(model),
       prompt: buildBranchNamePrompt(message),
       timeoutMs: GIT_TIMEOUT_MS,
     });

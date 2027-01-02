@@ -15994,6 +15994,7 @@ options?.monoBubble;
           totals: monoChangeTotals,
           request: monoChangesRequest,
           textHarness: monoViewSession.harness,
+          textModel: monoViewSession.model,
           projects: monoViewMono.projects,
         }}
         tab={monoOverviewTab}
@@ -16463,12 +16464,11 @@ options?.monoBubble;
       onOpenDiff={onOpenWorkingTreeDiff}
       onOpenAllChanges={onOpenAllChanges}
       onOpenCommit={onOpenCommit}
-      selectedDiffPath={
-        activeTab ? selectedChangePath(activeTab, gitCwd) : undefined
-      }
+      selectedDiffPath={activeTab ? selectedChangePath(activeTab, gitCwd) : undefined}
       selectedDiffKind={activeTab ? selectedChangeKind(activeTab) : undefined}
       selectedCommitSha={activeTab ? selectedCommitSha(activeTab) : undefined}
       textHarness={pickTextHarness(active?.harness)}
+      textModel={active?.model}
       recents={recents}
       busyProjectPaths={busyProjectPaths}
       onSelectProject={onSelectProject}
