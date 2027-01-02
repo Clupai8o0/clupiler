@@ -1,7 +1,8 @@
 import { isAsleep, isLiveHarness, sleepHarnessSession } from "../../../integrations/harness";
 import { orchestrator } from "../../orchestration/model/orchestration";
 import { isRemoteProjectPath } from "../../projects/model/recents";
-import type { HarnessId } from "../../sessions/model/session";
+import { isPreparingHandoff } from "../../sessions/model/handoff";
+import type { HarnessId, Session } from "../../sessions/model/session";
 import { viewsChat } from "../../sessions/owner/chatOwnership";
 
 export type SleepChatDeps = {
@@ -13,6 +14,15 @@ export type SleepChatDeps = {
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
 };
+
+/** The agent Sleep would stop, or none while the chat is moving to another
+ * agent or account: Stop would then cancel the move and its waiting message. */
+export function sleepHarnessOf(chat: Session | undefined): HarnessId | undefined {
+  if (!chat || chat.pendingSwitch || isPreparingHandoff(chat)) {
+    return undefined;
+  }
+  return chat.harness;
+}
 
 export function canSleepChat(chatId: string, deps: SleepChatDeps): boolean {
   const harness = deps.harnessOf(chatId);

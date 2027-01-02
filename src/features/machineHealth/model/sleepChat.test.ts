@@ -6,7 +6,8 @@ import {
 } from "../../../integrations/harness/core/registry";
 import { resetChatOwnership } from "../../sessions/owner/chatOwnership";
 import { watchChat } from "../../sessions/owner/testing/watchChat";
-import { canSleepChat, sleepChat, type SleepChatDeps } from "./sleepChat";
+import type { Session } from "../../sessions/model/session";
+import { canSleepChat, sleepChat, sleepHarnessOf, type SleepChatDeps } from "./sleepChat";
 
 const stopAgent = vi.fn(async () => {});
 let working: boolean;
@@ -106,4 +107,23 @@ it("leaves remote, engine, OpenCode, missing and another window's chats alone", 
   }
   expect(deps.stop).not.toHaveBeenCalled();
   expect(stopAgent).not.toHaveBeenCalled();
+});
+
+it("offers no Sleep while a chat is moving to another agent or account, even on the same agent", () => {
+  const chat = { id: "id", harness: "claude", blocks: [] } as unknown as Session;
+  expect(sleepHarnessOf(chat)).toBe("claude");
+  expect(sleepHarnessOf(undefined)).toBeUndefined();
+  // An account switch within one agent: Stop would cancel the move and its waiting message.
+  const moving = { ...chat, pendingSwitch: { from: "claude" } } as unknown as Session;
+  expect(sleepHarnessOf(moving)).toBeUndefined();
+  const preparing = {
+    ...chat,
+    blocks: [{ role: "handoff", handoff: { status: "preparing", from: "claude" } }],
+  } as unknown as Session;
+  expect(sleepHarnessOf(preparing)).toBeUndefined();
+  const done = {
+    ...chat,
+    blocks: [{ role: "handoff", handoff: { status: "ready", from: "codex" } }],
+  } as unknown as Session;
+  expect(sleepHarnessOf(done)).toBe("claude");
 });

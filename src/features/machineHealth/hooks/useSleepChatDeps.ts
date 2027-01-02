@@ -1,9 +1,8 @@
 import { useMemo, type RefObject } from "react";
-import { sessionChildHarnesses } from "../../sessions/model/handoff";
 import { sessionWorking } from "../../sessions/model/modelRuns";
 import type { Session } from "../../sessions/model/session";
 import { chatRuntime } from "../../sessions/runtime/chatTurns";
-import type { SleepChatDeps } from "../model/sleepChat";
+import { sleepHarnessOf, type SleepChatDeps } from "../model/sleepChat";
 
 export function useSleepChatDeps(
   sessions: RefObject<readonly Session[]>,
@@ -14,11 +13,7 @@ export function useSleepChatDeps(
   return useMemo<SleepChatDeps>(() => {
     const find = (id: string) => sessions.current.find((chat) => chat.id === id);
     return {
-      harnessOf: (id) => {
-        const chat = find(id);
-        // During a handoff Stop would reach both agents, including the outgoing one.
-        return chat && sessionChildHarnesses(chat).length === 1 ? chat.harness : undefined;
-      },
+      harnessOf: (id) => sleepHarnessOf(find(id)),
       cwdOf: (id) => find(id)?.cwd,
       isEngineChat: (id) => engineChats.current.some((chat) => chat.id === id),
       isWorking: (id) => {
