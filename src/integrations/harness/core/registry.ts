@@ -7,6 +7,7 @@ import type {
 } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { transferProviderSession } from "./child";
+import { setStartFirst } from "./childStarts";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
 import { checkProjectWall, projectWallLimits } from "./projectWall";
 import { TurnNotReadyError } from "./types";
@@ -278,6 +279,7 @@ function scheduleIdlePark(harness: HarnessId, sessionId: string): void {
 
 export function configureHarnessIdlePark(policy: HarnessIdleParkPolicy) {
   idleParkPolicy = policy;
+  setStartFirst((sessionId) => policy.keep(sessionId));
 }
 
 /** Stop a warm child once, keeping the provider binding for the next prompt. */
@@ -304,6 +306,7 @@ export function enforceHarnessIdleLimit(): void {
 
 /** Test seam. */
 export function resetHarnessIdlePark(): void {
+  setStartFirst(null);
   for (const { timer } of idleParkTimers.values()) clearTimeout(timer);
   idleParkTimers.clear();
   clearTimeout(idleLimitCheck);

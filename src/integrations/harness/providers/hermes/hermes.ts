@@ -1,3 +1,4 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { habitReadOption } from "../../core/habitAppRead";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
@@ -7,7 +8,6 @@ import { AcpSubagents } from "../../core/acpSubagents";
 import {
   killChild,
   resolveHermesBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
   readHarnessTextFile,
@@ -99,7 +99,7 @@ export async function sendHermesTurn(input: SendTurnInput): Promise<void> {
   const start = beginStart(input.sessionId);
   let live: Live | null;
   try {
-    live = await ensureLive(input, start);
+    live = await startForTurn(input, ensureLive(input, start));
   } catch (error) {
     endStart(input.sessionId, start);
     if (start.stopped) return;
@@ -166,6 +166,7 @@ export function respondHermesApproval(
 export async function cancelHermesTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
+    cancelWaitingStart(sessionId);
     const start = startingByThread.get(sessionId);
     if (start) start.cancelled = true;
     return;
@@ -199,7 +200,10 @@ async function teardownHermesSession(sessionId: string, start?: Start): Promise<
     resolveApprovals(live);
   }
   live?.acp.close();
-  if (start?.acp && !start.spawned) return;
+  if (start?.acp && !start.spawned) {
+    cancelWaitingStart(sessionId);
+    return;
+  }
   unwatchChild(sessionId);
   await killChild(sessionId).catch(() => undefined);
 }
@@ -240,7 +244,9 @@ async function ensureLive(input: HarnessSessionInput, start: Start): Promise<Liv
     resumeByThread.delete(input.sessionId);
 
   const { path } = await resolveHermesBinary();
-  if (stopped()) return null;
+  if (stopped() || start.cancelled) {
+    return null;
+  }
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
   const abortStart = async (): Promise<null> => {
@@ -304,7 +310,8 @@ async function ensureLive(input: HarnessSessionInput, start: Start): Promise<Liv
 
   start.acp = acp;
   try {
-    await spawnChild(
+    await spawnForTurn(
+      input,
       input.sessionId,
       path,
       ["acp"],

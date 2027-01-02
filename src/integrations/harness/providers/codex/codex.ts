@@ -1,3 +1,5 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
+import { StartCancelled } from "../../core/startGate";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
@@ -7,7 +9,6 @@ import {
   killChild,
   resolveCodexBinary,
   restoreMonoCodexAgentState,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -76,11 +77,11 @@ type Started = { live: Live; fallback: ModelFallback | null };
 async function startLive(
   input: HarnessSessionInput,
   forTurn = false,
-): Promise<Started> {
+): Promise<Started | null> {
   const id = input.sessionId;
   startingThreads.set(id, (startingThreads.get(id) ?? 0) + 1);
   try {
-    return await ensureLive(input, forTurn);
+    return await startForTurn(input, ensureLive(input, forTurn));
   } catch (error) {
     cancelledThreads.delete(id);
     throw error;
@@ -106,8 +107,11 @@ export function setCodexBinaryResolver(
 }
 
 export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
-  const { live, fallback } = await startLive(input, true);
-  if (cancelledThreads.delete(input.sessionId) || input.signal?.aborted) return;
+  const started = await startLive(input, true);
+  if (cancelledThreads.delete(input.sessionId) || input.signal?.aborted || !started) {
+    return;
+  }
+  const { live, fallback } = started;
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
@@ -144,8 +148,11 @@ export async function compactCodexContext(
   if (input.ephemeral && !hasLiveCodexSession(input.sessionId, true)) {
     throw new Error("Send a message before compacting this chat");
   }
-  const { live, fallback } = await startLive(input);
-  if (cancelledThreads.delete(input.sessionId)) return;
+  const started = await startLive(input);
+  if (cancelledThreads.delete(input.sessionId) || !started) {
+    return;
+  }
+  const { live, fallback } = started;
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
@@ -179,8 +186,11 @@ export async function rewindCodexLastTurn(
   if (input.ephemeral && !hasLiveCodexSession(input.sessionId, true)) {
     return { submitted: false };
   }
-  const { live } = await startLive(input);
-  if (cancelledThreads.delete(input.sessionId)) return { submitted: false };
+  const started = await startLive(input);
+  if (cancelledThreads.delete(input.sessionId) || !started) {
+    return { submitted: false };
+  }
+  const { live } = started;
 
   live.onEvent = input.onEvent;
   await live.turns;
@@ -338,6 +348,9 @@ export function keepCodexQuestionOpen(
 }
 
 export async function cancelCodexTurn(sessionId: string): Promise<void> {
+  if (cancelWaitingStart(sessionId)) {
+    return;
+  }
   const live = liveByThread.get(sessionId);
   if (!live || (!live.turnDone && !live.activeTurnId)) {
     if (startingThreads.has(sessionId)) cancelledThreads.add(sessionId);
@@ -383,8 +396,8 @@ export async function stopCodexSession(sessionId: string): Promise<void> {
   cancelledThreads.delete(sessionId);
   // A cold child is not in liveByThread yet; close its pending initialize RPC
   // before unwatching the exit, or its send holds the registry lane forever.
+  // Keep its place until the start settles so it can clean up a late child.
   startingRpcs.get(sessionId)?.close();
-  startingRpcs.delete(sessionId);
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
@@ -523,6 +536,9 @@ async function ensureLive(
           threadId: canResume ? resume?.threadId : undefined,
         })
       : undefined;
+  if (cancelledThreads.has(input.sessionId)) {
+    throw new StartCancelled();
+  }
   const storeConfig = store?.config;
   const liveRef: { current: Live | null } = { current: null };
 
@@ -614,22 +630,25 @@ async function ensureLive(
     },
   );
 
-  await spawnChild(
-    input.sessionId,
-    path,
-    ["app-server"],
-    input.cwd,
-    {
-      provider: "codex",
-      id: input.providerAccountId ?? "default",
-    },
-    "codex",
-    codexStore,
-    undefined,
-    effortAutoFor(input.sessionId, ephemeral),
-  );
-
+  let spawned = false;
   try {
+    await spawnForTurn(
+      input,
+      input.sessionId,
+      path,
+      ["app-server"],
+      input.cwd,
+      {
+        provider: "codex",
+        id: input.providerAccountId ?? "default",
+      },
+      "codex",
+      codexStore,
+      undefined,
+      effortAutoFor(input.sessionId, ephemeral),
+    );
+    spawned = true;
+
     await rpc.request("initialize", {
       clientInfo: {
         name: "monocode",
@@ -777,7 +796,13 @@ async function ensureLive(
     return { live, fallback };
   } catch (error) {
     rpc.close(error instanceof Error ? error : new Error(String(error)));
-    await stopCodexSession(input.sessionId);
+    if (startingRpcs.get(input.sessionId) === rpc) {
+      if (spawned) {
+        await stopCodexSession(input.sessionId);
+      } else if (!(error instanceof StartCancelled)) {
+        unwatchChild(input.sessionId);
+      }
+    }
     throw error;
   } finally {
     if (startingRpcs.get(input.sessionId) === rpc) {

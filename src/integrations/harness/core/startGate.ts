@@ -1,7 +1,15 @@
 export const START_GATE_LIMIT = 3;
 export const START_GATE_HOLD_MS = 1500;
 
-export class StartCancelled extends Error {}
+// A waiting start can outlive a reload of the module that will catch it.
+const cancelled = Symbol.for("monocode.StartCancelled");
+export class StartCancelled extends Error {
+  readonly [cancelled] = true;
+
+  static [Symbol.hasInstance](error: unknown): boolean {
+    return error instanceof Error && cancelled in error;
+  }
+}
 
 export type StartGate = {
   run<T>(key: string, start: () => Promise<T>, options?: { exempt?: boolean }): Promise<T>;

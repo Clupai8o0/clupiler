@@ -1,3 +1,5 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
+import { StartCancelled } from "../../core/startGate";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { taskListFromToolInput } from "../../../../features/sessions/model/taskList";
@@ -12,7 +14,6 @@ import { discoverOmpCommands, ompCommandsFromRpcData } from "./piSkills";
 import { OMP_FLAVOR } from "./piFlavor";
 import {
   killChild,
-  spawnChild,
   unwatchChild,
   watchChild,
   writeChild,
@@ -379,6 +380,7 @@ export async function cancelTurn(
   flavor: PiFlavor,
   sessionId: string,
 ): Promise<void> {
+  cancelWaitingStart(sessionId);
   const { liveByThread, startups } = stateFor(flavor);
   const startup = startups.get(sessionId);
   if (startup) startup.cancelled = true;
@@ -495,11 +497,8 @@ async function ensureLive(
     }
 
     try {
-      const live = await startLive(
-        flavor,
-        input,
-        canResume ? resume?.sessionId : undefined,
-        startup,
+      const live = await startForTurn(
+        input, startLive(flavor, input, canResume ? resume?.sessionId : undefined, startup),
       );
       return startup.stopped || startup.cancelled ? null : live;
     } catch (error) {
@@ -509,7 +508,7 @@ async function ensureLive(
       await teardownChild(flavor, input.sessionId);
       if (startup.stopped || startup.cancelled) return null;
       try {
-        const live = await startLive(flavor, input, undefined, startup);
+        const live = await startForTurn(input, startLive(flavor, input, undefined, startup));
         return startup.stopped || startup.cancelled ? null : live;
       } catch (retryError) {
         if (startup.stopped || startup.cancelled) return null;
@@ -614,7 +613,8 @@ async function startLive(
   );
 
   try {
-    await spawnChild(
+    await spawnForTurn(
+      input,
       input.sessionId,
       path,
       buildPiSpawnArgs(flavor, {
@@ -658,6 +658,10 @@ async function startLive(
     live.onEvent({ type: "session.started" });
     return startup.cancelled ? null : live;
   } catch (error) {
+    if (error instanceof StartCancelled) {
+      rpc.close(error);
+      throw error;
+    }
     if (startup.stopped) return dropStopped();
     closeOpenRequests(live);
     rpc.close(error instanceof Error ? error : new Error(String(error)));
