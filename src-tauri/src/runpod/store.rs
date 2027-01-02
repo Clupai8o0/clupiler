@@ -41,6 +41,9 @@ pub struct Loose {
     pub account: String,
     /// After this nothing can come from it any more.
     pub until: i64,
+    /// Runpod said no pod came of it. Looked for all the same, but it costs the budget nothing.
+    #[serde(default)]
+    pub nothing: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -156,7 +159,7 @@ impl Store {
     /// used all it was allowed.
     fn worst(&self, run: &Run) -> Run {
         let mut run = run.clone();
-        if run.unseen || self.loose.iter().any(|l| l.run == run.id) {
+        if run.unseen || self.loose.iter().any(|l| l.run == run.id && !l.nothing) {
             run.spent_usd = run.spent_usd.max(run.limit_usd);
         }
         run

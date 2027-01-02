@@ -1,7 +1,7 @@
 //! Plays Runpod, the pod and the clock. Money rules are checked after every round.
 use super::*;
 use crate::runpod::types::Step as RunStep;
-use crate::runpod::{answer_ask, claim_telling, extend, start_run, told, QUOTE_LIFE};
+use crate::runpod::{answer_ask, claim_telling, extend, start_run, to_tell, told, QUOTE_LIFE};
 use std::collections::HashMap;
 use std::sync::MutexGuard;
 
@@ -930,12 +930,8 @@ fn a_sold_out_run_can_only_be_replaced_by_a_click() {
     stage.start("two", None, 50.0).unwrap();
     let shared = &stage.engine.shared;
     assert_eq!(shared.get().past[0].phase, Phase::Stopped);
-    assert!(shared
-        .change(|s| Ok(told(s, &old.id, stage.fake.now())))
-        .unwrap());
-    assert!(!shared
-        .change(|s| Ok(told(s, &old.id, stage.fake.now())))
-        .unwrap());
+    assert!(shared.change(|s| Ok(told(s, &old.id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &old.id))).unwrap());
     assert_eq!(stage.run().agent_usd, 0.0);
 }
 
@@ -971,12 +967,8 @@ fn tell_the_chat_about_a_failed_start_and_a_ready_it_missed() {
     stage.until(Phase::Failed);
     let shared = &stage.engine.shared;
     let id = stage.run().id;
-    assert!(shared
-        .change(|s| Ok(told(s, &id, stage.fake.now())))
-        .unwrap());
-    assert!(!shared
-        .change(|s| Ok(told(s, &id, stage.fake.now())))
-        .unwrap());
+    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
     stage.start("two", Some("two"), 50.0).unwrap();
     stage.fake.play().healthy = true;
     stage.until(Phase::Ready);
@@ -985,9 +977,11 @@ fn tell_the_chat_about_a_failed_start_and_a_ready_it_missed() {
     let id = stage.run().id;
     let shared = &stage.engine.shared;
     let end = stage.run().ended_at.unwrap();
-    assert!(!shared.change(|s| Ok(told(s, &id, end + 86_400))).unwrap());
-    assert!(shared.change(|s| Ok(told(s, &id, end))).unwrap());
-    assert!(!shared.change(|s| Ok(told(s, &id, end))).unwrap());
+    assert!(to_tell(&mut shared.get(), &id, end + 86_400).is_none());
+    assert!(to_tell(&mut shared.get(), &id, end).is_some());
+    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(to_tell(&mut shared.get(), &id, end).is_none());
 }
 
 #[test]
@@ -1756,6 +1750,7 @@ fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
                         run: run.id.clone(),
                         account: s.account.clone(),
                         until: T0,
+                        nothing: false,
                     });
                 }
                 Ok(s.budget_view()?.unwrap().left_usd)
@@ -1784,8 +1779,8 @@ fn only_one_window_can_tell_a_chat_even_after_relaunch_and_failure() {
     let mut run = a_run(false);
     run.chat = Some("chat".into());
     let mut stage = Stage::new(run);
-    let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1", T0))).unwrap();
-    assert!(!claim(&stage.engine.shared));
+    let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1"))).unwrap();
+    assert!(to_tell(&mut stage.engine.shared.get(), "run1", T0).is_none());
     stage.fake.play().healthy = true;
     stage.until(Phase::Ready);
     let shared = &stage.engine.shared;
@@ -1869,6 +1864,77 @@ fn stop_while_queued_leaves_the_queue() {
         .queue
         .values()
         .any(|q| q.status == "QUEUED"));
+}
+
+#[test]
+fn a_cancelled_place_in_the_queue_gives_its_budget_back() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let left = |stage: &Stage| {
+        let view = stage.engine.shared.get().budget_view();
+        view.unwrap().unwrap().left_usd
+    };
+    queue_up(&mut stage);
+    assert!(left(&stage) < 40.0);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    // Still looked for, but Runpod said that nothing came of it.
+    assert!(stage.engine.shared.get().loose[0].nothing);
+    assert_eq!(left(&stage), 40.0);
+    stage.fake.pass(2 * UNANSWERED);
+    stage.engine.step();
+    assert!(stage.engine.shared.get().loose.is_empty());
+    assert_eq!(left(&stage), 40.0);
+}
+
+#[test]
+fn a_pod_runpod_was_never_asked_for_costs_the_budget_nothing() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    // As after a crash between saving the record and the call itself.
+    let asked_at = stage.fake.now();
+    let edit = |s: &mut Store| {
+        let run = s.run.as_mut().unwrap();
+        run.set_phase(Phase::Starting, asked_at);
+        run.pods.push(PodRecord {
+            name: "clupiler-mac1-run1-gpu-1".into(),
+            id: None,
+            kind: PodKind::Gpu,
+            asked_at,
+            tried_at: asked_at,
+            ended_at: None,
+            rate: 1.0,
+            stop_at: None,
+            paid: 0.0,
+            rate_from: None,
+            late: false,
+        });
+        Ok(())
+    };
+    stage.engine.shared.change(edit).unwrap();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0);
+}
+
+#[test]
+fn a_chat_that_took_the_message_as_the_gpu_turned_off_is_not_told_twice() {
+    let mut run = a_run(false);
+    run.chat = Some("chat".into());
+    let mut stage = Stage::new(run);
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopping);
+    let shared = &stage.engine.shared;
+    assert!(shared.change(|s| Ok(told(s, "run1"))).unwrap());
+    stage.until(Phase::Stopped);
+    let now = stage.fake.now();
+    assert!(to_tell(&mut stage.engine.shared.get(), "run1", now).is_none());
 }
 
 #[test]
@@ -2666,6 +2732,7 @@ fn another_account_is_never_searched_for_loose_ends() {
             run: "run1".into(),
             account: "one".into(),
             until,
+            nothing: false,
         });
         Ok(())
     };

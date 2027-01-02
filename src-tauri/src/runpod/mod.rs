@@ -1565,8 +1565,10 @@ fn to_tell<'a>(store: &'a mut Store, run_id: &str, now: i64) -> Option<&'a mut R
     })
 }
 
-fn told(store: &mut Store, run_id: &str, now: i64) -> bool {
-    to_tell(store, run_id, now)
+/// The chat has the message. That also counts when the GPU is turning off by now.
+fn told(store: &mut Store, run_id: &str) -> bool {
+    let mut runs = store.run.iter_mut().chain(&mut store.past);
+    runs.find(|run| run.id == run_id && run.chat.is_some() && !run.told)
         .map(|run| run.told = true)
         .is_some()
 }
@@ -1603,9 +1605,7 @@ pub async fn runpod_told(
             return Ok(to_tell(&mut service.shared.get(), &run_id, now).is_some()
                 && claim_telling(&mut seen.telling, &run_id, window.label(), now));
         }
-        let first = service
-            .shared
-            .change(|store| Ok(told(store, &run_id, now)))?;
+        let first = service.shared.change(|store| Ok(told(store, &run_id)))?;
         if first {
             service.publish(&app);
         }
