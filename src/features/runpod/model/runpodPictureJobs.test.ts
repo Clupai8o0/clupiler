@@ -25,16 +25,17 @@ it("keeps a pending job bound to its chat, folder and run across a window reload
   }
 });
 
-it("keeps active jobs when history fills up, even without browser storage", async () => {
+it("keeps active jobs when another run fills the history, even without browser storage", async () => {
   vi.stubGlobal("sessionStorage", undefined);
   const { rememberPictureJob, checkPictureJob } = await import("./runpodPictureJobs");
-  rememberPictureJob(picture, owner);
+  const other = { ...owner, run: "other" };
+  rememberPictureJob(picture, other);
   for (let i = 0; i < 64; i++) {
     const next = { ...picture, job: String(i) };
     rememberPictureJob({ ...next, state: "done" }, owner);
     rememberPictureJob(next, owner);
   }
-  checkPictureJob(picture.job, owner);
+  checkPictureJob(picture.job, other);
   checkPictureJob("63", owner);
   expect(() => checkPictureJob("0", owner)).toThrow(/this chat/);
 });

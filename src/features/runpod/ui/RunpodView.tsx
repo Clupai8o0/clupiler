@@ -2,11 +2,11 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { lookupSessionRefTitle, subscribeSessionRefs } from "../../sessions/model/sessionRefs";
 import { runpodForgetKey, runpodSaveKey, type RunpodAsk, type RunpodQuote, type RunpodSnapshot } from "../model/runpodApi";
 import { refreshRunpod, runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
-import { isOn, useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
+import { useRunpodAction, useRunpodClock, useRunpodWatch } from "../model/runpodView";
 import { CostCard } from "./CostCard";
 import { LiveRun } from "./LiveRun";
 import { ExtendCard } from "./RunpodAskCard";
-import { RunpodBudget } from "./RunpodBudget";
+import { RunpodBudget, TogetherLimit } from "./RunpodBudget";
 import { RunpodSetups, SetupChat } from "./RunpodSetups";
 import { Disclosure, RunpodStorage } from "./RunpodStorage";
 import "./runpod.css";
@@ -92,33 +92,37 @@ function PageCard({ card, snapshot, active }: {
   );
 }
 
-function Account({ snapshot, active, projectCwd, menuProblem }: {
+function Account({ snapshot, active, projectCwd, menuProblems }: {
   snapshot: RunpodSnapshot;
   active: boolean;
   projectCwd: string;
-  menuProblem: string | null;
+  menuProblems: ReadonlyMap<string, string>;
 }) {
-  const { run, quotes, asks, setups, budget } = snapshot;
+  const { runs, quotes, asks, setups, budget, together } = snapshot;
   const { now, spent } = useRunpodClock(snapshot, active, 1000);
-  const on = isOn(run);
-  const idle = !on && !quotes.some((quote) => !quote.chat);
+  const last = !runs.length && !quotes.length ? snapshot.past[0] : undefined;
+  const idle = !quotes.some((quote) => !quote.chat);
+  const problems = [...menuProblems].filter(([id]) => !runs.some((run) => run.id === id && run.phase === "ready"));
 
   return (
     <>
-      {run && (on || !quotes.length) && (
-        <LiveRun key={run.id} run={run} now={now} spent={spent} selfStopProven={snapshot.selfStopProven}
-          unsure={Boolean(snapshot.problem)} menuProblem={menuProblem} localUrl={snapshot.localUrl} />
-      )}
+      {(last ? [last] : runs).map((run) => (
+        <LiveRun key={run.id} run={run} now={now} spent={spent(run)}
+          unsure={Boolean(snapshot.problem)} menuProblem={menuProblems.get(run.id) ?? null} />
+      ))}
       {[...asks, ...quotes].map((card) => (
         <PageCard key={card.id} card={card} snapshot={snapshot} active={active} />
       ))}
       {snapshot.problem && <p className="runpod-warning">{snapshot.problem}</p>}
-      {menuProblem && run?.phase !== "ready" && (
-        <p className="runpod-warning">Couldn't update the OpenCode model menu. {menuProblem}</p>
-      )}
-      <RunpodBudget key={budget?.setAt ?? "off"} budget={budget} />
-      {idle && <SetupChat projectCwd={projectCwd} secondary={run?.phase === "failed"} />}
-      {idle && <RunpodSetups setups={setups} />}
+      {problems.map(([id, problem]) => (
+        <p key={id} className="runpod-warning">Couldn't update the OpenCode model menu. {problem}</p>
+      ))}
+      <div className="runpod-limits">
+        <RunpodBudget key={budget?.setAt ?? "off"} budget={budget} />
+        <TogetherLimit together={together} />
+      </div>
+      {idle && <SetupChat projectCwd={projectCwd} secondary={!!runs.length || last?.phase === "failed"} />}
+      {idle && <RunpodSetups setups={setups} runs={runs} />}
       <div>
         <RunpodStorage snapshot={snapshot} />
         <Disclosure title="Key"><KeyOptions /></Disclosure>
@@ -128,7 +132,7 @@ function Account({ snapshot, active, projectCwd, menuProblem }: {
 }
 
 export function RunpodView({ active, projectCwd, clientProject }: Props) {
-  const { snapshot, error, menuProblem } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
+  const { snapshot, error, menuProblems } = useSyncExternalStore(subscribeRunpod, runpodView, runpodView);
 
   useEffect(startRunpod, []);
   useRunpodWatch(active);
@@ -159,7 +163,7 @@ export function RunpodView({ active, projectCwd, clientProject }: Props) {
             <KeyForm />
           </>
         ) : (
-          <Account snapshot={snapshot} active={active} projectCwd={projectCwd} menuProblem={menuProblem} />
+          <Account snapshot={snapshot} active={active} projectCwd={projectCwd} menuProblems={menuProblems} />
         )}
       </div>
     </div>

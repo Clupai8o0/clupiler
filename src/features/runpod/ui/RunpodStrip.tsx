@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useSyncExternalStore } from "react";
 import { ChevronRight, X } from "../../../shared/ui/icons";
-import { aboutLeft, readyMessage, runProgress } from "../model/runpodProgress";
-import { chatRun, openRunpodProgress } from "../model/runpodProgressView";
+import type { RunpodRun } from "../model/runpodApi";
+import { aboutLeft, readyMessage, runModelName, runProgress } from "../model/runpodProgress";
+import { chatRuns, openRunpodProgress } from "../model/runpodProgressView";
 import { runpodView } from "../model/runpodStore";
 import { isOn, money, snapshotOffset, stopText, timeLeft, useRunpodClock } from "../model/runpodView";
 import { RunSegments } from "./RunProgress";
@@ -18,39 +19,57 @@ const visible = () => !document.hidden;
 
 export function RunpodStrip({ chat }: { chat: string }) {
   const { snapshot } = runpodView();
-  const run = chatRun(chat) ?? null;
   const shown = useSyncExternalStore(subscribeVisibility, visible, () => false);
-  const [dismissed, setDismissed] = useState(false);
-  const on = isOn(run);
-  const { now, spent } = useRunpodClock(snapshot, shown && on, 1000);
-  const expires = run?.phase === "stopped"
-    ? ((run.endedAt ?? run.since) + 3600 + snapshotOffset(snapshot)) * 1000 : null;
-  const hidden = dismissed || !run || closed.has(run.id);
-
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const offset = snapshotOffset(snapshot);
+  const expires = (run: RunpodRun) => run.phase === "stopped"
+    ? ((run.endedAt ?? run.since) + 3600 + offset) * 1000 : Infinity;
+  const runs = chatRuns(chat).filter((run) => !closed.has(run.id) && expires(run) > Date.now());
+  const { now, spent } = useRunpodClock(snapshot, shown && runs.some(isOn), 1000);
+  const nextExpiry = Math.min(...runs.map(expires));
   useEffect(() => {
-    if (hidden || !shown || expires === null || expires <= Date.now()) {
-      return;
+    if (shown && Number.isFinite(nextExpiry)) {
+      const timer = setTimeout(refresh, Math.ceil(nextExpiry - Date.now()));
+      return () => clearTimeout(timer);
     }
-    const timer = setTimeout(() => setDismissed(true), Math.ceil(expires - Date.now()));
-    return () => clearTimeout(timer);
-  }, [hidden, shown, expires]);
+  }, [shown, nextExpiry]);
 
-  if (hidden || !shown || (expires !== null && expires <= Date.now())) {
+  if (!shown || !runs.length) {
     return null;
   }
-  if (!on) {
+  return (
+    <>
+      {runs.slice(0, 2).map((run) => (
+        <StripRow key={run.id} run={run} now={now} spent={spent(run)} close={() => {
+          closed.add(run.id);
+          refresh();
+        }} />
+      ))}
+      {runs.length > 2 && (
+        <div className="runpod-strip">
+          {isOn(runs[2]) ? (
+            <button type="button" data-runpod-more="" aria-haspopup="dialog"
+              onClick={() => openRunpodProgress(runs[2].id)}>and {runs.length - 2} more</button>
+          ) : <span>and {runs.length - 2} more</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+function StripRow({ run, now, spent, close }: {
+  run: RunpodRun; now: number; spent: number; close: () => void;
+}) {
+  if (!isOn(run)) {
     const failed = run.phase === "failed";
-    const note = failed && run.note ? run.note : stopText(run);
+    const note = `${runModelName(run)} · ${failed && run.note ? run.note : stopText(run)}`;
     return (
       <div className="runpod-strip" data-runpod-strip={run.id}>
         <div className="runpod-summary">
           <span className="runpod-headline" title={note}>{note}</span>
           {!failed && <span>About {money(run.spentUsd)}</span>}
           <button type="button" className="grid size-6 place-items-center rounded-md"
-            aria-label="Close Runpod notice" onClick={() => {
-              closed.add(run.id);
-              setDismissed(true);
-            }}>
+            aria-label="Close Runpod notice" onClick={close}>
             <X className="size-3.5" aria-hidden />
           </button>
         </div>
@@ -59,8 +78,8 @@ export function RunpodStrip({ chat }: { chat: string }) {
   }
 
   const progress = runProgress(run, now);
-  const ready = run.phase === "ready";
-  const headline = ready ? readyMessage(run) : progress.headline;
+  const ready = !run.stopWanted && run.phase === "ready";
+  const headline = ready ? readyMessage(run) : `${runModelName(run)} · ${progress.headline}`;
   const speed = run.quote.setup.kind !== "image" && run.live.linked && run.live.running
     ? `${Number(run.live.tokensPerSecond.toFixed(1))} tokens per second` : "";
   const detail = ready ? speed : aboutLeft(progress.left);
@@ -72,7 +91,7 @@ export function RunpodStrip({ chat }: { chat: string }) {
           <span className="runpod-headline" title={headline}>{headline}</span>
           {detail && <span className="runpod-detail">{detail}</span>}
           <span className="runpod-spend">{money(spent)} of {money(run.limitUsd)}</span>
-          {run.phase !== "stopping" && run.phase !== "noStock" && run.phase !== "queued" && (
+          {!run.stopWanted && run.phase !== "stopping" && run.phase !== "noStock" && run.phase !== "queued" && (
             <span className="runpod-off">off in {timeLeft(run, now)}{ready && run.offWhy === "quiet" && " if unused"}</span>
           )}
           <ChevronRight aria-hidden className="size-3.5 shrink-0" strokeWidth={1.75} />

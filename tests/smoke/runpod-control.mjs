@@ -103,7 +103,7 @@ if (what === "set") {
   }
 } else if (what === "only-runpod") {
   const asked = [...readFileSync(rest[0], "utf8").matchAll(/message=stream providerID=(\S+) modelID=(\S+)/g)];
-  const others = asked.filter(([, provider]) => provider !== "clupiler-runpod").map(([, ...model]) => model.join("/"));
+  const others = asked.filter(([, provider]) => !provider.startsWith("clupiler-runpod")).map(([, ...model]) => model.join("/"));
   if (asked.length === 0 || others.length > 0) {
     throw new Error(`Expected only the rented model to be asked, saw ${asked.length} requests, others: ${others.join(", ")}`);
   }

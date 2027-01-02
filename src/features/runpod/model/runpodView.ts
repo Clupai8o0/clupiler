@@ -74,9 +74,12 @@ export function stopText(run: RunpodRun) {
 }
 
 /** Until the model is ready, `offAt` is only the short lease that is pushed back while it loads. */
+export function turnOffAt(run: RunpodRun) {
+  return run.phase === "ready" ? run.offAt ?? run.endBy : Math.min(run.endBy, run.limitAt ?? Infinity);
+}
+
 export function timeLeft(run: RunpodRun, now: number) {
-  const at = run.phase === "ready" ? run.offAt ?? run.endBy : Math.min(run.endBy, run.limitAt ?? Infinity);
-  return minutes(Math.ceil((at - now) / 60));
+  return minutes(Math.ceil((turnOffAt(run) - now) / 60));
 }
 
 export function offText(run: RunpodRun, now: number) {
@@ -114,34 +117,29 @@ export function snapshotOffset(snapshot: RunpodSnapshot | null) {
   return offset;
 }
 
-// Rust keeps one switch per window. The page and dialog may both be open.
-let watchers = 0;
-export function useRunpodWatch(active: boolean) {
+/** Rust tracks the page and each watched run separately per window. */
+export function useRunpodWatch(active: boolean, runId?: string | null) {
   useEffect(() => {
+    // A quote dialog owns no watch. Only the page omits the id.
+    if (runId === null) {
+      return;
+    }
     if (!active) {
-      if (!watchers) {
+      if (!runId) {
         void runpodWatch(false).catch(() => {});
       }
       return;
     }
-    watchers++;
-    if (watchers === 1) {
-      void runpodWatch(true).catch(refreshRunpod);
-    }
-    return () => {
-      watchers--;
-      if (watchers === 0) {
-        void runpodWatch(false).catch(() => {});
-      }
-    };
-  }, [active]);
+    const watch = (on: boolean) => runId ? runpodWatch(on, runId) : runpodWatch(on);
+    void watch(true).catch(refreshRunpod);
+    return () => { void watch(false).catch(() => {}); };
+  }, [active, runId]);
 }
 
 export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean, interval: number) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
-  const previous = useRef<Reading>(undefined);
-  const run = snapshot?.run ?? null;
-  const on = isOn(run);
+  const previous = useRef(new Map<string, Reading>());
+  const on = !!snapshot?.runs.length;
   const offset = snapshotOffset(snapshot);
   const now = Date.now() / 1000 - offset;
   // The footer can keep showing a price until the last card expires.
@@ -158,11 +156,16 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
       return () => clearTimeout(timer);
     }
   }, [active, expiry]);
-  const spent = on && snapshot ? spentNow(run, snapshot.now, now, previous.current) : 0;
+  const readings = new Map<string, Reading>();
+  if (snapshot) {
+    for (const run of snapshot.runs) {
+      readings.set(run.id, { id: run.id, spentUsd: spentNow(run, snapshot.now, now, previous.current.get(run.id)) });
+    }
+  }
   useLayoutEffect(() => {
-    previous.current = on ? { id: run.id, spentUsd: spent } : undefined;
-  }, [on, run, spent]);
-  return { now, offset, spent };
+    previous.current = readings;
+  }, [readings]);
+  return { now, offset, spent: (run: RunpodRun) => readings.get(run.id)?.spentUsd ?? run.spentUsd };
 }
 
 /** Mount keyed by card id. A new offer (including a replacement in the same

@@ -3,7 +3,8 @@ import { useSetupAgents } from "../../onboarding/ui/useSetupAgents";
 import { defaultSessionChoice, preferredModelId } from "../../sessions/model/models";
 import type { HarnessId } from "../../sessions/model/session";
 import { ModelPicker } from "../../sessions/ui/ModelPicker";
-import { runpodQuote, runpodRemoveSetup, type RunpodSetup } from "../model/runpodApi";
+import { runpodQuote, runpodRemoveSetup, type RunpodRun, type RunpodSetup } from "../model/runpodApi";
+import { modelOn } from "../model/runpodProgress";
 import { gpuLabel, money, useRunpodAction } from "../model/runpodView";
 import { requestRunpodChat } from "../model/setupChat";
 import { BLANK_SETUP, KeepChoice, SetupForm } from "./SetupForm";
@@ -73,7 +74,7 @@ export function SetupChat({ projectCwd, secondary }: { projectCwd: string; secon
   );
 }
 
-function SetupRow({ setup }: { setup: RunpodSetup }) {
+function SetupRow({ setup, on }: { setup: RunpodSetup; on: boolean }) {
   const { error, pending, perform } = useRunpodAction();
   const [mode, setMode] = useState<"more" | "edit" | "remove">();
   const [index, setIndex] = useState(0);
@@ -112,7 +113,7 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
             <button onClick={() => setMode("remove")}>Remove</button>
           ) : (
             <>
-              {choices.length > 1 && (
+              {!on && choices.length > 1 && (
                 <span className="runpod-select">
                   <select value={index} aria-label={`GPU for ${setup.name}`} disabled={pending}
                     onChange={(event) => setIndex(Number(event.target.value))}>
@@ -120,9 +121,11 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
                   </select>
                 </span>
               )}
-              <button data-runpod-quote="" disabled={pending} onClick={() => perform(() => runpodQuote(setup, index))}>
-                {pending ? "Checking the price…" : "See cost"}
-              </button>
+              {on ? <span data-runpod-already-on="">Already on</span> : (
+                <button data-runpod-quote="" disabled={pending} onClick={() => perform(() => runpodQuote(setup, index))}>
+                  {pending ? "Checking the price…" : "See cost"}
+                </button>
+              )}
               <button data-runpod-change="" disabled={pending} onClick={() => setMode("edit")}>Change</button>
             </>
           )}
@@ -133,14 +136,14 @@ function SetupRow({ setup }: { setup: RunpodSetup }) {
   );
 }
 
-export function RunpodSetups({ setups }: { setups: RunpodSetup[] }) {
+export function RunpodSetups({ setups, runs }: { setups: RunpodSetup[]; runs: RunpodRun[] }) {
   if (!setups.length) {
     return null;
   }
   return (
     <section className="space-y-3" aria-label="Saved setups">
       <h2 className="font-semibold">Saved setups</h2>
-      {setups.map((setup) => <SetupRow key={setup.id} setup={setup} />)}
+      {setups.map((setup) => <SetupRow key={setup.id} setup={setup} on={modelOn(runs, setup)} />)}
     </section>
   );
 }

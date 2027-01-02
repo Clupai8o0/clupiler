@@ -9,6 +9,7 @@ import {
   isHarnessAvailable,
 } from "../../../integrations/harness/core/availabilityState";
 import { projectWallBlocks } from "../../../integrations/harness/core/projectWall";
+import { LEGACY_PROVIDER, legacyProvider } from "../../runpod/model/runpodEntries";
 import { isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
 
 export type ModelSettingChoice = {
@@ -432,7 +433,13 @@ export function findModel(id: string): AgentModel | undefined {
     }
     indexById = index;
   }
-  return indexById.get(id);
+  const exact = indexById.get(id);
+  if (exact || !id.startsWith(`opencode:${LEGACY_PROVIDER}/`)) {
+    return exact;
+  }
+  const name = id.slice(id.indexOf("/") + 1);
+  const provider = legacyProvider(name);
+  return provider ? indexById.get(`opencode:${provider}/${name}`) : undefined;
 }
 
 /** The bundled list never changes, so index it once for `lookupModel`. */

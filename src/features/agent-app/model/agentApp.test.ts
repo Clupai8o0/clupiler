@@ -221,6 +221,7 @@ describe("agent app commands", () => {
   it.each([
     ["runpod.image", { prompt: "A wren", folder: "art" }, false],
     ["runpod.image.result", { job: "job" }, true],
+    ["runpod.image.result", { job: "job", run: "pictures" }, true],
   ] as const)("uses the working folder and checks private projects for %s", async (action, input, fresh) => {
     const { source, host } = fixture();
     const dispatch = () => handleAgentApp(source, "id", action, input, host);
