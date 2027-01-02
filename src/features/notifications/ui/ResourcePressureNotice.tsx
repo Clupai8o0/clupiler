@@ -10,6 +10,7 @@ import {
 } from "../../../shared/ui/icons";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { powerClock, powerInterval } from "../../power/model/powerMode";
+import { formatCpu, formatMemoryBytes } from "../../machineHealth/model/formatUsage";
 import { Modal } from "../../../shared/ui/Modal";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import {
@@ -23,7 +24,6 @@ import {
   emptyIdleSummary,
   emptyPressure,
   formatIdleDuration,
-  formatMemoryBytes,
   isIdleNoticeActive,
   samplePressure,
   SUGGEST_MAX,
@@ -961,11 +961,6 @@ function folderBasename(path: string): string {
   if (!trimmed) return "";
   const slash = trimmed.lastIndexOf("/");
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
-}
-
-/** ps reports CPU per core, so 250% means two and a half cores busy. */
-function formatCpu(percent: number): string {
-  return `${Math.round(percent)}%`;
 }
 
 /** The program a tool runs, without its path or arguments. */

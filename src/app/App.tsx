@@ -214,6 +214,8 @@ import {
   type Tab as TitleTab,
 } from "./shell/TitleBar";
 import { useSleepChatDeps } from "../features/machineHealth/hooks/useSleepChatDeps";
+import { toggleHealthPanel } from "../features/machineHealth/model/healthPanelStore";
+import { HealthPanel } from "../features/machineHealth/ui/HealthPanel";
 import {
   APP_VIEW_LABELS,
   appViewForTab,
@@ -14145,7 +14147,7 @@ options?.monoBubble;
     });
   }, []);
 
-  const onGoToFile = useCallback(() => {
+  const openPicker = useCallback((query: string) => {
     setSearchViewOpen(false);
     setInboxViewOpen(false);
     setNotesViewOpen(false);
@@ -14153,22 +14155,12 @@ options?.monoBubble;
     setLearnViewOpen(false);
     setRunpodViewOpen(false);
     setPlayViewOpen(false);
-    setFilePickerInitialQuery("");
+    setFilePickerInitialQuery(query);
     setFilePickerResetToken((token) => token + 1);
     setFilePickerOpen(true);
   }, []);
-  const onOpenCommandPalette = useCallback(() => {
-    setSearchViewOpen(false);
-    setInboxViewOpen(false);
-    setNotesViewOpen(false);
-    setAutomationsViewOpen(false);
-    setLearnViewOpen(false);
-    setRunpodViewOpen(false);
-    setPlayViewOpen(false);
-    setFilePickerInitialQuery(">");
-    setFilePickerResetToken((token) => token + 1);
-    setFilePickerOpen(true);
-  }, []);
+  const onGoToFile = useCallback(() => openPicker(""), [openPicker]);
+  const onOpenCommandPalette = useCallback(() => openPicker(">"), [openPicker]);
   const onReload = useCallback(() => {
     void (async () => {
       if (!(await confirmReload(dirtyFilesRef.current.size > 0))) return;
@@ -15335,6 +15327,7 @@ options?.monoBubble;
           run("open_settings", () => a.openSettings());
         else if (shortcut === "App: Find in Files")
           run("find_in_project", a.onFindInProject);
+        else if (shortcut === "App: Machine health" && !e.repeat) { toggleHealthPanel(); }
         return;
       }
     };
@@ -17196,9 +17189,7 @@ options?.monoBubble;
               openPaths={openFilePaths}
               initialQuery={filePickerInitialQuery}
               onOpenFile={onOpenFile}
-              onRunAction={(id) => {
-                if (id === "reload") actions.current.onReload();
-              }}
+              onRunAction={onReload}
               onClose={() => setFilePickerOpen(false)}
             />
           ) : null}
@@ -17251,6 +17242,15 @@ options?.monoBubble;
               12 + (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
             }
             onHeightChange={setNewLayoutNoticeHeight}
+          />
+          <HealthPanel sessions={liveChats} sleep={sleep}
+            inboxAskId={inboxAskPortal?.sessionId} onOpenInbox={onOpenInbox}
+            monoViewId={monoViewId} onFocusPane={onFocusPane} onOpenChat={onOpenApprovalSession}
+            onNavigate={() => {
+              setFilePickerOpen(false);
+              setSettingsOpen(false);
+              setComposerFocusToken((token) => token + 1);
+            }}
           />
           <ResourcePressureNotice
             sessions={sessionsRef}

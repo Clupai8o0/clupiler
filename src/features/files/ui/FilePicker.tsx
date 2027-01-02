@@ -1,4 +1,6 @@
-import { RefreshCw, Search } from "../../../shared/ui/icons";
+import { Gauge, RefreshCw, Search } from "../../../shared/ui/icons";
+import { openHealthPanel } from "../../machineHealth/model/healthPanelStore";
+import { keybindingShortcutLabel } from "../../settings/model/settings";
 import {
   useEffect,
   useMemo,
@@ -30,6 +32,8 @@ type Action = {
   id: string;
   label: string;
   hint?: string;
+  icon: typeof RefreshCw;
+  run: (dispatch: Props["onRunAction"]) => void;
 };
 
 type RankedAction = Action & FuzzyHit;
@@ -38,7 +42,22 @@ export function reloadActionHint(mod = MOD, shift = SHIFT) {
 }
 
 const ACTIONS: Action[] = [
-  { id: "reload", label: "Reload Clupiler", hint: reloadActionHint() },
+  {
+    id: "reload",
+    label: "Reload Clupiler",
+    hint: reloadActionHint(),
+    icon: RefreshCw,
+    run: (dispatch) => dispatch("reload"),
+  },
+  {
+    id: "machine-health",
+    label: "Machine health",
+    icon: Gauge,
+    get hint() {
+      return keybindingShortcutLabel("App: Machine health", `${MOD}${SHIFT}E`) ?? undefined;
+    },
+    run: openHealthPanel,
+  },
 ];
 
 type Props = {
@@ -47,7 +66,7 @@ type Props = {
   openPaths?: string[];
   initialQuery?: string;
   onOpenFile: OpenFileFn;
-  onRunAction: (id: string) => void;
+  onRunAction: (id: "reload") => void;
   onClose: () => void;
 };
 
@@ -62,6 +81,7 @@ export function FilePicker({
 }: Props) {
   const peekFiles = () => peekProjectFiles(cwd);
   const search = useRef<HTMLInputElement>(null);
+  const priorFocus = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [query, setQuery] = useState(initialQuery);
@@ -146,11 +166,17 @@ export function FilePicker({
 
   useEffect(() => {
     if (!open) return;
+    const current = document.activeElement;
+    if (current instanceof HTMLElement && current !== search.current) {
+      priorFocus.current = current;
+    }
     search.current?.focus();
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -169,8 +195,10 @@ export function FilePicker({
     onClose();
   };
   const runAction = (action: RankedAction) => {
-    onRunAction(action.id);
     onClose();
+    // The next dialog should return to the workspace, not a closed picker.
+    priorFocus.current?.focus({ preventScroll: true });
+    action.run(onRunAction);
   };
 
   const onSearchKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -341,7 +369,7 @@ function ActionList({
               highlighted ? "bg-selection text-content" : "text-content"
             }`}
           >
-            <RefreshCw
+            <action.icon
               className="size-4 shrink-0 text-content/50"
               strokeWidth={1.75}
             />

@@ -24,8 +24,15 @@ export function sleepHarnessOf(chat: Session | undefined): HarnessId | undefined
   return chat.harness;
 }
 
-export function canSleepChat(chatId: string, deps: SleepChatDeps): boolean {
+export function canMeasureChat(chatId: string, deps: SleepChatDeps): boolean {
   const harness = deps.harnessOf(chatId);
+  // The engine's own chats can appear under a local folder too.
+  return !!harness && harness !== "opencode" && isLiveHarness(harness) &&
+    !isRemoteProjectPath(deps.cwdOf?.(chatId) ?? "") && !deps.isEngineChat?.(chatId) &&
+    !viewsChat(chatId);
+}
+
+export function canSleepChat(chatId: string, deps: SleepChatDeps): boolean {
   // Stop on a lead would also cancel its workers and queued tasks.
   const run = orchestrator.run(chatId);
   if (run && deps.isWorking(chatId) && (
@@ -34,10 +41,7 @@ export function canSleepChat(chatId: string, deps: SleepChatDeps): boolean {
   )) {
     return false;
   }
-  // The engine's own chats can appear under a local folder too.
-  return !!harness && harness !== "opencode" && isLiveHarness(harness) &&
-    !isRemoteProjectPath(deps.cwdOf?.(chatId) ?? "") && !deps.isEngineChat?.(chatId) &&
-    !viewsChat(chatId) && !isAsleep(chatId);
+  return canMeasureChat(chatId, deps) && !isAsleep(chatId);
 }
 
 const waitFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
