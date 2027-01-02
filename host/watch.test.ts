@@ -293,27 +293,26 @@ describe("sessions.watch", () => {
       expect(mark.s.store.session(mark.id).continueOnStart).toBeUndefined();
     });
 
-    it("does not take the last reply for work of a turn a background job just woke", async () => {
-      for (const worked of [false, true]) {
-        const s = setup();
-        let watcher!: ProviderSessionWatcher;
-        s.provider.watchSession = (_, watch) => { watcher = watch; return () => {}; };
-        const id = s.create();
-        const job = { id: "job", kind: "shell" as const, description: "Build", startedAt: 1 };
-        s.engine.command({ type: "send", commandId: "job-send", sessionId: id, text: "Work" });
-        await vi.waitFor(() => expect(s.turn()).toBeDefined());
-        s.turn().onEvent({ type: "session.providerBound", providerSessionId: "thread" });
-        works(s);
-        watcher.jobs([job]);
-        s.finish();
-        await vi.waitFor(() => expect(s.store.session(id).status).toBe("idle"));
-        const emit = watcher.turnStarted("job");
-        if (worked) emit({ type: "message.delta", text: "The build passed." });
-        const closing = s.engine.close();
-        watcher.turnEnded({ status: "interrupted" });
-        await closing;
-        expect(!!s.store.session(id).continueOnStart).toBe(worked);
-      }
+    it("leaves a turn a background job woke", async () => {
+      const s = setup();
+      let watcher!: ProviderSessionWatcher;
+      s.provider.watchSession = (_, watch) => { watcher = watch; return () => {}; };
+      const id = s.create();
+      const job = { id: "job", kind: "shell" as const, description: "Build", startedAt: 1 };
+      s.engine.command({ type: "send", commandId: "job-send", sessionId: id, text: "Work" });
+      await vi.waitFor(() => expect(s.turn()).toBeDefined());
+      s.turn().onEvent({ type: "session.providerBound", providerSessionId: "thread" });
+      works(s);
+      watcher.jobs([job]);
+      s.finish();
+      await vi.waitFor(() => expect(s.store.session(id).status).toBe("idle"));
+      const emit = watcher.turnStarted("job");
+      emit({ type: "message.delta", text: "The build passed." });
+      const closing = s.engine.close();
+      watcher.turnEnded({ status: "interrupted" });
+      await closing;
+      expect(s.store.session(id)).toMatchObject({ status: "interrupted" });
+      expect(s.store.session(id).continueOnStart).toBeUndefined();
     });
 
     it("hands back to the chat that started it once it has really finished", async () => {

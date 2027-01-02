@@ -403,7 +403,7 @@ type ActiveTurn = {
   /** The agent ended its turn; what is left is settling it. */
   sendEnded?: boolean;
   intent?: "default" | "plan" | "build";
-  /** The host began to stop while the agent still worked. */
+  /** The host began to stop while the agent still worked on a message. */
   cutShort?: boolean;
   /** First transcript index for a turn that has no user prompt. */
   providerStart?: number;
@@ -440,14 +440,13 @@ function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folde
  * Whether a cut-off turn can go on by itself. Leads and their workers wait for
  * the owner to resume the run; a compaction has no reply to go on with.
  */
-function continuable(value: HostSession, wokenAt = 0): boolean {
+function continuable(value: HostSession): boolean {
   const { session } = value;
   const { blocks } = session;
   const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
   // Without any work after it, the agent may never have got the message:
   // "continue" would then go on with the turn before, and lose this one.
-  // A turn a background job woke has no message: its own work starts at `wokenAt`.
-  const begun = start >= 0 && blocks.slice(Math.max(start + 1, wokenAt)).some((block) => block.role !== "user" && block.role !== "system");
+  const begun = start >= 0 && blocks.slice(start + 1).some((block) => block.role !== "user" && block.role !== "system");
   return begun && !blocks[start].compaction && !!session.providerSessionId && !session.usageLimit &&
     !value.archived && !value.movedTo && !value.orchestrate && !session.orchestrationLeadId;
 }
@@ -1822,7 +1821,6 @@ export class HostEngine {
           if (i === active.joined.length) this.work.carryRequests(session.id);
           const joined = active.joined[i];
           if (!joined) break;
-          active.sendEnded = false;
           onTurnResult(await joined.done);
         }
         error ??= active.error;
@@ -1842,7 +1840,7 @@ export class HostEngine {
         if (latest.runId === runId) {
           const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed &&
             // As it will be saved: settling drops a reply that is only a stray mark.
-            continuable({ ...latest, session: stopStreaming(latest.session, Date.now()) }, active.providerStart);
+            continuable({ ...latest, session: stopStreaming(latest.session, Date.now()) });
           const message = this.closing
             ? hostInterruptedMessage(this.closeReason, continues)
             : active.persistenceFailed
@@ -2071,7 +2069,11 @@ export class HostEngine {
   async close(reason: HostStopReason = "stopped"): Promise<void> {
     this.closeReason = reason;
     this.closing = true;
-    for (const active of this.running.values()) active.cutShort = !active.sendEnded;
+    // A turn a background job woke stays out: it has no message, intent or queue
+    // hold of its own to go on with, and its job is gone.
+    for (const active of this.running.values()) {
+      active.cutShort = active.providerStart == null && !active.sendEnded;
+    }
     this.control.stopping = true;
     this.control.orchestrator.suspend();
     this.secrets.clear();
