@@ -41,6 +41,7 @@ When a known failure passes, the suite fails until you remove it from `known`.
 | `waitFor` / `expect` | Poll until visible text appears |
 | `expectNot` | Poll until text disappears |
 | `click` | Click by visible text or CSS selector |
+| `contextmenu` | Right-click a CSS `selector`, to open its menu |
 | `type` | Fill input/textarea/contenteditable |
 | `paste` | Paste plain `text` (optional non-negative `repeat`) into `selector` or the first textarea; append when no handler prevents default |
 | `press` | Dispatch key events |

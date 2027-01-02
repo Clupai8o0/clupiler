@@ -85,6 +85,8 @@ export type SmokeStep =
   | ({ do: "waitFor"; timeout?: number; window?: "second" } & ScreenTarget)
   | ({ do: "expect"; timeout?: number; window?: "second" } & ScreenTarget)
   | ({ do: "expectNot"; timeout?: number; window?: "second" } & ScreenTarget)
+  /** Right-clicks the target, to open its menu. */
+  | { do: "contextmenu"; selector: string }
   | { do: "click"; text?: string; selector?: string; nth?: number; window?: "second" }
   | { do: "type"; text: string; selector?: string; window?: "second" }
   | PasteStep

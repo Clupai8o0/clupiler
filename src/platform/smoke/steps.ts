@@ -271,6 +271,26 @@ export async function runSmokeStep(
         clickTarget(target);
         return { ok: true, ms: ctx.now() - started };
       }
+      case "contextmenu": {
+        const target = resolveStepTarget({ selector: step.selector });
+        if (!target) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: `contextmenu target not found for selector: ${step.selector}`,
+          };
+        }
+        const rect = target.getBoundingClientRect();
+        target.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            clientX: rect.left + rect.width / 2,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "type": {
         const target = step.selector
           ? resolveStepTarget({ selector: step.selector })

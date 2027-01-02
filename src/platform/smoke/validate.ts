@@ -15,6 +15,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "expect",
   "expectNot",
   "click",
+  "contextmenu",
   "type",
   "paste",
   "press",
@@ -387,6 +388,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       const step = parseClickStep(record, index, "click");
       return window ? { ...step, window } : step;
     }
+    case "contextmenu":
+      return { do: "contextmenu", selector: requireString(record.selector, "selector", index) };
     case "paste":
       return parsePasteStep(record, index);
     case "type": {

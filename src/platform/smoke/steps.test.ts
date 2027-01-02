@@ -6,6 +6,7 @@ import {
   resetSmokeMessageLog,
   runSmokeStep,
 } from "./steps";
+import { parseSmokeScript } from "./validate";
 
 vi.mock("@tauri-apps/api/window", () => {
   const main = { hide: vi.fn(), show: vi.fn() };
@@ -565,5 +566,22 @@ describe("scroll", () => {
       stepCtx(),
     );
     expect(result.ok).toBe(false);
+  });
+});
+
+describe("contextmenu step", () => {
+  it("opens a menu by right-clicking the target, and the script accepts it", async () => {
+    document.body.innerHTML = `<button data-card>Chat</button>`;
+    const card = document.querySelector("button")!;
+    const opened = vi.fn();
+    card.addEventListener("contextmenu", opened);
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 10, 10));
+    const script = parseSmokeScript({
+      name: "menu",
+      steps: [{ do: "contextmenu", selector: "[data-card]" }],
+    });
+    const outcome = await runSmokeStep(script.steps[0]!, { now: () => 0 } as never);
+    expect(outcome.ok).toBe(true);
+    expect(opened).toHaveBeenCalledOnce();
   });
 });
