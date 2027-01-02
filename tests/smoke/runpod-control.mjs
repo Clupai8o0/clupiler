@@ -31,7 +31,13 @@ if (what === "set") {
     throw new Error(`The fake refused ${rest[0]}: ${await reply.text()}`);
   }
 } else if (what === "pods") {
-  const seen = await ours();
+  // The run shows a moment before its pod is asked for.
+  const until = Date.now() + 10_000;
+  let seen = await ours();
+  while (seen.made < Number(rest[0]) && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    seen = await ours();
+  }
   if (seen.made !== Number(rest[0]) || seen.running !== Number(rest[1])) {
     throw new Error(`Expected ${rest[0]} pods made and ${rest[1]} running, saw ${JSON.stringify(seen)}`);
   }

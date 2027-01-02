@@ -33,6 +33,10 @@ impl From<ureq::Error> for PollError {
     fn from(error: ureq::Error) -> Self {
         match error {
             ureq::Error::Transport(_) => Self::Retry("ComfyUI did not answer. Check again.".into()),
+            // Its own trouble may pass, and the picture is still there.
+            ureq::Error::Status(code @ 500.., _) => {
+                Self::Retry(format!("ComfyUI returned HTTP {code}. Check again."))
+            }
             ureq::Error::Status(code, _) => Self::Failed(format!("ComfyUI returned HTTP {code}.")),
         }
     }
@@ -115,37 +119,23 @@ impl<'a> Client<'a> {
         serde_json::from_slice(&bytes).map_err(|_| "ComfyUI returned unreadable data.".into())
     }
 
+    /// Gives the id to follow. It is ours, so a lost or odd answer doesn't lose the picture
+    /// or pay for it twice: only a clear no ends it here.
     pub fn prompt(&self, graph: Value) -> Result<String, String> {
         let request = self.request("POST", "/prompt", Duration::from_secs(10))?;
-        let response = match request
+        let id = uuid::Uuid::new_v4().to_string();
+        match request
             .set("Content-Type", "application/json")
-            .send_string(&json!({"prompt": graph}).to_string())
+            .send_string(&json!({"prompt": graph, "prompt_id": id}).to_string())
         {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(_) => return Err("ComfyUI did not answer the picture request.".into()),
-        };
-        let success = (200..300).contains(&response.status());
-        let bytes = read(response, JSON_LIMIT).map_err(|e| match e {
-            PollError::Failed(why) | PollError::Retry(why) => why,
-        })?;
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "ComfyUI did not return a prompt id.")?;
-        if !success
-            || !value["error"].is_null()
-            || (value["prompt_id"].is_null() && value["node_errors"].is_object())
-        {
-            return Err(reason(&value));
+            Err(ureq::Error::Status(code @ 400..=499, response)) => {
+                let bytes = read(response, JSON_LIMIT).unwrap_or_default();
+                let value: Value = serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|_| json!({"error": format!("ComfyUI returned HTTP {code}.")}));
+                Err(reason(&value))
+            }
+            _ => Ok(id),
         }
-        value["prompt_id"]
-            .as_str()
-            .filter(|id| {
-                (1..=128).contains(&id.len())
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            })
-            .map(str::to_owned)
-            .ok_or_else(|| "ComfyUI did not return a valid prompt id.".into())
     }
 
     pub fn poll(&self, id: &str, answer: &mut Answer) -> Result<Option<Vec<Value>>, PollError> {
@@ -184,9 +174,7 @@ impl<'a> Client<'a> {
                 // Once can mean it finished between the two reads.
                 answer.missing += 1;
                 if answer.missing == 3 {
-                    return Err(
-                        "It was removed on the ComfyUI page. Ask for the picture again.".into(),
-                    );
+                    return Err("ComfyUI no longer has this picture. Ask for it again.".into());
                 }
             }
         }

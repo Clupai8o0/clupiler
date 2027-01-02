@@ -1840,7 +1840,7 @@ function comfyHandler(res, method, urlObj, body, pod) {
       addViolation("bad-comfyui-graph", "the workflow misses its prompt, size or save step");
       return json(res, 400, { error: { message: "Prompt has no outputs", details: "" }, node_errors: {} });
     }
-    const id = `picture-${pictures.length + 1}`;
+    const id = body.prompt_id ?? `picture-${pictures.length + 1}`;
     const began = Math.max(now, pictures.at(-1)?.doneAt ?? 0);
     pictures.push({
       id, text, width: size.width, height: size.height, doneAt: began + controls.pictureMs * size.batch_size,

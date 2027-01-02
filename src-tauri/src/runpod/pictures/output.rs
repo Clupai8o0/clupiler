@@ -90,7 +90,7 @@ impl Target {
             file.write_all(bytes).map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;
             drop(file);
-            if checked(&self.root, &self.dir)? != self.dir {
+            if checked(&self.root, &self.dir)? != self.dir || !dir.still_at(&self.dir) {
                 return Err(OUTSIDE.into());
             }
             // Link publishes the whole file at once and fails if the name is taken.
@@ -115,11 +115,11 @@ impl Target {
 use std::os::fd::{AsRawFd, FromRawFd};
 
 #[cfg(unix)]
-struct Directory(File);
+pub(super) struct Directory(File);
 
 #[cfg(unix)]
 impl Directory {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
         let mut dir = Self(File::open("/")?);
         for part in path.components() {
             if let Component::Normal(name) = part {
@@ -127,6 +127,16 @@ impl Directory {
             }
         }
         Ok(dir)
+    }
+
+    /// False when the open folder was moved away and another one took its path.
+    pub(super) fn still_at(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let id = |m: fs::Metadata| (m.dev(), m.ino());
+        match (self.0.metadata(), fs::symlink_metadata(path)) {
+            (Ok(open), Ok(there)) => id(open) == id(there),
+            _ => false,
+        }
     }
 
     fn open_at(&self, name: &std::ffi::OsStr, flags: i32) -> io::Result<File> {
@@ -187,6 +197,10 @@ struct Directory(PathBuf);
 impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(path.to_owned()))
+    }
+
+    fn still_at(&self, _: &Path) -> bool {
+        true
     }
 
     fn mkdir(&self, name: &std::ffi::OsStr) -> io::Result<()> {

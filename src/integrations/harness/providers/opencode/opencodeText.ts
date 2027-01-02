@@ -1,4 +1,4 @@
-import { modelsFor } from "../../../../features/sessions/model/models";
+import { chosenModelId } from "../../../../features/sessions/model/models";
 import type { TurnIntent } from "../../../../features/sessions/model/session";
 import {
   execChild,
@@ -142,7 +142,7 @@ async function ensureLive(
   requestedModel?: string,
   modelSettings?: Record<string, string>,
 ): Promise<LiveText> {
-  const model = pickTextModel(requestedModel);
+  const model = pickTextModel(cwd, requestedModel);
   const settingsKey = modelSettingsKey(modelSettings);
   if (
     live &&
@@ -384,25 +384,22 @@ async function dropLive(): Promise<void> {
   await killChild(TEXT_CHILD_ID).catch(() => undefined);
 }
 
-function pickTextModel(requested?: string): {
+/**
+ * Never a model nobody picked: the first one in OpenCode's list is often a paid
+ * one from another company, and prompts here carry code and messages.
+ */
+function pickTextModel(cwd: string, requested?: string): {
   providerID: string;
   modelID: string;
 } {
-  const selected = requested?.trim();
-  if (selected) {
-    const modelSlug = selected.startsWith("opencode:")
-      ? selected.slice("opencode:".length)
-      : selected;
-    const parsedSelected = parseOpenCodeModelSlug(modelSlug);
-    if (parsedSelected) return parsedSelected;
-    if (modelSlug) return { providerID: "opencode", modelID: modelSlug };
+  const selected = requested?.trim() || chosenModelId("opencode", cwd);
+  const slug = selected?.startsWith("opencode:")
+    ? selected.slice("opencode:".length)
+    : selected;
+  if (!slug) {
+    throw new Error("Choose an OpenCode model first. Clupiler won't pick one for you.");
   }
-  const models = modelsFor("opencode");
-  for (const model of models) {
-    const parsed = parseOpenCodeModelSlug(model.nativeId ?? model.id);
-    if (parsed) return parsed;
-  }
-  return { providerID: "opencode", modelID: "glm-5" };
+  return parseOpenCodeModelSlug(slug) ?? { providerID: "opencode", modelID: slug };
 }
 
 function sameModel(

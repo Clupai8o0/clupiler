@@ -88,6 +88,8 @@ export type MonoOverviewChanges = {
   totals: SessionChangeTotals | null;
   request: MonoChangesRequest;
   textHarness?: HarnessId;
+  /** The open chat's model, for agents with no small model of their own. */
+  textModel?: string;
   /** The projects the Mono works on. */
   projects: readonly string[];
 };
@@ -417,6 +419,7 @@ export function MonoOverview({
               cwd={changes.cwd}
               request={changes.request}
               textHarness={changes.textHarness}
+              textModel={changes.textModel}
               agentName={agent.name}
               attachedProjects={changes.projects}
             />
