@@ -1531,6 +1531,9 @@ impl<W: World> Engine<W> {
         }
         pods.retain(|p| p.status != "TERMINATED");
         for pod in &pods {
+            self.unseen.borrow_mut().remove(&pod.id);
+        }
+        for pod in &pods {
             self.write_down(run_id, name, pod, None)?;
             self.world.delete_pod(&pod.id)?;
             let gone = match self.world.pod(&pod.id) {
@@ -1568,9 +1571,6 @@ impl<W: World> Engine<W> {
         };
         let late = run.pods.iter().filter(|p| p.late && p.name == name);
         let ids: Vec<_> = late.filter_map(|p| p.id.as_ref()).collect();
-        for pod in on {
-            self.unseen.borrow_mut().remove(&pod.id);
-        }
         if ids.is_empty() || ids.iter().any(|id| on.iter().any(|p| p.id == **id)) {
             return Ok(false);
         }

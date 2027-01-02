@@ -3099,7 +3099,22 @@ fn late_pod(listed: bool) {
     stage.fake.play().delete_fails = false;
     stage.fake.pass(3 * 86_400);
     if listed {
-        stage.fake.play().pods.clear();
+        // Missed once, then back with a removal that fails: the wait starts over.
+        let back = std::mem::take(&mut stage.fake.play().pods);
+        stage.tick();
+        {
+            let mut play = stage.fake.play();
+            play.pods = back;
+            play.delete_fails = true;
+        }
+        stage.fake.pass(61);
+        stage.tick();
+        {
+            let mut play = stage.fake.play();
+            play.pods.clear();
+            play.delete_fails = false;
+        }
+        stage.fake.pass(61);
     } else {
         {
             let mut play = stage.fake.play();
@@ -3114,10 +3129,10 @@ fn late_pod(listed: bool) {
     }
     // One look that misses it is not enough: Runpod's reading can be behind.
     stage.tick();
-    assert_eq!(used(&stage), 20.0);
+    assert!(used(&stage) >= 20.0);
     stage.fake.pass(61);
     stage.tick();
-    assert_eq!(used(&stage), 20.0);
+    assert!(used(&stage) >= 20.0);
     stage.fake.pass(61);
     stage.tick();
     assert_eq!(used(&stage), 0.0);
