@@ -351,6 +351,58 @@ describe("keeping the claims in step with the open chats", () => {
 });
 
 describe("a chat another window runs", () => {
+  // The app core tells the owner about a new viewer before it answers the
+  // viewer's claim, so the owner's copy can get here first.
+  function heldClaim(core: ReturnType<typeof fakeBackend>) {
+    let answer!: (claims: ChatOwnerClaim[]) => void;
+    core.backend.claim.mockImplementationOnce(
+      () => new Promise<ChatOwnerClaim[]>((resolve) => { answer = resolve; }),
+    );
+    return (claims: ChatOwnerClaim[]) => answer(claims);
+  }
+
+  it("keeps the owner's copy when it comes before the answer to the claim", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const answer = heldClaim(core);
+    const claimed = claimChats(["b"]);
+    core.emit("chat_owner_view", { chatId: "b", state: { id: "b", n: 1 } });
+    expect(viewedChatState("b")).toBeUndefined();
+    answer([{ chatId: "b", owner: "window-2", mine: false }]);
+    expect(await claimed).toEqual(new Set(["b"]));
+    expect(viewedChatState("b")).toEqual({ id: "b", n: 1 });
+  });
+
+  it("keeps an early copy for a chat opened in a tab, and prefers it to the older one in the answer", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const answer = heldClaim(core);
+    syncOpenChats(["b"]);
+    core.emit("chat_owner_view", { chatId: "b", state: { id: "b", n: 2 } });
+    answer([{ chatId: "b", owner: "window-2", mine: false, state: { id: "b", n: 1 } }]);
+    await settle();
+    expect(viewsChat("b")).toBe(true);
+    expect(viewedChatState("b")).toEqual({ id: "b", n: 2 });
+  });
+
+  it("drops an early copy of a chat that turns out to be this window's, or was never asked for", async () => {
+    const core = fakeBackend();
+    setChatOwnerBackend(core.backend);
+    const answer = heldClaim(core);
+    const claimed = claimChats(["a"]);
+    core.emit("chat_owner_view", { chatId: "a", state: { id: "a" } });
+    core.emit("chat_owner_view", { chatId: "z", state: { id: "z" } });
+    answer([{ chatId: "a", owner: "me", mine: true }]);
+    await claimed;
+    expect(viewedChatState("a")).toBeUndefined();
+    // Another window takes it later: the stale early copy must not come back.
+    core.owners.set("a", "window-2");
+    core.owners.set("z", "window-2");
+    await claimChats(["a", "z"]);
+    expect(viewedChatState("a")).toBeUndefined();
+    expect(viewedChatState("z")).toBeUndefined();
+  });
+
   it("takes each state the owner sends and tells whoever shows the chat", async () => {
     const core = fakeBackend();
     core.owners.set("b", "window-2");

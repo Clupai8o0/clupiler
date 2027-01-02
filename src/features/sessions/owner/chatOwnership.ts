@@ -53,6 +53,10 @@ const known = new Set<string>();
 const claiming = new Set<string>();
 const viewed = new Map<string, string>();
 const viewedStates = new Map<string, unknown>();
+// The app core tells the owner about a new viewer before it answers that
+// viewer's claim, so the owner's copy can get here before this window knows
+// the chat is another window's. It is kept until the claim is answered.
+const earlyViews = new Map<string, unknown>();
 const viewedListeners = new Map<string, Set<() => void>>();
 /** Chats this window has just been given and has not read again yet. They
  * still count as another window's, so nothing here runs them on old state. */
@@ -176,8 +180,12 @@ function claimSent(ids: string[]): void {
 function claimAnswered(ids: string[]): void {
   for (const id of ids) {
     const left = (claimsOut.get(id) ?? 1) - 1;
-    if (left > 0) claimsOut.set(id, left);
-    else claimsOut.delete(id);
+    if (left > 0) {
+      claimsOut.set(id, left);
+    } else {
+      claimsOut.delete(id);
+      earlyViews.delete(id);
+    }
     if (!letGo.has(id)) continue;
     if (left <= 0) letGo.delete(id);
     if (known.has(id) && viewed.has(id) && !adopting.has(id)) {
@@ -193,14 +201,19 @@ function applyClaims(claims: ChatOwnerClaim[], before: Set<string>): void {
       mine = true;
       if (claim.moved) movedHere.add(claim.chatId);
       // A chat being taken over stays shown until its fresh copy is in.
+      earlyViews.delete(claim.chatId);
       if (adopting.has(claim.chatId)) continue;
       viewed.delete(claim.chatId);
       viewedStates.delete(claim.chatId);
     } else {
       adopting.delete(claim.chatId);
       viewed.set(claim.chatId, claim.owner);
-      if (claim.state !== undefined) {
-        viewedStates.set(claim.chatId, claim.state);
+      // A copy that came while the claim was out was sent after the claim
+      // was read, so it is the newer of the two.
+      const state = earlyViews.has(claim.chatId) ? earlyViews.get(claim.chatId) : claim.state;
+      earlyViews.delete(claim.chatId);
+      if (state !== undefined) {
+        viewedStates.set(claim.chatId, state);
       }
     }
   }
@@ -488,7 +501,10 @@ function handleEvent(event: ChatOwnerEvent, payload: unknown): void {
   switch (event) {
     case "chat_owner_view": {
       const { chatId, state } = payload as { chatId: string; state: unknown };
-      if (!viewed.has(chatId)) return;
+      if (!viewed.has(chatId)) {
+        if (claimsOut.has(chatId)) earlyViews.set(chatId, state);
+        return;
+      }
       viewedStates.set(chatId, state);
       notifyViewed(chatId);
       return;
@@ -591,6 +607,7 @@ function forget(ids: string[]): void {
     if (viewed.has(id) || adopting.has(id)) movedUnread.add(id);
     viewed.delete(id);
     viewedStates.delete(id);
+    earlyViews.delete(id);
     adopting.delete(id);
     // What this window keeps of it from here on is as new as its last save.
     movedHere.delete(id);
@@ -767,6 +784,7 @@ export function resetChatOwnership(): void {
   claiming.clear();
   viewed.clear();
   viewedStates.clear();
+  earlyViews.clear();
   viewedListeners.clear();
   adopting.clear();
   movedHere.clear();
