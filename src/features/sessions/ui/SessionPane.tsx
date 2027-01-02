@@ -15,6 +15,7 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { ReviewChatProvider } from "../../reviewNotes/ui/ReviewChat";
 import { Composer } from "./Composer";
 import {
   AddToTerminalContext,
@@ -1237,6 +1238,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   onMouseDown={focusPane}
                 >
                   <AddToTerminalContext.Provider value={addToTerminal}>
+                  <ReviewChatProvider session={session}>
                   <TurnToolsContext.Provider value={turnTools}>
                     <AgentTranscript
                       blocks={
@@ -1405,6 +1407,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       }
                     />
                   </TurnToolsContext.Provider>
+                  </ReviewChatProvider>
                   </AddToTerminalContext.Provider>
                 </PooledTranscript>
                 {!session.inboxAsk ? (

@@ -5,6 +5,8 @@ import {
   ChevronUp,
   FoldVertical,
   MessageSquarePlus,
+  CircleDashed,
+  CheckCircle,
   Undo2,
   UnfoldVertical,
 } from "../../../shared/ui/icons";
@@ -16,6 +18,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
 } from "react";
 import { FileTypeIcon } from "../../files/ui/FileTypeIcon";
@@ -46,6 +49,25 @@ import {
 } from "../model/diffHighlight";
 import { reuseUnchangedById } from "../model/stableDiff";
 import { useDiffViewport } from "../hooks/useDiffViewport";
+import {
+  loadDiffHide,
+  saveDiffHide,
+  subscribeDiffHide,
+} from "../../settings/model/settings";
+import { sumChanges } from "../../reviewNotes/model/fileKinds";
+import { hideFiles } from "../../reviewNotes/model/viewTicks";
+import { HideFilesMenu } from "../../reviewNotes/ui/HideFilesMenu";
+import {
+  ReadingGuideButton,
+  ReadingGuidePanel,
+  useReadingGuide,
+} from "../../reviewNotes/ui/ReadingGuide";
+import { useReviewChat } from "../../reviewNotes/ui/ReviewChat";
+import {
+  noteLineKey,
+  useLineNotes,
+  useViewedTicks,
+} from "../../reviewNotes/ui/useDiffReview";
 import "./unifiedDiff.css";
 
 export type { UnifiedDiffFileModel } from "../model/unifiedDiffDocument";
@@ -73,6 +95,7 @@ type Actions = {
   discard: (id: string) => void;
   stageHunk: (id: string, pos: number) => void;
   comment: (path: string, line: UnifiedLine, anchor: DOMRect) => void;
+  view: (id: string) => void;
 };
 const EMPTY_OPEN = new Set<string>();
 
@@ -113,17 +136,34 @@ export function UnifiedDiffView({
     ids: new Set(stableFiles.map((file) => file.id)),
     mode: initialExpansion,
   });
+  const resolvedFocus =
+    focusId ??
+    stableFiles.find((file) => file.path === focusPath || file.id === focusPath)
+      ?.id;
+  const hide = useSyncExternalStore(
+    subscribeDiffHide,
+    loadDiffHide,
+    loadDiffHide,
+  );
+  const { shown, hidden } = useMemo(
+    () => hideFiles(stableFiles, hide, resolvedFocus),
+    [stableFiles, hide, resolvedFocus],
+  );
+  const chat = useReviewChat();
+  const ticks = useViewedTicks(chat?.chatId, stableFiles);
+  const lineNotes = useLineNotes(chat?.chatId);
+  const guide = useReadingGuide(chat, shown);
   const builder = useRef<ReviewDocumentBuilder | null>(null);
   if (!builder.current) builder.current = new ReviewDocumentBuilder();
   const document = useMemo(
     () =>
       builder.current!.build(
-        stableFiles,
+        shown,
         open,
         Boolean(onStageHunk),
         fileLayout === "cards",
       ),
-    [stableFiles, open, onStageHunk, fileLayout],
+    [shown, open, onStageHunk, fileLayout],
   );
   const indices = useMemo(
     () => new Map(document.rows.map((row, index) => [row.key, index])),
@@ -216,8 +256,14 @@ export function UnifiedDiffView({
     path: string;
     target: DiffCommentComposerTarget;
   } | null>(null);
-  const latest = useRef({ onStageFile, onDiscardFile, onStageHunk });
-  latest.current = { onStageFile, onDiscardFile, onStageHunk };
+  const view = (id: string) => {
+    const file = byId.get(id);
+    const viewed = file ? ticks.toggle(file) : undefined;
+    if (viewed === undefined) return;
+    setOpen((current) => withOpen(current, [id], !viewed));
+  };
+  const latest = useRef({ onStageFile, onDiscardFile, onStageHunk, view });
+  latest.current = { onStageFile, onDiscardFile, onStageHunk, view };
   const actions = useMemo<Actions>(
     () => ({
       toggle: (id) =>
@@ -232,6 +278,7 @@ export function UnifiedDiffView({
       stageHunk: (id, pos) => latest.current.onStageHunk?.(id, pos),
       comment: (path, line, anchor) =>
         setComment({ path, target: { line, anchor } }),
+      view: (id) => latest.current.view(id),
     }),
     [],
   );
@@ -257,10 +304,6 @@ export function UnifiedDiffView({
     known.current = { ids, mode: initialExpansion };
   }, [fileKey, initialExpansion]);
 
-  const resolvedFocus =
-    focusId ??
-    stableFiles.find((file) => file.path === focusPath || file.id === focusPath)
-      ?.id;
   useLayoutEffect(() => {
     if (!resolvedFocus) return;
     setOpen((current) =>
@@ -270,6 +313,30 @@ export function UnifiedDiffView({
     );
     setPending({ kind: "file", key: resolvedFocus });
   }, [resolvedFocus]);
+
+  // A tick saved earlier folds its file once the diff is in; one whose diff
+  // has changed since opens again.
+  const wasViewed = useRef<ReadonlySet<string>>(EMPTY_OPEN);
+  useLayoutEffect(() => {
+    const previous = wasViewed.current;
+    wasViewed.current = ticks.viewedIds;
+    const fold = [...ticks.viewedIds].filter(
+      (id) => !previous.has(id) && id !== resolvedFocus,
+    );
+    const unfold =
+      initialExpansion === "all"
+        ? [...previous].filter((id) => !ticks.viewedIds.has(id))
+        : [];
+    if (!fold.length && !unfold.length) return;
+    setOpen((current) =>
+      withOpen(withOpen(current, fold, false), unfold, true),
+    );
+  }, [ticks.viewedIds]);
+
+  const jumpToFile = (id: string) => {
+    setOpen((current) => withOpen(current, [id], true));
+    setPending({ kind: "file", key: id });
+  };
 
   const previousDocument = useRef<ReviewDocument | null>(null);
   useLayoutEffect(() => {
@@ -352,13 +419,22 @@ export function UnifiedDiffView({
   const stopJump = () => {
     if (pendingRef.current) setPending(null);
   };
-  const count = fileCount ?? stableFiles.length;
-  const additions =
-    totals?.additions ??
-    stableFiles.reduce((sum, file) => sum + file.additions, 0);
-  const deletions =
-    totals?.deletions ??
-    stableFiles.reduce((sum, file) => sum + file.deletions, 0);
+  // What a caller counted covers every file; with some hidden, count the rest.
+  const sum = useMemo(() => sumChanges(shown), [shown]);
+  const count = hidden.length
+    ? fileCount === undefined
+      ? shown.length
+      : new Set(shown.map((file) => file.path)).size
+    : (fileCount ?? stableFiles.length);
+  const additions = hidden.length
+    ? sum.additions
+    : (totals?.additions ?? sum.additions);
+  const deletions = hidden.length
+    ? sum.deletions
+    : (totals?.deletions ?? sum.deletions);
+  const viewedShown = shown.filter((file) =>
+    ticks.viewedIds.has(file.id),
+  ).length;
   const gutterWidth = document.numberWidth * 2 + 24 + 3;
   const surfaceStyle = {
     "--diff-number-width": `${document.numberWidth}px`,
@@ -378,6 +454,20 @@ export function UnifiedDiffView({
         busy={busyId === file.id}
         cards={fileLayout === "cards"}
         actions={actions}
+        viewed={ticks.viewedIds.has(file.id)}
+        notes={
+          row.type === "line" && lane === "gutter" && lineNotes.size
+            ? (lineNotes.get(
+                noteLineKey(
+                  file.path,
+                  row.line.kind,
+                  row.line.kind === "del"
+                    ? row.line.oldNumber
+                    : row.line.newNumber,
+                ),
+              ) ?? 0)
+            : 0
+        }
         stageable={Boolean(onStageFile)}
         discardable={Boolean(onDiscardFile)}
         stickyHeader={fill && fileLayout === "stacked"}
@@ -436,7 +526,30 @@ export function UnifiedDiffView({
           {count === 1 ? "1 file" : `${count} files`}
         </span>
         <DiffCounts additions={additions} deletions={deletions} />
+        {viewedShown > 0 ? (
+          <span className="shrink-0 text-[11px] tabular-nums text-content/45">
+            {viewedShown}/{shown.length} viewed
+          </span>
+        ) : null}
+        {hidden.length ? (
+          <button
+            type="button"
+            data-diff-hidden-count=""
+            title="Show hidden files"
+            onClick={() => saveDiffHide({ tests: false, generated: false })}
+            className="shrink-0 cursor-pointer rounded text-[11px] text-content/45 hover:text-content"
+          >
+            {hidden.length} hidden
+          </button>
+        ) : null}
+        {ticks.problem ? (
+          <span role="status" className="min-w-0 truncate text-[11px] text-content/70">
+            Too many notes to save this one.
+          </span>
+        ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <ReadingGuideButton guide={guide} />
+          <HideFilesMenu hide={hide} onChange={saveDiffHide} />
           <IconButton
             title="Previous hunk"
             hint="Previous hunk (Alt+↑)"
@@ -467,7 +580,7 @@ export function UnifiedDiffView({
           <span className="mx-1 h-3 w-px bg-stroke" />
           <IconButton
             title="Expand all files"
-            onClick={() => setOpen(new Set(stableFiles.map((file) => file.id)))}
+            onClick={() => setOpen(new Set(shown.map((file) => file.id)))}
           >
             <UnfoldVertical className="size-3.5" />
           </IconButton>
@@ -485,6 +598,7 @@ export function UnifiedDiffView({
           Diff is too large to display in full. Some patches are unavailable.
         </p>
       ) : null}
+      <ReadingGuidePanel guide={guide} fill={fill} onJump={jumpToFile} />
       <div className={fill ? "relative min-h-0 flex-1" : "relative"}>
         <div
           ref={bindScroller}
@@ -602,6 +716,7 @@ export function UnifiedDiffView({
       </div>
       {comment ? (
         <DiffCommentComposer
+          chatId={chat?.chatId}
           path={comment.path}
           target={comment.target}
           onDismiss={() => setComment(null)}
@@ -620,6 +735,8 @@ const ReviewRowView = memo(function ReviewRowView({
   busy,
   cards,
   actions,
+  viewed,
+  notes,
   stageable,
   discardable,
   stickyHeader,
@@ -633,6 +750,8 @@ const ReviewRowView = memo(function ReviewRowView({
   busy: boolean;
   cards: boolean;
   actions: Actions;
+  viewed: boolean;
+  notes: number;
   stageable: boolean;
   discardable: boolean;
   stickyHeader: boolean;
@@ -654,6 +773,7 @@ const ReviewRowView = memo(function ReviewRowView({
           expanded={expanded}
           busy={busy}
           actions={actions}
+          viewed={viewed}
           stageable={stageable}
           discardable={discardable}
           sticky={stickyHeader}
@@ -668,6 +788,7 @@ const ReviewRowView = memo(function ReviewRowView({
         file={file}
         actions={actions}
         tokens={tokens}
+        notes={notes}
         busy={busy}
         cards={cards}
       />
@@ -708,6 +829,7 @@ const FileHeader = memo(function FileHeader({
   expanded,
   busy,
   actions,
+  viewed,
   stageable,
   discardable,
   sticky = false,
@@ -716,6 +838,7 @@ const FileHeader = memo(function FileHeader({
   expanded: boolean;
   busy: boolean;
   actions: Actions;
+  viewed: boolean;
   stageable: boolean;
   discardable: boolean;
   sticky?: boolean;
@@ -741,7 +864,9 @@ const FileHeader = memo(function FileHeader({
       >
         <Chevron className="size-3.5 shrink-0 text-content/40" />
         <FileTypeIcon name={name} isDir={false} size={15} />
-        <span className="min-w-0 truncate text-[12px] font-medium text-content/90">
+        <span
+          className={`min-w-0 truncate text-[12px] font-medium ${viewed ? "text-content/45" : "text-content/90"}`}
+        >
           {directory ? name : file.label}
         </span>
         {directory ? (
@@ -751,6 +876,22 @@ const FileHeader = memo(function FileHeader({
         ) : null}
       </button>
       <DiffCounts additions={file.additions} deletions={file.deletions} />
+      <button
+        type="button"
+        title={viewed ? "Viewed" : "Mark as viewed"}
+        aria-label={`Viewed ${file.label}`}
+        aria-pressed={viewed}
+        data-diff-viewed={file.path}
+        disabled={file.emptyMessage === "Loading…"}
+        onClick={() => actions.view(file.id)}
+        className={`grid size-6 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-content/5 hover:text-content disabled:cursor-default disabled:opacity-30 ${viewed ? "text-content" : "text-content/45"}`}
+      >
+        {viewed ? (
+          <CheckCircle className="size-3.5" />
+        ) : (
+          <CircleDashed className="size-3.5" />
+        )}
+      </button>
       {file.canDiscard && discardable ? (
         <IconButton
           title="Discard file"
@@ -779,6 +920,7 @@ const CodeLine = memo(function CodeLine({
   file,
   actions,
   tokens,
+  notes,
   busy,
   cards,
 }: {
@@ -787,6 +929,7 @@ const CodeLine = memo(function CodeLine({
   file: UnifiedDiffFileModel;
   actions: Actions;
   tokens?: SyntaxToken[];
+  notes: number;
   busy: boolean;
   cards: boolean;
 }) {
@@ -799,7 +942,7 @@ const CodeLine = memo(function CodeLine({
       data-diff-line={lane === "code" ? "" : undefined}
       data-diff-gutter-row={lane === "gutter" ? row.key : undefined}
       data-diff-row={row.key}
-      className={`diff-review-line ${added ? "is-add" : removed ? "is-del" : "is-context"} ${row.stagePos != null ? "is-stageable" : ""} ${cards ? "diff-review-card-row" : ""}`}
+      className={`diff-review-line ${added ? "is-add" : removed ? "is-del" : "is-context"} ${row.stagePos != null ? "is-stageable" : ""} ${cards ? "diff-review-card-row" : ""} ${notes ? "has-note" : ""}`}
       style={{ height: row.height }}
     >
       {lane === "gutter" ? (
@@ -825,7 +968,7 @@ const CodeLine = memo(function CodeLine({
             <button
               type="button"
               title={`Comment on line ${number ?? ""}`}
-              aria-label={`Comment on line ${number ?? ""}`}
+              aria-label={`Comment on line ${number ?? ""}${notes ? ` (${notes} ${notes === 1 ? "note" : "notes"})` : ""}`}
               onClick={(event) =>
                 actions.comment(
                   file.path,
@@ -931,6 +1074,23 @@ function initialOpen(
         ? [files[0].id]
         : [],
   );
+}
+/** `current` with these files open or folded, itself when that changes nothing. */
+function withOpen(
+  current: Set<string>,
+  ids: readonly string[],
+  open: boolean,
+) {
+  if (ids.every((id) => current.has(id) === open)) return current;
+  const next = new Set(current);
+  for (const id of ids) {
+    if (open) {
+      next.add(id);
+    } else {
+      next.delete(id);
+    }
+  }
+  return next;
 }
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>) {
   return a.size === b.size && [...a].every((key) => b.has(key));

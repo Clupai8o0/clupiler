@@ -30,6 +30,7 @@ import {
   loadDiffViewer,
   subscribeDiffViewer,
 } from "../../settings/model/settings";
+import { ReviewChatProvider } from "../../reviewNotes/ui/ReviewChat";
 import { AgentTabView } from "../../sessions/ui/AgentTabView";
 import { MarkdownPreview } from "../../sessions/ui/AgentMarkdown";
 import { BinaryFileView } from "./BinaryFileView";
@@ -158,12 +159,18 @@ function FilePaneComponent({
               }
             >
               {isSessionChangesTab(file) ? (
-                <SessionChangesDiff
-                  visible={active}
-                  cwd={file.cwd}
-                  sessionId={file.sessionChanges.sessionId}
-                  focusPath={file.path}
-                />
+                <ReviewChatProvider
+                  session={sessions.find(
+                    (entry) => entry.id === file.sessionChanges.sessionId,
+                  )}
+                >
+                  <SessionChangesDiff
+                    visible={active}
+                    cwd={file.cwd}
+                    sessionId={file.sessionChanges.sessionId}
+                    focusPath={file.path}
+                  />
+                </ReviewChatProvider>
               ) : isCommitTab(file) ? (
                 <CommitDiff
                   cwd={file.cwd}

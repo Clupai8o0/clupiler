@@ -22,6 +22,7 @@ import type {
   ApprovalDecision,
   UserQuestionReply,
 } from "../../../integrations/harness";
+import { ReviewChatProvider } from "../../reviewNotes/ui/ReviewChat";
 import type { EditorNavigationTarget } from "../../search/model/search";
 import {
   layoutLeaves,
@@ -742,6 +743,17 @@ function PaneTreeComponent({
     [],
   );
 
+  // A diff beside chats belongs to the one last focused here, else the first.
+  const tabChats = leaves.flatMap(
+    (leaf) => sessions.find((entry) => entry.id === leaf.id) ?? [],
+  );
+  const lastChatId = useRef(focusedId);
+  if (tabChats.some((chat) => chat.id === focusedId)) {
+    lastChatId.current = focusedId;
+  }
+  const diffChat =
+    tabChats.find((chat) => chat.id === lastChatId.current) ?? tabChats[0];
+
   return (
     <div ref={treeRef} className="relative h-full min-h-0 min-w-0">
       {rendered.map(({ leaf, leaving }) => {
@@ -796,30 +808,32 @@ function PaneTreeComponent({
               className="flex min-h-0 min-w-0 flex-1 flex-col"
             >
               {editorPane ? (
-                <FilePane
-                  pane={editorPane}
-                  deferBody={!leaving && enteringPanes.current.has(leaf.id)}
-                  visible={visible}
-                  focused={!leaving && focusedId === editorPane.id}
-                  showTabs={inSplit || editorPane.files.length > 1}
-                  dirtyFileIds={dirtyFileIds}
-                  fileErrorCounts={fileErrorCounts}
-                  sessions={sessions}
-                  onFocus={onFocus}
-                  onSelectFile={onSelectFile}
-                  onCloseFile={onCloseFile}
-                  onCloseOtherFiles={onCloseOtherFiles}
-                  onPinFile={onPinFile}
-                  onReorderFiles={onReorderFiles}
-                  onDirtyChange={onFileDirtyChange}
-                  onErrorCountChange={onFileErrorCountChange}
-                  onOpenFile={onOpenFile}
-                  onUpdatePlan={onUpdatePlan}
-                  onBuildPlan={onBuildPlan}
-                  editorNavigation={editorNavigation}
-                  onPaneDragStart={onPaneDragStart}
-                  onTerminalMetaChange={onTerminalMetaChange}
-                />
+                <ReviewChatProvider session={diffChat}>
+                  <FilePane
+                    pane={editorPane}
+                    deferBody={!leaving && enteringPanes.current.has(leaf.id)}
+                    visible={visible}
+                    focused={!leaving && focusedId === editorPane.id}
+                    showTabs={inSplit || editorPane.files.length > 1}
+                    dirtyFileIds={dirtyFileIds}
+                    fileErrorCounts={fileErrorCounts}
+                    sessions={sessions}
+                    onFocus={onFocus}
+                    onSelectFile={onSelectFile}
+                    onCloseFile={onCloseFile}
+                    onCloseOtherFiles={onCloseOtherFiles}
+                    onPinFile={onPinFile}
+                    onReorderFiles={onReorderFiles}
+                    onDirtyChange={onFileDirtyChange}
+                    onErrorCountChange={onFileErrorCountChange}
+                    onOpenFile={onOpenFile}
+                    onUpdatePlan={onUpdatePlan}
+                    onBuildPlan={onBuildPlan}
+                    editorNavigation={editorNavigation}
+                    onPaneDragStart={onPaneDragStart}
+                    onTerminalMetaChange={onTerminalMetaChange}
+                  />
+                </ReviewChatProvider>
               ) : session ? (
                 <SessionPane
                   session={session}
